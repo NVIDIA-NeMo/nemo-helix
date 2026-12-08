@@ -24,8 +24,14 @@ export function useIsBinaryFile(filePath: string | undefined): {
   isBinary: boolean;
   isLoading: boolean;
 } {
-  if (!filePath) return { isBinary: false, isLoading: false };
-  if (isKnownTextExtension(filePath)) return { isBinary: false, isLoading: false };
-  if (isBinaryExtension(filePath)) return { isBinary: true, isLoading: false };
+  if (!filePath) {
+    return { isBinary: false, isLoading: false };
+  }
+  if (isKnownTextExtension(filePath)) {
+    return { isBinary: false, isLoading: false };
+  }
+  if (isBinaryExtension(filePath)) {
+    return { isBinary: true, isLoading: false };
+  }
   return { isBinary: false, isLoading: false };
 }

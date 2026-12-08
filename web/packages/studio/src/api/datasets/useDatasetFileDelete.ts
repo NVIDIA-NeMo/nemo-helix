@@ -31,7 +31,9 @@ export const useDatasetFileDelete = (options?: UseDatasetFileDeleteOptions) => {
       queryClient.setQueriesData(
         { queryKey: getFilesListFilesetFilesQueryKey(variables.workspace, variables.datasetName) },
         (prev: ListFilesetFilesResponse | undefined) => {
-          if (!prev) return prev;
+          if (!prev) {
+            return prev;
+          }
           return {
             ...prev,
             data: prev.data.filter((file) => file.path !== variables.path),

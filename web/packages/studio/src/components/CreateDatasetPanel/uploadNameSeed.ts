@@ -8,7 +8,9 @@
 export function uploadNameSeed(paths: readonly string[]): string {
   const folders = new Set(paths.filter((p) => p.includes('/')).map((p) => p.split('/')[0]));
   const [folder] = folders;
-  if (folders.size === 1) return folder;
+  if (folders.size === 1) {
+    return folder;
+  }
 
   const loose = paths.find((p) => !p.includes('/'));
   // A leading dot is part of the name (`.env`), not an extension.

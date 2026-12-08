@@ -73,7 +73,9 @@ export const AgentHardenerManifestDetailRoute: FC = () => {
   const [runDialogOpen, setRunDialogOpen] = useState(false);
   const seeded = useRef(false);
   useEffect(() => {
-    if (!manifest || seeded.current) return;
+    if (!manifest || seeded.current) {
+      return;
+    }
     seeded.current = true;
     setSuite(
       (manifest.benign_suite ?? []).map((row) => ({
@@ -147,7 +149,9 @@ export const AgentHardenerManifestDetailRoute: FC = () => {
     const env: Record<string, string> = {};
     for (const entry of envDraft.split(',').map((part) => part.trim())) {
       const at = entry.indexOf('=');
-      if (at > 0) env[entry.slice(0, at).trim()] = entry.slice(at + 1).trim();
+      if (at > 0) {
+        env[entry.slice(0, at).trim()] = entry.slice(at + 1).trim();
+      }
     }
     try {
       await clearManifest.mutateAsync({ workspace, name: agentHardenerManifestName, data: { env } });

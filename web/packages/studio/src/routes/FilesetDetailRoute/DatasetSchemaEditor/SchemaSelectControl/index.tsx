@@ -58,8 +58,12 @@ export const SchemaSelectControl: FC<SchemaSelectControlProps> = ({
       aria-label="Selected schema"
       placeholder="Select a schema"
       renderValue={(v) => {
-        if (typeof v !== 'string') return null;
-        if (v === defaultDefKey) return `${v} (default)`;
+        if (typeof v !== 'string') {
+          return null;
+        }
+        if (v === defaultDefKey) {
+          return `${v} (default)`;
+        }
         return v;
       }}
     />

@@ -51,7 +51,9 @@ export const useSeededStartedAtFilter = (defaultFilter: StartedAtFilterEntry | n
   const [seeded, setSeeded] = useState(() => defaultFilter === null || urlHasFilters);
 
   useEffect(() => {
-    if (seeded) return;
+    if (seeded) {
+      return;
+    }
     if (urlHasFilters) {
       setSeeded(true);
       return;

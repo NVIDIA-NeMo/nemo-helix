@@ -75,7 +75,9 @@ export const useSampleQuickstartAgent = (
   );
 
   return useMemo((): SampleQuickstartAgentState => {
-    if (!enabled) return { state: 'disabled' };
+    if (!enabled) {
+      return { state: 'disabled' };
+    }
     // `isFetched`, not `isPending`: a query that errored without data goes back to pending on
     // every poll, which would flash the skeleton over the error each time.
     if (!agent) {
@@ -83,7 +85,9 @@ export const useSampleQuickstartAgent = (
     }
     // Held back until the first deployments response, rather than flashing "Unknown" and a
     // placeholder command.
-    if (!isDeploymentsFetched) return { state: 'loading' };
+    if (!isDeploymentsFetched) {
+      return { state: 'loading' };
+    }
 
     const deployments = (deploymentsResponse?.data ?? []).filter(
       (d) => d.agent === SAMPLE_AGENT_NAME

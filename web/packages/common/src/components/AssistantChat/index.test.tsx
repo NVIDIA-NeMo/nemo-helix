@@ -692,7 +692,9 @@ describe('AssistantChat', { timeout: interactionTimeoutMs }, () => {
     const assistantMessage = screen
       .getAllByTestId('assistant-chat-message')
       .find((message) => message.getAttribute('data-testspeaker') === 'assistant');
-    if (!assistantMessage) throw new Error('Expected assistant message');
+    if (!assistantMessage) {
+      throw new Error('Expected assistant message');
+    }
 
     expect(screen.getByText('Existing prompt')).toBeInTheDocument();
     expect(screen.getByText('Existing response')).toBeInTheDocument();
@@ -712,7 +714,9 @@ describe('AssistantChat', { timeout: interactionTimeoutMs }, () => {
     const assistantMessage = screen
       .getAllByTestId('assistant-chat-message')
       .find((message) => message.getAttribute('data-testspeaker') === 'assistant');
-    if (!assistantMessage) throw new Error('Expected assistant message');
+    if (!assistantMessage) {
+      throw new Error('Expected assistant message');
+    }
 
     expect(screen.getByText('Existing prompt')).toBeInTheDocument();
     expect(screen.getByText('Existing response')).toBeInTheDocument();

@@ -214,7 +214,9 @@ export const guardrailsHandlers = [
         (candidate) =>
           candidate.name === params.name && (parent === null || candidate.parent === parent)
       );
-      if (!check) return new HttpResponse(null, { status: 404 });
+      if (!check) {
+        return new HttpResponse(null, { status: 404 });
+      }
       return HttpResponse.json(check);
     }
   ),
@@ -227,7 +229,9 @@ export const guardrailsHandlers = [
         (candidate) =>
           candidate.name === params.name && (parent === null || candidate.parent === parent)
       );
-      if (!check) return new HttpResponse(null, { status: 404 });
+      if (!check) {
+        return new HttpResponse(null, { status: 404 });
+      }
 
       const body = (await request.json()) as {
         data: GuardrailCheckData;
@@ -248,7 +252,9 @@ export const guardrailsHandlers = [
       }
 
       check.data = body.data;
-      if (body.new_name) check.name = body.new_name;
+      if (body.new_name) {
+        check.name = body.new_name;
+      }
       check.db_version += 1;
       return HttpResponse.json(check);
     }
@@ -265,9 +271,13 @@ export const guardrailsHandlers = [
   // Entity-by-id: the run path resolves a check's parent config here to pick a model.
   http.get(`${PLATFORM_BASE_URL}/apis/entities/v2/entities/:id`, ({ params }) => {
     const config = guardrailConfigs.find((candidate) => candidate.id === params.id);
-    if (config) return HttpResponse.json(toConfigEntity(config));
+    if (config) {
+      return HttpResponse.json(toConfigEntity(config));
+    }
     const check = guardrailChecks.find((candidate) => candidate.id === params.id);
-    if (check) return HttpResponse.json(check);
+    if (check) {
+      return HttpResponse.json(check);
+    }
     return new HttpResponse(null, { status: 404 });
   }),
 
@@ -313,7 +323,9 @@ export const guardrailsHandlers = [
     `${PLATFORM_BASE_URL}/apis/guardrails/v2/workspaces/:workspace/configs/:name`,
     ({ params }) => {
       const config = guardrailConfigs.find((c) => c.name === params.name);
-      if (!config) return new HttpResponse(null, { status: 404 });
+      if (!config) {
+        return new HttpResponse(null, { status: 404 });
+      }
       return HttpResponse.json(config);
     }
   ),
@@ -321,7 +333,9 @@ export const guardrailsHandlers = [
     `${PLATFORM_BASE_URL}/apis/guardrails/v2/workspaces/:workspace/configs/:name`,
     async ({ params, request }) => {
       const config = guardrailConfigs.find((c) => c.name === params.name);
-      if (!config) return new HttpResponse(null, { status: 404 });
+      if (!config) {
+        return new HttpResponse(null, { status: 404 });
+      }
       const body = (await request.json()) as Partial<GuardrailConfig>;
       Object.assign(config, body);
       return HttpResponse.json(config);

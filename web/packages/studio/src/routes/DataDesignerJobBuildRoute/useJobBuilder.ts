@@ -150,9 +150,13 @@ export const useJobBuilder = (
   const autoFilled = useRef(false);
 
   const runAutoFill = useCallback(() => {
-    if (!workspace) return;
+    if (!workspace) {
+      return;
+    }
     const pending = getValues('models').filter((model) => !model.provider);
-    if (pending.length === 0) return;
+    if (pending.length === 0) {
+      return;
+    }
     autoFilled.current = true;
     setAutoFillError(false);
 
@@ -173,12 +177,16 @@ export const useJobBuilder = (
       );
       const byId = new Map(resolutions);
       const anyRejected = resolutions.some(([, result]) => result.rejected);
-      if (anyRejected) autoFilled.current = false;
+      if (anyRejected) {
+        autoFilled.current = false;
+      }
       setAutoFillError(anyRejected);
       setTemplateModelIssues(
         pending.flatMap((model) => {
           const result = byId.get(model.id);
-          if (!result || result.rejected) return [];
+          if (!result || result.rejected) {
+            return [];
+          }
           return model.model && !result.resolved
             ? [{ id: model.id, alias: model.alias, requested: model.model }]
             : [];
@@ -196,17 +204,23 @@ export const useJobBuilder = (
   }, [getValues, replaceModels, workspace]);
 
   useEffect(() => {
-    if (autoFilled.current) return;
+    if (autoFilled.current) {
+      return;
+    }
     runAutoFill();
   }, [runAutoFill]);
 
   const selectColumn = useCallback((id: string | null) => {
     setSelectedId(id);
-    if (id !== null) setSelectedModelId(null);
+    if (id !== null) {
+      setSelectedModelId(null);
+    }
   }, []);
   const selectModel = useCallback((id: string | null) => {
     setSelectedModelId(id);
-    if (id !== null) setSelectedId(null);
+    if (id !== null) {
+      setSelectedId(null);
+    }
   }, []);
 
   const handleAddColumn = useCallback(
@@ -219,7 +233,9 @@ export const useJobBuilder = (
         return;
       }
       const option = findColumnOption(selection);
-      if (!option) return;
+      if (!option) {
+        return;
+      }
       const id = `col-${nextId.current++}`;
       const name = defaultColumnName(option, new Set(columns.map((column) => column.name)));
       appendColumn({ id, option, name, values: defaultColumnValues(option) });
@@ -232,7 +248,9 @@ export const useJobBuilder = (
   const removeColumn = useCallback(
     (id: string) => {
       const index = getValues('columns').findIndex((column) => column.id === id);
-      if (index >= 0) removeColumnField(index);
+      if (index >= 0) {
+        removeColumnField(index);
+      }
       setSelectedId((current) => (current === id ? null : current));
     },
     [getValues, removeColumnField]

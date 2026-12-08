@@ -59,9 +59,15 @@ export const toCustomizationBackend = (value: unknown): CustomizationBackend | u
   Object.values(CustomizationBackend).find((backend) => backend === value);
 
 export const getCustomizationBackend = (spec: unknown): CustomizationBackend | undefined => {
-  if (isAutomodelSpec(spec)) return CustomizationBackend.automodel;
-  if (isUnslothSpec(spec)) return CustomizationBackend.unsloth;
-  if (isRlSpec(spec)) return CustomizationBackend.rl;
+  if (isAutomodelSpec(spec)) {
+    return CustomizationBackend.automodel;
+  }
+  if (isUnslothSpec(spec)) {
+    return CustomizationBackend.unsloth;
+  }
+  if (isRlSpec(spec)) {
+    return CustomizationBackend.rl;
+  }
   return undefined;
 };
 

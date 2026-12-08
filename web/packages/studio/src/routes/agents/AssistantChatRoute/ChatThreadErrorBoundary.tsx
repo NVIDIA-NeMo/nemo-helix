@@ -37,7 +37,9 @@ export class ChatThreadErrorBoundary extends Component<
   };
 
   render(): ReactNode {
-    if (!this.state.error) return this.props.children;
+    if (!this.state.error) {
+      return this.props.children;
+    }
 
     return (
       <ErrorMessage

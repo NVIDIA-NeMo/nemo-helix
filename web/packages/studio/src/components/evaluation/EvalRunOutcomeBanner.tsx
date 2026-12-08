@@ -26,7 +26,9 @@ export const EvalRunOutcomeBanner: FC<EvalRunOutcomeBannerProps> = ({
 }) => {
   const outcome = evalRunOutcomeOf(statusDetails);
   const severity = outcome ? evalRunOutcomeSeverity(outcome) : null;
-  if (!outcome || !severity) return null;
+  if (!outcome || !severity) {
+    return null;
+  }
   return (
     <Banner
       kind="inline"
@@ -47,7 +49,9 @@ interface EvalRunOutcomeBadgeProps {
  *  severity. Renders nothing for a clean run so healthy rows stay uncluttered. */
 export const EvalRunOutcomeBadge: FC<EvalRunOutcomeBadgeProps> = ({ outcome }) => {
   const severity = outcome ? evalRunOutcomeSeverity(outcome) : null;
-  if (!outcome || !severity) return null;
+  if (!outcome || !severity) {
+    return null;
+  }
   return (
     <Badge kind="outline" color={severity === 'error' ? 'red' : 'yellow'} title={outcome.message}>
       {evalRunOutcomeLabel(outcome)}

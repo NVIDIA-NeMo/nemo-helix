@@ -31,7 +31,9 @@ export function getExternalStorageCreateErrorMessage(err: unknown, externalUrl: 
 
 /** Normalize form files (may be File[] or KUI Upload's FileUploadItem[]) to File[]. */
 export function toFileList(value: unknown): File[] {
-  if (!value) return [];
+  if (!value) {
+    return [];
+  }
   const arr = Array.isArray(value) ? value : [value];
   return arr.flatMap((item) =>
     item instanceof File

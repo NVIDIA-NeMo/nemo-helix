@@ -110,7 +110,9 @@ export const useTemplateSetup = (workspace: string): UseTemplateSetupResult => {
     // recipe grid hundreds of times to paint the same string.
     let shownLabel = '';
     const setLabel = (next: string) => {
-      if (next === shownLabel) return;
+      if (next === shownLabel) {
+        return;
+      }
       shownLabel = next;
       setStatusLabel(next);
     };
@@ -160,7 +162,9 @@ export const useTemplateSetup = (workspace: string): UseTemplateSetupResult => {
       const replacing = resolution?.action === 'replace' ? resolution.conflict : null;
       const replaceTarget = replacing?.target ?? null;
       const removeReplaced = async () => {
-        if (!replacing) return;
+        if (!replacing) {
+          return;
+        }
         setLabel('Removing the old fileset…');
         await deleteFileset({ workspace, name: replacing.name });
       };
@@ -234,7 +238,9 @@ export const useTemplateSetup = (workspace: string): UseTemplateSetupResult => {
           setConflict(source.conflict);
           return null;
         }
-        if (source.kind === 'absent') await registerSource();
+        if (source.kind === 'absent') {
+          await registerSource();
+        }
       }
 
       const datasetFiles = await fetchAndConvertDataset(
@@ -259,7 +265,9 @@ export const useTemplateSetup = (workspace: string): UseTemplateSetupResult => {
       // Every step that could still fail with the old data intact is now behind us: the
       // rows are downloaded and converted in memory, so the gap between losing the old
       // fileset and holding a rebuilt one is just the create and the two uploads.
-      if (replaceTarget === 'converted') await removeReplaced();
+      if (replaceTarget === 'converted') {
+        await removeReplaced();
+      }
 
       setLabel('Uploading dataset…');
       await swallowConflict(

@@ -62,7 +62,9 @@ const UploadModalContent: FC<UploadModalProps> = ({
   const handleSubmit = async (e: MouseEvent<HTMLButtonElement>) => {
     e.preventDefault();
     const ok = await submit();
-    if (ok) handleUserClose();
+    if (ok) {
+      handleUserClose();
+    }
   };
 
   return (

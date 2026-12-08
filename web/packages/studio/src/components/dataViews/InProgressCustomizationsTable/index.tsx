@@ -81,7 +81,9 @@ export const InProgressCustomizationsTable: FC<InProgressCustomizationsTableProp
 
   // Nothing running, or the lookup failed: either way the catalogue below is the whole
   // story, and a broken-looking panel above it would not help.
-  if (isError || runs.length === 0) return null;
+  if (isError || runs.length === 0) {
+    return null;
+  }
 
   return (
     <Stack gap="density-md" className="min-w-0 shrink-0">

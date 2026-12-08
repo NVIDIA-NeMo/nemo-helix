@@ -69,14 +69,18 @@ export const DataDesignerJobActionsMenu: FC<DataDesignerJobActionsMenuProps> = (
 
   const handleClone = useCallback(() => {
     const cloneJobRequest = buildClonedJobRequest(job);
-    if (!cloneJobRequest) return;
+    if (!cloneJobRequest) {
+      return;
+    }
     navigate(getDataDesignerJobBuildRoute(workspace), {
       state: { cloneJobRequest },
     });
   }, [job, navigate, workspace]);
 
   const handleCancel = useCallback(async () => {
-    if (!job.workspace || !job.name) return;
+    if (!job.workspace || !job.name) {
+      return;
+    }
     await cancelJobMutation.mutateAsync({ workspace: job.workspace, name: job.name });
   }, [job.workspace, job.name, cancelJobMutation]);
 

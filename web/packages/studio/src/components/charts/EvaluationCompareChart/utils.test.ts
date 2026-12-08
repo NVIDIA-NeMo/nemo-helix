@@ -27,7 +27,9 @@ const row = (overrides: Partial<EvaluationRow> & { id: string }): EvaluationRow 
 
 const metricById = (rows: EvaluationRow[], id: string) => {
   const metric = deriveTrendMetrics(rows).find((m) => m.id === id);
-  if (!metric) throw new Error(`no metric ${id}`);
+  if (!metric) {
+    throw new Error(`no metric ${id}`);
+  }
   return metric;
 };
 

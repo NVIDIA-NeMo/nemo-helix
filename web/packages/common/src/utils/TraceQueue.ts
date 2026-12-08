@@ -381,7 +381,9 @@ export class TraceQueue {
    * Updates trace metadata based on spans, but only for fields not explicitly provided in the new trace.
    */
   private updateTraceMetadataSelectively(trace: TraceData, newTrace: TraceData): void {
-    if (trace.spans.length === 0) return;
+    if (trace.spans.length === 0) {
+      return;
+    }
 
     // Only update timestamp if not explicitly provided in new trace
     if (newTrace.timestamp === undefined) {
@@ -420,7 +422,9 @@ export class TraceQueue {
    * Used when adding new spans to an existing trace.
    */
   private updateTraceMetadataFromSpans(trace: TraceData): void {
-    if (trace.spans.length === 0) return;
+    if (trace.spans.length === 0) {
+      return;
+    }
 
     // Find the earliest start time
     const earliestStartTime = Math.min(...trace.spans.map((s) => s.startTime));
@@ -463,9 +467,15 @@ export class TraceQueue {
   private getHighestPrioritySeverity(
     severities: ('error' | 'warning' | 'info' | 'debug')[]
   ): 'error' | 'warning' | 'info' | 'debug' {
-    if (severities.includes('error')) return 'error';
-    if (severities.includes('warning')) return 'warning';
-    if (severities.includes('info')) return 'info';
+    if (severities.includes('error')) {
+      return 'error';
+    }
+    if (severities.includes('warning')) {
+      return 'warning';
+    }
+    if (severities.includes('info')) {
+      return 'info';
+    }
     return 'debug';
   }
 
@@ -486,27 +496,41 @@ export class TraceQueue {
       if (span.tags) {
         // Extract HTTP information
         const url = this.getStringValue(span.tags['http.url']);
-        if (url) context.url = url;
+        if (url) {
+          context.url = url;
+        }
 
         const method = this.getStringValue(span.tags['http.method']);
-        if (method) context.method = method;
+        if (method) {
+          context.method = method;
+        }
 
         const statusCode = this.getNumberValue(span.tags['http.status_code']);
-        if (statusCode) context.statusCode = statusCode;
+        if (statusCode) {
+          context.statusCode = statusCode;
+        }
 
         // Extract user information
         const userId = this.getStringValue(span.tags['user.id']);
-        if (userId) context.userId = userId;
+        if (userId) {
+          context.userId = userId;
+        }
 
         const sessionId = this.getStringValue(span.tags['session.id']);
-        if (sessionId) context.sessionId = sessionId;
+        if (sessionId) {
+          context.sessionId = sessionId;
+        }
 
         // Extract service information
         const service = this.getStringValue(span.tags['service.name']);
-        if (service) context.service = service;
+        if (service) {
+          context.service = service;
+        }
 
         const version = this.getStringValue(span.tags['service.version']);
-        if (version) context.version = version;
+        if (version) {
+          context.version = version;
+        }
       }
     });
 

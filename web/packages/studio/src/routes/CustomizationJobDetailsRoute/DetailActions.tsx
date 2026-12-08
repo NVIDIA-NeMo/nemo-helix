@@ -47,7 +47,9 @@ export const DetailActions: FC<DetailActionsProps> = ({ status, backend, name, j
       queryClient.setQueryData(
         getJobsGetJobQueryKey(workspace, name),
         (oldData: HelixJobResponse | undefined) => {
-          if (!oldData) return oldData;
+          if (!oldData) {
+            return oldData;
+          }
           return { ...oldData, status: HelixJobStatus.cancelled };
         }
       );

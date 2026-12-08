@@ -55,7 +55,9 @@ export const useModelsFromWorkspace = (options: UseModelsFromWorkspaceOptions) =
         Array.isArray(page.data) ? page.data : []
       ) ?? [];
 
-    if (!workspace || models.length === 0) return [];
+    if (!workspace || models.length === 0) {
+      return [];
+    }
     return [buildWorkspaceGroup(workspace, models)];
   }, [currentWorkspaceResult.data, workspace]);
 

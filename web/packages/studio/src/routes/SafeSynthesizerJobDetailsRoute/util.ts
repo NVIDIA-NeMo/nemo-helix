@@ -19,9 +19,13 @@ const parseUTCTimestamp = (dateString: string): Date => {
 };
 
 export const getElapsedTime = (created_at?: string, resultSummary_total_time_sec?: number) => {
-  if (!created_at) return null;
+  if (!created_at) {
+    return null;
+  }
   const startDate = parseUTCTimestamp(created_at);
-  if (resultSummary_total_time_sec == null) return formatElapsedTime(startDate, new Date());
+  if (resultSummary_total_time_sec == null) {
+    return formatElapsedTime(startDate, new Date());
+  }
   const endDate = new Date(startDate.getTime() + resultSummary_total_time_sec * 1000);
   return formatElapsedTime(startDate, endDate);
 };

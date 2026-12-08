@@ -11,7 +11,9 @@ import { describeColumn } from '@studio/routes/DataDesignerJobBuildRoute/describ
 
 const optionFor = (columnType: string, samplerType?: string): ColumnTypeOption => {
   const found = findColumnOption({ columnType, samplerType } as never);
-  if (!found) throw new Error(`no palette option for ${columnType}/${samplerType}`);
+  if (!found) {
+    throw new Error(`no palette option for ${columnType}/${samplerType}`);
+  }
   return found;
 };
 

@@ -56,7 +56,9 @@ const unscored = evaluation({ name: 'unscored', createdAt: '2026-10-11T03:00:00'
 
 const judge = (() => {
   const metric = deriveEvaluatorMetrics([baseline]).find((m) => m.id === 'evaluators.judge');
-  if (!metric) throw new Error('judge metric not found');
+  if (!metric) {
+    throw new Error('judge metric not found');
+  }
   return metric;
 })();
 

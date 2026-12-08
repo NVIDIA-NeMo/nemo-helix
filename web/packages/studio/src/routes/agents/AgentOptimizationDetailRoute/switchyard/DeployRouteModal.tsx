@@ -51,7 +51,9 @@ const resolveAgentRef = (
   agentRef: string | undefined,
   workspace: string
 ): { workspace: string; name: string } | undefined => {
-  if (!agentRef) return undefined;
+  if (!agentRef) {
+    return undefined;
+  }
   const [first, ...rest] = agentRef.split('/');
   return rest.length ? { workspace: first!, name: rest.join('/') } : { workspace, name: first! };
 };
@@ -162,7 +164,9 @@ export const DeployRouteModal: FC<DeployRouteModalProps> = ({
 
   const onSubmit: SubmitHandler<DeployRouteFormData> = async (formData) => {
     const { name } = formData;
-    if (!sourceAgent || !sourceRef || !routeConfig) return;
+    if (!sourceAgent || !sourceRef || !routeConfig) {
+      return;
+    }
     deployAfterCreate.current = deployOnCreate.plan(formData);
     try {
       await createAgent({
@@ -183,13 +187,18 @@ export const DeployRouteModal: FC<DeployRouteModalProps> = ({
   };
 
   const getLoadError = (): string | undefined => {
-    if (!sourceRef) return 'This run has no source agent, so its routes cannot be deployed.';
-    if (route && !configPath)
+    if (!sourceRef) {
+      return 'This run has no source agent, so its routes cannot be deployed.';
+    }
+    if (route && !configPath) {
       return 'This run did not save an agent config for this virtual model.';
+    }
     if (agentError) {
       return getErrorMessage(agentError as Error, `Could not load agent "${sourceRef.name}"`);
     }
-    if (configError) return getErrorMessage(configError, 'Could not load the routed agent config');
+    if (configError) {
+      return getErrorMessage(configError, 'Could not load the routed agent config');
+    }
     return undefined;
   };
   const loadError = getLoadError();

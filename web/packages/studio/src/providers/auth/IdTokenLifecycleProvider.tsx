@@ -33,7 +33,9 @@ export const IdTokenLifecycleProvider = ({ children }: { children: ReactNode }) 
   const [, notifyExpiry] = useReducer((version: number) => version + 1, 0);
 
   useEffect(() => {
-    if (expiresAtMs === undefined || !isActive) return;
+    if (expiresAtMs === undefined || !isActive) {
+      return;
+    }
 
     const now = Date.now();
     const renewAt = expiresAtMs - Math.min(RENEWAL_LEAD_MS, (expiresAtMs - now) / 2);

@@ -37,7 +37,9 @@ export const DEFAULT_CUSTOM_MODELS_FILTER = { $or: [HAS_BASE_MODEL, HAS_ADAPTERS
 
 /** Selected types from the `{ type: true }` filter state (or a lone string, e.g. from an older URL). */
 export const toSelectedFinetuningTypes = (value: unknown): string[] => {
-  if (typeof value === 'string') return value ? [value] : [];
+  if (typeof value === 'string') {
+    return value ? [value] : [];
+  }
   return value && typeof value === 'object' ? Object.keys(value) : [];
 };
 

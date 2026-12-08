@@ -14,7 +14,9 @@ const isFree = (port) =>
   });
 
 let port = 6006;
-while (!(await isFree(port))) port++;
+while (!(await isFree(port))) {
+  port++;
+}
 
 spawn('storybook', ['dev', '-p', String(port), '--exact-port', ...process.argv.slice(2)], {
   stdio: 'inherit',

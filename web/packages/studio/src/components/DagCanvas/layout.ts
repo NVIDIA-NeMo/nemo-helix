@@ -47,7 +47,9 @@ const clearNodesOffEdges = (
   edges.forEach((edge) => {
     const source = centers.get(edge.source);
     const target = centers.get(edge.target);
-    if (!source || !target) return;
+    if (!source || !target) {
+      return;
+    }
 
     // Cross-axis half-width to keep clear: half the node, the clearance gap, and
     // half the label (label width along the flow's cross-axis).
@@ -62,11 +64,15 @@ const clearNodesOffEdges = (
     const [lo, hi] = start < end ? [start, end] : [end, start];
 
     centers.forEach((center, id) => {
-      if (id === edge.source || id === edge.target) return;
+      if (id === edge.source || id === edge.target) {
+        return;
+      }
 
       const along = isHorizontal ? center.x : center.y;
       // Only nodes whose rank falls strictly between the edge's endpoints.
-      if (along <= lo + 1 || along >= hi - 1) return;
+      if (along <= lo + 1 || along >= hi - 1) {
+        return;
+      }
 
       // Where the straight edge sits on the cross-axis at this node's rank.
       const t = (along - start) / (end - start);
@@ -76,12 +82,17 @@ const clearNodesOffEdges = (
 
       const cross = isHorizontal ? center.y : center.x;
       const delta = cross - edgeCross;
-      if (Math.abs(delta) >= keepClear) return;
+      if (Math.abs(delta) >= keepClear) {
+        return;
+      }
 
       const direction = delta === 0 ? 1 : Math.sign(delta);
       const shifted = edgeCross + direction * keepClear;
-      if (isHorizontal) center.y = shifted;
-      else center.x = shifted;
+      if (isHorizontal) {
+        center.y = shifted;
+      } else {
+        center.x = shifted;
+      }
     });
   });
 };

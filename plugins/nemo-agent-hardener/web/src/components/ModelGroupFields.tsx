@@ -292,9 +292,15 @@ function formatVerdict(
   available: string[] = [],
   detail?: string
 ): string {
-  if (ok) return 'Connection OK.';
-  if (reason === 'auth') return `Credentials rejected${detail ? ` (${detail})` : ''}.`;
-  if (reason === 'unreachable') return `Endpoint unreachable${detail ? ` (${detail})` : ''}.`;
+  if (ok) {
+    return 'Connection OK.';
+  }
+  if (reason === 'auth') {
+    return `Credentials rejected${detail ? ` (${detail})` : ''}.`;
+  }
+  if (reason === 'unreachable') {
+    return `Endpoint unreachable${detail ? ` (${detail})` : ''}.`;
+  }
   if (reason === 'unknown_model') {
     const list = available.slice(0, 8).join(', ');
     return `Model not found. Reachable: ${list || 'none'}${available.length > 8 ? ', …' : ''}.`;

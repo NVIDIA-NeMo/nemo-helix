@@ -24,7 +24,9 @@ export const TourController: FC = () => {
 
   // Auto-start on first visit
   useEffect(() => {
-    if (tourSeen) return;
+    if (tourSeen) {
+      return;
+    }
     const timer = setTimeout(() => {
       start(0);
     }, 800);

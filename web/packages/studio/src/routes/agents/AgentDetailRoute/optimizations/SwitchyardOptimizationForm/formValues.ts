@@ -84,7 +84,9 @@ export const switchyardFormSchema = z
   })
   .superRefine((values, ctx) => {
     for (const strategy of ROUTING_STRATEGIES) {
-      if (!values.routingStrategies.includes(strategy.id)) continue;
+      if (!values.routingStrategies.includes(strategy.id)) {
+        continue;
+      }
       const { field } = strategy.threshold;
       const result = thresholdSchema.safeParse(values[field]);
       if (!result.success) {

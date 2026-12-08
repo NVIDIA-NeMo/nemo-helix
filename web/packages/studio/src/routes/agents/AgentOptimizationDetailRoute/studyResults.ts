@@ -57,7 +57,9 @@ export interface StudyResults {
 }
 
 const toNumber = (value: string | number | null | undefined): number | null => {
-  if (value === null || value === undefined || value === '') return null;
+  if (value === null || value === undefined || value === '') {
+    return null;
+  }
   const parsed = typeof value === 'number' ? value : Number(value);
   return Number.isFinite(parsed) ? parsed : null;
 };
@@ -67,9 +69,13 @@ const toNumber = (value: string | number | null | undefined): number | null => {
  * Returns null for the empty string the writer emits for a trial that never completed.
  */
 export const parseDurationSeconds = (value: string | undefined): number | null => {
-  if (!value) return null;
+  if (!value) {
+    return null;
+  }
   const match = /^(?:(\d+)\s+days?,\s*)?(\d+):(\d{2}):(\d{2}(?:\.\d+)?)$/.exec(value.trim());
-  if (!match) return null;
+  if (!match) {
+    return null;
+  }
   const [, days, hours, minutes, seconds] = match;
   return (
     Number(days ?? 0) * 86_400 + Number(hours) * 3_600 + Number(minutes) * 60 + Number(seconds)
@@ -118,7 +124,9 @@ const parseTrials = (
 
   const trials = parsed.data.flatMap<Trial>((row) => {
     const number = toNumber(row.number);
-    if (number === null) return [];
+    if (number === null) {
+      return [];
+    }
     return [
       {
         number,
@@ -167,10 +175,14 @@ const parsePromptTrials = (
   baseParams: TrialParam[]
 ): Trial[] => {
   const rows: unknown = JSON.parse(text);
-  if (!Array.isArray(rows)) return [];
+  if (!Array.isArray(rows)) {
+    return [];
+  }
   return rows.flatMap<Trial>((row: Record<string, unknown>) => {
     const number = toNumber(row.global_trial_number as number);
-    if (number === null) return [];
+    if (number === null) {
+      return [];
+    }
     const prompts = Object.entries(row)
       .filter(
         (entry): entry is [string, string] =>
@@ -223,9 +235,13 @@ export const locateJobResultFiles = async (
   );
 
   for (const result of results) {
-    if (result.artifact_storage_type !== FileStorageType.fileset) continue;
+    if (result.artifact_storage_type !== FileStorageType.fileset) {
+      continue;
+    }
     const parsed = parseFilesetLocation(result.artifact_url, workspace);
-    if (!parsed) continue;
+    if (!parsed) {
+      continue;
+    }
 
     const { data: files } = await filesListFilesetFiles(
       parsed.workspace,
@@ -238,7 +254,9 @@ export const locateJobResultFiles = async (
       const path = files.find(
         (file) => file.path === fileName || file.path.endsWith(`/${fileName}`)
       )?.path;
-      if (path) paths[fileName] = path;
+      if (path) {
+        paths[fileName] = path;
+      }
     }
     if (Object.keys(paths).length) {
       return { workspace: parsed.workspace, fileset: parsed.name, paths };
@@ -274,7 +292,9 @@ export const fetchStudyResults = async (
     [SUMMARY_FILE, TRIALS_FILE, PROMPT_SUMMARY_FILE, PROMPT_HISTORY_FILE],
     signal
   );
-  if (!located) return null;
+  if (!located) {
+    return null;
+  }
 
   const { workspace: artifactWorkspace, fileset, paths } = located;
   const download = (name: string) => {
@@ -292,7 +312,9 @@ export const fetchStudyResults = async (
   const { trials, metrics } = trialsText
     ? parseTrials(trialsText, summary?.metricNames ?? [])
     : { trials: [], metrics: summary?.metricNames ?? [] };
-  if (!promptHistoryText) return { summary, trials, metricNames: metrics };
+  if (!promptHistoryText) {
+    return { summary, trials, metricNames: metrics };
+  }
 
   const sweepBest = trials.find((trial) => trial.number === summary?.bestTrial);
   const promptTrials = parsePromptTrials(promptHistoryText, metrics, sweepBest?.params ?? []);

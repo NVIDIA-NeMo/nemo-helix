@@ -17,14 +17,18 @@ const isAcceptedFileType = (value: string): value is AcceptedFileType =>
 
 export const getStringValue = (input: Record<string, unknown>, key: string): string | undefined => {
   const value = input[key];
-  if (typeof value !== 'string') return undefined;
+  if (typeof value !== 'string') {
+    return undefined;
+  }
   const trimmed = value.trim();
   return trimmed || undefined;
 };
 
 export const getOutputKey = (input: Record<string, unknown>, fallback: string): string => {
   const outputKey = getStringValue(input, 'output_key') ?? getStringValue(input, 'value_key');
-  if (!outputKey || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(outputKey)) return fallback;
+  if (!outputKey || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(outputKey)) {
+    return fallback;
+  }
   return outputKey;
 };
 
@@ -33,7 +37,9 @@ export const getAcceptedFileTypes = (
   fallback: AcceptedFileType[]
 ): AcceptedFileType[] => {
   const raw = input.accepted_file_types;
-  if (!Array.isArray(raw)) return fallback;
+  if (!Array.isArray(raw)) {
+    return fallback;
+  }
   const accepted = raw.filter(
     (item): item is AcceptedFileType => typeof item === 'string' && isAcceptedFileType(item)
   );

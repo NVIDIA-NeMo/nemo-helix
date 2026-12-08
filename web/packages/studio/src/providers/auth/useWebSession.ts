@@ -90,7 +90,9 @@ const getWebSession = async (
 ): Promise<WebSession | null> => {
   const request = await withOidcServerSessionRequest(undefined, authentication);
   const response = await fetch(`${PLATFORM_BASE_URL}/apis/auth/v2/session`, request);
-  if (response.status === 401) return null;
+  if (response.status === 401) {
+    return null;
+  }
   if (!response.ok) {
     throw new Error(`Web session lookup failed with status ${response.status}`);
   }
@@ -126,7 +128,9 @@ export const useWebSession = (): WebSessionState => {
   const sessionQuery = useQuery({
     queryKey: [...WEB_SESSION_QUERY_KEY, serverSessionClient],
     queryFn: () => {
-      if (!authentication) throw new Error('OIDC discovery was unavailable');
+      if (!authentication) {
+        throw new Error('OIDC discovery was unavailable');
+      }
       return getWebSession(authentication);
     },
     enabled: isServerSession,

@@ -87,9 +87,13 @@ export function BundleSourcePicker<T>({
               onDrop={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
-                if (disabled) return;
+                if (disabled) {
+                  return;
+                }
                 const items = Array.from(event.dataTransfer.items);
-                if (items.length > 0) upload.onItemsDropped(items);
+                if (items.length > 0) {
+                  upload.onItemsDropped(items);
+                }
               }}
               slotAnchor={upload.summary ? 'Choose a different folder' : 'Choose a folder'}
               slotHeaderText={` containing the ${spec.label}, or drop it here.`}
@@ -101,7 +105,9 @@ export function BundleSourcePicker<T>({
                 onChange={(event) => {
                   const files = Array.from(event.target.files ?? []);
                   event.target.value = '';
-                  if (files.length > 0) upload.onFilesPicked(files);
+                  if (files.length > 0) {
+                    upload.onFilesPicked(files);
+                  }
                 }}
               />
             </UploadTrigger>

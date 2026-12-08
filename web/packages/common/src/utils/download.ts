@@ -35,7 +35,9 @@ export interface CsvOptions {
 
 /** Formats one CSV cell: nested values as JSON, quoted when it holds a comma, quote, or newline. */
 export const toCsvCell = (value: unknown, { formulaSafe = true }: CsvOptions = {}): string => {
-  if (value == null) return '';
+  if (value == null) {
+    return '';
+  }
   const text = typeof value === 'object' ? JSON.stringify(value, jsonReplacer) : String(value);
   // Only strings: a negative number is not a formula.
   const safe =
@@ -80,7 +82,9 @@ export const downloadPayload = (
   format: DownloadFormat
 ): boolean => {
   const content = SERIALIZERS[format](payload);
-  if (!hasResults(payload) || !content) return false;
+  if (!hasResults(payload) || !content) {
+    return false;
+  }
   triggerDownload(
     new Blob([content], { type: MIME_TYPES[format] }),
     `${toFileName(name)}.${format}`

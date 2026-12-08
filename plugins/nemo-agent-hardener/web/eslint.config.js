@@ -49,6 +49,7 @@ export default [
       'unused-imports/no-unused-imports': 'error',
       'unused-imports/no-unused-vars': 'error',
       'no-console': ['error', { allow: ['warn', 'error'] }],
+      curly: ['error', 'all'],
       'no-duplicate-imports': 'error',
       'no-only-tests/no-only-tests': 'error',
       'import/order': [

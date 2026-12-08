@@ -32,7 +32,9 @@ vi.mock('@studio/constants/environment', async (importOriginal) => {
 // Mock the ReportTraceModal component
 vi.mock('@studio/components/ReportTraceModal', () => ({
   ReportTraceModal: ({ open, onClose }: { open: boolean; onClose: () => void }) => {
-    if (!open) return null;
+    if (!open) {
+      return null;
+    }
     return (
       <div data-testid="report-trace-modal">
         <button onClick={onClose}>Close Modal</button>

@@ -39,12 +39,16 @@ const errorIcon = <CloseCircle className="size-4 shrink-0 text-status-error" ari
 const infoIcon = <InfoCircle className="size-4 shrink-0 text-status-info" aria-hidden />;
 
 const insightsIcon = (status: InsightsTriggerResult['status']) => {
-  if (status === 'started') return successIcon;
+  if (status === 'started') {
+    return successIcon;
+  }
   return status === 'not-enabled' ? infoIcon : errorIcon;
 };
 
 const insightsTitle = ({ agent, status, jobName }: InsightsTriggerResult) => {
-  if (status === 'started') return `${agent} — analysis queued${jobName ? ` (${jobName})` : ''}`;
+  if (status === 'started') {
+    return `${agent} — analysis queued${jobName ? ` (${jobName})` : ''}`;
+  }
   return status === 'not-enabled'
     ? `${agent} — analysis not enabled`
     : `${agent} — analysis failed`;

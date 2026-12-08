@@ -78,9 +78,13 @@ interface MetricValueCellProps {
 }
 
 const MetricValueCell: FC<MetricValueCellProps> = ({ value, extremes, format }) => {
-  if (value == null || !Number.isFinite(value)) return <Placeholder />;
+  if (value == null || !Number.isFinite(value)) {
+    return <Placeholder />;
+  }
   const extreme = value === extremes?.best ? 'best' : value === extremes?.worst ? 'worst' : null;
-  if (!extreme) return <Text>{format(value)}</Text>;
+  if (!extreme) {
+    return <Text>{format(value)}</Text>;
+  }
   return (
     <Text
       kind="body/bold/md"
@@ -175,7 +179,9 @@ export const ExperimentComparisonDataView: FC<ExperimentComparisonDataViewProps>
           size: 130,
           cell: ({ row }) => {
             const delta = scoreDelta(metric, row.original, baseline);
-            if (delta === undefined) return <Placeholder />;
+            if (delta === undefined) {
+              return <Placeholder />;
+            }
             const { text, tone } = describeDelta(delta, metric.direction);
             return <Text className={DELTA_TONE_CLASS[tone]}>{text}</Text>;
           },

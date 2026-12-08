@@ -52,7 +52,9 @@ export const IntakeTracesTable: FC<IntakeTracesTableProps> = (props) => {
   const [defaultStartedAtFilter] = useState(makeDefaultStartedAtFilter);
   const filtersSeeded = useSeededStartedAtFilter(defaultStartedAtFilter);
 
-  if (!filtersSeeded) return null;
+  if (!filtersSeeded) {
+    return null;
+  }
   return <SeededIntakeTracesTable {...props} defaultStartedAtFilter={defaultStartedAtFilter} />;
 };
 

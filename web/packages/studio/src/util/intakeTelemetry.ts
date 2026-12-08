@@ -36,13 +36,19 @@ export interface SessionTrajectory {
 }
 
 export const formatInteger = (value: number | null | undefined): string => {
-  if (value === null || value === undefined) return EMPTY_VALUE;
+  if (value === null || value === undefined) {
+    return EMPTY_VALUE;
+  }
   return value.toLocaleString();
 };
 
 export const formatCost = (value: number | null | undefined): string => {
-  if (value === null || value === undefined) return EMPTY_VALUE;
-  if (value === 0) return '$0.00';
+  if (value === null || value === undefined) {
+    return EMPTY_VALUE;
+  }
+  if (value === 0) {
+    return '$0.00';
+  }
   if (Math.abs(value) < 0.01) {
     return `$${value.toFixed(6).replace(/0+$/, '').replace(/\.$/, '')}`;
   }
@@ -50,10 +56,14 @@ export const formatCost = (value: number | null | undefined): string => {
 };
 
 export const getSpanDurationMs = (span: Span): number | undefined => {
-  if (!span.ended_at) return undefined;
+  if (!span.ended_at) {
+    return undefined;
+  }
   const startedAt = Date.parse(span.started_at);
   const endedAt = Date.parse(span.ended_at);
-  if (Number.isNaN(startedAt) || Number.isNaN(endedAt)) return undefined;
+  if (Number.isNaN(startedAt) || Number.isNaN(endedAt)) {
+    return undefined;
+  }
   return Math.max(endedAt - startedAt, 0);
 };
 
@@ -72,16 +82,24 @@ export const getSpanSubject = (span: Span): string => {
 };
 
 export const formatMaybe = (value: string | number | boolean | null | undefined): string => {
-  if (value === null || value === undefined || value === '') return EMPTY_VALUE;
-  if (typeof value === 'number') return formatInteger(value);
-  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  if (value === null || value === undefined || value === '') {
+    return EMPTY_VALUE;
+  }
+  if (typeof value === 'number') {
+    return formatInteger(value);
+  }
+  if (typeof value === 'boolean') {
+    return value ? 'Yes' : 'No';
+  }
   return value;
 };
 
 export const getEvaluationContextSummary = (
   context: SpanEvaluationContext | null | undefined
 ): string => {
-  if (!context) return EMPTY_VALUE;
+  if (!context) {
+    return EMPTY_VALUE;
+  }
   return (
     context.evaluation_name ||
     context.test_case_name ||
@@ -142,7 +160,9 @@ export const buildSpanHierarchyRows = (spans: Span[]): SpanTableRow[] => {
     depth: number,
     hierarchyStatus?: SpanTableRow['hierarchyStatus']
   ): void => {
-    if (visited.has(span.span_id)) return;
+    if (visited.has(span.span_id)) {
+      return;
+    }
     visited.add(span.span_id);
     rows.push({ ...span, hierarchyDepth: depth, hierarchyStatus });
     for (const child of childrenByParent.get(span.span_id) ?? []) {
@@ -202,7 +222,9 @@ export const buildSpanTree = (spans: Span[]): SpanTreeNode[] => {
     depth: number,
     hierarchyStatus?: SpanHierarchyStatus
   ): SpanTreeNode | undefined => {
-    if (visited.has(span.span_id)) return undefined;
+    if (visited.has(span.span_id)) {
+      return undefined;
+    }
     visited.add(span.span_id);
     const children = (childrenByParent.get(span.span_id) ?? [])
       .map((child) => build(child, depth + 1))
@@ -212,12 +234,20 @@ export const buildSpanTree = (spans: Span[]): SpanTreeNode[] => {
 
   const nodes: SpanTreeNode[] = [];
   const push = (node: SpanTreeNode | undefined): void => {
-    if (node) nodes.push(node);
+    if (node) {
+      nodes.push(node);
+    }
   };
 
-  for (const root of roots) push(build(root, 0));
-  for (const orphan of orphans) push(build(orphan, 0, 'parent_outside_page'));
-  for (const span of spans) push(build(span, 0, 'cycle_or_unreachable'));
+  for (const root of roots) {
+    push(build(root, 0));
+  }
+  for (const orphan of orphans) {
+    push(build(orphan, 0, 'parent_outside_page'));
+  }
+  for (const span of spans) {
+    push(build(span, 0, 'cycle_or_unreachable'));
+  }
 
   return nodes;
 };
@@ -233,9 +263,13 @@ export const getSpansDurationMs = (spans: Span[]): number | undefined => {
 
   for (const span of spans) {
     const startedAt = Date.parse(span.started_at);
-    if (!Number.isNaN(startedAt)) earliestStart = Math.min(earliestStart, startedAt);
+    if (!Number.isNaN(startedAt)) {
+      earliestStart = Math.min(earliestStart, startedAt);
+    }
     const endedAt = span.ended_at ? Date.parse(span.ended_at) : Number.NaN;
-    if (!Number.isNaN(endedAt)) latestEnd = Math.max(latestEnd, endedAt);
+    if (!Number.isNaN(endedAt)) {
+      latestEnd = Math.max(latestEnd, endedAt);
+    }
   }
 
   if (earliestStart === Number.POSITIVE_INFINITY || latestEnd === Number.NEGATIVE_INFINITY) {

@@ -107,13 +107,17 @@ export const useLatestAnalysisRun = (
   const requestedAt = job?.created_at;
 
   useEffect(() => {
-    if (!agent || !name || !status || !requestedAt) return;
+    if (!agent || !name || !status || !requestedAt) {
+      return;
+    }
 
     if (isActive) {
       watchedName.current = name;
       return;
     }
-    if (watchedName.current !== name) return;
+    if (watchedName.current !== name) {
+      return;
+    }
     watchedName.current = null;
 
     if (status === HelixJobStatus.completed) {

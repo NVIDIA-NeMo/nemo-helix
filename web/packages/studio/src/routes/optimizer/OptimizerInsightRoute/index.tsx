@@ -86,8 +86,11 @@ export const OptimizerInsightRoute: FC = () => {
   });
 
   const handleAction = (target: InsightStatus) => {
-    if (target === 'resolved') setResolving(insightKey);
-    else updateInsight({ workspace, insightId, data: { status: target } });
+    if (target === 'resolved') {
+      setResolving(insightKey);
+    } else {
+      updateInsight({ workspace, insightId, data: { status: target } });
+    }
   };
 
   // The Insights link depends on the insight's agent: wait for the load so it never points at a stale target.
@@ -95,7 +98,9 @@ export const OptimizerInsightRoute: FC = () => {
   const agentName = insight?.agent;
   const title = insight?.title ?? insightId;
   useEffect(() => {
-    if (isLoading) return;
+    if (isLoading) {
+      return;
+    }
     setBreadcrumbs([
       { href: getOptimizerRoute(workspace, { agentName }), slotLabel: 'Insights' },
       { slotLabel: title },
@@ -136,7 +141,9 @@ export const OptimizerInsightRoute: FC = () => {
 
   const saveResolution = (name?: string, note?: string) => {
     const data: UpdateInsightRequest = {};
-    if (!editingResolution) data.status = 'resolved';
+    if (!editingResolution) {
+      data.status = 'resolved';
+    }
     // Omit the unchanged name so a note edit cannot rebind a recreated evaluation.
     if (name !== (insight.resolved_by_evaluation ?? undefined)) {
       data.resolved_by_evaluation = name ?? null;

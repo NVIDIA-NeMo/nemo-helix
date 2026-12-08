@@ -35,7 +35,9 @@ export const RangeBandTooltip: FC<Props> = ({
   formatValue,
 }) => {
   const row = payload?.[0]?.payload as Record<string, unknown> | undefined;
-  if (!active || !row) return null;
+  if (!active || !row) {
+    return null;
+  }
 
   const entries = series
     .map((entry) => ({
@@ -49,7 +51,9 @@ export const RangeBandTooltip: FC<Props> = ({
     }))
     .filter((entry) => entry.center !== null || (entry.lower !== null && entry.upper !== null));
 
-  if (entries.length === 0) return null;
+  if (entries.length === 0) {
+    return null;
+  }
 
   return (
     <ChartTooltipSurface

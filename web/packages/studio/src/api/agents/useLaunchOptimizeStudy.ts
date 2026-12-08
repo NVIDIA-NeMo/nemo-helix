@@ -90,13 +90,19 @@ export const deleteStudioBundleFileset = async (
   job: RunStrategyJob
 ): Promise<void> => {
   const filesetName = studioBundleFileset(job);
-  if (!filesetName || !runsFromFileset(job, workspace, filesetName)) return;
+  if (!filesetName || !runsFromFileset(job, workspace, filesetName)) {
+    return;
+  }
 
   try {
-    if (!isStagedBundle(await filesRetrieveFileset(workspace, filesetName))) return;
+    if (!isStagedBundle(await filesRetrieveFileset(workspace, filesetName))) {
+      return;
+    }
     await filesDeleteFileset(workspace, filesetName);
   } catch (error) {
-    if (isNotFoundError(error)) return;
+    if (isNotFoundError(error)) {
+      return;
+    }
     throw new Error(
       `Could not delete the bundle fileset "${filesetName}" for this study, so the study was kept. ` +
         'Try deleting it again, or remove the fileset from Files.',
@@ -134,7 +140,9 @@ export const launchOptimizeStudy = async (
 ): Promise<RunStrategyJob> => {
   const { workspace, agentName } = params;
   // No ownership marker: the fileset is the user's, so deleting the study must leave it alone.
-  if (params.fileset !== undefined) return createStudy(params, params.fileset);
+  if (params.fileset !== undefined) {
+    return createStudy(params, params.fileset);
+  }
 
   const filesetName = optimizeBundleFilesetName(agentName);
 

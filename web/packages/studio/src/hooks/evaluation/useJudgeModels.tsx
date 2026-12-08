@@ -40,7 +40,9 @@ export const useJudgeModels = ({ enabled, search }: { enabled?: boolean; search?
         }) as unknown as ModelsListModelsParams['filter'],
       }),
     getNextPageParam: (lastPage: ModelEntitysPage) => {
-      if (!lastPage.pagination) return undefined;
+      if (!lastPage.pagination) {
+        return undefined;
+      }
       const { page, total_pages } = lastPage.pagination;
       return page < total_pages ? page + 1 : undefined;
     },

@@ -19,7 +19,9 @@ import type { ReactNode } from 'react';
 import { Link } from 'react-router';
 
 export const ToolCallSummary = ({ toolCalls }: { toolCalls: string[] }) => {
-  if (!toolCalls.length) return null;
+  if (!toolCalls.length) {
+    return null;
+  }
 
   return (
     <Flex className="min-w-0 text-secondary" align="center" gap="density-xs">
@@ -44,7 +46,9 @@ export const ArtifactChip = ({ children }: { children: ReactNode }) => {
 };
 
 export const ArtifactRow = ({ label, value }: { label: string; value?: string }) => {
-  if (!value) return null;
+  if (!value) {
+    return null;
+  }
 
   return (
     <Flex align="center" gap="density-xs" className="min-w-0 flex-wrap">
@@ -66,7 +70,9 @@ export const ArtifactSection = ({ children, title }: { children: ReactNode; titl
 );
 
 export const FileArtifacts = ({ files }: { files: AssistantChatFileArtifact[] }) => {
-  if (!files.length) return null;
+  if (!files.length) {
+    return null;
+  }
 
   return (
     <ArtifactSection title="Files">
@@ -96,7 +102,9 @@ export const FileArtifacts = ({ files }: { files: AssistantChatFileArtifact[] })
 export const LinkArtifacts = ({ links }: { links: AssistantChatLinkArtifact[] }) => {
   const workspace = useWorkspaceFromPathIfExists();
 
-  if (!links.length) return null;
+  if (!links.length) {
+    return null;
+  }
 
   return (
     <ArtifactSection title="Studio links">
@@ -130,8 +138,12 @@ const getJobArtifactHref = (
   job: AssistantChatJobArtifact,
   workspace: string | undefined
 ): string | undefined => {
-  if (job.href) return job.href;
-  if (!workspace) return undefined;
+  if (job.href) {
+    return job.href;
+  }
+  if (!workspace) {
+    return undefined;
+  }
 
   return getJobProgressDetailRoute({
     jobName: job.name,
@@ -151,7 +163,9 @@ export const JobArtifacts = ({
   const currentWorkspace = useWorkspaceFromPathIfExists();
   const workspace = currentWorkspace ?? artifactWorkspace;
 
-  if (!jobs.length) return null;
+  if (!jobs.length) {
+    return null;
+  }
 
   return (
     <ArtifactSection title="Jobs">
@@ -185,7 +199,9 @@ export const SelectionArtifacts = ({
 }: {
   selections: AssistantChatSelectionArtifact[];
 }) => {
-  if (!selections.length) return null;
+  if (!selections.length) {
+    return null;
+  }
 
   return (
     <ArtifactSection title="Selections">
@@ -199,7 +215,9 @@ export const SelectionArtifacts = ({
 };
 
 export const ToolArtifacts = ({ tools }: { tools: string[] }) => {
-  if (!tools.length) return null;
+  if (!tools.length) {
+    return null;
+  }
 
   return (
     <ArtifactSection title="Tools">

@@ -129,7 +129,9 @@ export const describeChatError: DescribeChatError = (message) => {
     };
   }
   const upstreamStatus = UPSTREAM_STATUS.exec(message)?.[1];
-  if (upstreamStatus) return describeUpstreamStatus(Number(upstreamStatus), message);
+  if (upstreamStatus) {
+    return describeUpstreamStatus(Number(upstreamStatus), message);
+  }
   return undefined;
 };
 

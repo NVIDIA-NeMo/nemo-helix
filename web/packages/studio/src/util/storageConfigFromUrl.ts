@@ -83,8 +83,11 @@ export function parseHuggingFaceUrl(url: URL): {
   }
   const repoId = `${org}/${repo}`;
   let repoType: 'dataset' | 'model' | 'space' = 'model';
-  if (path.startsWith('/datasets/')) repoType = 'dataset';
-  else if (path.startsWith('/spaces/')) repoType = 'space';
+  if (path.startsWith('/datasets/')) {
+    repoType = 'dataset';
+  } else if (path.startsWith('/spaces/')) {
+    repoType = 'space';
+  }
   return { repoId, repoType };
 }
 

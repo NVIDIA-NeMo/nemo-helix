@@ -60,7 +60,9 @@ describe('validateGeneratedJobRequest', () => {
     const result = validateGeneratedJobRequest(jobRequest(), MODEL_GROUPS);
 
     expect(result.status).toBe('valid');
-    if (result.status !== 'valid') return;
+    if (result.status !== 'valid') {
+      return;
+    }
     expect(result.seed.columns.map((column) => column.name)).toEqual(['topic', 'question']);
     expect(result.seed.models).toEqual([
       expect.objectContaining({
@@ -84,7 +86,9 @@ describe('validateGeneratedJobRequest', () => {
     });
 
     expect(result.status).toBe('valid');
-    if (result.status !== 'valid') return;
+    if (result.status !== 'valid') {
+      return;
+    }
     expect(result.seed.models).toEqual([
       expect.objectContaining({
         alias: 'gen',
@@ -103,7 +107,9 @@ describe('validateGeneratedJobRequest', () => {
     });
 
     expect(result.status).toBe('valid');
-    if (result.status !== 'valid') return;
+    if (result.status !== 'valid') {
+      return;
+    }
     expect(result.seed.models[0]).toEqual(
       expect.objectContaining({ model: 'default/some-other-model', provider: 'default/nim' })
     );
@@ -125,7 +131,9 @@ describe('validateGeneratedJobRequest', () => {
     const result = validateGeneratedJobRequest(jobRequest(), []);
 
     expect(result.status).toBe('valid');
-    if (result.status !== 'valid') return;
+    if (result.status !== 'valid') {
+      return;
+    }
     expect(result.seed.models[0].model).toBe('gpt-4o');
     expect(result.warnings).toEqual([]);
   });
@@ -146,7 +154,9 @@ describe('validateGeneratedJobRequest', () => {
     );
 
     expect(result.status).toBe('invalid');
-    if (result.status !== 'invalid') return;
+    if (result.status !== 'invalid') {
+      return;
+    }
     expect(result.errors).toContain(ERROR_NO_LOADABLE_COLUMNS);
   });
 
@@ -158,7 +168,9 @@ describe('validateGeneratedJobRequest', () => {
     );
 
     expect(result.status).toBe('valid');
-    if (result.status !== 'valid') return;
+    if (result.status !== 'valid') {
+      return;
+    }
     expect(result.jobRequest.spec.config.model_configs?.map((config) => config.alias)).toEqual([
       'other',
       'gen',
@@ -174,7 +186,9 @@ describe('validateGeneratedJobRequest', () => {
     );
 
     expect(result.status).toBe('invalid');
-    if (result.status !== 'invalid') return;
+    if (result.status !== 'invalid') {
+      return;
+    }
     expect(result.errors).toContain('question: Prompt is required.');
   });
 
@@ -199,7 +213,9 @@ describe('validateGeneratedJobRequest', () => {
     const result = validateGeneratedJobRequest(request, MODEL_GROUPS);
 
     expect(result.status).toBe('valid');
-    if (result.status !== 'valid') return;
+    if (result.status !== 'valid') {
+      return;
+    }
     expect(result.seed.rows).toBe('100');
     expect(result.warnings).toContain(
       'Record count was not a positive whole number — defaulted to 100.'

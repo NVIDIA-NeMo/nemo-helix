@@ -180,7 +180,9 @@ export const useGymEnvironmentManifest = ({
     enabled: enabled && !!manifestFile,
     queryKey: ['gym-environment-manifest', workspace, filesetName, manifestFile?.path ?? ''],
     queryFn: async () => {
-      if (!manifestFile) return null;
+      if (!manifestFile) {
+        return null;
+      }
       return queryClient.ensureQueryData(
         datasetFileContentQueryOptions({ workspace, name: filesetName, path: manifestFile.path })
       );
@@ -194,7 +196,9 @@ export const useGymEnvironmentManifest = ({
     manifest: GymEnvironmentManifest | null;
     manifestIssues: string[];
   } => {
-    if (!manifestFile || fileContent == null) return { manifest: null, manifestIssues: [] };
+    if (!manifestFile || fileContent == null) {
+      return { manifest: null, manifestIssues: [] };
+    }
     // The manifest may sit one directory deep (upload prefix). The backend treats its
     // directory as `env_root` and resolves config_paths and wheels/ against it, so
     // strip the prefix once and run every layout check on package-relative paths.

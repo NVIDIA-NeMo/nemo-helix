@@ -121,7 +121,9 @@ function getDeploymentConfigModelRef(config: ModelDeploymentConfig): ModelRef | 
 
   const modelName = config.model_spec?.model_name?.trim();
   const modelNamespace = config.model_spec?.model_namespace?.trim();
-  if (!modelNamespace || !modelName) return null;
+  if (!modelNamespace || !modelName) {
+    return null;
+  }
 
   return {
     workspace: modelNamespace,
@@ -144,10 +146,14 @@ async function readHuggingFaceCleanupPlan(
   try {
     const cfg = await modelsGetLatestDeploymentConfig(workspace, configName);
     const modelRef = getDeploymentConfigModelRef(cfg);
-    if (!modelRef || modelRef.workspace !== workspace) return null;
+    if (!modelRef || modelRef.workspace !== workspace) {
+      return null;
+    }
 
     const model = await modelsGetModel(modelRef.workspace, modelRef.name);
-    if (!isStudioHuggingFaceSourceModel(model)) return null;
+    if (!isStudioHuggingFaceSourceModel(model)) {
+      return null;
+    }
 
     return {
       modelName: modelRef.name,

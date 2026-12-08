@@ -18,7 +18,9 @@ export const PinnedRevision: FC<PinnedRevisionProps> = ({
   latestRevision,
   hasNewerRevision,
 }) => {
-  if (!pinnedDigest) return <Text className="text-subtle">latest</Text>;
+  if (!pinnedDigest) {
+    return <Text className="text-subtle">latest</Text>;
+  }
   return (
     <Flex align="center" gap="density-sm">
       {pinnedRevision ? (

@@ -14,7 +14,9 @@ export interface SchemaBlockProps {
 }
 
 export const SchemaBlock: FC<SchemaBlockProps> = ({ schemaShape }) => {
-  if (!schemaShape) return null;
+  if (!schemaShape) {
+    return null;
+  }
   return (
     <Stack gap="density-sm">
       <Text kind="label/bold/sm">Schema</Text>

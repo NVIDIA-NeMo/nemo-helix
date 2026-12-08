@@ -37,13 +37,23 @@ export function inferJsonSchema(value: unknown, opts?: InferOptions): JsonSchema
 
 function inferValue(value: unknown, depth: number, maxDepth: number): JsonSchema {
   if (depth >= maxDepth) {
-    if (Array.isArray(value)) return { type: 'array', items: {} };
-    if (isPlainObject(value)) return { type: 'object' };
+    if (Array.isArray(value)) {
+      return { type: 'array', items: {} };
+    }
+    if (isPlainObject(value)) {
+      return { type: 'object' };
+    }
     return {};
   }
-  if (value === null || value === undefined) return {};
-  if (typeof value === 'string') return { type: 'string' };
-  if (typeof value === 'boolean') return { type: 'boolean' };
+  if (value === null || value === undefined) {
+    return {};
+  }
+  if (typeof value === 'string') {
+    return { type: 'string' };
+  }
+  if (typeof value === 'boolean') {
+    return { type: 'boolean' };
+  }
   if (typeof value === 'number') {
     return { type: Number.isInteger(value) ? 'integer' : 'number' };
   }
@@ -61,7 +71,9 @@ function inferValue(value: unknown, depth: number, maxDepth: number): JsonSchema
 }
 
 function inferArrayItems(arr: unknown[], depth: number, maxDepth: number): JsonSchema {
-  if (arr.length === 0) return {};
+  if (arr.length === 0) {
+    return {};
+  }
   const types = arr.map(getPrimitiveType);
   const first = types[0];
   if (first !== null && types.every((t) => t === first)) {
@@ -81,9 +93,17 @@ function inferArrayItems(arr: unknown[], depth: number, maxDepth: number): JsonS
 }
 
 function getPrimitiveType(value: unknown): 'string' | 'boolean' | 'integer' | 'number' | null {
-  if (value === null || value === undefined) return null;
-  if (typeof value === 'string') return 'string';
-  if (typeof value === 'boolean') return 'boolean';
-  if (typeof value === 'number') return Number.isInteger(value) ? 'integer' : 'number';
+  if (value === null || value === undefined) {
+    return null;
+  }
+  if (typeof value === 'string') {
+    return 'string';
+  }
+  if (typeof value === 'boolean') {
+    return 'boolean';
+  }
+  if (typeof value === 'number') {
+    return Number.isInteger(value) ? 'integer' : 'number';
+  }
   return null;
 }

@@ -34,7 +34,9 @@ export const ControlledJsonInput = ({
   useEffect(() => {
     const trimmed = textRef.current.trim();
     if (!trimmed) {
-      if (value != null) setText(JSON.stringify(value, null, 2));
+      if (value != null) {
+        setText(JSON.stringify(value, null, 2));
+      }
       return;
     }
     let current: unknown;

@@ -51,7 +51,9 @@ export const ComparePlayground: FC<ComparePlaygroundProps> = ({
 
   const handleRunningChange = useCallback((id: number, running: boolean) => {
     setRunningById((prev) => {
-      if (prev.get(id) === running) return prev;
+      if (prev.get(id) === running) {
+        return prev;
+      }
       const next = new Map(prev);
       next.set(id, running);
       return next;
@@ -60,7 +62,9 @@ export const ComparePlayground: FC<ComparePlaygroundProps> = ({
 
   const handleEmptyChange = useCallback((id: number, empty: boolean) => {
     setEmptyById((prev) => {
-      if (prev.get(id) === empty) return prev;
+      if (prev.get(id) === empty) {
+        return prev;
+      }
       const next = new Map(prev);
       next.set(id, empty);
       return next;

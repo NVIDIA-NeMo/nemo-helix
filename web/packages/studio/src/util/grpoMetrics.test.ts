@@ -16,7 +16,9 @@ const details = (metrics: Record<string, unknown>): CustomizationStatusDetailsWi
 
 const diagnostic = (id: string) => {
   const found = GRPO_DIAGNOSTICS.find((entry) => entry.id === id);
-  if (!found) throw new Error(`No diagnostic named ${id}`);
+  if (!found) {
+    throw new Error(`No diagnostic named ${id}`);
+  }
   return found;
 };
 

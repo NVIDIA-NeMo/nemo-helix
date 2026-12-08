@@ -32,7 +32,9 @@ export type LiveTestState =
 
 const statusOf = (error: unknown): number | undefined => {
   const status = asRecord(error)?.status;
-  if (typeof status === 'number') return status;
+  if (typeof status === 'number') {
+    return status;
+  }
   const responseStatus = asRecord(asRecord(error)?.response)?.status;
   return typeof responseStatus === 'number' ? responseStatus : undefined;
 };
@@ -50,14 +52,18 @@ const detailOf = (error: unknown): string | undefined => {
         .filter((msg): msg is string => typeof msg === 'string')
         .join('; ')
     : raw;
-  if (typeof candidate !== 'string' || !candidate.trim()) return undefined;
+  if (typeof candidate !== 'string' || !candidate.trim()) {
+    return undefined;
+  }
   return candidate;
 };
 
 const describeFailure = (error: unknown): string => {
   const status = statusOf(error);
   const detail = detailOf(error);
-  if (status) return `The live test failed (${status}).${detail ? ` ${detail}` : ''}`;
+  if (status) {
+    return `The live test failed (${status}).${detail ? ` ${detail}` : ''}`;
+  }
   return `Could not reach the evaluator.${detail ? ` ${detail}` : ''}`;
 };
 
@@ -70,7 +76,9 @@ const rubricLabel = (
 ): string | undefined => {
   const scoreName = name.split('.').pop();
   const score = values.body.scores.find((entry) => entry.name === scoreName);
-  if (score?.scoreType !== 'rubric') return undefined;
+  if (score?.scoreType !== 'rubric') {
+    return undefined;
+  }
   return score.rubric.find((item) => item.value === value)?.label;
 };
 
@@ -136,7 +144,9 @@ export function useLiveTest() {
           request,
           controller.signal
         );
-        if (superseded()) return;
+        if (superseded()) {
+          return;
+        }
         setState({
           status: 'done',
           result: {
@@ -153,7 +163,9 @@ export function useLiveTest() {
           },
         });
       } catch (error) {
-        if (superseded()) return;
+        if (superseded()) {
+          return;
+        }
         setState({ status: 'error', message: describeFailure(error) });
       }
     },

@@ -54,7 +54,9 @@ const trackedRevisionOf = (tracked: string | undefined, revision: string): strin
 export const agentSpecSource = (
   fileset: FilesetOutput | undefined
 ): AgentSpecSource | undefined => {
-  if (!fileset) return undefined;
+  if (!fileset) {
+    return undefined;
+  }
 
   // The service pins revision to a resolved commit before it stores the fileset, so it is
   // only optional in the generated type because the model carries a default.

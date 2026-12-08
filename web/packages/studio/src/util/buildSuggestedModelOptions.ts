@@ -7,7 +7,9 @@ const EXCLUDED_TERMS = ['llama', 'safety', 'safeguard', 'embed', 'vl', 'reward',
 
 const isSuggested = (name: string): boolean => {
   const lower = name.toLowerCase();
-  if (EXCLUDED_TERMS.some((term) => lower.includes(term))) return false;
+  if (EXCLUDED_TERMS.some((term) => lower.includes(term))) {
+    return false;
+  }
   return lower.includes('nvidia') && lower.includes('nemotron');
 };
 
@@ -40,7 +42,9 @@ export const buildSuggestedModelOptions = (models: ModelListEntry[]): SelectItem
     .filter((m) => isLlmCandidate(m.name))
     .map((m) => ({ value: m.name, label: m.name }))
     .filter((o) => {
-      if (seenValues.has(o.value)) return false;
+      if (seenValues.has(o.value)) {
+        return false;
+      }
       seenValues.add(o.value);
       return true;
     });

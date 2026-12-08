@@ -64,7 +64,9 @@ export function useFilesetsTable({
   // filters already in the URL. A later deliberate "uncheck all" is not re-seeded.
   const seededDefaults = useRef(false);
   useEffect(() => {
-    if (!enablePurposeFilter || seededDefaults.current) return;
+    if (!enablePurposeFilter || seededDefaults.current) {
+      return;
+    }
     seededDefaults.current = true;
     const current = dataViewState.columnFiltering.state;
     if (!current.some((f) => f.id === 'purpose')) {
@@ -163,7 +165,9 @@ export function useFilesetsTable({
   const prevSelectionRef = useRef(dataViewState.rowSelection.state);
   useEffect(() => {
     const selection = dataViewState.rowSelection.state;
-    if (selection === prevSelectionRef.current) return;
+    if (selection === prevSelectionRef.current) {
+      return;
+    }
     prevSelectionRef.current = selection;
 
     // For single selection, keep only the most recently selected row
@@ -174,7 +178,9 @@ export function useFilesetsTable({
       return; // The set above will re-trigger this effect with the corrected state
     }
 
-    if (!onDatasetsSelected) return;
+    if (!onDatasetsSelected) {
+      return;
+    }
 
     const selectedDatasets = datasets.filter((d) => selection[d.id]);
     onDatasetsSelected(selectedDatasets);
@@ -222,7 +228,9 @@ export function useFilesetsTable({
 
   const handleDeleteDataset = async () => {
     try {
-      if (!modalDataset?.workspace || !modalDataset?.name) return false;
+      if (!modalDataset?.workspace || !modalDataset?.name) {
+        return false;
+      }
       await deleteDataset({
         workspace: modalDataset.workspace,
         name: modalDataset.name,

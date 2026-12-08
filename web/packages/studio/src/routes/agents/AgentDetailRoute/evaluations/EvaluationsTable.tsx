@@ -72,20 +72,26 @@ const totalTokens = ({ evaluation, job }: AgentEvalTableRow): number | undefined
   evaluation?.tokens?.sum ?? job?.totalTokens;
 
 const meanTokens = ({ evaluation, job }: AgentEvalTableRow): number | undefined => {
-  if (evaluation?.tokens?.mean != null) return evaluation.tokens.mean;
+  if (evaluation?.tokens?.mean != null) {
+    return evaluation.tokens.mean;
+  }
   const cases = job?.outcome?.total;
   return job?.totalTokens != null && cases ? job.totalTokens / cases : undefined;
 };
 
 const preferredJob = (a: EvalJobRow, b: EvalJobRow): EvalJobRow => {
-  if (isTerminalJob(a) !== isTerminalJob(b)) return isTerminalJob(a) ? b : a;
+  if (isTerminalJob(a) !== isTerminalJob(b)) {
+    return isTerminalJob(a) ? b : a;
+  }
   return timestampMs(b.created_at) >= timestampMs(a.created_at) ? b : a;
 };
 
 const mergeRows = (evaluations: AgentEvaluationRow[], jobs: EvalJobRow[]): AgentEvalTableRow[] => {
   const jobByEvaluation: Record<string, EvalJobRow> = {};
   for (const job of jobs) {
-    if (!job.evaluationName) continue;
+    if (!job.evaluationName) {
+      continue;
+    }
     const claimed = jobByEvaluation[job.evaluationName];
     jobByEvaluation[job.evaluationName] = claimed ? preferredJob(claimed, job) : job;
   }
@@ -97,7 +103,9 @@ const mergeRows = (evaluations: AgentEvaluationRow[], jobs: EvalJobRow[]): Agent
     job: jobByEvaluation[evaluation.name] ?? null,
   }));
   for (const job of jobs) {
-    if (job.evaluationName && published.has(job.evaluationName)) continue;
+    if (job.evaluationName && published.has(job.evaluationName)) {
+      continue;
+    }
     rows.push({ id: `job:${job.id}`, evaluation: null, job });
   }
 
@@ -218,7 +226,9 @@ export const EvaluationsTable: FC<EvaluationsTableProps> = ({
           cell: ({ row }) => {
             const { evaluation } = row.original;
             const name = evaluation ? primaryExperimentName(evaluation) : undefined;
-            if (!name) return <Text>—</Text>;
+            if (!name) {
+              return <Text>—</Text>;
+            }
             return (
               <Link
                 to={getExperimentDetailRoute(workspace, name)}
@@ -265,7 +275,9 @@ export const EvaluationsTable: FC<EvaluationsTableProps> = ({
           cell: ({ row }) => {
             const { evaluation } = row.original;
             const scores = evaluation ? evaluatorScores(evaluation) : [];
-            if (scores.length === 0) return <Text>—</Text>;
+            if (scores.length === 0) {
+              return <Text>—</Text>;
+            }
             // The cell is a fixed height, so past a couple of chips the rest would be clipped
             // without a trace. Fold the remainder into one chip whose tooltip lists them; the
             // full comparison lives on the experiment page.
@@ -358,7 +370,9 @@ export const EvaluationsTable: FC<EvaluationsTableProps> = ({
           header: 'Job',
           cell: ({ row }) => {
             const { job } = row.original;
-            if (!job) return <Text>—</Text>;
+            if (!job) {
+              return <Text>—</Text>;
+            }
             return (
               <Link
                 to={getWorkspaceJobDetailRoute(workspace, job.name)}
@@ -411,7 +425,9 @@ export const EvaluationsTable: FC<EvaluationsTableProps> = ({
         makeColumns={makeColumns}
         onRowClick={(row, _index, event) => {
           const destination = destinationFor(row);
-          if (destination) openRow(event, destination);
+          if (destination) {
+            openRow(event, destination);
+          }
         }}
         renderBulkActions={({ selectedRows }) => (
           <Button

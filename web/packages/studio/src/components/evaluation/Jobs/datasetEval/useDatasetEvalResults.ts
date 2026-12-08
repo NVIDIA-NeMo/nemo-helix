@@ -18,7 +18,9 @@ const parseRowScores = (text: string): DatasetEvalRow[] =>
 
 const downloadText = async (url: string, label: string): Promise<string> => {
   const response = await platformFetch(url);
-  if (!response.ok) throw new Error(`Failed to download ${label}: ${response.statusText}`);
+  if (!response.ok) {
+    throw new Error(`Failed to download ${label}: ${response.statusText}`);
+  }
   return response.text();
 };
 

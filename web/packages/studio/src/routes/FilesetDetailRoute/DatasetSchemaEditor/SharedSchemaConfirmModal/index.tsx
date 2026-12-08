@@ -24,7 +24,9 @@ export const SharedSchemaConfirmModal: FC<SharedSchemaConfirmModalProps> = ({
   <Modal
     open={open}
     onOpenChange={(next) => {
-      if (!next && !isPending) onCancel();
+      if (!next && !isPending) {
+        onCancel();
+      }
     }}
     slotHeading="Schema is shared"
     slotFooter={

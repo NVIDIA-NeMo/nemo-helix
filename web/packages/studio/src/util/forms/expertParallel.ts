@@ -16,7 +16,9 @@ export const validExpertParallelSizes = (
   const dpCp = Math.floor(totalGpus(p) / modelParallel) * cp;
   const sizes: number[] = [];
   for (let ep = 2; ep <= dpCp; ep++) {
-    if (dpCp % ep === 0 && numExperts % ep === 0) sizes.push(ep);
+    if (dpCp % ep === 0 && numExperts % ep === 0) {
+      sizes.push(ep);
+    }
   }
   return sizes;
 };
@@ -33,9 +35,13 @@ export const expertParallelWarning = (
   p: AutomodelParallelismSpec
 ): string | undefined => {
   const numExperts = spec?.moe_config?.num_experts;
-  if (!numExperts || numExperts <= 1 || totalGpus(p) <= 1) return undefined;
+  if (!numExperts || numExperts <= 1 || totalGpus(p) <= 1) {
+    return undefined;
+  }
   const needs = 'Mixture-of-Experts models usually need';
-  if ((p.tensor_parallel_size ?? 1) > 1) return `${needs} Tensor Parallel Size set to 1.`;
+  if ((p.tensor_parallel_size ?? 1) > 1) {
+    return `${needs} Tensor Parallel Size set to 1.`;
+  }
   const sizes = validExpertParallelSizes(numExperts, p);
   if (sizes.length === 0) {
     return `${needs} expert parallelism on more than one GPU, but no expert parallel size fits ${totalGpus(p)} GPUs and ${numExperts} experts.`;
@@ -54,9 +60,13 @@ export const suggestedExpertParallelSize = (
 ): number | null | undefined => {
   const numExperts = spec?.moe_config?.num_experts;
   const ep = p.expert_parallel_size;
-  if (!numExperts || !isNemotronHMoe(spec)) return undefined;
+  if (!numExperts || !isNemotronHMoe(spec)) {
+    return undefined;
+  }
   const sizes = totalGpus(p) > 1 ? validExpertParallelSizes(numExperts, p) : [];
-  if (sizes.length === 0) return ep === undefined ? undefined : null;
+  if (sizes.length === 0) {
+    return ep === undefined ? undefined : null;
+  }
   return sizes.includes(ep ?? 0) ? undefined : sizes.at(-1);
 };
 
@@ -65,8 +75,12 @@ export const expertParallelSizeOnModelChange = (
   spec: ModelEntity['spec'],
   p: AutomodelParallelismSpec
 ): number | null | undefined => {
-  if (!spec) return undefined;
+  if (!spec) {
+    return undefined;
+  }
   const size = suggestedExpertParallelSize(spec, p);
-  if (size !== undefined || isNemotronHMoe(spec)) return size;
+  if (size !== undefined || isNemotronHMoe(spec)) {
+    return size;
+  }
   return p.expert_parallel_size === undefined ? undefined : null;
 };

@@ -39,11 +39,15 @@ const fixedColumnLabels = (): Label[] =>
         .split(/(?=<Controlled)/)
         .flatMap((chunk): Label[] => {
           const label = chunk.match(/slotLabel:\s*'((?:[^'\\]|\\.)*)'/)?.[1];
-          if (!label) return [];
-          if (chunk.startsWith('<ControlledSliderWithTextInput'))
+          if (!label) {
+            return [];
+          }
+          if (chunk.startsWith('<ControlledSliderWithTextInput')) {
             return [{ file, label, kind: 'slider' as const }];
-          if (chunk.includes("labelPosition: 'left'"))
+          }
+          if (chunk.includes("labelPosition: 'left'")) {
             return [{ file, label, kind: 'switch' as const }];
+          }
           return [];
         })
     );

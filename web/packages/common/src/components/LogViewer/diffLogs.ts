@@ -21,16 +21,24 @@ export function diffLogs(
   prev: readonly HelixJobLog[],
   next: readonly HelixJobLog[]
 ): LogsDiff | null {
-  if (prev.length === 0) return { dropped: 0, added: next.slice() };
+  if (prev.length === 0) {
+    return { dropped: 0, added: next.slice() };
+  }
 
   // Lines repeat in logs, so the first match of next[0] isn't enough: the rest of prev
   // has to line up with next too. Trying the smallest drop first keeps the most content.
   for (let dropped = 0; dropped < prev.length; dropped++) {
     const shared = prev.length - dropped;
-    if (shared > next.length) continue;
+    if (shared > next.length) {
+      continue;
+    }
     // Checking both ends of the overlap first rules out most candidates cheaply.
-    if (!isSameEntry(prev[dropped], next[0])) continue;
-    if (!isSameEntry(prev[prev.length - 1], next[shared - 1])) continue;
+    if (!isSameEntry(prev[dropped], next[0])) {
+      continue;
+    }
+    if (!isSameEntry(prev[prev.length - 1], next[shared - 1])) {
+      continue;
+    }
 
     let matches = true;
     for (let i = 1; i < shared - 1; i++) {
@@ -39,7 +47,9 @@ export function diffLogs(
         break;
       }
     }
-    if (matches) return { dropped, added: next.slice(shared) };
+    if (matches) {
+      return { dropped, added: next.slice(shared) };
+    }
   }
 
   return null;

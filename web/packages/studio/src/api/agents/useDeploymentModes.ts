@@ -28,7 +28,9 @@ export const toDeploymentModes = (
   data: DeploymentModeList | undefined,
   isError: boolean
 ): DeploymentModes => {
-  if (!data) return isError ? { status: 'unknown' } : { status: 'loading' };
+  if (!data) {
+    return isError ? { status: 'unknown' } : { status: 'loading' };
+  }
   const enabled = data.data.filter((mode) => mode.enabled);
   return {
     status: 'ready',

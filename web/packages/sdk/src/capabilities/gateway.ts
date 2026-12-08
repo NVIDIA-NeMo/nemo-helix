@@ -15,8 +15,12 @@ const ok = (payload: unknown) => ({ content: JSON.stringify(payload) });
 const err = (message: string) => ({ content: message, isError: true });
 
 const stringifyResult = (value: unknown): string => {
-  if (value === undefined) return 'OK (no content)';
-  if (typeof value === 'string') return value;
+  if (value === undefined) {
+    return 'OK (no content)';
+  }
+  if (typeof value === 'string') {
+    return value;
+  }
   return JSON.stringify(value);
 };
 
@@ -81,9 +85,13 @@ export const createGateway = (capabilities: readonly CapabilityMeta[]): Capabili
     readOnly: true,
     requiresConfirmation: false,
     execute: async (args) => {
-      if (!isRecord(args)) return err('Invalid arguments: expected an object.');
+      if (!isRecord(args)) {
+        return err('Invalid arguments: expected an object.');
+      }
       const query = asString(args.query);
-      if (!query) return err('Invalid arguments: "query" is required.');
+      if (!query) {
+        return err('Invalid arguments: "query" is required.');
+      }
       const results = searchCapabilities(capabilities, query, {
         limit:
           typeof args.limit === 'number' && args.limit >= 1 ? Math.floor(args.limit) : undefined,
@@ -102,11 +110,17 @@ export const createGateway = (capabilities: readonly CapabilityMeta[]): Capabili
     readOnly: true,
     requiresConfirmation: false,
     execute: async (args) => {
-      if (!isRecord(args)) return err('Invalid arguments: expected an object.');
+      if (!isRecord(args)) {
+        return err('Invalid arguments: expected an object.');
+      }
       const name = asString(args.name);
-      if (!name) return err('Invalid arguments: "name" is required.');
+      if (!name) {
+        return err('Invalid arguments: "name" is required.');
+      }
       const meta = resolve(name);
-      if (!meta) return err(`Unknown operation "${name}". Use search_capabilities to find one.`);
+      if (!meta) {
+        return err(`Unknown operation "${name}". Use search_capabilities to find one.`);
+      }
       return ok({
         name: meta.name,
         service: meta.service,
@@ -121,11 +135,17 @@ export const createGateway = (capabilities: readonly CapabilityMeta[]): Capabili
   };
 
   const runOperation = async (args: unknown, ctx: CapabilityContext, mode: 'read' | 'run') => {
-    if (!isRecord(args)) return err('Invalid arguments: expected an object.');
+    if (!isRecord(args)) {
+      return err('Invalid arguments: expected an object.');
+    }
     const name = asString(args.name);
-    if (!name) return err('Invalid arguments: "name" is required.');
+    if (!name) {
+      return err('Invalid arguments: "name" is required.');
+    }
     const meta = resolve(name);
-    if (!meta) return err(`Unknown operation "${name}". Use search_capabilities to find one.`);
+    if (!meta) {
+      return err(`Unknown operation "${name}". Use search_capabilities to find one.`);
+    }
 
     if (mode === 'read' && !meta.readOnly) {
       return err(`"${name}" mutates state (${meta.method}). Use run_capability instead.`);

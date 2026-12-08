@@ -37,7 +37,9 @@ export const findEvalConfigFile = async (
   const files = await filesListFilesetFiles(workspace, filesetName, undefined, signal).catch(
     () => null
   );
-  if (!files) return undefined;
+  if (!files) {
+    return undefined;
+  }
   const paths = new Set((files.data ?? []).map((file) => file.path));
   return EVAL_CONFIG_FILENAMES.find((name) => paths.has(name)) ?? null;
 };

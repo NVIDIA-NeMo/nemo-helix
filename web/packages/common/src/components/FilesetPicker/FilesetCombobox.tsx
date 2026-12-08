@@ -107,7 +107,9 @@ export const FilesetCombobox: FC<FilesetComboboxProps> = ({
   const pickedMatches = picked && getEntityReference(picked) === value ? picked : null;
   const { workspace: valueWorkspace, name: valueName } = getPartsFromReference(value ?? '');
   // Keep showing the selection while a search hides it.
-  if (loaded && loaded !== picked) setPicked(loaded);
+  if (loaded && loaded !== picked) {
+    setPicked(loaded);
+  }
 
   // Look the selection up when the results don't contain it. A search hiding an already-known
   // selection is not a reason to refetch; a refreshed list that dropped it is.
@@ -229,7 +231,9 @@ export const FilesetCombobox: FC<FilesetComboboxProps> = ({
       onRequestNew?.();
       return;
     }
-    if (next === EMPTY_MESSAGE_VALUE) return;
+    if (next === EMPTY_MESSAGE_VALUE) {
+      return;
+    }
     if (!next) {
       setPicked(null);
       onChange(null);

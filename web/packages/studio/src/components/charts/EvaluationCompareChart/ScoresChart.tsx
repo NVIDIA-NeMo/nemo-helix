@@ -36,7 +36,9 @@ const ScoresTooltip: FC<
   TooltipProps<number, string> & { evaluations: readonly ComparedEvaluation[] }
 > = ({ active, payload, evaluations }) => {
   const row = payload?.[0]?.payload as MetricValuesRow | undefined;
-  if (!active || !row) return null;
+  if (!active || !row) {
+    return null;
+  }
   return (
     <ChartTooltipSurface label={row.metric.label}>
       {evaluations.map(({ row: evaluation, color }) => {

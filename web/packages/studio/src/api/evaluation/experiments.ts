@@ -20,7 +20,9 @@ export const fetchExperimentsByIds = async (
 ): Promise<Map<string, ExperimentResponse>> => {
   const found = new Map<string, ExperimentResponse>();
   const wanted = new Set(ids);
-  if (wanted.size === 0) return found;
+  if (wanted.size === 0) {
+    return found;
+  }
 
   for (let page = 1; page <= MAX_PAGES; page++) {
     const res = await listExperiments(
@@ -30,9 +32,13 @@ export const fetchExperimentsByIds = async (
     );
     const batch = res?.data ?? [];
     for (const experiment of batch) {
-      if (wanted.delete(experiment.id)) found.set(experiment.id, experiment);
+      if (wanted.delete(experiment.id)) {
+        found.set(experiment.id, experiment);
+      }
     }
-    if (wanted.size === 0 || batch.length < PAGE_SIZE) break;
+    if (wanted.size === 0 || batch.length < PAGE_SIZE) {
+      break;
+    }
   }
   return found;
 };

@@ -30,7 +30,9 @@ const resolvePlaceholders = (
   text: string | undefined,
   values: Readonly<Record<string, string | undefined>>
 ) => {
-  if (!text) return text;
+  if (!text) {
+    return text;
+  }
   // One pass over the original text, so an inserted value is never rescanned for
   // placeholders; the replacer function keeps `$&` / `$$` in a value literal.
   return text.replace(/<([^<>]+)>/g, (placeholder, key: string) => {
@@ -91,11 +93,17 @@ export const EntityAgentBridge: FC<EntityAgentBridgeProps> = ({
     setKind(defaultKind);
   }
 
-  if (!cliCommand && !skillPrompt) return null;
+  if (!cliCommand && !skillPrompt) {
+    return null;
+  }
 
   const items: { value: HelpKind; children: React.ReactNode }[] = [];
-  if (skillPrompt) items.push({ value: 'agent', children: 'Ask an agent' });
-  if (cliCommand) items.push({ value: 'cli', children: 'CLI' });
+  if (skillPrompt) {
+    items.push({ value: 'agent', children: 'Ask an agent' });
+  }
+  if (cliCommand) {
+    items.push({ value: 'cli', children: 'CLI' });
+  }
 
   const showCli = kind === 'cli' && !!cliCommand;
   const value = showCli ? (cliCommand as string) : (skillPrompt ?? cliCommand ?? '');

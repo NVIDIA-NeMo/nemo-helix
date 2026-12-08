@@ -182,7 +182,9 @@ describe('OptimizerInsightRoute experiments', () => {
     const nextPageButton = screen
       .getAllByRole('button', { name: /next page/i })
       .find((button) => !button.hasAttribute('disabled'));
-    if (!nextPageButton) throw new Error('Enabled Experiments next-page button not found');
+    if (!nextPageButton) {
+      throw new Error('Enabled Experiments next-page button not found');
+    }
     await user.click(nextPageButton);
 
     expect(await screen.findByText(secondPageGroup.name)).toBeInTheDocument();
@@ -314,7 +316,9 @@ describe('OptimizerInsightRoute experiments', () => {
         ),
         http.get(GROUPS_URL, ({ request }) => {
           const isInsightList = new URL(request.url).searchParams.has('filter[insight_id]');
-          if (!isInsightList) membershipRequests();
+          if (!isInsightList) {
+            membershipRequests();
+          }
           return HttpResponse.json({
             data: isInsightList || scenario === 'no visible group' ? [] : [group],
             pagination: pagination(),
@@ -348,7 +352,9 @@ describe('OptimizerInsightRoute experiments', () => {
       } else {
         expect(await screen.findByText('candidate (evidence unavailable)')).toBeInTheDocument();
         expect(screen.queryByRole('link', { name })).not.toBeInTheDocument();
-        if (scenario === 'no visible group') expect(membershipRequests).toHaveBeenCalledOnce();
+        if (scenario === 'no visible group') {
+          expect(membershipRequests).toHaveBeenCalledOnce();
+        }
       }
     }
   );

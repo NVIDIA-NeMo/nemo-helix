@@ -39,11 +39,15 @@ export const HistoryPanelContents = ({
   });
 
   const handleDelete = async (): Promise<boolean> => {
-    if (!sessionToDelete) return false;
+    if (!sessionToDelete) {
+      return false;
+    }
     const deletedSessionId = sessionToDelete.session_id;
     await deleteAssistantSessionHistory(deletedSessionId, workspace);
     await queryClient.invalidateQueries({ queryKey: historyQueryKey });
-    if (deletedSessionId === activeSessionId) onNewChat();
+    if (deletedSessionId === activeSessionId) {
+      onNewChat();
+    }
     return true;
   };
 

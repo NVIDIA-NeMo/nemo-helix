@@ -84,7 +84,9 @@ export function useCreateDataset(workspace: string, open: boolean): UseCreateDat
           if (isConflictError(err)) {
             // Lost a race with another create: have the name check ask the server again.
             void invalidateFilesetNameCheck(queryClient, workspace, request.name);
-            if (!isClosed()) return { status: 'conflict' };
+            if (!isClosed()) {
+              return { status: 'conflict' };
+            }
           }
           toast.error(failureMessage(err, 'Failed to create dataset'));
           return { status: 'failed' };
@@ -116,7 +118,9 @@ export function useCreateDataset(workspace: string, open: boolean): UseCreateDat
         }
         return { status: 'created', fileset };
       } finally {
-        if (closes.current === startedAt) setIsPending(false);
+        if (closes.current === startedAt) {
+          setIsPending(false);
+        }
       }
     },
     [createFileset, queryClient, toast, workspace]

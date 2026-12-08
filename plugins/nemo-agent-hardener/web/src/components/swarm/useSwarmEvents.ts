@@ -39,7 +39,9 @@ export const useSwarmEvents = (
   );
 
   useEffect(() => {
-    if (!data?.events?.length) return;
+    if (!data?.events?.length) {
+      return;
+    }
     // An event with no numeric id cannot advance the cursor: any stand-in value would sit far above
     // real ids, so `after` would match nothing and the feed would stop for the rest of the run.
     const next: SwarmEvent[] = data.events
@@ -50,7 +52,9 @@ export const useSwarmEvents = (
         payload: (e['payload'] ?? {}) as Record<string, unknown>,
         ts: Date.now(),
       }));
-    if (!next.length) return;
+    if (!next.length) {
+      return;
+    }
     setAllEvents((prev) => [...prev, ...next]);
     setAfterId((prev) => Math.max(prev, ...next.map((e) => e.id)));
   }, [data]);

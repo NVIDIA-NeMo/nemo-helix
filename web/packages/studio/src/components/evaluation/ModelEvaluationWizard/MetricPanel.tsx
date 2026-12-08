@@ -64,9 +64,13 @@ export const MetricPanel: FC = () => {
   const noGroundTruth = !useDatasetBindings().referencePath;
 
   useEffect(() => {
-    if (!noGroundTruth) return;
+    if (!noGroundTruth) {
+      return;
+    }
     for (const type of GROUND_TRUTH_METRICS) {
-      if (getValues(`body.metrics.${type}`)) setValue(`body.metrics.${type}`, false);
+      if (getValues(`body.metrics.${type}`)) {
+        setValue(`body.metrics.${type}`, false);
+      }
     }
   }, [noGroundTruth, getValues, setValue]);
 

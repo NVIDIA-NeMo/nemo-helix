@@ -56,7 +56,9 @@ describe('model evaluation submit errors', () => {
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
     server.use(
       http.post('*/apis/evals/v2/workspaces/:workspace/evaluate/jobs', () => {
-        if (format === 'text') return HttpResponse.text(message, { status });
+        if (format === 'text') {
+          return HttpResponse.text(message, { status });
+        }
         if (format === 'validation') {
           return HttpResponse.json(
             { detail: [{ msg: message, type: 'value_error', loc: ['body', 'model'] }] },

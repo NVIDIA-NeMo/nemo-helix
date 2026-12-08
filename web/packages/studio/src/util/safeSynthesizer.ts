@@ -11,11 +11,15 @@ export const TERMINAL_STATUSES: readonly string[] = [
 export const SUCCESSFUL_STATUS: HelixJobStatus = HelixJobStatus.completed;
 
 export const isJobTerminated = (status: string | undefined) => {
-  if (!status) return false;
+  if (!status) {
+    return false;
+  }
   return TERMINAL_STATUSES.includes(status);
 };
 
 export const isJobSuccessful = (status: string | undefined) => {
-  if (!status) return false;
+  if (!status) {
+    return false;
+  }
   return status === SUCCESSFUL_STATUS;
 };

@@ -21,9 +21,13 @@ export const FitNodesController: FC<FitNodesControllerProps> = ({ nodeIds }) => 
       lastFitKey.current = '';
       return;
     }
-    if (fitKey === lastFitKey.current) return;
+    if (fitKey === lastFitKey.current) {
+      return;
+    }
     const visibleNodes = nodes.filter(({ id }) => nodeIds?.includes(id));
-    if (visibleNodes.length !== nodeIds?.length) return;
+    if (visibleNodes.length !== nodeIds?.length) {
+      return;
+    }
     const frame = requestAnimationFrame(() => {
       lastFitKey.current = fitKey;
       fitView({

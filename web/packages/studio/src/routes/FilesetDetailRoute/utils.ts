@@ -10,7 +10,9 @@ export interface ParsedReadme {
 }
 
 export const isRootReadme = (file: FilesetFileOutput): boolean => {
-  if (file.path.includes('/')) return false;
+  if (file.path.includes('/')) {
+    return false;
+  }
   const lower = file.path.toLowerCase();
   return lower === 'readme.md' || lower === 'readme.markdown';
 };
@@ -55,7 +57,9 @@ export const getModelSource = (fileset: FilesetOutput): ModelSource | undefined 
 
   if (storage.type === 'huggingface' && 'repo_id' in storage && storage.repo_id) {
     const [creator] = storage.repo_id.split('/');
-    if (!creator) return undefined;
+    if (!creator) {
+      return undefined;
+    }
     return { path: storage.repo_id, creatorSlug: normalizeCreatorSlug(creator) };
   }
 

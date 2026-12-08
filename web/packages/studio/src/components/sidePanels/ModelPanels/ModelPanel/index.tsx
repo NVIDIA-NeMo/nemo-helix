@@ -134,7 +134,9 @@ export const ModelPanel: FC<ModelPanelProps> = ({
   };
 
   const handleDeleteModel = useCallback(async () => {
-    if (!model?.name || !model.workspace) return false;
+    if (!model?.name || !model.workspace) {
+      return false;
+    }
     try {
       await deleteModel({ workspace: model.workspace, name: model.name });
       await queryClient.invalidateQueries({

@@ -30,11 +30,15 @@ const jobRequestFieldsSchema = z.object({
       .min(1, 'Data source is required')
       .refine((val) => {
         const hashIdx = val.indexOf('#');
-        if (hashIdx === -1 || hashIdx !== val.lastIndexOf('#')) return false;
+        if (hashIdx === -1 || hashIdx !== val.lastIndexOf('#')) {
+          return false;
+        }
         const filesetPart = val.slice(0, hashIdx);
         const filePath = val.slice(hashIdx + 1);
         const slashIdx = filesetPart.indexOf('/');
-        if (slashIdx === -1) return false;
+        if (slashIdx === -1) {
+          return false;
+        }
         const workspace = filesetPart.slice(0, slashIdx);
         const name = filesetPart.slice(slashIdx + 1);
         return (
@@ -51,7 +55,9 @@ const jobRequestFieldsSchema = z.object({
         .optional()
         .refine(
           (data) => {
-            if (!data) return true;
+            if (!data) {
+              return true;
+            }
             const hasOrderBy =
               data.order_training_examples_by && data.order_training_examples_by.trim() !== '';
             if (hasOrderBy) {
@@ -81,9 +87,13 @@ const jobRequestFieldsSchema = z.object({
             .refine(
               (val) => {
                 // If it's 'auto', it's valid
-                if (val === 'auto') return true;
+                if (val === 'auto') {
+                  return true;
+                }
                 // If it's a blank string or whitespace, it's invalid
-                if (val === '' || (typeof val === 'string' && val.trim() === '')) return false;
+                if (val === '' || (typeof val === 'string' && val.trim() === '')) {
+                  return false;
+                }
                 // If it's a number, validate it
                 return typeof val === 'number';
               },
@@ -94,7 +104,9 @@ const jobRequestFieldsSchema = z.object({
             .refine(
               (val) => {
                 // If it's 'auto', skip number validation
-                if (val === 'auto') return true;
+                if (val === 'auto') {
+                  return true;
+                }
                 // If it's a number, validate it
                 if (typeof val === 'number') {
                   return Number.isInteger(val) && val > 0;
@@ -108,7 +120,9 @@ const jobRequestFieldsSchema = z.object({
             .refine(
               (val) => {
                 // If it's 'auto', skip max validation
-                if (val === 'auto') return true;
+                if (val === 'auto') {
+                  return true;
+                }
                 // If it's a number, validate it's not too large
                 if (typeof val === 'number') {
                   return val <= Number.MAX_SAFE_INTEGER;

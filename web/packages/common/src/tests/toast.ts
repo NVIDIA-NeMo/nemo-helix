@@ -6,7 +6,9 @@
  */
 export const getMockToasts = () => {
   const container = document.querySelector('[data-testid="mock-toast-container"]');
-  if (!container) return [];
+  if (!container) {
+    return [];
+  }
 
   return Array.from(container.children).map((toast) => ({
     id: toast.getAttribute('data-toast-id'),

@@ -25,7 +25,9 @@ export function useWorkspaceSecrets(workspace: string, enabled: boolean): Worksp
     // After a failed page `hasNextPage` stays true, so without the `isError` guard this would
     // retry in a tight loop. `enabled` stops only automatic fetches, not this imperative call, so
     // a panel that closes mid-load must not keep paging.
-    if (enabled && hasNextPage && !isFetchingNextPage && !isError) void fetchNextPage();
+    if (enabled && hasNextPage && !isFetchingNextPage && !isError) {
+      void fetchNextPage();
+    }
   }, [enabled, hasNextPage, isFetchingNextPage, isError, fetchNextPage]);
 
   return {

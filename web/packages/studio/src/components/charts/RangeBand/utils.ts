@@ -34,11 +34,15 @@ export const buildRangeBandRows = (
 ): RangeBandChartRow[] => {
   const ids = new Set<string>();
   for (const { id } of series) {
-    if (id === 'x') throw new Error('Series id "x" is reserved for the x axis.');
+    if (id === 'x') {
+      throw new Error('Series id "x" is reserved for the x axis.');
+    }
     if (id.endsWith(LOWER_SUFFIX) || id.endsWith(UPPER_SUFFIX)) {
       throw new Error(`Series id "${id}" ends with a reserved band-bound suffix.`);
     }
-    if (ids.has(id)) throw new Error(`Duplicate series id: ${id}`);
+    if (ids.has(id)) {
+      throw new Error(`Duplicate series id: ${id}`);
+    }
     ids.add(id);
   }
 

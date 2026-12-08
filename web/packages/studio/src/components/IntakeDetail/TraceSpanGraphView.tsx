@@ -188,7 +188,9 @@ export const TraceSpanGraphView: FC<TraceSpanGraphViewProps> = ({
             const span =
               groupedSpans.find(({ span_id }) => span_id === selectedSpan?.span_id) ??
               groupedSpans[0];
-            if (span) onSelectSpan(span.span_id, span.trace_id ?? traceId);
+            if (span) {
+              onSelectSpan(span.span_id, span.trace_id ?? traceId);
+            }
           }}
         />
       </div>

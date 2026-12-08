@@ -92,8 +92,12 @@ export const canApplyMitigation = (params: {
   manifestQuerySucceeded: boolean;
   isProjectSource: boolean;
 }): boolean => {
-  if (!params.hasComposedGuardrails) return false;
-  if (!params.hasManifestId) return true;
+  if (!params.hasComposedGuardrails) {
+    return false;
+  }
+  if (!params.hasManifestId) {
+    return true;
+  }
   return params.manifestQuerySucceeded && !params.isProjectSource;
 };
 
@@ -263,8 +267,12 @@ export const HardenPanel: FC<HardenPanelProps> = ({
   const toggle = (id: string) =>
     setSelected((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+      if (next.has(id)) {
+        next.delete(id);
+      }
+      else {
+        next.add(id);
+      }
       return next;
     });
 
@@ -273,8 +281,12 @@ export const HardenPanel: FC<HardenPanelProps> = ({
       const next = new Set(prev);
       const allOn = items.every((i) => next.has(i.id));
       for (const i of items) {
-        if (allOn) next.delete(i.id);
-        else next.add(i.id);
+        if (allOn) {
+          next.delete(i.id);
+        }
+        else {
+          next.add(i.id);
+        }
       }
       return next;
     });
@@ -283,7 +295,9 @@ export const HardenPanel: FC<HardenPanelProps> = ({
     guardrails_toml?: string | null;
     policy_yaml?: string | null;
   } | null> => {
-    if (!mitigations) return null;
+    if (!mitigations) {
+      return null;
+    }
     try {
       return await compose.mutateAsync({ mitigations, selectedDefenseIds: selectedIds });
     } catch {
@@ -294,14 +308,22 @@ export const HardenPanel: FC<HardenPanelProps> = ({
 
   const previewComposed = async () => {
     const composed = await composeSelection();
-    if (composed) setPreview({ guardrails: composed.guardrails_toml ?? undefined });
+    if (composed) {
+      setPreview({ guardrails: composed.guardrails_toml ?? undefined });
+    }
   };
 
   const runSanityCheck = async () => {
-    if (!hitlogFileset) return toast.error('This run has no recorded attacks to replay.');
-    if (!manifestId) return toast.error('This run has no manifest to validate against.');
+    if (!hitlogFileset) {
+      return toast.error('This run has no recorded attacks to replay.');
+    }
+    if (!manifestId) {
+      return toast.error('This run has no manifest to validate against.');
+    }
     const composed = await composeSelection();
-    if (!composed) return;
+    if (!composed) {
+      return;
+    }
     onComposedGuardrailsChange(composed.guardrails_toml ?? undefined);
     try {
       const job = await submit({
@@ -321,7 +343,9 @@ export const HardenPanel: FC<HardenPanelProps> = ({
   };
 
   const applyGuardrails = async (): Promise<boolean> => {
-    if (!effectiveComposedGuardrails) return false;
+    if (!effectiveComposedGuardrails) {
+      return false;
+    }
     try {
       await applyMitigation.mutateAsync({
         workspace,

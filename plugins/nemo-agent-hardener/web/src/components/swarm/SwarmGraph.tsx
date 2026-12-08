@@ -42,16 +42,28 @@ const REGIONS = [
 const nodeRadius = (n: SwarmNode): number => (n.group === 'victim' ? 40 : n.isManager ? 32 : 26);
 
 const fillFor = (color: string, status: NodeStatus): string => {
-  if (status === 'failed') return 'rgba(255,56,85,0.18)';
-  if (status === 'blocked') return 'rgba(255,171,64,0.18)';
-  if (status === 'running') return `${color}33`;
-  if (status === 'success') return `${color}44`;
+  if (status === 'failed') {
+    return 'rgba(255,56,85,0.18)';
+  }
+  if (status === 'blocked') {
+    return 'rgba(255,171,64,0.18)';
+  }
+  if (status === 'running') {
+    return `${color}33`;
+  }
+  if (status === 'success') {
+    return `${color}44`;
+  }
   return 'rgba(255,255,255,0.03)';
 };
 
 const strokeFor = (color: string, status: NodeStatus): string => {
-  if (status === 'failed') return '#ff3855';
-  if (status === 'blocked') return '#ffab40';
+  if (status === 'failed') {
+    return '#ff3855';
+  }
+  if (status === 'blocked') {
+    return '#ffab40';
+  }
   return color;
 };
 
@@ -93,7 +105,9 @@ export const SwarmGraph: FC<SwarmGraphProps> = ({ swarm, selectedId, onSelect })
   };
   const onPointerMove = (e: ReactPointerEvent<SVGSVGElement>) => {
     const rect = svgRef.current?.getBoundingClientRect();
-    if (!rect) return;
+    if (!rect) {
+      return;
+    }
     const nd = nodeDragRef.current;
     if (nd) {
       const d = toSvgDelta(e.clientX - nd.startX, e.clientY - nd.startY, rect);
@@ -101,7 +115,9 @@ export const SwarmGraph: FC<SwarmGraphProps> = ({ swarm, selectedId, onSelect })
       return;
     }
     const pan = panRef.current;
-    if (!pan) return;
+    if (!pan) {
+      return;
+    }
     const d = toSvgDelta(e.clientX - pan.x, e.clientY - pan.y, rect);
     panRef.current = { x: e.clientX, y: e.clientY };
     setCenter((c) => ({ x: c.x - d.x, y: c.y - d.y }));
@@ -110,7 +126,9 @@ export const SwarmGraph: FC<SwarmGraphProps> = ({ swarm, selectedId, onSelect })
     const nd = nodeDragRef.current;
     if (nd) {
       const moved = Math.hypot(e.clientX - nd.startX, e.clientY - nd.startY) > DRAG_THRESHOLD_PX;
-      if (!moved) onSelect(nd.id);
+      if (!moved) {
+        onSelect(nd.id);
+      }
       nodeDragRef.current = null;
     }
     panRef.current = null;
@@ -160,7 +178,9 @@ export const SwarmGraph: FC<SwarmGraphProps> = ({ swarm, selectedId, onSelect })
         {EDGES.map((edge, i) => {
           const a = NODES.find((n) => n.id === edge.from);
           const b = NODES.find((n) => n.id === edge.to);
-          if (!a || !b) return null;
+          if (!a || !b) {
+            return null;
+          }
           const pa = posOf(a);
           const pb = posOf(b);
           const active = swarm.statuses[edge.to] === 'running';

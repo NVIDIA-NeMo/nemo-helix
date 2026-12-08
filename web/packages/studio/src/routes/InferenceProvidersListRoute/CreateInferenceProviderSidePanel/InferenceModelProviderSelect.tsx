@@ -53,7 +53,9 @@ export const InferenceModelProviderSelect: FC<InferenceModelProviderSelectProps>
   const searchLower = localSearch.trim().toLowerCase();
 
   const filteredModelRows = useMemo(() => {
-    if (!searchLower) return MODEL_PROVIDER_ROWS;
+    if (!searchLower) {
+      return MODEL_PROVIDER_ROWS;
+    }
     return MODEL_PROVIDER_ROWS.filter((row) => {
       const hay = `${row.label} ${row.filterText}`.toLowerCase();
       return hay.includes(searchLower);
@@ -61,7 +63,9 @@ export const InferenceModelProviderSelect: FC<InferenceModelProviderSelectProps>
   }, [searchLower]);
 
   const customMatches = useMemo(() => {
-    if (!searchLower) return true;
+    if (!searchLower) {
+      return true;
+    }
     const hay = `${CUSTOM_ROW.label} ${CUSTOM_ROW.filterText}`.toLowerCase();
     return hay.includes(searchLower);
   }, [searchLower]);

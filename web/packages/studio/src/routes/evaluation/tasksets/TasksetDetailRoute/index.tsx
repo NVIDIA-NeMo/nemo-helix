@@ -56,7 +56,9 @@ export const TasksetDetailRoute: FC = () => {
   if (!isTasksetDetailTab(tab)) {
     return <Navigate to={getTasksetDetailRoute(workspace, tasksetName)} replace />;
   }
-  if (isPending) return <Loading description="Loading taskset..." />;
+  if (isPending) {
+    return <Loading description="Loading taskset..." />;
+  }
   if (error || !taskset) {
     return (
       <AccessibleTitle title={`Taskset ${tasksetName}`}>

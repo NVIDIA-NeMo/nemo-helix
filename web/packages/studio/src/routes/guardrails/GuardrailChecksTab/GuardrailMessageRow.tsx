@@ -94,7 +94,9 @@ export const GuardrailMessageRow: FC<GuardrailMessageRowProps> = ({
     let ticks = 0;
     const id = setInterval(() => {
       bodyRef.current?.focus();
-      if (++ticks >= 8) clearInterval(id);
+      if (++ticks >= 8) {
+        clearInterval(id);
+      }
     }, 25);
   };
 

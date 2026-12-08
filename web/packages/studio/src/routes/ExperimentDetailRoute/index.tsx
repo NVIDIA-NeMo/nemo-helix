@@ -66,8 +66,12 @@ export const ExperimentDetailRoute: FC = () => {
   // twice overruled. Gated on `group` because the flag reads false until it loads, which would
   // otherwise look like a mismatch and delete a live choice on every mount.
   useEffect(() => {
-    if (!group || storedTrendChoice === undefined) return;
-    if (!isTrendChoiceCurrent(storedTrendChoice, trendFlag)) clearTrendChoice();
+    if (!group || storedTrendChoice === undefined) {
+      return;
+    }
+    if (!isTrendChoiceCurrent(storedTrendChoice, trendFlag)) {
+      clearTrendChoice();
+    }
   }, [group, storedTrendChoice, trendFlag, clearTrendChoice]);
 
   useBreadcrumbs({

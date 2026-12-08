@@ -83,7 +83,9 @@ export const SelectableCard: FC<SelectableCardProps> = ({
       disabled
         ? undefined
         : (event) => {
-            if (stopPropagation) event.stopPropagation();
+            if (stopPropagation) {
+              event.stopPropagation();
+            }
             onActivate?.();
           }
     }

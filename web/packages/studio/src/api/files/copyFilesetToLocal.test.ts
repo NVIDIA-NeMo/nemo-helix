@@ -45,12 +45,16 @@ const setup = ({ failUpload = false, failDelete = false } = {}) => {
     ),
     http.get(`${BASE}/:name/-/*`, () => HttpResponse.text('row')),
     http.put(`${BASE}/:name/-/*`, ({ params }) => {
-      if (failUpload) return HttpResponse.json({ detail: 'boom' }, { status: 500 });
+      if (failUpload) {
+        return HttpResponse.json({ detail: 'boom' }, { status: 500 });
+      }
       uploaded.push(String(params[0]));
       return HttpResponse.json({});
     }),
     http.delete(`${BASE}/:name`, ({ params }) => {
-      if (failDelete) return HttpResponse.json({ detail: 'nope' }, { status: 500 });
+      if (failDelete) {
+        return HttpResponse.json({ detail: 'nope' }, { status: 500 });
+      }
       deleted.push(String(params.name));
       return new HttpResponse(null, { status: 200 });
     })

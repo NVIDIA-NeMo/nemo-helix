@@ -65,7 +65,9 @@ export const sweepableVersions = (versions: string[]): string[] => [
 export const promptIssues = (
   prompt: PromptOptionsValues
 ): { path: keyof PromptOptionsValues; message: string }[] => {
-  if (!prompt.enabled) return [];
+  if (!prompt.enabled) {
+    return [];
+  }
   if (prompt.mode === 'versions') {
     return sweepableVersions(prompt.versions).length < 2
       ? [{ path: 'versions', message: 'Add at least two different prompt versions.' }]

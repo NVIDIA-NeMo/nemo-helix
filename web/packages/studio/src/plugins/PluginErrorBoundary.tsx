@@ -45,7 +45,9 @@ export class PluginErrorBoundary extends Component<
 
   render(): ReactNode {
     const { error } = this.state;
-    if (!error) return this.props.children;
+    if (!error) {
+      return this.props.children;
+    }
 
     return (
       <Stack className="h-full" padding="4" gap="3">

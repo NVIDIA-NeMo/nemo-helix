@@ -59,9 +59,15 @@ const parseEnv = (content: string): EnvLine[] => {
 const stringifyEnv = (envLines: EnvLine[]): string => {
   // Sort only the variable lines while preserving comments and their positions
   const sortedLines = [...envLines].sort((a, b) => {
-    if (a.type === 'comment' && b.type === 'comment') return 0;
-    if (a.type === 'comment') return -1;
-    if (b.type === 'comment') return 1;
+    if (a.type === 'comment' && b.type === 'comment') {
+      return 0;
+    }
+    if (a.type === 'comment') {
+      return -1;
+    }
+    if (b.type === 'comment') {
+      return 1;
+    }
     return (a.key || '').localeCompare(b.key || '');
   });
 

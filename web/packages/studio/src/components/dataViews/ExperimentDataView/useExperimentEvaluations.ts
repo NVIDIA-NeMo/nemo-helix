@@ -185,10 +185,15 @@ export function useExperimentEvaluations({
   const togglePin = useCallback(
     (row: EvaluationRow) => {
       const { name } = row;
-      if (pendingRef.current.has(name)) return;
+      if (pendingRef.current.has(name)) {
+        return;
+      }
       pendingRef.current.add(name);
-      if (row.pinned_at != null) unpinEvaluation({ workspace, name });
-      else pinEvaluation({ workspace, name });
+      if (row.pinned_at != null) {
+        unpinEvaluation({ workspace, name });
+      } else {
+        pinEvaluation({ workspace, name });
+      }
     },
     [workspace, pinEvaluation, unpinEvaluation]
   );
@@ -209,7 +214,9 @@ export function useExperimentEvaluations({
   const removeFromGroup = useCallback(
     (row: EvaluationRow) => {
       const { name } = row;
-      if (pendingRef.current.has(name)) return;
+      if (pendingRef.current.has(name)) {
+        return;
+      }
       // The API rejects an empty `experiment_ids`, so block removing an evaluation's only group
       // rather than firing a request that would 400.
       if (!canRemoveFromGroup(row)) {

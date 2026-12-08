@@ -58,7 +58,9 @@ export const detectorMeta = (key: string): DetectorMeta =>
  */
 export const listConfiguredDetectors = (rails: Rails | undefined): string[] => {
   const config = rails?.config;
-  if (!config) return [];
+  if (!config) {
+    return [];
+  }
   const present = Object.entries(config)
     .filter(([, value]) => value != null)
     .map(([key]) => key);
@@ -95,7 +97,9 @@ export const deriveScopes = (rails: Rails | undefined, key: string): Scope[] => 
   const detector = rails?.config?.[key as DetectorKey];
   if (isPlainObject(detector)) {
     for (const scope of ['input', 'output', 'retrieval'] as const) {
-      if (detector[scope] != null) scopes.add(scope);
+      if (detector[scope] != null) {
+        scopes.add(scope);
+      }
     }
   }
 
@@ -118,7 +122,9 @@ const SECRET_KEY =
   /(?:^|_)(?:api_?key|secret|token|password|passwd|credential|private_?key)(?:_|$)/i;
 
 const formatScalar = (key: string, value: string | number | boolean): string => {
-  if (SECRET_KEY.test(key)) return '••••••••';
+  if (SECRET_KEY.test(key)) {
+    return '••••••••';
+  }
   return String(value);
 };
 
@@ -129,11 +135,15 @@ const formatScalar = (key: string, value: string | number | boolean): string => 
  * object is always available via the raw-config section.
  */
 export const summarizeDetector = (value: unknown): Field[] => {
-  if (!isPlainObject(value)) return [];
+  if (!isPlainObject(value)) {
+    return [];
+  }
   const fields: Field[] = [];
 
   for (const [key, raw] of Object.entries(value)) {
-    if (raw == null) continue;
+    if (raw == null) {
+      continue;
+    }
     const label = humanize(key);
 
     if (Array.isArray(raw)) {

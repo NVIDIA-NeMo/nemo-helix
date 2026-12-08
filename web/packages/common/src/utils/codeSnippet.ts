@@ -111,9 +111,13 @@ export const isCodeSnippetLanguage = (value: string): value is CodeSnippetLangua
  * getLanguageFromFilePath('unknown.foo'); // returns undefined
  */
 export const getLanguageFromFilePath = (filePath: string): CodeSnippetLanguage | undefined => {
-  if (!filePath || typeof filePath !== 'string') return undefined;
+  if (!filePath || typeof filePath !== 'string') {
+    return undefined;
+  }
   const fileType = filePath.trim().split('.').pop()?.toLowerCase();
-  if (!fileType) return undefined;
+  if (!fileType) {
+    return undefined;
+  }
   if (isCodeSnippetLanguage(fileType)) {
     return fileType;
   }
@@ -131,7 +135,9 @@ export const getLanguageFromFilePath = (filePath: string): CodeSnippetLanguage |
  */
 export const languageInCode = (code: string): CodeSnippetLanguage | undefined => {
   const language = code.trim().split(/\s+/)[0].toLowerCase();
-  if (!language) return undefined;
+  if (!language) {
+    return undefined;
+  }
   if (isCodeSnippetLanguage(language)) {
     return language;
   }

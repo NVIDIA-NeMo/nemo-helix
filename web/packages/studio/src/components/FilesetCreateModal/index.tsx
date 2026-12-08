@@ -91,11 +91,17 @@ export const FilesetCreateModal: FC<FilesetCreateModalProps> = ({
   const selectedSecretName = watch('secretKey');
 
   const secretKeyLabel = useMemo(() => {
-    if (!url?.trim()) return 'Secret Key';
+    if (!url?.trim()) {
+      return 'Secret Key';
+    }
     try {
       const parsed = new URL(url);
-      if (isHuggingFaceUrl(parsed)) return 'HuggingFace Token (optional)';
-      if (isNgcUrl(parsed)) return 'NGC API Key';
+      if (isHuggingFaceUrl(parsed)) {
+        return 'HuggingFace Token (optional)';
+      }
+      if (isNgcUrl(parsed)) {
+        return 'NGC API Key';
+      }
     } catch {
       // invalid URL — fall through
     }
@@ -113,7 +119,9 @@ export const FilesetCreateModal: FC<FilesetCreateModalProps> = ({
   );
 
   useEffect(() => {
-    if (!isExternalMode || !remoteMetadata) return;
+    if (!isExternalMode || !remoteMetadata) {
+      return;
+    }
     if (!dirtyFields.name && remoteMetadata.slug) {
       setValue('name', toValidFilesetName(remoteMetadata.slug), {
         shouldValidate: true,

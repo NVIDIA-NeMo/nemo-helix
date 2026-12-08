@@ -25,12 +25,18 @@ export function toTaskUsageRows({
   // Newest first, so a digest published twice (a revert) names its newest revision.
   const ordinals = new Map<string, number>();
   revisions.forEach(({ content_hash, revision }) => {
-    if (!ordinals.has(content_hash)) ordinals.set(content_hash, revision);
+    if (!ordinals.has(content_hash)) {
+      ordinals.set(content_hash, revision);
+    }
   });
   // Unknown only once the lookup has failed; while it loads, nothing is flagged.
   const hasNewer = (pinnedDigest?: string): boolean | undefined => {
-    if (!pinnedDigest) return false;
-    if (latest) return pinnedDigest !== latest.content_hash;
+    if (!pinnedDigest) {
+      return false;
+    }
+    if (latest) {
+      return pinnedDigest !== latest.content_hash;
+    }
     return revisionsFailed ? undefined : false;
   };
   return tasksets.map((taskset) => {

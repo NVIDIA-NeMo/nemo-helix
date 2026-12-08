@@ -8,7 +8,9 @@ const listOptimizeJobs = (filter?: unknown, workspace = 'default') => {
     `${PLATFORM_BASE_URL}/apis/agent-optimization/v2/workspaces/${workspace}/jobs/run-strategy`,
     window.location.origin
   );
-  if (filter !== undefined) url.searchParams.set('filter', JSON.stringify(filter));
+  if (filter !== undefined) {
+    url.searchParams.set('filter', JSON.stringify(filter));
+  }
   return fetch(url);
 };
 

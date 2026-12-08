@@ -72,7 +72,9 @@ const encodeSorting = (sortingState: SortEntry[], multiSort: boolean): string | 
 
 /** Parse the URL `sort` value into ordered sort entries. Single-sort reads only the first field. */
 const decodeSorting = (sortParam: string | null, multiSort: boolean): SortEntry[] => {
-  if (!sortParam) return [];
+  if (!sortParam) {
+    return [];
+  }
   // Always split on comma so a stray multi-field URL is parsed field-by-field; in single-sort mode
   // keep only the first field rather than treating the whole comma string as one (malformed) id.
   const tokens = sortParam
@@ -160,7 +162,9 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
 
   // Parse pagination from URL
   const parsePageParam = (value: string | null, defaultValue: number): number => {
-    if (!value) return defaultValue;
+    if (!value) {
+      return defaultValue;
+    }
     const parsed = parseInt(value, 10);
     return isNaN(parsed) || parsed < 1 ? defaultValue : parsed;
   };
@@ -440,7 +444,9 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
       if (pendingSearchRef.current === urlSearch) {
         pendingSearchRef.current = undefined;
       }
-      if (pendingSearchRef.current !== undefined) return;
+      if (pendingSearchRef.current !== undefined) {
+        return;
+      }
 
       if (urlSearch !== currentSearch) {
         prevSearchBarRef.current = urlSearch;
@@ -469,7 +475,9 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
       if (pendingFiltersRef.current === currentUrlFiltersJson) {
         pendingFiltersRef.current = undefined;
       }
-      if (pendingFiltersRef.current !== undefined) return;
+      if (pendingFiltersRef.current !== undefined) {
+        return;
+      }
 
       const urlDiffersFromDataView =
         JSON.stringify(currentFilters) !== JSON.stringify(urlColumnFilters);
@@ -496,13 +504,16 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
       result.filter = Object.fromEntries(
         debouncedColumnFilters
           .filter((f) => {
-            if (f.value === undefined || f.value === '') return false;
+            if (f.value === undefined || f.value === '') {
+              return false;
+            }
             if (
               typeof f.value === 'object' &&
               f.value !== null &&
               Object.keys(f.value).length === 0
-            )
+            ) {
               return false;
+            }
             return true;
           })
           .map((f) => {

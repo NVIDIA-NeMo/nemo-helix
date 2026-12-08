@@ -48,7 +48,9 @@ const assistantApiUrl = (path: string): string =>
 const assistantFetch = platformFetch;
 
 const getStudioBaseUrl = (): string | undefined => {
-  if (typeof window === 'undefined') return undefined;
+  if (typeof window === 'undefined') {
+    return undefined;
+  }
 
   const normalizedBaseUrl = trimTrailingSlashes(BASE_URL);
   const basePath = normalizedBaseUrl && normalizedBaseUrl !== '/' ? normalizedBaseUrl : '';
@@ -56,7 +58,9 @@ const getStudioBaseUrl = (): string | undefined => {
 };
 
 const getStudioPathname = (): string | undefined => {
-  if (typeof window === 'undefined') return undefined;
+  if (typeof window === 'undefined') {
+    return undefined;
+  }
   return window.location.pathname;
 };
 
@@ -70,11 +74,15 @@ export const getAssistantSessionHistoryQueryKey = (sessionId: string) =>
 
 const getResponseErrorMessage = async (response: Response, fallback: string): Promise<string> => {
   const text = await response.text();
-  if (!text) return fallback;
+  if (!text) {
+    return fallback;
+  }
 
   try {
     const body = JSON.parse(text) as unknown;
-    if (isRecord(body) && typeof body.detail === 'string') return body.detail;
+    if (isRecord(body) && typeof body.detail === 'string') {
+      return body.detail;
+    }
   } catch {
     return text;
   }
@@ -121,31 +129,47 @@ const getOptionalArtifactString = (value: unknown): string | undefined => {
 };
 
 const parseModelSource = (value: unknown): AssistantChatModelSource | undefined => {
-  if (value === 'copilot') return 'assistant';
-  if (value === 'assistant' || value === 'selection' || value === 'spec') return value;
+  if (value === 'copilot') {
+    return 'assistant';
+  }
+  if (value === 'assistant' || value === 'selection' || value === 'spec') {
+    return value;
+  }
   return undefined;
 };
 
 const parseSelectionArtifact = (value: unknown): AssistantChatSelectionArtifact | undefined => {
-  if (!isRecord(value)) return undefined;
+  if (!isRecord(value)) {
+    return undefined;
+  }
   const label = getOptionalString(value.label);
   const artifactValue = getOptionalArtifactString(value.value);
-  if (!label || !artifactValue) return undefined;
+  if (!label || !artifactValue) {
+    return undefined;
+  }
   return { label, value: artifactValue };
 };
 
 const parseFileArtifact = (value: unknown): AssistantChatFileArtifact | undefined => {
-  if (!isRecord(value)) return undefined;
+  if (!isRecord(value)) {
+    return undefined;
+  }
   const action = getOptionalString(value.action);
   const path = getOptionalString(value.path);
-  if (!action || !path) return undefined;
+  if (!action || !path) {
+    return undefined;
+  }
   return { action, path };
 };
 
 const parseLinkArtifact = (value: unknown): AssistantChatLinkArtifact | undefined => {
-  if (!isRecord(value)) return undefined;
+  if (!isRecord(value)) {
+    return undefined;
+  }
   const label = getOptionalString(value.label);
-  if (!label) return undefined;
+  if (!label) {
+    return undefined;
+  }
   return {
     label,
     destination: getOptionalString(value.destination),
@@ -154,9 +178,13 @@ const parseLinkArtifact = (value: unknown): AssistantChatLinkArtifact | undefine
 };
 
 const parseJobArtifact = (value: unknown): AssistantChatJobArtifact | undefined => {
-  if (!isRecord(value)) return undefined;
+  if (!isRecord(value)) {
+    return undefined;
+  }
   const name = getOptionalArtifactString(value.name);
-  if (!name) return undefined;
+  if (!name) {
+    return undefined;
+  }
   return {
     name,
     job_type: getOptionalArtifactString(value.job_type),
@@ -169,7 +197,9 @@ const parseArray = <T>(value: unknown, parseItem: (item: unknown) => T | undefin
   Array.isArray(value) ? value.map(parseItem).filter((item): item is T => item !== undefined) : [];
 
 const parseChatArtifacts = (value: unknown): AssistantChatArtifacts => {
-  if (!isRecord(value)) return createEmptyAssistantChatArtifacts();
+  if (!isRecord(value)) {
+    return createEmptyAssistantChatArtifacts();
+  }
 
   const modelSource = parseModelSource(value.model_source);
   const model = getOptionalArtifactString(value.model);
@@ -193,9 +223,13 @@ const parseChatArtifacts = (value: unknown): AssistantChatArtifacts => {
 };
 
 const parseHistorySession = (value: unknown): AssistantHistorySession | undefined => {
-  if (!isRecord(value)) return undefined;
+  if (!isRecord(value)) {
+    return undefined;
+  }
   const sessionId = getString(value.session_id);
-  if (!sessionId) return undefined;
+  if (!sessionId) {
+    return undefined;
+  }
 
   return {
     session_id: sessionId,
@@ -211,11 +245,15 @@ const parseHistorySession = (value: unknown): AssistantHistorySession | undefine
 };
 
 const parseAssistantSkill = (value: unknown): AssistantSkill | undefined => {
-  if (!isRecord(value)) return undefined;
+  if (!isRecord(value)) {
+    return undefined;
+  }
   const name = getString(value.name);
   const claudeName = getString(value.claude_name);
   const installPath = getString(value.install_path);
-  if (!name || !claudeName || !installPath) return undefined;
+  if (!name || !claudeName || !installPath) {
+    return undefined;
+  }
 
   return {
     name,
@@ -229,7 +267,9 @@ const parseAssistantSkill = (value: unknown): AssistantSkill | undefined => {
 };
 
 const parseAssistantPart = (value: unknown): AssistantResponseHistoryPart | undefined => {
-  if (!isRecord(value)) return undefined;
+  if (!isRecord(value)) {
+    return undefined;
+  }
 
   if (value.type === 'text') {
     const text = getString(value.text);
@@ -254,7 +294,9 @@ const parseAssistantPart = (value: unknown): AssistantResponseHistoryPart | unde
 };
 
 const parseSessionHistoryItem = (value: unknown): AssistantSessionHistoryItem | undefined => {
-  if (!isRecord(value)) return undefined;
+  if (!isRecord(value)) {
+    return undefined;
+  }
 
   if (value.kind === 'user') {
     const text = getString(value.text);
@@ -284,7 +326,9 @@ export const listAssistantHistorySessions = async (
   }
 
   const body = (await response.json()) as unknown;
-  if (!Array.isArray(body)) return [];
+  if (!Array.isArray(body)) {
+    return [];
+  }
 
   return body
     .map(parseHistorySession)
@@ -301,7 +345,9 @@ export const listAssistantSkills = async (): Promise<AssistantSkill[]> => {
   }
 
   const body = (await response.json()) as unknown;
-  if (!Array.isArray(body)) return [];
+  if (!Array.isArray(body)) {
+    return [];
+  }
 
   return body
     .map(parseAssistantSkill)
@@ -367,17 +413,31 @@ export const deleteAssistantSessionHistory = async (
 };
 
 const getStreamErrorMessage = (payload: unknown): string => {
-  if (!isRecord(payload)) return 'NeMo Assistant stream failed';
-  if (typeof payload.stderr === 'string' && payload.stderr) return payload.stderr;
-  if (typeof payload.detail === 'string' && payload.detail) return payload.detail;
-  if (typeof payload.message === 'string' && payload.message) return payload.message;
+  if (!isRecord(payload)) {
+    return 'NeMo Assistant stream failed';
+  }
+  if (typeof payload.stderr === 'string' && payload.stderr) {
+    return payload.stderr;
+  }
+  if (typeof payload.detail === 'string' && payload.detail) {
+    return payload.detail;
+  }
+  if (typeof payload.message === 'string' && payload.message) {
+    return payload.message;
+  }
   return 'NeMo Assistant stream failed';
 };
 
 const parsePermissionRequest = (payload: unknown): AssistantPermissionRequest | undefined => {
-  if (!isRecord(payload) || typeof payload.request_id !== 'string') return undefined;
-  if (typeof payload.tool_name !== 'string' || !payload.tool_name) return undefined;
-  if (!isRecord(payload.input) || Array.isArray(payload.input)) return undefined;
+  if (!isRecord(payload) || typeof payload.request_id !== 'string') {
+    return undefined;
+  }
+  if (typeof payload.tool_name !== 'string' || !payload.tool_name) {
+    return undefined;
+  }
+  if (!isRecord(payload.input) || Array.isArray(payload.input)) {
+    return undefined;
+  }
 
   return {
     requestId: payload.request_id,
@@ -388,7 +448,9 @@ const parsePermissionRequest = (payload: unknown): AssistantPermissionRequest | 
 };
 
 const parseInputRequest = (payload: unknown): AssistantInputRequest | undefined => {
-  if (!isRecord(payload) || typeof payload.request_id !== 'string') return undefined;
+  if (!isRecord(payload) || typeof payload.request_id !== 'string') {
+    return undefined;
+  }
   if (
     payload.kind !== 'agent' &&
     payload.kind !== 'eval_config' &&
@@ -397,7 +459,9 @@ const parseInputRequest = (payload: unknown): AssistantInputRequest | undefined 
   ) {
     return undefined;
   }
-  if (!isRecord(payload.input) || Array.isArray(payload.input)) return undefined;
+  if (!isRecord(payload.input) || Array.isArray(payload.input)) {
+    return undefined;
+  }
 
   return {
     requestId: payload.request_id,

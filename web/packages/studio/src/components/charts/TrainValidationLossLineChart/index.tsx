@@ -45,14 +45,18 @@ interface ChartDataPoint {
 
 // Linear interpolation helper
 const interpolateValue = (step: number, data: CustomizationMetricValue[]): number | undefined => {
-  if (data.length === 0) return undefined;
+  if (data.length === 0) {
+    return undefined;
+  }
 
   // Find the two closest points
   let before: CustomizationMetricValue | undefined;
   let after: CustomizationMetricValue | undefined;
 
   for (const point of data) {
-    if (point.step === undefined) continue;
+    if (point.step === undefined) {
+      continue;
+    }
 
     if (point.step === step) {
       // Exact match, no interpolation needed
@@ -270,6 +274,8 @@ function CustomTooltip({ active, payload, label }: TooltipProps<number, string>)
 }
 
 const formatLoss = (value: number | undefined, interpolated: boolean | undefined): string => {
-  if (value === undefined) return '—';
+  if (value === undefined) {
+    return '—';
+  }
   return `${value.toFixed(6)}${interpolated ? ' (estimated)' : ''}`;
 };

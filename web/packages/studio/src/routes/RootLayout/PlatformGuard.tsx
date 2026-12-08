@@ -34,8 +34,12 @@ export const PlatformGuard = ({ children }: PlatformGuardProps) => {
   const { pathname } = useLocation();
   const { data: status, isPending, isFetching, refetch } = usePlatformHealth();
 
-  if (UNGUARDED_PATHS.has(pathname) || PASSABLE_STATUSES.has(status)) return <>{children}</>;
-  if (isPending) return <Loading description="Connecting to NeMo Helix..." />;
+  if (UNGUARDED_PATHS.has(pathname) || PASSABLE_STATUSES.has(status)) {
+    return <>{children}</>;
+  }
+  if (isPending) {
+    return <Loading description="Connecting to NeMo Helix..." />;
+  }
 
   return (
     <PlatformUnavailable

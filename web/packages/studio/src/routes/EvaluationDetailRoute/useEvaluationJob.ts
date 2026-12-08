@@ -36,7 +36,9 @@ export const useEvaluationJob = (
     },
     enabled: !!workspace && !!evaluationName,
     refetchInterval: (query) => {
-      if (published) return false;
+      if (published) {
+        return false;
+      }
       const status = query.state.data?.status;
       const settled = HelixJobTerminalStatuses.some((terminal) => terminal === status);
       return settled ? false : JOB_POLLING_INTERVAL_LONG;

@@ -40,7 +40,9 @@ export const CopyFilesetModal: FC<CopyFilesetModalProps> = ({ source, onClose, o
 
   // Closing the tab mid-copy skips the rollback and leaves a partial fileset behind.
   useEffect(() => {
-    if (!isPending) return;
+    if (!isPending) {
+      return;
+    }
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);

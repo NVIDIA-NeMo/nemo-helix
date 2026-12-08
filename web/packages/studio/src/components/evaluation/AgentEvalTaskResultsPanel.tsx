@@ -25,7 +25,9 @@ interface AgentEvalTaskResultsPanelProps {
  *  JSON blob in the expandable cell. */
 const scalarReferenceEntries = (reference?: Record<string, unknown>): [string, string][] | null => {
   const entries = Object.entries(reference ?? {});
-  if (entries.length === 0) return null;
+  if (entries.length === 0) {
+    return null;
+  }
   if (!entries.every(([, v]) => isScalar(v) && String(v).length <= EXPECTED_CHIP_MAX_LENGTH)) {
     return null;
   }
@@ -33,7 +35,9 @@ const scalarReferenceEntries = (reference?: Record<string, unknown>): [string, s
 };
 
 const referenceText = (reference?: Record<string, unknown>): string | null => {
-  if (!reference || Object.keys(reference).length === 0) return null;
+  if (!reference || Object.keys(reference).length === 0) {
+    return null;
+  }
   const values = Object.values(reference);
   const only = values[0];
   if (
@@ -214,7 +218,9 @@ export const AgentEvalTaskResultsPanel: FC<AgentEvalTaskResultsPanelProps> = ({ 
       <Modal
         open={expandedCell !== null}
         onOpenChange={(open) => {
-          if (!open) setExpandedCell(null);
+          if (!open) {
+            setExpandedCell(null);
+          }
         }}
         slotHeading={expandedCell?.title ?? 'Cell Content'}
         className="w-[90vw] max-w-[1000px]"

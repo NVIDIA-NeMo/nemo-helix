@@ -47,8 +47,11 @@ export function SecretSelect({
   const names = !value || secrets.names.includes(value) ? secrets.names : [...secrets.names, value];
 
   let help: string | undefined;
-  if (loadFailed) help = SECRETS_LOAD_ERROR_MESSAGE;
-  else if (noSecrets) help = NO_SECRETS_HELP;
+  if (loadFailed) {
+    help = SECRETS_LOAD_ERROR_MESSAGE;
+  } else if (noSecrets) {
+    help = NO_SECRETS_HELP;
+  }
 
   const placeholder = required ? 'Select a secret' : 'Select a secret (optional)';
   const status = error ? 'error' : undefined;

@@ -33,7 +33,9 @@ beforeEach(() => {
 /** The seeded check, as a caller would have snapshotted it from the list query. */
 const snapshot = (name: string): GuardrailCheckEntity => {
   const check = getMockGuardrailCheck(name);
-  if (!check) throw new Error(`missing fixture: ${name}`);
+  if (!check) {
+    throw new Error(`missing fixture: ${name}`);
+  }
   return structuredClone(check);
 };
 

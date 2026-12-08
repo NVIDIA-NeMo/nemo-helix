@@ -43,8 +43,12 @@ interface OpenApiParameter {
  * them. Returns a deep clone; the input is never mutated.
  */
 const rewriteRefs = (node: unknown, needed: Set<string>): unknown => {
-  if (Array.isArray(node)) return node.map((item) => rewriteRefs(item, needed));
-  if (!isRecord(node)) return node;
+  if (Array.isArray(node)) {
+    return node.map((item) => rewriteRefs(item, needed));
+  }
+  if (!isRecord(node)) {
+    return node;
+  }
 
   const result: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(node)) {
@@ -107,9 +111,13 @@ const requestBodySchema = (
   needed: Set<string>
 ): { schema?: JsonSchema; required: boolean } => {
   const body = operation.requestBody;
-  if (!isRecord(body)) return { required: false };
+  if (!isRecord(body)) {
+    return { required: false };
+  }
   const content = isRecord(body.content) ? body.content : undefined;
-  if (!content) return { required: false };
+  if (!content) {
+    return { required: false };
+  }
   const json = isRecord(content['application/json'])
     ? (content['application/json'] as Record<string, unknown>)
     : Object.values(content).find(isRecord);
@@ -142,7 +150,9 @@ const buildCapability = (
   const paramKey = (p: OpenApiParameter) => `${p.in}:${p.name}`;
   const merged = new Map<string, OpenApiParameter>();
   for (const p of [...pathLevelParams, ...opParams]) {
-    if (isRecord(p) && typeof p.name === 'string') merged.set(paramKey(p), p);
+    if (isRecord(p) && typeof p.name === 'string') {
+      merged.set(paramKey(p), p);
+    }
   }
   const parameters = [...merged.values()];
 
@@ -159,7 +169,9 @@ const buildCapability = (
     } else if (param.in === 'query') {
       queryParams.push(param.name);
       properties[param.name] = paramSchema(param, needed);
-      if (param.required) required.push(param.name);
+      if (param.required) {
+        required.push(param.name);
+      }
     }
   }
 
@@ -167,7 +179,9 @@ const buildCapability = (
   const hasBody = bodySchema !== undefined;
   if (hasBody) {
     properties.body = bodySchema as JsonSchema;
-    if (bodyRequired) required.push('body');
+    if (bodyRequired) {
+      required.push('body');
+    }
   }
 
   const defs = collectDefs(needed, componentSchemas);
@@ -185,7 +199,9 @@ const buildCapability = (
   if (usedNames.has(name)) {
     name = `${service}_${baseName}`;
     let i = 2;
-    while (usedNames.has(name)) name = `${service}_${baseName}_${i++}`;
+    while (usedNames.has(name)) {
+      name = `${service}_${baseName}_${i++}`;
+    }
   }
   usedNames.add(name);
 
@@ -221,14 +237,18 @@ const buildServiceCapabilities = (
   const out: CapabilityMeta[] = [];
 
   for (const [pathTemplate, pathItemRaw] of Object.entries(spec.paths ?? {})) {
-    if (!isRecord(pathItemRaw)) continue;
+    if (!isRecord(pathItemRaw)) {
+      continue;
+    }
     const pathLevelParams = Array.isArray(pathItemRaw.parameters)
       ? (pathItemRaw.parameters as OpenApiParameter[])
       : [];
 
     for (const method of HTTP_METHODS) {
       const operation = pathItemRaw[method.toLowerCase()];
-      if (!isRecord(operation)) continue;
+      if (!isRecord(operation)) {
+        continue;
+      }
       const { meta } = buildCapability(
         service,
         pathTemplate,

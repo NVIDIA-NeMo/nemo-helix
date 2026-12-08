@@ -133,13 +133,17 @@ export const StudioDataView = <DataType,>({
             col.id === 'row-actions' ? { ...col, cell: () => null } : col
           )
       : withRowClick;
-    if (!maxTwoLines) return withRowActionsGuard;
+    if (!maxTwoLines) {
+      return withRowActionsGuard;
+    }
 
     return (helper, prebuilt) => {
       const columns = withRowActionsGuard(helper, prebuilt);
 
       return columns.map((col) => {
-        if (PREBUILT_COLUMN_IDS.has(col.id ?? '')) return col;
+        if (PREBUILT_COLUMN_IDS.has(col.id ?? '')) {
+          return col;
+        }
 
         const originalCell = col.cell;
         return {

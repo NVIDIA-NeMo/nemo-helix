@@ -19,11 +19,15 @@ export const parseJsonl = <T = unknown>(
   { skipInvalid = false }: ParseJsonlOptions = {}
 ): T[] =>
   text.split(/\r?\n/).flatMap((line, index) => {
-    if (!line.trim()) return [];
+    if (!line.trim()) {
+      return [];
+    }
     try {
       return [JSON.parse(line) as T];
     } catch (error) {
-      if (skipInvalid) return [];
+      if (skipInvalid) {
+        return [];
+      }
       const reason = error instanceof Error ? error.message : String(error);
       throw new Error(`line ${index + 1}: ${reason}`);
     }

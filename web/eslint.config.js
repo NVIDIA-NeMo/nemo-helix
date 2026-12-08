@@ -200,6 +200,11 @@ export default [
     },
   },
   {
+    rules: {
+      curly: ['error', 'all'],
+    },
+  },
+  {
     ...reactRefresh.configs.vite,
     files: ['packages/studio/**/*.{jsx,tsx}'],
   },

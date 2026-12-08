@@ -40,7 +40,9 @@ export const useAuthProfile = (): AuthProfile | undefined => {
 
   return useMemo(() => {
     if (isServerSession) {
-      if (!session) return undefined;
+      if (!session) {
+        return undefined;
+      }
       const name = session.email || session.id;
       return {
         id: session.id,
@@ -49,7 +51,9 @@ export const useAuthProfile = (): AuthProfile | undefined => {
         workspace: name.split('@')[0],
       };
     }
-    if (!user) return undefined;
+    if (!user) {
+      return undefined;
+    }
     return getUserAuthProfile(user);
   }, [isServerSession, session, user]);
 };

@@ -45,7 +45,9 @@ export const useTransformPreview = ({
   const [currentRow, setCurrentRow] = useState(1);
 
   const rows = useMemo(() => {
-    if (!fileContent) return [];
+    if (!fileContent) {
+      return [];
+    }
     try {
       return parseFileContent({ content: fileContent, fileType }).rows;
     } catch {
@@ -57,7 +59,9 @@ export const useTransformPreview = ({
   const sourceRow: Row | null = rows[rowIndex] ?? null;
 
   const rendered = useMemo(() => {
-    if (!sourceRow || Object.keys(template).length === 0) return null;
+    if (!sourceRow || Object.keys(template).length === 0) {
+      return null;
+    }
     const input = generatedIdColumn
       ? { ...sourceRow, [generatedIdColumn]: placeholderId(rowIndex) }
       : sourceRow;

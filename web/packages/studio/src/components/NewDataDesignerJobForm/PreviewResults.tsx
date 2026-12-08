@@ -195,7 +195,9 @@ export const PreviewResults: FC<PreviewResultsProps> = memo(function PreviewResu
       <Modal
         open={expandedCell !== null}
         onOpenChange={(open) => {
-          if (!open) setExpandedCell(null);
+          if (!open) {
+            setExpandedCell(null);
+          }
         }}
         slotHeading={expandedCell?.title ?? 'Cell Content'}
         className="w-[90vw] max-w-[1000px]"

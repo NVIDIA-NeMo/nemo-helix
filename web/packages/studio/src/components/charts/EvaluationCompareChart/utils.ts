@@ -59,7 +59,9 @@ export function improvementPercent(
   baseline: number | undefined,
   candidate: number | undefined
 ): number | undefined {
-  if (baseline === undefined || candidate === undefined || baseline === 0) return undefined;
+  if (baseline === undefined || candidate === undefined || baseline === 0) {
+    return undefined;
+  }
   const change = ((candidate - baseline) / Math.abs(baseline)) * 100;
   // Scores go up when things get better; cost, latency, tokens and duration go down.
   return isEvaluatorMetric(metric) ? change : -change;
@@ -118,7 +120,9 @@ const favorsCandidate = (compare: EvaluationCompareResponse, difference: number)
  * its 95% bootstrap interval, and P(candidate better), for the one selected metric.
  */
 export function describeComparison(compare: EvaluationCompareResponse): string {
-  if (compare.n_pairs === 0) return 'no paired test cases';
+  if (compare.n_pairs === 0) {
+    return 'no paired test cases';
+  }
   const parts: string[] = [];
   if (compare.mean_paired_difference != null) {
     const mean = compare.mean_paired_difference;
@@ -164,6 +168,8 @@ export const formatImprovement = (value: number): string =>
 /** Spelled out because a positive improvement can be a value going down (cost, latency). */
 export const describeImprovement = (value: number): string => {
   const magnitude = Math.abs(value).toLocaleString(undefined, { maximumFractionDigits: 1 });
-  if (magnitude === '0') return 'no change';
+  if (magnitude === '0') {
+    return 'no change';
+  }
   return `${magnitude}% ${value > 0 ? 'better' : 'worse'}`;
 };

@@ -73,7 +73,9 @@ const statusOf = (error: unknown): number | undefined =>
 const messageOf = (error: unknown): string => {
   if (error instanceof AxiosError) {
     const detail = error.response?.data?.detail;
-    if (typeof detail === 'string') return detail;
+    if (typeof detail === 'string') {
+      return detail;
+    }
     if (detail && typeof detail === 'object' && typeof detail.error === 'string') {
       return detail.error;
     }

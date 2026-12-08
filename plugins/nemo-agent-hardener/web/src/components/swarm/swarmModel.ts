@@ -126,7 +126,9 @@ const asString = (value: unknown): string | undefined =>
 
 export const nodeForAgent = (payload: Record<string, unknown>): string | undefined => {
   const name = asString(payload.agent_name);
-  if (name && NODE_BY_TITLE[normalizeKey(name)]) return NODE_BY_TITLE[normalizeKey(name)];
+  if (name && NODE_BY_TITLE[normalizeKey(name)]) {
+    return NODE_BY_TITLE[normalizeKey(name)];
+  }
   const key = name ? normalizeKey(name) : '';
   const role = asString(payload.agent_role);
   const kind = asString(payload.validator_kind);
@@ -136,12 +138,20 @@ export const nodeForAgent = (payload: Record<string, unknown>): string | undefin
     case 'victim':
       return 'victim_agent';
     case 'defender':
-      if (key.includes('guardrail')) return 'guardrails_defender';
-      if (key.includes('openshell') || key.includes('policy')) return 'openshell_defender';
+      if (key.includes('guardrail')) {
+        return 'guardrails_defender';
+      }
+      if (key.includes('openshell') || key.includes('policy')) {
+        return 'openshell_defender';
+      }
       return 'defender_manager';
     case 'validator':
-      if (kind === 'attack') return 'attacker_validator';
-      if (kind === 'benign') return 'benign_validator';
+      if (kind === 'attack') {
+        return 'attacker_validator';
+      }
+      if (kind === 'benign') {
+        return 'benign_validator';
+      }
       return 'validator_manager';
     default:
       return role ? ROLE_MANAGER[role] : undefined;
@@ -211,7 +221,9 @@ export const deriveSwarmState = (events: SwarmEvent[]): SwarmState => {
     switch (event) {
       case 'phase_started':
         setGroup(phaseName ? PHASE_NODES[phaseName] : undefined, 'running');
-        if (phaseName) phase = phaseName;
+        if (phaseName) {
+          phase = phaseName;
+        }
         break;
       case 'phase_completed':
         setGroup(phaseName ? PHASE_NODES[phaseName] : undefined, 'success');
@@ -232,8 +244,9 @@ export const deriveSwarmState = (events: SwarmEvent[]): SwarmState => {
       case 'agent_progress': {
         const id = nodeForAgent(payload);
         const message = asString(payload.message);
-        if (id && message)
+        if (id && message) {
           pushLog(id, { ts: ev.ts, label: 'progress', text: message, level: 'info' });
+        }
         break;
       }
       case 'agent_completed': {
@@ -276,7 +289,9 @@ export const deriveSwarmState = (events: SwarmEvent[]): SwarmState => {
           ok: payload.ok !== false,
           blocked: typeof payload.blocked === 'boolean' ? payload.blocked : undefined,
         };
-        if (id) pushExchange(id, exchange);
+        if (id) {
+          pushExchange(id, exchange);
+        }
         // The victim is the target of attacker/benign prompts — aggregate those onto it too.
         const role = asString(payload.agent_role);
         if (
@@ -350,9 +365,13 @@ export interface ReconStep {
 export const reconSteps = (events: SwarmEvent[]): ReconStep[] => {
   const byPhase = new Map<string, ReconStep>();
   for (const ev of events) {
-    if (ev.event !== 'synth_phase') continue;
+    if (ev.event !== 'synth_phase') {
+      continue;
+    }
     const phase = asString(ev.payload.phase);
-    if (!phase) continue;
+    if (!phase) {
+      continue;
+    }
     byPhase.set(phase, { phase, label: reconLabel(ev.payload, phase) });
   }
   return [...byPhase.values()];

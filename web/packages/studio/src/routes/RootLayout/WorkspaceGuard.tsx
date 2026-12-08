@@ -16,8 +16,12 @@ export const WorkspaceGuard = ({ children }: WorkspaceGuardProps) => {
   const { selectedWorkspace, isWorkspaceUnauthorized, isWorkspaceLoading } = useSelectedWorkspace();
 
   if (isTokenActive && selectedWorkspace) {
-    if (isWorkspaceLoading) return <Loading description="Checking workspace access..." />;
-    if (isWorkspaceUnauthorized) return <UnauthorizedWorkspace />;
+    if (isWorkspaceLoading) {
+      return <Loading description="Checking workspace access..." />;
+    }
+    if (isWorkspaceUnauthorized) {
+      return <UnauthorizedWorkspace />;
+    }
   }
 
   return <>{children}</>;

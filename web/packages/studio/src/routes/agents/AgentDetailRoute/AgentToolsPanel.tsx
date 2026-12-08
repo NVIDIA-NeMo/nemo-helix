@@ -171,7 +171,9 @@ export const AgentToolsPanel: FC<AgentToolsPanelProps> = ({ workspace, config, d
 
   const renderBody = () => {
     if (!runningDeployment) {
-      if (declared.length === 0) return <Muted>This agent declares no MCP servers.</Muted>;
+      if (declared.length === 0) {
+        return <Muted>This agent declares no MCP servers.</Muted>;
+      }
       return (
         <>
           <Muted>Servers start when a deployment is running.</Muted>
@@ -181,9 +183,15 @@ export const AgentToolsPanel: FC<AgentToolsPanelProps> = ({ workspace, config, d
         </>
       );
     }
-    if (isLoading) return <Skeleton className="h-24 w-full" />;
-    if (error) return <ProbeError error={error} />;
-    if (!data?.servers.length) return <Muted>This agent declares no MCP servers.</Muted>;
+    if (isLoading) {
+      return <Skeleton className="h-24 w-full" />;
+    }
+    if (error) {
+      return <ProbeError error={error} />;
+    }
+    if (!data?.servers.length) {
+      return <Muted>This agent declares no MCP servers.</Muted>;
+    }
     return (
       <>
         {data.servers.map((server) => (

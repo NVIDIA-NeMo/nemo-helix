@@ -349,7 +349,9 @@ describe('NewCustomizationForm', () => {
     // bypassing the slider clamps, so an injected 0 against a `.gt(0)` field must be caught on
     // load rather than only at submit.
     const seeded = structuredClone(FORM_DEFAULTS);
-    if (seeded.automodel.batch) seeded.automodel.batch.global_batch_size = 0;
+    if (seeded.automodel.batch) {
+      seeded.automodel.batch.global_batch_size = 0;
+    }
     renderRoute(<NewCustomizationForm workspace="default" initialValues={seeded} />);
 
     const banner = await screen.findByText(/Please fix the following errors/i);
@@ -363,8 +365,12 @@ describe('NewCustomizationForm', () => {
     const seeded = structuredClone(FORM_DEFAULTS);
     seeded.outputName = 'my-fine-tune-model';
     seeded.automodel.model = 'meta/llama-3.2-1b-instruct';
-    if (seeded.automodel.dataset) seeded.automodel.dataset.training = 'my-training-dataset';
-    if (seeded.automodel.batch) seeded.automodel.batch.global_batch_size = 0;
+    if (seeded.automodel.dataset) {
+      seeded.automodel.dataset.training = 'my-training-dataset';
+    }
+    if (seeded.automodel.batch) {
+      seeded.automodel.batch.global_batch_size = 0;
+    }
     renderRoute(<NewCustomizationForm workspace="default" initialValues={seeded} />);
 
     expect(
@@ -376,7 +382,9 @@ describe('NewCustomizationForm', () => {
     const input = screen
       .getAllByRole('spinbutton')
       .find((el) => el.getAttribute('name') === 'automodel.batch.global_batch_size');
-    if (!(input instanceof HTMLInputElement)) throw new Error('batch size input not found');
+    if (!(input instanceof HTMLInputElement)) {
+      throw new Error('batch size input not found');
+    }
     await user.clear(input);
     await user.type(input, '16');
 
@@ -391,9 +399,15 @@ describe('NewCustomizationForm', () => {
     const seeded = structuredClone(FORM_DEFAULTS);
     seeded.outputName = 'my-fine-tune-model';
     seeded.automodel.model = 'meta/llama-3.2-1b-instruct';
-    if (seeded.automodel.dataset) seeded.automodel.dataset.training = 'my-training-dataset';
-    if (seeded.automodel.batch) seeded.automodel.batch.global_batch_size = 0;
-    if (seeded.automodel.schedule) seeded.automodel.schedule.epochs = 0;
+    if (seeded.automodel.dataset) {
+      seeded.automodel.dataset.training = 'my-training-dataset';
+    }
+    if (seeded.automodel.batch) {
+      seeded.automodel.batch.global_batch_size = 0;
+    }
+    if (seeded.automodel.schedule) {
+      seeded.automodel.schedule.epochs = 0;
+    }
     renderRoute(<NewCustomizationForm workspace="default" initialValues={seeded} />);
 
     const banner = await screen.findByText(/Please fix the following errors/i);
@@ -403,7 +417,9 @@ describe('NewCustomizationForm', () => {
     const input = screen
       .getAllByRole('spinbutton')
       .find((el) => el.getAttribute('name') === 'automodel.batch.global_batch_size');
-    if (!(input instanceof HTMLInputElement)) throw new Error('batch size input not found');
+    if (!(input instanceof HTMLInputElement)) {
+      throw new Error('batch size input not found');
+    }
     await user.clear(input);
     await user.type(input, '16');
 

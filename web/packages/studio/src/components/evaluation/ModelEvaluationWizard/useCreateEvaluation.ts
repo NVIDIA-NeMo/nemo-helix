@@ -113,7 +113,9 @@ export function useCreateEvaluation(selectedModel: string = '') {
     // A model goes as a ref for the server to resolve; an adapter, which a ref
     // cannot name, goes inline. See `buildTarget`.
     const target = buildTarget(values.model);
-    if (!target) return;
+    if (!target) {
+      return;
+    }
 
     try {
       if (!reusing) {

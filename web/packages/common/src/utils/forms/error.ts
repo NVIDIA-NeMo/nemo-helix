@@ -20,7 +20,9 @@ export const handleFormErrorsGeneric =
       // Stringify errors but exclude 'ref' property which contains React fiber tree
       const errorInfo = JSON.stringify(value, (key, val) => {
         // Skip the 'ref' property to avoid dumping React internals
-        if (key === 'ref') return undefined;
+        if (key === 'ref') {
+          return undefined;
+        }
         return val;
       });
       errorMessages.push(`${key}: ${errorInfo}`);

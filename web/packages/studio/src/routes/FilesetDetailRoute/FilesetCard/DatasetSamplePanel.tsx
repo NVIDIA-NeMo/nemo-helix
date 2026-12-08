@@ -36,9 +36,15 @@ interface SamplePreviewFormat {
  */
 const getSamplePreviewFormat = (path: string): SamplePreviewFormat => {
   const lower = path.toLowerCase();
-  if (lower.endsWith('.csv')) return { displayMode: 'table', recordFormat: 'csv' };
-  if (lower.endsWith('.json')) return { displayMode: 'table', recordFormat: 'json' };
-  if (lower.endsWith('.jsonl') || lower.endsWith('.parquet')) return { displayMode: 'table' };
+  if (lower.endsWith('.csv')) {
+    return { displayMode: 'table', recordFormat: 'csv' };
+  }
+  if (lower.endsWith('.json')) {
+    return { displayMode: 'table', recordFormat: 'json' };
+  }
+  if (lower.endsWith('.jsonl') || lower.endsWith('.parquet')) {
+    return { displayMode: 'table' };
+  }
   return { displayMode: 'code' };
 };
 

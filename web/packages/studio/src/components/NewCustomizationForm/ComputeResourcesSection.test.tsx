@@ -56,13 +56,17 @@ const input = (name: string) => {
   const el = screen
     .getAllByRole('spinbutton')
     .find((candidate) => candidate.getAttribute('name') === `automodel.parallelism.${name}`);
-  if (!el) throw new Error(`${name} input not found`);
+  if (!el) {
+    throw new Error(`${name} input not found`);
+  }
   return el;
 };
 
 const typeAndBlur = async (name: string, value: string) => {
   await userEvent.clear(input(name));
-  if (value) await userEvent.type(input(name), value);
+  if (value) {
+    await userEvent.type(input(name), value);
+  }
   await userEvent.tab();
 };
 

@@ -40,10 +40,14 @@ const easeInLerp = (start: number, end: number, t: number): number => {
 };
 
 const resizeCanvas = (nebulaState: RefObject<NebulaState>): void => {
-  if (!nebulaState.current?.ctx || !nebulaState.current.canvas) return;
+  if (!nebulaState.current?.ctx || !nebulaState.current.canvas) {
+    return;
+  }
   const { canvas } = nebulaState.current;
   const parent = canvas.parentElement;
-  if (!parent) return;
+  if (!parent) {
+    return;
+  }
   canvas.width = parent.clientWidth;
   canvas.height = parent.clientHeight;
   nebulaState.current.center = {
@@ -67,7 +71,9 @@ const drawConnections = (
   for (let j = i + 1; j < particles.length; j++) {
     const row = particles[i];
     const column = particles[j];
-    if (!row || !column) continue;
+    if (!row || !column) {
+      continue;
+    }
     const dx = row.x - column.x;
     const dy = row.y - column.y;
     const distance = Math.sqrt(dx * dx + dy * dy);
@@ -84,7 +90,9 @@ const drawConnections = (
 };
 
 export const animate = (nebulaState: RefObject<NebulaState>) => (): void => {
-  if (!nebulaState.current?.ctx || !nebulaState.current.canvas) return;
+  if (!nebulaState.current?.ctx || !nebulaState.current.canvas) {
+    return;
+  }
   resizeCanvas(nebulaState);
   const { ctx } = nebulaState.current;
   ctx.clearRect(0, 0, nebulaState.current.canvas.width, nebulaState.current.canvas.height);
@@ -138,7 +146,9 @@ export const initialize = (
   canvas: HTMLCanvasElement | null,
   variant: NebulaVariant
 ): void => {
-  if (!canvas || !nebulaState.current || nebulaState.current.initialized) return;
+  if (!canvas || !nebulaState.current || nebulaState.current.initialized) {
+    return;
+  }
   nebulaState.current.initialized = true;
   nebulaState.current.lastSphereSize = nebulaState.current.sphereSize;
   nebulaState.current.lastYOffset = nebulaState.current.yOffset ?? 0;
@@ -165,7 +175,9 @@ export const initialize = (
 
 /** Cancels the frame loop and resets the state so the canvas can be initialized again. */
 export const stop = (nebulaState: RefObject<NebulaState>): void => {
-  if (!nebulaState.current) return;
+  if (!nebulaState.current) {
+    return;
+  }
   if (nebulaState.current.frameId !== null) {
     cancelAnimationFrame(nebulaState.current.frameId);
   }

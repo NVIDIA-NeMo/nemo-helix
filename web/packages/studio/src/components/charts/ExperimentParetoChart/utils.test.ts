@@ -31,7 +31,9 @@ const point = (opts: {
 
 const getMetric = (metrics: ParetoMetric[], id: string): ParetoMetric => {
   const metric = metrics.find((m) => m.id === id);
-  if (!metric) throw new Error(`metric ${id} not found`);
+  if (!metric) {
+    throw new Error(`metric ${id} not found`);
+  }
   return metric;
 };
 

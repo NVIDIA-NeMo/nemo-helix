@@ -154,7 +154,9 @@ export function flattenFileTree(
   expandedPaths: Set<string>,
   sortOrder: FlattenTreeSortOrder
 ): TreeRow[] {
-  if (root.type === 'file') return [];
+  if (root.type === 'file') {
+    return [];
+  }
   const dir = root as FileSystemDirectory;
   const entries = Object.values(dir.children);
 
@@ -171,7 +173,9 @@ export function flattenFileTree(
   };
 
   entries.sort((a, b) => {
-    if (a.type !== b.type) return a.type === 'directory' ? -1 : 1;
+    if (a.type !== b.type) {
+      return a.type === 'directory' ? -1 : 1;
+    }
     return compareFn(a, b);
   });
 
@@ -181,7 +185,9 @@ export function flattenFileTree(
     if (node.type === 'directory' && expandedPaths.has(node.path)) {
       const childEntries = Object.values((node as FileSystemDirectory).children);
       childEntries.sort((a, b) => {
-        if (a.type !== b.type) return a.type === 'directory' ? -1 : 1;
+        if (a.type !== b.type) {
+          return a.type === 'directory' ? -1 : 1;
+        }
         return compareFn(a, b);
       });
       for (const child of childEntries) {

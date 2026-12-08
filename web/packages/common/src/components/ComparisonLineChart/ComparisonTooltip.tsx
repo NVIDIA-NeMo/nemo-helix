@@ -26,7 +26,9 @@ export const ComparisonTooltip: FC<Props> = ({
   formatLabel,
   formatValue,
 }) => {
-  if (!active || !payload?.length) return null;
+  if (!active || !payload?.length) {
+    return null;
+  }
 
   return (
     <ChartTooltipSurface label={formatLabel(label as string | number)}>

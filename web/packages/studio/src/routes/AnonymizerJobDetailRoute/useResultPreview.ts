@@ -45,7 +45,9 @@ export const useResultPreview = (
   });
 
   const rows = useMemo<DataFileRow[]>(() => {
-    if (!trace) return [];
+    if (!trace) {
+      return [];
+    }
     try {
       return parseDataFile(trace, 'jsonl');
     } catch {

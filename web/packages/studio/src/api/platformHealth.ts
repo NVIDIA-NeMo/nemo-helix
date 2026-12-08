@@ -36,7 +36,9 @@ export const checkPlatformHealth = async (): Promise<PlatformHealthStatus> => {
       timeout: HEALTH_TIMEOUT_MS,
       validateStatus: (status) => status === 200 || status === 404,
     });
-    if (status === 404) return 'not-found';
+    if (status === 404) {
+      return 'not-found';
+    }
     // A 200 without the platform's body (e.g. a dev server's SPA fallback serving index.html) is
     // not the platform answering, so it must not unblock the app.
     return isLiveResponse(data) ? 'live' : 'unreachable';

@@ -77,12 +77,16 @@ export const useAnonymizerPreview = ({
     const isCurrent = () => abortRef.current === controller;
 
     const onFrame = (frame: PreviewFrame) => {
-      if (!isCurrent()) return;
+      if (!isCurrent()) {
+        return;
+      }
       switch (frame.kind) {
         case 'log':
           // One frame per read is too far apart for React to batch; keeps Stop responsive.
           startTransition(() => {
-            if (!isCurrent()) return;
+            if (!isCurrent()) {
+              return;
+            }
             setLogs((prev) => [...prev, frame.message]);
           });
           break;
@@ -110,7 +114,9 @@ export const useAnonymizerPreview = ({
 
     try {
       const request = await getRequest();
-      if (!isCurrent()) return;
+      if (!isCurrent()) {
+        return;
+      }
       if (!request) {
         return;
       }
@@ -126,7 +132,9 @@ export const useAnonymizerPreview = ({
 
       await streamAnonymizerPreview(workspace, request, accessToken, controller.signal, onFrame);
     } catch (err) {
-      if (isAbortError(err) || !isCurrent()) return;
+      if (isAbortError(err) || !isCurrent()) {
+        return;
+      }
       setError((err instanceof Error && err.message) || 'The preview run failed.');
     } finally {
       if (isCurrent()) {

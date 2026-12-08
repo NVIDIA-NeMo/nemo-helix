@@ -24,7 +24,9 @@ export const WorkersProvider: FC<PropsWithChildren> = ({ children }) => {
     createWorker: (worker: Worker, options?: CreateWorkerOptions) => {
       worker.onmessage = (e) => {
         options?.onMessage?.(e);
-        if (e.data.done) terminateWorker(worker);
+        if (e.data.done) {
+          terminateWorker(worker);
+        }
       };
       worker.onerror = (e) => {
         options?.onError?.(e);

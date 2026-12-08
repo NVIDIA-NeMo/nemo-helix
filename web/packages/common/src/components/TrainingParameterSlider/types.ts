@@ -137,7 +137,9 @@ export const HYPERPARAMETER_FIELD_METADATA: HyperparameterFieldMetadata<Customiz
  * @returns true if the field is valid; error message if not valid
  */
 export const validateTrainingParameterIsAllowed = (fieldValue: number, fieldMarks: number[]) => {
-  if (!Array.isArray(fieldMarks)) return true;
+  if (!Array.isArray(fieldMarks)) {
+    return true;
+  }
 
   const allowedValues = fieldMarks.map((mark) => mark);
   return (

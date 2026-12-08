@@ -51,8 +51,12 @@ interface TraceSpanTreeProps {
 const ROW_CLASS = 'rounded-[var(--radius-md)] py-[2px]';
 
 const hierarchyTitle = (node: SpanTreeNode): string | undefined => {
-  if (node.hierarchyStatus === 'parent_outside_page') return 'Parent span is outside this page';
-  if (node.hierarchyStatus === 'cycle_or_unreachable') return 'Unresolved span hierarchy';
+  if (node.hierarchyStatus === 'parent_outside_page') {
+    return 'Parent span is outside this page';
+  }
+  if (node.hierarchyStatus === 'cycle_or_unreachable') {
+    return 'Unresolved span hierarchy';
+  }
   return undefined;
 };
 

@@ -63,7 +63,9 @@ export const FilesetFilePreviewPanel: FC<FilesetFilePreviewPanelProps> = ({
   const pendingCloseRef = useRef<(() => void) | null>(null);
 
   const handleOpenChange = (isOpen: boolean) => {
-    if (isOpen) return;
+    if (isOpen) {
+      return;
+    }
     onClosing?.();
     const navigateOnClose = pendingCloseRef.current ?? onCloseClick;
     pendingCloseRef.current = null;

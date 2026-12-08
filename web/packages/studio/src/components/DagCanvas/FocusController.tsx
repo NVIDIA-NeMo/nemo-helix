@@ -21,8 +21,12 @@ export const FocusController: FC<FocusControllerProps> = ({ focusNodeId }) => {
   const lastFocused = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!focusNodeId || focusNodeId === lastFocused.current) return;
-    if (!nodes.some((node) => node.id === focusNodeId)) return;
+    if (!focusNodeId || focusNodeId === lastFocused.current) {
+      return;
+    }
+    if (!nodes.some((node) => node.id === focusNodeId)) {
+      return;
+    }
     lastFocused.current = focusNodeId;
     fitView({
       nodes: [{ id: focusNodeId }],

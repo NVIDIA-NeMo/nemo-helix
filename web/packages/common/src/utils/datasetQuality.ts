@@ -154,7 +154,9 @@ export async function checkDatasetQuality(file: File): Promise<DatasetQualityRep
       const hasNullOrEmpty = Object.values(row).some(
         (v) => v === null || v === '' || (Array.isArray(v) && v.length === 0)
       );
-      if (hasNullOrEmpty) nullFieldLines.push(lineNum);
+      if (hasNullOrEmpty) {
+        nullFieldLines.push(lineNum);
+      }
     }
     if (nullFieldLines.length > 0) {
       issues.push({

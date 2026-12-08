@@ -55,7 +55,9 @@ export const AssistantChatProvider: FC<AssistantChatProviderProps> = ({ children
   const loadSession = useCallback(
     async (nextSessionId: string, forgetIfMissing = false) => {
       const trimmedSessionId = nextSessionId.trim();
-      if (!trimmedSessionId || trimmedSessionId === sessionId) return;
+      if (!trimmedSessionId || trimmedSessionId === sessionId) {
+        return;
+      }
 
       requestedSessionIdRef.current = trimmedSessionId;
       setLoadStatus('loading');
@@ -63,7 +65,9 @@ export const AssistantChatProvider: FC<AssistantChatProviderProps> = ({ children
       try {
         const history = await getAssistantSessionHistory(trimmedSessionId, workspace);
         // Ignore a stale fetch if a newer session was requested meanwhile.
-        if (requestedSessionIdRef.current !== trimmedSessionId) return;
+        if (requestedSessionIdRef.current !== trimmedSessionId) {
+          return;
+        }
 
         applySession({
           artifacts: history.chat_artifacts,
@@ -72,7 +76,9 @@ export const AssistantChatProvider: FC<AssistantChatProviderProps> = ({ children
         });
         setLoadStatus('idle');
       } catch (error: unknown) {
-        if (requestedSessionIdRef.current !== trimmedSessionId) return;
+        if (requestedSessionIdRef.current !== trimmedSessionId) {
+          return;
+        }
         if (forgetIfMissing && error instanceof AssistantSessionNotFoundError) {
           requestedSessionIdRef.current = null;
           writeStoredActiveSessionId(workspace, null);
@@ -99,11 +105,15 @@ export const AssistantChatProvider: FC<AssistantChatProviderProps> = ({ children
   // (and full chat) reflect it after a hard refresh on any workspace page.
   const hasHydratedRef = useRef(false);
   useEffect(() => {
-    if (hasHydratedRef.current) return;
+    if (hasHydratedRef.current) {
+      return;
+    }
     hasHydratedRef.current = true;
 
     const storedSessionId = readStoredActiveSessionId(workspace);
-    if (storedSessionId) void loadSession(storedSessionId, true);
+    if (storedSessionId) {
+      void loadSession(storedSessionId, true);
+    }
   }, [loadSession, workspace]);
 
   const value = useMemo(

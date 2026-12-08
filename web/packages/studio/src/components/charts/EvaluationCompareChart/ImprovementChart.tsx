@@ -46,7 +46,9 @@ const ImprovementTooltip: FC<
   }
 > = ({ active, payload, baseline, candidates }) => {
   const row = payload?.[0]?.payload as ImprovementRow | undefined;
-  if (!active || !row) return null;
+  if (!active || !row) {
+    return null;
+  }
   const format = (value: number | undefined) =>
     value === undefined ? '—' : row.metric.format(value);
   return (

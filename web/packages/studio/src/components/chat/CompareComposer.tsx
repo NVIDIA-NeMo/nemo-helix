@@ -60,12 +60,16 @@ export const CompareComposer: FC<CompareComposerProps> = ({
   const [draft, setDraft] = useState('');
 
   // Keep caller's ref in sync so they can read the current draft imperatively.
-  if (draftRef) draftRef.current = draft;
+  if (draftRef) {
+    draftRef.current = draft;
+  }
 
   // Pre-fill from panel toggle transfer (panel→broadcast).
   const seenSeedTriggerRef = useRef<number | undefined>(undefined);
   useEffect(() => {
-    if (!seed?.text || seed.triggerCount === seenSeedTriggerRef.current) return;
+    if (!seed?.text || seed.triggerCount === seenSeedTriggerRef.current) {
+      return;
+    }
     seenSeedTriggerRef.current = seed.triggerCount;
     setDraft(seed.text);
   }, [seed?.triggerCount, seed?.text]);
@@ -73,7 +77,9 @@ export const CompareComposer: FC<CompareComposerProps> = ({
   const canSend = !isAnyRunning && readyPanelCount > 0 && draft.trim().length > 0;
 
   const handleSubmit = useCallback(() => {
-    if (!canSend) return;
+    if (!canSend) {
+      return;
+    }
     onSubmit(draft.trim());
     setDraft('');
   }, [canSend, draft, onSubmit]);

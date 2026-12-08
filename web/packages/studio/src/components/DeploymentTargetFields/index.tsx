@@ -64,7 +64,9 @@ export const DeploymentTargetFields: FC<DeploymentTargetFieldsProps> = ({
   // The platform can turn the default runtime off, so the first one it offers stands in.
   useEffect(() => {
     const firstMode = modes.at(0);
-    if (firstMode && !modes.includes(mode)) setMode(firstMode);
+    if (firstMode && !modes.includes(mode)) {
+      setMode(firstMode);
+    }
   }, [modes, mode, setMode]);
 
   // Nothing to choose until a container runtime is on offer.

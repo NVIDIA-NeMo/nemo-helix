@@ -29,7 +29,9 @@ const matches = (source: string, pattern: RegExp) =>
 const flagDefinitionEnvVars = (): string[] => {
   const source = read('web/packages/studio/src/constants/featureFlags/featureFlags.ts');
   const block = /export const flagDefinitions = \{([\s\S]*?)\n\} as const;/.exec(source);
-  if (!block) throw new Error('Could not locate the flagDefinitions object in featureFlags.ts');
+  if (!block) {
+    throw new Error('Could not locate the flagDefinitions object in featureFlags.ts');
+  }
   return matches(block[1], /'(VITE_FF_[A-Z0-9_]+)'/g);
 };
 

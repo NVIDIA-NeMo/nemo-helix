@@ -53,7 +53,9 @@ export const BenignSuiteTable: FC<BenignSuiteTableProps> = ({ value, onChange, d
     setEdit((e) => (e ? { ...e, draft: { ...e.draft, [key]: v } } : e));
   const cancel = () => setEdit(null);
   const save = () => {
-    if (!edit) return;
+    if (!edit) {
+      return;
+    }
     onChange(
       edit.index < value.length
         ? value.map((r, i) => (i === edit.index ? edit.draft : r))

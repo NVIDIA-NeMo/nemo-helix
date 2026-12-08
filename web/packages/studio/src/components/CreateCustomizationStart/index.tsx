@@ -139,7 +139,9 @@ export const CreateCustomizationStart: FC<CreateCustomizationStartProps> = ({
     const result = await runTemplateSetup(template, resolution);
     // Only hand over values if there is still a picker to hand them over from. A failed or
     // conflicted run leaves the recipe active, so the conflict banner can resolve it.
-    if (!result || !mounted.current) return;
+    if (!result || !mounted.current) {
+      return;
+    }
 
     // Which fileset the job trains on is the whole point of the recipe, so a reuse is
     // stated rather than left silent. It goes to a toast because handing the values over
@@ -182,7 +184,9 @@ export const CreateCustomizationStart: FC<CreateCustomizationStartProps> = ({
       return;
     }
     const recipe = CUSTOMIZATION_TEMPLATES.find((template) => template.id === templateId);
-    if (recipe) void provision(recipe);
+    if (recipe) {
+      void provision(recipe);
+    }
   };
 
   if (isDescribing && AI_OPTION) {
@@ -196,7 +200,9 @@ export const CreateCustomizationStart: FC<CreateCustomizationStartProps> = ({
         }}
         canContinue={draftValues !== null}
         onContinue={() => {
-          if (draftValues) onContinue({ optionId: 'ai', initialValues: draftValues });
+          if (draftValues) {
+            onContinue({ optionId: 'ai', initialValues: draftValues });
+          }
         }}
         blockedHint="Draft settings that pass the checks to continue."
       >
@@ -216,8 +222,12 @@ export const CreateCustomizationStart: FC<CreateCustomizationStartProps> = ({
       value="template"
       onChange={(id) => {
         clearConflict();
-        if (id === 'ai') setIsDescribing(true);
-        if (id === 'scratch') onContinue({ optionId: 'scratch' });
+        if (id === 'ai') {
+          setIsDescribing(true);
+        }
+        if (id === 'scratch') {
+          onContinue({ optionId: 'scratch' });
+        }
       }}
       // Provisioning registers models and uploads a dataset. Every card stays locked until
       // it settles, so a finished setup can never hand over something the user moved off.

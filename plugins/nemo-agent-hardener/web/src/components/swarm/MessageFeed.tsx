@@ -75,7 +75,9 @@ const lineColor = (evt: SwarmEvent): string => {
     return byLevel;
   }
   const id = nodeForAgent(evt.payload);
-  if (id && GROUP_BY_NODE[id]) return GROUP_COLOR[GROUP_BY_NODE[id]];
+  if (id && GROUP_BY_NODE[id]) {
+    return GROUP_COLOR[GROUP_BY_NODE[id]];
+  }
   return CATEGORY_COLOR[categoryOf(evt.event) ?? 'lifecycle'];
 };
 
@@ -160,12 +162,16 @@ export const MessageFeed: FC<MessageFeedProps> = ({ events: allEvents }) => {
   // bottom; pauses the moment they scroll up to read history (see onScroll), resumes when they return.
   useLayoutEffect(() => {
     const el = scrollRef.current;
-    if (el && atBottomRef.current) el.scrollTop = el.scrollHeight;
+    if (el && atBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+    }
   }, [events]);
 
   const onScroll = () => {
     const el = scrollRef.current;
-    if (el) atBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+    if (el) {
+      atBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+    }
   };
 
   // Agents currently working: started and not yet completed/failed (ordered, deduped by node).
@@ -173,9 +179,15 @@ export const MessageFeed: FC<MessageFeedProps> = ({ events: allEvents }) => {
     const active = new Map<string, string>();
     for (const evt of events) {
       const id = nodeForAgent(evt.payload);
-      if (!id) continue;
-      if (evt.event === 'agent_started') active.set(id, str(evt.payload.agent_name) ?? id);
-      else if (evt.event === 'agent_completed' || evt.event === 'agent_failed') active.delete(id);
+      if (!id) {
+        continue;
+      }
+      if (evt.event === 'agent_started') {
+        active.set(id, str(evt.payload.agent_name) ?? id);
+      }
+      else if (evt.event === 'agent_completed' || evt.event === 'agent_failed') {
+        active.delete(id);
+      }
     }
     return Array.from(active.entries());
   }, [events]);

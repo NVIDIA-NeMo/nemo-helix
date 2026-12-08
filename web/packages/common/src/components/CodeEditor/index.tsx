@@ -58,7 +58,9 @@ export const CodeEditor: FC<CodeEditorProps> = ({
   const copyToClipboard = useCallback(
     async (e: MouseEvent<HTMLButtonElement>) => {
       e.preventDefault();
-      if (!view) return;
+      if (!view) {
+        return;
+      }
       try {
         const text = view.state.doc.toString();
         await navigator.clipboard.writeText(text);

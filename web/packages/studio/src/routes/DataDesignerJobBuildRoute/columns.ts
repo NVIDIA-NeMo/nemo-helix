@@ -631,9 +631,13 @@ export const getColumnFields = (
   option: Pick<ColumnTypeOption, 'columnType' | 'samplerType'>
 ): ColumnField[] => {
   const { columnType, samplerType } = option;
-  if (!columnType) return [];
+  if (!columnType) {
+    return [];
+  }
   const base = FIELDS_BY_COLUMN_TYPE[columnType] ?? [];
-  if (columnType === 'sampler') return [...getSamplerParamFields(samplerType), ...base];
+  if (columnType === 'sampler') {
+    return [...getSamplerParamFields(samplerType), ...base];
+  }
   return base;
 };
 
@@ -647,7 +651,9 @@ export const defaultColumnValues = (
 ): Record<string, string> => {
   const values: Record<string, string> = {};
   for (const field of getColumnFields(option)) {
-    if (field.defaultValue !== undefined) values[field.key] = field.defaultValue;
+    if (field.defaultValue !== undefined) {
+      values[field.key] = field.defaultValue;
+    }
   }
   return values;
 };
@@ -669,7 +675,9 @@ export const findColumnOption = (selection: AddColumnSelection): ColumnTypeOptio
       (option) =>
         option.columnType === selection.columnType && option.samplerType === selection.samplerType
     );
-    if (match) return match;
+    if (match) {
+      return match;
+    }
   }
   return undefined;
 };
@@ -683,7 +691,9 @@ export const buildColumnsFromTemplate = (
   let nextId = startId;
   for (const spec of specs) {
     const option = findColumnOption(spec);
-    if (!option) continue;
+    if (!option) {
+      continue;
+    }
     columns.push({
       id: `col-${nextId++}`,
       option,
@@ -698,7 +708,9 @@ const JINJA_REF = /\{\{-?\s*([a-zA-Z_][a-zA-Z0-9_]*)/g;
 
 export const extractJinjaReferences = (text: string): string[] => {
   const refs: string[] = [];
-  for (const match of text.matchAll(JINJA_REF)) refs.push(match[1]);
+  for (const match of text.matchAll(JINJA_REF)) {
+    refs.push(match[1]);
+  }
   return refs;
 };
 
@@ -706,11 +718,15 @@ const columnDependencies = (column: BuilderColumn, knownNames: Set<string>): Set
   const deps = new Set<string>();
   const add = (candidate: string) => {
     const name = candidate.trim();
-    if (name && name !== column.name && knownNames.has(name)) deps.add(name);
+    if (name && name !== column.name && knownNames.has(name)) {
+      deps.add(name);
+    }
   };
   for (const field of getColumnFields(column.option)) {
     const value = column.values[field.key]?.trim();
-    if (!value) continue;
+    if (!value) {
+      continue;
+    }
     switch (field.reference) {
       case 'jinja':
         extractJinjaReferences(value).forEach(add);
@@ -748,10 +764,14 @@ export const buildNameMaps = (
   const idByName = new Map(columns.filter((c) => c.name).map((c) => [c.name, c.id]));
 
   for (const column of columns) {
-    if (column.option.columnType !== 'seed-dataset') continue;
+    if (column.option.columnType !== 'seed-dataset') {
+      continue;
+    }
     for (const name of getSeedAvailableColumns(column)) {
       knownNames.add(name);
-      if (!idByName.has(name)) idByName.set(name, column.id);
+      if (!idByName.has(name)) {
+        idByName.set(name, column.id);
+      }
     }
   }
   return { knownNames, idByName };
@@ -781,8 +801,12 @@ export const topologicalSortColumns = (columns: BuilderColumn[]): BuilderColumn[
   const onPath = new Set<string>();
   const depthOf = (id: string): number => {
     const cached = depthById.get(id);
-    if (cached !== undefined) return cached;
-    if (onPath.has(id)) return 0; // cycle edge: stop descending, contribute no depth
+    if (cached !== undefined) {
+      return cached;
+    }
+    if (onPath.has(id)) {
+      return 0;
+    } // cycle edge: stop descending, contribute no depth
     onPath.add(id);
     const deps = depsById.get(id) ?? [];
     const depth = deps.length === 0 ? 0 : 1 + Math.max(...deps.map(depthOf));
@@ -825,9 +849,13 @@ export const buildGraph = (columns: BuilderColumn[]): { nodes: DagNode[]; edges:
     });
     for (const dep of deps) {
       const source = idByName.get(dep);
-      if (!source || source === column.id) continue;
+      if (!source || source === column.id) {
+        continue;
+      }
       const key = `${source}->${column.id}`;
-      if (edgeKeys.has(key)) continue;
+      if (edgeKeys.has(key)) {
+        continue;
+      }
       edgeKeys.add(key);
       edges.push({ source, target: column.id });
     }
@@ -840,17 +868,23 @@ export const defaultColumnName = (option: ColumnTypeOption, takenNames: Set<stri
   const base = (option.samplerType ?? option.columnType ?? 'column').replace(/[^a-zA-Z0-9]+/g, '_');
   for (let n = 1; ; n++) {
     const candidate = `${base}_${n}`;
-    if (!takenNames.has(candidate)) return candidate;
+    if (!takenNames.has(candidate)) {
+      return candidate;
+    }
   }
 };
 
 export const validateColumnName = (name: string, takenNames: Set<string>): string | null => {
   const trimmed = name.trim();
-  if (!trimmed) return 'Name is required.';
+  if (!trimmed) {
+    return 'Name is required.';
+  }
   if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(trimmed)) {
     return 'Use letters, numbers, and underscores; must not start with a number.';
   }
-  if (takenNames.has(trimmed)) return 'A column with this name already exists.';
+  if (takenNames.has(trimmed)) {
+    return 'A column with this name already exists.';
+  }
   return null;
 };
 
@@ -895,7 +929,9 @@ const fieldValueError = (field: ColumnField, value: string): string | null => {
  * empty array if the recipe is submittable.
  */
 export const validateColumns = (columns: BuilderColumn[]): string[] => {
-  if (columns.length === 0) return ['Add at least one column before creating the job.'];
+  if (columns.length === 0) {
+    return ['Add at least one column before creating the job.'];
+  }
 
   const errors: string[] = [];
   for (const column of columns) {
@@ -904,16 +940,22 @@ export const validateColumns = (columns: BuilderColumn[]): string[] => {
       columns.filter((other) => other.id !== column.id).map((other) => other.name)
     );
     const nameError = validateColumnName(column.name, takenNames);
-    if (nameError) errors.push(`${label}: ${nameError}`);
+    if (nameError) {
+      errors.push(`${label}: ${nameError}`);
+    }
 
     for (const field of getColumnFields(column.option)) {
       const value = column.values[field.key]?.trim();
       if (!value) {
-        if (field.required) errors.push(`${label}: ${field.label} is required.`);
+        if (field.required) {
+          errors.push(`${label}: ${field.label} is required.`);
+        }
         continue;
       }
       const valueError = fieldValueError(field, value);
-      if (valueError) errors.push(`${label}: ${valueError}`);
+      if (valueError) {
+        errors.push(`${label}: ${valueError}`);
+      }
     }
   }
   return errors;
@@ -954,7 +996,9 @@ const toSamplerConfig = (column: BuilderColumn): Record<string, unknown> => {
   const params: Record<string, unknown> = {};
   for (const field of getSamplerParamFields(column.option.samplerType)) {
     const value = column.values[field.key]?.trim();
-    if (!value) continue;
+    if (!value) {
+      continue;
+    }
     params[field.key] = serializeFieldValue(field, value);
   }
 
@@ -965,12 +1009,16 @@ const toSamplerConfig = (column: BuilderColumn): Record<string, unknown> => {
     params,
   };
   const convertTo = column.values.convert_to?.trim();
-  if (convertTo) config.convert_to = convertTo;
+  if (convertTo) {
+    config.convert_to = convertTo;
+  }
   return config;
 };
 
 const toColumnConfig = (column: BuilderColumn): Record<string, unknown> => {
-  if (column.option.columnType === 'sampler') return toSamplerConfig(column);
+  if (column.option.columnType === 'sampler') {
+    return toSamplerConfig(column);
+  }
 
   const config: Record<string, unknown> = {
     name: column.name,
@@ -979,7 +1027,9 @@ const toColumnConfig = (column: BuilderColumn): Record<string, unknown> => {
 
   for (const field of getColumnFields(column.option)) {
     const value = column.values[field.key]?.trim();
-    if (!value) continue;
+    if (!value) {
+      continue;
+    }
     config[field.key] =
       field.key === 'output_format' ? JSON.parse(value) : serializeFieldValue(field, value);
   }
@@ -997,7 +1047,9 @@ const buildSeedConfig = (columns: BuilderColumn[]): SeedConfig | undefined => {
       column.values[SEED_FILESET_REF_KEY]?.trim() &&
       column.values[SEED_FILE_PATH_KEY]?.trim()
   );
-  if (!seedColumn) return undefined;
+  if (!seedColumn) {
+    return undefined;
+  }
 
   const path = buildSeedFilesetPath(
     seedColumn.values[SEED_FILESET_REF_KEY].trim(),
@@ -1007,7 +1059,9 @@ const buildSeedConfig = (columns: BuilderColumn[]): SeedConfig | undefined => {
     source: { seed_type: 'nhx', path },
   };
   const samplingStrategy = seedColumn.values[SEED_SAMPLING_STRATEGY_KEY]?.trim();
-  if (samplingStrategy) seedConfig.sampling_strategy = samplingStrategy as SamplingStrategy;
+  if (samplingStrategy) {
+    seedConfig.sampling_strategy = samplingStrategy as SamplingStrategy;
+  }
   return seedConfig;
 };
 
@@ -1022,9 +1076,13 @@ export const buildDataDesignerConfig = (
       .map(toColumnConfig) as unknown as DataDesignerConfig['columns'],
   };
   const modelConfigs = buildModelConfigs(models, servedModelNames);
-  if (modelConfigs) config.model_configs = modelConfigs;
+  if (modelConfigs) {
+    config.model_configs = modelConfigs;
+  }
   const seedConfig = buildSeedConfig(columns);
-  if (seedConfig) config.seed_config = seedConfig;
+  if (seedConfig) {
+    config.seed_config = seedConfig;
+  }
   return config;
 };
 
@@ -1035,7 +1093,9 @@ export const buildDataDesignerConfig = (
  * pretty-printed for readability in the textarea.
  */
 const deserializeFieldValue = (field: ColumnField, raw: unknown): string => {
-  if (raw == null) return '';
+  if (raw == null) {
+    return '';
+  }
   if (field.dataType === 'json' || field.key === 'output_format') {
     return JSON.stringify(raw, null, 2);
   }
@@ -1075,7 +1135,9 @@ const valuesFromConfig = (
   for (const field of getColumnFields(option)) {
     const source = paramKeys?.has(field.key) ? params : columnConfig;
     const value = deserializeFieldValue(field, source[field.key]);
-    if (value !== '') values[field.key] = value;
+    if (value !== '') {
+      values[field.key] = value;
+    }
   }
   return values;
 };
@@ -1083,7 +1145,9 @@ const valuesFromConfig = (
 /** Inverse of {@link buildSeedFilesetPath}: splits `{fileset}#{file}` back into its parts. */
 const parseSeedFilesetPath = (path: string): { filesetRef: string; filePath: string } => {
   const hashIndex = path.indexOf('#');
-  if (hashIndex === -1) return { filesetRef: path, filePath: '' };
+  if (hashIndex === -1) {
+    return { filesetRef: path, filePath: '' };
+  }
   return { filesetRef: path.slice(0, hashIndex), filePath: path.slice(hashIndex + 1) };
 };
 
@@ -1099,9 +1163,13 @@ const seedColumnFromConfig = (
   id: string
 ): BuilderColumn | null => {
   const source = seedConfig?.source as FilesetFileSeedSource | undefined;
-  if (!source || source.seed_type !== 'nhx' || typeof source.path !== 'string') return null;
+  if (!source || source.seed_type !== 'nhx' || typeof source.path !== 'string') {
+    return null;
+  }
   const option = findColumnOption({ columnType: 'seed-dataset' });
-  if (!option) return null;
+  if (!option) {
+    return null;
+  }
 
   const { filesetRef, filePath } = parseSeedFilesetPath(source.path);
   const values: Record<string, string> = {
@@ -1133,12 +1201,16 @@ export const buildColumnsFromConfig = (
   }
 
   for (const columnConfig of config.columns) {
-    if (columnConfig.column_type === 'seed-dataset') continue;
+    if (columnConfig.column_type === 'seed-dataset') {
+      continue;
+    }
     const option = findColumnOption({
       columnType: columnConfig.column_type,
       samplerType: (columnConfig as SamplerColumnConfig).sampler_type,
     });
-    if (!option) continue;
+    if (!option) {
+      continue;
+    }
     columns.push({
       id: `col-${nextId++}`,
       option,

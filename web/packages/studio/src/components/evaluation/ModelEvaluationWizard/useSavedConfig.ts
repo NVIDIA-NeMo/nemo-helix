@@ -36,11 +36,17 @@ export function useSavedConfig(filesetName: string | null) {
     queryFn: async ({ signal }): Promise<DatasetEvalSpec> => {
       const name = filesetName as string;
       const path = await findEvalConfigFile(workspace, name, signal);
-      if (path === undefined) throw new Error('Could not read that configuration.');
-      if (path === null) throw new Error('That fileset has no eval config in it.');
+      if (path === undefined) {
+        throw new Error('Could not read that configuration.');
+      }
+      if (path === null) {
+        throw new Error('That fileset has no eval config in it.');
+      }
 
       const blob = await filesDownloadFile(workspace, name, path, signal);
-      if (!blob) throw new Error('Could not download that configuration.');
+      if (!blob) {
+        throw new Error('Could not download that configuration.');
+      }
 
       const parsed = parseEvalConfig(await blob.text());
       if (!isDatasetEvalSpec(parsed)) {

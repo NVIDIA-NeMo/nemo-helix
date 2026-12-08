@@ -88,8 +88,11 @@ export const GuardrailTestCasesEditor: FC<GuardrailTestCasesEditorProps> = ({
 
   const registerFlush = useCallback(
     (name: string, flush: (() => Promise<GuardrailCheckEntity>) | null) => {
-      if (flush) flushersRef.current.set(name, flush);
-      else flushersRef.current.delete(name);
+      if (flush) {
+        flushersRef.current.set(name, flush);
+      } else {
+        flushersRef.current.delete(name);
+      }
     },
     []
   );
@@ -106,7 +109,9 @@ export const GuardrailTestCasesEditor: FC<GuardrailTestCasesEditorProps> = ({
       : 'Set a main model on the Configuration tab to run tests';
 
   const handleRunAll = async () => {
-    if (!checks.length || isRunning || !hasMainModel) return;
+    if (!checks.length || isRunning || !hasMainModel) {
+      return;
+    }
     setIsFlushing(true);
     try {
       // Clicking Run blurs the focused message, dispatching that card's save. Await it, or the

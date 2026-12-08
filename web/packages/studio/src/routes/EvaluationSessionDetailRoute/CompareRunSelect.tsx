@@ -43,10 +43,15 @@ export const CompareRunSelect: FC<CompareRunSelectProps> = ({
   const groups = useMemo(() => {
     const byEvaluation = new Map<string, EvaluationSessionResponse[]>();
     for (const run of runs) {
-      if (run.session_id === currentSessionId) continue;
+      if (run.session_id === currentSessionId) {
+        continue;
+      }
       const existing = byEvaluation.get(run.evaluation_name);
-      if (existing) existing.push(run);
-      else byEvaluation.set(run.evaluation_name, [run]);
+      if (existing) {
+        existing.push(run);
+      } else {
+        byEvaluation.set(run.evaluation_name, [run]);
+      }
     }
     return [...byEvaluation.entries()];
   }, [runs, currentSessionId]);

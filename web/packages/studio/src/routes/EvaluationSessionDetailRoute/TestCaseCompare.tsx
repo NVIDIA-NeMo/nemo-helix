@@ -86,7 +86,9 @@ export const TestCaseCompare: FC<TestCaseCompareProps> = ({
         />
       );
     }
-    if (isRunsLoading) return <Loading description="Loading comparison run…" />;
+    if (isRunsLoading) {
+      return <Loading description="Loading comparison run…" />;
+    }
     if (compareSessionId) {
       return (
         <CompareEmpty

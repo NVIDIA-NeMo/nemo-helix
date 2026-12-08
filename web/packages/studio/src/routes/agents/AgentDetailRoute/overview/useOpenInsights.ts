@@ -36,7 +36,9 @@ export interface UseOpenInsightsResult {
  */
 const byImpact = (a: InsightListItem, b: InsightListItem): number => {
   const volume = (b.evidence?.length ?? 0) - (a.evidence?.length ?? 0);
-  if (volume !== 0) return volume;
+  if (volume !== 0) {
+    return volume;
+  }
   return (
     Date.parse(b.last_seen_at ?? b.created_at ?? '') -
     Date.parse(a.last_seen_at ?? a.created_at ?? '')

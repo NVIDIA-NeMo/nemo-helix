@@ -80,7 +80,9 @@ export const SKILL_REFERENCES: Record<string, string> = {
  * NeMo Gym data only train on rl, the rest never does. Batch sizing covers every backend.
  */
 export const referencesFor = (variant: CustomizerSchemaVariant | undefined): string[] => {
-  if (!variant) return Object.keys(SKILL_REFERENCES);
+  if (!variant) {
+    return Object.keys(SKILL_REFERENCES);
+  }
   const backends = methodsForVariant(variant).includes('sft')
     ? ['hyperparameters-automodel.md', 'hyperparameters-unsloth.md']
     : ['hyperparameters-rl.md'];
@@ -154,9 +156,13 @@ const describeDataset = ({
 };
 
 const describeEnvironment = (environment: DraftEnvironment | null): string => {
-  if (!environment) return 'Not picked.';
+  if (!environment) {
+    return 'Not picked.';
+  }
   const { fileset, manifest } = environment;
-  if (!manifest) return fileset;
+  if (!manifest) {
+    return fileset;
+  }
   const about = [manifest.envName, manifest.description].filter(Boolean).join(': ');
   return [
     `${fileset} — ${about}`,

@@ -62,9 +62,15 @@ export function Pagination({
     isDataViewEmptyState,
     isDataViewErrorState,
   } = useInnerDataViewContext();
-  if (!showWhileLoading && isDataViewLoadingState) return null;
-  if (!showWhileEmpty && isDataViewEmptyState) return null;
-  if (!showWhileError && isDataViewErrorState) return null;
+  if (!showWhileLoading && isDataViewLoadingState) {
+    return null;
+  }
+  if (!showWhileEmpty && isDataViewEmptyState) {
+    return null;
+  }
+  if (!showWhileError && isDataViewErrorState) {
+    return null;
+  }
   const count = controlledCount ?? table.getRowCount();
   const currentPage = pagination.state.pageIndex + 1;
   const pageSize = pagination.state.pageSize;

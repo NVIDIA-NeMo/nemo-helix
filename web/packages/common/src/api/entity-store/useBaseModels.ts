@@ -70,7 +70,9 @@ const getBaseModelsQueryKey = (
 ) => [...getBaseModelsQueryKeyPrefix(workspace), filter, sort];
 
 const getNextPageParam = (lastPage: ModelEntitysPage) => {
-  if (!lastPage.pagination) return undefined;
+  if (!lastPage.pagination) {
+    return undefined;
+  }
   const { page, total_pages } = lastPage.pagination;
   return page < total_pages ? page + 1 : undefined;
 };
@@ -173,7 +175,9 @@ export function useBaseModels({
     fetchNextPage,
     refetch: () => {
       workspaceQuery.refetch();
-      if (!isDefaultWorkspace) defaultQuery.refetch();
+      if (!isDefaultWorkspace) {
+        defaultQuery.refetch();
+      }
     },
   };
 }

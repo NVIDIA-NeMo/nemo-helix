@@ -96,7 +96,9 @@ export const CreateGuardrailModal: FC<Props> = ({ open, onClose, sourceConfig })
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      return;
+    }
     // The modal can stay mounted across opens, so seed the name for this open.
     reset({ name: defaultName });
     // setTimeout 0 lets the dialog's built-in focus management run first (it would otherwise
@@ -118,8 +120,12 @@ export const CreateGuardrailModal: FC<Props> = ({ open, onClose, sourceConfig })
   const onSubmit = async (data: FormData) => {
     const payload: GuardrailConfigInput = { name: data.name };
     if (sourceConfig) {
-      if (sourceConfig.description) payload.description = sourceConfig.description;
-      if (sourceConfig.data) payload.data = { ...sourceConfig.data } as GuardrailConfigInputData;
+      if (sourceConfig.description) {
+        payload.description = sourceConfig.description;
+      }
+      if (sourceConfig.data) {
+        payload.data = { ...sourceConfig.data } as GuardrailConfigInputData;
+      }
     } else {
       // Seed the main model so the new config can run its tests without a detour through
       // the Configuration tab. Resolution returning null (no models served, or none with a

@@ -70,14 +70,20 @@ export const LogEditor: FC<LogEditorProps> = ({
   );
 
   useEffect(() => {
-    if (!view) return;
+    if (!view) {
+      return;
+    }
     const synced = syncedRef.current;
-    if (synced.logs === logs && synced.resetKey === resetKey) return;
+    if (synced.logs === logs && synced.resetKey === resetKey) {
+      return;
+    }
     syncedRef.current = { logs, resetKey };
 
     const isReset = synced.resetKey !== resetKey;
     const diff = isReset ? null : diffLogs(synced.logs, logs);
-    if (diff && diff.dropped === 0 && diff.added.length === 0) return;
+    if (diff && diff.dropped === 0 && diff.added.length === 0) {
+      return;
+    }
 
     const { doc } = view.state;
     // A pinned reader has no place to keep, and with wrapping on a trim-plus-append edit

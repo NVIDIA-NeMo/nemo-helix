@@ -52,7 +52,9 @@ export const useSortErrorRecovery = ({
 }: UseSortErrorRecoveryParams): boolean => {
   const lastGoodSortRef = useRef<SortingState>(sortingState);
   useEffect(() => {
-    if (isSuccess) lastGoodSortRef.current = sortingState;
+    if (isSuccess) {
+      lastGoodSortRef.current = sortingState;
+    }
   }, [isSuccess, sortingState]);
 
   const status = error?.response?.status;
@@ -66,7 +68,9 @@ export const useSortErrorRecovery = ({
       handledErrorRef.current = null;
       return;
     }
-    if (!isRecoverableSortError || handledErrorRef.current === error || message == null) return;
+    if (!isRecoverableSortError || handledErrorRef.current === error || message == null) {
+      return;
+    }
     handledErrorRef.current = error;
     onError(message);
     setSorting(lastGoodSortRef.current);

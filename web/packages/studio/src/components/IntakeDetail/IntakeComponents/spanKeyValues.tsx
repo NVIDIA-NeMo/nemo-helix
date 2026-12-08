@@ -200,7 +200,9 @@ const SPAN_SUMMARY_DESCRIPTORS: readonly SpanFieldDescriptor[] = [
     key: 'parent_span_id',
     label: 'Parent Span',
     resolve: (span, { workspace }) => {
-      if (!span.parent_span_id) return EMPTY_VALUE;
+      if (!span.parent_span_id) {
+        return EMPTY_VALUE;
+      }
       return span.trace_id ? (
         <Link
           to={getIntakeSessionTraceRoute(workspace, span.session_id, span.trace_id, {

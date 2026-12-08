@@ -309,7 +309,9 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
 
   // useWatch re-renders this modal on every keystroke; the summary depends only on entries.
   const entriesSummary = useMemo(() => {
-    if (entries.length === 0) return undefined;
+    if (entries.length === 0) {
+      return undefined;
+    }
     const size = `${entries.length} ${entries.length === 1 ? 'file' : 'files'}, ${Math.max(1, Math.round(totalEntryBytes(entries) / 1000))} KB`;
     return sourceLabel ? `${sourceLabel} — ${size}` : size;
   }, [sourceLabel, entries]);
@@ -328,7 +330,9 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
 
   // A repository is only a source once it parses; a half-typed URL must not enable submit.
   const parsedRepo = useMemo((): { source?: RepositorySource; problem?: string } => {
-    if (!watchedRepoUrl?.trim()) return {};
+    if (!watchedRepoUrl?.trim()) {
+      return {};
+    }
     try {
       return { source: parseRepositorySource(watchedRepoUrl) };
     } catch (error) {
@@ -425,7 +429,9 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     }
 
     const binaryPath = await findNonUtf8Path(collected);
-    if (superseded()) return;
+    if (superseded()) {
+      return;
+    }
     if (binaryPath) {
       setEntries([]);
       setSelectionError(
@@ -435,7 +441,9 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     }
 
     const resolution = await resolveAgentConfig(collected);
-    if (superseded()) return;
+    if (superseded()) {
+      return;
+    }
     if (!resolution.ok) {
       setEntries([]);
       setSelectionError(resolution.error);
@@ -457,7 +465,9 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   const onRepoUrlBlur = () => {
     setRepoBlurred(true);
     setCommittedSsh(repoSource?.kind === 'ssh' ? repoSource.source : undefined);
-    if (!repoSource || watchedName?.trim()) return;
+    if (!repoSource || watchedName?.trim()) {
+      return;
+    }
     setValue('name', agentNameFromRepository(repoSource), { shouldValidate: true });
   };
 
@@ -476,7 +486,9 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
 
   const rejectOversized = (count: number): boolean => {
     const oversized = tooManyPickedFiles(count);
-    if (!oversized) return false;
+    if (!oversized) {
+      return false;
+    }
     setEntries([]);
     setSourceLabel('');
     setSelectionError(oversized);
@@ -486,7 +498,9 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   const onFilesPicked: ChangeEventHandler<HTMLInputElement> = async (event) => {
     const fileList = event.target.files;
     const pickedCount = fileList?.length ?? 0;
-    if (pickedCount === 0) return;
+    if (pickedCount === 0) {
+      return;
+    }
 
     const superseded = beginSelection();
     if (rejectOversized(pickedCount)) {
@@ -502,20 +516,28 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   const onFilesDropped: DragEventHandler<HTMLLabelElement> = async (event) => {
     event.preventDefault();
     event.stopPropagation();
-    if (isPending) return;
+    if (isPending) {
+      return;
+    }
 
     const items = Array.from(event.dataTransfer.items);
-    if (items.length === 0) return;
+    if (items.length === 0) {
+      return;
+    }
 
     const superseded = beginSelection();
     const picked = await pickedFromDataTransfer(items);
-    if (superseded()) return;
+    if (superseded()) {
+      return;
+    }
 
     if (picked.length === 0) {
       setSelectionError('That drop contained no readable files.');
       return;
     }
-    if (rejectOversized(picked.length)) return;
+    if (rejectOversized(picked.length)) {
+      return;
+    }
 
     await acceptPicked(picked, superseded);
   };
@@ -686,8 +708,12 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     open && (onUploadTab || onGitTab) && needsModel ? watchedDefaultModel || undefined : undefined;
   // A repository's agent config is only read on submit, so only an upload's own models can be checked here.
   const configToCheck = useMemo((): AgentConfig | undefined => {
-    if (!open || !onUploadTab || !uploadConfig) return undefined;
-    if (!uploadNeedsModel) return uploadConfig as AgentConfig;
+    if (!open || !onUploadTab || !uploadConfig) {
+      return undefined;
+    }
+    if (!uploadNeedsModel) {
+      return uploadConfig as AgentConfig;
+    }
     return pickedModel ? (bindDefaultModel(uploadConfig, pickedModel) as AgentConfig) : undefined;
   }, [open, onUploadTab, uploadConfig, uploadNeedsModel, pickedModel]);
   const modelsStatus = useAgentModelsChatStatus(configToCheck, pickedModel ? [pickedModel] : []);

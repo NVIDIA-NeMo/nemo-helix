@@ -91,9 +91,13 @@ export interface DatasetPreview {
  *  column that is null in row 0 still shows up here, so these are merged in
  *  rather than relying on row 0 alone. */
 const schemaPropertyKeys = (schema: unknown): string[] => {
-  if (!schema || typeof schema !== 'object') return [];
+  if (!schema || typeof schema !== 'object') {
+    return [];
+  }
   const properties = (schema as { properties?: unknown }).properties;
-  if (!properties || typeof properties !== 'object' || Array.isArray(properties)) return [];
+  if (!properties || typeof properties !== 'object' || Array.isArray(properties)) {
+    return [];
+  }
   return Object.keys(properties as Record<string, unknown>);
 };
 
@@ -176,7 +180,9 @@ export function useDatasetPreview(datasetRef: string | null, rowIndex = 0): Data
     // behind a spinner for the whole backoff before showing the same error.
     retry: false,
     queryFn: async () => {
-      if (!parsed || !format) return null;
+      if (!parsed || !format) {
+        return null;
+      }
       let blob = wholeFile.data;
       if (!blob) {
         const buffer = await downloadFileHead({

@@ -47,7 +47,9 @@ export const saveAnalysisConfig = async (
   const mustWriteModels = modelsChanged || !stored;
 
   if (!mustWriteModels) {
-    if (draft.enabled === stored.enabled) return stored;
+    if (draft.enabled === stored.enabled) {
+      return stored;
+    }
     return draft.enabled
       ? compassEnableAnalysisConfig(workspace, agent, {
           default_model: draft.defaultModel,
@@ -61,7 +63,9 @@ export const saveAnalysisConfig = async (
     fast_model: draft.fastModel,
   });
 
-  if (draft.enabled) return enabled;
+  if (draft.enabled) {
+    return enabled;
+  }
 
   try {
     return await compassDisableAnalysisConfig(workspace, agent);

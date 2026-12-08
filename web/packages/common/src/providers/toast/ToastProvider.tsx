@@ -43,8 +43,12 @@ export const ToastProvider: FC<PropsWithChildren> = ({ children }) => {
   // popover stays open but renders nothing visible (no children inside).
   const promoteToTopLayer = useCallback(() => {
     const el = containerRef.current;
-    if (!el) return;
-    if (el.matches(':popover-open')) el.hidePopover();
+    if (!el) {
+      return;
+    }
+    if (el.matches(':popover-open')) {
+      el.hidePopover();
+    }
     el.showPopover();
   }, []);
 

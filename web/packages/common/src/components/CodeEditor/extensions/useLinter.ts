@@ -27,7 +27,9 @@ export function useLinter(view: EditorView | null, contentType: ContentType, hid
 }
 
 export const getLinterExtension = (contentType: ContentType, hideLinter: boolean): Extension => {
-  if (hideLinter) return [];
+  if (hideLinter) {
+    return [];
+  }
   switch (contentType) {
     case ContentType.YAML:
       return yamlLinter;

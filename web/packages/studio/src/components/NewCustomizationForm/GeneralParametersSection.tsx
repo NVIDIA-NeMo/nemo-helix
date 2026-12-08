@@ -932,7 +932,9 @@ export const GeneralParametersSection = () => {
                 <ControlledSwitch
                   useControllerProps={{ name: 'unsloth.model.load_in_4bit', control }}
                   onChange={(checked) => {
-                    if (checked) setValue('unsloth.model.load_in_8bit', false);
+                    if (checked) {
+                      setValue('unsloth.model.load_in_8bit', false);
+                    }
                   }}
                   formFieldProps={{
                     slotLabel: 'Load in 4-bit',
@@ -945,7 +947,9 @@ export const GeneralParametersSection = () => {
                 <ControlledSwitch
                   useControllerProps={{ name: 'unsloth.model.load_in_8bit', control }}
                   onChange={(checked) => {
-                    if (checked) setValue('unsloth.model.load_in_4bit', false);
+                    if (checked) {
+                      setValue('unsloth.model.load_in_4bit', false);
+                    }
                   }}
                   formFieldProps={{
                     slotLabel: 'Load in 8-bit',

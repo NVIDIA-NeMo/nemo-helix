@@ -123,7 +123,9 @@ const LogsForDeployment: FC<LogsForDeploymentProps> = ({ workspace, deploymentNa
   }, [deploymentName, tailOffset]);
 
   useEffect(() => {
-    if (!deploymentName || isLoading) return;
+    if (!deploymentName || isLoading) {
+      return;
+    }
     const controller = new AbortController();
     void streamSse(
       (headers, signal) =>

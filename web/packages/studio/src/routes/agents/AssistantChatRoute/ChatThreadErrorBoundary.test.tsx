@@ -8,7 +8,9 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 
 const Boom = ({ shouldThrow }: { shouldThrow: boolean }) => {
-  if (shouldThrow) throw new Error('Failed to fetch dynamically imported module');
+  if (shouldThrow) {
+    throw new Error('Failed to fetch dynamically imported module');
+  }
   return <div data-testid="chat-thread" />;
 };
 

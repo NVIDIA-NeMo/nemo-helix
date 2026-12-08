@@ -26,7 +26,9 @@ const inJobCollection = async (
   try {
     await warGame(workspace, name);
   } catch (error) {
-    if (!isAxiosError(error) || error.response?.status !== 404) throw error;
+    if (!isAxiosError(error) || error.response?.status !== 404) {
+      throw error;
+    }
     await synth(workspace, name);
   }
 };
@@ -50,7 +52,9 @@ export const deleteRunWithJob = async (
     } catch (error) {
       // A 404 escapes inJobCollection only after both job collections return 404.
       // Treat that as completed cleanup for deletion only, never cancellation.
-      if (!isAxiosError(error) || error.response?.status !== 404) throw error;
+      if (!isAxiosError(error) || error.response?.status !== 404) {
+        throw error;
+      }
     }
   }
   await agentHardenerDeleteRun(workspace, run.name);

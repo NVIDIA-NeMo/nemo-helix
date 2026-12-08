@@ -77,15 +77,21 @@ export const SliderWithTextInput = ({
   };
   const handleTextInputChange = (newValue: string, event: React.ChangeEvent<HTMLInputElement>) => {
     setDraftValue(newValue);
-    if (event.target.validity?.badInput) return;
+    if (event.target.validity?.badInput) {
+      return;
+    }
     if (newValue === '') {
       field.onChange(undefined);
       attributes?.TextInput?.onValueChange?.('', event);
       return;
     }
     const numberValue = parseFloat(newValue);
-    if (Number.isNaN(numberValue)) return;
-    if (numberValue < min || numberValue > max) return;
+    if (Number.isNaN(numberValue)) {
+      return;
+    }
+    if (numberValue < min || numberValue > max) {
+      return;
+    }
     field.onChange(numberValue);
     attributes?.TextInput?.onValueChange?.(numberValue.toString(), event);
   };

@@ -59,12 +59,16 @@ export function VirtualDropdownList<R extends { key: string }>({
 
   useLayoutEffect(() => {
     const element = scrollRef.current;
-    if (!element) return;
+    if (!element) {
+      return;
+    }
 
     const measure = () => setViewportHeight(element.clientHeight);
     measure();
 
-    if (typeof ResizeObserver === 'undefined') return;
+    if (typeof ResizeObserver === 'undefined') {
+      return;
+    }
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
@@ -99,7 +103,9 @@ export function VirtualDropdownList<R extends { key: string }>({
 
   const loadMore = useCallback(async () => {
     const { onLoadMore: load, hasMore: more, isLoadingMore: busy } = latest.current;
-    if (!load || !more || busy || inFlight.current) return;
+    if (!load || !more || busy || inFlight.current) {
+      return;
+    }
     inFlight.current = true;
     setIsLoadingMoreLocal(true);
     try {
@@ -112,7 +118,9 @@ export function VirtualDropdownList<R extends { key: string }>({
   }, []);
 
   useEffect(() => {
-    if (lastVisibleIndex < 0) return;
+    if (lastVisibleIndex < 0) {
+      return;
+    }
     if (lastVisibleIndex >= rows.length - LOAD_MORE_THRESHOLD) {
       loadMore().catch(() => undefined);
     }

@@ -67,7 +67,9 @@ export const fetchAgentEvalJobs = async (
     );
     const batch = res?.data ?? [];
     all.push(...batch);
-    if (batch.length < PAGE_SIZE) break;
+    if (batch.length < PAGE_SIZE) {
+      break;
+    }
     page++;
   }
   return all;
@@ -82,7 +84,9 @@ export const fetchAgentEvalJob = async (
     return await evalsGetAgentEvaluateJob(workspace, name, signal);
   } catch (err) {
     const e = err as { response?: { status?: number }; status?: number };
-    if (e?.response?.status === 404 || e?.status === 404) return null;
+    if (e?.response?.status === 404 || e?.status === 404) {
+      return null;
+    }
     throw err;
   }
 };
@@ -110,7 +114,9 @@ export const fetchAgentEvalResult = async (
     return await evalsGetAgentEvalResult(workspace, name, signal);
   } catch (err) {
     const e = err as { response?: { status?: number }; status?: number };
-    if (e?.response?.status === 404 || e?.status === 404) return null;
+    if (e?.response?.status === 404 || e?.status === 404) {
+      return null;
+    }
     throw err;
   }
 };
@@ -122,7 +128,9 @@ export const fetchAgentEvalResultsForJobs = async (
   jobNames: string[],
   signal: AbortSignal
 ): Promise<Map<string, AgentEvalResult>> => {
-  if (jobNames.length === 0) return new Map();
+  if (jobNames.length === 0) {
+    return new Map();
+  }
   const page = await evalsListAgentEvalResults(
     workspace,
     {
@@ -177,11 +185,15 @@ export const parseBundleRef = (
   bundleRef: string
 ): { fileset: string; innerPath: string } | null => {
   const [location, innerPath] = bundleRef.split('#');
-  if (!location || !innerPath) return null;
+  if (!location || !innerPath) {
+    return null;
+  }
   const fileset = location.includes('/')
     ? (location.split('/').slice(1).join('/') ?? '')
     : location;
-  if (!fileset) return null;
+  if (!fileset) {
+    return null;
+  }
   return { fileset, innerPath: innerPath.replace(/^\/+/, '') };
 };
 
@@ -192,7 +204,9 @@ const downloadJsonl = async <T>(
   signal: AbortSignal
 ): Promise<T[]> => {
   const blob = await filesDownloadFile(workspace, fileset, remotePath, signal);
-  if (!blob) return [];
+  if (!blob) {
+    return [];
+  }
   const text = await blob.text();
   return parseJsonl<T>(text);
 };
@@ -204,9 +218,13 @@ export const fetchAgentEvalBundle = async (
   bundleRef: string | undefined,
   signal: AbortSignal
 ): Promise<AgentEvalBundle | null> => {
-  if (!bundleRef) return null;
+  if (!bundleRef) {
+    return null;
+  }
   const parsed = parseBundleRef(bundleRef);
-  if (!parsed) return null;
+  if (!parsed) {
+    return null;
+  }
   const { fileset, innerPath } = parsed;
   const at = (name: string): string => `${innerPath}/${name}`;
   try {
@@ -218,7 +236,9 @@ export const fetchAgentEvalBundle = async (
     return { tasks, trials, scores };
   } catch (err) {
     const e = err as { response?: { status?: number }; status?: number };
-    if (e?.response?.status === 404 || e?.status === 404) return null;
+    if (e?.response?.status === 404 || e?.status === 404) {
+      return null;
+    }
     throw err;
   }
 };
@@ -241,14 +261,20 @@ export interface AgentEvalTaskDetail {
  *  emit a string label (e.g. `draft_quality.label` = "strong") which must survive rather
  *  than collapse to null and render as "not scored". Only a real NaN is unscored. */
 const metricOutputValue = (value: number | string | null | undefined): number | string | null => {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-  if (typeof value === 'string') return value.toLowerCase() === 'nan' ? null : value;
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value === 'string') {
+    return value.toLowerCase() === 'nan' ? null : value;
+  }
   return null;
 };
 
 const groupByTask = <T extends { task_id: string }>(rows: T[]): Map<string, T[]> => {
   const byTask = new Map<string, T[]>();
-  for (const row of rows) byTask.set(row.task_id, [...(byTask.get(row.task_id) ?? []), row]);
+  for (const row of rows) {
+    byTask.set(row.task_id, [...(byTask.get(row.task_id) ?? []), row]);
+  }
   return byTask;
 };
 
@@ -281,7 +307,9 @@ const taskDetail = (
 
 /** Join a bundle's tasks/trials/scores into one row per trial; a task with no trials keeps one row. */
 export const joinBundleByTrial = (bundle: AgentEvalBundle | null): AgentEvalTaskDetail[] => {
-  if (!bundle) return [];
+  if (!bundle) {
+    return [];
+  }
   const trialsByTask = groupByTask(bundle.trials);
   const scoresByTask = groupByTask(bundle.scores);
   return bundle.tasks.flatMap((task) => {
@@ -292,7 +320,9 @@ export const joinBundleByTrial = (bundle: AgentEvalBundle | null): AgentEvalTask
 
 /** Join a bundle's tasks/trials/scores into one row per task, showing each task's last trial. */
 export const joinBundleByTask = (bundle: AgentEvalBundle | null): AgentEvalTaskDetail[] => {
-  if (!bundle) return [];
+  if (!bundle) {
+    return [];
+  }
   const trialsByTask = groupByTask(bundle.trials);
   const scoresByTask = groupByTask(bundle.scores);
   return bundle.tasks.map((task) =>

@@ -32,7 +32,9 @@ const LandingComposer = ({
 }) => {
   const submitInput = () => {
     const prompt = input.trim();
-    if (!prompt) return;
+    if (!prompt) {
+      return;
+    }
 
     onSubmit(prompt);
   };
@@ -43,7 +45,9 @@ const LandingComposer = ({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
+    if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) {
+      return;
+    }
 
     event.preventDefault();
     submitInput();

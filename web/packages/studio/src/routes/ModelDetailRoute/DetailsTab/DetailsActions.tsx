@@ -47,7 +47,9 @@ export const DetailsActions: FC<DetailsActionsProps> = ({ model, canDelete }) =>
     }
   };
 
-  if (!CUSTOMIZER_ENABLED && !canDelete) return null;
+  if (!CUSTOMIZER_ENABLED && !canDelete) {
+    return null;
+  }
 
   return (
     <Flex gap="density-sm">

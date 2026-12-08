@@ -87,7 +87,9 @@ export function useModelDeploymentStatuses(
   const providerRefs = useMemo(() => {
     const refs = new Set<string>();
     for (const { model } of targets) {
-      for (const ref of model.model_providers ?? []) refs.add(ref);
+      for (const ref of model.model_providers ?? []) {
+        refs.add(ref);
+      }
     }
     return [...refs].sort();
   }, [targets]);
@@ -143,9 +145,15 @@ export function useModelDeploymentStatuses(
 
         for (const ref of refs) {
           const entry = providersByRef.get(ref);
-          if (!entry) continue;
-          if (entry.isLoading) isLoading = true;
-          if (entry.isError) isError = true;
+          if (!entry) {
+            continue;
+          }
+          if (entry.isLoading) {
+            isLoading = true;
+          }
+          if (entry.isError) {
+            isError = true;
+          }
           const served = entry.provider?.served_models ?? [];
           if (!servesTarget && served.some((sm) => sm.model_entity_id === targetId)) {
             servesTarget = entry.provider;
@@ -163,7 +171,9 @@ export function useModelDeploymentStatuses(
   const deploymentRefs = useMemo(() => {
     const refs = new Set<string>();
     for (const { servesTarget } of matches) {
-      if (servesTarget?.model_deployment_id) refs.add(servesTarget.model_deployment_id);
+      if (servesTarget?.model_deployment_id) {
+        refs.add(servesTarget.model_deployment_id);
+      }
     }
     return [...refs].sort();
   }, [matches]);

@@ -38,7 +38,9 @@ import { RouterProvider } from 'react-router/dom';
  * This matches the logic in the CLI (sdk/.../cli/commands/auth.py).
  */
 const expandScopes = (scopes: string, scopePrefix?: string): string => {
-  if (!scopePrefix) return scopes;
+  if (!scopePrefix) {
+    return scopes;
+  }
   const prefix = scopePrefix.endsWith('/') ? scopePrefix : `${scopePrefix}/`;
 
   return scopes

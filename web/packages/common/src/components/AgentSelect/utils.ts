@@ -35,7 +35,9 @@ export const buildAgentRows = (
     key: agent.id ?? agent.name ?? '',
     agent,
   });
-  if (!groupBy) return agents.map(toRow);
+  if (!groupBy) {
+    return agents.map(toRow);
+  }
 
   const groups = new Map<string, Agent[]>();
   for (const agent of agents) {

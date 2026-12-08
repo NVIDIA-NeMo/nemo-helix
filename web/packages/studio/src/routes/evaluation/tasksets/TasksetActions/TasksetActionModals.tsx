@@ -20,7 +20,9 @@ export const TasksetActionModals: FC<Props> = ({ request, onClose, onDeleted }) 
   const queryClient = useQueryClient();
   const { mutateAsync: deleteTaskset } = useEvalsDeleteTaskset();
 
-  if (!request) return null;
+  if (!request) {
+    return null;
+  }
   const { action, taskset } = request;
 
   // Errors propagate so DeleteConfirmationModal toasts the server's reason.

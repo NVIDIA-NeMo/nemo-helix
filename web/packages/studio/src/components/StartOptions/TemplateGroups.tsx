@@ -31,7 +31,9 @@ export const TemplateGroups: FC<TemplateGroupsProps> = ({
 }) => {
   const shown = groups.filter((group) => group.loading || group.templates.length > 0);
 
-  if (shown.length === 0) return null;
+  if (shown.length === 0) {
+    return null;
+  }
 
   return (
     <RadioGroupRoot

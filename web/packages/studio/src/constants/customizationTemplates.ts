@@ -102,7 +102,9 @@ const birdSqlConvertRow = (row: Record<string, unknown>): Record<string, unknown
   const question = typeof row.question === 'string' ? row.question : '';
   const evidence = typeof row.evidence === 'string' ? row.evidence : '';
   const sql = typeof row.SQL === 'string' ? row.SQL : '';
-  if (!schema || !question || !sql) return null;
+  if (!schema || !question || !sql) {
+    return null;
+  }
   return { prompt: `${schema}\n\n${question}\n${evidence}`, completion: sql };
 };
 

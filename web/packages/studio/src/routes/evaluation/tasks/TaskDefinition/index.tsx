@@ -36,7 +36,9 @@ const ConfigPairs: FC<{ section: Record<string, unknown>; empty: string }> = ({
   empty,
 }) => {
   const entries = Object.entries(section);
-  if (entries.length === 0) return <Text className="text-subtle">{empty}</Text>;
+  if (entries.length === 0) {
+    return <Text className="text-subtle">{empty}</Text>;
+  }
   return (
     <Stack gap="3">
       {entries.map(([key, value]) => (

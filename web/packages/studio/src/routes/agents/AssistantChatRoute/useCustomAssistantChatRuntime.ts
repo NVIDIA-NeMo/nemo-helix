@@ -119,7 +119,9 @@ const mergeAssistantParts = (
 const getAssistantPartsText = (parts: readonly ThreadAssistantMessagePart[]): string =>
   parts
     .map((part) => {
-      if (part.type === 'text') return part.text;
+      if (part.type === 'text') {
+        return part.text;
+      }
       return '';
     })
     .join('');
@@ -127,15 +129,21 @@ const getAssistantPartsText = (parts: readonly ThreadAssistantMessagePart[]): st
 const getAssistantMessageParts = (
   message: ThreadMessageLike
 ): readonly ThreadAssistantMessagePart[] => {
-  if (typeof message.content === 'string') return [{ type: 'text', text: message.content }];
+  if (typeof message.content === 'string') {
+    return [{ type: 'text', text: message.content }];
+  }
   return message.content as readonly ThreadAssistantMessagePart[];
 };
 
 const hasVisibleAssistantContent = (content: ThreadMessageLike['content']): boolean => {
-  if (typeof content === 'string') return content.trim().length > 0;
+  if (typeof content === 'string') {
+    return content.trim().length > 0;
+  }
 
   return content.some((part) => {
-    if (part.type === 'text') return part.text.trim().length > 0;
+    if (part.type === 'text') {
+      return part.text.trim().length > 0;
+    }
     return true;
   });
 };
@@ -145,7 +153,9 @@ const completeAssistantContent = (
   status: MessageStatus,
   elapsedMs?: number
 ): ThreadMessageLike['content'] => {
-  if (status.type !== 'complete' || !Array.isArray(content)) return content;
+  if (status.type !== 'complete' || !Array.isArray(content)) {
+    return content;
+  }
   return getAssistantCompletedMessageParts(content, { elapsedMs });
 };
 
@@ -209,7 +219,9 @@ export const useCustomAssistantChatRuntime = ({
     async (conversationMessages: readonly ThreadMessageLike[]) => {
       const latestMessage = conversationMessages.at(-1);
       const prompt = latestMessage ? getMessageText(latestMessage).trim() : '';
-      if (!prompt) return;
+      if (!prompt) {
+        return;
+      }
 
       abortRef.current?.abort();
       const runController = new AbortController();
@@ -223,7 +235,9 @@ export const useCustomAssistantChatRuntime = ({
       let runPausedAt: number | undefined;
 
       const resumeRunTimer = () => {
-        if (runPausedAt === undefined) return;
+        if (runPausedAt === undefined) {
+          return;
+        }
         runStartedAt += Date.now() - runPausedAt;
         runPausedAt = undefined;
       };
@@ -257,7 +271,9 @@ export const useCustomAssistantChatRuntime = ({
 
       const ensureAssistantMessage = () => {
         if (assistantMessageId) {
-          if (messagesRef.current.at(-1)?.id === assistantMessageId) return;
+          if (messagesRef.current.at(-1)?.id === assistantMessageId) {
+            return;
+          }
           // Answering a blocking picker appends a user message mid-run. The active
           // assistant message now sits above it, so continuing to write into it would
           // render later tool calls before the answer that triggered them. Close it
@@ -266,7 +282,9 @@ export const useCustomAssistantChatRuntime = ({
             collapseAssistantContent: false,
           });
         }
-        if (resumeLastAssistantMessage()) return;
+        if (resumeLastAssistantMessage()) {
+          return;
+        }
         createAssistantMessage();
       };
 
@@ -278,7 +296,9 @@ export const useCustomAssistantChatRuntime = ({
         content: ThreadMessageLike['content'] = getCurrentResponseContent(),
         options: CompleteAssistantMessageOptions = {}
       ) => {
-        if (!assistantMessageId) return;
+        if (!assistantMessageId) {
+          return;
+        }
 
         const currentAssistantMessageId = assistantMessageId;
         assistantMessageId = null;
@@ -327,7 +347,9 @@ export const useCustomAssistantChatRuntime = ({
       };
 
       const appendAssistantParts = (parts: readonly ThreadAssistantMessagePart[]) => {
-        if (!parts.length) return;
+        if (!parts.length) {
+          return;
+        }
 
         ensureAssistantMessage();
         responseContent = mergeAssistantParts(responseContent ?? [], parts);
@@ -425,7 +447,9 @@ export const useCustomAssistantChatRuntime = ({
   const handleNewMessage = useCallback(
     async (message: AppendMessage): Promise<void> => {
       const text = getMessageText(message).trim();
-      if (!text) return;
+      if (!text) {
+        return;
+      }
 
       const userMessage = appendMessageToThreadMessage({
         ...message,
@@ -441,7 +465,9 @@ export const useCustomAssistantChatRuntime = ({
   const appendUserMessage = useCallback(
     (message: string) => {
       const text = message.trim();
-      if (!text) return;
+      if (!text) {
+        return;
+      }
 
       const userMessage = createTextMessage('user', text);
       setThreadMessages([...messagesRef.current, userMessage]);
@@ -452,7 +478,9 @@ export const useCustomAssistantChatRuntime = ({
   const submitPrompt = useCallback(
     async (prompt: string): Promise<void> => {
       const text = prompt.trim();
-      if (!text) return;
+      if (!text) {
+        return;
+      }
 
       const userMessage = createTextMessage('user', text);
       const nextMessages = [...messagesRef.current, userMessage];

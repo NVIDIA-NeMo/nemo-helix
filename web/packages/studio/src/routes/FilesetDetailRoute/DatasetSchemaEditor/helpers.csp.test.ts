@@ -14,7 +14,9 @@ describe('schema editor validation under a no-eval CSP', () => {
     try {
       const parsed = parseAndValidate('{"schema": {"type": "object"}, "schemas_by_path": {}}');
       expect(parsed.valid).toBe(true);
-      if (parsed.valid) expect(validateDatasetMetadata(parsed.value).valid).toBe(true);
+      if (parsed.valid) {
+        expect(validateDatasetMetadata(parsed.value).valid).toBe(true);
+      }
       expect(validateDatasetMetadata({ schemas_by_path: 5 }).valid).toBe(false);
     } finally {
       fn.mockRestore();

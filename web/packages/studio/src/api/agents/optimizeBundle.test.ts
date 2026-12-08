@@ -28,7 +28,9 @@ eval:
 
 const configOf = (text: string): Record<string, unknown> => {
   const config = parseOptimizeConfig(text);
-  if (!config) throw new Error('fixture is not a YAML mapping');
+  if (!config) {
+    throw new Error('fixture is not a YAML mapping');
+  }
   return config;
 };
 

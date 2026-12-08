@@ -36,14 +36,20 @@ interface MarkdownLink {
 }
 
 const formatElapsedDuration = (elapsedMs: number | undefined): string | undefined => {
-  if (elapsedMs === undefined || !Number.isFinite(elapsedMs)) return undefined;
+  if (elapsedMs === undefined || !Number.isFinite(elapsedMs)) {
+    return undefined;
+  }
 
   const totalSeconds = Math.max(1, Math.round(elapsedMs / 1000));
-  if (totalSeconds < 60) return `${totalSeconds}s`;
+  if (totalSeconds < 60) {
+    return `${totalSeconds}s`;
+  }
 
   const totalMinutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
-  if (totalMinutes < 60) return seconds ? `${totalMinutes}m ${seconds}s` : `${totalMinutes}m`;
+  if (totalMinutes < 60) {
+    return seconds ? `${totalMinutes}m ${seconds}s` : `${totalMinutes}m`;
+  }
 
   const hours = Math.floor(totalMinutes / 60);
   const minutes = totalMinutes % 60;
@@ -68,14 +74,18 @@ const getMarkdownLinks = (text: string): readonly MarkdownLink[] => {
   for (const match of text.matchAll(markdownLinkPattern)) {
     const label = match[1]?.trim();
     const href = match[2]?.trim();
-    if (!label || !href || seenHrefs.has(href)) continue;
+    if (!label || !href || seenHrefs.has(href)) {
+      continue;
+    }
     seenHrefs.add(href);
     links.push({ href, markdown: `[${label}](${href})` });
   }
 
   for (const match of text.matchAll(/https?:\/\/[^\s<>()\]]+/g)) {
     const href = match[0].replace(/[.,;:!?]+$/, '');
-    if (!href || seenHrefs.has(href)) continue;
+    if (!href || seenHrefs.has(href)) {
+      continue;
+    }
     seenHrefs.add(href);
     links.push({ href, markdown: `[${href}](${href})` });
   }
@@ -95,7 +105,9 @@ const appendDetailLinksToSummary = (
     .map((part) => part.text)
     .join('\n');
   const missingLinks = getMarkdownLinks(detailText).filter((link) => !summaryHrefs.has(link.href));
-  if (!missingLinks.length) return summaryText;
+  if (!missingLinks.length) {
+    return summaryText;
+  }
 
   return `${summaryText}\n\n${missingLinks.map((link) => link.markdown).join('\n\n')}`;
 };
@@ -136,7 +148,9 @@ const getStudioDetailsLabel = ({
   readonly summaryFields: ReturnType<typeof getStudioSummaryFields>;
 }): string => {
   const elapsedDuration = formatElapsedDuration(elapsedMs);
-  if (elapsedDuration) return `worked for ${elapsedDuration}`;
+  if (elapsedDuration) {
+    return `worked for ${elapsedDuration}`;
+  }
 
   if (summaryFields.detailsLabel?.toLowerCase().startsWith('worked for ')) {
     return summaryFields.detailsLabel.toLowerCase() === ASSISTANT_UNKNOWN_WORK_DURATION_LABEL
@@ -163,7 +177,9 @@ const splitTrailingQuestion = (
 ): { readonly detailText: string; readonly question?: string } => {
   const lines = text.trim().split('\n');
   const lastLine = lines.at(-1)?.trim();
-  if (!lastLine?.endsWith('?')) return { detailText: text.trim() };
+  if (!lastLine?.endsWith('?')) {
+    return { detailText: text.trim() };
+  }
 
   return {
     detailText: lines.slice(0, -1).join('\n').trim(),
@@ -236,7 +252,9 @@ const partitionStudioSummaryParts = (
   for (const part of parts) {
     if (part.type === 'text') {
       const { remainingText, tableParts } = extractMarkdownTableParts(part.text);
-      if (remainingText) detailParts.push({ ...part, text: remainingText });
+      if (remainingText) {
+        detailParts.push({ ...part, text: remainingText });
+      }
       finalParts.push(...tableParts);
       continue;
     }
@@ -325,7 +343,9 @@ const getStudioSummaryBlock = (
     const summaryFields = getStudioSummaryFields(summaryBlockText);
     const baseSummaryText =
       summaryFields.summaryText ?? normalizeMarkdownSummary(trailingSummaryText);
-    if (!baseSummaryText) return undefined;
+    if (!baseSummaryText) {
+      return undefined;
+    }
     const summaryTextWithQuestion =
       question && !baseSummaryText.includes(question)
         ? `${baseSummaryText}\n\n${question}`
@@ -360,14 +380,20 @@ const getCollapsedTextParts = (
   parts.forEach((part, index) => {
     if (isAssistantThinkingPart(part)) {
       const reasoning = getAssistantThinkingPartText(part).trim();
-      if (reasoning) thinkingTextParts.push(reasoning);
+      if (reasoning) {
+        thinkingTextParts.push(reasoning);
+      }
       return;
     }
 
-    if (part.type !== 'text') return;
+    if (part.type !== 'text') {
+      return;
+    }
 
     const text = part.text.trim();
-    if (!text) return;
+    if (!text) {
+      return;
+    }
 
     if (index > lastToolIndex) {
       trailingTextParts.push(text);
@@ -414,7 +440,9 @@ export const getAssistantCompletedMessageParts = (
       label: studioSummaryBlock.detailsLabel,
       parts: studioSummaryBlock.detailParts,
     });
-    if (collapsedDetailsPart) completedParts.push(collapsedDetailsPart);
+    if (collapsedDetailsPart) {
+      completedParts.push(collapsedDetailsPart);
+    }
     completedParts.push(...studioSummaryBlock.finalParts);
     completedParts.push({ type: 'text', text: studioSummaryBlock.summaryText });
     return completedParts;
@@ -424,7 +452,9 @@ export const getAssistantCompletedMessageParts = (
   let lastToolIndex = -1;
 
   parts.forEach((part, index) => {
-    if (isAssistantThinkingPart(part)) return;
+    if (isAssistantThinkingPart(part)) {
+      return;
+    }
     if (part.type === 'tool-call') {
       completedParts.push(part);
       lastToolIndex = index;
@@ -432,17 +462,25 @@ export const getAssistantCompletedMessageParts = (
   });
 
   if (lastToolIndex < 0) {
-    if (!reasoningText) return remainingParts;
+    if (!reasoningText) {
+      return remainingParts;
+    }
     return [createAssistantCollapsedThinkingPart(reasoningText), ...remainingParts];
   }
 
   const { collapsedText, summaryText } = getCollapsedTextParts(parts, lastToolIndex);
-  if (collapsedText) completedParts.unshift(createAssistantCollapsedThinkingPart(collapsedText));
+  if (collapsedText) {
+    completedParts.unshift(createAssistantCollapsedThinkingPart(collapsedText));
+  }
   for (const part of parts.slice(lastToolIndex + 1)) {
-    if (part.type === 'text' || isAssistantThinkingPart(part)) continue;
+    if (part.type === 'text' || isAssistantThinkingPart(part)) {
+      continue;
+    }
     completedParts.push(part);
   }
-  if (summaryText) completedParts.push({ type: 'text', text: summaryText });
+  if (summaryText) {
+    completedParts.push({ type: 'text', text: summaryText });
+  }
 
   return completedParts;
 };

@@ -5,7 +5,9 @@ import { useCallback, useRef, useState } from 'react';
 
 function getColumnCount(el: HTMLElement): number {
   const cols = getComputedStyle(el).gridTemplateColumns;
-  if (!cols || cols === 'none') return 1;
+  if (!cols || cols === 'none') {
+    return 1;
+  }
   if (/repeat\(|\(/.test(cols)) {
     return el.querySelectorAll(':scope > *').length || 1;
   }
@@ -19,7 +21,9 @@ export function useColumnCount(): [number, (el: HTMLElement | null) => void] {
   const setRef = useCallback((el: HTMLElement | null) => {
     observerRef.current?.disconnect();
     observerRef.current = null;
-    if (!el) return;
+    if (!el) {
+      return;
+    }
 
     setColumnCount(getColumnCount(el));
     const observer = new ResizeObserver(() => {

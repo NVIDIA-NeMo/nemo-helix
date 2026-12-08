@@ -216,7 +216,9 @@ export const EvaluationResultsDataView = ({
   // unfiltered list must stay hidden until the filtered query has landed.
   const [settledExperimentId, setSettledExperimentId] = useState<string | undefined>(undefined);
   useEffect(() => {
-    if (jobsQueryLive && !isPlaceholderData) setSettledExperimentId(experimentId);
+    if (jobsQueryLive && !isPlaceholderData) {
+      setSettledExperimentId(experimentId);
+    }
   }, [jobsQueryLive, isPlaceholderData, experimentId]);
   // Not for the cases with their own rows-free state: no runs to show, or a lookup error.
   const showingStaleExperiment =
@@ -314,7 +316,9 @@ export const EvaluationResultsDataView = ({
       searchField="name"
       makeColumns={makeColumns}
       onRowClick={(row, _index, event) => {
-        if (!row.name) return;
+        if (!row.name) {
+          return;
+        }
         openRow(event, getEvaluationResultDetailsRoute(workspace, row.name));
       }}
       attributes={{

@@ -280,7 +280,9 @@ async function persistRun(
   try {
     return await write(check);
   } catch (error) {
-    if (!isVersionConflictError(error) || !check.parent) throw error;
+    if (!isVersionConflictError(error) || !check.parent) {
+      throw error;
+    }
     const latest = await getGuardrailCheck(workspace, check.name, check.parent);
     return write(latest);
   }

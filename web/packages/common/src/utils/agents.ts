@@ -51,13 +51,19 @@ export interface AgentConfig {
 export const getAgentModelNames = (config: AgentConfig | undefined): string[] => {
   const seen = new Set<string>();
   for (const llm of Object.values(config?.llms ?? {})) {
-    if (llm.model_name) seen.add(llm.model_name);
+    if (llm.model_name) {
+      seen.add(llm.model_name);
+    }
   }
   for (const model of Object.values(config?.models ?? {})) {
-    if (model?.model) seen.add(model.model);
+    if (model?.model) {
+      seen.add(model.model);
+    }
   }
   for (const harness of Object.values(config?.harnesses ?? {})) {
-    if (harness?.model?.model) seen.add(harness.model.model);
+    if (harness?.model?.model) {
+      seen.add(harness.model.model);
+    }
   }
   return [...seen];
 };
@@ -78,7 +84,9 @@ const gatewayModelRef = (model: AgentSpecModel): string | undefined => {
   const baseUrl = asString(model.base_url) || asString(model.settings?.base_url) || '';
   const route = GATEWAY_MODEL_ROUTE.exec(urlPath(baseUrl) ?? '');
   const name = route && (route[2] ?? asString(model.model));
-  if (!route || !name) return undefined;
+  if (!route || !name) {
+    return undefined;
+  }
   const base = name.split(ADAPTERS_INFIX)[0];
   return base.includes('/') ? base : `${route[1]}/${base}`;
 };

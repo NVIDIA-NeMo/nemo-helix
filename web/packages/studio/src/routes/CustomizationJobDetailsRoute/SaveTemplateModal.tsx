@@ -45,7 +45,9 @@ export const SaveTemplateModal: FC<Props> = ({ open, onClose, workspace, job, on
   const save = async () => {
     setError(null);
     setNameTouched(true);
-    if (nameError) return;
+    if (nameError) {
+      return;
+    }
     const backend = getCustomizationBackend(job.spec);
     if (!backend) {
       setError('This job has no recognisable training backend, so it cannot be saved.');

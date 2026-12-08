@@ -22,13 +22,17 @@ export const hasFlow = (data: RailsConfig, scope: RailScope, flow: string): bool
 
 /** Add a flow to a stage. Idempotent, and appends so existing order is preserved. */
 export const withFlow = (data: RailsConfig, scope: RailScope, flow: string): RailsConfig => {
-  if (hasFlow(data, scope, flow)) return data;
+  if (hasFlow(data, scope, flow)) {
+    return data;
+  }
   return withStageFlows(data, scope, [...stageFlows(data, scope), flow]);
 };
 
 /** Remove a flow from a stage. Idempotent. */
 export const withoutFlow = (data: RailsConfig, scope: RailScope, flow: string): RailsConfig => {
-  if (!hasFlow(data, scope, flow)) return data;
+  if (!hasFlow(data, scope, flow)) {
+    return data;
+  }
   return withStageFlows(
     data,
     scope,
@@ -70,7 +74,9 @@ export const withPrompt = (data: RailsConfig, prompt: TaskPrompt): RailsConfig =
 /** Remove a task's prompt. Drops `prompts` entirely once it empties, matching the API shape. */
 export const withoutPrompt = (data: RailsConfig, task: string): RailsConfig => {
   const prompts = data.prompts ?? [];
-  if (!prompts.some((prompt) => prompt.task === task)) return data;
+  if (!prompts.some((prompt) => prompt.task === task)) {
+    return data;
+  }
   const next = prompts.filter((prompt) => prompt.task !== task);
   return { ...data, prompts: next.length ? next : undefined };
 };

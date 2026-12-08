@@ -49,7 +49,9 @@ const total = (row: HeadToHead): number => row.better + row.same + row.worse;
 
 const HeadToHeadTooltip: FC<TooltipProps<number, string>> = ({ active, payload }) => {
   const row = payload?.[0]?.payload as HeadToHeadRow | undefined;
-  if (!active || !row) return null;
+  if (!active || !row) {
+    return null;
+  }
   const count = total(row);
   return (
     <ChartTooltipSurface label={`${row.name} vs baseline`}>

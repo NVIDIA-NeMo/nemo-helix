@@ -77,7 +77,9 @@ export const PromptScopeSection: FC<PromptScopeSectionProps> = ({
 
   const addStop = () => {
     const value = stopDraft.trim();
-    if (!value || stop.includes(value)) return;
+    if (!value || stop.includes(value)) {
+      return;
+    }
     onStopChange([...stop, value]);
     setStopDraft('');
   };

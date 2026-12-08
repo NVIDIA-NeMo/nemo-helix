@@ -24,8 +24,12 @@ export const buildChartRows = (
 ): ComparisonChartRow[] => {
   const ids = new Set<string>();
   for (const { id } of series) {
-    if (id === 'x') throw new Error('Series id "x" is reserved for the x axis.');
-    if (ids.has(id)) throw new Error(`Duplicate series id: ${id}`);
+    if (id === 'x') {
+      throw new Error('Series id "x" is reserved for the x axis.');
+    }
+    if (ids.has(id)) {
+      throw new Error(`Duplicate series id: ${id}`);
+    }
     ids.add(id);
   }
 
@@ -68,7 +72,9 @@ const LABEL_FLIP_FRACTION = 0.65;
 
 const ratioLabel = (fromY: number, toY: number): string => {
   const [low, high] = [Math.abs(fromY), Math.abs(toY)].sort((a, b) => a - b);
-  if (low === 0 || !Number.isFinite(high / low)) return '';
+  if (low === 0 || !Number.isFinite(high / low)) {
+    return '';
+  }
   const ratio = high / low;
   return `${ratio >= 10 ? Math.round(ratio) : ratio.toFixed(1)}X`;
 };
@@ -85,7 +91,9 @@ export const resolveAnnotation = (
 ): ResolvedAnnotation | null => {
   const plotX = toPlotValue(annotation.x);
   const index = xAxis.findIndex((value) => toPlotValue(value) === plotX);
-  if (index === -1) return null;
+  if (index === -1) {
+    return null;
+  }
 
   const valueAt = (seriesId: string): number | undefined => {
     const value = series.find((s) => s.id === seriesId)?.data[index];
@@ -95,7 +103,9 @@ export const resolveAnnotation = (
   const [fromId, toId] = annotation.betweenSeriesIds ?? [];
   const fromY = fromId ? valueAt(fromId) : annotation.fromY;
   const toY = toId ? valueAt(toId) : annotation.toY;
-  if (fromY === undefined || toY === undefined) return null;
+  if (fromY === undefined || toY === undefined) {
+    return null;
+  }
 
   return {
     x: plotX,

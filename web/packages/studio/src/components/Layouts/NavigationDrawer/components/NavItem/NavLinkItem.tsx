@@ -15,7 +15,9 @@ interface NavLinkItemProps {
 
 export const NavLinkItem: FC<NavLinkItemProps> = ({ item, isActive }) => {
   const { href } = item;
-  if (href === undefined) return null;
+  if (href === undefined) {
+    return null;
+  }
 
   return (
     <VerticalNavListItem {...item.attributes?.VerticalNavListItem}>

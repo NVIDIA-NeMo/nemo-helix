@@ -122,7 +122,9 @@ function recordFilesetLifecycle(
     }),
     http.put(`${FILESETS_URL}/:name/-/*`, async ({ request }) => {
       await opts.putGate;
-      if (state.failUploads) return HttpResponse.json({ detail: 'boom' }, { status: 500 });
+      if (state.failUploads) {
+        return HttpResponse.json({ detail: 'boom' }, { status: 500 });
+      }
       puts.push(decodeURIComponent(new URL(request.url).pathname.split('/-/')[1]));
       return new HttpResponse(null, { status: 200 });
     }),

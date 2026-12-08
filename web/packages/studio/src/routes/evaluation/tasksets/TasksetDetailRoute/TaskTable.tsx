@@ -56,7 +56,9 @@ export const TaskTable: FC<TaskTableProps> = ({ taskset, onTaskClick }) => {
         enableSorting: false,
         cell: ({ row }) => {
           const { version } = row.original;
-          if (!version) return <Text className="text-subtle">latest</Text>;
+          if (!version) {
+            return <Text className="text-subtle">latest</Text>;
+          }
           return (
             <Text kind="mono/sm" title={version}>
               {version.slice(0, 12)}
@@ -79,7 +81,9 @@ export const TaskTable: FC<TaskTableProps> = ({ taskset, onTaskClick }) => {
               </Tag>
             );
           }
-          if (failed) return <Text className="text-feedback-danger">Failed to load</Text>;
+          if (failed) {
+            return <Text className="text-feedback-danger">Failed to load</Text>;
+          }
           return (
             <Text className="text-subtle">{isFetching ? EMPTY_FIELD_VALUE : 'Not found'}</Text>
           );
@@ -92,7 +96,9 @@ export const TaskTable: FC<TaskTableProps> = ({ taskset, onTaskClick }) => {
         meta: { filter: { type: 'text', placeholder: 'key or value' } },
         cell: ({ row }) => {
           const metadata = row.original.task?.metadata ?? [];
-          if (metadata.length === 0) return <Text>{EMPTY_FIELD_VALUE}</Text>;
+          if (metadata.length === 0) {
+            return <Text>{EMPTY_FIELD_VALUE}</Text>;
+          }
           return (
             <Flex gap="density-xs" wrap="wrap">
               {metadata.map(({ key, value }) => (

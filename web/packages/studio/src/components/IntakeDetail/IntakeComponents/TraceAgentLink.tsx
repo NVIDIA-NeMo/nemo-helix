@@ -23,8 +23,12 @@ export const TraceAgentLink: FC<TraceAgentLinkProps> = ({ workspace, agentName }
     query: { enabled: !!agentName, retry: false },
   });
 
-  if (!agentName) return <>{EMPTY_VALUE}</>;
-  if (!isSuccess) return <>{agentName}</>;
+  if (!agentName) {
+    return <>{EMPTY_VALUE}</>;
+  }
+  if (!isSuccess) {
+    return <>{agentName}</>;
+  }
 
   return (
     <Anchor asChild>

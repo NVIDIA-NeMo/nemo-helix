@@ -53,7 +53,9 @@ type SpacingMode = 'proportional' | 'collapse';
 
 const processRuns = (runs: RunSummary[], spacingMode: SpacingMode): ProcessedData => {
   const sorted = [...runs].sort((a, b) => a.startedAt.getTime() - b.startedAt.getTime());
-  if (sorted.length === 0) return { points: [], gapIds: [] };
+  if (sorted.length === 0) {
+    return { points: [], gapIds: [] };
+  }
 
   const makeRun = (i: number): ChartPoint => ({
     id: `run-${i}`,
@@ -62,7 +64,9 @@ const processRuns = (runs: RunSummary[], spacingMode: SpacingMode): ProcessedDat
     completion: sorted[i].completionTokens,
   });
 
-  if (sorted.length === 1) return { points: [makeRun(0)], gapIds: [] };
+  if (sorted.length === 1) {
+    return { points: [makeRun(0)], gapIds: [] };
+  }
 
   const times = sorted.map((r) => r.startedAt.getTime());
   const gaps = times.slice(1).map((t, i) => t - times[i]);
@@ -89,7 +93,9 @@ const processRuns = (runs: RunSummary[], spacingMode: SpacingMode): ProcessedDat
 
       for (let s = 0; s < spacerCount; s++) {
         const sid = `gap-${i}-${s}`;
-        if (s === 0 && needsBreakMarker) gapIds.push(sid);
+        if (s === 0 && needsBreakMarker) {
+          gapIds.push(sid);
+        }
         points.push({ id: sid, realTime: null, prompt: null, completion: null });
       }
     }

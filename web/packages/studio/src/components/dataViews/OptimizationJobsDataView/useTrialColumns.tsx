@@ -20,7 +20,9 @@ import type {
 import { type ComponentProps, useCallback } from 'react';
 
 const formatMetric = (value: number | null): string => {
-  if (value === null) return EM_DASH;
+  if (value === null) {
+    return EM_DASH;
+  }
   const fixed = value.toLocaleString(undefined, { maximumFractionDigits: 4 });
   if (value !== 0 && Number(fixed.replace(/,/g, '')) === 0) {
     return value.toLocaleString(undefined, { maximumSignificantDigits: 4 });

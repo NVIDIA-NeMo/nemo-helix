@@ -34,7 +34,9 @@ export const MaskedTextInput = forwardRef<HTMLInputElement, Props>(
 
     const toggle = () => {
       const next = !visible;
-      if (!isControlled) setInternalVisible(next);
+      if (!isControlled) {
+        setInternalVisible(next);
+      }
       onVisibilityChange?.(next);
     };
 

@@ -96,9 +96,13 @@ export const useEvaluationSources = ({
 
     const groupLabels: Record<string, string> = {};
     for (const source of sources) {
-      if (source.experiment) groupLabels[source.experiment.id] = source.experiment.name;
+      if (source.experiment) {
+        groupLabels[source.experiment.id] = source.experiment.name;
+      }
     }
-    if (sources.some((source) => !source.experiment)) groupLabels[UNGROUPED] = UNGROUPED_LABEL;
+    if (sources.some((source) => !source.experiment)) {
+      groupLabels[UNGROUPED] = UNGROUPED_LABEL;
+    }
 
     const options: SelectItemOption[] = sources.map((source) => ({
       value: source.evaluation.name,
@@ -111,7 +115,9 @@ export const useEvaluationSources = ({
     }));
 
     const byName: Record<string, EvaluationSource> = {};
-    for (const source of sources) byName[source.evaluation.name] = source;
+    for (const source of sources) {
+      byName[source.evaluation.name] = source;
+    }
 
     const isLoading = isEvaluationsLoading || isExperimentsLoading;
     return {

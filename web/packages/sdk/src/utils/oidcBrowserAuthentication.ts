@@ -34,7 +34,9 @@ export class OidcBrowserAuthenticationTimeoutError extends OidcBrowserAuthentica
 }
 
 export const isRetryableOidcBrowserAuthenticationError = (error: unknown): boolean => {
-  if (error instanceof OidcBrowserAuthenticationTimeoutError) return false;
+  if (error instanceof OidcBrowserAuthenticationTimeoutError) {
+    return false;
+  }
   if (error instanceof OidcBrowserAuthenticationError) {
     return error.status === undefined || error.status >= 500;
   }
@@ -92,7 +94,9 @@ export const parseOidcBrowserAuthentication = (
     clients.find(isDefaultClient) ??
     (clients.length === 1 ? clients[0] : undefined);
   const serverSessionAuthentication = serverSessionAuthenticationForClient(selectedClient);
-  if (serverSessionAuthentication) return serverSessionAuthentication;
+  if (serverSessionAuthentication) {
+    return serverSessionAuthentication;
+  }
 
   return { authEnabled: true };
 };
@@ -141,7 +145,9 @@ export const withOidcServerSessionRequest = async (
   authentication?: OidcBrowserAuthentication
 ): Promise<RequestInit | undefined> => {
   const resolvedAuthentication = authentication ?? (await getOidcBrowserAuthentication());
-  if (!resolvedAuthentication.serverSessionClient) return init;
+  if (!resolvedAuthentication.serverSessionClient) {
+    return init;
+  }
 
   const headers = new Headers(init?.headers);
   headers.delete('Authorization');

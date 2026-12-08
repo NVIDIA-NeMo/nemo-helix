@@ -27,7 +27,9 @@ export const MissingTemplateModelBanner: FC<MissingTemplateModelBannerProps> = m
     const { control } = useFormContext<JobBuilderFormValues>();
     const models = useWatch({ control, name: 'models' }) ?? [];
     const unresolved = unresolvedTemplateModelIssues(issues, models);
-    if (unresolved.length === 0) return null;
+    if (unresolved.length === 0) {
+      return null;
+    }
 
     return (
       <div className="shrink-0 px-density-2xl py-density-md">

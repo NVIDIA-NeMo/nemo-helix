@@ -168,7 +168,9 @@ export const AddToGroupModal: FC<AddToGroupModalProps> = ({
 
   const addToExistingGroup = async () => {
     const groupName = groupNameById.get(selectedGroupId);
-    if (!groupName) return;
+    if (!groupName) {
+      return;
+    }
     finishAdds(groupName, await associateEvaluations(selectedGroupId), 'Added to');
   };
 
@@ -254,7 +256,9 @@ export const AddToGroupModal: FC<AddToGroupModalProps> = ({
               placeholder={isLoading ? 'Loading experiments…' : 'Select or create an experiment'}
               aria-label="Experiment"
               renderValue={(v) => {
-                if (v === CREATE_NEW) return 'Create new experiment';
+                if (v === CREATE_NEW) {
+                  return 'Create new experiment';
+                }
                 return typeof v === 'string' && v ? (groupNameById.get(v) ?? undefined) : undefined;
               }}
             />

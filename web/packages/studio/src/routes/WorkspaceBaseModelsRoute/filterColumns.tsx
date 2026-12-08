@@ -43,8 +43,12 @@ const getLoraOptions = () => [
  * Customizer-only filters while Customizer is disabled); drop those so no stale chip shows.
  */
 export const isSupportedFilter = ({ id, value }: { id: string; value: unknown }) => {
-  if (id === CUSTOMIZABLE_FILTER_ID) return CUSTOMIZER_ENABLED;
-  if (id === LORA_FILTER_ID) return getLoraOptions().some((option) => option.value === value);
+  if (id === CUSTOMIZABLE_FILTER_ID) {
+    return CUSTOMIZER_ENABLED;
+  }
+  if (id === LORA_FILTER_ID) {
+    return getLoraOptions().some((option) => option.value === value);
+  }
   return true;
 };
 
@@ -204,10 +208,16 @@ export const toModelEntityFilter = (
   if (CUSTOMIZER_ENABLED && customizable && Object.keys(customizable).length > 0) {
     filter.fileset = true;
   }
-  if (CUSTOMIZER_ENABLED && lora === LORA_ADAPTERS) filter.adapters = true;
-  if (lora === LORA_ENABLED) filter.lora_enabled = true;
+  if (CUSTOMIZER_ENABLED && lora === LORA_ADAPTERS) {
+    filter.adapters = true;
+  }
+  if (lora === LORA_ENABLED) {
+    filter.lora_enabled = true;
+  }
   const familyText = toOptionalString(family)?.trim();
-  if (familyText) filter.family = { $like: familyText };
+  if (familyText) {
+    filter.family = { $like: familyText };
+  }
   Object.assign(
     filter,
     modelMetadataFilter({
@@ -217,9 +227,13 @@ export const toModelEntityFilter = (
     })
   );
   const minContext = Number(toOptionalString(contextLength));
-  if (minContext > 0) filter.context_length = { $gte: minContext };
+  if (minContext > 0) {
+    filter.context_length = { $gte: minContext };
+  }
   const name = searchText?.trim();
-  if (name) filter.name = { $like: name };
+  if (name) {
+    filter.name = { $like: name };
+  }
 
   return Object.keys(filter).length > 0 ? (filter as ModelEntityFilterInput) : undefined;
 };

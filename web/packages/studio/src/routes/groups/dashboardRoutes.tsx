@@ -35,7 +35,9 @@ const AssistantChatRoute = lazy(() =>
  * over ASSISTANT_STUDIO_ENABLED since the new dashboard replaces every prior landing.
  */
 const getDashboardElement = (): ReactNode => {
-  if (DASHBOARD_SANDBOX_ENABLED) return <WorkspaceDashboardHomeRoute />;
+  if (DASHBOARD_SANDBOX_ENABLED) {
+    return <WorkspaceDashboardHomeRoute />;
+  }
   return <DashboardLandingRoute />;
 };
 

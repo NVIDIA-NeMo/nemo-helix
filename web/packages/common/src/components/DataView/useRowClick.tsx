@@ -21,17 +21,25 @@ function findRowFromEvent(
   target: EventTarget | null
 ): { tr: HTMLTableRowElement; index: number } | null {
   const el = target as HTMLElement | null;
-  if (!el) return null;
+  if (!el) {
+    return null;
+  }
   const tr = el.closest('tr[data-index]') as HTMLTableRowElement | null;
-  if (!tr) return null;
+  if (!tr) {
+    return null;
+  }
   const index = parseInt(tr.getAttribute('data-index')!, 10);
-  if (isNaN(index)) return null;
+  if (isNaN(index)) {
+    return null;
+  }
   return { tr, index };
 }
 
 function isInteractiveElement(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
-  if (!el) return false;
+  if (!el) {
+    return false;
+  }
   return el.closest(INTERACTIVE_ELEMENT_SELECTOR) !== null;
 }
 
@@ -46,11 +54,15 @@ function resolveRowData<T>(
 ): { item: T; index: number } | undefined {
   const target = tr.querySelector<HTMLElement>(KEYBOARD_TARGET_SELECTOR);
   const rawIndex = target?.getAttribute('data-row-index');
-  if (rawIndex == null) return undefined;
+  if (rawIndex == null) {
+    return undefined;
+  }
 
   const index = parseInt(rawIndex, 10);
   const parent = data[index];
-  if (!parent) return undefined;
+  if (!parent) {
+    return undefined;
+  }
 
   const subIndex = target?.getAttribute('data-sub-index');
   if (subIndex != null) {
@@ -113,15 +125,23 @@ export function useRowClick<DataType>(
 ) {
   const activate = useCallback(
     (e: React.MouseEvent) => {
-      if (!onRowClick) return;
+      if (!onRowClick) {
+        return;
+      }
 
       // If the user is selecting text, don't trigger the row click
       const selection = window.getSelection();
-      if (selection && selection.toString().length > 0) return;
+      if (selection && selection.toString().length > 0) {
+        return;
+      }
 
-      if (isInteractiveElement(e.target)) return;
+      if (isInteractiveElement(e.target)) {
+        return;
+      }
       const row = findRowFromEvent(e.target);
-      if (!row) return;
+      if (!row) {
+        return;
+      }
 
       const resolved = resolveRowData(data, row.tr);
       if (resolved) {
@@ -133,8 +153,12 @@ export function useRowClick<DataType>(
 
   const onAuxClick: React.MouseEventHandler = useCallback(
     (e: React.MouseEvent) => {
-      if (e.button !== 1) return;
-      if (isInteractiveElement(e.target)) return;
+      if (e.button !== 1) {
+        return;
+      }
+      if (isInteractiveElement(e.target)) {
+        return;
+      }
       e.preventDefault();
       activate(e);
     },
@@ -143,14 +167,18 @@ export function useRowClick<DataType>(
 
   const wrapColumns = useCallback(
     (mc: MakeColumns<DataType>): MakeColumns<DataType> => {
-      if (!onRowClick) return mc;
+      if (!onRowClick) {
+        return mc;
+      }
 
       return (helper, prebuilt) => {
         const columns = mc(helper, prebuilt);
         let injected = false;
 
         return columns.map((col) => {
-          if (injected) return col;
+          if (injected) {
+            return col;
+          }
           injected = true;
 
           const originalCell = col.cell;

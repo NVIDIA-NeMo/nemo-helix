@@ -68,7 +68,9 @@ const SortFieldRow: FC<SortFieldRowProps> = ({
 
   const labelForOption = (optionValue: string): string => {
     const staticField = STATIC_FIELDS.find((f) => f.value === optionValue);
-    if (staticField) return staticField.label;
+    if (staticField) {
+      return staticField.label;
+    }
     return `Avg ${snakeCaseToTitleCase(optionValue.slice(EVALUATOR_PREFIX.length))}`;
   };
 

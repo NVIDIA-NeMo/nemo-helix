@@ -43,8 +43,12 @@ interface AgentDecisionInputProps {
 }
 
 const formatDetails = (details: unknown): string => {
-  if (details === undefined || details === null) return '';
-  if (typeof details === 'string') return details;
+  if (details === undefined || details === null) {
+    return '';
+  }
+  if (typeof details === 'string') {
+    return details;
+  }
   if (typeof details === 'object' && 'command' in details && typeof details.command === 'string') {
     return details.command;
   }
@@ -117,12 +121,16 @@ export const AgentDecisionInput = ({
   }, [request.id]);
 
   useEffect(() => {
-    if (!selectedChoiceInput) return;
+    if (!selectedChoiceInput) {
+      return;
+    }
     choiceInputRef.current?.focus();
   }, [selectedChoiceInput]);
 
   const submitChoice = async (choice: AgentDecisionChoice | undefined) => {
-    if (!choice || isSubmitting) return;
+    if (!choice || isSubmitting) {
+      return;
+    }
 
     if (choice.input) {
       if (!trimmedChoiceInputValue) {
@@ -142,7 +150,9 @@ export const AgentDecisionInput = ({
   };
 
   const selectChoiceByOffset = (offset: number) => {
-    if (!choices.length) return;
+    if (!choices.length) {
+      return;
+    }
     const currentIndex = selectedChoiceIndex === -1 ? 0 : selectedChoiceIndex;
     const nextIndex = (currentIndex + offset + choices.length) % choices.length;
     setSelectedChoiceId(choices[nextIndex].id);
@@ -165,13 +175,19 @@ export const AgentDecisionInput = ({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.target instanceof HTMLInputElement) return;
-    if (isSubmitting) return;
+    if (event.target instanceof HTMLInputElement) {
+      return;
+    }
+    if (isSubmitting) {
+      return;
+    }
 
     const numericChoiceIndex = Number(event.key);
     if (Number.isInteger(numericChoiceIndex) && numericChoiceIndex >= 1) {
       const choice = choices[numericChoiceIndex - 1];
-      if (!choice) return;
+      if (!choice) {
+        return;
+      }
       event.preventDefault();
       selectOrSubmitChoice(choice);
       return;
@@ -196,7 +212,9 @@ export const AgentDecisionInput = ({
   };
 
   const handleChoiceInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (isSubmitting) return;
+    if (isSubmitting) {
+      return;
+    }
 
     if (event.key === 'ArrowDown') {
       event.preventDefault();
@@ -257,8 +275,12 @@ export const AgentDecisionInput = ({
     event: KeyboardEvent<HTMLDivElement>,
     choice: AgentDecisionChoice
   ) => {
-    if (event.target instanceof HTMLInputElement) return;
-    if (event.key !== 'Enter' && event.key !== ' ') return;
+    if (event.target instanceof HTMLInputElement) {
+      return;
+    }
+    if (event.key !== 'Enter' && event.key !== ' ') {
+      return;
+    }
 
     event.preventDefault();
     selectOrSubmitChoice(choice);

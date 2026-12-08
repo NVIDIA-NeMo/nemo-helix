@@ -46,8 +46,9 @@ export function StudioDataViewToolbar<DataType = unknown>({
   const hasSelectedRows = table.getSelectedRowModel().flatRows.length > 0;
   const hostsBulkActions = Boolean(renderBulkActions) && hasSelectedRows;
 
-  if (!searchField && !hasFilterableColumns && !hostsBulkActions && !slotStart && !slotEnd)
+  if (!searchField && !hasFilterableColumns && !hostsBulkActions && !slotStart && !slotEnd) {
     return null;
+  }
 
   return (
     <>

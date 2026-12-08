@@ -83,7 +83,9 @@ export const FilesTab: FC<FilesTabProps> = ({
       // (or any ancestor of it), clear `?filesetFolder=` so URL and visual
       // state stay in sync. Expansions never write to the URL — that would
       // churn `?filesetFolder=` on every folder click.
-      if (isExpanded || !currentFolder) return;
+      if (isExpanded || !currentFolder) {
+        return;
+      }
       const isCurrentOrAncestor =
         currentFolder === folderPath || currentFolder.startsWith(`${folderPath}/`);
       if (isCurrentOrAncestor) {
@@ -100,7 +102,9 @@ export const FilesTab: FC<FilesTabProps> = ({
   // each file uses (or the root schema when it falls back).
   const datasetMetadata = fileset.metadata?.dataset;
   const extraColumns = useMemo<ExtraColumn[] | undefined>(() => {
-    if (!showSchemaEditor) return undefined;
+    if (!showSchemaEditor) {
+      return undefined;
+    }
     return [
       {
         header: 'Schema',

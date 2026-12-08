@@ -25,20 +25,26 @@ export const ModelSelect: FC<ModelSelectProps> = ({
 
   const handleModelOpenChange = (open: boolean) => {
     setModelOpen(open);
-    if (open) setParamsOpen(false);
+    if (open) {
+      setParamsOpen(false);
+    }
     onOpenChange?.(open);
   };
 
   const handleParamsOpenChange = (open: boolean) => {
     setParamsOpen(open);
-    if (open) setModelOpen(false);
+    if (open) {
+      setModelOpen(false);
+    }
   };
 
   const modelDropdown = (
     <ModelDropdown {...dropdownProps} open={modelOpen} onOpenChange={handleModelOpenChange} />
   );
 
-  if (!showParams) return modelDropdown;
+  if (!showParams) {
+    return modelDropdown;
+  }
 
   return (
     <Group

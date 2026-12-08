@@ -40,11 +40,17 @@ export const matchesTaskFilters = (
   { name, task }: TasksetTaskRow,
   { name: query, runner, metadata }: TaskFilters
 ): boolean => {
-  if (query && !includesText(name, query)) return false;
-  if (runner && Object.keys(runner).length && !(task && runner[task.spec.kind])) return false;
+  if (query && !includesText(name, query)) {
+    return false;
+  }
+  if (runner && Object.keys(runner).length && !(task && runner[task.spec.kind])) {
+    return false;
+  }
   if (metadata) {
     const pairs = (task?.metadata ?? []).map(({ key, value }) => `${key}: ${formatValue(value)}`);
-    if (!pairs.some((pair) => includesText(pair, metadata))) return false;
+    if (!pairs.some((pair) => includesText(pair, metadata))) {
+      return false;
+    }
   }
   return true;
 };

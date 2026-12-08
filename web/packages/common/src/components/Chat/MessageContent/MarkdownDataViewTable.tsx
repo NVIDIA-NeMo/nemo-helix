@@ -35,11 +35,15 @@ export const MarkdownDataViewTable: FC<MarkdownDataViewTableProps> = ({ children
   }, []);
   const handleTableClick = useCallback(
     (event: MouseEvent<HTMLTableElement>) => {
-      if (!tableOptions.expandableCells || !(event.target instanceof Element)) return;
+      if (!tableOptions.expandableCells || !(event.target instanceof Element)) {
+        return;
+      }
 
       const rowElement = event.target.closest('tbody tr[data-row-id]');
       const rowId = rowElement?.getAttribute('data-row-id');
-      if (!rowId) return;
+      if (!rowId) {
+        return;
+      }
 
       toggleExpandedRow(rowId);
     },
@@ -69,7 +73,9 @@ export const MarkdownDataViewTable: FC<MarkdownDataViewTableProps> = ({ children
     [columns, tableOptions, toggleExpandedRow]
   );
 
-  if (!columns.length) return null;
+  if (!columns.length) {
+    return null;
+  }
 
   return (
     <DataView.Root

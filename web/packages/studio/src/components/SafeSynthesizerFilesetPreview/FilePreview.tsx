@@ -39,7 +39,9 @@ export const FilePreview: FC<CSVPreviewProps> = ({
   const toast = useToast();
 
   const handleDownload = async () => {
-    if (!onDownload) return;
+    if (!onDownload) {
+      return;
+    }
 
     try {
       const blob = await onDownload();

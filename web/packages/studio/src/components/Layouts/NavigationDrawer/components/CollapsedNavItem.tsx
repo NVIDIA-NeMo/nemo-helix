@@ -15,7 +15,9 @@ interface CollapsedNavItemProps {
 
 export const CollapsedNavItem: FC<CollapsedNavItemProps> = ({ item, isActive }) => {
   const { href } = item;
-  if (href === undefined) return null;
+  if (href === undefined) {
+    return null;
+  }
 
   // The rail is icon-only, so an item without one falls back to its initial rather than vanishing.
   const icon = item.slotIcon ?? (

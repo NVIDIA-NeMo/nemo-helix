@@ -367,7 +367,9 @@ describe('IntakeTracesTable', () => {
       server.use(
         http.get(mockApiUrl(getListTracesQueryKey, ':workspace'), async () => {
           requestCount += 1;
-          if (requestCount > 1) await pollHeld;
+          if (requestCount > 1) {
+            await pollHeld;
+          }
           return HttpResponse.json(mockTracesPage);
         })
       );

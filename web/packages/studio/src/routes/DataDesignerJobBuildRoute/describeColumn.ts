@@ -25,17 +25,25 @@ const splitList = (value: string | undefined): string[] =>
 
 /** `${n} values · a, b, c, …`, collapsing to `a / b / c` when there are only a few. */
 const summarizeValues = (values: string[]): string => {
-  if (values.length === 0) return 'no values yet';
-  if (values.length <= 3) return values.join(' / ');
+  if (values.length === 0) {
+    return 'no values yet';
+  }
+  if (values.length <= 3) {
+    return values.join(' / ');
+  }
   return `${values.length} values · ${values.slice(0, 4).join(', ')}, …`;
 };
 
 /** Names pulled from an `llm-judge` column's `scores` JSON array, if it parses. */
 const parseScoreNames = (scores: string | undefined): string[] => {
-  if (!scores?.trim()) return [];
+  if (!scores?.trim()) {
+    return [];
+  }
   try {
     const parsed: unknown = JSON.parse(scores);
-    if (!Array.isArray(parsed)) return [];
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
     return parsed
       .map((score) =>
         score && typeof score === 'object' ? (score as { name?: unknown }).name : undefined
@@ -71,7 +79,9 @@ export const describeColumn = (column: BuilderColumn): ColumnDescription => {
         return 'image generator';
       case 'llm-judge': {
         const names = parseScoreNames(values.scores);
-        if (names.length === 0) return 'judge';
+        if (names.length === 0) {
+          return 'judge';
+        }
         return `judge · ${names.length} ${names.length === 1 ? 'score' : 'scores'}: ${names.join(', ')}`;
       }
       case 'embedding':
@@ -83,8 +93,9 @@ export const describeColumn = (column: BuilderColumn): ColumnDescription => {
       case 'seed-dataset': {
         const fileset = values[SEED_FILESET_REF_KEY]?.trim();
         const columns = getSeedAvailableColumns(column);
-        if (fileset)
+        if (fileset) {
           return `seed · ${fileset}${columns.length ? ` · ${columns.length} columns` : ''}`;
+        }
         return 'seed dataset';
       }
       case 'custom':

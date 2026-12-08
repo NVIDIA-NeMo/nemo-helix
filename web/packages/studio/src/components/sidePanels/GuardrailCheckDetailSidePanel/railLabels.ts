@@ -61,7 +61,9 @@ export const describeRailKey = (key: string): string => {
  */
 const collectConfigFlows = (data: RailsConfig | undefined): string[] => {
   const rails = data?.rails;
-  if (!rails) return [];
+  if (!rails) {
+    return [];
+  }
   return [
     ...(rails.input?.flows ?? []),
     ...(rails.output?.flows ?? []),
@@ -115,7 +117,9 @@ export const getActivatedGuardrails = (
   const seen = new Set<string>();
   const result: ActivatedGuardrail[] = [];
   const add = (id: string, label: string) => {
-    if (seen.has(id)) return;
+    if (seen.has(id)) {
+      return;
+    }
     seen.add(id);
     result.push({ id, label, active: ran.has(id) });
   };

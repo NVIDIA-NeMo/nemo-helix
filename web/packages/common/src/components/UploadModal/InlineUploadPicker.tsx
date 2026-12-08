@@ -73,24 +73,40 @@ const InlineUploadPickerContent: FC<InnerProps> = ({
   // the user editing the dataset name field.
   const committedRef = useRef<string | null>(null);
   const selectionKey = useMemo(() => {
-    if (!autoCommit) return null;
-    if (state.dataset?.type !== 'existing') return '';
+    if (!autoCommit) {
+      return null;
+    }
+    if (state.dataset?.type !== 'existing') {
+      return '';
+    }
     const hasNewFiles = state.selectedFiles.some((f) => f.type === 'new');
-    if (hasNewFiles) return '';
+    if (hasNewFiles) {
+      return '';
+    }
     const datasetKey = `existing:${state.dataset.dataset.workspace}/${state.dataset.dataset.name}`;
     const fileKeys = state.selectedFiles.map((f) => f.id).join('|');
-    if (!fileKeys) return '';
+    if (!fileKeys) {
+      return '';
+    }
     return `${datasetKey}#${fileKeys}`;
   }, [autoCommit, state.dataset, state.selectedFiles]);
 
   useEffect(() => {
-    if (!autoCommit) return;
-    if (!selectionKey) return;
-    if (committedRef.current === selectionKey) return;
+    if (!autoCommit) {
+      return;
+    }
+    if (!selectionKey) {
+      return;
+    }
+    if (committedRef.current === selectionKey) {
+      return;
+    }
     // Skip while a prior auto-commit is still in flight; on rapid selection
     // changes the next state update will re-trigger this effect after the
     // in-flight ``submit`` resolves.
-    if (isSubmitting) return;
+    if (isSubmitting) {
+      return;
+    }
     committedRef.current = selectionKey;
     void submit();
   }, [autoCommit, selectionKey, isSubmitting, submit]);

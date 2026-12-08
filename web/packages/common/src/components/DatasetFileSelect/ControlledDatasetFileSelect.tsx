@@ -97,7 +97,9 @@ export const ControlledDatasetFileSelect: FC<ControlledDatasetFileSelectProps> =
       return null;
     }
     const parsed = parseFilesetLocation(value);
-    if (!parsed?.objectPath) return null;
+    if (!parsed?.objectPath) {
+      return null;
+    }
     return { path: parsed.objectPath, url: value };
   }, [value]);
 

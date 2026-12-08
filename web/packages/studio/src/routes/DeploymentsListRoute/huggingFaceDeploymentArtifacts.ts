@@ -55,7 +55,9 @@ const DISALLOWED_CHARS = /[^a-z0-9\-@.+_]+/g;
  */
 export function huggingFaceRepoIdToBaseName(repoId: string): string | null {
   const trimmed = repoId.trim();
-  if (!trimmed) return null;
+  if (!trimmed) {
+    return null;
+  }
 
   // `<org>/<repo>` -> `<org>-<repo>`; a bare `<repo>` keeps its single segment.
   let slug = trimmed
@@ -71,7 +73,9 @@ export function huggingFaceRepoIdToBaseName(repoId: string): string | null {
   // A name must start with a lowercase letter. Repos beginning with a digit
   // (`01-ai/...`) are prefixed rather than truncated, matching the `m-` prefix the
   // platform already applies to autodiscovered entities.
-  if (slug && !/^[a-z]/.test(slug)) slug = `m-${slug}`;
+  if (slug && !/^[a-z]/.test(slug)) {
+    slug = `m-${slug}`;
+  }
 
   // Truncate before stripping the trailing hyphen: the cut itself can leave one.
   slug = slug.slice(0, HF_DERIVED_BASE_NAME_MAX_LEN).replace(/-+$/, '');

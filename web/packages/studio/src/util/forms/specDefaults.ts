@@ -138,7 +138,9 @@ const flatten = (
   prefix = '',
   out = new Map<string, unknown>()
 ): ReadonlyMap<string, unknown> => {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return out;
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return out;
+  }
   for (const [key, child] of Object.entries(value)) {
     const path = prefix ? `${prefix}_${key}` : key;
     out.set(path, child);

@@ -49,10 +49,14 @@ const pointLabel = (at: number): string =>
  */
 const deltaOverWindow = (scores: StampedScore[]): number | undefined => {
   const latest = scores.at(-1);
-  if (!latest) return undefined;
+  if (!latest) {
+    return undefined;
+  }
   const cutoff = latest.at - DELTA_WINDOW_MS;
   const baseline = scores.filter((score) => score.at <= cutoff).at(-1);
-  if (!baseline || baseline.value === 0) return undefined;
+  if (!baseline || baseline.value === 0) {
+    return undefined;
+  }
   return ((latest.value - baseline.value) / Math.abs(baseline.value)) * 100;
 };
 
@@ -67,11 +71,15 @@ export const toTrendSeries = (evaluations: EvaluationResponse[]): MetricTrendSer
 
   for (const evaluation of evaluations) {
     const at = Date.parse(evaluation.created_at ?? '');
-    if (!Number.isFinite(at)) continue;
+    if (!Number.isFinite(at)) {
+      continue;
+    }
 
     for (const [evaluator, aggregate] of Object.entries(evaluation.aggregate_scores ?? {})) {
       const mean = aggregate?.mean;
-      if (typeof mean !== 'number' || !Number.isFinite(mean)) continue;
+      if (typeof mean !== 'number' || !Number.isFinite(mean)) {
+        continue;
+      }
       byEvaluator.set(evaluator, [...(byEvaluator.get(evaluator) ?? []), { at, value: mean }]);
     }
   }

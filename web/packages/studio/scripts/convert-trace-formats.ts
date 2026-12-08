@@ -62,7 +62,9 @@ const isAgentStep = (step: AtifStep): step is AtifStepAgent => step.source === '
 
 /** Pulls the configured timeout out of an `AgentTimeoutError` message, e.g. "... after 120.0 seconds". */
 const timeoutSeconds = (error: { type?: string; message?: string } | undefined): number | null => {
-  if (error?.type !== 'AgentTimeoutError' || !error.message) return null;
+  if (error?.type !== 'AgentTimeoutError' || !error.message) {
+    return null;
+  }
   const match = /after ([\d.]+) seconds/.exec(error.message);
   return match ? Number(match[1]) : null;
 };

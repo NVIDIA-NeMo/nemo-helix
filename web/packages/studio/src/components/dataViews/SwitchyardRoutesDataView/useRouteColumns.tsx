@@ -25,7 +25,9 @@ export const routeSettingText = (route: SwitchyardRoute): string => {
   const value = routeThreshold(route);
   const label = ROUTING_STRATEGIES.find((strategy) => strategy.id === route.configType)?.threshold
     .label;
-  if (value === undefined || !label) return EM_DASH;
+  if (value === undefined || !label) {
+    return EM_DASH;
+  }
   return `${label} ${value.toLocaleString(undefined, { maximumFractionDigits: 3 })}`;
 };
 

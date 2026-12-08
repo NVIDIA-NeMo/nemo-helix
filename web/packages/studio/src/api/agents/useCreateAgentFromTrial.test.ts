@@ -42,7 +42,9 @@ const GIT_STORAGE = {
 const mockFilesets = (filesets: Record<string, Record<string, unknown>>) =>
   vi.mocked(filesRetrieveFileset).mockImplementation(async (workspace, name) => {
     const fileset = filesets[`${workspace}/${name}`];
-    if (!fileset) throw httpError(404);
+    if (!fileset) {
+      throw httpError(404);
+    }
     return { workspace, name, ...fileset } as never;
   });
 
