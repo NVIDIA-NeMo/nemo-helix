@@ -523,6 +523,8 @@ jobs:
       graceful_shutdown_timeout_seconds: 10
   # Interval in seconds for the job reconciler to run | default: 2
   reconcile_interval_seconds: 2
+  # Minimum seconds between reconciler housekeeping scans (unstarted-rerun recovery and delegation grant sweep). Set to 0 to run on every reconcile tick. | default: 30
+  housekeeping_interval_seconds: 30
   # Interval in seconds for the job scheduler to run | default: 5
   schedule_interval_seconds: 5
   # Default maximum number of jobs a single user may have admitted concurrently. | default: 50
