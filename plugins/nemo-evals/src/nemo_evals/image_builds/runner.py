@@ -127,7 +127,6 @@ async def run_task_image_build(
             return records.acknowledged
 
 
-
 def _binding_pending(exc: ConflictError) -> bool:
     """Whether a 409 says only that Evals has not bound the build to its Job yet."""
     detail = exc.body.get("detail") if isinstance(exc.body, dict) else None

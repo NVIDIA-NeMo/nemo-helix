@@ -771,13 +771,15 @@ class FakeJobAuth:
         self.bearer = bearer
         self.principal = FakeJobPrincipal(principal_id, on_behalf_of)
         self.service_attributes = attributes
+        #: The Job ID an exchanged token names; ``None`` for any other credential, as for a subprocess Job's token.
+        self.workload_job_uid: str | None = None
 
     @property
     def trusted_header_identity(self) -> bool:
         return self.auth_enabled and not self.exchange and not self.bearer
 
     @property
-    def acting_service(self) -> str | None:
+    def caller_service_name(self) -> str | None:
         kind, _, name = self.principal.id.partition(":")
         return name if self.auth_enabled and kind == "service" else None
 

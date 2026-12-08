@@ -314,7 +314,7 @@ def test_precreated_job_with_matching_metadata_is_not_adopted(client, store_task
     digest = _store(store_task)
     name = build_job_name("default/sort-task", digest, 1)
     spec = TaskImageBuildSpec(workspace="default", task="sort-task", revision_digest=digest, attempt=1)
-    jobs.created[name] = task_image_build_job_request(spec, name=name)
+    jobs.created[name] = task_image_build_job_request(spec, name=name, record_id="pre-created")
 
     assert client.post(f"{_BASE}/{digest}/image-builds").status_code == 409
     assert jobs.cancelled == []

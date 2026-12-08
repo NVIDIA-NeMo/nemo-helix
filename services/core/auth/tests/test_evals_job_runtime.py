@@ -41,6 +41,7 @@ from nhx.common.auth.workload_tokens import (
     _encode_access_token,
     granted_workload_scope,
     issue_service_workload_access_token,
+    issue_subprocess_job_access_token,
     workload_signing_key,
 )
 from nhx.common.config import AuthConfig, get_auth_config
@@ -63,8 +64,8 @@ class TestEvalsService(NemoServiceAdapter):
 
 
 class _Jobs:
-    async def create(self, request: CreateHelixJobRequest) -> None:
-        pass
+    async def create(self, request: CreateHelixJobRequest) -> str:
+        return f"id-{request.name}"
 
     async def get(self, name: str) -> BuildJob | None:
         return None
@@ -215,20 +216,23 @@ def _workload_exchange(platform: Platform) -> Generator[AuthConfig]:
         yield auth
 
 
-def _pod_token(auth: AuthConfig, attributes: Attributes | None, subject: Principal = CREATOR) -> str:
-    """The shape of a token exchanged for a Kubernetes or Docker Job's delegation."""
+def _pod_token(
+    auth: AuthConfig, attributes: Attributes | None, subject: Principal = CREATOR, *, job_uid: str | None = None
+) -> str:
+    """The shape of a token exchanged for a Kubernetes or Docker Job's delegation, naming its Job when ``job_uid``."""
     claims: dict = {"sub": subject.id, "email": subject.email, "act": {"sub": "system:serviceaccount:jobs:runner"}}
     if attributes is not None:
         claims[SERVICE_ATTRIBUTES_CLAIM] = attributes
+    if job_uid is not None:
+        claims["nhx_workload_job_uid"] = job_uid
     return _encode_access_token(
         auth, workload_signing_key(auth), subject_claims=claims, scope=granted_workload_scope(auth, None)
     )
 
 
 def _subprocess_token(auth: AuthConfig, attributes: Attributes | None, subject: Principal = CREATOR) -> str:
-    return issue_service_workload_access_token(
-        auth, service_name="jobs", on_behalf_of=subject, service_attributes=attributes
-    )
+    """The token the subprocess backend mints for a task: ``nhx:jobs:runtime`` acting for the submitter."""
+    return issue_subprocess_job_access_token(auth, task_id="task-1", submitter=subject, service_attributes=attributes)
 
 
 _MINTS = pytest.mark.parametrize("mint", [_pod_token, _subprocess_token], ids=["pod", "subprocess"])
@@ -314,6 +318,22 @@ def test_any_other_workload_is_refused_on_the_build_route(platform: Platform, mi
         headers = _bearer(mint(auth, attributes))
         assert platform.ctx.test_client.get(platform.build_path, headers=headers).status_code == 403
         refused = platform.ctx.test_client.put(platform.build_path, headers=headers, json=_progress(platform.build))
+        assert refused.status_code == 403
+
+
+def test_a_token_naming_another_job_is_refused_on_the_build_route(platform: Platform) -> None:
+    """With the build's grant, a token exchanged for another Job is refused: the build is bound to its own Job."""
+    with _workload_exchange(platform) as auth:
+        grant = _build_grant(platform)
+        loaded = platform.ctx.test_client.get(platform.build_path, headers=_bearer(_pod_token(auth, grant)))
+        job_uid = loaded.json()["build"]["job_id"]
+        assert job_uid
+
+        own = _bearer(_pod_token(auth, grant, job_uid=job_uid))
+        assert platform.ctx.test_client.get(platform.build_path, headers=own).status_code == 200
+        other = _bearer(_pod_token(auth, grant, job_uid="another-job"))
+        assert platform.ctx.test_client.get(platform.build_path, headers=other).status_code == 403
+        refused = platform.ctx.test_client.put(platform.build_path, headers=other, json=_progress(platform.build))
         assert refused.status_code == 403
 
 

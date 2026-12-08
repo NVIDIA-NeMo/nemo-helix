@@ -172,11 +172,10 @@ class CallerScopedBuildJobs(JobsServiceBuildJobs):
         super().__init__(jobs, workspace=workspace)
         self._authorize = authorize
 
-    async def create(self, request: CreateHelixJobRequest) -> None:
+    async def create(self, request: CreateHelixJobRequest) -> str:
         caller = current_auth_context()
         if not platform_auth_enabled() or caller is None:
-            await super().create(request)
-            return
+            return await super().create(request)
         await _require(
             self._authorize,
             f"/apis/jobs/v2/workspaces/{quote(self._workspace, safe='')}/jobs",
@@ -185,7 +184,8 @@ class CallerScopedBuildJobs(JobsServiceBuildJobs):
         async with get_async_nemo_client(
             as_service=EVALS_SERVICE, internal=True, on_behalf_of=caller.to_principal()
         ) as client:
-            await AsyncJobsClient.from_client(client).create_job(workspace=self._workspace, body=request)
+            response = await AsyncJobsClient.from_client(client).create_job(workspace=self._workspace, body=request)
+            return response.data().id
 
 
 class ImageBuildService:

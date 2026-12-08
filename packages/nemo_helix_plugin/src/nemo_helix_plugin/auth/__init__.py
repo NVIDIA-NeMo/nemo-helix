@@ -107,8 +107,16 @@ class RuntimeAuthClient(Protocol):
         ...
 
     @property
-    def acting_service(self) -> str | None:
+    def caller_service_name(self) -> str | None:
         """The platform service making this request, whether or not it acts for a principal; ``None`` with auth off."""
+        ...
+
+    @property
+    def workload_job_uid(self) -> str | None:
+        """The immutable ID of the Job a verified delegated workload access token was exchanged for.
+
+        ``None`` for any other credential, and for a token that doesn't name its Job, such as a subprocess Job's.
+        """
         ...
 
     def workload_service_attributes(self, service: str) -> dict[str, JsonValue] | None:

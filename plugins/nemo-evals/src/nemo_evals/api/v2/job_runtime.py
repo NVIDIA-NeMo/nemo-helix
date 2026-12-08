@@ -24,7 +24,7 @@ from nemo_evals.authz import scope
 from nemo_evals.content_hash import DIGEST_LENGTH, DIGEST_PATTERN
 from nemo_evals.entities import MAX_NAME_LENGTH, NAME_PATTERN, TaskEntity, TaskRevisionEntity
 from nemo_evals.image_builds.models import TERMINAL_BUILD_STATUSES, TaskImageBuildEntity, build_entity_name
-from nemo_evals.image_builds.runner import TaskImageBuildSpec
+from nemo_evals.image_builds.runner import BINDING_PENDING_CODE, TaskImageBuildSpec
 from nemo_evals.image_builds.runtime import JOB_BUILD_PATH, TaskImageBuildProgress, TaskImageBuildState
 from nemo_evals.job_grants import AgentLayerBuildGrant, TaskImageBuildGrant, admit
 from nemo_evals.job_records import RecordProgress
@@ -69,8 +69,8 @@ def _layer_spec(
 BuildSpec = Annotated[TaskImageBuildSpec, Depends(_build_spec)]
 LayerSpec = Annotated[AgentLayerBuildSpec, Depends(_layer_spec)]
 
-# The exchange-off worker calls as service:evals; the subprocess worker as service:jobs. No permissions: a grant exists
-# only on a Job Evals created after checking the submitter.
+# The exchange-off worker calls as service:evals; a Job's own token as its workload actor, such as nhx:jobs:runtime for
+# a subprocess Job. No permissions: a grant exists only on a Job Evals created after checking the submitter.
 _CALLERS = [CallerKind.PRINCIPAL, CallerKind.SERVICE_PRINCIPAL]
 
 # A refused write stays refused: the Job's client must not resend it.
@@ -98,7 +98,7 @@ async def load_job_image_build(
     record_id = admit(auth, TaskImageBuildGrant, spec)
     with _http_errors():
         head = await _head(entities, spec)
-        build = await _build(entities, head, spec, record_id)
+        build = await _build(entities, head, spec, record_id, auth.workload_job_uid)
         revision = await get_revision(entities, TaskRevisionEntity, head, spec.revision_digest)
     return TaskImageBuildState(build=build, revision=revision)
 
@@ -114,7 +114,7 @@ async def record_job_image_build(
 ) -> TaskImageBuildEntity:
     """Record the Job's progress on its build record."""
     record_id = admit(auth, TaskImageBuildGrant, spec)
-    return await _save(entities, partial(_load_build, entities, spec, record_id), progress)
+    return await _save(entities, partial(_load_build, entities, spec, record_id, auth.workload_job_uid), progress)
 
 
 @router.get(JOB_LAYER_PATH, include_in_schema=False)
@@ -163,12 +163,15 @@ async def _head(entities: NemoEntitiesClient, spec: TaskImageBuildSpec | AgentLa
 
 
 async def _build(
-    entities: NemoEntitiesClient, head: TaskEntity, spec: TaskImageBuildSpec, record_id: str | None
+    entities: NemoEntitiesClient,
+    head: TaskEntity,
+    spec: TaskImageBuildSpec,
+    record_id: str | None,
+    job_uid: str | None,
 ) -> TaskImageBuildEntity:
     name = build_entity_name(spec.revision_digest, spec.attempt)
-    return _bound(
-        await entities.get(TaskImageBuildEntity, name=name, workspace=spec.workspace, parent=head.id), record_id
-    )
+    build = await entities.get(TaskImageBuildEntity, name=name, workspace=spec.workspace, parent=head.id)
+    return _bound_to_job(_bound(build, record_id), job_uid)
 
 
 async def _layer(
@@ -179,9 +182,9 @@ async def _layer(
 
 
 async def _load_build(
-    entities: NemoEntitiesClient, spec: TaskImageBuildSpec, record_id: str | None
+    entities: NemoEntitiesClient, spec: TaskImageBuildSpec, record_id: str | None, job_uid: str | None
 ) -> TaskImageBuildEntity:
-    return await _build(entities, await _head(entities, spec), spec, record_id)
+    return await _build(entities, await _head(entities, spec), spec, record_id, job_uid)
 
 
 async def _load_layer(
@@ -195,6 +198,26 @@ def _bound(record: RecordT, record_id: str | None) -> RecordT:
     if record_id is not None and record.id != record_id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "The Job's grant names another record")
     return record
+
+
+def _bound_to_job(build: TaskImageBuildEntity, job_uid: str | None) -> TaskImageBuildEntity:
+    """``build``, if Evals bound it to the calling Job, the one ``job_uid`` names.
+
+    The same check the Entity Store makes on a task-image build Job's direct reads and writes. Only a token exchanged
+    for a Job names it; without one, such as a subprocess Job's token, the grant's ``record_id`` alone binds the record.
+    """
+    if job_uid is None:
+        return build
+    if build.job_id is None:
+        # Evals binds the build just after creating its Job: the Job retries until it can see the binding.
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            detail={"code": BINDING_PENDING_CODE, "message": "Task image build binding pending"},
+            headers={"Retry-After": "1"},
+        )
+    if build.job_id != job_uid:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "The build is bound to another Job")
+    return build
 
 
 async def _save(

@@ -288,6 +288,42 @@ async def test_a_grant_for_a_record_since_replaced_is_refused(
     assert (await stored(kind.spec(digest, 1))).status == "pending"
 
 
+@pytest.mark.parametrize(
+    ("bound_to", "token_names", "expected"),
+    [
+        ("job-uid-1", "job-uid-1", 200),
+        (None, "job-uid-1", 409),
+        ("job-uid-2", "job-uid-1", 403),
+        # A subprocess Job's token names no Job: the grant's record ID alone binds the record.
+        (None, None, 200),
+    ],
+    ids=["bound-to-the-caller", "binding-pending", "bound-to-another-job", "token-names-no-job"],
+)
+@pytest.mark.parametrize("method", ["GET", "PUT"])
+async def test_a_jobs_token_must_name_the_job_its_build_is_bound_to(
+    job_runtime, entity_store, store_task, stored, bound_to, token_names, expected: int, method: str
+) -> None:
+    digest = await store_task(config={})
+    record = await _create(entity_store, _BUILD, digest)
+    assert isinstance(record, TaskImageBuildEntity)
+    if bound_to is not None:
+        record.job_id = bound_to
+        record = await entity_store.update(record)
+    job_runtime.auth.as_workload(_BUILD.grant(digest, 1, record.id))
+    job_runtime.auth.workload_job_uid = token_names
+
+    if method == "GET":
+        response = await job_runtime.http.get(_BUILD.path(digest, 1))
+    else:
+        response = await job_runtime.http.put(_BUILD.path(digest, 1), json=_BUILD.body(record))
+
+    assert response.status_code == expected
+    if expected == 409:
+        assert response.json()["detail"]["code"] == "task_image_build_binding_pending"
+    if expected != 200 or method == "GET":
+        assert (await stored(_BUILD.spec(digest, 1))).status == "pending"
+
+
 @_KINDS
 async def test_the_entity_store_refusing_the_submitter_refuses_the_job(job_runtime, entity_store, store_task, kind):
     """Evals reads as the submitter, so a submitter without workspace access gets the Entity Store's 403."""

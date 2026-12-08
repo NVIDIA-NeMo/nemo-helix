@@ -69,7 +69,7 @@ def admit(auth: RuntimeAuthClient, grant_type: type[Grant], spec: BaseModel) -> 
     if auth.principal.effective_caller_kind == CallerKind.SERVICE_PRINCIPAL:
         # The delegated Entity Store client would become undelegated for a service, skipping the workspace check.
         raise HTTPException(status.HTTP_403_FORBIDDEN, _ONLY_THE_OWN_JOB)
-    if auth.trusted_header_identity and auth.acting_service == EVALS_SERVICE and auth.principal.is_delegated:
+    if auth.trusted_header_identity and auth.caller_service_name == EVALS_SERVICE and auth.principal.is_delegated:
         return None
     raw = (auth.workload_service_attributes(EVALS_SERVICE) or {}).get(grant_type.key)
     try:

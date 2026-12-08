@@ -35,12 +35,14 @@ class _Jobs:
         self.created: list[tuple[str, CreateHelixJobRequest]] = []
         self.read: list[str] = []
 
-    async def create_job(self, *, workspace: str, body: CreateHelixJobRequest) -> None:
+    async def create_job(self, *, workspace: str, body: CreateHelixJobRequest):
         self.created.append((workspace, body))
+        job = SimpleNamespace(id=f"{self.name}-job-id")
+        return SimpleNamespace(data=lambda: job)
 
     async def get_job(self, *, workspace: str, name: str):
         self.read.append(name)
-        job = SimpleNamespace(status=SimpleNamespace(value="active"), custom_fields={})
+        job = SimpleNamespace(id=f"{self.name}-job-id", status=SimpleNamespace(value="active"), custom_fields={})
         return SimpleNamespace(data=lambda: job)
 
 
@@ -100,7 +102,8 @@ async def test_with_auth_on_the_job_is_created_as_evals_for_the_callers_full_pri
     _auth(monkeypatch, enabled=True)
     caller, authorize = _Jobs("caller"), _Authorizer()
 
-    await _jobs(caller, authorize).create(_REQUEST)
+    # The new Job's ID, which the build is bound to.
+    assert await _jobs(caller, authorize).create(_REQUEST) == "service:evals-job-id"
 
     # The caller's own Jobs scopes first, with the request's authorizer: Jobs' delegated check won't see them.
     assert authorize.checked == [("POST", "/apis/jobs/v2/workspaces/team%20a/jobs")]
@@ -143,7 +146,7 @@ async def test_with_auth_off_or_no_principal_the_caller_creates_the_job(
     _auth(monkeypatch, enabled=enabled, caller=caller)
     jobs, authorize = _Jobs("caller"), _Authorizer()
 
-    await _jobs(jobs, authorize).create(_REQUEST)
+    assert await _jobs(jobs, authorize).create(_REQUEST) == "caller-job-id"
 
     assert jobs.created == [("team a", _REQUEST)]
     assert (platform.opened, authorize.checked) == ([], [])

@@ -142,6 +142,14 @@ class AuthClient(BaseModel):
             return resolved
         return None
 
+    @property
+    def workload_job_uid(self) -> Optional[str]:
+        """Implements ``RuntimeAuthClient.workload_job_uid``: the ``nhx_workload_job_uid`` claim of a verified
+        delegated workload access token, else ``None``."""
+        resolved = self._verified_workload_delegation_token()
+        job_uid = resolved.claims.raw_claims.get("nhx_workload_job_uid") if resolved is not None else None
+        return job_uid if isinstance(job_uid, str) and job_uid else None
+
     def workload_service_attributes(self, service: str) -> Optional[dict[str, JsonValue]]:
         """The attributes ``service`` set on the Job this request's workload access token was issued to.
 
