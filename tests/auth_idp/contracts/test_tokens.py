@@ -139,3 +139,26 @@ def test_provider_exchanged_workload_token_authenticates_with_expected_identity(
     assert authenticated["token_kind"] == "workload_access_token"
     assert {"openid", "groups"}.issubset(set(authenticated["scopes"]))
     assert authenticated["on_behalf_of"] is None
+
+
+def test_unmanaged_kubernetes_subject_token_is_rejected_by_token_exchange(auth_idp_case, auth_idp_runtime):
+    require_capability(auth_idp_case, "kubernetes_managed_workload_exchange")
+    assert auth_idp_runtime.workload_token_endpoint is not None
+
+    subject_token = auth_idp_runtime.unmanaged_kubernetes_subject_token()
+    response = httpx.post(
+        auth_idp_runtime.workload_token_endpoint,
+        data={
+            "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+            "client_id": "nemo-helix-workload",
+            "subject_token": subject_token,
+            "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+            "requested_token_type": "urn:ietf:params:oauth:token-type:access_token",
+            "audience": auth_idp_case.provider.workload_audience,
+            "scope": "openid email groups",
+        },
+        timeout=30.0,
+        **runtime_tls_config(auth_idp_runtime),
+    )
+
+    assert response.status_code == 400, response.text

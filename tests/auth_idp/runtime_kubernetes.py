@@ -1265,6 +1265,9 @@ class KubernetesAuthIdpRuntime:
         return TokenSet(access_token=token, claims=self._claims_for_token(token, grant))
 
     def workload_subject_token(self) -> str:
+        return self.workload_provider_token().access_token
+
+    def unmanaged_kubernetes_subject_token(self) -> str:
         assert self.cluster is not None
         return _run(
             _kubectl_command(
@@ -1301,14 +1304,17 @@ class KubernetesAuthIdpRuntime:
             timeout=TOKEN_EXCHANGE_TIMEOUT_SECONDS,
             **tls_config,
         )
-        response.raise_for_status()
+        if not 200 <= response.status_code < 300:
+            raise AssertionError(
+                f"POST {self.workload_token_endpoint} returned {response.status_code}: {response.text}"
+            )
         token_response = response.json()
         access_token = token_response["access_token"]
         assert token_response.get("token_type", "").lower() == "bearer"
         return TokenSet(access_token=access_token, claims=jwt_claims(access_token))
 
     def workload_platform_token(self) -> TokenSet:
-        return self.exchange_workload_token(self.workload_subject_token())
+        return self.workload_provider_token()
 
     def deployment_workload_runtime_config(self) -> DeploymentWorkloadRuntimeConfig:
         assert self.ca_bundle is not None
@@ -1344,6 +1350,9 @@ class KubernetesAuthIdpRuntime:
         return self._client_for_token(self.workload_platform_token().access_token)
 
     def workload_role_principals(self) -> list[str]:
+        return list(self.provider.workload_expected_groups)
+
+    def managed_job_actor_principals(self, workspace: str) -> list[str]:
         return [f"system:serviceaccounts:{getattr(self, 'namespace', NAMESPACE)}"]
 
     def authenticate_device_flow(
