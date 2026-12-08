@@ -89,25 +89,19 @@ The canonical remote config location is derivable from workspace and agent name:
 9. Validate by running `nemo agents register` against the config. Do not treat a
    successful create as validation of an unused or untested harness.
 
-For the standard subprocess or default-image deployment path, keep
-`skills.paths` empty. Registration validates relative skill paths against the
-authoring directory, but these deployment paths currently materialize only
-`agent.yaml` and do not stage the referenced directories.
+To include a local skill, put its `SKILL.md` under the agent directory (for
+example, `skills/lookup/SKILL.md`) and list the directory (`skills/lookup`)
+in `skills.paths`. When you register a local Fabric config, the CLI uploads
+eligible UTF-8 files from the directory containing `agent.yaml` to the agent's
+Ethos fileset, preserving relative paths. Subprocess and standard Docker/Kubernetes
+deployments stage those files alongside the config; a skill alone does not
+require a custom image.
 
-When non-empty `skills.paths` are required, each path must be relative to
-`agent.yaml`, remain inside its packaging context, and contain `SKILL.md`.
-Require the explicit image-packaging path before deployment:
-
-```bash
-IMAGE_TAG="${AGENT_NAME}:local"
-.venv/bin/nemo agents package \
-  --agent "agents/$AGENT_NAME/agent.yaml" \
-  --tag "$IMAGE_TAG"
-```
-
-Deploy that image with `--mode docker --image "$IMAGE_TAG"`; publish it first
-and use the published tag for Kubernetes. Do not use a subprocess or
-default-image deployment for an agent with relative `skills.paths`.
+Register from a directory containing only files intended for the agent. Keep
+credentials out of it, check `.helixignore` does not exclude required files,
+and use regular files rather than symlinks. Binary files are skipped. If the
+harness needs extra binaries or runtime dependencies, supply them in the runtime
+environment or a custom image, not through text-file staging.
 
 ## Migrating from legacy NAT workflow YAML
 
@@ -243,12 +237,15 @@ valid inference request through the required wire API.
 
 ## Validate and register
 
-Before registering, validate the YAML shape with the Platform create path.
+The examples below use `nemo` from your installation. In a bootstrapped source
+checkout, use `.venv/bin/nemo` from the repository root in place of `nemo`
+throughout, so a global installation cannot take precedence.
+
 Immediately before running `nemo agents register`, show the command to the user,
 ask for explicit confirmation, and wait for approval.
 
 ```bash
-.venv/bin/nemo agents register \
+nemo agents register \
   --name "$AGENT_NAME" \
   --agent-config "agents/$AGENT_NAME/agent.yaml"
 ```
@@ -287,7 +284,7 @@ After create succeeds, show the `nemo agents deploy` command to the user, ask
 for explicit confirmation, and wait for approval before running it.
 
 ```bash
-.venv/bin/nemo agents deploy \
+nemo agents deploy \
   --agent "$AGENT_NAME" \
   --name "$AGENT_NAME-deployment"
 ```
@@ -296,7 +293,7 @@ The deploy command waits for `running` by default. After it succeeds, invoke the
 same explicitly named deployment without another confirmation:
 
 ```bash
-.venv/bin/nemo agents invoke \
+nemo agents invoke \
   --agent-deployment "$AGENT_NAME-deployment" \
   --input "<test prompt>"
 ```
@@ -307,7 +304,7 @@ and credentials. Platform IGW normalization is applied by the registered
 deployment path, not this local path:
 
 ```bash
-.venv/bin/nemo agents invoke \
+nemo agents invoke \
   --agent-config "agents/$AGENT_NAME/agent.yaml" \
   --input "<test prompt>"
 ```
@@ -316,7 +313,7 @@ For a local persistent server, bind to loopback by default. Use an externally
 accessible host only when the user explicitly asks to expose the server:
 
 ```bash
-.venv/bin/nemo agents run \
+nemo agents run \
   --agent-config "agents/$AGENT_NAME/agent.yaml" \
   --host 127.0.0.1 \
   --port 8080
@@ -330,7 +327,7 @@ accessible host only when the user explicitly asks to expose the server:
 | `extra fields not permitted` | Unknown Platform config field | Remove it or map it into a supported field |
 | `default_harness must reference one of harnesses` | `default_harness` does not match a key under `harnesses` | Rename one side so they match |
 | `Unsupported harness kind` | Harness kind is not supported by the Platform translator | Pick `codex`, `hermes`, `deepagents`, or `claude` |
-| Local file path missing in deployment | Referenced prompts, skills, or assets were not staged | Keep paths relative and package the complete agent bundle into the deployed image |
+| Local file path missing in deployment | A referenced file is absent from the fileset | Check its path relative to `agent.yaml`, its UTF-8 encoding, and `.helixignore`. After fixing the file, confirm before using `nemo agents redeploy --agent "$AGENT_NAME" --agent-config "agents/$AGENT_NAME/agent.yaml" --name "$AGENT_NAME-deployment"`: this replaces the existing agent and deployment rather than registering the same name twice. |
 | Adapter import missing | The base Agents plugin installation is incomplete | Reinstall the base plugin through the existing NeMo Helix installation method |
 | Harness import or binary missing | The adapter is installed but its optional third-party harness is absent | Add the corresponding published or source-checkout harness extra; use the separate Hermes environment for Hermes |
 

@@ -7,14 +7,12 @@ vi.hoisted(() => {
 
 import { FABRIC_CONFIG_FORMAT } from '@nemo/common/src/utils/agents';
 import { getAgentsListDeploymentsQueryKey } from '@nemo/sdk/generated/agents/agent-deployments';
+import { getAgentsListAgentsQueryKey } from '@nemo/sdk/generated/agents/agents';
 import { getBuildThenDeployRequest } from '@studio/api/agents/buildThenDeploy';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
 import { workspace1 } from '@studio/mocks/entity-store/projects';
-import {
-  DEPLOYMENT_MODES_URL,
-  deploymentModesResponse,
-} from '@studio/mocks/handlers/agentDeploymentCapabilities';
+import {} from '@studio/mocks/handlers/agentDeploymentCapabilities';
 import { server } from '@studio/mocks/node';
 import { CreateDeploymentModal } from '@studio/routes/agents/AgentsListRoute/CreateDeploymentModal';
 import { getAgentsListRoute } from '@studio/routes/utils';
@@ -26,7 +24,7 @@ import { renderRoute, screen, waitFor } from '@studio/tests/util/render';
 import { within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { useState, type FC } from 'react';
+import { useState } from 'react';
 import { useLocation } from 'react-router';
 
 const workspace = workspace1.workspace;
@@ -40,16 +38,8 @@ interface CapturedDeployment {
   image?: string;
 }
 
-const renderModal = (initialImage?: string) =>
-  renderRoute(
-    <CreateDeploymentModal
-      open
-      onClose={vi.fn()}
-      workspace={workspace}
-      agent={agent}
-      initialImage={initialImage}
-    />
-  );
+const renderModal = () =>
+  renderRoute(<CreateDeploymentModal open onClose={vi.fn()} workspace={workspace} agent={agent} />);
 
 const captureCreate = (): { body?: CapturedDeployment } => {
   const captured: { body?: CapturedDeployment } = {};
@@ -67,33 +57,9 @@ const captureCreate = (): { body?: CapturedDeployment } => {
   return captured;
 };
 
-const PACKAGED_IMAGE = 'nemo-agents/default/my-agent:1.0';
+const GENERATED_NAME = expect.stringMatching(new RegExp(`^${agent}-[0-9a-f]{8}$`));
 
-/** Drives `open` and `initialImage` the way the agent detail route does. */
-const Harness: FC<{ startImage?: string }> = ({ startImage }) => {
-  const [open, setOpen] = useState(true);
-  const [image, setImage] = useState(startImage);
-  return (
-    <>
-      <button type="button" onClick={() => setImage(PACKAGED_IMAGE)}>
-        harness: build finished
-      </button>
-      <button type="button" onClick={() => setOpen(false)}>
-        harness: close
-      </button>
-      <button type="button" onClick={() => setOpen(true)}>
-        harness: open
-      </button>
-      <CreateDeploymentModal
-        open={open}
-        onClose={() => setOpen(false)}
-        workspace={workspace}
-        agent={agent}
-        initialImage={image}
-      />
-    </>
-  );
-};
+const PACKAGED_IMAGE = 'nemo-agents/default/my-agent:1.0';
 
 const getDeploymentDialog = async (): Promise<HTMLDialogElement> => {
   const dialog = await screen.findByRole('dialog', { name: 'Deploy Agent' });
@@ -104,20 +70,100 @@ const getDeploymentDialog = async (): Promise<HTMLDialogElement> => {
 };
 
 describe('CreateDeploymentModal', () => {
-  it('creates a deployment without a name when the optional field is empty', async () => {
+  it('leaves the name to the server when the field is cleared', async () => {
     const user = userEvent.setup();
     const captured = captureCreate();
     renderModal();
 
     const dialog = await getDeploymentDialog();
+    await user.clear(within(dialog).getByRole('textbox', { name: /Deployment Name/ }));
+    expect(within(dialog).getByText('Leave empty to have one generated.')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(within(dialog).getByRole('button', { name: 'Deploy' })).toBeEnabled()
+    );
+    await user.click(within(dialog).getByRole('button', { name: 'Deploy' }));
+
+    await waitFor(() => expect(captured.body).toEqual({ agent, deployment_mode: 'subprocess' }));
+  });
+
+  it('prefills the name the server would generate', async () => {
+    const user = userEvent.setup();
+    const captured = captureCreate();
+    renderModal();
+
+    const dialog = await getDeploymentDialog();
+    const name = within(dialog).getByRole('textbox', { name: /Deployment Name/ });
+    expect((name as HTMLInputElement).value).toMatch(new RegExp(`^${agent}-[0-9a-f]{8}$`));
+    expect(within(dialog).getByText(/Generated from the agent name/)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(within(dialog).getByRole('button', { name: 'Deploy' })).toBeEnabled()
+    );
+    const generated = (name as HTMLInputElement).value;
     await user.click(within(dialog).getByRole('button', { name: 'Deploy' }));
 
     await waitFor(() =>
       expect(captured.body).toEqual({
         agent,
+        name: generated,
         deployment_mode: 'subprocess',
       })
     );
+  });
+
+  describe('when the agent is picked in the modal', () => {
+    const longAgent = `a${'b'.repeat(62)}`;
+
+    const renderPicker = () => {
+      server.use(
+        http.get(`${PLATFORM_BASE_URL}${getAgentsListAgentsQueryKey(':workspace')[0]}`, () =>
+          HttpResponse.json({
+            data: ['foo-bar', 'foo', longAgent].map((name) => ({ name, workspace })),
+          })
+        )
+      );
+      renderRoute(<CreateDeploymentModal open onClose={vi.fn()} workspace={workspace} />);
+    };
+
+    const pickAgent = async (dialog: HTMLElement, name: string) => {
+      const user = userEvent.setup();
+      await user.click(await within(dialog).findByRole('combobox', { name: 'Agent' }));
+      await user.click(await screen.findByRole('option', { name }));
+    };
+
+    const nameInput = (dialog: HTMLElement) =>
+      within(dialog).getByRole<HTMLInputElement>('textbox', { name: /Deployment Name/ });
+
+    it('regenerates the name when a different agent is picked', async () => {
+      renderPicker();
+      const dialog = await getDeploymentDialog();
+      await pickAgent(dialog, 'foo-bar');
+      await waitFor(() => expect(nameInput(dialog).value).toMatch(/^foo-bar-[0-9a-f]{8}$/));
+      await pickAgent(dialog, 'foo');
+      await waitFor(() => expect(nameInput(dialog).value).toMatch(/^foo-[0-9a-f]{8}$/));
+    });
+
+    it('keeps a cleared name empty', async () => {
+      const user = userEvent.setup();
+      renderPicker();
+      const dialog = await getDeploymentDialog();
+      await pickAgent(dialog, 'foo');
+      await waitFor(() => expect(nameInput(dialog).value).toMatch(/^foo-[0-9a-f]{8}$/));
+      await user.type(nameInput(dialog), 'x');
+      await user.clear(nameInput(dialog));
+      expect(within(dialog).getByText('Leave empty to have one generated.')).toBeInTheDocument();
+      expect(nameInput(dialog).value).toBe('');
+    });
+
+    it('keeps the random suffix within the name length limit', async () => {
+      renderPicker();
+      const dialog = await getDeploymentDialog();
+      await pickAgent(dialog, longAgent);
+      await waitFor(() =>
+        expect(nameInput(dialog).value).toMatch(
+          new RegExp(`^${longAgent.slice(0, 54)}-[0-9a-f]{8}$`)
+        )
+      );
+    });
   });
 
   it.each([
@@ -129,6 +175,7 @@ describe('CreateDeploymentModal', () => {
     renderModal();
 
     const dialog = await getDeploymentDialog();
+    await user.clear(within(dialog).getByRole('textbox', { name: /Deployment Name/ }));
     await user.type(within(dialog).getByRole('textbox', { name: /Deployment Name/ }), name);
 
     expect(await within(dialog).findByText(sanitized)).toBeInTheDocument();
@@ -146,8 +193,9 @@ describe('CreateDeploymentModal', () => {
     renderModal();
 
     const dialog = await getDeploymentDialog();
-    await user.click(within(dialog).getByRole('combobox', { name: 'Runtime' }));
+    await user.click(await within(dialog).findByRole('combobox', { name: 'Runtime' }));
     await user.click(await screen.findByRole('option', { name: 'Docker' }));
+    await user.click(await within(dialog).findByRole('radio', { name: /Use a specific image/ }));
     await user.type(
       within(dialog).getByRole('textbox', { name: 'Container Image' }),
       'nvcr.io/example/nemo-studio-assistant:poc'
@@ -157,77 +205,65 @@ describe('CreateDeploymentModal', () => {
     await waitFor(() =>
       expect(captured.body).toEqual({
         agent,
+        name: GENERATED_NAME,
         deployment_mode: 'docker',
         image: 'nvcr.io/example/nemo-studio-assistant:poc',
       })
     );
   });
 
-  it('deploys a freshly packaged image without retyping it', async () => {
+  it('keeps a typed image when an earlier build loads afterwards', async () => {
+    const jobsUrl = `${PLATFORM_BASE_URL}/apis/agents/v2/workspaces/:workspace/jobs/package`;
+    let releaseJobs = () => {};
+    const jobsHeld = new Promise<void>((resolve) => {
+      releaseJobs = resolve;
+    });
+    server.use(
+      http.get(jobsUrl, async () => {
+        await jobsHeld;
+        return HttpResponse.json({
+          data: [{ name: 'pkg-old', created_at: '2026-01-02T03:04:05Z', spec: { agent } }],
+          total: 1,
+        });
+      }),
+      http.get(`${jobsUrl}/:name/status`, () => HttpResponse.json({ status: 'completed' })),
+      http.get(`${jobsUrl}/:name/results/package_result/download`, () =>
+        HttpResponse.json({ image: PACKAGED_IMAGE, agent, published: '' })
+      )
+    );
     const user = userEvent.setup();
     const captured = captureCreate();
-    renderModal('nemo-agents/default/nemo-studio-assistant:1.0');
+    renderModal();
 
     const dialog = await getDeploymentDialog();
+    await user.click(await within(dialog).findByRole('combobox', { name: 'Runtime' }));
+    await user.click(await screen.findByRole('option', { name: 'Docker' }));
+    await user.type(
+      await within(dialog).findByRole('textbox', { name: 'Container Image' }),
+      'nvcr.io/example/typed:1'
+    );
+    releaseJobs();
+    await within(dialog).findByRole('radio', { name: /last built image/i });
     await user.click(within(dialog).getByRole('button', { name: 'Deploy' }));
 
     await waitFor(() =>
       expect(captured.body).toEqual({
         agent,
+        name: GENERATED_NAME,
         deployment_mode: 'docker',
-        image: 'nemo-agents/default/nemo-studio-assistant:1.0',
+        image: 'nvcr.io/example/typed:1',
       })
     );
   });
 
-  it('keeps container options out of the way until asked for', async () => {
-    const user = userEvent.setup();
+  it('shows the runtime up front, defaulting to subprocess', async () => {
     renderModal();
 
     const dialog = await getDeploymentDialog();
+    const runtime = await within(dialog).findByRole('combobox', { name: 'Runtime' });
 
-    // The accordion hides its content rather than unmounting it, so this is about
-    // what the user can see, not what React rendered.
-    expect(within(dialog).getByRole('combobox', { name: 'Runtime' })).not.toBeVisible();
-
-    await user.click(within(dialog).getByText(/Show Advanced/));
-
-    expect(within(dialog).getByRole('combobox', { name: 'Runtime' })).toBeVisible();
-  });
-
-  it('opens the disclosure when a packaged image arrives, so the tag is visible', async () => {
-    renderModal('nemo-agents/default/my-agent:1.0');
-
-    const dialog = await getDeploymentDialog();
-
-    expect(await within(dialog).findByRole('textbox', { name: 'Container Image' })).toHaveValue(
-      'nemo-agents/default/my-agent:1.0'
-    );
-  });
-
-  it('keeps what the user typed when a build finishes while the dialog is open', async () => {
-    const user = userEvent.setup();
-    renderRoute(<Harness />);
-
-    const dialog = await getDeploymentDialog();
-    await user.type(within(dialog).getByRole('textbox', { name: /Deployment Name/ }), 'my-run');
-    await user.click(screen.getByRole('button', { name: 'harness: build finished' }));
-
-    expect(within(dialog).getByRole('textbox', { name: /Deployment Name/ })).toHaveValue('my-run');
-  });
-
-  it('seeds the packaged image again on a later open', async () => {
-    const user = userEvent.setup();
-    renderRoute(<Harness startImage={PACKAGED_IMAGE} />);
-
-    const dialog = await getDeploymentDialog();
-    await user.clear(within(dialog).getByRole('textbox', { name: 'Container Image' }));
-    await user.click(screen.getByRole('button', { name: 'harness: close' }));
-    await user.click(screen.getByRole('button', { name: 'harness: open' }));
-
-    expect(
-      await within(await getDeploymentDialog()).findByRole('textbox', { name: 'Container Image' })
-    ).toHaveValue(PACKAGED_IMAGE);
+    expect(runtime).toBeVisible();
+    expect(runtime).toHaveTextContent('Subprocess');
   });
 
   it("surfaces the server's refusal when no image resolves", async () => {
@@ -246,7 +282,7 @@ describe('CreateDeploymentModal', () => {
     renderModal();
 
     const dialog = await getDeploymentDialog();
-    await user.click(within(dialog).getByRole('combobox', { name: 'Runtime' }));
+    await user.click(await within(dialog).findByRole('combobox', { name: 'Runtime' }));
     await user.click(await screen.findByRole('option', { name: 'Docker' }));
     await user.click(within(dialog).getByRole('button', { name: 'Deploy' }));
 
@@ -259,7 +295,7 @@ describe('CreateDeploymentModal', () => {
     renderModal();
 
     const dialog = await getDeploymentDialog();
-    await user.click(within(dialog).getByRole('combobox', { name: 'Runtime' }));
+    await user.click(await within(dialog).findByRole('combobox', { name: 'Runtime' }));
     await user.click(await screen.findByRole('option', { name: 'Docker' }));
     await user.click(within(dialog).getByRole('button', { name: 'Deploy' }));
 
@@ -273,54 +309,39 @@ describe('CreateDeploymentModal', () => {
     it('deploys a packaged image to Kubernetes', async () => {
       const user = userEvent.setup();
       const captured = captureCreate();
-      renderModal(PACKAGED_IMAGE);
+      renderModal();
 
       const dialog = await getDeploymentDialog();
-      const runtime = within(dialog).getByRole('combobox', { name: 'Runtime' });
-      await waitFor(() => expect(runtime).toHaveTextContent('Kubernetes'));
+      await user.click(await within(dialog).findByRole('combobox', { name: 'Runtime' }));
+      await user.click(await screen.findByRole('option', { name: 'Kubernetes' }));
+      await user.click(await within(dialog).findByRole('radio', { name: /Use a specific image/ }));
+      await user.type(
+        within(dialog).getByRole('textbox', { name: 'Container Image' }),
+        PACKAGED_IMAGE
+      );
       await user.click(within(dialog).getByRole('button', { name: 'Deploy' }));
 
       await waitFor(() =>
-        expect(captured.body).toEqual({ agent, deployment_mode: 'k8s', image: PACKAGED_IMAGE })
+        expect(captured.body).toEqual({
+          agent,
+          name: GENERATED_NAME,
+          deployment_mode: 'k8s',
+          image: PACKAGED_IMAGE,
+        })
       );
     });
 
     it('offers only the runtimes the platform can run', async () => {
       const user = userEvent.setup();
-      renderModal(PACKAGED_IMAGE);
+      renderModal();
 
       const dialog = await getDeploymentDialog();
-      const runtime = within(dialog).getByRole('combobox', { name: 'Runtime' });
-      await waitFor(() => expect(runtime).toHaveTextContent('Kubernetes'));
+      const runtime = await within(dialog).findByRole('combobox', { name: 'Runtime' });
       await user.click(runtime);
 
       const options = await screen.findAllByRole('option');
       expect(options.map((option) => option.textContent)).toEqual(['Subprocess', 'Kubernetes']);
     });
-  });
-
-  it('holds a packaged image until the runtimes are known', async () => {
-    let releaseModes = () => {};
-    const modesReleased = new Promise<void>((resolve) => {
-      releaseModes = resolve;
-    });
-    server.use(
-      http.get(DEPLOYMENT_MODES_URL, async () => {
-        await modesReleased;
-        return HttpResponse.json(deploymentModesResponse(['subprocess', 'k8s']));
-      })
-    );
-    renderModal(PACKAGED_IMAGE);
-
-    const dialog = await getDeploymentDialog();
-    const deploy = within(dialog).getByRole('button', { name: 'Deploy' });
-    expect(deploy).toBeDisabled();
-
-    releaseModes();
-    await waitFor(() => expect(deploy).toBeEnabled());
-    expect(within(dialog).getByRole('combobox', { name: 'Runtime' })).toHaveTextContent(
-      'Kubernetes'
-    );
   });
 
   it('drops the container options when the platform only runs subprocesses', async () => {
@@ -329,8 +350,9 @@ describe('CreateDeploymentModal', () => {
 
     const dialog = await getDeploymentDialog();
     await waitFor(() =>
-      expect(within(dialog).queryByText(/Show Advanced/)).not.toBeInTheDocument()
+      expect(within(dialog).getByRole('button', { name: 'Deploy' })).toBeEnabled()
     );
+    expect(within(dialog).queryByRole('combobox', { name: 'Runtime' })).not.toBeInTheDocument();
   });
 
   describe('when the platform turns subprocess off', () => {
@@ -342,12 +364,14 @@ describe('CreateDeploymentModal', () => {
       renderModal();
 
       const dialog = await getDeploymentDialog();
-      const runtime = within(dialog).getByRole('combobox', { name: 'Runtime' });
+      const runtime = await within(dialog).findByRole('combobox', { name: 'Runtime' });
       await waitFor(() => expect(runtime).toHaveTextContent('Kubernetes'));
       expect(runtime).toBeVisible();
       await user.click(within(dialog).getByRole('button', { name: 'Deploy' }));
 
-      await waitFor(() => expect(captured.body).toEqual({ agent, deployment_mode: 'k8s' }));
+      await waitFor(() =>
+        expect(captured.body).toEqual({ agent, name: GENERATED_NAME, deployment_mode: 'k8s' })
+      );
     });
 
     it('does not offer subprocess', async () => {
@@ -355,12 +379,44 @@ describe('CreateDeploymentModal', () => {
       renderModal();
 
       const dialog = await getDeploymentDialog();
-      const runtime = within(dialog).getByRole('combobox', { name: 'Runtime' });
+      const runtime = await within(dialog).findByRole('combobox', { name: 'Runtime' });
       await waitFor(() => expect(runtime).toHaveTextContent('Kubernetes'));
       await user.click(runtime);
 
       const options = await screen.findAllByRole('option');
       expect(options.map((option) => option.textContent)).toEqual(['Kubernetes']);
+    });
+
+    it('keeps the runtime shown when the modal reopens', async () => {
+      const user = userEvent.setup();
+      const Harness = () => {
+        const [open, setOpen] = useState(true);
+        return (
+          <>
+            <button onClick={() => setOpen(true)}>Reopen</button>
+            <CreateDeploymentModal
+              open={open}
+              onClose={() => setOpen(false)}
+              workspace={workspace}
+              agent={agent}
+            />
+          </>
+        );
+      };
+      renderRoute(<Harness />);
+      const dialog = await getDeploymentDialog();
+      await waitFor(() =>
+        expect(within(dialog).getByRole('combobox', { name: 'Runtime' })).toBeVisible()
+      );
+
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      await user.click(screen.getByRole('button', { name: 'Reopen' }));
+
+      const reopened = await getDeploymentDialog();
+      await waitFor(() =>
+        expect(within(reopened).getByRole('combobox', { name: 'Runtime' })).toBeVisible()
+      );
     });
   });
 
@@ -381,7 +437,11 @@ describe('CreateDeploymentModal', () => {
     const AgentDetailStub = () => {
       const request = getBuildThenDeployRequest(useLocation().state);
       return (
-        <div>{request ? `Build then deploy ${request.mode} as ${request.deploymentName}` : ''}</div>
+        <div>
+          {request
+            ? `Build then deploy ${request.mode} as ${request.deploymentName} to ${request.registry}`
+            : ''}
+        </div>
       );
     };
 
@@ -400,7 +460,7 @@ describe('CreateDeploymentModal', () => {
       });
 
     const chooseDocker = async (dialog: HTMLElement, user: ReturnType<typeof userEvent.setup>) => {
-      await user.click(within(dialog).getByRole('combobox', { name: 'Runtime' }));
+      await user.click(await within(dialog).findByRole('combobox', { name: 'Runtime' }));
       await user.click(await screen.findByRole('option', { name: 'Docker' }));
     };
 
@@ -422,19 +482,21 @@ describe('CreateDeploymentModal', () => {
       renderOnRoutes();
 
       const dialog = await getDeploymentDialog();
+      await user.clear(within(dialog).getByRole('textbox', { name: /Deployment Name/ }));
       await user.type(within(dialog).getByRole('textbox', { name: /Deployment Name/ }), 'prod');
       await chooseDocker(dialog, user);
       const buildAndDeploy = await within(dialog).findByRole('button', {
         name: 'Build image and deploy',
       });
+      expect(within(dialog).getByRole('radio', { name: /Build from this agent/ })).toBeChecked();
       expect(
-        within(dialog).getByText(
-          /Docker runs a container image, and none is set\. Deploying will build an image/
-        )
-      ).toBeInTheDocument();
+        within(dialog).queryByRole('textbox', { name: /Push to registry/ })
+      ).not.toBeInTheDocument();
       await user.click(buildAndDeploy);
 
-      expect(await screen.findByText('Build then deploy docker as prod')).toBeInTheDocument();
+      expect(
+        await screen.findByText('Build then deploy docker as prod to undefined')
+      ).toBeInTheDocument();
       expect(captured.body).toBeUndefined();
     });
 
@@ -476,21 +538,45 @@ describe('CreateDeploymentModal', () => {
       const dialog = await getDeploymentDialog();
       await chooseDocker(dialog, user);
       await within(dialog).findByRole('button', { name: 'Build image and deploy' });
+      await user.click(within(dialog).getByRole('radio', { name: /Use a specific image/ }));
       await user.type(
         within(dialog).getByRole('textbox', { name: 'Container Image' }),
         PACKAGED_IMAGE
       );
-      expect(
-        within(dialog).queryByText(/runs a container image, and none is set/)
-      ).not.toBeInTheDocument();
       await user.click(within(dialog).getByRole('button', { name: 'Deploy' }));
 
       await waitFor(() =>
-        expect(captured.body).toEqual({ agent, deployment_mode: 'docker', image: PACKAGED_IMAGE })
+        expect(captured.body).toEqual({
+          agent,
+          name: GENERATED_NAME,
+          deployment_mode: 'docker',
+          image: PACKAGED_IMAGE,
+        })
       );
     });
 
-    it('deploys without building when the platform cannot build images', async () => {
+    it('pushes the build to a registry when deploying to Kubernetes', async () => {
+      mockEnabledModes('subprocess', 'k8s');
+      const user = userEvent.setup();
+      renderOnRoutes();
+
+      const dialog = await getDeploymentDialog();
+      await user.clear(within(dialog).getByRole('textbox', { name: /Deployment Name/ }));
+      await user.type(within(dialog).getByRole('textbox', { name: /Deployment Name/ }), 'prod');
+      await user.click(await within(dialog).findByRole('combobox', { name: 'Runtime' }));
+      await user.click(await screen.findByRole('option', { name: 'Kubernetes' }));
+      await user.type(
+        await within(dialog).findByRole('textbox', { name: /Push to registry/ }),
+        'nvcr.io/my-org'
+      );
+      await user.click(within(dialog).getByRole('button', { name: 'Build image and deploy' }));
+
+      expect(
+        await screen.findByText('Build then deploy k8s as prod to nvcr.io/my-org')
+      ).toBeInTheDocument();
+    });
+
+    it('shows the CLI steps and deploys without building when the platform cannot build images', async () => {
       mockExecutionProfiles([{ profile: 'default', backend: 'docker' }]);
       const user = userEvent.setup();
       const captured = captureCreate();
@@ -498,6 +584,10 @@ describe('CreateDeploymentModal', () => {
 
       const dialog = await getDeploymentDialog();
       await chooseDocker(dialog, user);
+      expect(await within(dialog).findByText(/can.t build images/)).toBeInTheDocument();
+      expect(
+        within(dialog).queryByRole('radio', { name: /Build from this agent/ })
+      ).not.toBeInTheDocument();
       await user.click(within(dialog).getByRole('button', { name: 'Deploy' }));
 
       await waitFor(() => expect(captured.body?.deployment_mode).toBe('docker'));

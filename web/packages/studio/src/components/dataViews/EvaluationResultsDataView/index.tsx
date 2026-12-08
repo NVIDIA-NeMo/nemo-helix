@@ -24,16 +24,46 @@ import {
 } from '@nemo/sdk/generated/evals/evals-plugin-jobs-routes';
 import type { EvaluateJob, EvaluateJobsListFilter } from '@nemo/sdk/generated/evals/schema';
 import { EvaluateJobsSortField } from '@nemo/sdk/generated/evals/schema/EvaluateJobsSortField';
-import { Flex } from '@nvidia/foundations-react-core';
+import { useListEvaluations } from '@nemo/sdk/generated/platform/evaluations';
+import { useListExperiments } from '@nemo/sdk/generated/platform/experiments';
+import { Flex, Text } from '@nvidia/foundations-react-core';
 import { evalRunOutcomeOf } from '@studio/api/evaluation/runOutcome';
+import { useJobExperiments } from '@studio/api/evaluation/useJobExperiments';
 import { EvalRunOutcomeBadge } from '@studio/components/evaluation/EvalRunOutcomeBanner';
+import { ExperimentLinks } from '@studio/components/evaluation/ExperimentLinks';
+import { DEFAULT_LARGE_PAGE_SIZE } from '@studio/constants/constants';
 import { STATUS_FILTER_OPTIONS } from '@studio/constants/platformJobs';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { getEvaluationResultDetailsRoute } from '@studio/routes/utils';
 import { keepPreviousData, useQueryClient } from '@tanstack/react-query';
-import type { ComponentProps } from 'react';
+import { type ComponentProps, useEffect, useState } from 'react';
 
 const STATUS_OPTIONS_WITH_ALL = [{ value: '', label: 'All' }, ...STATUS_FILTER_OPTIONS];
+
+// The most evaluations of one experiment used to filter runs. Their names travel in a single `$in`
+// query parameter on the jobs request, so this stays small enough to keep the URL within the
+// length limits of proxies and servers.
+const MAX_EXPERIMENT_EVALUATIONS = 200;
+
+/**
+ * The list's filter state: the job list filter plus the `experiment` column filter. A job has no
+ * experiment field, so `experiment` (an Experiment id) never reaches the jobs API as-is --
+ * {@link buildFilter} turns it into a match on the evaluations that experiment holds.
+ */
+type EvaluationResultsFilter = EvaluateJobsListFilter & { experiment?: string };
+
+/** Ties a job to the Intake evaluation it published under, and through it to its Experiment. */
+const PUBLISHED_EVALUATION_FIELD = 'spec.publication.intake.evaluation_id';
+
+/** Experiment cell: links to the Experiment(s) the run belongs to, or a dash for a run with none. */
+const ExperimentCell = ({ workspace, job }: { workspace: string; job: EvaluateJob }) => {
+  const experiments = useJobExperiments(workspace, job);
+  return experiments.length > 0 ? (
+    <ExperimentLinks workspace={workspace} experiments={experiments} maxVisible={1} />
+  ) : (
+    <Text kind="body/regular/sm">—</Text>
+  );
+};
 
 const SORTABLE_FIELDS = Object.values(EvaluateJobsSortField).filter((v) => !v.startsWith('-'));
 const DEFAULT_SORT = EvaluateJobsSortField['-created_at'];
@@ -49,8 +79,9 @@ const NOT_AGENT_TRIGGERED: FilterTree<EvaluateJobsListFilter> = {
 };
 
 const buildFilter = (
-  apiFilter: ApiFilter<EvaluateJobsListFilter>,
-  targetModelName?: string
+  apiFilter: ApiFilter<EvaluationResultsFilter>,
+  targetModelName?: string,
+  experimentEvaluationNames?: string[]
 ): EvaluateJobsListFilter => {
   const conditions: FilterTree<EvaluateJobsListFilter>[] = [NOT_AGENT_TRIGGERED];
   // `spec.target.name` is the name the run put on the wire: a model's own name,
@@ -59,8 +90,15 @@ const buildFilter = (
   if (targetModelName) {
     conditions.push({ 'spec.target.name': { $eq: targetModelName } });
   }
-  if (apiFilter.filter && Object.keys(apiFilter.filter).length > 0) {
-    conditions.push(apiFilter.filter);
+  if (experimentEvaluationNames?.length) {
+    conditions.push({ [PUBLISHED_EVALUATION_FIELD]: { $in: experimentEvaluationNames } });
+  }
+  // `experiment` is handled above (via the evaluation names); it is not a jobs-API field.
+  const jobFilterEntries = Object.entries(apiFilter.filter ?? {}).filter(
+    ([key]) => key !== 'experiment'
+  );
+  if (jobFilterEntries.length > 0) {
+    conditions.push(Object.fromEntries(jobFilterEntries));
   }
   if (apiFilter.searchText) {
     conditions.push({ name: { $like: apiFilter.searchText } });
@@ -92,24 +130,71 @@ export const EvaluationResultsDataView = ({
   const openRow = useRowNavigation();
   const queryClient = useQueryClient();
 
-  const dataViewState = useStudioDataViewState<EvaluateJobsListFilter>({
+  const dataViewState = useStudioDataViewState<EvaluationResultsFilter>({
     defaultSort: [{ id: 'created_at', desc: true }],
   });
+
+  // Options for the Experiment filter.
+  const { data: experimentsPage } = useListExperiments(
+    workspace,
+    { page_size: DEFAULT_LARGE_PAGE_SIZE },
+    { query: { enabled: !!workspace } }
+  );
+  const experimentOptions = [
+    { value: '', label: 'All' },
+    ...(experimentsPage?.data ?? []).map((experiment) => ({
+      value: experiment.id,
+      label: experiment.name,
+    })),
+  ];
+
+  // A job only reaches an Experiment through the evaluation it published to, so filtering by
+  // Experiment means: list that Experiment's evaluations, then match jobs published under them.
+  const experimentId = dataViewState.apiFilter.filter?.experiment;
+  const { data: experimentEvaluations, error: experimentEvaluationsError } = useListEvaluations(
+    workspace,
+    { filter: { experiment_id: experimentId }, page_size: MAX_EXPERIMENT_EVALUATIONS },
+    { query: { enabled: !!workspace && !!experimentId } }
+  );
+  const experimentEvaluationNames = experimentId
+    ? experimentEvaluations?.data.map((evaluation) => evaluation.name)
+    : undefined;
+  // More evaluations than the cap means the names are only part of the experiment's membership, so
+  // filtering jobs by them would silently drop runs. Report the limit instead of a partial list.
+  const experimentTooLarge =
+    !!experimentId &&
+    (experimentEvaluations?.pagination?.total_results ?? 0) >
+      (experimentEvaluations?.data.length ?? 0);
+  const experimentLimitError = experimentTooLarge
+    ? new Error(
+        `This experiment has more than ${MAX_EXPERIMENT_EVALUATIONS} evaluations, which is too many to filter runs by.`
+      )
+    : undefined;
+  const experimentLookupError = experimentEvaluationsError ?? experimentLimitError;
+  // Wait for the names before querying jobs, so an unfiltered list never flashes in; and with no
+  // evaluations to match there are no jobs, which is an empty result rather than an `$in: []`.
+  // A failed lookup stops the wait and surfaces as the list's error instead of loading forever.
+  const awaitingExperimentNames =
+    !!experimentId && experimentEvaluationNames === undefined && !experimentLookupError;
+  const experimentHasNoRuns = experimentEvaluationNames?.length === 0;
+  const jobsQueryLive = !awaitingExperimentNames && !experimentHasNoRuns && !experimentLookupError;
 
   const {
     data: jobsData,
     isLoading,
-    error,
+    isPlaceholderData,
+    error: jobsError,
   } = useEvalsListEvaluateJobs(
     workspace,
     {
       page: dataViewState.pagination.state.pageIndex + 1,
       page_size: dataViewState.pagination.state.pageSize,
       sort: getSortParamWithWhitelist(dataViewState.sorting.state, SORTABLE_FIELDS, DEFAULT_SORT),
-      filter: buildFilter(dataViewState.apiFilter, targetModelName),
+      filter: buildFilter(dataViewState.apiFilter, targetModelName, experimentEvaluationNames),
     },
     {
       query: {
+        enabled: jobsQueryLive,
         placeholderData: keepPreviousData,
         staleTime: 0,
         refetchOnWindowFocus: true,
@@ -122,7 +207,26 @@ export const EvaluationResultsDataView = ({
     }
   );
 
-  const jobs = jobsData?.data ?? [];
+  // `keepPreviousData` holds the last page while a new query loads, which is right for paging and
+  // sorting but wrong when the Experiment changes: those rows belong to the previous filter. While
+  // the names load, the jobs query key even equals the cached unfiltered one, so "not placeholder"
+  // alone does not mean the rows fit the chosen Experiment. Track the Experiment the rows on screen
+  // were fetched for, advancing only when the jobs query is live for the current one and has landed.
+  // Starts unset, not at the selected Experiment: on a mount with one selected, rows cached for the
+  // unfiltered list must stay hidden until the filtered query has landed.
+  const [settledExperimentId, setSettledExperimentId] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    if (jobsQueryLive && !isPlaceholderData) setSettledExperimentId(experimentId);
+  }, [jobsQueryLive, isPlaceholderData, experimentId]);
+  // Not for the cases with their own rows-free state: no runs to show, or a lookup error.
+  const showingStaleExperiment =
+    settledExperimentId !== experimentId && !experimentHasNoRuns && !experimentLookupError;
+
+  const error = experimentLookupError ?? jobsError;
+  const jobs =
+    experimentHasNoRuns || experimentLookupError || showingStaleExperiment
+      ? []
+      : (jobsData?.data ?? []);
 
   const makeColumns: ComponentProps<typeof StudioDataView<EvaluateJob>>['makeColumns'] = ({
     accessor,
@@ -148,6 +252,19 @@ export const EvaluationResultsDataView = ({
           <EvalRunOutcomeBadge outcome={evalRunOutcomeOf(row.original.status_details)} />
         </Flex>
       ),
+    }),
+    accessor(() => '', {
+      id: 'experiment',
+      header: 'Experiment',
+      enableSorting: false,
+      meta: {
+        filter: {
+          type: 'single-select' as const,
+          label: 'Experiment',
+          options: experimentOptions,
+        },
+      },
+      cell: ({ row }) => <ExperimentCell workspace={workspace} job={row.original} />,
     }),
     accessor((original) => original?.created_at || '', {
       id: 'created_at',
@@ -185,8 +302,10 @@ export const EvaluationResultsDataView = ({
     !!dataViewState.debouncedSearchBar || dataViewState.debouncedColumnFilters.length > 0;
   const isInitialEmpty = jobs.length === 0 && !isLoading && !error && !hasActiveFilters;
 
-  if (error) {
-    return <ErrorPanel errorMessage={getErrorMessage(error)} />;
+  // A failed experiment lookup is reported inside the table so its filter stays reachable and can
+  // be cleared; only a failed jobs request replaces the whole view.
+  if (jobsError && !experimentLookupError) {
+    return <ErrorPanel errorMessage={getErrorMessage(jobsError)} />;
   }
 
   return (
@@ -204,16 +323,21 @@ export const EvaluationResultsDataView = ({
         },
         DataViewRoot: {
           data: jobs,
-          totalCount: jobsData?.pagination?.total_results ?? 0,
+          totalCount: experimentHasNoRuns ? 0 : (jobsData?.pagination?.total_results ?? 0),
           // `isLoading`, not `isFetching`: this list polls, and `isFetching` is
           // true on every background refetch, which swapped the rows for
           // skeletons every few seconds. `keepPreviousData` was already holding
           // the rows -- the table was simply being told they were not there.
-          requestStatus: isLoading && !jobsData ? 'loading' : undefined,
+          requestStatus:
+            awaitingExperimentNames || showingStaleExperiment || (isLoading && !jobsData)
+              ? 'loading'
+              : undefined,
         },
         DataViewTableContent: {
           renderEmptyState: () =>
-            isInitialEmpty ? (
+            experimentLookupError ? (
+              <ErrorPanel errorMessage={getErrorMessage(experimentLookupError)} />
+            ) : isInitialEmpty ? (
               <EntityEmptyState
                 entity="evaluationResults"
                 variant="first-use"

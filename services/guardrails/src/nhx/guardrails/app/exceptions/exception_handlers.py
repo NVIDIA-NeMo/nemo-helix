@@ -10,7 +10,6 @@ from nemoguardrails.exceptions import InvalidRailsConfigurationError, LLMCallExc
 from nemoguardrails.guardrails.model_engine import ModelEngineError
 from nemoguardrails.rails.llm.llmrails import ModelInitializationError
 from nhx.guardrails.app.common.utils import clean_llm_call_error, clean_model_initialization_error
-from openai import APIError, AuthenticationError, RateLimitError
 from pydantic import ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -40,6 +39,8 @@ async def llm_call_exception_handler(request: Request, exc: LLMCallException):
         has_image_urls = _request_has_image_urls(body.get("messages", []))
     except Exception:
         logger.debug("Failed to parse request body to detect image URLs", exc_info=True)
+
+    from openai import APIError, AuthenticationError, RateLimitError
 
     inner_ex = exc.inner_exception
     inner_ex_message = clean_llm_call_error(str(inner_ex), has_image_urls=has_image_urls)
@@ -147,26 +148,6 @@ async def custom_exception_handler(request: Request, exc: CustomHTTPException):
     return JSONResponse(
         status_code=exc.status_code,
         content={"message": exc.message},
-    )
-
-
-async def authentication_error_handler(request: Request, exc: AuthenticationError):
-    logger.error(f"AuthenticationError occurred: {exc}", exc_info=True)
-    return JSONResponse(
-        status_code=int(exc.code) or 401,
-        content={"detail": exc.message},
-    )
-
-
-async def rate_limit_error_handler(request: Request, exc: RateLimitError):
-    logger.error(f"RateLimitError occurred: {exc}", exc_info=True)
-    status_code = 429
-    if exc.code:
-        status_code = int(exc.code)
-
-    return JSONResponse(
-        status_code=status_code,
-        content={"detail": exc.message},
     )
 
 

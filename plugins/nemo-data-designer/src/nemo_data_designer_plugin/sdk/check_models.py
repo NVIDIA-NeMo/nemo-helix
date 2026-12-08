@@ -35,12 +35,10 @@ import asyncio
 
 import data_designer.config as dd
 from data_designer.errors import DataDesignerError
-from data_designer.interface.data_designer import DataDesigner
 from data_designer_nemo.context.check_models import create_check_models_context
 from data_designer_nemo.context.engine_protocol import DataDesignerEngineContext
 from data_designer_nemo.context.execution import create_execution_context
 from nemo_data_designer_plugin.sdk._engine_logs import LogCallback, forward_engine_logs
-from nemo_data_designer_plugin.sdk._engine_pass import run_engine_pass
 from nemo_data_designer_plugin.sdk.logging import ensure_library_logging_handler
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from pydantic import BaseModel, Field, computed_field
@@ -101,13 +99,6 @@ def _make_engine_context_factory(config_builder: dd.DataDesignerConfigBuilder):
     return factory
 
 
-def _check_models(data_designer: DataDesigner, config_builder: dd.DataDesignerConfigBuilder) -> None:
-    # Upstream's default is a single attempt with no backoff. We deliberately
-    # don't expose ``max_attempts`` / ``retry_backoff_seconds``, matching the
-    # upstream CLI, which exposes neither.
-    data_designer.check_models(config_builder)
-
-
 async def check_models_config(
     config_builder: dd.DataDesignerConfigBuilder,
     *,
@@ -152,13 +143,15 @@ async def check_models_config(
     # itself; everyone else gets them through the SDK's usual stream handler.
     log_ctx = forward_engine_logs(on_log) if on_log is not None else ensure_library_logging_handler()
 
+    from nemo_data_designer_plugin.sdk import _engine_pass
+
     with log_ctx:
-        result = await run_engine_pass(
+        result = await _engine_pass.run_engine_pass(
             config_builder,
             client=client,
             async_client=async_client,
             workspace=workspace,
-            engine_call=_check_models,
+            engine_call=_engine_pass.check_models_call,
             engine_errors=_ENGINE_ERRORS,
             engine_context_factory=_make_engine_context_factory(config_builder),
         )

@@ -158,7 +158,7 @@ def test_oidc_workload_profile_presence_enables_workload_configuration() -> None
 
 @pytest.mark.parametrize("enabled", [True, False])
 def test_oidc_workload_accepts_deprecated_token_review_toggle(enabled: bool) -> None:
-    with pytest.warns(FutureWarning, match="false no longer disables TokenReview"):
+    with pytest.warns(FutureWarning, match="deprecated and ignored"):
         config = OIDCWorkloadConfig.model_validate(
             {"client_id": "nemo-workload", "kubernetes_token_review_enabled": enabled}
         )
@@ -202,7 +202,7 @@ def test_oidc_workload_still_rejects_unknown_settings() -> None:
         ("client_authentication", "public_client or confidential_client"),
         ("session_encryption_key_env_var", "server_sessions.encryption_key_env_var"),
         ("workload_client_id", "workload.client_id"),
-        ("workload_kubernetes_token_review_enabled", "workload (Kubernetes TokenReview is automatic)"),
+        ("workload_kubernetes_token_review_enabled", "workload"),
     ],
 )
 def test_oidc_removed_flat_fields_have_exact_migration_error(removed_field: str, replacement: str) -> None:

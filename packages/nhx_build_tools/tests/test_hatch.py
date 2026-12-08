@@ -1,13 +1,18 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import importlib.util
+import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from nhx_build_tools.hatch import (
     DEFAULT_DYNAMIC_VERSION,
     NhxDynamicVersionSource,
     _rewrite_metadata,
+    apply_image_defaults,
+    image_defaults_for_version,
     nhx_dynamic_versioning_config,
     read_bundle_force_include,
     read_bundle_shared_data,
@@ -182,3 +187,77 @@ Requires-Dist: httpx>=0.28; extra == "nemo-switchyard"
     assert 'Requires-Dist: httpx>=0.28; extra == "nemo-switchyard"' in rewritten
     assert "Requires-Dist: data-designer-nemo" not in rewritten
     assert "Requires-Dist: switchyard" not in rewritten
+
+
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [
+        ("0.12.0", {"image_registry": "nvcr.io/nvidia/nemo-helix", "image_tag": "0.12.0"}),
+        ("0.12.0rc1", {"image_registry": "nvcr.io/nvidia/nemo-helix", "image_tag": "0.12.0-rc1"}),
+        ("0.12.0a2", {"image_registry": "nvcr.io/nvidia/nemo-helix", "image_tag": "0.12.0-a2"}),
+        (
+            "0.12.0.dev20261021000000",
+            {"image_registry": "ghcr.io/nvidia-nemo/nemo-helix", "image_tag": "rc-20261021000000"},
+        ),
+        ("0.0.0", None),
+        ("0.12.1.dev3+gabc1234", None),
+        ("0.12.0.post1", None),
+    ],
+)
+def test_image_defaults_for_version(version: str, expected: dict[str, str] | None) -> None:
+    assert image_defaults_for_version(version) == expected
+
+
+def test_apply_image_defaults_ships_a_stamp_file_for_a_release() -> None:
+    build_data: dict = {"force_include": {"/src/pkg": "pkg"}}
+
+    assert apply_image_defaults("0.12.0", build_data, "pkg/_image_defaults.json")
+
+    (stamp_path,) = [
+        source for source, target in build_data["force_include"].items() if target == "pkg/_image_defaults.json"
+    ]
+    assert json.loads(Path(stamp_path).read_text()) == {
+        "image_registry": "nvcr.io/nvidia/nemo-helix",
+        "image_tag": "0.12.0",
+    }
+    assert build_data["force_include"]["/src/pkg"] == "pkg"
+
+
+def test_apply_image_defaults_leaves_development_builds_unstamped() -> None:
+    build_data: dict = {"force_include": {}}
+
+    assert not apply_image_defaults("0.12.1.dev3+gabc1234", build_data, "pkg/_image_defaults.json")
+    assert build_data == {"force_include": {}}
+
+
+NEMO_HELIX_ROOT = Path(__file__).parents[2] / "nemo_helix"
+
+
+@pytest.mark.parametrize(
+    ("target_version", "stamp_env", "expected"),
+    [
+        ("standard", None, {"image_registry": "nvcr.io/nvidia/nemo-helix", "image_tag": "0.12.0"}),
+        ("standard", "false", None),
+        ("editable", None, None),
+    ],
+    ids=["release-wheel", "opted-out", "editable"],
+)
+def test_nemo_helix_build_hook_stamps_release_wheels(
+    monkeypatch: pytest.MonkeyPatch, target_version: str, stamp_env: str | None, expected: dict[str, str] | None
+) -> None:
+    spec = importlib.util.spec_from_file_location("nemo_helix_hatch_build", NEMO_HELIX_ROOT / "hatch_build.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    if stamp_env is None:
+        monkeypatch.delenv(module.STAMP_IMAGE_DEFAULTS_ENV_VAR, raising=False)
+    else:
+        monkeypatch.setenv(module.STAMP_IMAGE_DEFAULTS_ENV_VAR, stamp_env)
+    hook = module.CustomBuildHook(str(NEMO_HELIX_ROOT), {}, None, SimpleNamespace(version="0.12.0"), "", "wheel")
+    monkeypatch.setattr(hook, "_build_studio_ui", lambda: None)
+    build_data: dict = {}
+
+    hook.initialize(target_version, build_data)
+
+    stamps = [src for src, dst in build_data.get("force_include", {}).items() if dst == module.IMAGE_DEFAULTS_TARGET]
+    assert [json.loads(Path(src).read_text()) for src in stamps] == ([expected] if expected else [])

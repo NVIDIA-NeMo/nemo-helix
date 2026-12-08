@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { isBadRequestError, isUnprocessableEntityError } from '@nemo/common/src/api/common/utils';
 import { FABRIC_CONFIG_FORMAT } from '@nemo/common/src/utils/agents';
 import type { RegisterAgentRequestConfig } from '@nemo/sdk/generated/agents/schema/RegisterAgentRequestConfig';
 import {
@@ -24,6 +25,21 @@ import YAML from 'yaml';
  * `ethos_fileset_name` in the agents plugin, which is what deployments stage from.
  */
 export const agentSpecFilesetName = (agentName: string): string => `${agentName}-ethos`;
+
+const AGENT_CONFIG_SUFFIX = `/${AGENT_CONFIG_FILENAME}`;
+
+/** The directory holding the agent.yaml at *path* (`''` for the root), or undefined if it is another file. */
+export const agentDirectoryOf = (path: string): string | undefined => {
+  if (path === AGENT_CONFIG_FILENAME) {
+    return '';
+  }
+  return path.endsWith(AGENT_CONFIG_SUFFIX)
+    ? path.slice(0, -AGENT_CONFIG_SUFFIX.length)
+    : undefined;
+};
+
+export const retryCannotHelp = (error: unknown): boolean =>
+  isBadRequestError(error) || isUnprocessableEntityError(error);
 
 export const tooManyPickedFiles = (pickedCount: number): string | undefined =>
   pickedCount > MAX_PICKED_FILES

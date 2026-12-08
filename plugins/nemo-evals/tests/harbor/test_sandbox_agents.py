@@ -335,6 +335,16 @@ async def test_without_setup_hosts_the_window_does_nothing(monkeypatch):
     assert environment.calls == []
 
 
+async def test_with_verification_off_the_window_does_nothing(monkeypatch):
+    """A sandbox with no egress sidecar has no policy to open the setup hosts in, or to close them again."""
+    environment = _setup_environment(monkeypatch)
+    environment._egress_verification = "off"
+    async with environment.agent_setup_egress():
+        pass
+    assert environment.calls == []
+    assert environment.execs == []
+
+
 def test_a_task_cannot_claim_the_setup_hosts(monkeypatch):
     """The setup hosts are operator config for the window only; a task allowlist naming them is still checked."""
     environment = _setup_environment(monkeypatch)

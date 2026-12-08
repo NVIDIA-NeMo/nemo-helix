@@ -754,6 +754,7 @@ class ComputeMetricPipeline:
                 sample=sample,
                 metrics={self.metric_key: nan_result.outputs},
                 requests=generation_requests,
+                generation_request_count=len(generation_requests),
                 runtime_sec=runtime_sec,
                 metric_errors={self.metric_key: error_message},
             ),

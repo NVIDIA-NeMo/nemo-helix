@@ -89,13 +89,13 @@ export default [
           selector:
             "ObjectExpression:has(> Property[key.name='onSelect']) > Property[key.name='danger']",
           message:
-            'Red menu items are reserved for delete and remove. Pass the action as `deleteAction` on QuickActionsMenuRoot from "@nemo/common" instead of setting `danger`.',
+            'Red menu items are reserved for cancel, delete and remove. Pass the action as `cancelAction` or `deleteAction` on QuickActionsMenuRoot from "@nemo/common" instead of setting `danger`.',
         },
         {
           selector:
             "JSXOpeningElement[name.name=/^(Dropdown|Menu)/] > JSXAttribute[name.name='danger']",
           message:
-            'Red menu items are reserved for delete and remove. Pass the action as `deleteAction` on QuickActionsMenuRoot from "@nemo/common" instead of setting `danger`.',
+            'Red menu items are reserved for cancel, delete and remove. Pass the action as `cancelAction` or `deleteAction` on QuickActionsMenuRoot from "@nemo/common" instead of setting `danger`.',
         },
         {
           selector:
