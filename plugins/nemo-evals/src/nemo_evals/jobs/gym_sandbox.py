@@ -38,6 +38,7 @@ from nemo_evals.jobs.gym_environment_package import (
 from nemo_evals.jobs.secret_env import GYM_SANDBOX_PLAN_ENVVAR, JobEnvSecretSource
 from nemo_evals.sandbox_quantity import host_disk_request_gib, quantity_bytes
 from nemo_helix_plugin.jobs.constants import NEMO_JOB_UID_ENVVAR
+from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
 from nemo_helix_plugin.jobs.execution_profiles import (
     KubernetesJobExecutionProfile,
     VolcanoJobExecutionProfile,
@@ -70,7 +71,7 @@ class CollectionTimeoutError(TimeoutError):
     """Rollout collection outran the target's ``collection_timeout_s``."""
 
 
-class SandboxUnavailableError(RuntimeError):
+class SandboxUnavailableError(HelixJobCompilationError, RuntimeError):
     """The deployment cannot run this evaluation sandboxed, and will not fall back silently."""
 
 
