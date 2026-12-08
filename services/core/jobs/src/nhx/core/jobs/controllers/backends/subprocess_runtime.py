@@ -26,7 +26,7 @@ from nemo_helix_plugin.client.constants import (
 )
 from nemo_helix_plugin.client.oidc_factory import resolve_workload_exchange_provider
 from nhx.common.auth.models import NHX_PRINCIPAL_ENVVAR, Principal
-from nhx.common.auth.workload_tokens import ServiceWorkloadAccessTokenProvider
+from nhx.common.auth.workload_tokens import ServiceWorkloadAccessTokenProvider, issue_subprocess_job_access_token
 from nhx.common.config import get_auth_config
 from nhx.common.jobs.constants import NEMO_JOB_SECRETS_ENVVAR
 from opentelemetry._logs import Logger
@@ -186,8 +186,8 @@ def parse_secret_references(secrets_env: str) -> list[SecretReference]:
     return references
 
 
-def _mint_task_access_token(principal: Principal | None) -> str | None:
-    """A ``jobs`` service token delegated to *principal*, or ``None`` without workload token exchange."""
+def _mint_secret_fetch_access_token(principal: Principal | None) -> str | None:
+    """Mint the controller credential for secret retrieval."""
     auth_config = get_auth_config()
     if not (auth_config.enabled and auth_config.oidc.workload is not None):
         return None
@@ -195,9 +195,14 @@ def _mint_task_access_token(principal: Principal | None) -> str | None:
     return ServiceWorkloadAccessTokenProvider(auth_config, "jobs", on_behalf_of).get_access_token()
 
 
-def _delegable_principal(env: dict[str, str]) -> Principal | None:
+def _mint_task_access_token(env: dict[str, str], task_id: str) -> str | None:
+    auth_config = get_auth_config()
+    if not (auth_config.enabled and auth_config.oidc.workload is not None):
+        return None
     principal = _principal_from_env(env)
-    return principal if principal is not None and principal.id else None
+    if principal is None or not principal.id:
+        return None
+    return issue_subprocess_job_access_token(auth_config, task_id=task_id, submitter=principal)
 
 
 def write_task_access_token(token_file: Path, token: str) -> None:
@@ -212,16 +217,15 @@ def write_task_access_token(token_file: Path, token: str) -> None:
     os.replace(tmp, token_file)
 
 
-def inject_subprocess_task_auth(env: dict[str, str], token_file: Path) -> dict[str, str]:
+def inject_subprocess_task_auth(env: dict[str, str], token_file: Path, *, task_id: str) -> dict[str, str]:
     """Give the child a short-lived bearer token delegated from its job principal, via a rotatable file.
 
-    Without workload token exchange, or without a principal to delegate from, the child gets no
-    token: it must never hold an undelegated service identity.
+    The token identifies the task as the caller and the submitter as the delegated subject.
+    Without workload token exchange or a submitter, the child gets no token.
     """
     env.pop(ACCESS_TOKEN_ENVVAR, None)
     env.pop(ACCESS_TOKEN_FILE_ENVVAR, None)
-    principal = _delegable_principal(env)
-    if principal is None or not (token := _mint_task_access_token(principal)):
+    if not (token := _mint_task_access_token(env, task_id)):
         return env
     write_task_access_token(token_file, token)
     env[ACCESS_TOKEN_FILE_ENVVAR] = str(token_file)
@@ -234,13 +238,12 @@ def task_access_token_refresh_interval() -> float:
     return (workload.token_ttl_seconds if workload is not None else 300) / 2
 
 
-def refresh_subprocess_task_auth(env: dict[str, str], token_file: Path) -> bool:
+def refresh_subprocess_task_auth(env: dict[str, str], token_file: Path, *, task_id: str) -> bool:
     """Re-mint the child's delegated token into *token_file*; the child re-reads it on each request.
 
     ``False`` when there was nothing to mint, so the caller keeps retrying instead of treating it as rotated.
     """
-    principal = _delegable_principal(env)
-    if principal is None or not (token := _mint_task_access_token(principal)):
+    if not (token := _mint_task_access_token(env, task_id)):
         return False
     write_task_access_token(token_file, token)
     return True
@@ -496,7 +499,7 @@ def _secret_request_headers(principal: Principal | None, *, access_token: str | 
     if access_token:
         return {"Authorization": f"Bearer {access_token}"}
 
-    if token := _mint_task_access_token(principal):
+    if token := _mint_secret_fetch_access_token(principal):
         return {"Authorization": f"Bearer {token}"}
 
     if principal is None or not principal.id:

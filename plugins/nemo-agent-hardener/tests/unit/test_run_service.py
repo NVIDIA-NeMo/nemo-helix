@@ -508,6 +508,32 @@ def test_materialize_manifest_writes_yaml_from_agent_ref(tmp_path: Path, monkeyp
     assert "clockbot" in (tmp_path / "agent-hardener.yaml").read_text(encoding="utf-8")
 
 
+def test_materialize_saved_manifest_sends_workload_bearer_to_hardener(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def manifest_response(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        assert request.url.path == "/apis/agent-hardener/v2/workspaces/default/manifests/saved"
+        assert request.headers["Authorization"] == "Bearer workload-token"
+        return httpx.Response(
+            200,
+            json={
+                "name": "saved",
+                "workspace": "default",
+                "agent": "default/clockbot",
+                "agent_fileset": "default/agent-bundle",
+                "manifest_yaml": "agent:\n  name: clockbot\n",
+            },
+        )
+
+    monkeypatch.setattr(manifest_mod, "download_and_extract_project", lambda *_a, **_k: tmp_path / "bundle")
+    with httpx.Client(transport=httpx.MockTransport(manifest_response)) as transport:
+        client = NemoClient(base_url="https://testserver", auth="workload-token", http_client=transport)
+        path = manifest_mod._materialize_manifest(client, "saved", make_job_context(tmp_path))
+
+    assert yaml.safe_load(Path(path).read_text(encoding="utf-8"))["agent"]["name"] == "clockbot"
+
+
 def test_materialize_manifest_needs_sdk(tmp_path: Path) -> None:
     ctx = make_job_context(tmp_path)
     with pytest.raises(RuntimeError, match="platform SDK"):
@@ -1777,18 +1803,14 @@ def test_manifest_secrets_land_in_the_victim_dotenv(tmp_path: Path, monkeypatch:
 
 
 @pytest.mark.parametrize("read", [_manifest_rounds, _manifest_models])
-def test_an_unreadable_manifest_fails_the_run_instead_of_using_defaults(
-    tmp_path: Path, read: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_an_unreadable_manifest_fails_the_run_instead_of_using_defaults(tmp_path: Path, read: Any) -> None:
     """A refused read must not quietly run one round or agent-hardener's default models."""
-    refused = PermissionDeniedError(httpx.Response(403, request=httpx.Request("GET", "http://entities")))
 
-    def get_entity_by_name(**_kwargs: Any) -> Any:
-        raise refused
+    def refuse_manifest(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/apis/agent-hardener/v2/workspaces/default/manifests/m"
+        return httpx.Response(403, json={"detail": "Manifest read denied"})
 
-    monkeypatch.setattr(
-        "nemo_agent_hardener_plugin.jobs.records.client_from_platform",
-        lambda _sdk, _cls: SimpleNamespace(get_entity_by_name=get_entity_by_name),
-    )
-    with pytest.raises(PermissionDeniedError):
-        read(object(), "m", make_job_context(tmp_path))
+    with httpx.Client(transport=httpx.MockTransport(refuse_manifest)) as transport:
+        client = NemoClient(base_url="https://testserver", auth="workload-token", http_client=transport)
+        with pytest.raises(PermissionDeniedError):
+            read(client, "m", make_job_context(tmp_path))

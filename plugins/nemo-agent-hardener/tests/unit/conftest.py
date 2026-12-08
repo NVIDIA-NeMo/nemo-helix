@@ -23,9 +23,12 @@ from typing import Any
 import pytest
 from nemo_agent_hardener_plugin import sdk as sdk_module
 from nemo_agent_hardener_plugin.cli import _shared as shared_module
+from nemo_agent_hardener_plugin.entities import AGENT_HARDENER_MANIFEST_TYPE
 from nemo_agent_hardener_plugin.jobs import _common as common_module
 from nemo_agent_hardener_plugin.jobs import manifest as manifest_module
 from nemo_agent_hardener_plugin.jobs import records as records_module
+from nemo_helix_plugin.agent_hardener.types import AgentHardenerManifest
+from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.jobs import executor as executor_module
 from nemo_helix_plugin.jobs.execution_profiles import SubprocessJobExecutionProfile
 
@@ -83,11 +86,30 @@ def _fake_agent_hardener_resource(platform: Any) -> Any:
     return _REAL_AGENT_HARDENER_RESOURCE(platform)
 
 
+_REAL_READ_SAVED_MANIFEST = manifest_module._read_saved_manifest
+
+
+def _fake_read_saved_manifest(platform: Any, manifest_id: str, workspace: str) -> AgentHardenerManifest:
+    if isinstance(platform, NemoClient):
+        return _REAL_READ_SAVED_MANIFEST(platform, manifest_id, workspace)
+    record = platform.entities.get_entity_by_name(
+        name=manifest_id, entity_type=AGENT_HARDENER_MANIFEST_TYPE, workspace=workspace
+    )
+    data = dict(getattr(record, "data", None) or {})
+    data.setdefault("name", manifest_id)
+    data.setdefault("workspace", workspace)
+    for field in ("id", "db_version"):
+        if (value := getattr(record, field, None)) is not None:
+            data[field] = value
+    return AgentHardenerManifest.model_validate(data)
+
+
 @pytest.fixture(autouse=True)
 def _fake_entities_client_boundary(monkeypatch: pytest.MonkeyPatch) -> None:
     """Route typed-client entity calls onto the fake ``entities`` namespace in every consuming module."""
     for mod in (records_module, manifest_module):
         monkeypatch.setattr(mod, "client_from_platform", _fake_entities_client)
+        monkeypatch.setattr(mod, "_read_saved_manifest", _fake_read_saved_manifest)
     monkeypatch.setattr(sdk_module, "client_from_platform", _fake_entities_client)
     monkeypatch.setattr(shared_module, "AgentHardenerPluginResource", _fake_agent_hardener_resource)
 

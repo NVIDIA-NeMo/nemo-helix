@@ -266,6 +266,19 @@ def _encode_access_token(
     )
 
 
+def issue_subprocess_job_access_token(config: AuthConfig, *, task_id: str, submitter: Principal) -> str:
+    """Issue a delegated token with a shared workload actor and a signed task ID."""
+    subject_claims = _principal_claims(submitter.effective_principal)
+    subject_claims["act"] = {"sub": "nhx:jobs:runtime"}
+    subject_claims["nhx_workload_task_id"] = task_id
+    return _encode_access_token(
+        config,
+        workload_signing_key(config),
+        subject_claims=subject_claims,
+        scope=granted_workload_scope(config, None),
+    )
+
+
 def issue_service_workload_access_token(
     config: AuthConfig,
     *,

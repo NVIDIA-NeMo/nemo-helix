@@ -89,7 +89,7 @@ def test_inject_secret_env_vars():
     assert request.get_header("X-nhx-subject-aliases") == "legacy-creator,creator@example.com"
 
 
-def test_inject_secret_env_vars_uses_delegated_workload_token_when_enabled(tmp_path):
+def test_controller_secret_fetch_and_child_get_distinct_tokens(tmp_path):
     token_file = tmp_path / "config" / ".nhx-access-token"
     principal = Principal(
         id="creator@example.com",
@@ -112,16 +112,21 @@ def test_inject_secret_env_vars_uses_delegated_workload_token_when_enabled(tmp_p
         patch(
             "nhx.core.jobs.controllers.backends.subprocess_runtime.ServiceWorkloadAccessTokenProvider"
         ) as provider_cls,
+        patch(
+            "nhx.core.jobs.controllers.backends.subprocess_runtime.issue_subprocess_job_access_token",
+            return_value="child-workload-token",
+        ) as issue_child_token,
         patch("nhx.core.jobs.controllers.backends.subprocess_runtime.urlopen", return_value=response) as mock_urlopen,
     ):
         provider_cls.return_value.get_access_token.return_value = "jobs-workload-token"
-        inject_subprocess_task_auth(env, token_file)
-        updated_env = inject_secret_env_vars(env.copy())
+        updated_env = inject_secret_env_vars(env)
+        inject_subprocess_task_auth(updated_env, token_file, task_id="task-123")
 
     assert updated_env["HF_TOKEN"] == "secret-value"
     assert "NHX_ACCESS_TOKEN" not in updated_env
     assert updated_env["NHX_ACCESS_TOKEN_FILE"] == str(token_file)
-    assert token_file.read_text(encoding="utf-8") == "jobs-workload-token"
+    assert token_file.read_text(encoding="utf-8") == "child-workload-token"
+    issue_child_token.assert_called_once_with(auth_config, task_id="task-123", submitter=principal)
     assert token_file.stat().st_mode & 0o777 == 0o600
     provider_cls.assert_called_once_with(auth_config, "jobs", principal)
     request = mock_urlopen.call_args.args[0]
@@ -154,12 +159,12 @@ def test_inject_subprocess_task_auth_withholds_token_without_delegable_principal
     with (
         patch("nhx.core.jobs.controllers.backends.subprocess_runtime.get_auth_config", return_value=auth_config),
         patch(
-            "nhx.core.jobs.controllers.backends.subprocess_runtime.ServiceWorkloadAccessTokenProvider"
-        ) as provider_cls,
+            "nhx.core.jobs.controllers.backends.subprocess_runtime.issue_subprocess_job_access_token"
+        ) as issue_child_token,
     ):
-        inject_subprocess_task_auth(env, token_file)
+        inject_subprocess_task_auth(env, token_file, task_id="task-123")
 
-    provider_cls.assert_not_called()
+    issue_child_token.assert_not_called()
     assert "NHX_ACCESS_TOKEN" not in env
     assert "NHX_ACCESS_TOKEN_FILE" not in env
     assert not token_file.exists()
@@ -187,11 +192,15 @@ def test_refresh_subprocess_task_auth_rotates_token_file(tmp_path):
     with (
         patch("nhx.core.jobs.controllers.backends.subprocess_runtime.get_auth_config", return_value=auth_config),
         patch(
-            "nhx.core.jobs.controllers.backends.subprocess_runtime.ServiceWorkloadAccessTokenProvider"
-        ) as provider_cls,
+            "nhx.core.jobs.controllers.backends.subprocess_runtime.issue_subprocess_job_access_token",
+            return_value="new-token",
+        ) as issue_child_token,
     ):
-        provider_cls.return_value.get_access_token.return_value = "new-token"
-        assert refresh_subprocess_task_auth(env, token_file) is True
+        assert refresh_subprocess_task_auth(env, token_file, task_id="task-123") is True
+
+    issue_child_token.assert_called_once_with(
+        auth_config, task_id="task-123", submitter=Principal(id="creator@example.com")
+    )
 
     assert token_file.read_text(encoding="utf-8") == "new-token"
 
@@ -202,7 +211,7 @@ def test_refresh_subprocess_task_auth_reports_when_nothing_could_be_minted(tmp_p
     env = {NHX_PRINCIPAL_ENVVAR: Principal(id="creator@example.com").model_dump_json(exclude_none=True)}
 
     with patch("nhx.core.jobs.controllers.backends.subprocess_runtime.get_auth_config", return_value=auth_config):
-        assert refresh_subprocess_task_auth(env, token_file) is False
+        assert refresh_subprocess_task_auth(env, token_file, task_id="task-123") is False
 
     assert not token_file.exists()
 
