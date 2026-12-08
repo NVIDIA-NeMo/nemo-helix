@@ -48,13 +48,17 @@ def create_in_flight(job_id: str | None, attempt_id: str, rollback: Rollback) ->
     while the server has not made them yet. It runs on the reaper's own event loop.
     """
     _CREATES_IN_FLIGHT[attempt_id] = (job_id, rollback)
-    try:
-        # After registering, so a create is either seen by a reap that refused its job or refused here.
-        if job_id in _REFUSED_JOBS:
-            raise RuntimeError(f"job {job_id} is being torn down; not creating another sandbox for it")
-        yield
-    finally:
+    # After registering, so a create is either seen by a reap that refused its job or refused here.
+    if job_id in _REFUSED_JOBS:
         _CREATES_IN_FLIGHT.pop(attempt_id, None)
+        raise RuntimeError(f"job {job_id} is being torn down; not creating another sandbox for it")
+    try:
+        yield
+    except BaseException:
+        if job_id not in _REFUSED_JOBS:
+            _CREATES_IN_FLIGHT.pop(attempt_id, None)
+        raise
+    _CREATES_IN_FLIGHT.pop(attempt_id, None)
 
 
 async def _destroy_creates_in_flight(job_id: str, timeout_s: float) -> list[str]:

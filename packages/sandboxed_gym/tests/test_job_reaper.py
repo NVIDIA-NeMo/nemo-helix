@@ -42,6 +42,7 @@ def restore_process_state(monkeypatch: pytest.MonkeyPatch):
     installed = set(_INSTALLED)
     prior_shutdowns = list(_TERMINATION_SHUTDOWNS)
     refused = set(job_reaper._REFUSED_JOBS)
+    in_flight = dict(job_reaper._CREATES_IN_FLIGHT)
     _TERMINATION_SHUTDOWNS.clear()
 
     # Record the hooks instead of registering them, so the test process never runs them at exit.
@@ -57,6 +58,8 @@ def restore_process_state(monkeypatch: pytest.MonkeyPatch):
         _TERMINATION_SHUTDOWNS.extend(prior_shutdowns)
         job_reaper._REFUSED_JOBS.clear()
         job_reaper._REFUSED_JOBS.update(refused)
+        job_reaper._CREATES_IN_FLIGHT.clear()
+        job_reaper._CREATES_IN_FLIGHT.update(in_flight)
 
 
 class _Driver:
@@ -362,3 +365,23 @@ def test_the_termination_hook_refuses_creates_before_it_reaps(
         hook()
 
     assert refused_during_reap == [True]
+
+
+def test_a_create_that_fails_while_its_job_is_torn_down_is_still_reaped(fake_job_sweep: _FakeHostProvider) -> None:
+    """A client-side create failure, such as a request timeout, does not stop the server making the sandbox."""
+    rollback = _ServerStillCreating(appears_on_call=2)
+    context = create_in_flight("eval-1", "attempt-1", rollback)
+    context.__enter__()
+    job_reaper.refuse_creates("eval-1")
+    failure = TimeoutError("create request timed out")
+
+    assert context.__exit__(TimeoutError, failure, None) is False
+
+    assert reap_job_sandboxes("eval-1", host_provider="opensandbox") == ("gym-host-late", "gym-host-1")
+
+
+def test_a_failed_create_of_a_live_job_leaves_the_registry() -> None:
+    with pytest.raises(TimeoutError), create_in_flight("eval-1", "attempt-1", _ServerStillCreating(appears_on_call=1)):
+        raise TimeoutError("create request timed out")
+
+    assert job_reaper._CREATES_IN_FLIGHT == {}
