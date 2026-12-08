@@ -315,7 +315,8 @@ async def _check_progress_snapshot(store: TasksetRunStore, workspace: str) -> No
     )
     assert ended.db_version == started.db_version + 1
     stored = await store.find(workspace, run.name)
-    assert stored is not None and (stored.phase, stored.progress) == (TasksetRunPhase.CANCELLED, ended.progress)
+    # Against ``final`` itself, not what the write returned: the store must have replaced the queued snapshot.
+    assert stored is not None and (stored.phase, stored.progress) == (TasksetRunPhase.CANCELLED, final)
     assert await store.write_progress(stored, snapshot) is stored  # an ended run is never rewritten
 
     # A run whose final counts could not be taken ends without its snapshot: the real store must drop the
