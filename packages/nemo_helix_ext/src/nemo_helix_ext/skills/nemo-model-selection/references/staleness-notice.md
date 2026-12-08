@@ -15,5 +15,9 @@ Raw leaderboards:
 
 For maintainers: from the NeMo Helix source checkout root, run
 `uv run scripts/refresh-benchmark-cache.py` to update the source cache. This
-script is not part of the installed skill; reinstall the updated skill to use
-its new cache.
+script is not part of the installed skill. From the same bootstrapped checkout,
+use `.venv/bin/nemo skills install --skill nemo-model-selection` with the
+original install target. For example, add `--agent claude --project-dir
+/path/to/project` for a Claude project install, or `--path /path/to/skills`
+for a custom skills directory. Running an older wheel's `nemo` instead would
+copy that wheel's cache.

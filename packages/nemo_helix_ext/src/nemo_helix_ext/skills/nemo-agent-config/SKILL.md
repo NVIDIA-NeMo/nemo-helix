@@ -237,7 +237,10 @@ valid inference request through the required wire API.
 
 ## Validate and register
 
-Before registering, validate the YAML shape with the Platform create path.
+The examples below use `nemo` from your installation. In a bootstrapped source
+checkout, use `.venv/bin/nemo` from the repository root in place of `nemo`
+throughout, so a global installation cannot take precedence.
+
 Immediately before running `nemo agents register`, show the command to the user,
 ask for explicit confirmation, and wait for approval.
 
@@ -324,7 +327,7 @@ nemo agents run \
 | `extra fields not permitted` | Unknown Platform config field | Remove it or map it into a supported field |
 | `default_harness must reference one of harnesses` | `default_harness` does not match a key under `harnesses` | Rename one side so they match |
 | `Unsupported harness kind` | Harness kind is not supported by the Platform translator | Pick `codex`, `hermes`, `deepagents`, or `claude` |
-| Local file path missing in deployment | A referenced file is absent from the fileset | Check its path relative to `agent.yaml`, its encoding, and `.helixignore` before registering again |
+| Local file path missing in deployment | A referenced file is absent from the fileset | Check its path relative to `agent.yaml`, its UTF-8 encoding, and `.helixignore`. After fixing the file, confirm before using `nemo agents redeploy --agent "$AGENT_NAME" --agent-config "agents/$AGENT_NAME/agent.yaml" --name "$AGENT_NAME-deployment"`: this replaces the existing agent and deployment rather than registering the same name twice. |
 | Adapter import missing | The base Agents plugin installation is incomplete | Reinstall the base plugin through the existing NeMo Helix installation method |
 | Harness import or binary missing | The adapter is installed but its optional third-party harness is absent | Add the corresponding published or source-checkout harness extra; use the separate Hermes environment for Hermes |
 
