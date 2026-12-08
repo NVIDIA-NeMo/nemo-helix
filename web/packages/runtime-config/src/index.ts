@@ -92,6 +92,9 @@ export const readEnv = (key: string): string | undefined => {
 /** The path the app is served under (Vite's `base`, e.g. `/studio/`). Fixed at build time. */
 export const readBaseUrl = (): string => import.meta.env.BASE_URL;
 
+/** The mode Vite built or is running the app in (`development`, `production` or `test`). */
+export const readMode = (): string => import.meta.env.MODE;
+
 /** Every setting at once, for code that parses many (such as feature flags). */
 export const readAllEnv = (): EnvValues => ({
   ...(import.meta.env as EnvValues),

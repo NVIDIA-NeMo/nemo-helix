@@ -27,6 +27,16 @@ export type PreloadableLazy<T extends LazyPage> = FC<ComponentProps<T>> & {
   preload: () => Promise<void>;
 };
 
+// Loads started by the router rendering a page, as opposed to prefetches.
+const renderLoads = new Set<Promise<unknown>>();
+
+/** Resolves once no page the router is rendering is still waiting for its code. */
+export const waitForRouteLoads = async (): Promise<void> => {
+  while (renderLoads.size > 0) {
+    await Promise.allSettled(renderLoads);
+  }
+};
+
 /**
  * A route's page, loaded on first render like `React.lazy`, plus `preload()`. The router's render
  * and every preload share one in-flight import, so a prefetch warms exactly the module the router
@@ -64,7 +74,15 @@ export const lazyRoute = <T extends LazyPage>(
     return pending;
   };
 
-  const LazyComponent = lazy(loadOnce) as unknown as ComponentType<Props>;
+  const LazyComponent = lazy(() => {
+    const promise = loadOnce();
+    renderLoads.add(promise);
+    const untrack = () => {
+      renderLoads.delete(promise);
+    };
+    promise.then(untrack, untrack);
+    return promise;
+  }) as unknown as ComponentType<Props>;
 
   const Page: FC<Props> = (props) => {
     // Chosen once per mount: swapping `LazyComponent` for the loaded page in place remounts it.
