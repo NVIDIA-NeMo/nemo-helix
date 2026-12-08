@@ -478,8 +478,8 @@ class CreateHelixJobRequest(BaseModel):
             "that service's name in the nhx_service_attributes claim; backends that issue no workload token, such "
             "as OpenShell, carry none. With auth on, only a platform service acting for a principal may set them; "
             "with auth off, a valid value is ignored. A definition update (PATCH /jobs/{name}) or a rerun through "
-            "the API drops them for attempts that start afterwards; an attempt already running can keep receiving "
-            "tokens with them until it ends. Control updates, such as PATCH /jobs/{name}/control, keep them. "
+            "the API drops them for every step that starts afterwards, including later steps of an attempt already "
+            "running; a step already running keeps receiving tokens with them until it ends. Control updates, such as PATCH /jobs/{name}/control, keep them. "
             "Same limits as a Scoped Access Key's service_attributes, "
             "checked in every mode: an invalid value, such as an empty object, gets 422 even with auth off."
         ),
