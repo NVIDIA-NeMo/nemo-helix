@@ -20,13 +20,14 @@ export const ResultsPreviewPanel: FC<ResultsPreviewPanelProps> = ({
   isRewrite = false,
 }) => {
   const { rows, textColumn, isLoading, error } = useResultPreview(workspace, artifactUrl);
+  const [pagedRows, setPagedRows] = useState<readonly DataFileRow[]>([]);
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   useEffect(() => setSelectedIndex(null), [workspace, artifactUrl]);
   const closeSelectedRow = useCallback(() => setSelectedIndex(null), []);
-  const selectRow = useCallback(
-    (_row: DataFileRow, indexInAllRows: number) => setSelectedIndex(indexInAllRows),
-    []
-  );
+  const selectRow = useCallback((visibleRows: readonly DataFileRow[], index: number) => {
+    setPagedRows(visibleRows);
+    setSelectedIndex(index);
+  }, []);
 
   return (
     <Panel slotHeading="Preview" elevation="high" density="compact">
@@ -53,7 +54,7 @@ export const ResultsPreviewPanel: FC<ResultsPreviewPanelProps> = ({
         <Text kind="body/regular/md">No preview available for this job.</Text>
       )}
       <RecordDetailModal
-        rows={rows}
+        rows={pagedRows}
         selectedIndex={selectedIndex}
         textColumn={textColumn}
         onIndexChange={setSelectedIndex}
