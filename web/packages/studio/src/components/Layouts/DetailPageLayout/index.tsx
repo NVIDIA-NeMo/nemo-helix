@@ -10,10 +10,8 @@ import {
   TabsTrigger,
   Text,
 } from '@nvidia/foundations-react-core';
-import {
-  usePageCommands,
-  useRecordRecentVisit,
-} from '@studio/components/CommandPalette/pageCommands';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
+import { useRecordRecentVisit } from '@studio/components/CommandPalette/recents';
 import type { ReactNode, Ref } from 'react';
 
 export interface DetailPageTab<T extends string> {

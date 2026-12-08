@@ -1,9 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { useCommandRegistryActions } from '@studio/components/CommandPalette/hooks';
+import { useWorkspaceFromPathIfExists } from '@studio/hooks/useWorkspaceFromPath';
 import { useLocalStorage } from '@studio/util/hooks/useLocalStorage';
 import { COMMAND_PALETTE_RECENTS_KEY_PREFIX } from '@studio/util/localStorage';
-import { useCallback, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useLocation } from 'react-router';
 
 export const MAX_RECENTS = 8;
 
@@ -53,4 +56,22 @@ export const useRecents = (workspace: string | undefined) => {
     [workspace, recents, setStored]
   );
   return { recents, addRecent };
+};
+
+/** Remember the current page under Recent so the palette can reopen it. */
+export const useRecordRecentVisit = (title: string | undefined) => {
+  const actions = useCommandRegistryActions();
+  const workspace = useWorkspaceFromPathIfExists();
+  const { pathname } = useLocation();
+  const { addRecent } = useRecents(workspace);
+  const addRecentRef = useRef(addRecent);
+  addRecentRef.current = addRecent;
+
+  useEffect(() => {
+    // No provider means the palette is off; nothing would ever read the entry.
+    if (!actions || !title) {
+      return;
+    }
+    addRecentRef.current({ id: `page:${pathname}`, title, path: pathname });
+  }, [actions, title, pathname]);
 };
