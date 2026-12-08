@@ -36,12 +36,12 @@ def _validation_failure(truncation_reason: GenerationTruncationReason | None) ->
     )
 
 
-def test_max_tokens_truncation_names_model_and_fix() -> None:
+def test_max_tokens_truncation_names_model_and_limit() -> None:
     message = describe_workflow_error(_workflow_error(_validation_failure(GenerationTruncationReason.MAX_TOKENS)))
 
     assert message == (
         f"The model {MODEL!r} stopped before finishing its answer because it hit its max tokens limit, "
-        "so its output couldn't be read. Raise max tokens for this model and try again."
+        "so its output couldn't be read."
     )
 
 

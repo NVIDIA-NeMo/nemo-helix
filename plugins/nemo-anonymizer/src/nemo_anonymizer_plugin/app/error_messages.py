@@ -30,7 +30,7 @@ def describe_workflow_error(exc: BaseException) -> str:
         if truncation_reason == GenerationTruncationReason.MAX_TOKENS:
             return (
                 f"{model} stopped before finishing its answer because it hit its max tokens limit, "
-                "so its output couldn't be read. Raise max tokens for this model and try again."
+                "so its output couldn't be read."
             )
         if truncation_reason == GenerationTruncationReason.MODEL_CONTEXT_WINDOW_EXCEEDED:
             return (
