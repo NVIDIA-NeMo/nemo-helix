@@ -21,7 +21,7 @@ def test_resolution_waits_for_the_leader_name_to_appear(monkeypatch: pytest.Monk
             raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.1.2.3", 0))]
 
-    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    monkeypatch.setattr(ray_bootstrap, "getaddrinfo", getaddrinfo)
     monkeypatch.setattr(ray_bootstrap, "_pause", lambda _: None)
 
     assert resolve_master_addr("job-0.job.helix.svc") == "10.1.2.3"

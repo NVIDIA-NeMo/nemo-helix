@@ -20,7 +20,6 @@ import logging
 import os
 import re
 import signal
-import socket
 import subprocess
 import sys
 import threading
@@ -29,6 +28,7 @@ from collections import deque
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
+from socket import gaierror, getaddrinfo
 from subprocess import Popen, run
 from types import FrameType
 
@@ -872,8 +872,8 @@ def resolve_master_addr(addr: str, *, timeout: float = 120, interval: float = 2)
     deadline = time.monotonic() + timeout
     while True:
         try:
-            return socket.getaddrinfo(addr, None)[0][4][0]
-        except socket.gaierror:
+            return getaddrinfo(addr, None)[0][4][0]
+        except gaierror:
             if time.monotonic() >= deadline:
                 raise
             _pause(interval)
