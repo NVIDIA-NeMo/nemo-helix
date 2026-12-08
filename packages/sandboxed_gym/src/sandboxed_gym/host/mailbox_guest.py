@@ -78,7 +78,7 @@ def _paths(state: str, request_id: str) -> dict[str, str]:
     requests = os.path.join(state, "requests")
     responses = os.path.join(state, "responses")
     return {
-        # Exists once the request has been handed to the host, so a resent request isn't sent twice.
+        # Exists once a ``forward`` has claimed the request, so a resent request isn't sent twice.
         "taken": os.path.join(requests, f"{request_id}.taken"),
         "request": os.path.join(requests, f"{request_id}.json"),
         "request_body": os.path.join(requests, f"{request_id}.body"),
@@ -194,35 +194,31 @@ def start(state: str, env_file: str, cwd: str, port: str, argv: list[str]) -> in
 
 
 def _submit(state: str, item: dict, port: int) -> None:
-    """Save one request and start a ``forward`` process to send it. A request seen before is ignored."""
-    paths = _paths(state, item["id"])
+    """Save one request and start a ``forward`` process to send it. A request a ``forward`` already owns is ignored.
 
-    # The job resends a request when it doesn't know whether the last exchange got through. Creating this file
-    # fails if it already exists, so each request reaches the host only once.
-    try:
-        os.close(os.open(paths["taken"], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-    except FileExistsError:
+    The job resends a request when it doesn't know whether the last exchange got through. ``forward`` claims the
+    request itself (see there), so a resend that starts a second one is harmless, and an exchange interrupted
+    before its ``forward`` started leaves no claim behind for the resend to trip over.
+    """
+    paths = _paths(state, item["id"])
+    if os.path.exists(paths["taken"]):
         return
 
-    try:
-        _write_atomic(paths["request_body"], base64.b64decode(item.get("body_b64") or ""))
-        meta = {"method": item["method"], "path": item["path"], "headers": item.get("headers") or []}
-        _write_atomic(paths["request"], json.dumps(meta).encode())
+    # Saving the same request again is harmless: each file is replaced whole, with the same content.
+    _write_atomic(paths["request_body"], base64.b64decode(item.get("body_b64") or ""))
+    meta = {"method": item["method"], "path": item["path"], "headers": item.get("headers") or []}
+    _write_atomic(paths["request"], json.dumps(meta).encode())
 
-        # Detached, so a rollout that runs for minutes outlives this exchange.
-        with open(os.path.join(state, "forward.log"), "ab") as log:
-            subprocess.Popen(
-                [sys.executable, "-I", os.path.abspath(__file__), "forward", state, item["id"], str(port)],
-                stdin=subprocess.DEVNULL,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-                close_fds=True,
-            )
-    except BaseException:
-        # Nothing will answer this request, so let the job's resend submit it again rather than skip it.
-        _remove(paths["taken"])
-        raise
+    # Detached, so a rollout that runs for minutes outlives this exchange.
+    with open(os.path.join(state, "forward.log"), "ab") as log:
+        subprocess.Popen(
+            [sys.executable, "-I", os.path.abspath(__file__), "forward", state, item["id"], str(port)],
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+            close_fds=True,
+        )
 
 
 def _acknowledge(state: str, request_id: str) -> None:
@@ -259,11 +255,15 @@ def _read_response(state: str, request_id: str, inline_room: int) -> dict | None
     return response
 
 
-def _wait_for_responses(state: str, awaited: list[str], inline_limit: int, wait_s: float, with_log: bool) -> dict:
-    """Wait until a response is ready, the host exits, or ``wait_s`` passes, and return what's ready."""
+def _wait_for_responses(
+    state: str, awaited: list[str], inline_limit: int, wait_s: float, with_log: bool, done: dict
+) -> dict:
+    """Wait until a response is ready, the host exits, or ``wait_s`` passes, and return what's ready.
+
+    ``done`` holds responses already known, such as requests that couldn't be handed over; any end the wait.
+    """
     deadline = time.monotonic() + wait_s
     inline_room = inline_limit
-    done: dict = {}
 
     while True:
         for request_id in awaited:
@@ -290,8 +290,16 @@ def exchange(state: str) -> int:
         _acknowledge(state, request_id)
 
     awaited = list(order.get("wait") or [])
+    failed: dict = {}
     for item in order.get("submit") or []:
-        _submit(state, item, int(order["port"]))
+        try:
+            _submit(state, item, int(order["port"]))
+        except Exception as exc:  # noqa: BLE001 - fails this request only, so the others still get their answers.
+            failed[item["id"]] = {
+                "error": "failed",
+                "detail": f"couldn't hand the request to the Gym host: {type(exc).__name__}: {exc}",
+            }
+            continue
         awaited.append(item["id"])
 
     result = _wait_for_responses(
@@ -300,6 +308,7 @@ def exchange(state: str) -> int:
         inline_limit=int(order.get("inline_limit", 0)),
         wait_s=float(order.get("wait_s", 0)),
         with_log=bool(order.get("with_log")),
+        done=failed,
     )
     print(json.dumps(result))
     return 0
@@ -331,15 +340,28 @@ def _send_to_host(port: int, method: str, path: str, headers: dict[str, str], bo
 
 
 def forward(state: str, request_id: str, port: str) -> int:
-    """Send one saved request to the Gym host, and save its response for the next ``exchange``."""
-    paths = _paths(state, request_id)
-    with open(paths["request"]) as handle:
-        meta = json.load(handle)
-    with open(paths["request_body"], "rb") as handle:
-        body = handle.read()
+    """Send one saved request to the Gym host, and save its response for the next ``exchange``.
 
-    headers = {name: value for name, value in meta["headers"] if name.lower() not in _HOP_BY_HOP}
-    response, data = _send_to_host(int(port), meta["method"], meta["path"], headers, body)
+    It first claims the request: creating ``taken`` fails if it already exists, so each request reaches the host
+    only once even when a resend starts a second ``forward``. Only a running ``forward`` ever holds the claim.
+    """
+    paths = _paths(state, request_id)
+    try:
+        os.close(os.open(paths["taken"], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except FileExistsError:
+        return 0
+
+    try:
+        with open(paths["request"]) as handle:
+            meta = json.load(handle)
+        with open(paths["request_body"], "rb") as handle:
+            body = handle.read()
+    except (OSError, ValueError) as exc:
+        # The claim is held, so nothing else will answer: report it rather than leave the job waiting.
+        response, data = {"error": "failed", "detail": f"couldn't read the saved request: {exc}"}, b""
+    else:
+        headers = {name: value for name, value in meta["headers"] if name.lower() not in _HOP_BY_HOP}
+        response, data = _send_to_host(int(port), meta["method"], meta["path"], headers, body)
 
     try:
         # The body first: the response file marks the response as complete.

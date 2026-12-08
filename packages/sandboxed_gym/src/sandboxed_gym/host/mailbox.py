@@ -269,35 +269,42 @@ class SandboxMailbox:
                 self._pending[submit["id"]] = _Pending(future=pending.future, submit=None)
         self._acks = [request_id for request_id in self._acks if request_id not in order["ack"]]
 
-        await self._deliver(result.get("done") or {})
-
+        # Checked before delivering: a forward that failed because the host died is the host's failure.
         host = result.get("host") or {}
+        exited: HostExited | None = None
         if not host.get("alive", True):
             started = " before it ever started" if not host.get("started") else ""
-            self._exited = HostExited(
-                f"the Gym host exited{started}", [str(line) for line in host.get("log_tail") or []]
-            )
-            self._fail_all(self._exited)
+            exited = HostExited(f"the Gym host exited{started}", [str(line) for line in host.get("log_tail") or []])
 
-    async def _deliver(self, done: Mapping[str, Mapping[str, Any]]) -> None:
+        await self._deliver(result.get("done") or {}, exited)
+
+        if exited is not None:
+            self._exited = exited
+            self._fail_all(exited)
+
+    async def _deliver(self, done: Mapping[str, Mapping[str, Any]], exited: HostExited | None) -> None:
         """Hand each finished response to the request waiting for it.
 
         A request stays in ``_pending`` until its result is set, so if the pump is cancelled while a large body is
-        being read, ``aclose`` still finds it and fails it.
+        being read, ``aclose`` still finds it and fails it. A response is acknowledged, which lets the guest
+        delete its files, only once its body has been read or the reads have failed for good.
         """
         for request_id, reply in done.items():
-            self._acks.append(request_id)
             pending = self._pending.get(request_id)
             if pending is None:
+                self._acks.append(request_id)
                 continue
 
             try:
+                if exited is not None and reply.get("error"):
+                    raise exited
                 response = await self._response(reply)
             except Exception as exc:  # noqa: BLE001 - goes to the one request it concerns.
                 outcome: MailboxResponse | Exception = exc
             else:
                 outcome = response
 
+            self._acks.append(request_id)
             del self._pending[request_id]
             # Its caller may have given up while the body was being read, which cancels the future.
             if pending.future.done():
@@ -315,9 +322,29 @@ class SandboxMailbox:
         if "body_b64" in reply:
             body = base64.b64decode(reply["body_b64"])
         else:
-            body = await self._backend.read_file(self._ref, str(reply["body_path"]))
+            body = await self._read_body(str(reply["body_path"]))
         headers = [(str(name), str(value)) for name, value in reply.get("headers") or []]
         return MailboxResponse(status=int(reply["status"]), headers=headers, body=body)
+
+    async def _read_body(self, path: str) -> bytes:
+        """Read a large response body from its file, retrying a brief failure.
+
+        The response is finished work, such as a whole batch of rollouts, so one dropped connection shouldn't
+        lose it. A sandbox that's gone isn't retried.
+        """
+        for attempt in range(1, _MAX_FAILED_ROUNDS + 1):
+            try:
+                return await self._backend.read_file(self._ref, path)
+            except (SandboxLost, SandboxNotFound):
+                raise
+            except Exception as exc:
+                if attempt == _MAX_FAILED_ROUNDS:
+                    raise
+                LOGGER.warning(
+                    "reading a response body from the Gym host's sandbox failed and will be retried: %s", exc
+                )
+                await asyncio.sleep(_RETRY_BACKOFF_S)
+        raise AssertionError("unreachable: the loop either returns or raises")
 
     def _fail_all(self, error: Exception) -> None:
         """Fail every waiting request with ``error``."""

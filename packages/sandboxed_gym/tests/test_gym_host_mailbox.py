@@ -278,6 +278,10 @@ class ScriptedBackend(LocalProcessBackend):
         self.done: dict[str, Any] = {}
         #: Set to let a body read finish.
         self.release_body = asyncio.Event()
+        #: Body reads that fail, as a dropped connection would, before one succeeds.
+        self.body_failures = 0
+        #: Whether rounds report the host as running.
+        self.host_alive = True
 
     async def exec(self, ref: SandboxRef, request: ExecRequest) -> ExecResult:
         """Report the scripted responses, counting how many commands run at once."""
@@ -286,7 +290,7 @@ class ScriptedBackend(LocalProcessBackend):
         try:
             await asyncio.sleep(self.round_s)
             done, self.done = self.done, {}
-            host = {"alive": True, "started": True, "log_tail": ["the host's last line"]}
+            host = {"alive": self.host_alive, "started": True, "log_tail": ["the host's last line"]}
             return ExecResult(exit_code=0, stdout=json.dumps({"host": host, "done": done}), stderr="")
         finally:
             self.running -= 1
@@ -294,6 +298,9 @@ class ScriptedBackend(LocalProcessBackend):
     async def read_file(self, ref: SandboxRef, path: str) -> bytes:
         """A large response body, once the test allows it."""
         await self.release_body.wait()
+        if self.body_failures:
+            self.body_failures -= 1
+            raise ConnectionResetError("connection reset by the service")
         return b"large body"
 
 
@@ -367,24 +374,110 @@ async def test_reading_the_hosts_log_waits_for_the_round_in_flight(tmp_path: Pat
             await waiting
 
 
-def test_a_request_that_fails_to_launch_can_be_submitted_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Otherwise the resend would find the marker, skip the request, and leave nothing to answer it."""
+async def test_a_body_read_that_fails_briefly_is_retried_before_the_response_is_acknowledged(tmp_path: Path) -> None:
+    """The body is finished work, such as a whole batch; acknowledging it lets the guest delete it."""
+    backend, box = await _scripted_mailbox(tmp_path)
+    backend.release_body.set()
+    backend.body_failures = 2
+    try:
+        waiting = asyncio.ensure_future(box.request("POST", "/rollouts/run"))
+        while not box._pending:
+            await asyncio.sleep(0)
+        [request_id] = box._pending
+        backend.done = {request_id: {"status": 200, "headers": [], "body_path": "/state/responses/a.body"}}
+
+        response = await asyncio.wait_for(waiting, timeout=5)
+
+        assert response.body == b"large body"
+        assert backend.body_failures == 0
+        assert box._acks == [request_id]
+    finally:
+        await box.aclose()
+
+
+async def test_a_forward_that_failed_as_the_host_exited_is_the_hosts_failure(tmp_path: Path) -> None:
+    """Blamed on the transport, the orchestrator would retry a rollout the environment broke."""
+    backend, box = await _scripted_mailbox(tmp_path)
+    try:
+        waiting = asyncio.ensure_future(box.request("POST", "/rollouts/run"))
+        while not box._pending:
+            await asyncio.sleep(0)
+        [request_id] = box._pending
+        backend.host_alive = False
+        backend.done = {request_id: {"error": "failed", "detail": "RemoteDisconnected: closed without a response"}}
+
+        with pytest.raises(HostExited) as exited:
+            await asyncio.wait_for(waiting, timeout=5)
+        assert exited.value.log_tail == ["the host's last line"]
+    finally:
+        await box.aclose()
+
+
+def test_a_handoff_interrupted_before_forward_started_can_be_submitted_again(tmp_path: Path) -> None:
+    """Only a running forward holds the claim, so the resend isn't skipped with nothing left to answer it."""
     state = str(tmp_path / "state")
     mailbox_guest._ensure_dirs(state)
     item = {"id": uuid.uuid4().hex, "method": "GET", "path": "/health", "headers": [], "body_b64": ""}
-    taken = Path(mailbox_guest._paths(state, item["id"])["taken"])
+    paths = mailbox_guest._paths(state, item["id"])
+    # What an exchange stopped after saving the request, but before starting its forward, leaves behind.
+    mailbox_guest._write_atomic(paths["request_body"], b"")
+    mailbox_guest._write_atomic(
+        paths["request"], json.dumps({"method": "GET", "path": "/health", "headers": []}).encode()
+    )
+    assert not Path(paths["taken"]).exists()
 
-    def disk_full(path: str, data: bytes) -> None:
-        raise OSError(28, "No space left on device")
-
-    monkeypatch.setattr(mailbox_guest, "_write_atomic", disk_full)
-    with pytest.raises(OSError, match="No space left"):
-        mailbox_guest._submit(state, item, _free_port())
-    assert not taken.exists()
-
-    monkeypatch.undo()
     mailbox_guest._submit(state, item, _free_port())
-    assert taken.exists()
+
+    # Nothing listens on the port, so the forward that now owns it reports it as refused.
+    response = _wait_for_file(Path(paths["response"]))
+    assert json.loads(response.read_text())["error"] == "refused"
+
+
+def test_a_request_that_cant_be_handed_over_fails_alone(tmp_path: Path) -> None:
+    """It's answered with an error at once, rather than failing the whole round and the requests beside it."""
+    state = tmp_path / "state"
+    order = {
+        "port": _free_port(),
+        # An id the guest refuses to turn into a file name, so saving the request fails.
+        "submit": [{"id": ".bad", "method": "GET", "path": "/health", "headers": [], "body_b64": ""}],
+        "wait": [uuid.uuid4().hex],
+        "wait_s": 5,
+    }
+
+    started = time.monotonic()
+    exchanged = subprocess.run(
+        [sys.executable, "-I", str(GUEST_SOURCE), "exchange", str(state)],
+        input=json.dumps(order).encode(),
+        capture_output=True,
+        check=True,
+    )
+
+    done = json.loads(exchanged.stdout)["done"]
+    assert list(done) == [".bad"]
+    assert done[".bad"]["error"] == "failed" and "bad request id" in done[".bad"]["detail"]
+    # Answered at once, not after the round's wait.
+    assert time.monotonic() - started < 5
+
+
+def test_a_forward_that_cant_read_its_request_answers_with_an_error(tmp_path: Path) -> None:
+    """It holds the claim, so nothing else would ever answer the request."""
+    state = str(tmp_path / "state")
+    mailbox_guest._ensure_dirs(state)
+
+    assert mailbox_guest.forward(state, "r1", str(_free_port())) == 0
+
+    response = mailbox_guest._read_response(state, "r1", inline_room=1024)
+    assert response is not None
+    assert response["error"] == "failed" and "couldn't read the saved request" in response["detail"]
+
+
+def _wait_for_file(path: Path) -> Path:
+    """Wait for a detached process to write ``path``."""
+    for _ in range(100):
+        if path.exists():
+            return path
+        time.sleep(0.05)
+    raise AssertionError(f"{path} never appeared")
 
 
 def test_a_response_that_cant_be_saved_becomes_an_error_response(
