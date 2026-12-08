@@ -116,6 +116,7 @@ export interface AssistantResponseToolUsePart {
   id?: string;
   name: string;
   input: Record<string, unknown>;
+  isError?: boolean;
 }
 
 export interface AssistantResponseThinkingPart {

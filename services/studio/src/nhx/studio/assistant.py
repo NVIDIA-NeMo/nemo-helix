@@ -755,6 +755,8 @@ def _extract_assistant_parts(content: Any) -> list[dict[str, Any]]:
             tool_use_id = part.get("id")
             if isinstance(tool_use_id, str) and tool_use_id:
                 tool_use["id"] = tool_use_id
+            if part.get("is_error") is True:
+                tool_use["is_error"] = True
             parts.append(tool_use)
     return parts
 
@@ -1613,9 +1615,17 @@ def _reasoning_stream_event(reasoning: str) -> tuple[str, str]:
 
 
 def _tool_use_stream_event(
-    tool_name: str, tool_input: dict[str, Any], tool_use_id: str | None = None
+    tool_name: str, tool_input: dict[str, Any], tool_use_id: str | None = None, is_error: bool = False
 ) -> tuple[str, str]:
     safe_input = {key: value for key, value in tool_input.items() if key not in _TOOL_INPUT_INTERNAL_KEYS}
+    part: dict[str, Any] = {
+        "type": "tool_use",
+        "id": tool_use_id or f"tool-{uuid.uuid4()}",
+        "name": tool_name,
+        "input": safe_input,
+    }
+    if is_error:
+        part["is_error"] = True
     return (
         "agent",
         json.dumps(
@@ -1624,14 +1634,7 @@ def _tool_use_stream_event(
                 "message": {
                     "id": f"nemo-assistant-tool-{uuid.uuid4()}",
                     "model": _studio_assistant_name(),
-                    "content": [
-                        {
-                            "type": "tool_use",
-                            "id": tool_use_id or f"tool-{uuid.uuid4()}",
-                            "name": tool_name,
-                            "input": safe_input,
-                        }
-                    ],
+                    "content": [part],
                 },
             }
         ),
@@ -1700,6 +1703,7 @@ async def _invoke_assistant(
                             step["name"],
                             arguments if isinstance(arguments, dict) else {},
                             step_id if isinstance(step_id, str) else None,
+                            is_error=step.get("status") == "failed",
                         )
                     )
                 elif line.startswith("intermediate_data:") and queue is not None:

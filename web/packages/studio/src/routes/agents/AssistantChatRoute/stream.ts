@@ -13,6 +13,7 @@ import { logger } from '@nemo/common/src/utils/logger';
 interface AssistantContentPart {
   id?: unknown;
   input?: unknown;
+  is_error?: unknown;
   type?: unknown;
   text?: unknown;
   name?: unknown;
@@ -66,6 +67,7 @@ export const getAssistantPartsFromAssistantEvent = (
             : `assistant-tool-${messageId}-${toolName}-${index}`;
         return createAssistantToolCallPart({
           input: part.input,
+          isError: part.is_error === true,
           toolCallId,
           toolName,
         });

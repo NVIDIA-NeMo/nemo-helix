@@ -60,6 +60,26 @@ describe('Assistant stream utilities', () => {
     expect(getAssistantTextFromAssistantEvent(event)).toBe('I can check that.');
   });
 
+  it('marks a failed tool call as an error', () => {
+    const [part] = getAssistantPartsFromAssistantEvent({
+      type: 'assistant',
+      message: {
+        id: 'msg-failed',
+        content: [
+          {
+            type: 'tool_use',
+            id: 'call_edit',
+            name: 'edit_file',
+            input: { file_path: '/a.txt', old_string: 'a', new_string: 'b' },
+            is_error: true,
+          },
+        ],
+      },
+    });
+
+    expect(part).toMatchObject({ type: 'tool-call', toolCallId: 'call_edit', isError: true });
+  });
+
   it('preserves subtle Assistant tool calls from streamed parts', () => {
     const event = {
       type: 'assistant',

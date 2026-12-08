@@ -2773,7 +2773,7 @@ async def test_invoke_assistant_relays_fabric_executed_tools(monkeypatch: pytest
         "id": "call_edit",
         "name": "edit_file",
         "arguments": {"file_path": "/a.txt", "old_string": "seed", "new_string": "edited"},
-        "status": "succeeded",
+        "status": "failed",
     }
     lines = [
         'data: {"choices":[{"delta":{"role":"assistant"}}]}',
@@ -2826,5 +2826,5 @@ async def test_invoke_assistant_relays_fabric_executed_tools(monkeypatch: pytest
             "name": "write_file",
             "input": {"file_path": "/a.txt", "content": "seed\n"},
         },
-        {"type": "tool_use", "id": "call_edit", "name": "edit_file", "input": edit["arguments"]},
+        {"type": "tool_use", "id": "call_edit", "name": "edit_file", "input": edit["arguments"], "is_error": True},
     ]

@@ -57,6 +57,7 @@ const getAssistantMessagePart = (
 
     return createAssistantToolCallPart({
       input: part.input,
+      isError: part.isError,
       toolCallId,
       toolName,
     });
