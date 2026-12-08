@@ -22,15 +22,6 @@ Create a named api service name which can be included from parent chart
 {{- printf "%s-api" ( include "nemo-helix.fullname" . | trunc 59 ) }}
 {{- end }}
 
-{{- define "nhx-api.otelSdkInjectionName" -}}
-{{- printf "%s-otel-sdk" .Release.Name -}}
-{{- end -}}
-
-{{- define "nhx-api.otelSdkInjectionAnnotations" -}}
-instrumentation.opentelemetry.io/inject-sdk: {{ include "nhx-api.otelSdkInjectionName" . | quote }}
-instrumentation.opentelemetry.io/container-names: nhx-api
-{{- end -}}
-
 {{/*
 Create the name of the API service account to use
 */}}

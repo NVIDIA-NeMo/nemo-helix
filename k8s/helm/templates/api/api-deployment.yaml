@@ -6,10 +6,6 @@ SPDX-License-Identifier: Apache-2.0
 {{- if .Values.api.enabled }}
 {{- $imagePullSecrets := include "nemo-common.imagepullsecrets" . }}
 {{- $platformConfig := include "nemo-helix.calculatedConfig" . | fromYaml }}
-{{- $podAnnotations := .Values.api.podAnnotations | default dict }}
-{{- if (dig "enabled" false (.Values.api.otelSdkInjection | default dict)) }}
-{{- $podAnnotations = mergeOverwrite (deepCopy $podAnnotations) (include "nhx-api.otelSdkInjectionAnnotations" . | fromYaml) }}
-{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -32,7 +28,7 @@ spec:
   template:
     metadata:
       annotations:
-        {{- with $podAnnotations }}
+        {{- with .Values.api.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
         {{- include "nemo-helix.podAnnotations" . | nindent 8 }}
@@ -132,6 +128,12 @@ spec:
             {{- end }}
             - name: OTEL_SERVICE_NAME
               value: {{ include "nhx-api.api-servicename" . }}
+            {{- if (dig "enabled" false (.Values.api.otelSdkInjection | default dict)) }}
+            - name: NHX_K8S_POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            {{- end }}
             {{- include "nemo-common.otel-env" (dict "root" $ "local" .Values) | indent 12 }}
             {{- if ( and .Values.externalDatabase.uriSecret.name .Values.externalDatabase.uriSecret.key ) }}
             - name: DATABASE_URL

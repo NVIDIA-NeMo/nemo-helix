@@ -170,10 +170,10 @@ def test_component_labels_match_resource_selectors(api_label: str, controller_la
 
 @pytest.mark.parametrize(
     ("api_enabled", "injection"),
-    [(True, {}), (True, None), (True, {"enabled": True}), (False, {"enabled": True})],
-    ids=["default", "unset", "enabled", "api-disabled"],
+    [(True, {}), (True, None), (True, {"enabled": False}), (True, {"enabled": True}), (False, {"enabled": True})],
+    ids=["default", "unset", "disabled", "enabled", "api-disabled"],
 )
-def test_helm_sdk_injection_rollout(tmp_path: Path, api_enabled: bool, injection: dict | None) -> None:
+def test_helm_sdk_injection_configures_pod_uid(tmp_path: Path, api_enabled: bool, injection: dict | None) -> None:
     if shutil.which("helm") is None:
         pytest.skip("helm is required to render the NeMo Helix chart")
     values_path = tmp_path / "values.yaml"
@@ -184,7 +184,8 @@ def test_helm_sdk_injection_rollout(tmp_path: Path, api_enabled: bool, injection
                     "enabled": api_enabled,
                     "otelSdkInjection": injection,
                     "podAnnotations": {"example.com/keep": "yes"},
-                }
+                },
+                "telemetry": {"OTEL_RESOURCE_ATTRIBUTES": "deployment.environment.name=staging"},
             }
         )
     )
@@ -199,40 +200,22 @@ def test_helm_sdk_injection_rollout(tmp_path: Path, api_enabled: bool, injection
     deployment = resources.get(("Deployment", "customer-nemo-helix-api"))
     assert (deployment is not None) == api_enabled
 
-    owner = resources.get(("ConfigMap", "customer-otel-sdk"))
-    hooks = {kind[1]: resource for kind, resource in resources.items() if kind[0] == "Job" and "-otel-" in kind[1]}
-    injection_enabled = api_enabled and injection and injection.get("enabled")
-    injection_annotation = "instrumentation.opentelemetry.io/inject-sdk"
-    if not injection_enabled:
-        assert owner is None and not hooks
-        if deployment:
-            assert injection_annotation not in deployment["spec"]["template"]["metadata"]["annotations"]
+    assert not any(kind == "Instrumentation" or name.startswith("customer-otel-") for kind, name in resources)
+    assert not any(kind == "ServiceMonitor" for kind, _ in resources)
+    if deployment is None:
         return
 
-    assert owner is not None and deployment is not None
-    assert "helm.sh/hook" not in owner["metadata"].get("annotations", {})
-    prepare, probe, attach = (hooks[f"customer-otel-{stage}"] for stage in ("init", "test", "bind"))
-    prepare_metadata, probe_metadata, attach_metadata = (
-        job["metadata"]["annotations"] for job in (prepare, probe, attach)
-    )
-    for action in ("install", "upgrade", "rollback"):
-        assert f"pre-{action}" in prepare_metadata["helm.sh/hook"].split(",")
-        assert f"pre-{action}" in probe_metadata["helm.sh/hook"].split(",")
-        assert f"post-{action}" in attach_metadata["helm.sh/hook"].split(",")
-    assert int(prepare_metadata["helm.sh/hook-weight"]) < int(probe_metadata["helm.sh/hook-weight"])
+    pod = deployment["spec"]["template"]
+    annotations = pod["metadata"]["annotations"]
+    assert annotations["example.com/keep"] == "yes"
+    assert "instrumentation.opentelemetry.io/inject-sdk" not in annotations
+    assert "instrumentation.opentelemetry.io/container-names" not in annotations
 
-    deployment_annotations = deployment["spec"]["template"]["metadata"]["annotations"]
-    probe_annotations = probe["spec"]["template"]["metadata"]["annotations"]
-    assert deployment_annotations["example.com/keep"] == "yes"
-    assert (
-        deployment_annotations[injection_annotation]
-        == probe_annotations[injection_annotation]
-        == owner["metadata"]["name"]
-    )
-    container_annotation = "instrumentation.opentelemetry.io/container-names"
-    assert deployment_annotations[container_annotation] == probe_annotations[container_annotation] == "nhx-api"
-    assert (
-        deployment["spec"]["selector"]["matchLabels"].items() <= probe["spec"]["template"]["metadata"]["labels"].items()
-    )
-    assert probe["spec"]["template"]["spec"]["readinessGates"]
-    assert not any(kind == "ServiceMonitor" for kind, _ in resources)
+    api_env = pod["spec"]["containers"][0]["env"]
+    (otel_attributes,) = (var["value"] for var in api_env if var["name"] == "OTEL_RESOURCE_ATTRIBUTES")
+    assert otel_attributes == "deployment.environment.name=staging"
+    pod_uid_references = [var["valueFrom"] for var in api_env if var["name"] == "NHX_K8S_POD_UID"]
+    if injection and injection.get("enabled"):
+        assert pod_uid_references == [{"fieldRef": {"fieldPath": "metadata.uid"}}]
+    else:
+        assert not pod_uid_references

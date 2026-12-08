@@ -252,7 +252,7 @@ For the complete default values, see [values.yaml](values.yaml).
 | api.livenessProbe.periodSeconds | int | `10` | The frequency in seconds to perform the liveness probe. |
 | api.livenessProbe.timeoutSeconds | int | `5` | The timeout in seconds for the liveness probe. |
 | api.nodeSelector | object | `{}` | Node selector configuration for the API service. |
-| api.otelSdkInjection.enabled | bool | `false` | Manage an OpenTelemetry Instrumentation resource and inject SDK environment variables into the API container. Requires the OpenTelemetry Operator and Helm lifecycle hooks. |
+| api.otelSdkInjection.enabled | bool | `false` | Add the API pod UID to its OpenTelemetry resource attributes using the Kubernetes Downward API. |
 | api.podAnnotations | object | `{}` | Annotations to add to the API service pod. |
 | api.podDisruptionBudget | object | [See values.yaml](values.yaml#L1146) | PodDisruptionBudget configuration for the API service. |
 | api.podDisruptionBudget.annotations | object | `{}` | Annotations for the PodDisruptionBudget. |

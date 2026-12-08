@@ -10,6 +10,7 @@ performance. Do not hoist them to module level.
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING, Dict
 
 from nhx.common.observability.context import AppContextSpanProcessor
@@ -35,6 +36,8 @@ def create_otel_resource(attributes: Dict[str, str] | None = None) -> Resource:
         attributes: Optional key-value pairs to merge into the resource (e.g.
             {"nhx.platform.platform_version": "26.2.0"}). Merged attributes take precedence.
     """
+    if pod_uid := os.getenv("NHX_K8S_POD_UID"):
+        attributes = {**(attributes or {}), "k8s.pod.uid": pod_uid}
     base = Resource.create()
     if attributes:
         return base.merge(Resource.create(attributes))
