@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { readEnv } from '@nemo/runtime-config';
 import { resolveBrowserBaseUrl } from './url';
 
 export type OidcServerSessionClient = 'public' | 'confidential';
@@ -111,7 +112,7 @@ const fetchDiscovery = async (url: string): Promise<Response> => {
 };
 
 const discoverOidcBrowserAuthentication = async (): Promise<OidcBrowserAuthentication> => {
-  const baseUrl = resolveBrowserBaseUrl(import.meta.env.VITE_PLATFORM_BASE_URL);
+  const baseUrl = resolveBrowserBaseUrl(readEnv('VITE_PLATFORM_BASE_URL'));
   const response = await fetchDiscovery(`${baseUrl}/apis/auth/discovery`);
   if (response.status === 404) {
     return { authEnabled: false };
@@ -122,7 +123,7 @@ const discoverOidcBrowserAuthentication = async (): Promise<OidcBrowserAuthentic
       response.status
     );
   }
-  return parseOidcBrowserAuthentication(await response.json(), import.meta.env.VITE_AUTH_CLIENT_ID);
+  return parseOidcBrowserAuthentication(await response.json(), readEnv('VITE_AUTH_CLIENT_ID'));
 };
 
 let discoveryRequest: Promise<OidcBrowserAuthentication> | undefined;

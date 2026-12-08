@@ -3,6 +3,7 @@
 
 import { DEFAULT_WORKSPACE } from '@nemo/common/src/models/constants';
 import { toError } from '@nemo/common/src/utils/logger';
+import { setRuntimeConfig } from '@nemo/runtime-config';
 import { filesDownloadFile } from '@nemo/sdk/generated/platform/files';
 import axios from 'axios';
 
@@ -13,6 +14,11 @@ export interface LargeFileWorkerMessage {
   path: string;
   /** Configured OIDC bearer passed from the main thread (localStorage is unavailable in workers). */
   accessToken?: string;
+  /**
+   * The deployment's settings from the main thread (`getRuntimeConfig()`). A worker
+   * has no `document` to read them from, and the SDK needs them for the platform URL.
+   */
+  runtimeConfig?: Record<string, string>;
 }
 
 /**
@@ -25,7 +31,11 @@ self.onmessage = async function (e: MessageEvent<LargeFileWorkerMessage>) {
     return;
   }
 
-  const { dataset, workspace, action, path, accessToken } = e.data;
+  const { dataset, workspace, action, path, accessToken, runtimeConfig } = e.data;
+
+  if (runtimeConfig) {
+    setRuntimeConfig(runtimeConfig);
+  }
 
   if (accessToken) {
     axios.defaults.headers.common['Authorization'] = `Bearer ${accessToken}`;

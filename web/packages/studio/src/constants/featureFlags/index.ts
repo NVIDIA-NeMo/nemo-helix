@@ -10,17 +10,21 @@
  * its affiliates is strictly prohibited.
  */
 
+import { readAllEnv } from '@nemo/runtime-config';
 import { flagDefinitions, type FeatureFlags } from '@studio/constants/featureFlags/featureFlags';
 import { readFlagOverrides } from '@studio/constants/featureFlags/overrides';
 import { parseFlags } from '@studio/constants/featureFlags/utils';
 
 // --- Parse cascade ---
 
-// Pass 1: the build environment alone. This is also the only source consulted
+// The deployment's settings (its runtime config over the build env).
+const env = readAllEnv();
+
+// Pass 1: the deployment's settings alone. This is also the only source consulted
 // for `flagOverridesEnabled` — if the gate were readable from the localStorage
 // override blob, anyone could set it to `true` in production and unlock every
 // other flag, which would defeat the point of making it server-controlled.
-const baseFlags = parseFlags<FeatureFlags>(flagDefinitions, import.meta.env);
+const baseFlags = parseFlags<FeatureFlags>(flagDefinitions, env);
 
 /**
  * Flag values with no override applied — what the deployment ships, and what
@@ -35,7 +39,7 @@ const overridesEnabled = baseFlags.flagOverridesEnabled;
 /**
  * Parsed feature flags. Access flags as typed properties.
  *
- * Values come from the build environment, optionally overlaid with local
+ * Values come from the deployment's settings, optionally overlaid with local
  * overrides from localStorage when the deployment enables them. Overrides are
  * read once here, at module load, so changing them requires a page reload.
  *
@@ -48,7 +52,7 @@ const overridesEnabled = baseFlags.flagOverridesEnabled;
  */
 export const featureFlags: FeatureFlags = overridesEnabled
   ? parseFlags<FeatureFlags>(flagDefinitions, {
-      ...import.meta.env,
+      ...env,
       ...readFlagOverrides(flagDefinitions),
     })
   : baseFlags;

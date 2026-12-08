@@ -5,6 +5,7 @@ import axios from 'axios';
 import type { AxiosError, AxiosRequestConfig, AxiosResponse } from 'axios';
 import qs from 'qs';
 import { withHelixBrowserAuthAxios } from '../../src/utils/platformRequest';
+import { readEnv } from '@nemo/runtime-config';
 import { resolveBrowserBaseUrl } from '../../src/utils/url';
 
 interface RequestOptions extends AxiosRequestConfig {
@@ -16,7 +17,7 @@ axios.interceptors.request.use((config) => withHelixBrowserAuthAxios(config));
 
 const getBaseUrl = (): string | undefined => {
   // TEMPLATE_BASE_URL_CHECKS_START
-  return resolveBrowserBaseUrl(undefined);
+  return resolveBrowserBaseUrl(readEnv('VITE_PLATFORM_BASE_URL'));
   // TEMPLATE_BASE_URL_CHECKS_END
 };
 
