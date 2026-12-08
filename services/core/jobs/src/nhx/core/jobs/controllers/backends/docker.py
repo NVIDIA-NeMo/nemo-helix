@@ -1880,8 +1880,10 @@ chmod -R 777 {job_vol}/{storage_subpath}
                         extra={"container_name": container.name},
                     )
                     return self.create_step_update(step, container)
-                else:
-                    raise e
+                # A failed stop is not a failed workload. Retry on the next sync;
+                # already-cancelled placement races are retried by cleanup_steps.
+                logger.warning("Could not stop Docker container %s; will retry", container.id, exc_info=True)
+                return JobUpdate(status=HelixJobStatus.CANCELLING, status_details={"message": "Retrying Docker stop"})
 
     @staticmethod
     def parse_docker_timestamp(timestamp: str | None) -> DockerTimestampParseResult:
@@ -2171,6 +2173,7 @@ chmod -R 777 {job_vol}/{storage_subpath}
             filters=self._cleanup_container_filters(),
             ignore_removed=True,
         )
+        live: dict[str, Container] = {}
         for container in containers:
             try:
                 if not self._is_container_owned_by_this_controller(container):
@@ -2183,6 +2186,9 @@ chmod -R 777 {job_vol}/{storage_subpath}
                     )
                     continue
                 if container.labels.get(JOB_TYPE_LABEL) != JOB_TYPE_JOB:
+                    continue
+                if container.status in ("running", "restarting"):
+                    live[container.id] = container
                     continue
                 if container.status in ("exited", "dead"):
                     state_debug = self.docker_state_debug_fields(container)
@@ -2280,6 +2286,16 @@ chmod -R 777 {job_vol}/{storage_subpath}
                 # Container may disappear between list and inspect/attribute access.
                 # Ignore and continue cleanup for remaining containers.
                 logger.debug("Container disappeared during cleanup loop; skipping")
+
+        # A stop can fail after placement has already lost to cancellation. The
+        # stored step and exact container identity survive scheduler restarts.
+        for container_id in self.cancelled_step_workloads({cid: c.labels for cid, c in live.items()}, on_progress):
+            try:
+                live[container_id].stop(timeout=DOCKER_STOP_TIMEOUT)
+            except NotFound:
+                continue
+            except APIError:
+                logger.warning("Could not stop cancelled Docker container %s; will retry", container_id, exc_info=True)
 
     def cleanup_single_container(self, container: Container) -> None:
         """Cleanup a single container and its associated task storage volume."""

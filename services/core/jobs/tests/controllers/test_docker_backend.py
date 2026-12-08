@@ -3314,6 +3314,43 @@ def test_ttl_enforcement_handles_409_when_kill_races_with_stopped_container(
     assert task_call.kwargs["body"].error_details == {"message": "Job timed out after reaching max TTL of 1800 seconds"}
 
 
+def test_cancelled_placement_stop_is_retried_by_cleanup(
+    docker_job, docker_client_mock, mock_jobs_client, test_job_step
+):
+    stored_step = test_job_step.model_copy(update={"status": HelixJobStatus.CANCELLED})
+    mock_jobs_client.get_attempt_step.return_value.data.return_value = stored_step
+    container = MagicMock(id="running-container-id", status="running")
+    container.labels = owned_container_labels(
+        {
+            JOB_TYPE_LABEL: JOB_TYPE_JOB,
+            JOB_ID_LABEL: test_job_step.job,
+            JOB_STEP_NAME_LABEL: test_job_step.name,
+            JOB_WORKSPACE_ID_LABEL: test_job_step.workspace,
+            JOB_ATTEMPT_ID_LABEL: test_job_step.attempt_id,
+            JOB_STEP_ID_LABEL: test_job_step.id,
+        }
+    )
+    docker_client_mock.containers.get.side_effect = None
+    docker_client_mock.containers.get.return_value = container
+    docker_client_mock.containers.list.return_value = [container]
+    unavailable = APIError("daemon unavailable", response=MagicMock(status_code=503))
+    container.stop.side_effect = [unavailable, unavailable, None]
+
+    # The scheduler syncs a CANCELLING copy; a transient failure must not
+    # escape into its ERROR-write path. It never writes this copy's status.
+    update = docker_job.sync(stored_step.model_copy(update={"status": HelixJobStatus.CANCELLING}))
+    assert update.status == HelixJobStatus.CANCELLING
+    docker_job.cleanup_steps()
+    docker_job.cleanup_steps()
+    assert container.stop.call_count == 3
+    docker_client_mock.containers.list.return_value = []
+    docker_job.cleanup_steps()
+    assert container.stop.call_count == 3
+    assert mock_jobs_client.get_attempt_step.call_count == 2
+    mock_jobs_client.update_job_step_status.assert_not_called()
+    assert stored_step.status == HelixJobStatus.CANCELLED
+
+
 def test_sync_stop_container_already_stopped(docker_job, docker_client_mock, mock_jobs_client, test_job_step):
     """Test that sync handles gracefully when container.stop() is called on already stopped container."""
     # Set the step to CANCELLING status (which triggers sync_stop_container)
