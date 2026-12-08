@@ -19,7 +19,6 @@ from nemo_evals.jobs.harbor_task_spec import PreparedHarborEnvironment, build_ta
 from nemo_evals.taskset_runs.entities import MemberPhase, TasksetRunEntity, TasksetRunMemberEntity
 from nemo_evals.taskset_runs.identifiers import task_job_name
 from nemo_evals.taskset_runs.specs import TasksetRunPlan
-from nemo_evals.taskset_runs.store import TasksetRunStore
 from nemo_helix_plugin.client.errors import (
     BadRequestError,
     ConflictError,
@@ -133,6 +132,13 @@ def sent_at_after_refusal(overwritten: datetime | None, this_post: datetime) -> 
     return overwritten or this_post
 
 
+class MemberWrites(Protocol):
+    """Where a registration writes its member: ``TasksetRunStore``, or the run controller's per-run state, which
+    also applies each stored result to the members it holds for the cycle."""
+
+    async def update_member(self, member: TasksetRunMemberEntity, **changes: object) -> TasksetRunMemberEntity: ...
+
+
 class RegistrationJobs(Protocol):
     """The Jobs calls registration needs: creates act for the run's creator, reads as the evals service."""
 
@@ -180,7 +186,7 @@ async def register_member(
     run: TasksetRunEntity,
     plan: TasksetRunPlan,
     jobs: RegistrationJobs,
-    store: TasksetRunStore,
+    store: MemberWrites,
     *,
     now: datetime,
     grace: timedelta,
@@ -235,7 +241,7 @@ async def _after_conflict(
     member: TasksetRunMemberEntity,
     request: CreateHelixJobRequest,
     jobs: RegistrationJobs,
-    store: TasksetRunStore,
+    store: MemberWrites,
     *,
     now: datetime,
     grace: timedelta,
@@ -269,7 +275,7 @@ async def _after_conflict(
 
 async def _refused_retry(
     member: TasksetRunMemberEntity,
-    store: TasksetRunStore,
+    store: MemberWrites,
     *,
     now: datetime,
     grace: timedelta,

@@ -23,6 +23,8 @@ export {
   groupAgentsByFormat,
   matchesAgentSearch,
 } from '@nemo/common/src/components/AgentSelect/utils';
+export { CancelConfirmationModal } from '@nemo/common/src/components/CancelConfirmationModal';
+export { CANCEL_JOB_DESCRIPTION } from '@nemo/common/src/components/CancelConfirmationModal/constants';
 // CancelJobButton is deliberately NOT exported
 export { ConfirmationModal } from '@nemo/common/src/components/ConfirmationModal';
 export { CreateSecretModal } from '@nemo/common/src/components/CreateSecretModal';

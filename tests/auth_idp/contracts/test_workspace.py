@@ -34,8 +34,6 @@ def _workload_platform_token_for_workspace_rbac(
     auth_idp_runtime: AuthIdpRuntime,
 ) -> TokenSet:
     require_capability(auth_idp_case, "workload_provider_token")
-    require_capability(auth_idp_case, "workload_subject_token")
-    require_capability(auth_idp_case, "workload_token_exchange")
     return auth_idp_runtime.workload_platform_token()
 
 

@@ -125,6 +125,12 @@ EXAMPLES: dict[str, list[str]] = {
         "ValueError: Unsupported optimizer_name 'lion'; expected 'auto' or one of ['adam', 'adamw'].",
         "RuntimeError: Unsloth backend only supports training_type='sft'",
     ],
+    "lora_unfrozen_modules_unsupported": [
+        "ValueError: PEFT checkpoints cannot store trainable parameters whose module also holds LoRA adapters or lies inside or around one: ['model.layers.0.self_attn.q_proj.weight']. Hugging Face PEFT would restore the adapter and a full copy of the same module, which conflict.",
+        "ValueError: PEFT checkpoints cannot store the trainable parameters ['model.norm.weight']: their modules also have frozen parameters.",
+        "ValueError: PEFT checkpoints cannot store the trainable parameters ['scale']: they belong to the root module, and modules_to_save can only restore submodules. Keep them frozen.",
+        "ValueError: PEFT checkpoints cannot store a trainable parameter that is registered under several names, other than the model's tied input and output embeddings: [('a.weight', 'b.weight')].",
+    ],
     "grpo_dynamic_sampling_exhausted": [
         "ValueError: Dynamic sampling found no prompt group with non-zero reward standard deviation before the dataloader ran out.",
         "ValueError: Dynamic sampling has reached the maximum allowed number of batches (10).",
