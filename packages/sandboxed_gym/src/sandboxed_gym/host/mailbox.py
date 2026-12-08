@@ -137,6 +137,8 @@ class SandboxMailbox:
         # Responses received, to confirm in the next round so the guest can delete their files.
         self._acks: list[str] = []
         self._wake = asyncio.Event()
+        # Held while a command runs in the sandbox (see _round).
+        self._exec_lock = asyncio.Lock()
         self._pump: asyncio.Task[None] | None = None
         self._exited: HostExited | None = None
         self._closed = False
@@ -227,16 +229,21 @@ class SandboxMailbox:
         }
 
     async def _round(self, order: Mapping[str, Any]) -> dict[str, Any]:
-        """Run one ``exchange`` in the sandbox and return its JSON output."""
-        result = await self._backend.exec(
-            self._ref,
-            ExecRequest(
-                command=self._command,
-                stdin=json.dumps({"port": self._port, **order}).encode(),
-                # Room for the wait in the sandbox, plus the backend's own overhead.
-                timeout_s=float(order.get("wait_s") or 0) + 60.0,
-            ),
-        )
+        """Run one ``exchange`` in the sandbox and return its JSON output.
+
+        One at a time, even when ``host_log_tail`` asks while the pump's round is still running: a managed service
+        may run only one command per sandbox, and would queue or refuse a second.
+        """
+        async with self._exec_lock:
+            result = await self._backend.exec(
+                self._ref,
+                ExecRequest(
+                    command=self._command,
+                    stdin=json.dumps({"port": self._port, **order}).encode(),
+                    # Room for the wait in the sandbox, plus the backend's own overhead.
+                    timeout_s=float(order.get("wait_s") or 0) + 60.0,
+                ),
+            )
         if result.exit_code != 0 or result.timed_out:
             detail = (result.stderr or result.stdout).strip()[-2000:]
             raise MailboxError(f"the mailbox command exited {result.exit_code}: {detail}")
@@ -273,19 +280,32 @@ class SandboxMailbox:
             self._fail_all(self._exited)
 
     async def _deliver(self, done: Mapping[str, Mapping[str, Any]]) -> None:
-        """Hand each finished response to the request waiting for it."""
+        """Hand each finished response to the request waiting for it.
+
+        A request stays in ``_pending`` until its result is set, so if the pump is cancelled while a large body is
+        being read, ``aclose`` still finds it and fails it.
+        """
         for request_id, reply in done.items():
             self._acks.append(request_id)
-            pending = self._pending.pop(request_id, None)
-            if pending is None or pending.future.done():
+            pending = self._pending.get(request_id)
+            if pending is None:
                 continue
 
             try:
                 response = await self._response(reply)
             except Exception as exc:  # noqa: BLE001 - goes to the one request it concerns.
-                pending.future.set_exception(exc)
+                outcome: MailboxResponse | Exception = exc
             else:
-                pending.future.set_result(response)
+                outcome = response
+
+            del self._pending[request_id]
+            # Its caller may have given up while the body was being read, which cancels the future.
+            if pending.future.done():
+                continue
+            if isinstance(outcome, Exception):
+                pending.future.set_exception(outcome)
+            else:
+                pending.future.set_result(outcome)
 
     async def _response(self, reply: Mapping[str, Any]) -> MailboxResponse:
         """Turn the guest's description of a response into a response, reading a large body from its file."""

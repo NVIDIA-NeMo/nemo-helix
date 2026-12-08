@@ -10,6 +10,7 @@ and a fake Gym host process, and reach the host through the real mailbox and loo
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json
 import os
@@ -31,7 +32,7 @@ import pytest
 from nhx_sandbox.backends.local import LocalProcessBackend
 from nhx_sandbox.core.backend import ExecRequest, ExecResult, SandboxRef, SandboxSpec
 from nhx_sandbox.core.errors import SandboxLost
-from sandboxed_gym.host import mailbox
+from sandboxed_gym.host import mailbox, mailbox_guest
 from sandboxed_gym.host.mailbox import GUEST_SOURCE, HostExited, LoopbackShim, SandboxMailbox
 from sandboxed_gym.orchestrator import _proxy_reported_error, _sandbox_reported_error
 
@@ -262,6 +263,180 @@ async def test_a_host_that_exited_is_an_environment_failure(backend: FlakyBacken
     assert status == 502
     reported = _sandbox_reported_error(body)
     assert reported is not None and "host_exited" in reported and "bootstrap exploded" in reported
+
+
+class ScriptedBackend(LocalProcessBackend):
+    """Answers mailbox rounds itself, without a guest program, so a test can hold a round or a body read open."""
+
+    def __init__(self, base_dir: Path) -> None:
+        super().__init__(base_dir=base_dir)
+        self.running = 0
+        self.most_running = 0
+        #: How long each round takes.
+        self.round_s = 0.0
+        #: What the next round reports as finished.
+        self.done: dict[str, Any] = {}
+        #: Set to let a body read finish.
+        self.release_body = asyncio.Event()
+
+    async def exec(self, ref: SandboxRef, request: ExecRequest) -> ExecResult:
+        """Report the scripted responses, counting how many commands run at once."""
+        self.running += 1
+        self.most_running = max(self.most_running, self.running)
+        try:
+            await asyncio.sleep(self.round_s)
+            done, self.done = self.done, {}
+            host = {"alive": True, "started": True, "log_tail": ["the host's last line"]}
+            return ExecResult(exit_code=0, stdout=json.dumps({"host": host, "done": done}), stderr="")
+        finally:
+            self.running -= 1
+
+    async def read_file(self, ref: SandboxRef, path: str) -> bytes:
+        """A large response body, once the test allows it."""
+        await self.release_body.wait()
+        return b"large body"
+
+
+async def _scripted_mailbox(tmp_path: Path) -> tuple[ScriptedBackend, SandboxMailbox]:
+    """A mailbox on the scripted backend."""
+    (tmp_path / "sandboxes").mkdir()
+    backend = ScriptedBackend(tmp_path / "sandboxes")
+    ref = await backend.create(SandboxSpec(image="local", name_hint="mailbox-test"))
+    return backend, SandboxMailbox(backend, ref, guest_path="guest.py", state_dir="/state", port=1, wait_s=0)
+
+
+async def test_a_request_cancelled_while_its_body_is_read_leaves_the_pump_running(tmp_path: Path) -> None:
+    """A caller can give up mid-read, as readiness does with wait_for; the other requests must still complete."""
+    backend, box = await _scripted_mailbox(tmp_path)
+    try:
+        abandoned = asyncio.ensure_future(box.request("GET", "/health"))
+        while not box._pending:
+            await asyncio.sleep(0)
+        [abandoned_id] = box._pending
+        backend.done = {abandoned_id: {"status": 200, "headers": [], "body_path": "/state/responses/a.body"}}
+        await asyncio.sleep(0.1)  # the round reports it, and the body read starts and blocks
+        abandoned.cancel()
+
+        backend.release_body.set()
+        other = await asyncio.wait_for(_answered(box, backend, abandoned_id), timeout=5)
+
+        assert other.body == b"small body"
+        assert box._pump is not None and not box._pump.done()
+    finally:
+        await box.aclose()
+
+
+async def _answered(box: SandboxMailbox, backend: ScriptedBackend, earlier: str) -> mailbox.MailboxResponse:
+    """Send one more request, after the ``earlier`` one, and answer it inline."""
+    task = asyncio.ensure_future(box.request("GET", "/health"))
+    while not (new := [request_id for request_id in box._pending if request_id != earlier]):
+        await asyncio.sleep(0.01)
+    backend.done = {new[0]: {"status": 200, "headers": [], "body_b64": base64.b64encode(b"small body").decode()}}
+    return await task
+
+
+async def test_closing_while_a_body_is_read_fails_the_request(tmp_path: Path) -> None:
+    """The request is still registered during the read, so closing the mailbox fails it instead of losing it."""
+    backend, box = await _scripted_mailbox(tmp_path)
+    waiting = asyncio.ensure_future(box.request("GET", "/health"))
+    while not box._pending:
+        await asyncio.sleep(0)
+    [request_id] = box._pending
+    backend.done = {request_id: {"status": 200, "headers": [], "body_path": "/state/responses/a.body"}}
+    await asyncio.sleep(0.1)  # the body read starts and blocks
+
+    await box.aclose()
+
+    with pytest.raises(mailbox.MailboxError, match="closed"):
+        await asyncio.wait_for(waiting, timeout=5)
+
+
+async def test_reading_the_hosts_log_waits_for_the_round_in_flight(tmp_path: Path) -> None:
+    """A managed service may run one command per sandbox, so the log read must not run beside a round."""
+    backend, box = await _scripted_mailbox(tmp_path)
+    backend.round_s = 0.2
+    waiting = asyncio.ensure_future(box.request("GET", "/health"))
+    try:
+        await asyncio.sleep(0.05)  # a round is running
+
+        assert await box.host_log_tail() == ["the host's last line"]
+        assert backend.most_running == 1
+    finally:
+        await box.aclose()
+        with contextlib.suppress(mailbox.MailboxError):
+            await waiting
+
+
+def test_a_request_that_fails_to_launch_can_be_submitted_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Otherwise the resend would find the marker, skip the request, and leave nothing to answer it."""
+    state = str(tmp_path / "state")
+    mailbox_guest._ensure_dirs(state)
+    item = {"id": uuid.uuid4().hex, "method": "GET", "path": "/health", "headers": [], "body_b64": ""}
+    taken = Path(mailbox_guest._paths(state, item["id"])["taken"])
+
+    def disk_full(path: str, data: bytes) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(mailbox_guest, "_write_atomic", disk_full)
+    with pytest.raises(OSError, match="No space left"):
+        mailbox_guest._submit(state, item, _free_port())
+    assert not taken.exists()
+
+    monkeypatch.undo()
+    mailbox_guest._submit(state, item, _free_port())
+    assert taken.exists()
+
+
+def test_a_response_that_cant_be_saved_becomes_an_error_response(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without a response the job would wait for the request until the host exits."""
+    state = str(tmp_path / "state")
+    mailbox_guest._ensure_dirs(state)
+    paths = mailbox_guest._paths(state, "r1")
+    Path(paths["request"]).write_text(json.dumps({"method": "GET", "path": "/health", "headers": []}))
+    Path(paths["request_body"]).write_bytes(b"")
+    write_atomic = mailbox_guest._write_atomic
+
+    def disk_full_for_the_body(path: str, data: bytes) -> None:
+        if path == paths["response_body"]:
+            raise OSError(28, "No space left on device")
+        write_atomic(path, data)
+
+    monkeypatch.setattr(mailbox_guest, "_write_atomic", disk_full_for_the_body)
+
+    assert mailbox_guest.forward(state, "r1", str(_free_port())) == 0
+
+    response = json.loads(Path(paths["response"]).read_text())
+    assert response["error"] == "failed" and "No space left on device" in response["detail"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="process groups")
+def test_stop_kills_a_child_that_outlives_the_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The host exits on SIGTERM, but a child that ignores it is still in the host's group and must be killed."""
+    state = tmp_path / "state"
+    env_file = tmp_path / "env.json"
+    env_file.write_text("{}")
+    child_pid_file = tmp_path / "child.pid"
+    script = f"(trap '' TERM; exec sleep 60) & echo $! > {shlex.quote(str(child_pid_file))}; wait"
+    start = [sys.executable, "-I", str(GUEST_SOURCE), "start", str(state), str(env_file), str(tmp_path), "1"]
+    subprocess.run([*start, "--", "sh", "-c", script], check=True, capture_output=True)
+    for _ in range(100):
+        if child_pid_file.exists() and child_pid_file.read_text().strip():
+            break
+        time.sleep(0.05)
+    child = int(child_pid_file.read_text())
+    monkeypatch.setattr(mailbox_guest, "_STOP_GRACE_S", 2.0)
+
+    mailbox_guest.stop(str(state))
+
+    for _ in range(100):
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.05)
+    raise AssertionError("the child that ignored SIGTERM is still running")
 
 
 def test_a_request_sent_twice_reaches_the_host_once(tmp_path: Path) -> None:

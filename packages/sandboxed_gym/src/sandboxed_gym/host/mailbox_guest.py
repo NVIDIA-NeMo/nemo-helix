@@ -23,6 +23,7 @@ Standard library only, and Python 3.8 or later, because it runs on whatever Pyth
 from __future__ import annotations
 
 import base64
+import contextlib
 import http.client
 import json
 import os
@@ -198,20 +199,25 @@ def _submit(state: str, item: dict, port: int) -> None:
     except FileExistsError:
         return
 
-    _write_atomic(paths["request_body"], base64.b64decode(item.get("body_b64") or ""))
-    meta = {"method": item["method"], "path": item["path"], "headers": item.get("headers") or []}
-    _write_atomic(paths["request"], json.dumps(meta).encode())
+    try:
+        _write_atomic(paths["request_body"], base64.b64decode(item.get("body_b64") or ""))
+        meta = {"method": item["method"], "path": item["path"], "headers": item.get("headers") or []}
+        _write_atomic(paths["request"], json.dumps(meta).encode())
 
-    # Detached, so a rollout that runs for minutes outlives this exchange.
-    with open(os.path.join(state, "forward.log"), "ab") as log:
-        subprocess.Popen(
-            [sys.executable, "-I", os.path.abspath(__file__), "forward", state, item["id"], str(port)],
-            stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-            close_fds=True,
-        )
+        # Detached, so a rollout that runs for minutes outlives this exchange.
+        with open(os.path.join(state, "forward.log"), "ab") as log:
+            subprocess.Popen(
+                [sys.executable, "-I", os.path.abspath(__file__), "forward", state, item["id"], str(port)],
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                close_fds=True,
+            )
+    except BaseException:
+        # Nothing will answer this request, so let the job's resend submit it again rather than skip it.
+        _remove(paths["taken"])
+        raise
 
 
 def _acknowledge(state: str, request_id: str) -> None:
@@ -325,9 +331,16 @@ def forward(state: str, request_id: str, port: str) -> int:
     headers = {name: value for name, value in meta["headers"] if name.lower() not in _HOP_BY_HOP}
     response, data = _send_to_host(int(port), meta["method"], meta["path"], headers, body)
 
-    # The body first: the response file marks the response as complete.
-    _write_atomic(paths["response_body"], data)
-    _write_atomic(paths["response"], json.dumps(response).encode())
+    try:
+        # The body first: the response file marks the response as complete.
+        _write_atomic(paths["response_body"], data)
+        _write_atomic(paths["response"], json.dumps(response).encode())
+    except OSError as exc:
+        # Without a response the job would wait for this request until the host exits. A short error usually
+        # still fits where the full response didn't, such as on a nearly full disk.
+        _remove(paths["response_body"])
+        error = {"error": "failed", "detail": f"couldn't save the Gym host's response: {exc}"}
+        _write_atomic(paths["response"], json.dumps(error).encode())
 
     _remove(paths["request"])
     _remove(paths["request_body"])
@@ -338,23 +351,24 @@ def forward(state: str, request_id: str, port: str) -> int:
 
 
 def stop(state: str) -> int:
-    """Stop the Gym host and everything it started: SIGTERM, then SIGKILL if it's still running."""
+    """Stop the Gym host and everything it started: SIGTERM, a grace period for the host to exit, then SIGKILL."""
     pid = _host_pid(state)
     if pid is None:
         return 0
 
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        try:
-            # The host leads its own session, so this reaches its children too.
-            os.killpg(pid, sig)
-        except ProcessLookupError:
-            return 0
+    # The host leads its own session, so signalling its group reaches its children too.
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return 0
 
-        deadline = time.monotonic() + _STOP_GRACE_S
-        while time.monotonic() < deadline and _alive(pid):
-            time.sleep(0.1)
-        if not _alive(pid):
-            return 0
+    deadline = time.monotonic() + _STOP_GRACE_S
+    while time.monotonic() < deadline and _alive(pid):
+        time.sleep(0.1)
+
+    # Even once the host has exited, a child that ignored SIGTERM may still be running in its group.
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(pid, signal.SIGKILL)
     return 0
 
 
