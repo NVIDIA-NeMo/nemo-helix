@@ -268,6 +268,13 @@ class TasksetRunControllerEntity(EntityBase):
             "has been. None when every run that is behind is named."
         ),
     )
+    behind_workspaces: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "The name each workspace ID in ``behind`` had when it was read. A new controller process uses it to "
+            "find the named runs again, so one it can't list at once is not dropped. Never returned to readers."
+        ),
+    )
 
 
 class TasksetRunMemberEntity(EntityBase):

@@ -3314,8 +3314,9 @@ async def test_a_restarted_controller_reports_a_run_it_cant_list_as_unverified(
     for _ in range(2):
         report = await restarted.cycle()
         assert (report.progress_behind, report.progress_unverified) == (0, 1)
-    # Nothing is read for it. The one read is the cycle record, which a new process reads once when it starts.
-    assert [call.args[0] for call in reads.await_args_list] == [TasksetRunControllerEntity]
+    # Nothing is read for the listing that failed. A new process reads the cycle record once when it starts,
+    # and the run that record names as behind, to take over its time.
+    assert [call.args[0] for call in reads.await_args_list] == [TasksetRunControllerEntity, TasksetRunEntity]
 
     monkeypatch.setattr(store, "list_all_members", list_members)
     report = await restarted.cycle()
@@ -4281,6 +4282,36 @@ async def test_workspace_reads_that_finish_in_time_are_kept_when_the_others_run_
 
     assert sorted(answered) == [f"space-{n}" for n in range(6)]  # each workspace read once
     assert record.behind == {f"id-space-{n}": {f"run-{n}": failing_since} for n in range(6)}
+
+
+async def test_a_restarted_controller_keeps_a_recorded_run_its_first_listing_misses(
+    entity_store, store, jobs, harbor_plan, monkeypatch
+):
+    """Run a is recorded as behind when the controller restarts. The new process's first listing of open runs
+    misses it, as a paged listing can. The run is still open and still behind: that cycle records nothing, and
+    when the run is listed again and its write fails again it has been behind since its first failure."""
+    harness = Harness(entity_store, store, jobs, config())
+    run = await harness.submit(harbor_plan, name="run-a")
+    await harness.cycle()
+    jobs.finish(task(run, 0), "active")
+    monkeypatch.setattr(store, "write_progress", AsyncMock(side_effect=RuntimeError("write failed")))
+    failing_since = harness.clock.now
+    await harness.cycle()
+    recorded = await store.find_controller()
+    assert recorded is not None and recorded.behind == {"id-default": {"run-a": failing_since}}
+
+    restarted = Harness(entity_store, store, jobs, config())
+    restarted.plans, restarted.clock.now = harness.plans, harness.clock.now
+    list_open_runs = store.list_open_runs
+    monkeypatch.setattr(store, "list_open_runs", AsyncMock(return_value=[]))  # the scan skipped it
+    await restarted.cycle()
+    unrecorded = await store.find_controller()
+    assert unrecorded is not None and unrecorded.db_version == recorded.db_version
+
+    monkeypatch.setattr(store, "list_open_runs", list_open_runs)
+    await restarted.cycle()
+    record = await store.find_controller()
+    assert record is not None and record.behind == {"id-default": {"run-a": failing_since}}
 
 
 async def test_a_restarted_controller_keeps_the_time_of_runs_the_last_record_could_not_name(

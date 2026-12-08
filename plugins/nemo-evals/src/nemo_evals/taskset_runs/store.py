@@ -617,6 +617,7 @@ class TasksetRunStore:
         finished_at: datetime,
         interval_seconds: float,
         behind: Mapping[tuple[str, str], datetime] | None = None,
+        workspaces: Mapping[str, str] | None = None,
     ) -> TasksetRunControllerEntity:
         """Record that a controller cycle finished: one versioned write of the cycle record, whatever ran in it.
 
@@ -631,6 +632,8 @@ class TasksetRunStore:
         """
         known = known or await self.find_controller()
         named, more_behind_since = _named_behind(behind or {})
+        # ``workspaces``: the name of each workspace ID in ``behind``, kept for the IDs the record names.
+        names = {workspace_id: name for workspace_id, name in (workspaces or {}).items() if workspace_id in named}
         if known is None:
             record = TasksetRunControllerEntity(
                 name=CONTROLLER_RECORD,
@@ -640,6 +643,7 @@ class TasksetRunStore:
                 interval_seconds=interval_seconds,
                 behind=named,
                 more_behind_since=more_behind_since,
+                behind_workspaces=names,
             )
             return await cast(EntityClientProtocol[TasksetRunControllerEntity], self.entity_client).create(record)
         fields = {
@@ -648,6 +652,7 @@ class TasksetRunStore:
             "interval_seconds": interval_seconds,
             "behind": named,
             "more_behind_since": more_behind_since,
+            "behind_workspaces": names,
         }
         client = cast(EntityUpdateClientProtocol[TasksetRunControllerEntity], self.entity_client)
         return await client.update(known.model_copy(update=fields))
