@@ -287,6 +287,13 @@ async def _put_pipeline_sentinels(
                 await pipeline.queue.put(_QUEUE_END)
 
 
+def _with_row_headers(default_headers: dict[str, str] | None, row_headers: Mapping[str, str]) -> dict[str, str]:
+    """Apply ``row_headers`` over ``default_headers``, matching header names case-insensitively."""
+    replaced = {name.lower() for name in row_headers}
+    kept = {name: value for name, value in (default_headers or {}).items() if name.lower() not in replaced}
+    return {**kept, **row_headers}
+
+
 async def _run_producer_workers(
     *,
     items: list[dict],
@@ -352,7 +359,9 @@ async def _run_producer_workers(
                                 agent_inference_fn=cast(AgentInferenceFn | None, inference_fn),
                                 client=cast(httpx.AsyncClient | None, client),
                                 default_headers=(
-                                    {**(default_headers or {}), **row_headers[idx]} if row_headers else default_headers
+                                    _with_row_headers(default_headers, row_headers[idx])
+                                    if row_headers
+                                    else default_headers
                                 ),
                             )
                         else:

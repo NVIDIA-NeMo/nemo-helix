@@ -428,7 +428,7 @@ class TestEvaluateBenchmarkOnline:
     async def test_row_headers_reach_each_agent_rows_request_over_the_defaults(
         self, mocker: MockerFixture, online_params: RunConfigOnlineModel
     ) -> None:
-        """Each agent row gets its own headers, merged over ``default_headers``."""
+        """Each agent row gets its own headers, replacing a default of the same name in any case."""
         rows = [{"prompt": "first"}, {"prompt": "second"}]
         sent: dict[str, dict[str, str]] = {}
 
@@ -447,7 +447,7 @@ class TestEvaluateBenchmarkOnline:
             target=_make_agent(),
             params=online_params,
             prompt_template="{{prompt}}",
-            default_headers={"X-Shared": "all", "X-Row": "default"},
+            default_headers={"X-Shared": "all", "X-ROW": "default"},
             row_headers=[{"X-Row": "1"}, {"X-Row": "2"}],
         )
 
