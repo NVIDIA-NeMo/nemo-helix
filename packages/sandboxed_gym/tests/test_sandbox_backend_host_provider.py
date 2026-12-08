@@ -200,6 +200,19 @@ async def test_a_host_that_exits_fails_readiness_with_its_output(
             await provider.wait_ready(handle, timeout_s=60)
 
 
+async def test_a_job_that_staged_nothing_starts_without_job_storage(
+    tmp_path: Path, backend: RecordingBackend, state_dir: Path
+) -> None:
+    """With no root_dir there is nothing to copy in, and the host runs the environment its image bundles."""
+    provider = SandboxBackendGymHostProvider(
+        backend="local-test", state_dir=str(state_dir), python=sys.executable, mailbox_wait_s=2.0
+    )
+    async with _running_host(provider, _spec(tmp_path)) as handle:
+        await provider.wait_ready(handle, timeout_s=60)
+
+    assert not (tmp_path / "in-sandbox" / "environment" / "nemo-environment.yaml").exists()
+
+
 async def test_sweeps_a_jobs_sandboxes_from_another_provider(
     tmp_path: Path, backend: RecordingBackend, state_dir: Path
 ) -> None:

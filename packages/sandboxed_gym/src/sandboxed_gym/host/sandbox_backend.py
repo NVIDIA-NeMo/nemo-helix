@@ -132,8 +132,8 @@ class SandboxBackendGymHostProvider:
         backend_options: Options for that backend. They shape sandboxes only: a backend reads its endpoint and
             credentials from operator config, never from options.
         root_dir: The local directory the job's storage is under. A mount's ``pvc_claim`` and ``sub_path``
-            become ``<root_dir>/<pvc_claim>/<sub_path>``, as in the Docker provider. Required when the host has
-            an environment or dataset to copy in.
+            become ``<root_dir>/<pvc_claim>/<sub_path>``, as in the Docker provider. Unset when the job staged
+            nothing, and then nothing is copied in.
         state_dir: Where the provider keeps its files in the sandbox: the mailbox's helper program, its
             request and response files, and the host's log. Must be writable.
         platform_egress: Use the platform's network rules for the host instead of its egress allowlist.
@@ -308,11 +308,11 @@ class SandboxBackendGymHostProvider:
         Other providers mount the job's storage volume. A backend can't, so the directory is read from the
         job's own copy of that storage (``<root_dir>/<pvc_claim>/<sub_path>``) and uploaded as an archive.
 
-        Raises:
-            ValueError: ``root_dir`` isn't set, so there's nowhere to copy from.
+        Without ``root_dir`` the job staged nothing, so there's nothing to copy. The host then runs the environment
+        its image bundles, and a job that needed a staged package fails at startup naming the missing manifest.
         """
         if self._root is None:
-            raise ValueError(f"the {PROVIDER_NAME} host provider needs root_dir to copy {mount.mount_path} in")
+            return
 
         source = self._root / mount.pvc_claim
         if mount.sub_path:
