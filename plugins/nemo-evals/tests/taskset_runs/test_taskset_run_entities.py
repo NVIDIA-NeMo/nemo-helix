@@ -17,11 +17,14 @@ from nemo_evals.taskset_runs.entities import (
     TasksetRunEntity,
     TasksetRunMemberEntity,
     TasksetRunPhase,
+    TasksetRunProgress,
     assert_member_transition,
     assert_run_transition,
 )
 from nemo_evals.taskset_runs.specs import TasksetRunPlan
+from nemo_evals.taskset_runs.trials import TrialCounts, TrialPhase
 from nemo_helix_plugin.client.types import RESPONSE_VALIDATION_CONTEXT
+from nemo_helix_plugin.jobs.schemas import HelixJobStatus
 from pydantic import ValidationError
 
 NOW = datetime(2026, 10, 5, tzinfo=timezone.utc)
@@ -96,10 +99,24 @@ def test_record_defaults_and_json_roundtrip() -> None:
     assert run.__entity_type__ == "taskset_run"
     assert run.phase is TasksetRunPhase.ACCEPTED
     assert run.result_state is ResultState.PENDING
-    assert run.idempotency_key is run.cancel_requested_at is run.error is None
+    assert run.idempotency_key is run.cancel_requested_at is run.error is run.progress is None
     run.idempotency_key = "key"
     run.cancel_requested_at = NOW
     run.error = "failure"
+    # The snapshot's dict keys are enums: they are stored as their strings and read back as enums.
+    run.progress = TasksetRunProgress(
+        tasks=4,
+        members={MemberPhase.REGISTERED: 2, MemberPhase.IMAGE_READY: 1, MemberPhase.SUCCEEDED: 1},
+        queued=1,
+        task_jobs={HelixJobStatus.ACTIVE: 1, HelixJobStatus.PENDING: 1},
+        trial_counts=TrialCounts(
+            total=4, phases={TrialPhase.SUCCEEDED: 1, TrialPhase.PENDING: 3}, rewarded=1, reward=0.5
+        ),
+        changed_at=NOW,
+    )
+    stored = json.loads(run.model_dump_json())["progress"]
+    assert stored["members"] == {"registered": 2, "image_ready": 1, "succeeded": 1}
+    assert stored["task_jobs"] == {"active": 1, "pending": 1}
     member = TasksetRunMemberEntity(
         name="task-7",
         workspace="default",

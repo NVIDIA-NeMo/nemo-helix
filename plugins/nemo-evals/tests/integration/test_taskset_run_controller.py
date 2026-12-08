@@ -39,7 +39,9 @@ import httpx
 import pytest
 from nemo_evals.taskset_runs.controller import NO_RETRY, JobsServiceRunJobs, on_behalf_of
 from nemo_evals.taskset_runs.entities import MemberPhase, ResultState, TasksetRunEntity, TasksetRunPhase
+from nemo_evals.taskset_runs.progress import progress_snapshot
 from nemo_evals.taskset_runs.store import TasksetRunStore
+from nemo_evals.taskset_runs.trials import TrialCounts, TrialPhase
 from nemo_helix_plugin.auth import AuthContext, RuntimePrincipal
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import PermissionDeniedError
@@ -265,6 +267,71 @@ async def _check_store_semantics(base_url: str, workspace: str) -> None:
         # The controller's cross-workspace scan sees both open runs.
         open_runs = {(open_run.workspace, open_run.name) for open_run in await store.list_open_runs()}
         assert {(workspace, run.name), (workspace, other.name)} <= open_runs
+
+        await _check_progress_snapshot(store, workspace)
+
+
+async def _check_progress_snapshot(store: TasksetRunStore, workspace: str) -> None:
+    """The progress snapshot against the real store: what the unit tests' deep-copying fake can't show."""
+    run = await store.entity_client.create(_run(workspace))
+    first = await store.create_member(run, 0, planned_trials=3)
+    assert first is not None and await store.create_member(run, 1, planned_trials=3) is not None
+    third = TrialCounts(total=3, phases={TrialPhase.SUCCEEDED: 1, TrialPhase.PENDING: 2}, rewarded=1, reward=1 / 3)
+    await store.update_member(
+        first, task_job=f"{run.name}-task-0", create_sent_at=datetime.now(UTC), trial_counts=third
+    )
+
+    # One versioned write stores it with the run.
+    now = datetime.now(UTC)
+    snapshot = progress_snapshot(await store.list_all_members(run), stored=None, now=now)
+    assert snapshot is not None and snapshot.trial_counts is not None
+    written = await store.write_progress(run, snapshot)
+    assert written.db_version == run.db_version + 1
+
+    # Read back through the store's JSON, the same members still count as unchanged: enum-keyed counts, a
+    # repeating-decimal reward and the timestamp all survive, so an idle run is never written again.
+    reread = await store.find(workspace, run.name)
+    assert reread is not None and reread.progress is not None
+    later = now + timedelta(minutes=5)
+    assert progress_snapshot(await store.list_all_members(run), stored=reread.progress, now=later) is reread.progress
+    assert await store.write_progress(reread, reread.progress) is reread
+    unchanged = await store.find(workspace, run.name)
+    assert unchanged is not None and unchanged.db_version == reread.db_version
+
+    # A snapshot write from a copy read before a cancel request is refused; the cancel and the snapshot stay.
+    await store.request_cancel(workspace, run.name, now=datetime.now(UTC))
+    with pytest.raises(NemoEntityConflictError):
+        await store.write_progress(reread, snapshot.model_copy(update={"queued": 0}))
+    kept = await store.find(workspace, run.name)
+    assert kept is not None and kept.cancel_requested_at is not None and kept.progress == reread.progress
+
+    # The start write carries a snapshot, and a terminal phase commits with the final one, each in one write.
+    queued = snapshot.model_copy(update={"queued": 2, "changed_at": later})
+    started = await store.start(kept, now=datetime.now(UTC), progress=queued)
+    assert (started.db_version, started.progress) == (kept.db_version + 1, queued)
+    final = snapshot.model_copy(update={"queued": 0, "changed_at": later})
+    ended = await store.set_state(
+        started, phase=TasksetRunPhase.CANCELLED, result_state=ResultState.NONE, progress=final
+    )
+    assert ended.db_version == started.db_version + 1
+    stored = await store.find(workspace, run.name)
+    # Against ``final`` itself, not what the write returned: the store must have replaced the queued snapshot.
+    assert stored is not None and (stored.phase, stored.progress) == (TasksetRunPhase.CANCELLED, final)
+    assert await store.write_progress(stored, snapshot) is stored  # an ended run is never rewritten
+
+    # A run whose final counts could not be taken ends without its snapshot: the real store must drop the
+    # field in that write, not keep the stored value for a null.
+    other = await store.write_progress(await store.entity_client.create(_run(workspace)), snapshot)
+    uncounted = await store.set_state(
+        other,
+        phase=TasksetRunPhase.FAILED,
+        result_state=ResultState.NONE,
+        error="no task succeeded",
+        clear_progress=True,
+    )
+    assert uncounted.db_version == other.db_version + 1
+    reread = await store.find(workspace, other.name)
+    assert reread is not None and (reread.phase, reread.progress) == (TasksetRunPhase.FAILED, None)
 
 
 @requires_auth_off_platform

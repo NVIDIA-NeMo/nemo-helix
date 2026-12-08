@@ -3,9 +3,11 @@
 
 """``build_progress``: a run's progress counted from its members."""
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 from nemo_evals.taskset_runs.entities import MemberPhase, TasksetRunMemberEntity
-from nemo_evals.taskset_runs.progress import build_progress
+from nemo_evals.taskset_runs.progress import build_progress, progress_snapshot
 from nemo_evals.taskset_runs.trials import TrialCounts, TrialPhase
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
 
@@ -63,6 +65,7 @@ def test_task_jobs_count_registered_members_by_job_status():
         "queued": 1,
         "task_jobs": {"active": 2, "pending": 1},
         "trial_counts": None,
+        "changed_at": None,
     }
 
 
@@ -99,4 +102,33 @@ def test_no_members_counts_nothing():
         "queued": 0,
         "task_jobs": {},
         "trial_counts": None,
+        "changed_at": None,
     }
+
+
+NOW = datetime(2026, 12, 3, 12, tzinfo=timezone.utc)
+
+
+def test_a_snapshot_of_no_members_is_none():
+    assert progress_snapshot([], stored=None, now=NOW) is None
+
+
+def test_a_snapshot_is_stamped_when_its_counts_change_and_kept_while_they_dont():
+    members = [
+        member(0, MemberPhase.IMAGE_READY, trial_counts=_counted(3, 0.1)),
+        member(1, MemberPhase.REGISTERED, job=True, job_status=HelixJobStatus.ACTIVE, trial_counts=_counted(7, 0.7)),
+    ]
+    first = progress_snapshot(members, stored=None, now=NOW)
+    assert first == build_progress(members).model_copy(update={"changed_at": NOW})
+
+    later = NOW + timedelta(minutes=5)
+    assert progress_snapshot(members, stored=first, now=later) is first  # same counts: the stored one, unstamped
+    # As the Entity Store hands it back: through JSON, its timestamp read back naive or aware.
+    for stamp in (NOW, NOW.replace(tzinfo=None)):
+        assert first is not None
+        read_back = type(first).model_validate_json(first.model_copy(update={"changed_at": stamp}).model_dump_json())
+        assert progress_snapshot(members, stored=read_back, now=later) is read_back
+
+    members[0] = member(0, MemberPhase.REGISTERED, job=True, trial_counts=_counted(3, 0.1))
+    changed = progress_snapshot(members, stored=first, now=later)
+    assert changed is not None and changed.changed_at == later and changed.members == {MemberPhase.REGISTERED: 2}
