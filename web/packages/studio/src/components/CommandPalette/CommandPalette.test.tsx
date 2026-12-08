@@ -4,10 +4,12 @@
 import { agentsListAgents } from '@nemo/sdk/generated/agents/agents';
 import { modelsListModels } from '@nemo/sdk/generated/platform/models';
 import { CommandPaletteRoot } from '@studio/components/CommandPalette';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { getAgentDetailRoute } from '@studio/routes/utils';
 import { LOCATION_DISPLAY_TEST_ID } from '@studio/tests/util/constants';
 import { LocationDisplay } from '@studio/tests/util/LocationDisplay';
 import { fireEvent, renderRoute, screen, waitFor, within } from '@studio/tests/util/render';
+import type { FC } from 'react';
 
 vi.mock('@nemo/sdk/generated/agents/agents', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@nemo/sdk/generated/agents/agents')>()),
@@ -27,11 +29,20 @@ vi.mock('@nemo/sdk/generated/platform/jobs', async (importOriginal) => ({
 }));
 
 const WORKSPACE = 'test-workspace';
+const pageAction = vi.fn();
+
+const Page: FC = () => {
+  usePageCommands([
+    { id: 'thing', title: 'Rebuild the thing', shortcut: ['x'], perform: pageAction },
+    { id: 'hidden', title: 'Not offered', enabled: false, perform: pageAction },
+  ]);
+  return <LocationDisplay />;
+};
 
 const renderPalette = ({ workspaceNav = true } = {}) => {
   const element = (
     <CommandPaletteRoot workspaceNav={workspaceNav}>
-      <LocationDisplay />
+      <Page />
     </CommandPaletteRoot>
   );
   return renderRoute(element, {
@@ -56,7 +67,19 @@ const location = () => screen.getByTestId(LOCATION_DISPLAY_TEST_ID).textContent;
 describe('CommandPalette', () => {
   beforeEach(() => {
     window.localStorage.clear();
+    pageAction.mockClear();
     vi.mocked(agentsListAgents).mockReset();
+  });
+
+  it('lists page actions under Current page, skipping disabled ones', async () => {
+    renderPalette();
+    await openPalette();
+    const section = await screen.findByRole('group', { name: 'Current page' });
+    expect(within(section).getByRole('option', { name: /Rebuild the thing/ })).toBeVisible();
+    expect(screen.queryByRole('option', { name: /Not offered/ })).not.toBeInTheDocument();
+    fireEvent.click(within(section).getByRole('option', { name: /Rebuild the thing/ }));
+    expect(pageAction).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByRole('combobox')).not.toBeInTheDocument());
   });
 
   it('does not call any API while filtering commands', async () => {
