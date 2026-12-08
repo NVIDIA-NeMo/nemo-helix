@@ -123,7 +123,7 @@ Full template:
 | `lora.use_triton` | `true` | Use the optimized Triton LoRA kernel |
 | `max_seq_length` | `2048` | Token cap. Longer rows are truncated. For a vision-language model each image's tokens count toward it, so it must exceed the tokens one image uses plus the text in each row. Lower it if the run OOMs |
 | `processor_arguments` | `null` | Keyword arguments passed as-is to the vision-language processor, set in the spec file. Use it to bound image size: each processor reads its own keys (Qwen3-VL `size` as `{longest_edge, shortest_edge}` pixel areas; Nemotron 3.5 Super VL `min_num_patches` and `max_num_patches`). Each key must be one the model's processor config sets (`vision_processor_keys` in the model spec), plus `use_fast`; an unknown key is rejected. A model whose spec records no `vision_processor_keys` is not checked, so a misspelled key is silently ignored there |
-| `precision` | `null` | `bf16` \| `fp16` \| `fp32` \| `fp8`; null auto-detects from the checkpoint. Exception: full-weight distillation with `Adam`/`AdamW` keeps the student in fp32, because those optimizers hold no separate fp32 copy of the weights. Set `precision` to override |
+| `precision` | `null` | `bf16` \| `fp16` \| `fp32` \| `fp8`; null loads weights in the checkpoint's format (usually bf16) and trains them in it, for every training type, distillation included, as Automodel does. With `Adam`/`AdamW`, bf16 weights mean bf16 updates and Adam state, so very small updates are rounded away. For long full-weight runs with a small learning rate, set `fp32` to keep them; it roughly doubles weight, gradient and optimizer memory. Compute stays bf16 on any GPU count |
 | `attn_implementation` | `sdpa` | `sdpa` (PyTorch native) \| `flash_attention_2` \| `eager` |
 | `tokenizer_backend` | `null` | **Leave unset** unless the tokenizer fails to load. See **Tokenizer backend** below |
 | `mask_generation_prompt` | `false` | Chat (messages) data only. `true` stops training on the role header and empty `<think></think>` the chat template writes before each reply. See below |
@@ -230,7 +230,7 @@ Example: 1 node, 2 GPUs, TP=1 → DP=2 → GBS must be a multiple of `2 × micro
 
 ### Full-weight jobs on bf16 checkpoints
 
-A bf16 weight rounds away any update smaller than about 0.2–0.4% of its value. Adam moves each weight by about the learning rate per step, so for typical weights (0.01–0.05) learning rates under about `1e-4` lose part or all of every update, and training stalls. This hits every job that trains the model's own weights (`finetuning_type: "all_weights"`, including `partial_sft` and `partial_distillation`) while they are stored in bf16 (`training.precision` null on a bf16 checkpoint, or `"bf16"`):
+A bf16 weight rounds away any update smaller than about 0.2–0.4% of its value. Adam moves each weight by about the learning rate per step, so for typical weights (0.01–0.05) learning rates under about `1e-4` lose part or all of every update, and training stalls. This hits every job that trains the model's own weights (`finetuning_type: "all_weights"`, including `partial_sft` and `partial_distillation`) while they are loaded and trained in bf16 (`training.precision` null on a bf16 checkpoint, or `"bf16"`):
 
 | Job | Default LR | `auto` optimizer | Keeps small updates? | Set in the job JSON |
 |-----|------------|------------------|----------------------|---------------------|

@@ -90,7 +90,7 @@ When to set `training.tokenizer_backend`:
 
 </Note>
 
-When a full-weight distillation job leaves `training.precision` unset and uses `Adam` or `AdamW`, the student is stored in fp32. Those optimizers keep no separate fp32 copy of the weights, so bf16 storage would make every update bf16.
+Customizer loads weights for training the way Automodel does: when `training.precision` is unset, every training type, distillation included, loads the weights in the checkpoint's own format, usually bf16, and trains them in that format. `Adam` and `AdamW` update each weight in the format it was loaded in and keep their running averages in that format too, so with bf16 weights an update too small for bf16 to represent is rounded away. This matters most in long full-weight runs with a small learning rate. To keep those updates, set `training.precision` to `fp32`: the weights are then loaded in fp32, and they, their gradients and Adam state stay fp32 during training, which roughly doubles their memory; training checkpoints are also written in fp32. The forward and backward passes still compute in bf16, on one GPU or many. For the trade-offs, see Automodel's [mixed-precision training guide](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.7.0/docs/guides/mixed-precision-training.mdx).
 
 LoRA parameters (`training.lora`):
 
@@ -148,7 +148,7 @@ From Python, use `customization.automodel.merge_jobs.create(spec={...}, workspac
 
 A bf16 weight keeps 8 significant bits, so an update smaller than about 0.2% to 0.4% of the weight's value is rounded away. Adam moves each weight by about the learning rate per step, so for typical weights of 0.01 to 0.05, learning rates under about `1e-4` lose part or all of every update, and more as the schedule decays. Training then stalls: the loss flattens early and the tuned model barely differs from the base.
 
-This applies to every job that trains the model's own weights (`finetuning_type: all_weights`, including `partial_sft` and `partial_distillation`) while they are stored in bf16: `training.precision` unset on a bf16 checkpoint, or set to `bf16`. Every default learning rate for these jobs is under the threshold:
+This applies to every job that trains the model's own weights (`finetuning_type: all_weights`, including `partial_sft` and `partial_distillation`) while they are loaded and trained in bf16: `training.precision` unset on a bf16 checkpoint, or set to `bf16`. Every default learning rate for these jobs is under the threshold:
 
 | Job | Default learning rate | Default optimizer (`auto`) | Keeps small updates by default? | What to set |
 |-----|-----------------------|----------------------------|---------------------------------|-------------|
@@ -170,7 +170,7 @@ To keep the updates, set the job's optimizer to FusedAdam with fp32 master weigh
 - Write `"optimizer": "FusedAdam"` for retrieval recipes too. `auto` already picks FusedAdam there, but a job that sets `fused_adam` with `optimizer` left at `auto` is rejected.
 - FusedAdam applies weight decay the AdamW way (`adam_w_mode: true`). The torch Adam that `auto` picks for SFT adds weight decay to the gradient instead; set `adam_w_mode` to `false` to keep that behavior.
 
-The alternative is `training.precision: fp32`: weights, gradients and Adam state are stored in fp32, and training checkpoints are written in fp32. Don't combine it with `fused_adam`: the weights are already fp32, so master weights only add a second fp32 copy, and `store_param_remainders` is rejected.
+The alternative is `training.precision: fp32`: the weights are loaded in fp32, and they, their gradients and Adam state stay fp32 during training; training checkpoints are also written in fp32. Don't combine it with `fused_adam`: the weights are already fp32, so master weights only add a second fp32 copy, and `store_param_remainders` is rejected.
 
 Approximate memory per trained weight, for the weight, its gradient and the optimizer state:
 
