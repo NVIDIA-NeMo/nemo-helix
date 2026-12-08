@@ -49,6 +49,7 @@ class PreviewProgress:
         self._last_sent_at = self._started_at
         self._stage: str | None = None
         self._model_calls_completed = 0
+        self._unreported_model_label: str | None = None
         self._lock = threading.Lock()
 
     def record_sent(self, frame: BaseModel) -> ProgressFrame | None:
@@ -69,29 +70,40 @@ class PreviewProgress:
         self._stage = stage
         return self._frame(event="stage_changed", model=None, message=stage)
 
-    def model_call_finished(self, model_alias: str) -> ProgressFrame:
+    def model_call_finished(self, model_alias: str) -> None:
         with self._lock:
             self._model_calls_completed += 1
-            label = self._model_labels.get(model_alias, model_alias)
-            return self._frame(
-                event="model_call_finished",
-                model=label,
-                message=f"Model call {self._model_calls_completed} finished ({label}).",
-            )
+            self._unreported_model_label = self._model_labels.get(model_alias, model_alias)
 
-    def idle_frame(self) -> ProgressFrame | None:
+    def unreported_model_call_frame(self) -> ProgressFrame | None:
         with self._lock:
+            return self._take_model_call_frame()
+
+    def next_frame(self) -> ProgressFrame | None:
+        with self._lock:
+            model_call_frame = self._take_model_call_frame()
+            if model_call_frame is not None:
+                return model_call_frame
             if self._clock() - self._last_sent_at < PROGRESS_IDLE_SECONDS:
                 return None
-            models = ", ".join(sorted(set(self._model_labels.values()))) or "the model"
-            return self._frame(
-                event="waiting",
-                model=None,
-                message=(
-                    f"Waiting for a response from {models}. "
-                    f"{self._model_calls_completed} model call(s) finished so far."
-                ),
-            )
+            return self._frame(event="waiting", model=None, message=self._waiting_message())
+
+    def _take_model_call_frame(self) -> ProgressFrame | None:
+        label = self._unreported_model_label
+        if label is None:
+            return None
+        self._unreported_model_label = None
+        return self._frame(
+            event="model_call_finished",
+            model=label,
+            message=f"Model call {self._model_calls_completed} finished ({label}).",
+        )
+
+    def _waiting_message(self) -> str:
+        if self._stage is None or self._stage == PREPARING_MODELS_STAGE:
+            return "Still preparing models."
+        models = ", ".join(sorted(set(self._model_labels.values()))) or "the model"
+        return f"Waiting for a response from {models}. {self._model_calls_completed} model call(s) finished so far."
 
     def _frame(self, *, event: ProgressEvent, model: str | None, message: str) -> ProgressFrame:
         return ProgressFrame(

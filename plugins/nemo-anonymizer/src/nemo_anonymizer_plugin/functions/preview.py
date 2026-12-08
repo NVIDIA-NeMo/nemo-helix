@@ -14,6 +14,7 @@ from typing import Annotated, Any, ClassVar, Literal, TypeAlias
 import anyio
 import anyio.from_thread
 import anyio.to_thread
+import data_designer.config as dd
 from anyio.lowlevel import current_token
 from fastapi import HTTPException, status
 from nemo_anonymizer_plugin.app.context import (
@@ -34,7 +35,11 @@ from nemo_anonymizer_plugin.app.model_configs import (
     build_model_configs_yaml,
     validate_selected_models_have_model_configs,
 )
-from nemo_anonymizer_plugin.app.model_preflight import describe_unreachable_models, find_unreachable_models
+from nemo_anonymizer_plugin.app.model_preflight import (
+    check_models,
+    describe_slow_models,
+    describe_unreachable_models,
+)
 from nemo_anonymizer_plugin.app.task_config import PreviewRequest
 from nemo_anonymizer_plugin.config import get_config
 from nemo_helix_plugin.client.client import AsyncNemoClient
@@ -44,6 +49,8 @@ from nemo_helix_plugin.functions.frames import Done, Error, FrameModel, Heartbea
 from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
+
+PREVIEW_MODEL_TIMEOUT_SECONDS = 180
 
 LogLevel = Literal["debug", "info", "warning", "error"]
 
@@ -143,7 +150,7 @@ class PreviewFunction(NemoFunction[PreviewSpec]):
             model_configs=spec.model_configs,
             selected_models=spec.selected_models,
         )
-        model_configs = require_model_configs_for_execution(spec.model_configs)
+        model_configs = _with_preview_timeout(require_model_configs_for_execution(spec.model_configs))
 
         anon_ctx = create_anonymizer_context(async_sdk, ctx.workspace)
         dd_providers = await anon_ctx.make_model_providers(model_configs)
@@ -154,12 +161,14 @@ class PreviewFunction(NemoFunction[PreviewSpec]):
 
         if dd_providers:
             yield LogFrame(level="info", message="Checking that the model providers respond.")
-            unreachable = await find_unreachable_models(model_configs, dd_providers)
-            if unreachable:
-                failure_message = describe_unreachable_models(unreachable)
+            model_check = await check_models(model_configs, dd_providers)
+            if model_check.unreachable:
+                failure_message = describe_unreachable_models(model_check.unreachable)
                 yield LogFrame(level="error", message=failure_message)
                 yield Error(message=failure_message, details={"type": "ModelProviderUnreachable"})
                 return
+            if model_check.slow:
+                yield LogFrame(level="warning", message=describe_slow_models(model_check.slow))
 
         use_in_process_detector = not caller_supplied_entity_detector(spec.selected_models)
         if use_in_process_detector:
@@ -212,18 +221,15 @@ class PreviewFunction(NemoFunction[PreviewSpec]):
                 {config.alias: f"{config.model} ({config.provider})" for config in model_configs},
             )
 
-            def report_model_call(model_alias: str) -> None:
-                send_from_thread(progress.model_call_finished(model_alias))
-
             attach_preview_handler()
             attach_model_call_listener()
             callback_token = request_callback_cvar.set(send_from_thread)
-            model_call_token = request_model_call_cvar.set(report_model_call)
+            model_call_token = request_model_call_cvar.set(progress.model_call_finished)
 
-            async def _report_while_idle() -> None:
+            async def _report_progress() -> None:
                 while True:
                     await anyio.sleep(PROGRESS_POLL_SECONDS)
-                    frame = progress.idle_frame()
+                    frame = progress.next_frame()
                     if frame is None:
                         continue
                     try:
@@ -264,7 +270,7 @@ class PreviewFunction(NemoFunction[PreviewSpec]):
                 yield progress.enter_stage(PREPARING_MODELS_STAGE)
                 async with anyio.create_task_group() as tg:
                     tg.start_soon(_worker)
-                    tg.start_soon(_report_while_idle)
+                    tg.start_soon(_report_progress)
                     async with receive_stream:
                         async for frame in receive_stream:
                             stage_frame = progress.record_sent(frame)
@@ -274,11 +280,29 @@ class PreviewFunction(NemoFunction[PreviewSpec]):
                             if stage_frame is not None:
                                 yield stage_frame
                     tg.cancel_scope.cancel()
+                final_model_call = progress.unreported_model_call_frame()
+                if final_model_call is not None:
+                    yield final_model_call
                 if not completed_with_error:
                     yield Done()
             finally:
                 request_model_call_cvar.reset(model_call_token)
                 request_callback_cvar.reset(callback_token)
+
+
+def _with_preview_timeout(model_configs: list[dd.ModelConfig]) -> list[dd.ModelConfig]:
+    return [
+        config
+        if config.inference_parameters.timeout is not None
+        else config.model_copy(
+            update={
+                "inference_parameters": config.inference_parameters.model_copy(
+                    update={"timeout": PREVIEW_MODEL_TIMEOUT_SECONDS}
+                )
+            }
+        )
+        for config in model_configs
+    ]
 
 
 def _validate_and_get_num_records(requested_num_records: int | None) -> int:

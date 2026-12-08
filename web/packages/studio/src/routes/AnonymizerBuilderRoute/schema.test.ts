@@ -6,7 +6,6 @@ import {
   DETECTION_ROLES,
   DETECTOR_ROLE,
   MAX_PREVIEW_ROWS,
-  PREVIEW_MODEL_TIMEOUT_SECONDS,
   REPLACE_ROLE,
   REWRITE_ROLES,
   ROLE_LABELS,
@@ -297,11 +296,11 @@ describe('buildAnonymizerJobRequest', () => {
 });
 
 describe('buildAnonymizerPreviewRequest', () => {
-  it('uses the shorter preview timeout for every model', () => {
+  it('leaves the default model timeout to the preview service', () => {
     const req = buildAnonymizerPreviewRequest(form({ strategy: 'rewrite' }));
     const timeouts = req.model_configs?.map((config) => config.inference_parameters?.timeout);
     expect(timeouts?.length).toBeGreaterThan(0);
-    expect(new Set(timeouts)).toEqual(new Set([PREVIEW_MODEL_TIMEOUT_SECONDS]));
+    expect(new Set(timeouts)).toEqual(new Set([undefined]));
   });
 
   it('keeps a timeout the user set on a role', () => {

@@ -21,7 +21,7 @@ from nemo_anonymizer_plugin.app import context as context_module
 from nemo_anonymizer_plugin.app.errors import AnonymizerInvalidConfigError
 from nemo_anonymizer_plugin.app.input import AnonymizerInputSpec
 from nemo_anonymizer_plugin.app.model_configs import SelectedModelsOverrides
-from nemo_anonymizer_plugin.app.model_preflight import UnreachableModel
+from nemo_anonymizer_plugin.app.model_preflight import ModelCheckResult, ModelIssue
 from nemo_anonymizer_plugin.functions import _preview_progress as progress_module
 from nemo_anonymizer_plugin.functions import _preview_worker as worker_module
 from nemo_anonymizer_plugin.functions import preview as preview_module
@@ -330,9 +330,11 @@ async def test_preview_function_fails_fast_when_model_provider_is_unreachable(
     _stub_preview_dependencies(monkeypatch, providers=[DDModelProvider(name="provider", endpoint="http://gateway/v1")])
     monkeypatch.setattr(
         preview_module,
-        "find_unreachable_models",
+        "check_models",
         AsyncMock(
-            return_value=[UnreachableModel(model="test/model", provider="provider", reason="the connection failed")]
+            return_value=ModelCheckResult(
+                unreachable=[ModelIssue(model="test/model", provider="provider", reason="the connection failed")]
+            )
         ),
     )
     monkeypatch.setattr(worker_module, "_make_preview", _must_not_run_worker)
@@ -343,6 +345,30 @@ async def test_preview_function_fails_fast_when_model_provider_is_unreachable(
     error_frame = frames[-1].model_dump()
     assert error_frame["details"]["type"] == "ModelProviderUnreachable"
     assert "'provider'" in error_frame["message"]
+
+
+@pytest.mark.asyncio
+async def test_preview_function_warns_and_continues_when_model_is_slow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_preview_dependencies(monkeypatch, providers=[DDModelProvider(name="provider", endpoint="http://gateway/v1")])
+    monkeypatch.setattr(
+        preview_module,
+        "check_models",
+        AsyncMock(
+            return_value=ModelCheckResult(
+                slow=[ModelIssue(model="test/model", provider="provider", reason="no response within 30 seconds")]
+            )
+        ),
+    )
+    monkeypatch.setattr(worker_module, "_make_preview", lambda *args, **kwargs: None)
+
+    frames = await _collect(_preview_spec())
+
+    warnings = [frame for frame in frames if isinstance(frame, LogFrame) and frame.level == "warning"]
+    assert len(warnings) == 1
+    assert "'test/model'" in warnings[0].message
+    assert frames[-1].model_dump()["kind"] == "done"
 
 
 @pytest.mark.asyncio
@@ -386,6 +412,42 @@ async def test_preview_function_sends_waiting_frame_while_idle(
     assert waiting
     assert waiting[0].stage == "Running entity detection"
     assert frames[-1].model_dump()["kind"] == "done"
+
+
+@pytest.mark.asyncio
+async def test_preview_function_defaults_model_timeout_but_keeps_caller_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: list[dd.ModelConfig] = []
+    build_yaml = preview_module.build_model_configs_yaml
+
+    def capture_yaml(*, model_configs: list[dd.ModelConfig], selected_models: SelectedModelsOverrides | None) -> str:
+        captured.extend(model_configs)
+        return build_yaml(model_configs=model_configs, selected_models=selected_models)
+
+    _stub_preview_dependencies(monkeypatch, providers=None)
+    monkeypatch.setattr(preview_module, "build_model_configs_yaml", capture_yaml)
+    monkeypatch.setattr(worker_module, "_make_preview", lambda *args, **kwargs: None)
+    spec = _preview_spec().model_copy(
+        update={
+            "model_configs": [
+                dd.ModelConfig(alias="detector", model="test/model", provider="provider"),
+                dd.ModelConfig.model_validate(
+                    {
+                        "alias": "validator",
+                        "model": "test/model",
+                        "provider": "provider",
+                        "inference_parameters": {"timeout": 600},
+                    }
+                ),
+            ]
+        }
+    )
+
+    await _collect(spec)
+
+    timeouts = {config.alias: config.inference_parameters.timeout for config in captured}
+    assert timeouts == {"detector": preview_module.PREVIEW_MODEL_TIMEOUT_SECONDS, "validator": 600}
 
 
 def _must_not_run_worker(*args: object, **kwargs: object) -> None:

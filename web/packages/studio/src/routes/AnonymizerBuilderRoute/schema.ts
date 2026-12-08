@@ -24,7 +24,6 @@ import {
   DEFAULT_MODEL_MAX_TOKENS,
   DEFAULT_MODEL_TEMPERATURE,
   DEFAULT_MODEL_TIMEOUT_SECONDS,
-  PREVIEW_MODEL_TIMEOUT_SECONDS,
   DEFAULT_MODEL_TOP_P,
   DEFAULT_PREVIEW_ROWS,
   MAX_PREVIEW_ROWS,
@@ -237,17 +236,18 @@ const buildDetectConfig = (
 const buildRoleParams = (
   role: string,
   overrides: Partial<InferenceParams> = {},
-  timeout: number = DEFAULT_MODEL_TIMEOUT_SECONDS
+  includeDefaultTimeout = true
 ): Record<string, unknown> => {
+  const defaultTimeout = includeDefaultTimeout ? { timeout: DEFAULT_MODEL_TIMEOUT_SECONDS } : {};
   if (!supportsSamplingParams(role)) {
     const kept = Object.entries(overrides).filter(
       ([key]) => !INFERENCE_PARAMETER_FIELDS.includes(key as InferenceParameterField)
     );
-    return { timeout, ...Object.fromEntries(kept) };
+    return { ...defaultTimeout, ...Object.fromEntries(kept) };
   }
 
   return {
-    timeout,
+    ...defaultTimeout,
     max_tokens: DEFAULT_MODEL_MAX_TOKENS,
     temperature: DEFAULT_MODEL_TEMPERATURE,
     top_p: DEFAULT_MODEL_TOP_P,
@@ -258,7 +258,7 @@ const buildRoleParams = (
 export const buildAnonymizerJobRequest = (
   form: AnonymizerFormData,
   defaultEntityLabels: string[] = [],
-  modelTimeoutSeconds: number = DEFAULT_MODEL_TIMEOUT_SECONDS
+  { includeDefaultModelTimeout = true }: { includeDefaultModelTimeout?: boolean } = {}
 ): RunJobRequest => {
   const config: AnonymizerConfig =
     form.strategy === STRATEGY_REWRITE
@@ -283,7 +283,7 @@ export const buildAnonymizerJobRequest = (
     const roleModel = form.roleModels[role];
     const model = roleModel?.model.trim() ?? '';
     const provider = roleModel?.provider.trim() ?? '';
-    const params = buildRoleParams(role, roleModel?.params, modelTimeoutSeconds);
+    const params = buildRoleParams(role, roleModel?.params, includeDefaultModelTimeout);
     const key = `${provider}::${model}::${JSON.stringify(params)}`;
     let alias = aliasByModel.get(key);
     if (!alias) {
@@ -331,6 +331,6 @@ export const buildAnonymizerPreviewRequest = (
   form: AnonymizerFormData,
   defaultEntityLabels: string[] = []
 ): PreviewRequest => ({
-  ...buildAnonymizerJobRequest(form, defaultEntityLabels, PREVIEW_MODEL_TIMEOUT_SECONDS).spec,
+  ...buildAnonymizerJobRequest(form, defaultEntityLabels, { includeDefaultModelTimeout: false }).spec,
   num_records: form.previewRows,
 });

@@ -6,9 +6,13 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 
-from data_designer.engine.models.errors import ModelGenerationValidationFailureError
-from data_designer.engine.models.utils import FormattedLLMErrorMessage
+from data_designer.engine.models.errors import (
+    GenerationValidationFailureError,
+    ModelGenerationValidationFailureError,
+)
+from data_designer.engine.models.utils import FormattedLLMErrorMessage, GenerationTruncationReason
 
 _MODEL_NAME = re.compile(r"from '([^']+)'")
 _INTERNAL_COLUMN = re.compile(r" while running generation for column '_[^']*'")
@@ -22,12 +26,13 @@ def describe_workflow_error(exc: BaseException) -> str:
 
     model = _model_name(formatted.cause)
     if isinstance(source, ModelGenerationValidationFailureError):
-        if "reached max_tokens" in formatted.solution:
+        truncation_reason = _truncation_reason(source)
+        if truncation_reason == GenerationTruncationReason.MAX_TOKENS:
             return (
                 f"{model} stopped before finishing its answer because it hit its max tokens limit, "
                 "so its output couldn't be read. Raise max tokens for this model and try again."
             )
-        if "context window was exhausted" in formatted.solution:
+        if truncation_reason == GenerationTruncationReason.MODEL_CONTEXT_WINDOW_EXCEEDED:
             return (
                 f"{model} ran out of context window before finishing its answer, so its output couldn't be read. "
                 "Use fewer or shorter records, or a model with a larger context window."
@@ -46,14 +51,26 @@ def describe_workflow_error(exc: BaseException) -> str:
 def _find_formatted_llm_error(
     exc: BaseException,
 ) -> tuple[FormattedLLMErrorMessage | None, BaseException | None]:
+    for current in _exception_chain(exc):
+        if current.args and isinstance(current.args[0], FormattedLLMErrorMessage):
+            return current.args[0], current
+    return None, None
+
+
+def _truncation_reason(exc: BaseException) -> GenerationTruncationReason | None:
+    for current in _exception_chain(exc):
+        if isinstance(current, GenerationValidationFailureError):
+            return current.truncation_reason
+    return None
+
+
+def _exception_chain(exc: BaseException) -> Iterator[BaseException]:
     current: BaseException | None = exc
     seen: set[int] = set()
     while current is not None and id(current) not in seen:
         seen.add(id(current))
-        if current.args and isinstance(current.args[0], FormattedLLMErrorMessage):
-            return current.args[0], current
+        yield current
         current = current.__cause__ or current.__context__
-    return None, None
 
 
 def _model_name(cause: str) -> str:

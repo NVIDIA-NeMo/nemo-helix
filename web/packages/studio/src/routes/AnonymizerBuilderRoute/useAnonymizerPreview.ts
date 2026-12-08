@@ -100,13 +100,15 @@ export const useAnonymizerPreview = ({
           break;
         case 'progress':
           startTransition(() => {
-            if (!isCurrent()) return;
+            if (!isCurrent()) {
+              return;
+            }
             if (frame.stage) {
               setStage(frame.stage);
             }
-            if (frame.event !== ProgressFrameEvent.stage_changed) {
-              setProgressMessage(frame.message);
-            }
+            setProgressMessage(
+              frame.event === ProgressFrameEvent.stage_changed ? undefined : frame.message
+            );
             if (frame.event === ProgressFrameEvent.model_call_finished) {
               setLastActivityAt(new Date());
             }
@@ -115,6 +117,7 @@ export const useAnonymizerPreview = ({
         case 'model_download':
           setIsDownloadingModel(frame.status === 'started');
           setDownloadMessage(frame.status === 'started' ? frame.message : undefined);
+          setLastActivityAt(new Date());
           break;
         case 'trace_dataset':
           setResult((prev) => ({

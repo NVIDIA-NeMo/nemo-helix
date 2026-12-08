@@ -86,7 +86,9 @@ export const parsePreviewFrame = (line: string): PreviewFrame | undefined => {
     }
     case 'progress': {
       const { event, message } = frame;
-      if (!PROGRESS_EVENTS.includes(String(event))) return undefined;
+      if (!PROGRESS_EVENTS.includes(String(event))) {
+        return undefined;
+      }
       return {
         kind,
         event: event as ProgressFrame['event'],

@@ -25,7 +25,7 @@ def test_no_idle_frame_before_threshold() -> None:
 
     clock.now += PROGRESS_IDLE_SECONDS - 1
 
-    assert progress.idle_frame() is None
+    assert progress.next_frame() is None
 
 
 def test_idle_frame_reports_stage_elapsed_and_models() -> None:
@@ -36,7 +36,7 @@ def test_idle_frame_reports_stage_elapsed_and_models() -> None:
     progress.record_sent(LogFrame(level="debug", message="prompting model"))
 
     clock.now += PROGRESS_IDLE_SECONDS
-    frame = progress.idle_frame()
+    frame = progress.next_frame()
 
     assert frame is not None
     assert frame.event == "waiting"
@@ -50,25 +50,36 @@ def test_sending_a_frame_resets_idle_timer() -> None:
     clock = FakeClock()
     progress = _progress(clock)
     clock.now += PROGRESS_IDLE_SECONDS
-    idle = progress.idle_frame()
+    idle = progress.next_frame()
     assert idle is not None
 
     progress.record_sent(idle)
 
-    assert progress.idle_frame() is None
+    assert progress.next_frame() is None
 
 
-def test_model_call_finished_counts_calls_and_names_model() -> None:
-    clock = FakeClock()
-    progress = _progress(clock)
+def test_finished_model_calls_are_reported_once_on_next_poll() -> None:
+    progress = _progress(FakeClock())
 
     progress.model_call_finished("model-1")
-    frame = progress.model_call_finished("unknown-alias")
+    progress.model_call_finished("unknown-alias")
+    frame = progress.next_frame()
 
+    assert frame is not None
     assert frame.event == "model_call_finished"
     assert frame.model_calls_completed == 2
     assert frame.model == "unknown-alias"
-    assert progress.model_call_finished("model-1").model == "nvidia/lightning (nvidia-build)"
+    assert progress.next_frame() is None
+
+
+def test_finished_model_call_uses_configured_label() -> None:
+    progress = _progress(FakeClock())
+
+    progress.model_call_finished("model-1")
+    frame = progress.next_frame()
+
+    assert frame is not None
+    assert frame.model == "nvidia/lightning (nvidia-build)"
 
 
 def test_stage_comes_from_running_lines_only() -> None:
@@ -103,6 +114,7 @@ def test_entered_stage_is_carried_by_later_frames() -> None:
 
     assert entered.event == "stage_changed"
     assert entered.message == "Preparing models"
-    idle = progress.idle_frame()
+    idle = progress.next_frame()
     assert idle is not None
     assert idle.stage == "Preparing models"
+    assert idle.message == "Still preparing models."

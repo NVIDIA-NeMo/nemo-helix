@@ -166,7 +166,7 @@ export const AnonymizerBuilderForm: FC = () => {
               )}
             </Flex>
 
-            {preview.isPreviewing ? (
+            {preview.isPreviewing && !preview.isDownloadingModel ? (
               <PreviewStallWarning lastActivityAt={preview.lastActivityAt} />
             ) : null}
 

@@ -10,9 +10,11 @@ import httpx
 import pytest
 from data_designer.config.models import ModelProvider as DDModelProvider
 from nemo_anonymizer_plugin.app.model_preflight import (
-    UnreachableModel,
+    ModelCheckResult,
+    ModelIssue,
+    check_models,
+    describe_slow_models,
     describe_unreachable_models,
-    find_unreachable_models,
 )
 
 PROVIDER = DDModelProvider(
@@ -37,11 +39,9 @@ async def test_reachable_model_passes_with_one_token_probe() -> None:
         requests.append(request)
         return httpx.Response(200, json={"choices": []})
 
-    unreachable = await find_unreachable_models(
-        _configs("nvidia/lightning"), [PROVIDER], transport=httpx.MockTransport(handler)
-    )
+    result = await check_models(_configs("nvidia/lightning"), [PROVIDER], transport=httpx.MockTransport(handler))
 
-    assert unreachable == []
+    assert result == ModelCheckResult()
     assert len(requests) == 1
     assert str(requests[0].url) == "http://gateway/v1/chat/completions"
     assert requests[0].headers["X-Principal"] == "alice"
@@ -49,14 +49,15 @@ async def test_reachable_model_passes_with_one_token_probe() -> None:
 
 
 @pytest.mark.asyncio
-async def test_client_error_counts_as_reachable() -> None:
-    unreachable = await find_unreachable_models(
+@pytest.mark.parametrize("status", [400, 404, 500])
+async def test_responses_other_than_gateway_errors_count_as_reachable(status: int) -> None:
+    result = await check_models(
         _configs("nvidia/lightning"),
         [PROVIDER],
-        transport=httpx.MockTransport(lambda request: httpx.Response(400, json={"error": "max_tokens too low"})),
+        transport=httpx.MockTransport(lambda request: httpx.Response(status, json={"error": "nope"})),
     )
 
-    assert unreachable == []
+    assert result == ModelCheckResult()
 
 
 @pytest.mark.asyncio
@@ -66,27 +67,29 @@ async def test_gateway_error_and_connection_failure_are_unreachable() -> None:
             raise httpx.ConnectError("refused", request=request)
         return httpx.Response(502)
 
-    unreachable = await find_unreachable_models(
+    result = await check_models(
         _configs("down/model", "flaky/model"), [PROVIDER], transport=httpx.MockTransport(handler)
     )
 
-    assert unreachable == [
-        UnreachableModel(model="down/model", provider="nvidia-build", reason="the connection failed"),
-        UnreachableModel(model="flaky/model", provider="nvidia-build", reason="it returned HTTP 502"),
+    assert result.slow == []
+    assert result.unreachable == [
+        ModelIssue(model="down/model", provider="nvidia-build", reason="the connection failed"),
+        ModelIssue(model="flaky/model", provider="nvidia-build", reason="it returned HTTP 502"),
     ]
 
 
 @pytest.mark.asyncio
-async def test_timeout_is_unreachable() -> None:
+async def test_timeout_is_slow_not_unreachable() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ReadTimeout("slow", request=request)
 
-    unreachable = await find_unreachable_models(
+    result = await check_models(
         _configs("slow/model"), [PROVIDER], timeout_seconds=30, transport=httpx.MockTransport(handler)
     )
 
-    assert unreachable == [
-        UnreachableModel(model="slow/model", provider="nvidia-build", reason="no response within 30 seconds")
+    assert result.unreachable == []
+    assert result.slow == [
+        ModelIssue(model="slow/model", provider="nvidia-build", reason="no response within 30 seconds")
     ]
 
 
@@ -99,7 +102,7 @@ async def test_duplicate_models_are_probed_once() -> None:
         calls += 1
         return httpx.Response(200, json={})
 
-    await find_unreachable_models(
+    await check_models(
         _configs("nvidia/lightning", "nvidia/lightning"), [PROVIDER], transport=httpx.MockTransport(handler)
     )
 
@@ -108,9 +111,18 @@ async def test_duplicate_models_are_probed_once() -> None:
 
 def test_description_names_model_and_provider() -> None:
     message = describe_unreachable_models(
-        [UnreachableModel(model="down/model", provider="nvidia-build", reason="the connection failed")]
+        [ModelIssue(model="down/model", provider="nvidia-build", reason="the connection failed")]
     )
 
     assert "'down/model'" in message
     assert "'nvidia-build'" in message
     assert "the connection failed" in message
+
+
+def test_slow_description_says_preview_continues() -> None:
+    message = describe_slow_models(
+        [ModelIssue(model="slow/model", provider="nvidia-build", reason="no response within 30 seconds")]
+    )
+
+    assert "'slow/model'" in message
+    assert "Continuing" in message

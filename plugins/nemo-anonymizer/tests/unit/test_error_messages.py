@@ -14,9 +14,12 @@ MODEL = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
 
 def _workflow_error(source: Exception) -> AnonymizerWorkflowError:
     try:
-        handle_llm_exceptions(
-            source, MODEL, "nvidia-build", purpose="running generation for column '_augmented_entities'"
-        )
+        try:
+            raise source
+        except Exception as caught:
+            handle_llm_exceptions(
+                caught, MODEL, "nvidia-build", purpose="running generation for column '_augmented_entities'"
+            )
     except Exception as llm_error:
         try:
             raise AnonymizerWorkflowError(f"Workflow failed: {llm_error}") from llm_error
