@@ -13,6 +13,10 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+# Credential slot of the platform access profile. The gateway injects the workload
+# creator's delegated Helix access token for it; the sandbox holds only a placeholder.
+PLATFORM_ACCESS_TOKEN_ENV = "NHX_PLATFORM_ACCESS_TOKEN"
+
 
 class GatewayWorkload(BaseModel):
     """Identify the job step/attempt or deployment whose lifecycle permits secret use."""
@@ -67,6 +71,18 @@ class GatewayCredentialConfig(BaseModel):
         ge=1,
         le=15,
         description="Minimum time between Helix provider updates; allow controller polling and propagation within the configured driver cache lifetime.",
+    )
+    platform_profile: str | None = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "Endpointless gateway profile with one bearer credential, NHX_PLATFORM_ACCESS_TOKEN, that carries the "
+            "workload creator's delegated Helix access token. Required for workloads when auth.oidc.workload is set."
+        ),
+    )
+    platform_profile_workspace: str = Field(
+        default="",
+        description="Gateway workspace that owns platform_profile; empty for a global profile.",
     )
     credential_refresh_verified: bool = Field(
         default=False,
