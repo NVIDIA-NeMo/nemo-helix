@@ -87,7 +87,7 @@ ESLint (`no-restricted-syntax`) fails on a modal other than `DeleteConfirmationM
 ### Cancel menu items
 
 - Pass the Cancel option for a job as `cancelAction` on `ActionsMenu` or `QuickActionsMenuRoot`. It renders in red, below the divider and above Delete. Never add it to `actions` or `rowActions`.
-- Pass `cancelAction` only while the job can be cancelled (`CJobCancellableStatuses`), and `deleteAction` only once it has finished or is stuck being created (`CJobDeletableStatuses`): the jobs service rejects deleting a running job with a 409.
+- Pass `cancelAction` only while the job can be cancelled (`CJobCancellableStatuses`), and `deleteAction` only once it has finished or while it is `creation_pending` (`CJobDeletableStatuses`): the jobs service rejects deleting a running job with a 409. Known exception: a `created` job with no current attempt is in `CJobCancellableStatuses`, but the service rejects cancelling it with a 409, so confirming does not stop it.
 - The label defaults to "Cancel". A custom label must start with Cancel, e.g. `label: 'Cancel Job'`.
 - A table whose only row action is Cancel keeps the inline `CancelJobButton` instead of a one-item menu (see `JobsDataView`).
 
