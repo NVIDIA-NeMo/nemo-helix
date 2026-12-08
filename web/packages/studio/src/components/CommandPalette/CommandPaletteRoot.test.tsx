@@ -202,7 +202,9 @@ describe('CommandPaletteRoot', () => {
 
     const option = await screen.findByRole('option', { name: /Do the thing/ });
     // The opener is shortcut-only, so it stays out of its own list.
-    expect(screen.queryByRole('option', { name: /Search or jump to anything/ })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('option', { name: /Search or jump to anything/ })
+    ).not.toBeInTheDocument();
     fireEvent.click(option);
     expect(perform).toHaveBeenCalledTimes(1);
     await waitFor(() =>
