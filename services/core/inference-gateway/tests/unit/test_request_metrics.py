@@ -642,6 +642,57 @@ async def test_relay_cannot_complete_a_stream_after_the_caller_disconnects(obser
 
 
 @pytest.mark.parametrize(
+    ("finished", "failed", "outcome"),
+    [
+        pytest.param(False, True, "stream_error", id="failure-before-finish"),
+        pytest.param(True, True, "stream_error", id="failure-after-finish"),
+        pytest.param(False, False, "incomplete", id="clean-eof-without-finish"),
+        pytest.param(True, False, "success", id="clean-completion"),
+    ],
+)
+async def test_relay_records_upstream_stream_failure_after_final_body(observed_metrics, finished, failed, outcome):
+    output = sse_frame(FIRST_CHAT_OUTPUT)
+    finish = sse_frame({"choices": [{"finish_reason": "stop"}]})
+    error = aiohttp.ClientPayloadError("upstream body ended early")
+
+    async def upstream():
+        yield output
+        if finished:
+            yield finish
+        if failed:
+            raise error
+
+    async def passthrough(request: Request, call_next: RequestResponseEndpoint) -> Response:
+        return await call_next(request)
+
+    response = StreamingResponse(upstream(), media_type="text/event-stream")
+    app = InferenceRequestMetricsMiddleware(BaseHTTPMiddleware(response, dispatch=passthrough))
+    scope = {"type": "http", "method": "POST", "path": CHAT_PATH, "asgi": {"spec_version": "2.4"}}
+    delivered: list[Message] = []
+
+    async def receive() -> Message:
+        await asyncio.Future()
+
+    async def send(message: Message) -> None:
+        delivered.append(message)
+        if message.get("body") == output:
+            observed_metrics.clock.return_value = 102.0
+
+    async with asyncio.timeout(2):
+        if failed:
+            with pytest.raises(aiohttp.ClientPayloadError) as exc_info:
+                await app(scope, receive, send)
+            assert exc_info.value is error
+        else:
+            await app(scope, receive, send)
+
+    assert delivered[0]["status"] == 200
+    assert delivered[-1] == {"type": "http.response.body", "body": b"", "more_body": False}
+    assert b"".join(message.get("body", b"") for message in delivered[1:]) == output + (finish if finished else b"")
+    observed_metrics.assert_request("openai_chat", True, outcome, first_output_s=2.0)
+
+
+@pytest.mark.parametrize(
     ("status", "outcome"),
     [(200, "success"), (307, "redirect"), (403, "client_error"), (424, "server_error"), (429, "rate_limited")],
 )

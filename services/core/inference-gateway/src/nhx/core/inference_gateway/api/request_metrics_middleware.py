@@ -499,6 +499,12 @@ class InferenceRequestMetricsMiddleware:
         except (asyncio.CancelledError, ClientDisconnect):
             observation.disconnected = True
             raise
+        except Exception:
+            # The relay can send a final ASGI body before re-raising a stream failure.
+            status = observation.status
+            if observation.streaming and status is not None and 200 <= status < 300:
+                observation.completed = False
+            raise
         finally:
             scope.pop(TYPED_SSE_OBSERVATION, None)
             labels = {
