@@ -15,7 +15,7 @@ import {
   filesDownloadFile,
   filesListFilesetFiles,
 } from '@nemo/sdk/generated/platform/files';
-import type { GithubStorageConfig } from '@nemo/sdk/generated/platform/schema';
+import type { GitStorageConfig, GithubStorageConfig } from '@nemo/sdk/generated/platform/schema';
 import { AgentSource, agentSourceLabels } from '@studio/api/agents/agentSource';
 import { claimFileset, rollbackFileset } from '@studio/api/agents/agentSpecFileset';
 import {
@@ -34,6 +34,8 @@ import {
 } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/utils';
 import { type UseMutationOptions, useMutation } from '@tanstack/react-query';
 import { AxiosError } from 'axios';
+
+type RepositoryStorage = GithubStorageConfig | GitStorageConfig;
 
 export interface AgentDirectory {
   path: string;
@@ -219,7 +221,7 @@ const discoverAgentConfig = async (
 export interface CreateAgentFromRepositoryParams {
   workspace: string;
   name: string;
-  storage: GithubStorageConfig;
+  storage: RepositoryStorage;
   /** How the repository is named in the fileset description and error text. */
   sourceLabel: string;
   configPath?: string;
@@ -267,10 +269,13 @@ export const createAgentFromRepository = async ({
       description: typeof config.description === 'string' ? config.description : '',
       config,
       config_format: FABRIC_CONFIG_FORMAT,
-      labels: agentSourceLabels(AgentSource.GitHub),
+      labels: agentSourceLabels('ssh_key_secret' in storage ? AgentSource.Git : AgentSource.GitHub),
     });
   } catch (error) {
     await rollbackFileset(workspace, filesetName);
+    if (error instanceof Error && isBadRequestError(error.cause)) {
+      throw new Error(`${error.message} ${accessHint(storage)}`, { cause: error.cause });
+    }
     throw error;
   }
 };
@@ -326,7 +331,10 @@ const responseDetail = async (error: unknown): Promise<string> => {
   return getErrorMessage(error as Error);
 };
 
-const accessHint = (storage: GithubStorageConfig): string => {
+const accessHint = (storage: RepositoryStorage): string => {
+  if ('ssh_key_secret' in storage) {
+    return `Also check that the key in "${storage.ssh_key_secret}" can read this repository.`;
+  }
   if (storage.token_secret) {
     return `Also check that the token in "${storage.token_secret}" can read this repository.`;
   }

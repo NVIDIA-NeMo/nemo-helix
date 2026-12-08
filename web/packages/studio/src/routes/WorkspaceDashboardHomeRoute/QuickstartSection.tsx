@@ -103,8 +103,8 @@ export const QuickstartSection: FC<QuickstartSectionProps> = ({
         {
           enabled: true,
           icon: <ScmBranch className="size-4" />,
-          label: 'Import from GitHub',
-          href: getAgentsListRoute(workspace, { register: 'github' }),
+          label: 'Import from Git',
+          href: getAgentsListRoute(workspace, { register: 'git' }),
         },
         {
           enabled: evalsEnabled,

@@ -555,8 +555,8 @@ def _build_assistant_system_prompt(
             ),
             "Do not reveal the Studio session id to the user.",
             (
-                "The approval context for nemo_api is injected by Studio and is not a tool argument. "
-                "Read-only calls run immediately; mutating calls will automatically pause for the user's approval."
+                f"For every nemo_api mutation and deploy_guardrail call, pass studio_session_id='{session_id}' "
+                "so the tool can request the user's approval. Read-only nemo_api calls do not require this argument."
             ),
         ]
     )

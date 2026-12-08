@@ -192,8 +192,7 @@ class OIDCWorkloadConfig(BaseSettings):
         TypeAdapter(bool).validate_python(values.pop("kubernetes_token_review_enabled"))
         warnings.warn(
             "auth.oidc.workload.kubernetes_token_review_enabled is deprecated and ignored. "
-            "Delete this key. Kubernetes TokenReview and its Helm RBAC are automatic when workload auth "
-            "is configured; false no longer disables TokenReview.",
+            "Delete this key. Kubernetes workload token exchange uses signed pod tokens and namespaced pod reads.",
             FutureWarning,
             stacklevel=2,
         )
@@ -233,7 +232,7 @@ class OIDCConfig(BaseSettings):
         "workload_subject_jwks_uri": "workload.subject_jwks_uri",
         "workload_subject_issuers": "workload.subject_issuers",
         "workload_subject_jwks_cache_ttl_seconds": "workload.subject_jwks_cache_ttl_seconds",
-        "workload_kubernetes_token_review_enabled": "workload (Kubernetes TokenReview is automatic)",
+        "workload_kubernetes_token_review_enabled": "workload",
     }
 
     enabled: bool = Field(

@@ -65,7 +65,7 @@ An Automodel job is configured with the following top-level sections: `model`, `
 | `training.backend` | object | Kernel selection for the model's components: `attn`, `linear`, `rms_norm`, `rope`, `experts`, `dispatcher`, `rope_fusion`, `fake_balanced_gate` and `enable_hf_state_dict_adapter`. Unset fields are left to Automodel. For a mixture-of-experts model the compiler sets `dispatcher` to `torch` unless you set it. `hybridep` needs a library the training image does not include, so a job that sets it fails after the model download. `deepep` needs the DeepEP library on the node | `null` |
 | `training.mask_generation_prompt` | boolean | Chat (messages) data only. Leaves out of the loss the tokens the chat template writes before each assistant reply: the role header and any empty reasoning block such as `<think></think>` | `false` |
 | `training.freeze_modules` | list of `{ path }` or `{ glob }` | Partial training types only. Modules to freeze, each with everything under it. `glob` uses shell-style patterns where `*` also crosses `.`. A selector that matches nothing fails the job | `null` |
-| `training.unfreeze_modules` | list of `{ path }` or `{ glob }` | Partial training types only. Modules to make trainable; wins over `freeze_modules` and over the frozen vision tower of vision-language jobs. With `lora` or `lora_merged`, Automodel 0.7.0 trains these modules but does not save them in the adapter, so they are lost | `null` |
+| `training.unfreeze_modules` | list of `{ path }` or `{ glob }` | Partial training types only. Modules to make trainable; wins over `freeze_modules` and over the frozen vision tower of vision-language jobs. With LoRA it needs `lora_merged` (an unmerged adapter is rejected); on a Base model, unfreeze `*embed_tokens` so LoRA can learn the end-of-turn token (`<|im_end|>`) and the model stops generating | `null` |
 
 Each processor bounds image size through its own keys, so there is no single pixel limit. Set the keys your model's processor reads in `training.processor_arguments`:
 
@@ -323,6 +323,7 @@ Fully trained modules in a LoRA adapter, from `lora.modules_to_save` or from `un
 
 - For Llama, Mistral, Gemma, and Qwen2/Qwen3 models, Unsloth accepts only `embed_tokens` and `lm_head`. Any other module fails the job; use `finetuning_type: all_weights` to train it.
 - vLLM can't serve the adapter unmerged, because it rejects adapters that carry full modules. Set `output.save_method` to `merged_16bit` and deploy the merged model.
+- On a model with tied embeddings, unfreeze `embed_tokens` and `lm_head` together. `embed_tokens` alone trains only the input side, so a Base model can't learn to emit `<|im_end|>` and never stops generating.
 
 </Warning>
 

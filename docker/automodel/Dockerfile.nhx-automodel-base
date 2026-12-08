@@ -7,12 +7,12 @@
 # PyTorch NGC base + Automodel + CUDA extension wheels for nhx-automodel images.
 # Publish target: nhx-automodel-base (slim image; builder is build-only).
 
-# Pin to a commit on the Automodel release branch (its release tag or a later fix), not main.
-# Re-pin AUTOMODEL_BRANCH and AUTOMODEL_COMMIT together when cutting to a new r0.x.y, and keep
-# TRANSFORMERS_VERSION in docker/Dockerfile.nhx-customizer-tasks matching that release's
-# transformers pin. 48c88e16 is the v0.7.0 tag; the branch tip only bumps the version to 0.7.1.
-ARG AUTOMODEL_BRANCH=r0.7.0
-ARG AUTOMODEL_COMMIT=48c88e16798246e8c7f1b9ea3974bfc488bd0849
+# Pinned to a commit on Automodel main, plus the unified diffs in docker/automodel/patches/ that are
+# applied in the automodel-clone stage. Re-pin AUTOMODEL_BRANCH and AUTOMODEL_COMMIT together, and
+# keep TRANSFORMERS_VERSION in docker/Dockerfile.nhx-customizer-tasks matching the transformers pin
+# in that commit's pyproject.toml. Drop a patch once the pin includes it upstream.
+ARG AUTOMODEL_BRANCH=main
+ARG AUTOMODEL_COMMIT=de943aadbfa5fed92218c975f4159efa9266dff3
 ARG PYTORCH_BASE=nvcr.io/nvidia/pytorch:26.09-py3
 
 FROM causal-conv1d-wheel-image AS causal-conv1d-wheel-src
@@ -22,10 +22,13 @@ FROM magi-attention-wheel-image AS magi-attention-wheel-src
 FROM alpine/git AS automodel-clone
 ARG AUTOMODEL_BRANCH
 ARG AUTOMODEL_COMMIT
+COPY docker/automodel/patches/ /tmp/automodel-patches/
+# `git apply` fails the build if a patch no longer applies, so a re-pin cannot silently drop one.
 RUN git clone --branch ${AUTOMODEL_BRANCH} https://github.com/NVIDIA-NeMo/Automodel.git /opt/Automodel && \
     cd /opt/Automodel && \
     git checkout ${AUTOMODEL_COMMIT} && \
-    rm -rf /opt/Automodel/.git
+    for patch in /tmp/automodel-patches/*.patch; do git apply --verbose "$patch"; done && \
+    rm -rf /opt/Automodel/.git /tmp/automodel-patches
 
 FROM ${PYTORCH_BASE} AS nhx-automodel-base-builder
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && \
@@ -176,11 +179,13 @@ RUN dpkg-query -W -f='${binary:Package}\t${Version}\n' > /tmp/base-dpkg-packages
 RUN --mount=type=bind,source=docker/scripts/remove-listed-apt-packages.sh,target=/tmp/remove-listed-apt-packages.sh,readonly \
     --mount=type=bind,source=docker/removals/apt/nhx-automodel-base.txt,target=/tmp/apt-package-removals.txt,readonly \
     apt-get update && \
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade openssl libssl3t64 ca-certificates libbrotli1 && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade openssl libssl3t64 ca-certificates libbrotli1 libexpat1 libpcre2-8-0 libglib2.0-0t64 zlib1g libpcap0.8t64 openssh-client apt apt-utils libapt-pkg6.0t64 && \
     bash /tmp/remove-listed-apt-packages.sh /tmp/apt-package-removals.txt && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/* && \
-    dpkg --compare-versions "$(dpkg-query -W -f='${Version}' ca-certificates)" ge "20260816ubuntu0.24.04.1"
+    dpkg --compare-versions "$(dpkg-query -W -f='${Version}' ca-certificates)" ge "20260816ubuntu0.24.04.1" && \
+    dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libexpat1)" ge "2.6.1-2ubuntu0.6" && \
+    dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libapt-pkg6.0t64)" ge "2.8.4ubuntu0.1"
 
 # NGC ships Nsight Systems (~585 MB); not used by nhx-automodel training.
 # Cleanup stale NGC image files and shadowed system packages.
@@ -194,12 +199,12 @@ RUN --mount=type=bind,source=docker/scripts/remove-listed-files.py,target=/tmp/r
 ARG NVSHMEM_VERSION=3.6.5
 RUN pip install --no-cache-dir "nvidia-nvshmem-cu13==${NVSHMEM_VERSION}"
 
-# Patch installed HTTP clients in both the training venv and the NGC system
+# Patch installed HTTP and OAuth clients in both the training venv and the NGC system
 # environment. Scanners inspect shadowed system packages too. Do not introduce
 # optional clients when the base image does not contain them.
 RUN --mount=type=cache,target=/root/.cache/uv <<"EOF" bash -eu
 for py in /opt/venv/bin/python /usr/local/bin/python3; do
-    for spec in 'anyio>=4.14.2' 'httpx2>=2.12.0' 'httpcore2>=2.10.0'; do
+    for spec in 'anyio>=4.14.2' 'httpx2>=2.12.0' 'httpcore2>=2.10.0' 'oauthlib>=4.0.0'; do
         name="${spec%%>*}"
         if "${py}" -c 'import importlib.metadata as m, sys; m.version(sys.argv[1])' "${name}" >/dev/null 2>&1; then
             uv pip install --python "${py}" --upgrade "${spec}"

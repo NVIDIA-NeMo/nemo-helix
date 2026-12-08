@@ -19,7 +19,7 @@ Or from this package:
 pnpm storybook
 ```
 
-Opens at http://localhost:6006.
+Opens at http://localhost:6006, or the next free port if 6006 is taken.
 
 ## Adding stories
 

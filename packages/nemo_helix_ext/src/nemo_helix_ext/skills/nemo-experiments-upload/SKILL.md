@@ -37,7 +37,9 @@ metadata:
 Get evaluation runs into the platform end-to-end: **create an Experiment → create an Evaluation → log traces + scores to an ingest endpoint → see the rollups.** The API calls the parent (the leaderboard) an **Experiment** and each row an **Evaluation**; the whole feature is called **Experiments**.
 
 Everything below uses `${NHX_BASE_URL}` (default `http://localhost:8080`) and a `${WORKSPACE}`
-(default `default`). Point `NHX_BASE_URL` at the local platform or a remote HTTPS origin. Reject
+(defaults to `${NHX_WORKSPACE}` if set, otherwise `default`). Use the same shell for the steps so the
+target and `EXPERIMENT_ID` carry over. If using a CLI context, set both variables to its destination
+before pre-flight: curl does not read CLI contexts. Reject
 non-loopback `http://` targets, and never send authentication across an HTTP redirect. All routes
 are under `/apis/intake/v2/workspaces/${WORKSPACE}`.
 
@@ -49,7 +51,8 @@ unreachable and stop; route to `setup`/`nemo-status` only for a local platform.
 ```bash
 set -euo pipefail
 : "${NHX_BASE_URL:=http://localhost:8080}"
-: "${WORKSPACE:=default}"
+: "${WORKSPACE:=${NHX_WORKSPACE:-default}}"
+export NHX_BASE_URL WORKSPACE
 nhx_authority=${NHX_BASE_URL#*://}
 nhx_authority=${nhx_authority%%/*}
 case "${nhx_authority}" in
@@ -89,16 +92,15 @@ An Experiment is the leaderboard container. You need its `id` for the next step.
 
 ```bash
 set -euo pipefail
-: "${NHX_BASE_URL:=http://localhost:8080}"
-: "${WORKSPACE:=default}"
 experiments="${NHX_BASE_URL}/apis/intake/v2/workspaces/${WORKSPACE}/experiments"
 # Create the experiment. 201 = created, 409 = already exists; any other status is a real failure.
-code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "${experiments}" \
+reply=$(curl -sS -w '\n%{http_code}' -X POST "${experiments}" \
   -H 'Content-Type: application/json' \
   -d '{"name": "my-experiment", "description": "example run"}')
+code=${reply##*$'\n'}
 case "${code}" in
   201|409) ;;
-  *) echo "experiment create failed: HTTP ${code}" >&2; exit 1 ;;
+  *) printf 'experiment create failed: HTTP %s\n%s\n' "$code" "${reply%$'\n'*}" >&2; exit 1 ;;
 esac
 # Fetch the id (works whether it was just created or already existed).
 EXPERIMENT_ID=$(curl -sf "${experiments}/my-experiment" \
@@ -116,7 +118,7 @@ instead of masking it. The `id` is then read with a GET, so this works on both f
 Create one Evaluation for each agent/config run against a dataset (one leaderboard row).
 
 ```bash
-curl -sf -X POST \
+curl -sS --fail-with-body -X POST \
   "${NHX_BASE_URL}/apis/intake/v2/workspaces/${WORKSPACE}/evaluations" \
   -H 'Content-Type: application/json' \
   -d "{\"name\": \"my-eval-baseline\",
@@ -128,7 +130,7 @@ curl -sf -X POST \
 
 - `experiment_ids` is a list holding the Experiment's **`id`** (from step 1).
 - `metadata` values must be **strings** (`dict[str, str]`).
-- **You must create the Evaluation before you can log to it** — ingesting with an unknown `evaluation_name` returns `400 "…must be created before it can be logged."`
+- **Create the Evaluation before logging to it.** ATIF/chat-completions return `400` for an unknown `evaluation_name`; OTLP reports the rejection in the response body's `errors` list.
 
 ### 3. Log traces + evaluator results
 
@@ -137,7 +139,9 @@ Pick the ingest endpoint that matches your producer. **Read `../nemo-intake/refe
 - **ATIF and chat-completions** (JSON body) — add an `evaluation_context = {evaluation_name: "<evaluation-name>", test_case_name: "<test-case-name>"}` object to the payload.
 - **OTLP** — there is no body field; set `nemo.evaluation.name` and `nemo.test_case.name` as
   **attributes on the root span**. Spans missing these still
-  ingest but won't associate to an Evaluation.
+  ingest but won't associate to an Evaluation. For direct OTLP uploads, require HTTP 200 **and** an
+  empty `errors` list. Report any entries before proceeding to verification; other spans in the
+  batch may have landed. The shared reference includes a runnable response check.
 
 | Producer | Endpoint | Read |
 |---|---|---|
@@ -195,7 +199,7 @@ If `run_count` is 0 after ingesting, the traces didn't associate — almost alwa
 
 ## Gotchas
 
-- **Create before you log.** The Evaluation entity must exist before any ingest referencing it — otherwise `400`.
+- **Create before you log.** The Evaluation entity must exist before any ingest referencing it — otherwise the affected records are rejected.
 - **The parent lives at `/experiments`; `/experiment-groups` is a deprecated hidden alias.** Prefer `/experiments`. Evaluations are created and logged under `/evaluations`.
 - **`metadata` is `dict[str, str]`** — stringify non-string values or you'll get a `422`.
 - **ATIF and chat-completions are `extra="forbid"`** (unknown keys → 422); `evaluation_context` itself is lenient (`extra="ignore"`).

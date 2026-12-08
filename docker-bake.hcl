@@ -193,7 +193,7 @@ variable "CAUSAL_CONV1D_VERSION" {
 # Keep in sync with the magi_attention rev in Automodel's [tool.uv.sources]
 # (AUTOMODEL_COMMIT in docker/automodel/Dockerfile.nhx-automodel-base).
 variable "MAGI_ATTENTION_COMMIT" {
-  default = "d7ea8afd44c790b65fab68a04a6a0fdd5adbf182"
+  default = "2ed6ff5e2b0807325eff82e29617d7c57c662353"
 }
 
 # nvidia-nvshmem-cu13 that magi-attention-wheel builds against and nhx-automodel-base ships; the

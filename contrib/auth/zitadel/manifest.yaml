@@ -65,8 +65,6 @@ test_runtimes:
       - gateway_authn
       - spoofed_header_rejection
       - workload_provider_token
-      - workload_subject_token
-      - workload_token_exchange
       - platform_access_keys
       - workspace_rbac
       - workload_job
@@ -75,4 +73,4 @@ test_runtimes:
       - managed_workload_deployment_obo
       - device_flow
       - confidential_oidc
-      - kubernetes_token_review
+      - kubernetes_managed_workload_exchange

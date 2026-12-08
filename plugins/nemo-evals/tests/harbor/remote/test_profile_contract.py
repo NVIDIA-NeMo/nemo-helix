@@ -256,3 +256,13 @@ def test_resolver_caps_storage_at_the_disk_limit(harbor_config, sandbox_platform
         resolve_sandbox_policy(harbor_config, sandbox_platform, SandboxSelection(storage_mb=131_073))
     unenforced = with_profile(harbor_config, enforce_disk_limit=False)
     resolve_sandbox_policy(unenforced, sandbox_platform, SandboxSelection(storage_mb=262_144))
+
+
+def test_resolver_freezes_a_profile_that_turns_the_egress_check_off(harbor_config, sandbox_platform):
+    """Off is the operator's choice on a profile: it reaches the run's frozen policy and survives the round trip."""
+    assert resolve_sandbox_policy(harbor_config, sandbox_platform).egress_verification == "strict"
+    policy = resolve_sandbox_policy(with_profile(harbor_config, egress_verification="off"), sandbox_platform)
+    assert policy.egress_verification == "off"
+    assert ResolvedHarborSandboxPolicy.model_validate_json(policy.model_dump_json()) == policy
+    with pytest.raises(ValidationError):
+        with_profile(harbor_config, egress_verification="none")
