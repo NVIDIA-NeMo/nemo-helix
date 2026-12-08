@@ -7,15 +7,22 @@ import json
 import logging
 import os
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+import httpx
 
 logger = logging.getLogger(__name__)
 
 CHAT_USER_PROMPT_TEMPLATE: dict[str, Any] = {"messages": "{{ item.messages[:-1] }}"}
 CHAT_REFERENCE_TEMPLATE = "{{ item.messages[-1].content }}"
 MetricKind = str
+
+# Long enough that a model which fails to emit its end-of-turn token reaches the limit instead of
+# being cut off at it. The stop-rate check and the F1 scoring share it so they see the same outputs.
+EVAL_MAX_TOKENS = 256
 
 
 def assert_chat_row(row: dict[str, Any], index: int | None = None) -> None:
@@ -111,7 +118,7 @@ def score_rows(
     model_id: str,
     *,
     metric: MetricKind = "f1",
-    max_tokens: int = 64,
+    max_tokens: int = EVAL_MAX_TOKENS,
     parallelism: int = 8,
     limit_samples: int | None = None,
     enable_thinking: bool = False,
@@ -147,6 +154,57 @@ def score_rows(
     return round(float(mean), 4)
 
 
+def stop_rate(
+    rows: Sequence[dict[str, Any]],
+    base_url: str,
+    workspace: str,
+    model_id: str,
+    *,
+    max_tokens: int = EVAL_MAX_TOKENS,
+    limit_samples: int = 50,
+    parallelism: int = 8,
+    enable_thinking: bool = False,
+) -> float:
+    """Fraction of completions that end on a stop token (``finish_reason == "stop"``).
+
+    A model that never emits its end-of-turn token runs on until ``max_tokens`` and reports
+    ``finish_reason == "length"``. F1 hides it when the limit is short, so it is measured directly.
+    """
+    sampled = list(rows)[:limit_samples]
+    for index, row in enumerate(sampled):
+        assert_chat_row(row, index=index)
+    headers = (
+        {"Authorization": f"Bearer {os.environ['NHX_ACCESS_TOKEN']}"} if os.environ.get("NHX_ACCESS_TOKEN") else {}
+    )
+    url = f"{openai_route_url(base_url, workspace)}/chat/completions"
+
+    def finish_reason(row: dict[str, Any]) -> str | None:
+        body: dict[str, Any] = {
+            "model": model_id,
+            "messages": row["messages"][:-1],
+            "max_tokens": max_tokens,
+            "temperature": 0,
+        }
+        if not enable_thinking:
+            body["chat_template_kwargs"] = {"enable_thinking": False}
+        response = httpx.post(url, json=body, headers=headers, timeout=300)
+        response.raise_for_status()
+        return response.json()["choices"][0]["finish_reason"]
+
+    with ThreadPoolExecutor(max_workers=parallelism) as pool:
+        reasons = list(pool.map(finish_reason, sampled))
+    rate = sum(reason == "stop" for reason in reasons) / len(reasons)
+    logger.info("stop rate %s: %.3f (n=%d, max_tokens=%d)", model_id, rate, len(reasons), max_tokens)
+    return round(rate, 4)
+
+
+def assert_stops(rate: float, minimum: float = 0.95) -> None:
+    assert rate >= minimum, (
+        f"only {rate:.1%} of completions ended on a stop token (need >= {minimum:.0%}); "
+        "the rest ran to max_tokens, so the model is not emitting its end-of-turn token"
+    )
+
+
 @dataclass
 class UpliftResult:
     metric: MetricKind
@@ -160,14 +218,9 @@ class UpliftResult:
     def uplift(self) -> float:
         return round(self.tuned_score - self.base_score, 4)
 
-    def assert_ok(self, require_uplift: bool = False, tolerance: float = 0.02) -> None:
-        if require_uplift:
-            assert self.tuned_score > self.base_score, (
-                f"expected strict uplift on {self.metric}: "
-                f"tuned={self.tuned_score} !> base={self.base_score} (uplift={self.uplift})"
-            )
-        else:
-            assert self.tuned_score >= self.base_score - tolerance, (
-                f"{self.metric} regressed beyond tolerance {tolerance}: "
-                f"tuned={self.tuned_score} < base={self.base_score} (uplift={self.uplift})"
-            )
+    def assert_ok(self, min_uplift: float) -> None:
+        """Require ``tuned >= base + min_uplift`` and, whatever the margin, ``tuned > base``."""
+        assert self.uplift > 0 and self.uplift >= min_uplift, (
+            f"expected {self.metric} uplift of at least {min_uplift}: "
+            f"tuned={self.tuned_score} base={self.base_score} (uplift={self.uplift})"
+        )

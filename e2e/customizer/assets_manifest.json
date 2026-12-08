@@ -145,6 +145,13 @@
       ]
     },
     {
+      "s3_folder": "qwen3-0.6b-base",
+      "hf_repo": "Qwen/Qwen3-0.6B-Base",
+      "tests": [
+        "e2e/customizer/tests/test_automodel.py"
+      ]
+    },
+    {
       "s3_folder": "nemotron-3-embed-1b-bf16",
       "hf_repo": "nvidia/Nemotron-3-Embed-1B-BF16",
       "tests": [

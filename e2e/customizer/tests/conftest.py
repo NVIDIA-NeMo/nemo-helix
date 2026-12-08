@@ -23,7 +23,9 @@ from e2e.customizer import stage_assets
 
 logger = logging.getLogger(__name__)
 
-REQUIRE_UPLIFT = os.environ.get("E2E_REQUIRE_UPLIFT") == "1"
+# Minimum SFT uplift in F1 on SQuAD. Qwen3-0.6B gains 0.40-0.48 (base ~0.33 -> tuned 0.73-0.81) and
+# repeat runs differ by ~0.01, so this fails a model that did not really learn without flaking.
+MIN_UPLIFT = float(os.environ.get("E2E_MIN_UPLIFT", "0.3"))
 GPU_TEST_TIMEOUT = int(os.environ.get("E2E_GPU_TEST_TIMEOUT", "5400"))
 # Smoke trains a few steps, so it stages only the first rows of each shared JSONL file.
 SMOKE_DATASET_ROWS = 64
@@ -49,8 +51,8 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
 
 @pytest.fixture(scope="session")
-def require_uplift() -> bool:
-    return REQUIRE_UPLIFT
+def min_uplift() -> float:
+    return MIN_UPLIFT
 
 
 @pytest.fixture(scope="module")
@@ -86,6 +88,7 @@ S3_ASSET_FIXTURES = (
     "grpo_math_uplift_cache",
     "embed_model_cache",
     "nemotron_lightning_model_cache",
+    "qwen3_base_model_cache",
 )
 
 
@@ -117,6 +120,11 @@ def dpo_cache(customizer_asset_cache: CustomizerAssetCache) -> Path:
 @pytest.fixture(scope="session")
 def qwen3_model_cache(customizer_asset_cache: CustomizerAssetCache) -> Path:
     return customizer_asset_cache.qwen3_model
+
+
+@pytest.fixture(scope="session")
+def qwen3_base_model_cache() -> Path:
+    return stage_assets.sync_model("qwen3-0.6b-base")
 
 
 @pytest.fixture(scope="session")
@@ -374,6 +382,22 @@ def automodel_base_entity(
         entity_name="qwen3-0-6b-automodel",
         snapshot_dir=qwen3_model_cache,
         hf_repo="Qwen/Qwen3-0.6B",
+    )
+
+
+@pytest.fixture(scope="module")
+def automodel_base_ckpt_entity(
+    client: NemoClient,
+    customizer_workspace: str,
+    qwen3_base_model_cache: Path,
+) -> str:
+    """A base (non-instruct) checkpoint, which has no chat fine-tuning to fall back on for its stop token."""
+    return stage_assets.stage_model_entity(
+        client,
+        customizer_workspace,
+        entity_name="qwen3-0-6b-base-automodel",
+        snapshot_dir=qwen3_base_model_cache,
+        hf_repo="Qwen/Qwen3-0.6B-Base",
     )
 
 

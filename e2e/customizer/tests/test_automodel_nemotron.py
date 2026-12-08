@@ -38,7 +38,6 @@ def test_automodel_nemotron_lightning_lora_uplift(
     squad_fileset: str,
     squad_val_rows: list[dict],
     nemotron_lightning_base_entity: str,
-    require_uplift: bool,
 ) -> None:
     ws = customizer_workspace
     base_entity = nemotron_lightning_base_entity
@@ -123,4 +122,5 @@ def test_automodel_nemotron_lightning_lora_uplift(
 
     result = ceval.UpliftResult(metric="f1", base_score=base_score, tuned_score=tuned_score, tuned_label="lora")
     logger.info("automodel nemotron lora: base=%.4f tuned=%.4f uplift=%.4f", base_score, tuned_score, result.uplift)
-    result.assert_ok(require_uplift=require_uplift)
+    # No baseline measured for this model yet, so only require tuned > base.
+    result.assert_ok(min_uplift=0.0)

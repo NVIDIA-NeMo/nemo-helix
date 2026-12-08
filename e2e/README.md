@@ -156,7 +156,7 @@ uv run pytest e2e/customizer/tests/ --kubernetes --feature gpu --feature automod
 | Trigger | Suite | Failure handling |
 |---|---|---|
 | Nightly (`0 9 * * *`), Platform-Deploy PRs, `workflow_dispatch` with `run-e2e` (default) | `smoke` | Fails the run |
-| Weekly (`0 11 * * 6`), `workflow_dispatch` with `run-e2e` and `customizer-suite: uplift` | `uplift`, with `E2E_REQUIRE_UPLIFT=1` | Reported in the E2E summary; does not fail the run |
+| Weekly (`0 11 * * 6`), `workflow_dispatch` with `run-e2e` and `customizer-suite: uplift` | `uplift` | Reported in the E2E summary; does not fail the run |
 | Weekly (`0 11 * * 6`) in its own Docker job (`Run Docker Customizer embedding uplift E2E tests`), `workflow_dispatch` with `run-e2e` and `customizer-embedding` | `test_automodel_embedding.py` (three epochs over the full mined set, ~10 h on 4 GPUs) | Reported in the E2E summary; does not fail the run |
 
 On Kubernetes, smoke runs install the platform with auth enabled
@@ -228,7 +228,7 @@ does not require GPUs or OpenSandbox.
 
 | Variable | Description | Default |
 |---|---|---|
-| `E2E_REQUIRE_UPLIFT` | SFT uplift tests: set to `1` to require tuned > base instead of tuned >= base - 0.02. The DPO, GRPO, and embedding tests always require their own uplift (embedding: nDCG@10 >= +0.05). CI sets `1` | unset |
+| `E2E_MIN_UPLIFT` | Minimum SFT uplift (F1 on SQuAD) that the Automodel and Unsloth SFT tests require; tuned must also beat base. Qwen3-0.6B gains 0.40-0.48, so 0.3 fails a model that did not learn without flaking on run-to-run noise (~0.01). The DPO, GRPO, and embedding tests always require their own uplift (embedding: nDCG@10 >= +0.05) | `0.3` |
 | `E2E_MODEL_FREE_NIM_IMAGE` / `E2E_MODEL_FREE_NIM_TAG` | Model-free NIM that the Automodel smoke test serves its outputs on | `nvcr.io/nim/nvidia/vllm-model-free-nim` / `latest` |
 | `E2E_GPU_TEST_TIMEOUT` | Per-test timeout in seconds (the embedding test sets its own 12-hour timeout) | `5400` |
 | `E2E_ASSETS_CACHE_DIR` | Local cache for assets synced from S3 | `e2e/customizer/.asset-cache` |
