@@ -1533,8 +1533,13 @@ class TasksetRunReconciler:
                 for name, since in runs.items():
                     found = await self.store.find(workspace, name)
                     if found is not None and found.phase not in TERMINAL_RUN_PHASES:
-                        entry = _BehindRun(name, _utc(since), workspace, placed=True, workspace_id=workspace_id)
-                        self._behind.setdefault(found.id, entry)
+                        # A cycle that could not read this may already have seen the run fail, and dated it
+                        # from then: the recorded time is the earlier one, and it is the one that stands.
+                        seen = self._behind.get(found.id)
+                        earliest = min(seen.since, _utc(since)) if seen is not None else _utc(since)
+                        self._behind[found.id] = _BehindRun(
+                            name, earliest, workspace, placed=True, workspace_id=workspace_id
+                        )
                         self._inherited.discard(found.id)
         except Exception as exc:
             logger.warning("Reading the runs the last cycle record names failed (%s); the next cycle reads them", exc)
