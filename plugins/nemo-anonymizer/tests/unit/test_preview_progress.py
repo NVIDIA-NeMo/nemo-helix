@@ -1,0 +1,71 @@
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+from __future__ import annotations
+
+from nemo_anonymizer_plugin.functions._preview_progress import PROGRESS_IDLE_SECONDS, PreviewProgress
+from nemo_anonymizer_plugin.functions.preview import LogFrame
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _progress(clock: FakeClock) -> PreviewProgress:
+    return PreviewProgress({"model-1": "nvidia/lightning (nvidia-build)"}, clock=clock)
+
+
+def test_no_idle_frame_before_threshold() -> None:
+    clock = FakeClock()
+    progress = _progress(clock)
+
+    clock.now += PROGRESS_IDLE_SECONDS - 1
+
+    assert progress.idle_frame() is None
+
+
+def test_idle_frame_reports_stage_elapsed_and_models() -> None:
+    clock = FakeClock()
+    progress = _progress(clock)
+    clock.now += 5
+    progress.record_sent(LogFrame(level="info", message="Running entity detection"))
+    progress.record_sent(LogFrame(level="debug", message="prompting model"))
+
+    clock.now += PROGRESS_IDLE_SECONDS
+    frame = progress.idle_frame()
+
+    assert frame is not None
+    assert frame.event == "waiting"
+    assert frame.stage == "Running entity detection"
+    assert frame.elapsed_seconds == 5 + int(PROGRESS_IDLE_SECONDS)
+    assert frame.model_calls_completed == 0
+    assert "nvidia/lightning (nvidia-build)" in frame.message
+
+
+def test_sending_a_frame_resets_idle_timer() -> None:
+    clock = FakeClock()
+    progress = _progress(clock)
+    clock.now += PROGRESS_IDLE_SECONDS
+    idle = progress.idle_frame()
+    assert idle is not None
+
+    progress.record_sent(idle)
+
+    assert progress.idle_frame() is None
+
+
+def test_model_call_finished_counts_calls_and_names_model() -> None:
+    clock = FakeClock()
+    progress = _progress(clock)
+
+    progress.model_call_finished("model-1")
+    frame = progress.model_call_finished("unknown-alias")
+
+    assert frame.event == "model_call_finished"
+    assert frame.model_calls_completed == 2
+    assert frame.model == "unknown-alias"
+    assert progress.model_call_finished("model-1").model == "nvidia/lightning (nvidia-build)"

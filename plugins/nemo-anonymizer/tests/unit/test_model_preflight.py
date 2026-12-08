@@ -1,0 +1,116 @@
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+from __future__ import annotations
+
+import json
+
+import data_designer.config as dd
+import httpx
+import pytest
+from data_designer.config.models import ModelProvider as DDModelProvider
+from nemo_anonymizer_plugin.app.model_preflight import (
+    UnreachableModel,
+    describe_unreachable_models,
+    find_unreachable_models,
+)
+
+PROVIDER = DDModelProvider(
+    name="nvidia-build",
+    endpoint="http://gateway/v1/",
+    extra_headers={"X-Principal": "alice"},
+)
+
+
+def _configs(*models: str) -> list[dd.ModelConfig]:
+    return [
+        dd.ModelConfig(alias=f"model-{index}", model=model, provider="nvidia-build")
+        for index, model in enumerate(models)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_reachable_model_passes_with_one_token_probe() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"choices": []})
+
+    unreachable = await find_unreachable_models(
+        _configs("nvidia/lightning"), [PROVIDER], transport=httpx.MockTransport(handler)
+    )
+
+    assert unreachable == []
+    assert len(requests) == 1
+    assert str(requests[0].url) == "http://gateway/v1/chat/completions"
+    assert requests[0].headers["X-Principal"] == "alice"
+    assert json.loads(requests[0].content)["max_tokens"] == 1
+
+
+@pytest.mark.asyncio
+async def test_client_error_counts_as_reachable() -> None:
+    unreachable = await find_unreachable_models(
+        _configs("nvidia/lightning"),
+        [PROVIDER],
+        transport=httpx.MockTransport(lambda request: httpx.Response(400, json={"error": "max_tokens too low"})),
+    )
+
+    assert unreachable == []
+
+
+@pytest.mark.asyncio
+async def test_gateway_error_and_connection_failure_are_unreachable() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content)["model"] == "down/model":
+            raise httpx.ConnectError("refused", request=request)
+        return httpx.Response(502)
+
+    unreachable = await find_unreachable_models(
+        _configs("down/model", "flaky/model"), [PROVIDER], transport=httpx.MockTransport(handler)
+    )
+
+    assert unreachable == [
+        UnreachableModel(model="down/model", provider="nvidia-build", reason="the connection failed"),
+        UnreachableModel(model="flaky/model", provider="nvidia-build", reason="it returned HTTP 502"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_timeout_is_unreachable() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow", request=request)
+
+    unreachable = await find_unreachable_models(
+        _configs("slow/model"), [PROVIDER], timeout_seconds=30, transport=httpx.MockTransport(handler)
+    )
+
+    assert unreachable == [
+        UnreachableModel(model="slow/model", provider="nvidia-build", reason="no response within 30 seconds")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_duplicate_models_are_probed_once() -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json={})
+
+    await find_unreachable_models(
+        _configs("nvidia/lightning", "nvidia/lightning"), [PROVIDER], transport=httpx.MockTransport(handler)
+    )
+
+    assert calls == 1
+
+
+def test_description_names_model_and_provider() -> None:
+    message = describe_unreachable_models(
+        [UnreachableModel(model="down/model", provider="nvidia-build", reason="the connection failed")]
+    )
+
+    assert "'down/model'" in message
+    assert "'nvidia-build'" in message
+    assert "the connection failed" in message

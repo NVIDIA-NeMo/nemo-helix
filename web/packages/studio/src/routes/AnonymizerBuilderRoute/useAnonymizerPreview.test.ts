@@ -103,4 +103,42 @@ describe('useAnonymizerPreview', () => {
 
     expect(signal.aborted).toBe(true);
   });
+
+  it('tracks the stage and latest progress message while running', async () => {
+    let finish!: () => void;
+    streamMock.mockImplementation(async (_workspace, _request, _token, _signal, onFrame) => {
+      onFrame({ kind: 'log', level: 'info', message: 'Running entity detection' });
+      onFrame({ kind: 'log', level: 'debug', message: 'prompting model' });
+      onFrame({
+        kind: 'progress',
+        event: 'waiting',
+        elapsed_seconds: 30,
+        model_calls_completed: 1,
+        message: 'Waiting for a response from nvidia/lightning (nvidia-build).',
+      });
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+    });
+    const { result } = renderPreview(() => Promise.resolve(requestFor('only')));
+
+    await act(async () => {
+      void result.current.runPreview();
+    });
+
+    await waitFor(() => expect(result.current.stage).toBe('Running entity detection'));
+    expect(result.current.progressMessage).toBe(
+      'Waiting for a response from nvidia/lightning (nvidia-build).'
+    );
+    expect(result.current.startedAt).toBeInstanceOf(Date);
+    expect(result.current.lastActivityAt).toBeInstanceOf(Date);
+
+    await act(async () => {
+      finish();
+    });
+
+    await waitFor(() => expect(result.current.isPreviewing).toBe(false));
+    expect(result.current.startedAt).toBeUndefined();
+    expect(result.current.lastActivityAt).toBeUndefined();
+  });
 });

@@ -6,6 +6,7 @@ import {
   DETECTION_ROLES,
   DETECTOR_ROLE,
   MAX_PREVIEW_ROWS,
+  PREVIEW_MODEL_TIMEOUT_SECONDS,
   REPLACE_ROLE,
   REWRITE_ROLES,
   ROLE_LABELS,
@@ -13,6 +14,7 @@ import {
 import {
   anonymizerFormSchema,
   buildAnonymizerJobRequest,
+  buildAnonymizerPreviewRequest,
   getAnonymizerFormDefaults,
   type AnonymizerFormData,
 } from '@studio/routes/AnonymizerBuilderRoute/schema';
@@ -291,6 +293,29 @@ describe('buildAnonymizerJobRequest', () => {
       temperature: 0.1,
       top_p: 0.95,
     });
+  });
+});
+
+describe('buildAnonymizerPreviewRequest', () => {
+  it('uses the shorter preview timeout for every model', () => {
+    const req = buildAnonymizerPreviewRequest(form({ strategy: 'rewrite' }));
+    const timeouts = req.model_configs?.map((config) => config.inference_parameters?.timeout);
+    expect(timeouts?.length).toBeGreaterThan(0);
+    expect(new Set(timeouts)).toEqual(new Set([PREVIEW_MODEL_TIMEOUT_SECONDS]));
+  });
+
+  it('keeps a timeout the user set on a role', () => {
+    const models = roleModels('nvidia/nemotron-3-nano-30b-a3b', 'default/nvidia');
+    models[REPLACE_ROLE] = {
+      modelId: 'nemotron',
+      model: 'nvidia/nemotron-3-nano-30b-a3b',
+      provider: 'default/nvidia',
+      params: { timeout: 900 },
+    };
+    const req = buildAnonymizerPreviewRequest(form({ strategy: 'substitute', roleModels: models }));
+    const replaceAlias = req.selected_models?.replace?.[REPLACE_ROLE];
+    const replace = req.model_configs?.find((config) => config.alias === replaceAlias);
+    expect(replace?.inference_parameters?.timeout).toBe(900);
   });
 });
 

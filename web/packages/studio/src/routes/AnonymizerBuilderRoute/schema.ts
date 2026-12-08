@@ -24,6 +24,7 @@ import {
   DEFAULT_MODEL_MAX_TOKENS,
   DEFAULT_MODEL_TEMPERATURE,
   DEFAULT_MODEL_TIMEOUT_SECONDS,
+  PREVIEW_MODEL_TIMEOUT_SECONDS,
   DEFAULT_MODEL_TOP_P,
   DEFAULT_PREVIEW_ROWS,
   MAX_PREVIEW_ROWS,
@@ -235,17 +236,18 @@ const buildDetectConfig = (
  */
 const buildRoleParams = (
   role: string,
-  overrides: Partial<InferenceParams> = {}
+  overrides: Partial<InferenceParams> = {},
+  timeout: number = DEFAULT_MODEL_TIMEOUT_SECONDS
 ): Record<string, unknown> => {
   if (!supportsSamplingParams(role)) {
     const kept = Object.entries(overrides).filter(
       ([key]) => !INFERENCE_PARAMETER_FIELDS.includes(key as InferenceParameterField)
     );
-    return { timeout: DEFAULT_MODEL_TIMEOUT_SECONDS, ...Object.fromEntries(kept) };
+    return { timeout, ...Object.fromEntries(kept) };
   }
 
   return {
-    timeout: DEFAULT_MODEL_TIMEOUT_SECONDS,
+    timeout,
     max_tokens: DEFAULT_MODEL_MAX_TOKENS,
     temperature: DEFAULT_MODEL_TEMPERATURE,
     top_p: DEFAULT_MODEL_TOP_P,
@@ -255,7 +257,8 @@ const buildRoleParams = (
 
 export const buildAnonymizerJobRequest = (
   form: AnonymizerFormData,
-  defaultEntityLabels: string[] = []
+  defaultEntityLabels: string[] = [],
+  modelTimeoutSeconds: number = DEFAULT_MODEL_TIMEOUT_SECONDS
 ): RunJobRequest => {
   const config: AnonymizerConfig =
     form.strategy === STRATEGY_REWRITE
@@ -280,7 +283,7 @@ export const buildAnonymizerJobRequest = (
     const roleModel = form.roleModels[role];
     const model = roleModel?.model.trim() ?? '';
     const provider = roleModel?.provider.trim() ?? '';
-    const params = buildRoleParams(role, roleModel?.params);
+    const params = buildRoleParams(role, roleModel?.params, modelTimeoutSeconds);
     const key = `${provider}::${model}::${JSON.stringify(params)}`;
     let alias = aliasByModel.get(key);
     if (!alias) {
@@ -328,6 +331,6 @@ export const buildAnonymizerPreviewRequest = (
   form: AnonymizerFormData,
   defaultEntityLabels: string[] = []
 ): PreviewRequest => ({
-  ...buildAnonymizerJobRequest(form, defaultEntityLabels).spec,
+  ...buildAnonymizerJobRequest(form, defaultEntityLabels, PREVIEW_MODEL_TIMEOUT_SECONDS).spec,
   num_records: form.previewRows,
 });

@@ -247,6 +247,9 @@ export const MAX_PREVIEW_ROWS = 10;
 export const MAX_COLUMN_INTROSPECTION_BYTES = 50 * 1024 * 1024;
 
 export const DEFAULT_MODEL_TIMEOUT_SECONDS = 500;
+/** Previews fail sooner than full runs so a stuck model call surfaces as an error. */
+export const PREVIEW_MODEL_TIMEOUT_SECONDS = 180;
+export const PREVIEW_STALL_WARNING_SECONDS = 120;
 
 export const DEFAULT_MODEL_MAX_TOKENS = 16384;
 export const MAX_MODEL_MAX_TOKENS = 32768;

@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import os
+import time
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import data_designer.config as dd
@@ -13,14 +15,25 @@ import pandas as pd
 import pytest
 from anonymizer.config.anonymizer_config import AnonymizerConfig, AnonymizerInput
 from anonymizer.config.replace_strategies import Redact
+from data_designer.config.models import ModelProvider as DDModelProvider
+from data_designer.engine.models.usage_events import TokenUsageEvent, emit_token_usage_event
 from nemo_anonymizer_plugin.app import context as context_module
 from nemo_anonymizer_plugin.app.errors import AnonymizerInvalidConfigError
 from nemo_anonymizer_plugin.app.input import AnonymizerInputSpec
 from nemo_anonymizer_plugin.app.model_configs import SelectedModelsOverrides
+from nemo_anonymizer_plugin.app.model_preflight import UnreachableModel
+from nemo_anonymizer_plugin.functions import _preview_progress as progress_module
 from nemo_anonymizer_plugin.functions import _preview_worker as worker_module
 from nemo_anonymizer_plugin.functions import preview as preview_module
 from nemo_anonymizer_plugin.functions._preview_logs import request_callback_cvar
-from nemo_anonymizer_plugin.functions.preview import LogFrame, PreviewFunction, PreviewSpec, TraceDatasetFrame
+from nemo_anonymizer_plugin.functions._preview_progress import request_model_call_cvar
+from nemo_anonymizer_plugin.functions.preview import (
+    LogFrame,
+    PreviewFunction,
+    PreviewSpec,
+    ProgressFrame,
+    TraceDatasetFrame,
+)
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.function_context import FunctionContext
 from pydantic import BaseModel
@@ -275,3 +288,89 @@ async def test_preview_submit_requires_model_configs() -> None:
                 async_sdk=AsyncMock(spec=AsyncNemoClient),
             )
         ]
+
+
+def _stub_preview_dependencies(monkeypatch: pytest.MonkeyPatch, *, providers: list[DDModelProvider] | None) -> None:
+    registry = None if providers is None else SimpleNamespace(providers=providers)
+    monkeypatch.setattr(context_module, "make_model_provider_registry", AsyncMock(return_value=registry))
+    monkeypatch.setattr(preview_module, "ensure_gliner_fileset_async", AsyncMock(return_value=None))
+    monkeypatch.setattr(preview_module, "is_gliner_cached", lambda: True)
+
+
+async def _collect(spec: PreviewSpec) -> list[BaseModel]:
+    return [
+        frame
+        async for frame in PreviewFunction().run(
+            spec,
+            ctx=FunctionContext(workspace="team-a"),
+            async_sdk=AsyncMock(spec=AsyncNemoClient),
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_preview_function_fails_fast_when_model_provider_is_unreachable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_preview_dependencies(monkeypatch, providers=[DDModelProvider(name="provider", endpoint="http://gateway/v1")])
+    monkeypatch.setattr(
+        preview_module,
+        "find_unreachable_models",
+        AsyncMock(
+            return_value=[UnreachableModel(model="test/model", provider="provider", reason="the connection failed")]
+        ),
+    )
+    monkeypatch.setattr(worker_module, "_make_preview", _must_not_run_worker)
+
+    frames = await _collect(_preview_spec())
+
+    assert [frame.model_dump()["kind"] for frame in frames] == ["log", "log", "error"]
+    error_frame = frames[-1].model_dump()
+    assert error_frame["details"]["type"] == "ModelProviderUnreachable"
+    assert "'provider'" in error_frame["message"]
+
+
+@pytest.mark.asyncio
+async def test_preview_function_reports_each_finished_model_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_worker(send_frame: Callable[[BaseModel], None], *args: object, **kwargs: object) -> None:
+        emit_token_usage_event(
+            TokenUsageEvent(model_alias="detector", model_name="test/model", input_tokens=1, output_tokens=1)
+        )
+
+    _stub_preview_dependencies(monkeypatch, providers=None)
+    monkeypatch.setattr(worker_module, "_make_preview", fake_worker)
+
+    frames = await _collect(_preview_spec())
+
+    progress = next(frame for frame in frames if isinstance(frame, ProgressFrame))
+    assert progress.event == "model_call_finished"
+    assert progress.model == "test/model (provider)"
+    assert progress.model_calls_completed == 1
+    assert request_model_call_cvar.get() is None
+
+
+@pytest.mark.asyncio
+async def test_preview_function_sends_waiting_frame_while_idle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def slow_worker(send_frame: Callable[[BaseModel], None], *args: object, **kwargs: object) -> None:
+        send_frame(LogFrame(level="info", message="Running entity detection"))
+        time.sleep(0.3)
+
+    _stub_preview_dependencies(monkeypatch, providers=None)
+    monkeypatch.setattr(worker_module, "_make_preview", slow_worker)
+    monkeypatch.setattr(progress_module, "PROGRESS_IDLE_SECONDS", 0.1)
+    monkeypatch.setattr(progress_module, "PROGRESS_POLL_SECONDS", 0.05)
+
+    frames = await _collect(_preview_spec())
+
+    waiting = [frame for frame in frames if isinstance(frame, ProgressFrame) and frame.event == "waiting"]
+    assert waiting
+    assert waiting[0].stage == "Running entity detection"
+    assert frames[-1].model_dump()["kind"] == "done"
+
+
+def _must_not_run_worker(*args: object, **kwargs: object) -> None:
+    raise AssertionError("the preview worker should not run when a provider is unreachable")
