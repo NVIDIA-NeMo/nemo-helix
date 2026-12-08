@@ -13,8 +13,9 @@ from fastapi import FastAPI
 from nemo_helix_plugin.config import Configuration
 from nhx.common.config.base import DatabaseConfig
 from nhx.core.auth.api.v2.authz.endpoints import _denied_workspace, router
+from nhx.core.auth.app.bundle import build_authorization_data
 from nhx.core.auth.app.embedded_pdp import data as policy_data
-from nhx.core.auth.app.embedded_pdp.engine import _reset_policy_state_for_testing
+from nhx.core.auth.app.embedded_pdp.engine import _reset_policy_state_for_testing, set_policy_data
 from nhx.core.auth.config import AuthServiceConfig
 from nhx.core.auth.entities import RoleBindingEntity
 from nhx.core.entities.app.repository import (
@@ -205,6 +206,41 @@ async def test_no_patch_before_first_full_publication(policy_store, workspace_re
 
     assert not await policy_data.refresh_workspace_role_bindings("new", min_interval_seconds=0)
     assert workspace_reads == []
+
+
+async def publish_from_elsewhere():
+    """Publish a full document the way a refresh on another event loop would, bypassing this loop's state."""
+    bindings = await policy_data._read_role_bindings()
+    set_policy_data(await build_authorization_data(role_bindings=bindings))
+
+
+@pytest.mark.asyncio
+async def test_patch_starts_from_the_published_document(policy_store, client):
+    await policy_data.apply_embedded_policy_document()
+    await add_binding(policy_store, name="other-ws", workspace="default", principal="other@example.com")
+    await publish_from_elsewhere()
+    await add_binding(policy_store, name="creator")
+
+    assert await allowed(client)
+    assert await allowed(client, workspace="default", principal="other@example.com")
+
+
+@pytest.mark.asyncio
+async def test_publication_during_read_is_not_overwritten(policy_store, client, monkeypatch):
+    await policy_data.apply_embedded_policy_document()
+    await add_binding(policy_store, name="creator")
+    reader = policy_data._read_workspace_role_bindings
+
+    async def racing_reader(workspace):
+        bindings = await reader(workspace)
+        await add_binding(policy_store, name="other-ws", workspace="default", principal="other@example.com")
+        await publish_from_elsewhere()
+        return bindings
+
+    monkeypatch.setattr(policy_data, "_read_workspace_role_bindings", racing_reader)
+
+    assert await allowed(client)  # Re-evaluated against the newer publication.
+    assert await allowed(client, workspace="default", principal="other@example.com")
 
 
 @pytest.mark.asyncio

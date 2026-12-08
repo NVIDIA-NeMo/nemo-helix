@@ -19,7 +19,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 
 from ..bundle import build_authorization_data
-from .engine import set_policy_data
+from .engine import get_published_policy_data, set_policy_data, set_policy_data_if_version
 
 logger = logging.getLogger(__name__)
 
@@ -157,19 +157,22 @@ async def load_policy_data() -> bool:
         return False
 
 
-async def _apply_workspace_role_bindings(state: _RefreshState, workspace: str) -> bool:
-    async with state.lock:
-        # Without a full document there is nothing to patch; the background
-        # refresh owns the first publication.
-        if state.document is None:
-            return False
-        bindings = await _read_workspace_role_bindings(workspace)
-        document = _replace_workspace_bindings(state.document, workspace, bindings)
-        if _workspace_roles(document, workspace) == _workspace_roles(state.document, workspace):
-            return False
-        set_policy_data(document)
-        state.document = document
-        return True
+async def _apply_workspace_role_bindings(workspace: str) -> bool:
+    # Patch whatever is published process-wide: another event loop or thread
+    # may have published a newer document than this loop's last full refresh.
+    published = get_published_policy_data()
+    # The background refresh owns the first publication.
+    if published is None:
+        return False
+    document, version = published
+    bindings = await _read_workspace_role_bindings(workspace)
+    patched = _replace_workspace_bindings(document, workspace, bindings)
+    if _workspace_roles(patched, workspace) == _workspace_roles(document, workspace):
+        return False
+    # A publication during the read may hold newer bindings than ours, so
+    # never overwrite it; either way the caller has new data to evaluate.
+    set_policy_data_if_version(patched, version)
+    return True
 
 
 async def refresh_workspace_role_bindings(workspace: str, *, min_interval_seconds: float) -> bool:
@@ -180,8 +183,8 @@ async def refresh_workspace_role_bindings(workspace: str, *, min_interval_second
     deny to pick up such a binding without waiting. Loads for one workspace are
     coalesced and rate limited, so repeated denials cannot drive database reads.
 
-    Returns True only when the workspace's grants changed and were published.
-    Errors leave the previous document in place and return False.
+    Returns True when the published document changed and the caller should
+    evaluate again. Errors leave the published document in place and return False.
     """
     state = _refresh_states.setdefault(asyncio.get_running_loop(), _RefreshState())
     loader = state.workspace_loaders.get(workspace)
@@ -194,7 +197,7 @@ async def refresh_workspace_role_bindings(workspace: str, *, min_interval_second
         state.workspace_loaders.move_to_end(workspace)
     try:
         return await loader.load(
-            lambda: _apply_workspace_role_bindings(state, workspace),
+            lambda: _apply_workspace_role_bindings(workspace),
             rate_limited_value=lambda: False,
         )
     except Exception:
