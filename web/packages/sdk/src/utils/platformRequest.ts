@@ -11,7 +11,8 @@ import {
   STUDIO_SOURCE_HEADER,
   STUDIO_SOURCE_VALUE,
 } from './oidcBrowserAuthentication';
-import { resolveBrowserBaseUrl } from './url';
+import { readEnv } from '@nemo/runtime-config';
+import { resolveBrowserBaseUrl, trimTrailingSlashes } from './url';
 
 interface OidcUserStorage {
   getItem(key: string): string | null;
@@ -38,7 +39,7 @@ const getBrowserStorage = (storage: OidcUserStorage | undefined): OidcUserStorag
 
 // Whether this build was served with any OIDC configuration.
 const hasBrowserAuthConfig = (): boolean =>
-  Boolean(import.meta.env.VITE_AUTH_CLIENT_ID || import.meta.env.VITE_AUTH_AUTHORITY);
+  Boolean(readEnv('VITE_AUTH_CLIENT_ID') || readEnv('VITE_AUTH_AUTHORITY'));
 
 const delay = (ms: number): Promise<void> =>
   new Promise((resolve) => {
@@ -75,9 +76,9 @@ const getBrowserBearerToken = ({
   onMalformedStorage,
 }: HelixBrowserAuthOptions): string | undefined =>
   getStoredOidcBearerToken({
-    authority: import.meta.env.VITE_AUTH_AUTHORITY,
-    clientId: import.meta.env.VITE_AUTH_CLIENT_ID,
-    configuredSource: import.meta.env.VITE_AUTH_BEARER_TOKEN_SOURCE,
+    authority: readEnv('VITE_AUTH_AUTHORITY'),
+    clientId: readEnv('VITE_AUTH_CLIENT_ID'),
+    configuredSource: readEnv('VITE_AUTH_BEARER_TOKEN_SOURCE'),
     storage: getBrowserStorage(storage),
     onMalformedStorage: onMalformedStorage ?? defaultMalformedStorageWarning,
   });
@@ -188,13 +189,13 @@ export const withHelixBrowserAuthAxios = async <TConfig extends AxiosRequestConf
 };
 
 const getHelixBaseUrl = (): string =>
-  resolveBrowserBaseUrl(import.meta.env.VITE_PLATFORM_BASE_URL).replace(/\/+$/, '');
+  trimTrailingSlashes(resolveBrowserBaseUrl(readEnv('VITE_PLATFORM_BASE_URL')));
 
 const isRequest = (input: RequestInfo | URL): input is Request =>
   typeof Request !== 'undefined' && input instanceof Request;
 
 const isWithinBasePath = (pathname: string, basePathname: string): boolean => {
-  const normalizedBasePath = basePathname.replace(/\/+$/, '');
+  const normalizedBasePath = trimTrailingSlashes(basePathname);
   return (
     normalizedBasePath === '' ||
     pathname === normalizedBasePath ||

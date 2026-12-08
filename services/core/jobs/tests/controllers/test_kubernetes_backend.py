@@ -61,11 +61,7 @@ from nhx.core.jobs.controllers.backends.base import (
     JobUpdate,
 )
 from nhx.core.jobs.controllers.backends.exceptions import FailedToScheduleError, JobStorageError, SchedulingDeferred
-from nhx.core.jobs.controllers.backends.kubernetes import (
-    CPUKubernetesJobBackend,
-    GPUKubernetesJobBackend,
-    KubernetesJobExecutionProfileConfig,
-)
+from nhx.core.jobs.controllers.backends.kubernetes import KubernetesJobExecutionProfileConfig
 from nhx.core.jobs.controllers.backends.kubernetes.common import (
     JOB_DSHM_VOLUME_NAME,
     JOB_STORAGE_VOLUME_NAME,
@@ -98,6 +94,11 @@ from nhx.core.jobs.controllers.backends.kubernetes.common import (
     name_for_step,
     reclaim_job_persistent_storage,
     task_never_started,
+    volume_to_k8s,
+)
+from nhx.core.jobs.controllers.backends.kubernetes.kubernetes_job import (
+    CPUKubernetesJobBackend,
+    GPUKubernetesJobBackend,
 )
 from nhx.core.jobs.controllers.backends.workload_tokens import WORKLOAD_DELEGATION_TTL_BUFFER_SECONDS
 from pydantic import ValidationError
@@ -278,7 +279,7 @@ def test_kubernetes_volume_to_k8s_pvc():
     pvc_config = KubernetesPersistentVolumeClaim(claim_name="test-pvc")
     volume_config = KubernetesVolume(name="test-volume", persistent_volume_claim=pvc_config)
 
-    k8s_volume = volume_config.to_k8s()
+    k8s_volume = volume_to_k8s(volume_config)
 
     assert k8s_volume is not None
     assert k8s_volume.name == "test-volume"
@@ -292,7 +293,7 @@ def test_kubernetes_volume_to_k8s_empty_dir():
     empty_dir_config = KubernetesEmptyDirVolume(medium="Memory", size_limit="1Gi")
     volume_config = KubernetesVolume(name="test-volume", empty_dir=empty_dir_config)
 
-    k8s_volume = volume_config.to_k8s()
+    k8s_volume = volume_to_k8s(volume_config)
 
     assert k8s_volume is not None
     assert k8s_volume.name == "test-volume"
@@ -310,7 +311,7 @@ def test_kubernetes_volume_to_k8s_secret():
     )
     volume_config = KubernetesVolume(name="test-volume", secret=secret_config)
 
-    k8s_volume = volume_config.to_k8s()
+    k8s_volume = volume_to_k8s(volume_config)
 
     assert k8s_volume is not None
     assert k8s_volume.name == "test-volume"
@@ -329,7 +330,7 @@ def test_kubernetes_volume_to_k8s_config_map():
     )
     volume_config = KubernetesVolume(name="test-volume", config_map=config_map_config)
 
-    k8s_volume = volume_config.to_k8s()
+    k8s_volume = volume_to_k8s(volume_config)
 
     assert k8s_volume is not None
     assert k8s_volume.name == "test-volume"
