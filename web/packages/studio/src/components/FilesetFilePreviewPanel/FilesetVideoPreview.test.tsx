@@ -1,0 +1,125 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+import { useFilesDownloadFile } from '@nemo/sdk/generated/platform/files';
+import { FilesetVideoPreview } from '@studio/components/FilesetFilePreviewPanel/FilesetVideoPreview';
+import { TestProviders } from '@studio/tests/util/TestProviders';
+import { fireEvent, render, screen } from '@testing-library/react';
+
+vi.mock('@nemo/sdk/generated/platform/files', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@nemo/sdk/generated/platform/files')>();
+  return { ...actual, useFilesDownloadFile: vi.fn() };
+});
+
+const props = {
+  workspace: 'default',
+  filesetName: 'videos',
+  filePath: 'episodes/episode_00.mp4',
+  enabled: true,
+};
+const createObjectURL = vi.fn();
+const revokeObjectURL = vi.fn();
+
+function downloadResult(data: Blob | undefined, error: Error | null = null, isLoading = false) {
+  vi.mocked(useFilesDownloadFile).mockReturnValue({
+    data,
+    error,
+    isLoading,
+  } as ReturnType<typeof useFilesDownloadFile>);
+}
+
+describe('FilesetVideoPreview', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    createObjectURL.mockReturnValue('blob:episode-00');
+    vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL }));
+    downloadResult(new Blob(['video bytes'], { type: 'application/octet-stream' }));
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    ['episodes/episode_00.mp4', 'video/mp4'],
+    ['episodes/episode_00.WEBM', 'video/webm'],
+  ])('renders %s with controls and keeps its URL valid for seeking', async (filePath, mimeType) => {
+    const { unmount } = render(
+      <TestProviders>
+        <FilesetVideoPreview {...props} filePath={filePath} />
+      </TestProviders>
+    );
+    const video = await screen.findByLabelText(filePath.split('/').at(-1)!);
+    expect(video).toHaveAttribute('src', 'blob:episode-00');
+    expect(video).toHaveAttribute('controls');
+    expect(video).toHaveAttribute('playsinline');
+    expect(video).not.toHaveAttribute('autoplay');
+    expect(createObjectURL.mock.calls[0]![0].type).toBe(mimeType);
+    fireEvent.loadedMetadata(video);
+    fireEvent.loadedData(video);
+    fireEvent.seeking(video);
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+    unmount();
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:episode-00');
+  });
+
+  it('replaces the selected video, releases its URL and resets playback errors', async () => {
+    const { rerender } = render(
+      <TestProviders>
+        <FilesetVideoPreview {...props} />
+      </TestProviders>
+    );
+    fireEvent.error(await screen.findByLabelText('episode_00.mp4'));
+    expect(screen.getByText(/This video could not be played/)).toBeInTheDocument();
+    createObjectURL.mockReturnValue('blob:episode-01');
+    downloadResult(new Blob(['next video']));
+    rerender(
+      <TestProviders>
+        <FilesetVideoPreview {...props} filePath="episodes/episode_01.mp4" />
+      </TestProviders>
+    );
+    expect(await screen.findByLabelText('episode_01.mp4')).toHaveAttribute(
+      'src',
+      'blob:episode-01'
+    );
+    expect(screen.queryByLabelText('episode_00.mp4')).not.toBeInTheDocument();
+    expect(screen.queryByText(/This video could not be played/)).not.toBeInTheDocument();
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:episode-00');
+  });
+
+  it('releases the URL when fetching is disabled', async () => {
+    const { rerender } = render(
+      <TestProviders>
+        <FilesetVideoPreview {...props} />
+      </TestProviders>
+    );
+    await screen.findByLabelText('episode_00.mp4');
+    rerender(
+      <TestProviders>
+        <FilesetVideoPreview {...props} enabled={false} />
+      </TestProviders>
+    );
+    expect(screen.queryByLabelText('episode_00.mp4')).not.toBeInTheDocument();
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:episode-00');
+  });
+
+  it('shows download progress', () => {
+    downloadResult(undefined, null, true);
+    render(
+      <TestProviders>
+        <FilesetVideoPreview {...props} />
+      </TestProviders>
+    );
+    expect(screen.getByLabelText('Loading video...')).toBeInTheDocument();
+    expect(createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it('shows download failures without creating a media URL', () => {
+    downloadResult(undefined, new Error('Access denied'));
+    render(
+      <TestProviders>
+        <FilesetVideoPreview {...props} />
+      </TestProviders>
+    );
+    expect(screen.getByText('Error: Access denied')).toBeInTheDocument();
+    expect(createObjectURL).not.toHaveBeenCalled();
+  });
+});

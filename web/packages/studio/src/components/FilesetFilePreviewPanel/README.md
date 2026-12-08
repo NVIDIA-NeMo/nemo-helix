@@ -74,7 +74,10 @@ The component automatically detects file type and renders appropriately:
 - **JSON files** (`.json`, `.jsonl`): Rendered with CodeEditor
 - **Markdown** (`.md`, `.markdown`): Rendered with MarkdownContent
 - **CSV** (`.csv`): Rendered with a virtualized table
-- **All other files**: Rendered as plain text in the CodeEditor
+- **Images**: Displayed through an authenticated download for supported image extensions
+- **Videos** (`.mp4`, `.webm`, case-insensitive): Played with native browser controls after the full file downloads. Playback depends on browser codec support; use Download if playback fails.
+- **Other known binary files**, including AVI, MKV and MOV: No text preview; Download remains available
+- **Other files**: Rendered as plain text in the CodeEditor
 
 ## Props
 

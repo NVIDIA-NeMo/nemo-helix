@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { useDatasetFileContent } from '@studio/api/datasets/useDatasetFileContent';
 import { FilesetFilePreviewContent } from '@studio/components/FilesetFilePreviewPanel/FilesetFilePreviewContent';
 import { TestProviders } from '@studio/tests/util/TestProviders';
 import { fireEvent, render, screen } from '@testing-library/react';
@@ -9,12 +10,18 @@ vi.mock('@studio/providers/workers/useWorkers', () => ({
   useWorkers: () => ({ createWorker: vi.fn() }),
 }));
 
-vi.mock('@studio/components/filesets/hooks/useIsBinaryFile', () => ({
-  useIsBinaryFile: () => ({ isBinary: false, isLoading: false }),
-}));
-
 vi.mock('@studio/components/FilesetFilePreviewPanel/FilesetImagePreview', () => ({
   FilesetImagePreview: ({ filePath }: { filePath: string }) => <img alt={filePath} />,
+}));
+
+vi.mock('@studio/api/datasets/useDatasetFileContent', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@studio/api/datasets/useDatasetFileContent')>();
+  return { ...actual, useDatasetFileContent: vi.fn(actual.useDatasetFileContent) };
+});
+
+vi.mock('@studio/components/FilesetFilePreviewPanel/FilesetVideoPreview', () => ({
+  FilesetVideoPreview: ({ filePath }: { filePath: string }) => <video aria-label={filePath} />,
 }));
 
 const baseProps = {
@@ -116,6 +123,32 @@ describe('FilesetFilePreviewContent', () => {
     );
 
     expect(screen.getByRole('img', { name: 'folder/chart.png' })).toBeInTheDocument();
+    expect(screen.queryByTestId('nv-code-editor-root')).not.toBeInTheDocument();
+  });
+
+  it.each(['folder/episode.mp4', 'folder/episode.MP4', 'folder/episode.webm'])(
+    'uses a video player without requesting text for %s',
+    (filePath) => {
+      render(
+        <TestProviders>
+          <FilesetFilePreviewContent {...baseProps} filePath={filePath} />
+        </TestProviders>
+      );
+      expect(screen.getByLabelText(filePath)).toBeInTheDocument();
+      expect(screen.queryByTestId('nv-code-editor-root')).not.toBeInTheDocument();
+      expect(useDatasetFileContent).toHaveBeenLastCalledWith(
+        expect.objectContaining({ path: filePath, enabled: false })
+      );
+    }
+  );
+
+  it('keeps unsupported videos out of the text editor', () => {
+    render(
+      <TestProviders>
+        <FilesetFilePreviewContent {...baseProps} filePath="episode.avi" />
+      </TestProviders>
+    );
+    expect(screen.getByText('Text preview not available for binary files.')).toBeInTheDocument();
     expect(screen.queryByTestId('nv-code-editor-root')).not.toBeInTheDocument();
   });
 

@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { FileContentPreview } from '@nemo/common/src/components/FileContentPreview';
-import { isImageExtension } from '@nemo/common/src/utils/binaryFile';
+import { isImageExtension, isVideoExtension } from '@nemo/common/src/utils/binaryFile';
 import { useFilesListFilesetFiles } from '@nemo/sdk/generated/platform/files';
 import { Flex, Stack, Text } from '@nvidia/foundations-react-core';
 import { useDatasetFileContent } from '@studio/api/datasets/useDatasetFileContent';
 import { FilesetFilePreviewHeader } from '@studio/components/FilesetFilePreviewPanel/components/FilesetFilePreviewHeader';
 import { FilesetImagePreview } from '@studio/components/FilesetFilePreviewPanel/FilesetImagePreview';
+import { FilesetVideoPreview } from '@studio/components/FilesetFilePreviewPanel/FilesetVideoPreview';
 import { useIsBinaryFile } from '@studio/components/filesets/hooks/useIsBinaryFile';
 import type { FileSystemFile } from '@studio/components/FilesTable/utils';
 import { useMemo, type FC } from 'react';
@@ -70,6 +71,7 @@ export const FilesetFilePreviewContent: FC<FilesetFilePreviewContentProps> = ({
 }) => {
   const { isBinary: binary, isLoading: isBinaryLoading } = useIsBinaryFile(filePath);
   const isImage = isImageExtension(filePath);
+  const isVideo = isVideoExtension(filePath);
 
   const {
     data: internalContent,
@@ -79,7 +81,13 @@ export const FilesetFilePreviewContent: FC<FilesetFilePreviewContentProps> = ({
     workspace,
     name: filesetName,
     path: filePath,
-    enabled: externalContent === undefined && enabled && !binary && !isImage && !isBinaryLoading,
+    enabled:
+      externalContent === undefined &&
+      enabled &&
+      !binary &&
+      !isImage &&
+      !isVideo &&
+      !isBinaryLoading,
   });
 
   const { data: allFilesResponse } = useFilesListFilesetFiles(workspace, filesetName, undefined, {
@@ -97,6 +105,13 @@ export const FilesetFilePreviewContent: FC<FilesetFilePreviewContentProps> = ({
     () =>
       isImage ? (
         <FilesetImagePreview
+          workspace={workspace}
+          filesetName={filesetName}
+          filePath={filePath}
+          enabled={enabled}
+        />
+      ) : isVideo ? (
+        <FilesetVideoPreview
           workspace={workspace}
           filesetName={filesetName}
           filePath={filePath}
@@ -125,6 +140,7 @@ export const FilesetFilePreviewContent: FC<FilesetFilePreviewContentProps> = ({
       filesetName,
       isBinaryLoading,
       isImage,
+      isVideo,
       isLoading,
       workspace,
     ]
