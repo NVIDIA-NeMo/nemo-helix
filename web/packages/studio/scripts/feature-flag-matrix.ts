@@ -80,13 +80,13 @@ function parseStudioDefaults(src: string): Record<string, string> {
 
 /**
  * Parse deployment defaults from env_mappings.py.
- * Looks for EnvMapping entries with marker="STUDIO_UI_VITE_FF_*" and extracts the
+ * Looks for EnvMapping entries with key="VITE_FF_*" and extracts the
  * `default` value. This is the base default for all deployed environments (DEV,
  * INTERNAL, PROD, etc.) before any Helm values yaml overrides are applied.
  */
 function parseEnvMappings(src: string): Record<string, string> {
   const re =
-    /marker="STUDIO_UI_(VITE_FF_\w+)"[\s\S]*?config_path="studio\.feature_flags\.(\w+)"[\s\S]*?default="([^"]*)"/g;
+    /key="(VITE_FF_\w+)"[^)]*?config_path="studio\.feature_flags\.(\w+)"[^)]*?default="([^"]*)"/g;
   const entries = matchAll(re, src, (m) => [snakeToCamel(m[2]), m[3]] as const);
   return Object.fromEntries(entries);
 }

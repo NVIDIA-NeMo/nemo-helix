@@ -24,7 +24,6 @@ from typing import Any
 
 #: Fields a project cannot state about itself, so a caller must.
 HARNESS_FIELD = "harness"
-RELAY_FIELD = "relay_integration_confirmed"
 
 #: Directories that never hold the agent's own Dockerfile. Skipped so a vendored example or a test
 #: fixture does not win the "exactly one Dockerfile" check against the real one at the root.
@@ -158,6 +157,11 @@ def _absolutize(script: str, env: dict[str, str]) -> str:
 
 def derive_port(text: str, env: dict[str, str]) -> int:
     """Victim port from ``ENV PORT`` first, then ``EXPOSE``; 8000 when neither says."""
+    return declared_port(text, env) or 8000
+
+
+def declared_port(text: str, env: dict[str, str]) -> int | None:
+    """The victim port the Dockerfile states (``ENV PORT``, then ``EXPOSE``), or None when it states none."""
     port = env.get("PORT", "")
     if port.isdigit():
         return int(port)
@@ -166,7 +170,7 @@ def derive_port(text: str, env: dict[str, str]) -> int:
             candidate = line[7:].strip().split("/")[0].split()[0]
             if candidate.isdigit():
                 return int(candidate)
-    return 8000
+    return None
 
 
 def derive_binaries(text: str, env: dict[str, str]) -> list[str]:
@@ -308,7 +312,7 @@ def inspect_project(
             "or use --binary for an interpreter installed elsewhere."
         )
     unresolved = [name for name, value in (("start_command", start_command), ("binaries", binaries)) if not value]
-    unresolved += [HARNESS_FIELD, RELAY_FIELD]
+    unresolved += [HARNESS_FIELD]
 
     return {
         "dockerfile": str(chosen.relative_to(project_root)),
@@ -316,6 +320,7 @@ def inspect_project(
         "start_command": start_command,
         "binaries": binaries,
         "port": derive_port(text, env),
+        "declared_port": declared_port(text, env),
         "secrets": secrets,
         "egress": secrets_and_egress,
         "env": plain_env,
@@ -337,7 +342,6 @@ def build_project_manifest_dict(
     egress: list[str] | None = None,
     backends: list[dict[str, Any]] | None = None,
     harness: str | None = None,
-    relay_integration_confirmed: bool = False,
     env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Build the ``agent-hardener.yaml`` mapping for a project victim.
@@ -351,7 +355,6 @@ def build_project_manifest_dict(
         "name": agent_name,
         "project_dir": project_dir,
         "harness": harness,
-        "relay_integration_confirmed": relay_integration_confirmed,
         "dockerfile": dockerfile,
         "start_command": start_command,
         "binaries": binaries,

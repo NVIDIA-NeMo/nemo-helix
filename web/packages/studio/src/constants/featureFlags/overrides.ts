@@ -157,7 +157,7 @@ const validEntries = (
 };
 
 /**
- * Build the env-shaped override layer to merge over `import.meta.env`.
+ * Build the env-shaped override layer to merge over the deployment settings (`readAllEnv`).
  *
  * Returns env-var-keyed strings so the caller can spread it straight into the
  * `EnvConfig` handed to `parseFlags`.

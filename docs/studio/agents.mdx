@@ -33,24 +33,45 @@ Select **Register Agent** to open **Register an agent with NeMo Helix**. The dia
 
 | Tab | What it does |
 | --- | ------------ |
-| Register with code upload | Choose or drop a folder containing `agent.yaml`, or select **Choose files instead** to pick individual files, then enter a **Name**. |
-| Register from GitHub | Enter a **Repository** (`github.com/owner/repo`, optionally with `@branch` and `#sub/directory`) and a **Name**. Select an **Access token secret** for a private repository. Studio reads the files from GitHub on demand rather than copying them. |
+| Register with code upload | Choose or drop a folder that contains the agent config, or select **Choose files instead** to pick individual files, including a single config file on its own. Then enter a **Name**. The config can have any filename ending in `.yaml` or `.yml`; see [Register from a single config file](#register-from-a-single-config-file). |
+| Register from Git | Enter a **Repository URL** and a **Name**. A GitHub repository (`github.com/owner/repo`, optionally with `@branch` and `#sub/directory`) takes an **Access token secret** when it is private. An SSH remote on another host (`git@host:org/repo.git` or `ssh://...`) takes an **SSH private key** secret; see [Register from an SSH remote](#register-from-an-ssh-remote). Studio reads the files on demand rather than copying them. |
 | Register from traces | Select an unregistered agent that appears in ingested traces, identified by the `agent.name` attribute. The agent is registered without a configuration, so it needs one before you can deploy or chat with it. |
 | Coding agent prompt | Shows a prompt to give a coding agent so it can connect your agent to NeMo Helix. |
 
-You can also start from the workspace **Dashboard**: in the **Quickstart** section's **Connect an Agent** panel, **Upload an Agent** opens this dialog on the code-upload tab and **Import from GitHub** opens it on the **Register from GitHub** tab.
+You can also start from the workspace **Dashboard**: in the **Quickstart** section's **Connect an Agent** panel, **Upload an Agent** opens this dialog on the code-upload tab and **Import from Git** opens it on the **Register from Git** tab.
+
+### Register from a single config file
+
+An agent whose configuration is self-contained, with no skills, prompts, or scripts beside it, can be registered from its config file alone:
+
+1. On the **Register with code upload** tab, select **Choose files instead**.
+2. Select the YAML config file. It can have any filename ending in `.yaml` or `.yml`, such as `support-agent.yaml`, as long as it sets `config_format: nemo-agents-spec-v1` and a `name`. Registration fails if the config has no `name`, even when you enter one in the form.
+3. Check the **Name**. Studio fills it in from the config's `name` field. If Studio shows a **Model** picker, check the model the agent will use; see [Default Model](/documentation/agents/register-agents#default-model).
+4. Select **Register**.
+
+When you upload a folder or several files, Studio uses `agent.yaml` as the config when one is at the top level; an `agent.yaml` in a subfolder doesn't count. If the top-level `agent.yaml` is invalid, Studio shows its error rather than falling back to another file. Without a top-level `agent.yaml`, Studio uses the one top-level YAML file that sets `config_format: nemo-agents-spec-v1`, and blocks registration if none of the top-level YAML files is an agent config, or if more than one is. Files upload under their own names. For the config format and how the other files are staged, see [Register Agents](/documentation/agents/register-agents).
 
 ### Register from a private GitHub repository
 
 A private repository needs a GitHub personal access token stored as a secret. You can create the secret without leaving the dialog:
 
-1. On the **Register from GitHub** tab, open the **Access token secret** list and select **New Secret**.
+1. On the **Register from Git** tab, enter the GitHub repository, open the **Access token secret** list and select **New Secret**.
 2. In **Create Secret**, use **Create a token on GitHub** to create a fine-grained personal access token. Limit it to the repository you're registering and set **Contents** to **Read-only**; Studio doesn't need any other permission.
 3. Paste the token as the secret value and save. Studio suggests a secret name based on the repository and selects the new secret for you.
 
 If GitHub rejects the repository, Studio explains whether the repository doesn't exist or the selected token can't read it. For a private repository with no token selected, choose an access token secret and try again.
 
-On the upload and GitHub tabs, turn on **Deploy after creating** to deploy the agent as soon as it is registered. Select **Register** to register the agent.
+GitHub URLs always use an access token, including SSH clone URLs such as `git@github.com:owner/repo.git`. You don't need an SSH key for GitHub.
+
+### Register from an SSH remote
+
+For a Git host other than GitHub, enter its SSH URL, such as `git@gitlab.example.com:org/repo.git`. To use a port other than 22, use the `ssh://` form: `ssh://git@gitlab.example.com:2222/org/repo.git`.
+
+1. An administrator must first allow the host. Add `ssh://host`, or `ssh://host:port` for a port other than 22, to the files service's allowed external hosts (`files.allowed_external_hosts`).
+2. When you leave the **Repository URL** field, Studio shows the host's key fingerprint, or says that the host is not allowed. Compare the fingerprint with the one your Git host publishes, and trust the host only if they match.
+3. Choose an **SSH private key** secret. It must hold an unencrypted private key that can read the repository, such as a deploy key. Select **New Secret** to store one.
+
+On the upload and Git tabs, turn on **Deploy after creating** to deploy the agent as soon as it is registered. Select **Register** to register the agent.
 
 ## Agent Details
 
@@ -62,7 +83,7 @@ The agent details page has the following tabs:
 - **Chat** opens an interactive chat with a running deployment. Its side panel includes an **MCP Servers** section; see [Inspect MCP Servers](#inspect-mcp-servers).
 - **Evaluations** lists this agent's evaluations, including runs still in progress, and can group them by experiment. Start a new evaluation from this tab.
 - **Optimizations**, when enabled, lists optimization runs for the agent and lets you start a new one. See [Optimize an Agent](#optimize-an-agent).
-- **Insights**, when enabled, configures **Insights analysis** for this agent: whether to **Run periodic analysis**, and the **Default model** and **Fast model** the analysis uses. See [NeMo Studio Insights](/documentation/studio/insights).
+- **Insights**, when enabled, configures **Insights analysis** for this agent: whether to **Run periodic analysis**, and the **Default model** and **Fast model** the analysis uses. Select **Run analysis now** to analyze the agent's traces on demand. See [Run an Analysis from Studio](/documentation/studio/insights#run-an-analysis-from-studio).
 - **Details** shows a **Summary** of the agent (name, workspace, models, config format, and timestamps) and its stored configuration. Legacy NAT agents show their `workflow`, `llms`, and `functions` sections in **Workflow**, **Models**, and **Tools** panels. All other top-level fields, including every `nemo-agents-spec-v1` field such as the harness, models, instructions, skills, and MCP servers, are listed in a collapsed **Additional configuration** panel.
 
 ### Inspect MCP Servers
@@ -95,16 +116,17 @@ Agent evaluations are not a separate item under the **Agents** navigation parent
 
 Select **Run Evaluation** in the page header to open the **Run Agent Evaluation** wizard. The button is available whenever the agent has a stored configuration; the agent doesn't need a running deployment. The wizard has these steps:
 
-1. **Begin**: Choose **Re-run an existing evaluation** or **Create a new experiment**. Re-running reuses the eval config from a previous run, adds the new run to that run's experiment, and skips directly to **Run Evaluation**.
-2. **Create experiment**: Enter a **Name** for the new experiment and, optionally, its description and default sort order.
-3. **Configuration**: Select a dataset file from a fileset or upload one; datasets can be `.jsonl`, `.json`, `.csv`, or `.parquet` files. When the selected Parquet file shares its folder with other Parquet files, **Use All N Parquet Files** reads them as one dataset through a `<folder>/*.parquet` pattern. Then choose how to provide the eval config:
+1. **Begin**: Choose **Re-run an existing evaluation** or **Configure a new evaluation run**. Re-running reuses the eval config from a previous run, adds the new run to that run's experiment, and skips directly to **Run Evaluation**.
+2. **Configuration**: Select a dataset file from a fileset or upload one; datasets can be `.jsonl`, `.json`, `.csv`, or `.parquet` files. When the selected Parquet file shares its folder with other Parquet files, **Use All N Parquet Files** reads them as one dataset through a `<folder>/*.parquet` pattern. Then choose how to provide the eval config:
    - **Build with Form**: Under **Agent Prompt**, select the dataset fields to send to the agent. Each field is added to the prompt under its name, in the order you select it; leave out fields the agent shouldn't see, such as expected answers. Select the pencil icon to view or edit the prompt itself. After you edit it, the checkboxes show which fields the prompt reads, and **Reset** discards the edit. Then set up the LLM-as-a-Judge metric: select a **Judge Model**, select the fields the **Judge Prompt** compares the response against (the agent's response is always included), and define the scores the judge returns.
    - **Choose from Fileset** or **Upload**: Pick a JSON or YAML eval config from a fileset, or upload one from your computer. Model evaluation configs work too. The wizard lists the config's metrics, lets you override its judge models, and blocks a config that reads fields the dataset doesn't have.
 
    Either way, the run targets this agent. Set **Parallel Requests** at the bottom of the step.
-4. **Run Evaluation**: Enter an **Evaluation Name**. When re-running, select the evaluation to base the run on, enter a **New Evaluation Name**, and set **Parallel Requests**.
+3. **Run Evaluation**: Optionally select an **Experiment**, and review the **Evaluation Run Name**, which defaults to the agent's name plus a random suffix. Without an experiment, the run is added to the agent's default experiment, `<agent>-experiment`, which Studio creates on first use. To create an experiment here, select **New Experiment** in the picker; its sort and display settings are under **Advanced Settings**. When re-running, select the evaluation to base the run on, enter a **New Evaluation Run Name**, and set **Parallel Requests**.
 
-The run saves its eval config as `eval-config.json` (or `.yaml`) in the `<experiment>-data` fileset, where **Choose from Fileset** can find it later.
+To add a run to another experiment later, open the experiment it's in, select the run, and select **Add to experiment**. The run stays in its original experiment too.
+
+The run saves its eval config as `eval-config.json` (or `.yaml`) in the `<evaluation>-data` fileset, where **Choose from Fileset** can find it later.
 
 The dataset is read where it lives, not copied, so a re-run reads the file as it is now. The run records each dataset file's name and size, and a re-run compares them: if the files are gone, the wizard blocks the re-run, and if any file was added, removed, or changed size, it warns that scores may not compare. An edit that keeps every file the same size isn't detected.
 

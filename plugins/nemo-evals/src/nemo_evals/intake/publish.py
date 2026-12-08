@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import defaultdict
+from collections.abc import Mapping, Sequence
 from datetime import timedelta
 from typing import cast
 
@@ -152,6 +153,7 @@ async def publish_to_intake(
     max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
     max_otlp_request_bytes: int = DEFAULT_MAX_OTLP_REQUEST_BYTES,
     usage_superseded_by_gateway: bool = False,
+    retained_output_names: Mapping[tuple[str, str], Sequence[str]] | None = None,
 ) -> PublishReport:
     """Publish a completed ``AgentEvalResult`` to Intake under an existing Experiment.
 
@@ -164,6 +166,10 @@ async def publish_to_intake(
     any proxy's request body limits; it does not change them. A trial with a span too large
     to fit on its own fails before any of its trace is sent, and a trial any of whose
     requests Intake rejects fails before its scores are sent.
+
+    When republishing a saved result without its executable metrics, pass the declared
+    output names in ``retained_output_names``, keyed by (task ID, metric type). This lets
+    Intake report a failed score for each output. Metrics attached to the task take precedence.
 
     Publishing is **not atomic** and Intake has no rollback, so a per-trial failure
     must not abort the others: every trial that can land does, and the failures are
@@ -225,11 +231,12 @@ async def publish_to_intake(
         ) from error
 
     tasks_by_id = {task.id: task for task in result.tasks}
-    output_names_by_metric: dict[tuple[str, str], list[str]] = {
-        (task.id, metric_type_name(metric)): [spec.name for spec in metric.output_spec()]
+    output_names_by_metric = dict(retained_output_names or {})
+    output_names_by_metric.update(
+        ((task.id, metric_type_name(metric)), [spec.name for spec in metric.output_spec()])
         for task in result.tasks
         for metric in task.metrics
-    }
+    )
     scores_by_trial: dict[str, list[AgentEvalTaskScore]] = defaultdict(list)
     for score in result.scores:
         scores_by_trial[score.trial_id].append(score)
@@ -282,6 +289,8 @@ async def publish_to_intake(
             started_at + timedelta(seconds=measurements.runtime_sec) if measurements.runtime_sec is not None else None
         )
 
+        instruction = mapping.trial_instruction(trial, tasks_by_id.get(trial.task_id))
+
         def build_body(steps: mapping.RecordedSteps | None) -> AtifCreateParams:
             body = mapping.trial_to_atif_ingest(
                 trial,
@@ -295,6 +304,7 @@ async def publish_to_intake(
                 ended_at=ended_at,
                 steps=steps,
                 usage_superseded=usage_superseded_by_gateway,
+                input_text=instruction,
             )
             body["workspace"] = resolved_workspace
             return body

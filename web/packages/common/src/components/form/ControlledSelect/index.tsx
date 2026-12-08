@@ -31,6 +31,8 @@ export const ControlledSelect = <T extends 'single' | 'multiple' = 'single'>({
   hideError,
   onChange,
   renderValue,
+  showSelectAll,
+  slotSelectAll,
   formFieldProps,
   useControllerProps,
   ...selectProps
@@ -69,6 +71,8 @@ export const ControlledSelect = <T extends 'single' | 'multiple' = 'single'>({
             <Select
               {...baseProps}
               multiple
+              showSelectAll={showSelectAll}
+              slotSelectAll={slotSelectAll}
               onValueChange={handleSelectedValueChangeMultiple}
               renderValue={renderValue as SelectRenderValue<'multiple'>}
             />

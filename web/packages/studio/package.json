@@ -37,7 +37,6 @@
     "screenshots": "tsx screenshots/capture.ts",
     "screenshot": "tsx screenshots/screenshot.ts",
     "feature-flags": "tsx scripts/feature-flag-matrix.ts",
-    "fetch-styles": "tsx scripts/fetch-styles.ts",
     "traces:bump": "tsx scripts/bump-trace-timestamps.ts",
     "traces:convert": "tsx scripts/convert-trace-formats.ts"
   },
@@ -48,6 +47,7 @@
     "@mui/x-data-grid": "catalog:",
     "@nemo/common": "workspace:*",
     "@nemo/icons": "catalog:",
+    "@nemo/runtime-config": "workspace:*",
     "@nemo/sdk": "workspace:*",
     "@nvidia/foundations-react-core": "catalog:",
     "@opentelemetry/api": "^1.9.1",
@@ -95,6 +95,7 @@
   "devDependencies": {
     "@axe-core/playwright": "^4.12.1",
     "@nemo/testing": "workspace:*",
+    "@nvidia/foundations-css": "catalog:",
     "@nvidia/foundations-tailwind-plugin": "catalog:",
     "@playwright/test": "^1.57.0",
     "@storybook/react": "catalog:",

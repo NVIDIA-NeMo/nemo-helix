@@ -8,14 +8,14 @@ import asyncio
 import aiosqlite
 from nhx.core.entities.config import EntitiesConfig
 from sqlalchemy import event
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext import asyncio as sa_asyncio
 
 
 def create_async_engine_for_entities(
     config: EntitiesConfig,
     pool_pre_ping: bool | None = None,
     **kwargs,
-) -> AsyncEngine:
+) -> sa_asyncio.AsyncEngine:
     """Create an async SQLAlchemy engine for the entities database.
 
     For SQLite, this configures:
@@ -57,7 +57,7 @@ def create_async_engine_for_entities(
         if config.database_config.pool_recycle_seconds > 0:
             engine_kwargs.setdefault("pool_recycle", config.database_config.pool_recycle_seconds)
 
-    engine = create_async_engine(database_url, **engine_kwargs)
+    engine = sa_asyncio.create_async_engine(database_url, **engine_kwargs)
 
     if "sqlite" in database_url:
         # Enable WAL mode for better concurrent access

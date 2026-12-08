@@ -18,6 +18,7 @@ const generatedPiiLlmShape = generatedSpecShape.config.shape.replace_pii
 
 export const PII_MODEL_PROVIDER_REQUIRED = 'Model provider is required for PII replacement';
 export const PII_MODEL_ID_REQUIRED = 'Model ID is required for PII replacement';
+export const PII_MODEL_REQUIRED = 'PII detection model is required';
 
 const jobRequestFieldsSchema = z.object({
   name: z.string().optional(),

@@ -131,6 +131,17 @@ async def run_engine_pass(
     return EnginePassResult(resolution_errors=resolution_errors, engine_error=None)
 
 
+def check_models_call(data_designer: DataDesigner, config_builder: dd.DataDesignerConfigBuilder) -> None:
+    # Upstream's default is a single attempt with no backoff. We deliberately
+    # don't expose ``max_attempts`` / ``retry_backoff_seconds``, matching the
+    # upstream CLI, which exposes neither.
+    data_designer.check_models(config_builder)
+
+
+def validate_call(data_designer: DataDesigner, config_builder: dd.DataDesignerConfigBuilder) -> None:
+    data_designer.validate(config_builder)
+
+
 def _execution_context_factory(
     client: NemoClient | None,
     workspace: str,

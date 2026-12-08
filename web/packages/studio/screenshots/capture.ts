@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /* eslint-disable no-console -- CLI script: console is the correct output mechanism */
+import { trimTrailingSlashes } from '@nemo/sdk/src/utils/url';
 import { chromium } from '@playwright/test';
 import { defaultViewport, privacyReplacements, screenshots } from '@screenshots/config';
 import fs from 'node:fs';
@@ -25,7 +26,7 @@ function resolveStudioUrl(): string {
     return 'http://localhost:5173/';
   }
   if (process.env.VITE_PLATFORM_BASE_URL) {
-    const base = process.env.VITE_PLATFORM_BASE_URL.replace(/\/+$/, '');
+    const base = trimTrailingSlashes(process.env.VITE_PLATFORM_BASE_URL);
     return `${base}/studio/`;
   }
   throw new Error(

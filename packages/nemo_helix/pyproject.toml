@@ -300,6 +300,7 @@ nemo-agents-plugin = [
   "nemo-fabric-adapters-remote-agent>=0.7.0,<0.8.0",
   "nemo-fabric-adapters-hermes>=0.7.0,<0.8.0; python_version < '3.14'",
   "mcp>=1.28.1,<2",
+  "dulwich>=1.2.20",
 ]
 
 # Generated from [tool.bundle-package]; do not edit by hand.

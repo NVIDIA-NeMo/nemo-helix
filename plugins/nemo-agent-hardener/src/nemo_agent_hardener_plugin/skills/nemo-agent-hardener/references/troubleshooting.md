@@ -11,8 +11,8 @@ Symptom → cause → fix. Every entry here has actually happened.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `flox is required` or `flox: command not found` during `make bootstrap` | Flox is not installed | `curl -fsSL https://get.flox.dev \| sh`, then `make bootstrap` and `flox -q activate` again |
-| `nemo: command not found` | the Helix environment is not active in this shell | `cd nemo-helix && flox -q activate`. Never `apt install nemo` — an unrelated file manager |
+| `Install mise` during `make bootstrap` | Mise is missing | Install Mise, then rerun `make bootstrap` |
+| `nemo: command not found` | the Helix environment is not active in this shell | In Fish, run `mise activate \| source` from the checkout root, or use `script/uv run --frozen nemo` |
 | `No such command 'agent-hardener'` | `nemo` comes from a PyPI install, which has no Agent Hardener plugin (`which nemo` does not end in `nemo-helix/.venv/bin/nemo`) | remove it and install from source: [setup.md](setup.md) section 2 |
 | Port 8080 taken by a Helix that does not answer `/health/ready` | an older or hung Helix instance | confirm with `nemo services status`, then (with the user's OK) `nemo services stop` — `--force` for one running in a terminal's foreground |
 | `No VirtualModel named '...' was found` | the model in the inference request is not served by the provider | use a model from `nemo models list`, with its `default/` prefix (the default `nemo setup` printed) |
@@ -30,14 +30,14 @@ Symptom → cause → fix. Every entry here has actually happened.
 | A run logs `<host> rate limited the request (HTTP 429)` and fails after waiting | **Agent Hardener's own** models hit their rate limit | switch Agent Hardener's models to another provider or key (SKILL.md, "Changing Agent Hardener's models"). When the agent and Agent Hardener share one key, both kinds can appear |
 | `safety model … not applied: no defender selection to attach it to` | `--safety-model` is set but the manifest has no defender selection, so the default judge is used | `manifest set <name> --defender guardrails --defender openshell` |
 | After `manifest set --env`, the agent cannot reach its model | `--env` replaced the whole env map and dropped the values not passed (for example `INFERENCE_BASE_URL`) | pass every `--env KEY=VALUE` again; check with `manifest show` |
-| `init` fails with `HTTP 409: Manifest '…' already exists` | the name is taken; there is no `manifest delete` | change it with `manifest set`, or use a new `--name` and run `synth-benign` for it before `run` |
+| `init` fails with `HTTP 409: Manifest '…' already exists` | the name is held by an agent manifest, or `--agent` reused a name; there is no `manifest delete` (a project manifest's name is updated in place, not refused) | to update the existing agent manifest, `refresh` it instead of running `init` again; otherwise change it with `manifest set`, or use a new `--name` and run `synth-benign` for it before `run` |
 
 ## Run or job never starts
 
 | Symptom | Cause | Fix |
 |---|---|---|
 | Studio run (or job) stuck in `created` forever, no error | the platform is running without the jobs controller | restart with `nemo services run … --controllers jobs` |
-| Studio shows "404 Error" on the Agent Hardener route, or renders a blank/naked page; browser console shows `Invalid URL: STUDIO_UI_VITE_PLATFORM_BASE_URL/apis/...` | the platform was started without a Studio base URL, so that build-time marker is never substituted and *every* Studio API call fails — it looks like a plugin bug but breaks all of Studio | restart with `NHX_STUDIO_PLATFORM_BASE_URL=$NHX_BASE_URL` set |
+| Studio shows "404 Error" on the Agent Hardener route, or renders a blank/naked page; the browser's network tab shows `/apis/...` requests going to Studio's own host and failing | the platform was started without a Studio base URL, so Studio sends *every* API call to its own origin, which works only when Studio and the platform API share a host — it looks like a plugin bug but breaks all of Studio | restart with `NHX_STUDIO_PLATFORM_BASE_URL=$NHX_BASE_URL` set |
 | `Port 8000 already in use` at victim start | another war-game, or a stale port-forward from a previous run | `lsof -iTCP:8000 -sTCP:LISTEN`, kill the holder, or pass `--port` |
 | `nemo agents register` fails on upload size | run state or venvs staged next to `agent.yaml` (the upload is capped at ~900 KB / 500 files) | register from a clean directory holding only the agent's own files |
 

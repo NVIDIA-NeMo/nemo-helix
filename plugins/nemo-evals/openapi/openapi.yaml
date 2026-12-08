@@ -5946,6 +5946,25 @@ components:
       title: FilesetRef
       description: Reference to a persisted platform fileset, optionally with a file
         fragment.
+    FilesetSkillSource:
+      properties:
+        fileset:
+          type: string
+          title: Fileset
+          description: The FileSet that holds the skill, as `workspace/name`, or `name`
+            in the workspace of whatever names this source.
+        path:
+          title: Path
+          description: The folder of the FileSet that holds the skill's `SKILL.md`.
+            Unset, the skill is the whole FileSet.
+          type: string
+      additionalProperties: false
+      type: object
+      required:
+      - fileset
+      title: FilesetSkillSource
+      description: 'Where an agent skill''s files live: a folder of a FileSet that
+        holds a ``SKILL.md``.'
     FilesetTaskSource:
       properties:
         fileset:
@@ -6305,6 +6324,35 @@ components:
           oneOf:
           - $ref: '#/components/schemas/HarborModelName'
           - $ref: '#/components/schemas/HarborGatewayModel'
+        mcp_servers:
+          items:
+            $ref: '#/components/schemas/HarborMcpServer'
+          type: array
+          title: Mcp Servers
+          description: 'MCP servers the agent gets in every trial of this run, on
+            top of the ones a task declares; a server named like a task''s replaces
+            it. Harbor gives these servers no environment variables or headers, so
+            they carry no secrets: an MCP server that needs one belongs to a registered
+            agent. A task that restricts network access must itself allow a server''s
+            host. The agent must support MCP servers.'
+        skills:
+          items:
+            $ref: '#/components/schemas/HarborSkillRef'
+          type: array
+          title: Skills
+          description: Agent skills the agent gets in every trial of this run, each
+            a registered Skill. Their files are copied at submit, so a later change
+            to a Skill or to the files it points to doesn't change the run. Skill
+            names must be unique. The agent must support skills.
+        files:
+          allOf:
+          - $ref: '#/components/schemas/FilesetRef'
+          description: 'Set at submit, never by the submitter: the job-owned copy
+            of the `skills` the run stages.'
+        fileset_id:
+          title: Fileset Id
+          description: ID of the copy's allocation.
+          type: string
       additionalProperties: false
       type: object
       required:
@@ -6348,6 +6396,46 @@ components:
       - import_path
       title: HarborImportedAgentSource
       description: A Harbor agent class the run environment can already import.
+    HarborMcpServer:
+      properties:
+        name:
+          type: string
+          minLength: 1
+          title: Name
+          description: Name the agent knows the server by.
+        transport:
+          type: string
+          enum:
+          - sse
+          - streamable-http
+          - stdio
+          title: Transport
+          description: 'How the agent talks to the server: `sse` or `streamable-http`
+            to a `url`, or `stdio` to a `command` the agent starts in the task container.
+            `http` is read as `streamable-http`.'
+          default: sse
+        url:
+          title: Url
+          description: The server's URL, for `sse` and `streamable-http`.
+          type: string
+        command:
+          title: Command
+          description: Program that starts the server, for `stdio`. The task's image
+            must have it.
+          type: string
+        args:
+          items:
+            type: string
+          type: array
+          title: Args
+          description: Arguments to `command`.
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      title: HarborMcpServer
+      description: 'One MCP server the agent can call: reached at a URL, or started
+        by a command in the task container.'
     HarborModelName:
       properties:
         name:
@@ -6375,13 +6463,13 @@ components:
           - $ref: '#/components/schemas/RegisteredAgentSource'
           title: Source
           description: "The agent Harbor runs in each task container: a built-in agent\
-            \ by `name` (with an optional `model`, by name or as a gateway model ref),\
-            \ your own by `import_path`, or a registered platform `agent` (with an\
-            \ optional `environment`). A registered agent is resolved at submit into\
-            \ the SDK's installed Fabric agent with the agent's translated config\
-            \ in `agent_kwargs.fabric_config`, so it runs as registered \u2014 identity,\
-            \ skills, MCP servers, and telemetry included \u2014 and stays, qualified,\
-            \ as the run's provenance."
+            \ by `name` (with an optional `model`, by name or as a gateway model ref,\
+            \ and optional `mcp_servers` and `skills` for this run), your own by `import_path`,\
+            \ or a registered platform `agent` (with an optional `environment`). A\
+            \ registered agent is resolved at submit into the SDK's installed Fabric\
+            \ agent with the agent's translated config in `agent_kwargs.fabric_config`,\
+            \ so it runs as registered \u2014 identity, skills, MCP servers, and telemetry\
+            \ included \u2014 and stays, qualified, as the run's provenance."
         agent_kwargs:
           additionalProperties:
             $ref: '#/components/schemas/JsonValue'
@@ -6491,6 +6579,38 @@ components:
 
         injected from the job''s storage at run time; only the harness-selection and
         run knobs live here.'
+    HarborSkillRef:
+      properties:
+        skill:
+          type: string
+          pattern: ^[\w\-.]+(/[\w\-.]+)?$
+          title: Skill
+          description: A registered Skill, as `workspace/name` or `name` in the submission
+            workspace. Rewritten to the qualified form at submit. The skill keeps
+            the Skill's name.
+        source:
+          allOf:
+          - $ref: '#/components/schemas/FilesetSkillSource'
+          description: 'Set at submit, never by the submitter: where the Skill''s
+            files lived when the run was submitted.'
+        digest:
+          title: Digest
+          description: 'Set at submit, never by the submitter: SHA-256 of the skill''s
+            files as copied for the run.'
+          type: string
+      additionalProperties: false
+      type: object
+      required:
+      - skill
+      title: HarborSkillRef
+      description: 'One agent skill a run gives a built-in Harbor agent, by the name
+        of a registered Skill.
+
+
+        A run names Skills only. Where a skill''s files live is the Skill''s to say,
+        so a new kind of source
+
+        changes no run request.'
     HarborTaskDefinition:
       properties:
         kind:

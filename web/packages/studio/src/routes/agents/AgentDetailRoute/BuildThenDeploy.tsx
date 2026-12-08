@@ -57,6 +57,7 @@ export const BuildThenDeploy: FC<BuildThenDeployProps> = ({
     isResultPending,
     resultError,
     image,
+    published,
   } = usePackageAgent({ workspace, agentName });
 
   const { mutate: deploy } = useAgentsCreateDeployment({
@@ -82,7 +83,7 @@ export const BuildThenDeploy: FC<BuildThenDeployProps> = ({
     const handedOver = getBuildThenDeployRequest(location.state);
     if (!handedOver) return;
     setRequest(handedOver);
-    packageAgent({});
+    packageAgent(handedOver.registry ? { registry: handedOver.registry } : {});
     toast.info(
       `Building an image for "${agentName}". It deploys with ${deploymentModeLabel(handedOver.mode)} when the build finishes.`
     );
@@ -118,7 +119,7 @@ export const BuildThenDeploy: FC<BuildThenDeployProps> = ({
         data: {
           agent: agentName,
           deployment_mode: request.mode,
-          image,
+          image: (request.mode === 'k8s' && published) || image,
           ...(request.deploymentName ? { name: request.deploymentName } : {}),
         },
       });
@@ -135,6 +136,7 @@ export const BuildThenDeploy: FC<BuildThenDeployProps> = ({
     ownJob,
     isComplete,
     image,
+    published,
     isFailed,
     isUnreachable,
     resultError,

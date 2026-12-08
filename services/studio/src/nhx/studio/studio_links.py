@@ -475,9 +475,9 @@ def _feature_flag_enabled(value: str | None) -> bool:
 
 
 def feature_flags_from_config(config: StudioConfig) -> dict[str, bool]:
-    replacements = config.env_replacements
+    runtime_config = config.runtime_config
     return {
-        flag: _feature_flag_enabled(replacements.get(mapping.marker, mapping.default))
+        flag: _feature_flag_enabled(runtime_config.get(mapping.key, mapping.default))
         for flag, mapping in _STUDIO_FEATURE_FLAG_MAPPINGS.items()
     }
 

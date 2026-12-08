@@ -1,123 +1,101 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Policy data management for the embedded WASM policy engine.
+"""Authoritative policy data loading for the embedded WASM policy engine."""
 
-This module handles loading and refreshing authorization data for the policy engine.
-"""
-
-import contextvars
+import asyncio
 import logging
-from typing import Any, Optional
+from dataclasses import dataclass, field
+from typing import Any
+from weakref import WeakKeyDictionary
 
-from nhx.common.entities import EntityClient
+from nhx.core.auth.app.account_resolution import get_account_session_maker
+from nhx.core.auth.entities import RoleBindingEntity
+from nhx.core.entities.app.repository.sqlalchemy.models import DBEntity
+from pydantic import ValidationError
+from sqlalchemy import select
 
 from ..bundle import build_authorization_data
-from .engine import has_policy_data, set_policy_data
+from .engine import set_policy_data
 
 logger = logging.getLogger(__name__)
 
-# When bundle_cache_seconds==0, evaluate_policy calls load_policy_data before every PDP eval.
-# load_policy_data fetches role bindings via the entities API, which calls the PDP again.
-# Without a re-entrancy guard that would recurse until RecursionError (PDP→entities→PDP→…).
-_load_policy_depth: contextvars.ContextVar[int] = contextvars.ContextVar(
-    "nhx_embedded_pdp_load_policy_depth", default=0
-)
+
+# Each service worker has one serving event loop, as do its database sessions.
+# Serialize background and per-request reads/publication on that loop, so an older
+# refresh cannot overwrite a newer one. Separate worker processes own separate PDPs.
+@dataclass
+class _RefreshState:
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    started: int = 0
+    published: int = 0
+    document: dict[str, Any] | None = None
 
 
-async def apply_embedded_policy_document(
-    entity_client_for_dynamic: Optional[EntityClient],
-    *,
-    skip_static_bootstrap: bool = False,
-) -> dict[str, Any]:
-    """Build authorization data and push it into the embedded PDP WASM store.
+_refresh_states: WeakKeyDictionary[asyncio.AbstractEventLoop, _RefreshState] = WeakKeyDictionary()
 
-    This is the single implementation shared by the auth service refresh loop and
-    per-request policy reload (``load_policy_data``).
 
-    Args:
-        entity_client_for_dynamic: Client used for ``build_authorization_data`` to fetch
-            role bindings (typically ``entities_client.as_service("auth", internal=True)``
-            or ``dependency_provider.get_service_entity_client("auth")``). Pass
-            ``None`` to load static YAML only (after bootstrap when applicable).
-        skip_static_bootstrap: If ``False`` (default), load static YAML first so the PDP
-            can authorize entity fetches. If ``True``, skip that step — use on steady-state
-            background refresh when WASM already holds a full document.
+async def _read_role_bindings() -> list[RoleBindingEntity]:
+    """Read the complete policy source, never a caller-filtered Entities HTTP view.
 
-    Returns:
-        The full authorization data dict last applied via ``set_policy_data``.
-
-    Raises:
-        Exception: If ``build_authorization_data`` fails (callers handle fallback where
-            appropriate).
+    Auth already uses this configured database for account/credential resolution.
+    Policy construction is likewise a root, read-only operation: authorizing this
+    read through the PDP would recurse (and could silently omit restrictive bindings).
+    No caller controls the entity type, workspace, filter, or database selection.
+    A single SELECT avoids inconsistent offset pages during concurrent revocation.
     """
-    if not skip_static_bootstrap:
-        bootstrap = await build_authorization_data(None)
-        set_policy_data(bootstrap)
-        authz = bootstrap.get("authz", {})
-        logger.debug(
-            "Embedded PDP static bootstrap applied (endpoints=%d, roles=%d)",
-            len(authz.get("endpoints", {})),
-            len(authz.get("roles", {})),
-        )
+    session_maker = await get_account_session_maker()
+    async with session_maker() as session:
+        rows = (await session.scalars(select(DBEntity).where(DBEntity.entity_type == "role_binding"))).all()
+        bindings = []
+        for row in rows:
+            # Only the stored workspace determines where a binding grants access.
+            try:
+                binding = RoleBindingEntity.model_validate({**row.data, "workspace": row.workspace, "name": row.name})
+            except (ValidationError, TypeError):
+                principal = row.data.get("principal") if isinstance(row.data, dict) else None
+                # Omitting an ordinary grant cannot add permissions. But omitting a
+                # service restriction restores ServiceSystem, so never skip a row
+                # unless we can identify it as a non-service grant.
+                if not isinstance(principal, str) or not principal.strip() or principal.startswith("service:"):
+                    raise ValueError(
+                        f"Invalid potentially restrictive role binding {row.workspace}/{row.name}"
+                    ) from None
+                logger.warning("Ignoring invalid role binding %s/%s", row.workspace, row.name)
+                continue
+            bindings.append(binding)
+        return bindings
 
-    data = await build_authorization_data(entity_client_for_dynamic)
-    set_policy_data(data)
-    return data
 
+async def apply_embedded_policy_document() -> dict[str, Any]:
+    """Read, validate, and atomically publish a complete authorization document.
 
-async def load_policy_data(entities_client: Optional[EntityClient] = None) -> bool:
-    """Load policy data from database into the policy engine.
-
-    Args:
-        entities_client: Optional EntityClient for fetching dynamic data
-
-    Returns:
-        True if policy data was loaded successfully, False otherwise.
-        On failure, static data is still loaded (without dynamic role bindings).
+    Both background refresh and zero-cache evaluations use this path. Failures
+    leave the previous document untouched; there is no static-only publication,
+    including on cold start. Required per-request refreshes must fail closed.
     """
-    depth = _load_policy_depth.get()
-    if depth > 0:
-        logger.debug(
-            "Skipping nested load_policy_data (depth=%d): inner PDP eval during entity fetch "
-            "for policy reload; bootstrap data from outer load is already in WASM.",
-            depth,
-        )
-        return True
+    loop = asyncio.get_running_loop()
+    state = _refresh_states.setdefault(loop, _RefreshState())
+    started_at_arrival = state.started
+    async with state.lock:
+        # Only share a successful read that *started* after this caller arrived.
+        # A read already in flight could predate a revocation observed by the caller.
+        if state.published > started_at_arrival and state.document is not None:
+            return state.document
+        state.started += 1
+        bindings = await _read_role_bindings()
+        data = await build_authorization_data(role_bindings=bindings)
+        set_policy_data(data)
+        state.document = data
+        state.published = state.started
+        return data
 
-    reset_token = _load_policy_depth.set(depth + 1)
+
+async def load_policy_data() -> bool:
+    """Refresh embedded policy, returning False without publication on failure."""
     try:
-        return await _load_policy_data_impl(entities_client)
-    finally:
-        _load_policy_depth.reset(reset_token)
-
-
-async def _load_policy_data_impl(entities_client: Optional[EntityClient] = None) -> bool:
-    try:
-        # Elevate to service principal for internal entity store access
-        # Mark as internal to suppress access logging
-        service_client = entities_client.as_service("auth", internal=True) if entities_client else None
-        # Bootstrap only on cold start. Re-applying it here would briefly replace the loaded
-        # role bindings, so concurrent evaluations (and the refresh loop) could deny bound callers.
-        data = await apply_embedded_policy_document(
-            service_client,
-            skip_static_bootstrap=has_policy_data(),
-        )
-        principals_count = len(data.get("authz", {}).get("principals", {}))
-        logger.info(
-            "Policy data loaded successfully (principals: %d, has_entities_client: %s)",
-            principals_count,
-            entities_client is not None,
-        )
+        await apply_embedded_policy_document()
         return True
-    except Exception as e:
-        logger.warning("Failed to load dynamic policy data: %s. Loading static data only.", e)
-        # Load static data without dynamic role bindings
-        try:
-            data = await build_authorization_data(None)
-            set_policy_data(data)
-            logger.info("Static policy data loaded (dynamic data will be loaded on next refresh)")
-            return False
-        except Exception as fallback_error:
-            logger.exception("Failed to load even static policy data: %s", fallback_error)
-            return False
+    except Exception:
+        logger.exception("Failed to load authoritative policy data")
+        return False

@@ -193,7 +193,8 @@ class AgentChannelOpenSandboxEnvironment(NemoOpenSandboxEnvironment):
         process started since entry that still holds a connection outside the sandbox. Until closing has finished, the sandbox refuses every other command:
         a close that was cancelled or failed must not leave task commands running with the hosts open.
         """
-        if not self._agent_setup_hosts:
+        # With verification off the sandbox has no policy API to open the hosts through, or to close them again.
+        if not self._agent_setup_hosts or self._egress_verification == "off":
             yield
             return
         sandbox = self._require_sandbox()

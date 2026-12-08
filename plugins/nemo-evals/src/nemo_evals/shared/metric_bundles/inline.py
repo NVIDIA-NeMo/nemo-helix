@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from functools import cache
 from typing import Any, Literal, get_args
 
 from nemo_evals.shared.metric_bundles.bundles import (
@@ -25,24 +26,33 @@ from nemo_evals.shared.metric_bundles.bundles import (
     register_metric_bundle_kind,
 )
 from nhx_evals_sdk.metrics.protocol import Metric
-from nhx_evals_sdk.metrics.types import MetricsUnion, MetricVariants
 from pydantic import ConfigDict, TypeAdapter, computed_field, field_validator
 
 INLINE_KIND = "inline"
 
+
 # Discriminated union (keyed on ``type``) used to serialize and reconstruct the
 # concrete built-in metric. Reconstruction is pure data validation — no code is
 # executed — so inline bundles are safe to hydrate.
-_METRIC_ADAPTER: TypeAdapter[Any] = TypeAdapter(MetricsUnion)
+@cache
+def metric_adapter() -> TypeAdapter[Any]:
+    from nhx_evals_sdk.metrics.types import MetricsUnion
+
+    return TypeAdapter(MetricsUnion)
+
 
 # Concrete metric classes that participate in ``MetricsUnion``. A metric must be
 # an instance of one of these to be inline-bundleable.
-_INLINE_SUPPORTED_TYPES: tuple[type, ...] = tuple(get_args(MetricVariants))
+@cache
+def _inline_supported_types() -> tuple[type, ...]:
+    from nhx_evals_sdk.metrics.types import MetricVariants
+
+    return tuple(get_args(MetricVariants))
 
 
 def inline_bundle_supported(metric: object) -> bool:
     """Return whether a metric can be bundled inline (reconstructed from config)."""
-    return isinstance(metric, _INLINE_SUPPORTED_TYPES)
+    return isinstance(metric, _inline_supported_types())
 
 
 class InlineMetricPayload(MetricBundlePayload):
@@ -90,13 +100,13 @@ class InlineMetricBundlePackager(MetricBundlePackager):
                 "inline metric bundling supports only built-in metric types; "
                 "pass CloudpickleMetricBundlePackager() to bundle a custom metric."
             )
-        data: dict[str, Any] = _METRIC_ADAPTER.dump_python(metric, mode="json")
+        data: dict[str, Any] = metric_adapter().dump_python(metric, mode="json")
         return InlineMetricPayload(metric=data)
 
     def load(self, payload: MetricBundlePayload) -> Metric:
         """Hydrate a metric from an inline payload by validating its configuration."""
         inline_payload = InlineMetricPayload.model_validate(payload.model_dump(mode="python"))
-        hydrated_metric = _METRIC_ADAPTER.validate_python(inline_payload.metric)
+        hydrated_metric = metric_adapter().validate_python(inline_payload.metric)
         if not isinstance(hydrated_metric, Metric):
             raise MetricBundlingError("unbundled object does not satisfy the Metric protocol")
         return hydrated_metric

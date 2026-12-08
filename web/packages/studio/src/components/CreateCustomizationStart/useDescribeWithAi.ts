@@ -94,8 +94,8 @@ export const useDescribeWithAi = (
 
   // Leaving the AI option unmounts the panel while a run may still be in flight. Aborting it
   // keeps a late reply from publishing a draft the user can no longer see.
-  const runRef = useRef<AbortController | null>(null);
-  useEffect(() => () => runRef.current?.abort(), []);
+  const abortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   const runGeneration = useCallback(
     async ({ model, prompt }: DescribeWithAiFormValues, inputs: DraftInputs | null) => {
@@ -103,9 +103,9 @@ export const useDescribeWithAi = (
         setRequestError(ERROR_INPUTS_NOT_READY);
         return;
       }
-      runRef.current?.abort();
-      const run = new AbortController();
-      runRef.current = run;
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
       setIsGenerating(true);
       setRetry(0);
       setRequestError(null);
@@ -123,9 +123,11 @@ export const useDescribeWithAi = (
             tools: [draftCustomizationJobTool],
             tool_choice: 'required',
             temperature: TEMPERATURE,
-            signal: run.signal,
+            signal: controller.signal,
           })) as ChatCompletion;
-          if (run.signal.aborted) return;
+          if (controller.signal.aborted) {
+            return;
+          }
 
           // Cut off mid-reply, the tool call's JSON is incomplete and would fail as "not
           // valid JSON" on every retry.
@@ -148,13 +150,17 @@ export const useDescribeWithAi = (
           messages = buildRetryMessages(messages, toolCall.function.arguments, result.errors);
         }
       } catch (error) {
-        if (run.signal.aborted) return;
+        if (controller.signal.aborted) {
+          return;
+        }
         const message = getErrorMessage(error, 'Generation failed.');
         setRequestError(CONTEXT_ERROR.test(message) ? `${message} ${CONTEXT_HINT}` : message);
         setValidation(null);
       } finally {
         // A newer run aborts this one but is still in flight, so only the latest run settles.
-        if (runRef.current === run) setIsGenerating(false);
+        if (abortRef.current === controller) {
+          setIsGenerating(false);
+        }
       }
     },
     [chatCompletion, onDraft, workspace]

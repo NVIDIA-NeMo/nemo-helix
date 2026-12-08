@@ -64,7 +64,7 @@ export const useSpanAnnotationActions = (
         const existing = await listAnnotations(workspace, {
           page: 1,
           page_size: 100,
-          filter: { span_id: spanId, kind: AnnotationKind.feedback },
+          filter: { session_id: sessionId, span_id: spanId, kind: AnnotationKind.feedback },
         });
         await Promise.all(
           existing.data

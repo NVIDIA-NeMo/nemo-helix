@@ -1027,9 +1027,9 @@ paths:
       x-codeSamples:
       - lang: Python
         source: "import requests\n\nresponse = requests.post(\n    \"http://localhost:8080/apis/auth/v2/logout\"\
-          ,\n    headers={\"X-Source\": \"NeMo Studio\"},\n    cookies={\"nhx_session\"\
-          : \"YOUR_SESSION_COOKIE\"},\n)\nresponse.raise_for_status()\nprint(response.status_code)\
-          \  # 204: no response body\n"
+          ,\n    headers={\"X-Source\": \"NeMo Studio\", \"Origin\": \"http://localhost:8080\"\
+          },\n    cookies={\"nhx_session\": \"YOUR_SESSION_COOKIE\"},\n)\nresponse.raise_for_status()\n\
+          print(response.status_code)  # 204: no response body\n"
       - lang: JavaScript
         source: "const response = await fetch(\"http://localhost:8080/apis/auth/v2/logout\"\
           , {\n  method: \"POST\",\n  headers: {\"X-Source\": \"NeMo Studio\"},\n\
@@ -1040,9 +1040,9 @@ paths:
       - code-samples:
         - sdk: python
           code: "import requests\n\nresponse = requests.post(\n    \"http://localhost:8080/apis/auth/v2/logout\"\
-            ,\n    headers={\"X-Source\": \"NeMo Studio\"},\n    cookies={\"nhx_session\"\
-            : \"YOUR_SESSION_COOKIE\"},\n)\nresponse.raise_for_status()\nprint(response.status_code)\
-            \  # 204: no response body\n"
+            ,\n    headers={\"X-Source\": \"NeMo Studio\", \"Origin\": \"http://localhost:8080\"\
+            },\n    cookies={\"nhx_session\": \"YOUR_SESSION_COOKIE\"},\n)\nresponse.raise_for_status()\n\
+            print(response.status_code)  # 204: no response body\n"
         - sdk: javascript
           code: "const response = await fetch(\"http://localhost:8080/apis/auth/v2/logout\"\
             , {\n  method: \"POST\",\n  headers: {\"X-Source\": \"NeMo Studio\"},\n\
@@ -1871,6 +1871,8 @@ paths:
                 $ref: '#/components/schemas/Entity'
         '403':
           description: Not allowed to read entities in the requested workspace.
+        '409':
+          description: Task image build Job binding is pending.
         '404':
           description: Entity or workspace not found
           content:
@@ -15578,6 +15580,14 @@ components:
           type: array
           title: Experiment Ids
           description: Entity ids of the Experiments this Evaluation belongs to (>=1).
+        experiments:
+          items:
+            $ref: '#/components/schemas/ExperimentReference'
+          type: array
+          title: Experiments
+          description: The Experiments this Evaluation belongs to, resolved to id
+            and name, in the same order as `experiment_ids`. An Experiment that has
+            since been deleted is omitted, so this can be shorter than `experiment_ids`.
         dataset_name:
           type: string
           title: Dataset Name
@@ -16184,6 +16194,23 @@ components:
           type: object
       title: ExperimentFilter
       type: object
+    ExperimentReference:
+      properties:
+        id:
+          type: string
+          title: Id
+          description: Entity id of the Experiment.
+        name:
+          type: string
+          title: Name
+          description: Name of the Experiment, usable in Experiment API paths and
+            Studio routes.
+      type: object
+      required:
+      - id
+      - name
+      title: ExperimentReference
+      description: Lightweight reference to the Experiment an Evaluation belongs to.
     ExperimentRequest:
       properties:
         name:
@@ -23138,7 +23165,9 @@ components:
           title: Default
         bearer_token_source:
           type: string
-          const: access_token
+          enum:
+          - access_token
+          - id_token
           title: Bearer Token Source
           default: access_token
         default_scopes:

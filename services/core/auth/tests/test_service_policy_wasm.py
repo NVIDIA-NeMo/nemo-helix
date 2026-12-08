@@ -37,6 +37,28 @@ async def test_on_startup_preflights_embedded_policy_wasm(monkeypatch: pytest.Mo
     assert calls == [False]
 
 
+@pytest.mark.asyncio
+async def test_on_startup_requires_signing_key_for_brokered_login():
+    Configuration.set_override(
+        AuthServiceConfig.model_validate(
+            {
+                "enabled": True,
+                "policy_decision_point_provider": "opa",
+                "oidc": {
+                    "enabled": True,
+                    "issuer": "https://idp.example.com",
+                    "audience": "helix",
+                    "public_client": {"client_id": "helix", "server_side_sessions": True},
+                    "server_sessions": {"encryption_key_env_var": "SESSION_KEY"},
+                },
+            }
+        )
+    )
+
+    with pytest.raises(RuntimeError, match="auth.token_signing.private_key_file"):
+        await AuthService().on_startup()
+
+
 @pytest.mark.parametrize(
     "config",
     [
@@ -66,7 +88,7 @@ def _block_policy_refresh(monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Even
     release = asyncio.Event()
     outcomes: list[str] = []
 
-    async def refresh(service_client: object, *, skip_static_bootstrap: bool) -> dict[str, object]:
+    async def refresh() -> dict[str, object]:
         started.set()
         try:
             await release.wait()

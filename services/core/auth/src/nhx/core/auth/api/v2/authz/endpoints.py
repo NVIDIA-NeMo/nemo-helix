@@ -5,11 +5,9 @@
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, HTTPException, Path
 from nemo_helix_plugin.iam.types import AuthzErrorResponse, AuthzRequest, AuthzResponse
 from nhx.common.config import get_service_config
-from nhx.common.entities import EntityClient
-from nhx.common.service.dependencies import get_entity_client
 from nhx.core.auth.app.account_resolution import (
     AccountResolutionError,
     ServicePrincipalNotAllowedError,
@@ -75,7 +73,6 @@ async def evaluate_policy(
         description="Policy entrypoint to evaluate",
         examples=["allow", "has_permissions", "has_role"],
     ),
-    entity_client: EntityClient = Depends(get_entity_client),
 ) -> AuthzResponse:
     """Evaluate an authorization policy entrypoint."""
     if not validate_entrypoint(entrypoint):
@@ -91,8 +88,8 @@ async def evaluate_policy(
         # If bundle_cache_seconds is 0, refresh policy data before each evaluation.
         # This enables instant permission changes in tests without waiting for propagation.
         config = get_service_config(AuthServiceConfig)
-        if config.bundle_cache_seconds == 0:
-            await load_policy_data(entity_client)
+        if config.bundle_cache_seconds == 0 and not await load_policy_data():
+            raise HTTPException(status_code=503, detail="Authorization policy data unavailable")
 
         account_context = await resolve_authz_account_context(request.input, config)
         enriched_input = {**request.input, **account_context.to_policy_fields()}

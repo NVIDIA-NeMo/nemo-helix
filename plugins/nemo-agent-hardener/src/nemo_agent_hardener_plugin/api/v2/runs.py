@@ -343,7 +343,7 @@ async def delete_run(
     name: str,
     entity_client: NemoEntitiesClient = Depends(get_entity_client),
 ) -> None:
-    """Delete a war-game run record. The underlying platform job is cancelled/deleted separately."""
+    """Delete a war-game run record and, by cascade, its events. The platform job is cancelled/deleted separately."""
     try:
         _delete_target = await entity_client.get(AgentHardenerRun, name=name, workspace=workspace)
         await entity_client.delete_by_id(

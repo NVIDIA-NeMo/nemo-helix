@@ -244,9 +244,11 @@ auth:
 ```
 
 Create the RSA signing key and mount it on the API before you add
-`auth.oidc.workload`. The Helm chart grants TokenReview to the API ServiceAccount
-when API and authentication are enabled and the workload profile is configured;
-Kubernetes installations without Helm must grant it explicitly. See
+`auth.oidc.workload`. When the API, authentication and workload exchange are
+enabled, the Helm chart grants the API ServiceAccount permission to read
+individual pods in the release namespace and in the build namespace when the
+builder is enabled. If a Kubernetes execution profile runs jobs in another
+namespace, grant the API ServiceAccount pod-read access there. See
 [Deployment Secrets](/documentation/access-control/deployment/deployment-secrets).
 
 Workload token exchange is a platform-wide mode. When
@@ -281,12 +283,13 @@ receive a NeMo Helix opaque workload proof token at
 For Kubernetes-backed job runtimes, the jobs backend can project a Kubernetes
 service account token into each workload pod for token exchange. The projected
 token expiration defaults to `600` seconds and must be at least `600` seconds.
-With `auth.oidc.workload` configured, the auth service automatically validates
-projected service-account tokens with the Kubernetes TokenReview API.
-The API service account must also be authorized to create
-`authentication.k8s.io/v1` `tokenreviews`. See
-[Deployment Secrets](/documentation/access-control/deployment/deployment-secrets)
-for that ClusterRole.
+The auth service checks each projected token against the Kubernetes issuer's
+public keys and verifies that the pod named in the token still exists with that
+UID and service account. The API discovers the Kubernetes issuer and its
+signing keys automatically. If you configure `subject_issuers` and
+`subject_jwks_uri`, Helix uses those settings for a separate external issuer
+alongside Kubernetes.
+
 In platform configuration, set
 `jobs.executors[].config.workload_identity.token_expiration_seconds` on the
 Kubernetes job executor profile. For example, this changes the projected token

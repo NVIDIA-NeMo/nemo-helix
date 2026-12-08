@@ -13,6 +13,7 @@ from nemo_helix_plugin.client.auth import ServicePrincipalTokenProvider
 from nhx.common.auth.jwks import AsyncJWKSClient
 from nhx.common.config import AuthConfig, get_platform_config
 
+from .json_payload import JsonObject
 from .models import Principal
 from .signing_keys import RSASigningKey, RSASigningKeyCache
 from .token_claims import (
@@ -24,7 +25,7 @@ from .token_claims import (
     scopes_from_claim,
     trusted_email_from_claims,
 )
-from .token_resolver import ResolvedBearerToken
+from .token_resolver import ResolvedBearerToken, ResolvedTokenKind
 
 WORKLOAD_TOKEN_PATH = "/apis/auth/token"
 WORKLOAD_JWKS_PATH = "/apis/auth/jwks"
@@ -216,6 +217,8 @@ def _principal_claims(principal: Principal) -> dict[str, Any]:
         claims["email"] = principal.email
     if principal.groups:
         claims["groups"] = ",".join(principal.groups)
+    if principal.account_id:
+        claims["nhx_subject_account_id"] = principal.account_id
     if principal.authz_aliases:
         claims[SUBJECT_ALIASES_CLAIM] = list(principal.authz_aliases)
     return claims
@@ -356,7 +359,12 @@ async def resolve_workload_access_token(
     claims = await validate_workload_access_token(config, token)
     if claims is None:
         return None
-    return ResolvedBearerToken(claims=claims, token_kind="workload_access_token")
+    return ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.WORKLOAD_ACCESS_TOKEN)
+
+
+def has_kubernetes_service_account_subject(claims: JsonObject) -> bool:
+    subject = claims.get("sub")
+    return isinstance(subject, str) and subject.startswith("system:serviceaccount:")
 
 
 async def validate_workload_subject_token(
@@ -384,7 +392,7 @@ async def validate_workload_subject_token(
             options={"require": ["exp"]},
         )
         issuer = claims.get("iss")
-        if issuer not in workload.subject_issuers:
+        if issuer not in workload.subject_issuers or has_kubernetes_service_account_subject(claims):
             return None
         subject = claims.get(config.oidc.subject_claim, claims.get("sub"))
         if not isinstance(subject, str) or not subject:
@@ -411,4 +419,4 @@ async def resolve_workload_subject_token(
     claims = await validate_workload_subject_token(config, token)
     if claims is None:
         return None
-    return ResolvedBearerToken(claims=claims, token_kind="workload_subject_token")
+    return ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.WORKLOAD_SUBJECT_TOKEN)

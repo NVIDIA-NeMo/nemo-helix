@@ -5,10 +5,11 @@
 
 import base64
 import hashlib
+import json
 import logging
 import os
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -18,8 +19,18 @@ from starlette.types import Scope
 
 logger = logging.getLogger(__name__)
 
-# Pattern to match any STUDIO_UI_* markers for cleanup
-STUDIO_UI_MARKER_PATTERN = re.compile(r"STUDIO_UI_[A-Z_]+")
+# id of the JSON <script> holding the UI's runtime config; read by @nemo/runtime-config.
+RUNTIME_CONFIG_ELEMENT_ID = "studio-runtime-config"
+
+# The only page that gets the runtime config; other HTML (e.g. stats.html) is served as built.
+APP_ENTRY_PAGE = "index.html"
+
+# A leading <meta charset> stays first; browsers only honor it in the first 1024 bytes.
+_LEADING_META_CHARSET_PATTERN = re.compile(r"\s*<meta\s+charset=[^>]*>", re.IGNORECASE)
+# The config goes after the first <head>, else <html>, else doctype: before every script.
+_LEADING_TAG_PATTERNS = tuple(
+    re.compile(pattern, re.IGNORECASE) for pattern in (r"<head(\s[^>]*)?>", r"<html(\s[^>]*)?>", r"<!doctype[^>]*>")
+)
 
 # Finds inline <script type="importmap">…</script> blocks so their content
 # hash can be authorized in script-src without weakening the policy with
@@ -76,8 +87,8 @@ def build_csp(
     return (
         "default-src 'self'; "
         f"script-src {script_src}; "
-        "style-src 'self' 'unsafe-inline' https://webassets.nvidia.com; "
-        "font-src 'self' https://webassets.nvidia.com https://brand-assets.cne.ngc.nvidia.com data:; "
+        "style-src 'self' 'unsafe-inline'; "
+        "font-src 'self' https://brand-assets.cne.ngc.nvidia.com data:; "
         "img-src 'self' data: blob: https:; "
         f"connect-src {connect_src}; "
         f"frame-src {frame_src}; "
@@ -90,6 +101,44 @@ def build_csp(
 
 # Same-origin default (standard NHX deployment behind a single ingress).
 DEFAULT_CSP = build_csp()
+
+
+def render_runtime_config(settings: Mapping[str, str]) -> str:
+    """The <script type="application/json"> element carrying *settings* to the UI.
+
+    A JSON data block is never executed, so it needs no script-src allowance
+    in the CSP. `<`, `>` and `&` are written as JSON unicode escapes so a value
+    can't close the element or open a comment; `JSON.parse` restores them.
+    """
+    payload = (
+        json.dumps(dict(settings), sort_keys=True, separators=(",", ":"))
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+    )
+    return f'<script type="application/json" id="{RUNTIME_CONFIG_ELEMENT_ID}">{payload}</script>'
+
+
+def inject_runtime_config(html: str, settings: Mapping[str, str]) -> str:
+    """Insert the runtime config element at the top of *html*'s <head>.
+
+    It goes ahead of every script, so code can read it however the page loads
+    that code, even from a classic or async script. Only a leading
+    <meta charset> stays in front of it. Without a <head>, it goes right after
+    the opening <html> or the doctype, whichever comes first in that order;
+    otherwise at the start of the document.
+    """
+    element = render_runtime_config(settings)
+    for pattern in _LEADING_TAG_PATTERNS:
+        match = pattern.search(html)
+        if match is not None:
+            position = match.end()
+            if pattern is _LEADING_TAG_PATTERNS[0]:
+                charset = _LEADING_META_CHARSET_PATTERN.match(html, position)
+                if charset is not None:
+                    position = charset.end()
+            return html[:position] + element + html[position:]
+    return element + html
 
 
 def _sha256_script_source(content: str) -> str:
@@ -131,32 +180,33 @@ class SPAStaticFiles(StaticFiles):
     - Serves static assets (JS, CSS, images, etc.) directly
     - Falls back to index.html for non-file routes (SPA routing)
     - Handles .html extension stripping for clean URLs
-    - Injects runtime environment variables from platform config (pre-processed once at startup)
+    - Writes the UI's runtime config into its index.html (once, at startup)
     - Attaches Content-Security-Policy header to HTML responses
     """
 
     def __init__(
         self,
         *args,
-        env_replacements: dict[str, str] | None = None,
+        runtime_config: Mapping[str, str] | None = None,
         csp_header: str | None = DEFAULT_CSP,
         **kwargs,
     ):
         """Initialize SPA static files handler.
 
         Args:
-            env_replacements: Optional dict of STUDIO_UI_* markers to replacement values.
-                              These will be applied to HTML and JS files once at startup.
+            runtime_config: Settings the UI reads at runtime, keyed by Vite env var
+                            name. Written into the app's index.html as a JSON block
+                            once at startup; every other file is served as built.
+                            When None, index.html is served as built too.
             csp_header: Content-Security-Policy header value to attach to HTML responses.
                         Pass None to disable CSP (not recommended in production).
                         Defaults to DEFAULT_CSP.
         """
         super().__init__(*args, **kwargs)
-        self._env_replacements = env_replacements or {}
+        self._runtime_config = dict(runtime_config) if runtime_config is not None else None
         self._csp_header = csp_header
-        # Cache for pre-processed file contents (path -> processed content)
+        # The entry page with the runtime config written in (path -> content)
         self._processed_cache: dict[str, str] = {}
-        # Pre-process files that need env var replacement
         self._preprocess_files()
         # After preprocessing, derive per-response CSPs that authorize the
         # HTML's inline <script type="importmap"> blocks via SHA-256 hashes.
@@ -167,10 +217,8 @@ class SPAStaticFiles(StaticFiles):
     def _compute_csp_by_path(self) -> dict[str, str]:
         """Map each HTML file to a CSP that authorizes its inline scripts.
 
-        Uses the preprocessed cache when available (so STUDIO_UI_* markers
-        are already replaced — that matters for hash computation if any
-        marker lives inside an inline script) and falls back to reading the
-        file from disk.
+        Uses the preprocessed cache when available, so hashes cover the page
+        exactly as served, and falls back to reading the file from disk.
         """
         assert self._csp_header is not None
         result: dict[str, str] = {}
@@ -188,60 +236,23 @@ class SPAStaticFiles(StaticFiles):
                 result[rel] = augmented
         return result
 
-    def _apply_env_replacements(self, content: str) -> str:
-        """Replace STUDIO_UI_* markers with actual values.
-
-        First replaces known markers from env_replacements dict,
-        then clears any remaining STUDIO_UI_* markers with empty strings.
-
-        Args:
-            content: File content to process
-
-        Returns:
-            Content with all STUDIO_UI_* markers replaced
-        """
-        # Replace known markers with their configured values
-        for marker, value in self._env_replacements.items():
-            content = content.replace(marker, value)
-
-        # Clear any remaining STUDIO_UI_* markers (replace with empty string)
-        # This prevents unmapped markers from appearing as literal text
-        content = STUDIO_UI_MARKER_PATTERN.sub("", content)
-
-        return content
-
     def _preprocess_files(self) -> None:
-        """Pre-process HTML and JS files with env var replacements.
-
-        Called once at startup to cache processed file contents.
-        Only processes files that may contain STUDIO_UI_* markers.
-        """
-        if not self._env_replacements:
-            logger.debug("No env replacements configured, skipping preprocessing")
+        """Write the runtime config into the app's entry page, once at startup."""
+        if self._runtime_config is None:
+            logger.debug("No runtime config provided; serving HTML as built")
             return
 
-        directory = Path(str(self.directory))
-        if not directory.exists():
-            logger.warning(f"Static files directory does not exist: {directory}")
+        entry_page = Path(str(self.directory)) / APP_ENTRY_PAGE
+        if not entry_page.is_file():
+            logger.warning(f"Studio UI entry page does not exist: {entry_page}")
             return
-
-        processed_count = 0
-        for pattern in ["**/*.html", "**/*.js"]:
-            for file_path in directory.glob(pattern):
-                if file_path.is_file():
-                    try:
-                        content = file_path.read_text(encoding="utf-8")
-                        # Only cache if there are markers to replace
-                        if STUDIO_UI_MARKER_PATTERN.search(content):
-                            processed_content = self._apply_env_replacements(content)
-                            # Store with relative path as key
-                            rel_path = str(file_path.relative_to(directory))
-                            self._processed_cache[rel_path] = processed_content
-                            processed_count += 1
-                    except Exception as e:
-                        logger.warning(f"Failed to preprocess {file_path}: {e}")
-
-        logger.info(f"Pre-processed {processed_count} files with env replacements")
+        try:
+            content = entry_page.read_text(encoding="utf-8")
+        except Exception as e:
+            logger.warning(f"Failed to read {entry_page}: {e}")
+            return
+        self._processed_cache[APP_ENTRY_PAGE] = inject_runtime_config(content, self._runtime_config)
+        logger.info(f"Wrote Studio UI runtime config into {APP_ENTRY_PAGE}")
 
     def _with_csp(self, response: Response, rel_path: str | None = None) -> Response:
         """Attach the CSP header to an HTML response if CSP is configured.
@@ -264,12 +275,12 @@ class SPAStaticFiles(StaticFiles):
 
     async def get_response(self, path: str, scope: Scope) -> Response:
         """
-        Override to implement SPA fallback routing and environment injection.
+        Override to implement SPA fallback routing and runtime config.
 
         1. Try to serve the requested file directly
         2. If not found and path doesn't have an extension, try adding .html
         3. If still not found, serve index.html for client-side routing
-        4. For pre-processed files (HTML/JS with env vars), serve from cache
+        4. index.html is served with the runtime config written in
         """
         # Normalize path for cache lookup
         rel_path = path.lstrip("/")
@@ -278,13 +289,7 @@ class SPAStaticFiles(StaticFiles):
         try:
             response = await super().get_response(path, scope)
             if response.status_code != 404:
-                # Check if this JS file was pre-processed
-                if path.endswith(".js") and rel_path in self._processed_cache:
-                    return Response(
-                        content=self._processed_cache[rel_path],
-                        media_type="application/javascript",
-                    )
-                # Check if this HTML file was pre-processed
+                # Serve the entry page with the runtime config written in
                 if path.endswith(".html"):
                     if rel_path in self._processed_cache:
                         return self._with_csp(
@@ -294,7 +299,7 @@ class SPAStaticFiles(StaticFiles):
                             ),
                             rel_path,
                         )
-                    # Not preprocessed (no markers) — still needs CSP
+                    # No runtime config configured — still needs CSP
                     return self._with_csp(response, rel_path)
                 # Handle index.html when path is "." or "" (root directory request)
                 # StaticFiles serves index.html for directory requests with path="."
@@ -307,7 +312,7 @@ class SPAStaticFiles(StaticFiles):
                             ),
                             "index.html",
                         )
-                    # index.html had no markers so wasn't preprocessed — still needs CSP
+                    # No runtime config configured — still needs CSP
                     return self._with_csp(response, "index.html")
                 return response
         except Exception:
@@ -346,7 +351,7 @@ class SPAStaticFiles(StaticFiles):
         if rel_path in self._processed_cache:
             response = Response(content=self._processed_cache[rel_path], media_type=media_type)
         else:
-            # Otherwise read from disk (file has no markers to replace)
+            # Otherwise read from disk (no runtime config configured)
             content = file_path.read_text(encoding="utf-8")
             response = Response(content=content, media_type=media_type)
 

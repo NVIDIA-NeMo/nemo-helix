@@ -50,4 +50,21 @@ describe('QuickActionsMenu', () => {
 
     expect(screen.getByRole('menuitem', { name: 'Delete' })).toBeInTheDocument();
   });
+  it('should render the cancel action above the delete action', async () => {
+    const user = userEvent.setup();
+    render(
+      <QuickActionsMenuRoot
+        actions={[]}
+        cancelAction={{ onSelect: vi.fn() }}
+        deleteAction={{ onSelect: vi.fn() }}
+      />
+    );
+
+    await user.click(screen.getByTestId('quick-actions-menu-trigger'));
+
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
+      'Cancel',
+      'Delete',
+    ]);
+  });
 });

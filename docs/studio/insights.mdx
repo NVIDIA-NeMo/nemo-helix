@@ -6,13 +6,29 @@ title: "NeMo Studio Insights"
 description: "Review optimization insights generated from observed agent sessions."
 ---
 
-Use **Agent Development > Insights** in the NeMo Studio workspace sidebar to review insights Compass generates from observed agent sessions and traces. To generate insights, run an analysis on demand or on a schedule; see [Insights from Traces](/documentation/agents/traces-and-insights/insights-from-traces).
+Use **Agent Development > Insights** in the NeMo Studio workspace sidebar to review insights Compass generates from observed agent sessions and traces. To generate insights, run an analysis on demand from the agent's **Insights** tab (see [Run an Analysis from Studio](#run-an-analysis-from-studio)), or on a schedule; see [Insights from Traces](/documentation/agents/traces-and-insights/insights-from-traces).
 
 <Note>
 
 Insights is enabled by default. An administrator can disable it by setting `studio.feature_flags.optimizer_enabled: false` in the platform configuration and restarting Studio.
 
 </Note>
+
+## Run an Analysis from Studio
+
+You start an analysis from the agent it analyzes, not from the Insights list. To analyze an agent's traces on demand:
+
+1. Select **Agents** in the workspace sidebar, select the agent, and open its **Insights** tab.
+2. If the **Insights analysis** panel has no saved configuration, select **Edit**, choose a **Default model** and a **Fast model**, and select **Save**. Leave **Run periodic analysis** off if you only want on-demand runs.
+3. Select **Run analysis now**. In the **Run insight analysis** dialog, choose:
+   - **Traces to analyze**: **All history** (the default), **Last 24 hours**, **Last 7 days**, or **Custom** to enter an **Analyze traces since** date and time in the past. After a periodic analysis has run, you can also pick **Since the last periodic analysis**.
+   - **Scope to an evaluation**: **All traces**, or one evaluation to read only the spans it recorded within the time range above. The list is unavailable when no evaluation has recorded traces for this agent.
+   - **Default model** and **Fast model**: prefilled from the saved configuration. A model you pick here applies to this run only and doesn't change the saved configuration.
+4. Select **Run insight analysis**. Studio submits a Compass job and confirms that the analysis run is queued.
+
+The panel then shows the **Latest run** with its status (**Queued**, **Running**, or **Failed**), when it was requested, and **View job**, which opens the job's detail page. **Run analysis now** stays unavailable until that run finishes. When the job completes, its insights appear in **Agent Development > Insights**.
+
+For how an analysis reads traces, the CLI equivalent (`nemo compass analyze`), and scheduled runs, see [Insights from Traces](/documentation/agents/traces-and-insights/insights-from-traces#run-an-analysis-on-demand).
 
 ## Insight List
 
@@ -32,9 +48,20 @@ Available actions depend on the insight's status:
 | Status | Available actions |
 | ------ | ------------------ |
 | Open | **Delete**, or **Resolve**. |
-| Resolved or Deleted | **Reopen** — changes the insight status back to Open. |
+| Resolved | **Edit resolution** or **Reopen**. |
+| Deleted | **Reopen**. |
 
 If the insight originated an experiment, that experiment's detail page links back here. See [NeMo Studio Experiments](/documentation/studio/experiments).
+
+### Record what resolved an insight
+
+Choose **Resolve** and optionally enter the name of an Intake evaluation you can read in this workspace, a resolution note, or both. For example, name the evaluation that tested the fix and use the note to explain which candidate passed. You can still resolve an insight without evidence. The **Experiments** list is not evidence that any particular evaluation resolved it.
+
+Under **Resolution**, select the evaluation to open its test cases. Studio shows the recorded name without a link if it cannot find the original evaluation and an accessible experiment it belongs to. Deleting an evaluation and creating another with the same name does not transfer the reference.
+
+Use **Edit resolution** to change the evaluation or note while the insight is resolved. Clear either field in the dialog to remove it. Editing the note keeps the original evaluation reference.
+
+The Compass API and Python SDK accept `resolved_by_evaluation` (the evaluation name) and `resolution_note` when creating or updating a resolved insight. Compass assigns `resolved_by_evaluation_id`. The API accepts `null` for that ID without changing it and rejects any other value. To change the evidence, omit a field to keep it or pass `null` (`None` in Python) to clear it. Setting the evaluation name again records the current evaluation's ID. Reopening an insight or changing its status to `deleted` through the API clears both the reference and the note.
 
 ## Related Topics
 
