@@ -6,7 +6,7 @@
 import pytest
 from nhx.common.api.common import Page
 from nhx.common.api.filter import parse_json_filter
-from nhx.common.entities.client import EntityNotFoundError
+from nhx.common.entities.client import EntityConflictError, EntityNotFoundError
 from nhx.core.models.api.service.model_provider_service import ModelProviderService
 from nhx.core.models.entities import Model
 from nhx.core.models.entities import ModelProvider as ModelProviderEntity
@@ -22,6 +22,8 @@ from nhx.core.models.schemas import (
 )
 from nhx.core.secrets.service import SecretsService
 from nhx.testing import ClientContext, create_test_client
+
+pytestmark = pytest.mark.time_machine("2026-01-01T00:00:00Z", tick=False)
 
 
 @pytest.fixture
@@ -427,6 +429,67 @@ async def test_update_model_provider_status_integration(
     assert updated_provider is not None
     assert updated_provider.status == ModelProviderStatus.READY
     assert updated_provider.status_message == "Provider is ready"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change_after_read", [False, True], ids=["stale-snapshot", "read-write-race"])
+async def test_status_update_checks_discovery_revision_atomically(
+    model_provider_service, monkeypatch, change_after_read
+):
+    service = model_provider_service
+    snapshot = await service.create_model_provider(
+        CreateModelProviderRequest(
+            name="racing-provider", host_url="https://old.example", status=ModelProviderStatus.READY
+        ),
+        "default",
+    )
+    assert snapshot.db_version is not None
+    original_update = service.entity_client.update
+
+    async def change_endpoint():
+        current = await service.entity_client.get(ModelProviderEntity, name=snapshot.name, workspace="default")
+        current.host_url = "https://fixed.example"
+        current.backend_config = None
+        current.status = ModelProviderStatus.CREATED
+        current.status_message = "Connection changed"
+        return await original_update(current)
+
+    if change_after_read:
+
+        async def racing_update(entity):
+            await change_endpoint()
+            return await original_update(entity)
+
+        monkeypatch.setattr(service.entity_client, "update", racing_update)
+    else:
+        await change_endpoint()
+
+    with pytest.raises(EntityConflictError):
+        await service.update_model_provider_status(
+            "default",
+            snapshot.name,
+            UpdateModelProviderStatusRequest(
+                status=ModelProviderStatus.ERROR,
+                status_message="Stale failure",
+                expected_db_version=snapshot.db_version,
+            ),
+        )
+    monkeypatch.setattr(service.entity_client, "update", original_update)
+    current = await service.get_model_provider(GetModelProviderRequest(workspace="default", name=snapshot.name))
+    assert current is not None
+    assert current.host_url == "https://fixed.example"
+    assert current.status == ModelProviderStatus.CREATED
+    assert current.status_message == "Connection changed"
+    assert current.updated_at == snapshot.updated_at  # equal timestamps do not defeat revision protection
+    assert current.db_version == snapshot.db_version + 1
+
+    updated = await service.update_model_provider_status(
+        "default",
+        snapshot.name,
+        UpdateModelProviderStatusRequest(status=ModelProviderStatus.READY, expected_db_version=current.db_version),
+    )
+    assert updated is not None and updated.status == ModelProviderStatus.READY
+    assert updated.db_version == current.db_version + 1
 
 
 @pytest.mark.asyncio

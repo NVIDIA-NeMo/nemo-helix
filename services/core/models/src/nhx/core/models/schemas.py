@@ -518,6 +518,9 @@ class ModelProvider(ModelEntityBaseModel, ModelProviderConnection):
     id: str = Field(
         default_factory=lambda: get_model_id("modelprovider"), description="Unique identifier for the model provider"
     )
+    db_version: int | None = Field(
+        default=None, description="Entity revision used to condition discovery status updates.", ge=1
+    )
     description: Optional[str] = Field(
         default=None,
         description="Optional description of the model provider",
@@ -783,6 +786,12 @@ class UpdateModelProviderStatusRequest(BaseModel):
 
     This endpoint supports partial updates for fields managed by Models Controller.
     """
+
+    expected_db_version: int | None = Field(
+        default=None,
+        description="Apply only if the provider still has this entity revision; otherwise return 409.",
+        ge=1,
+    )
 
     model_deployment_id: Optional[str] = Field(
         default=None,
