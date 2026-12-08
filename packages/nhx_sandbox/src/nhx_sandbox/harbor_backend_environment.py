@@ -249,6 +249,9 @@ class SandboxBackendEnvironment(BaseEnvironment):
         image_workdirs: Each image's ``WORKDIR``, keyed by image reference, for backends that don't
             start commands there.
         extra_writable_paths: Paths the task writes to beyond Harbor's own.
+        inject_skills: The run gives the agent skills, which Harbor uploads to the task's skills directory,
+            so that directory has to be writable. Without them, Harbor never writes there, and a backend that
+            restricts writes would refuse every task for asking.
 
     Any other keyword arguments belong to Harbor and are passed on to ``BaseEnvironment``.
     """
@@ -274,6 +277,7 @@ class SandboxBackendEnvironment(BaseEnvironment):
         image_env: dict[str, dict[str, str]] | None = None,
         image_workdirs: dict[str, str] | None = None,
         extra_writable_paths: list[str] | None = None,
+        inject_skills: bool = False,
         **kwargs: Any,
     ) -> None:
         """Store the settings, then let ``BaseEnvironment`` check the task against them."""
@@ -298,6 +302,7 @@ class SandboxBackendEnvironment(BaseEnvironment):
         self._image_env = {image: dict(env) for image, env in (image_env or {}).items()}
         self._image_workdirs = dict(image_workdirs or {})
         self._extra_writable_paths = tuple(extra_writable_paths or ())
+        self._inject_skills = inject_skills
 
         self._backend: SandboxBackend | None = None
         self._ref: SandboxRef | None = None
@@ -529,8 +534,8 @@ class SandboxBackendEnvironment(BaseEnvironment):
     def _writable_paths(self) -> tuple[str, ...]:
         """Every path Harbor writes to, plus any the runner added.
 
-        That's the log directories, the tests and solution Harbor uploads, where it installs agents
-        and skills, and the working directory. Backends that restrict the filesystem make these
+        That's the log directories, the tests and solution Harbor uploads, where it installs agents,
+        where it uploads skills when the run gives any, and the working directory. Backends that restrict the filesystem make these
         writable or refuse the task.
         """
         paths = [
@@ -538,8 +543,9 @@ class SandboxBackendEnvironment(BaseEnvironment):
             str(EnvironmentPaths.tests_dir),
             str(EnvironmentPaths.solution_dir),
             INSTALLED_AGENT_DIR,
-            self._skills_dir(),
         ]
+        if self._inject_skills:
+            paths.append(self._skills_dir())
         if self._workdir and self._workdir != "/":
             paths.append(self._workdir)
         return tuple(dict.fromkeys([*paths, *self._extra_writable_paths]))
