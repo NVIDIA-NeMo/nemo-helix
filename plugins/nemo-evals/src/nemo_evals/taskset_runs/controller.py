@@ -137,6 +137,10 @@ PROGRESS_WRITE_BUDGET_SECONDS = 10.0
 they are done: a store that times out on each of hundreds of them must not keep the next cycle, and the slots it
 would hand out, waiting for all of them. Past the budget the rest are left for the next cycle, which starts with
 them; a write already out still runs to its own timeout."""
+UNNAMED_CARRIED_CYCLES = 3
+"""Recorded cycles for which a new process keeps the last record's time for runs it could not name. It can't
+tell which runs they were, and the paged listing of open runs can miss one that is still behind: clearing the
+marker on the strength of one listing could report progress as current that is not."""
 DEADLINE_GUARD_SECONDS = 120.0
 """A planned grant of a run whose deadline is nearer than this is attempted before the early snapshot pass counts
 anything. Counting holds the event loop, and a run that close to its queue timeout or the end of its execution
@@ -574,6 +578,11 @@ class TasksetRunReconciler:
         self._inherited_named: dict[str, dict[str, datetime]] = {}
         self._inherited_since: datetime | None = None
         self._record_read = False  # whether this process has read what the last one recorded
+        self._adopted: set[tuple[str, str]] = set()  # the runs that record names, by workspace ID, already taken over
+        # Since when runs the last record could not name had been behind, and for how many more recorded cycles
+        # this process keeps saying so: it can't tell which runs they were, and one listing can miss a run.
+        self._unnamed_since: datetime | None = None
+        self._unnamed_cycles = 0
         # Planned grants, per run, of runs close to a deadline that this cycle's grant phase has yet to attempt,
         # and the event set once none is left: the early snapshot pass counts from then.
         self._urgent_grants: Counter[str] = Counter()
@@ -1446,6 +1455,9 @@ class TasksetRunReconciler:
                 self._record_read = record is None or await self._adopt_recorded(record)
                 if record is not None:
                     oldest_unknown = record.more_behind_since or record.cycle_started_at
+                    if record.more_behind_since is not None and self._unnamed_since is None:
+                        self._unnamed_since = _utc(record.more_behind_since)
+                        self._unnamed_cycles = UNNAMED_CARRIED_CYCLES
                     self._inherited_named = record.behind
                     self._inherited_since = min(_utc(oldest_unknown), _utc(record.cycle_started_at))
         settled = {state.run.id: state.run for state in ordered}
@@ -1510,39 +1522,55 @@ class TasksetRunReconciler:
         return self._record_read and not missed and all(entry.placed for entry in behind.values())
 
     async def _adopt_recorded(self, record: TasksetRunControllerEntity) -> bool:
-        """Take over the runs the last process recorded as behind, with their times; False if they can't be read.
+        """Take over the runs the last process recorded as behind, with their times; False until all are read.
 
         A new process learns of a run only by listing it, and the listing can miss a run that is still open.
         Missed in the first cycle, a run the record names would be dropped from the next record and its time
-        would start over when it was listed again. So each named run is read here, once, by the name its
-        workspace had: one that is still open, in the workspace the record names by ID, is tracked from the
-        start like any run this process saw fall behind. Until these reads have worked, no cycle is recorded.
+        would start over when it was listed again. So each named run is read here by the name its workspace
+        had: one that is still open, in the workspace the record names by ID, is tracked from the start like
+        any run this process saw fall behind.
+
+        Each named run is taken over once. One whose read worked is not read again in a later attempt: if it
+        has recovered meanwhile, its old time must not come back. The reads share one snapshot pass's budget
+        a cycle, so a long list can't hold the cycle; what is left is read next cycle, and until every named
+        run has been read no cycle is recorded.
         """
         assert self._behind is not None
+        pending = [
+            (workspace_id, name, since)
+            for workspace_id, runs in record.behind.items()
+            for name, since in runs.items()
+            if (workspace_id, name) not in self._adopted
+        ]
+        current: dict[str, str | None] = {}  # workspace name -> the ID it has now; None: gone
         try:
-            for workspace_id, runs in record.behind.items():
-                workspace = record.behind_workspaces.get(workspace_id)
-                if workspace is None:
-                    continue  # recorded before names were kept: found again when the listing returns it
-                try:
-                    current = await self.store.workspace_id(workspace)
-                except NotFoundError:
-                    continue
-                if current != workspace_id:
-                    continue  # another workspace has the name now: its runs are not these
-                for name, since in runs.items():
-                    found = await self.store.find(workspace, name)
-                    if found is not None and found.phase not in TERMINAL_RUN_PHASES:
-                        # A cycle that could not read this may already have seen the run fail, and dated it
-                        # from then: the recorded time is the earlier one, and it is the one that stands.
-                        seen = self._behind.get(found.id)
-                        earliest = min(seen.since, _utc(since)) if seen is not None else _utc(since)
-                        self._behind[found.id] = _BehindRun(
-                            name, earliest, workspace, placed=True, workspace_id=workspace_id
-                        )
-                        self._inherited.discard(found.id)
-        except Exception as exc:
-            logger.warning("Reading the runs the last cycle record names failed (%s); the next cycle reads them", exc)
+            async with asyncio.timeout(PROGRESS_WRITE_BUDGET_SECONDS):
+                for workspace_id, name, since in pending:
+                    workspace = record.behind_workspaces.get(workspace_id)
+                    if workspace is not None and workspace not in current:
+                        try:
+                            current[workspace] = await self.store.workspace_id(workspace)
+                        except NotFoundError:
+                            current[workspace] = None
+                    # Recorded before names were kept, or another workspace has the name now: not ours to find.
+                    if workspace is not None and current[workspace] == workspace_id:
+                        found = await self.store.find(workspace, name)
+                        if found is not None and found.phase not in TERMINAL_RUN_PHASES:
+                            # A cycle that could not read this may already have seen the run fail, and dated
+                            # it from then: the recorded time is the earlier one, and it is the one that stands.
+                            seen = self._behind.get(found.id)
+                            earliest = min(seen.since, _utc(since)) if seen is not None else _utc(since)
+                            self._behind[found.id] = _BehindRun(
+                                name, earliest, workspace, placed=True, workspace_id=workspace_id
+                            )
+                            self._inherited.discard(found.id)
+                    self._adopted.add((workspace_id, name))
+        except (Exception, TimeoutError) as exc:
+            logger.warning(
+                "Reading the runs the last cycle record names failed (%s: %s); the next cycle reads the rest",
+                type(exc).__name__,
+                exc,
+            )
             return False
         return True
 
@@ -1588,7 +1616,9 @@ class TasksetRunReconciler:
                 interval_seconds=self.config.interval_seconds,
                 behind=behind,
                 workspaces=workspaces,
+                unnamed_since=self._unnamed_since if self._unnamed_cycles > 0 else None,
             )
+            self._unnamed_cycles = max(0, self._unnamed_cycles - 1)
         except Exception as exc:
             self._cycle_record = None  # read it again next cycle: another controller may have written it
             logger.warning("Recording the run controller's finished cycle failed (%s); the next cycle records it", exc)

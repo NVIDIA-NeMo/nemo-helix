@@ -618,6 +618,7 @@ class TasksetRunStore:
         interval_seconds: float,
         behind: Mapping[tuple[str, str], datetime] | None = None,
         workspaces: Mapping[str, str] | None = None,
+        unnamed_since: datetime | None = None,
     ) -> TasksetRunControllerEntity:
         """Record that a controller cycle finished: one versioned write of the cycle record, whatever ran in it.
 
@@ -632,6 +633,9 @@ class TasksetRunStore:
         """
         known = known or await self.find_controller()
         named, more_behind_since = _named_behind(behind or {})
+        # ``unnamed_since``: a time the caller still holds for runs it can't name; the earlier of the two stands.
+        if unnamed_since is not None:
+            more_behind_since = min(more_behind_since or _utc(unnamed_since), _utc(unnamed_since))
         # ``workspaces``: the name of each workspace ID in ``behind``, kept for the IDs the record names.
         names = {workspace_id: name for workspace_id, name in (workspaces or {}).items() if workspace_id in named}
         if known is None:
