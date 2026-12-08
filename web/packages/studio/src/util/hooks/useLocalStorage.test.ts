@@ -3,10 +3,15 @@
 
 import { useLocalStorage } from '@studio/util/hooks/useLocalStorage';
 import { renderHook, act } from '@testing-library/react';
+import { vi } from 'vitest';
 
 describe('useLocalStorage', () => {
   beforeEach(() => {
     localStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it('returns default value when no stored value exists', () => {
@@ -116,5 +121,103 @@ describe('useLocalStorage', () => {
     rerender();
     expect(result.current[0]).toBe(first);
     expect(result.current[0]).toEqual([]);
+  });
+
+  describe('when localStorage is unavailable', () => {
+    // The fallback map is module state, so each test uses its own key instead of resetting it.
+    const blocked = () => {
+      throw new DOMException('Blocked', 'SecurityError');
+    };
+    const blockWrites = () => {
+      vi.spyOn(window.localStorage, 'setItem').mockImplementation(blocked);
+    };
+
+    it('returns a failed write on the next read in the same instance', () => {
+      blockWrites();
+      const { result } = renderHook(() => useLocalStorage<string>('fb-same', 'default'));
+
+      act(() => {
+        result.current[1]('in-memory');
+      });
+
+      expect(result.current[0]).toBe('in-memory');
+    });
+
+    it('shares a failed write with a second instance on the same key', () => {
+      blockWrites();
+      const { result: a } = renderHook(() => useLocalStorage<string>('fb-shared', 'default'));
+      const { result: b } = renderHook(() => useLocalStorage<string>('fb-shared', 'default'));
+
+      act(() => {
+        a.current[1]('in-memory');
+      });
+
+      expect(b.current[0]).toBe('in-memory');
+    });
+
+    it('keeps the in-memory value for an instance mounted after the write', () => {
+      blockWrites();
+      const { result: a } = renderHook(() => useLocalStorage<string>('fb-remount', 'default'));
+      act(() => {
+        a.current[1]('in-memory');
+      });
+
+      const { result: b } = renderHook(() => useLocalStorage<string>('fb-remount', 'default'));
+
+      expect(b.current[0]).toBe('in-memory');
+    });
+
+    it('clears the fallback on a later successful write', () => {
+      const setItem = vi.spyOn(window.localStorage, 'setItem').mockImplementation(blocked);
+      const { result } = renderHook(() => useLocalStorage<string>('fb-recover', 'default'));
+      act(() => {
+        result.current[1]('in-memory');
+      });
+      expect(result.current[0]).toBe('in-memory');
+
+      setItem.mockRestore();
+      act(() => {
+        result.current[1]('persisted');
+      });
+      expect(result.current[0]).toBe('persisted');
+      expect(localStorage.getItem('fb-recover')).toBe(JSON.stringify('persisted'));
+
+      act(() => {
+        localStorage.setItem('fb-recover', JSON.stringify('from-other-tab'));
+        window.dispatchEvent(new StorageEvent('storage', { key: 'fb-recover' }));
+      });
+      expect(result.current[0]).toBe('from-other-tab');
+    });
+
+    it('returns the in-memory value when reads throw, and the default otherwise', () => {
+      vi.spyOn(window.localStorage, 'getItem').mockImplementation(blocked);
+      blockWrites();
+      const { result: withValue } = renderHook(() => useLocalStorage<string>('fb-read', 'default'));
+      const { result: withoutValue } = renderHook(() => useLocalStorage<string>('fb-read-none', 'default'));
+
+      expect(withValue.current[0]).toBe('default');
+      act(() => {
+        withValue.current[1]('in-memory');
+      });
+
+      expect(withValue.current[0]).toBe('in-memory');
+      expect(withoutValue.current[0]).toBe('default');
+    });
+
+    it('deleteValue clears the in-memory value', () => {
+      vi.spyOn(window.localStorage, 'removeItem').mockImplementation(blocked);
+      blockWrites();
+      const { result } = renderHook(() => useLocalStorage<string>('fb-delete', 'default'));
+      act(() => {
+        result.current[1]('in-memory');
+      });
+      expect(result.current[0]).toBe('in-memory');
+
+      act(() => {
+        result.current[2]();
+      });
+
+      expect(result.current[0]).toBe('default');
+    });
   });
 });
