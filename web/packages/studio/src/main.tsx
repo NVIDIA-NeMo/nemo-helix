@@ -6,7 +6,10 @@ import '@studio/index.css';
 import { logger } from '@nemo/common/src/utils/logger';
 import { App } from '@studio/App';
 import { UI_THEME } from '@studio/util/localStorage';
+import { reloadOnStaleChunk } from '@studio/util/staleBuild';
 import ReactDOM from 'react-dom/client';
+
+window.addEventListener('vite:preloadError', reloadOnStaleChunk);
 
 // OpenTelemetry patches fetch/XHR globally, so this must settle before React
 // renders and issues the first requests.
