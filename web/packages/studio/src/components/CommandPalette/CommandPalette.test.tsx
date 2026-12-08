@@ -216,4 +216,21 @@ describe('CommandPalette', () => {
     expect(await screen.findByRole('group', { name: 'Search resources' })).toBeVisible();
     await closePalette();
   });
+
+  it('shows what was picked under Recent before anything is typed', async () => {
+    renderPalette();
+    await openPalette();
+    fireEvent.click(await screen.findByRole('option', { name: /Rebuild the thing/ }));
+    await waitFor(() => expect(screen.queryByRole('combobox')).not.toBeInTheDocument());
+
+    const input = await openPalette();
+    const recent = await screen.findByRole('group', { name: 'Recent' });
+    expect(within(recent).getByRole('option', { name: /Rebuild the thing/ })).toBeVisible();
+
+    fireEvent.change(input, { target: { value: 'rebuild' } });
+    await waitFor(() =>
+      expect(screen.queryByRole('group', { name: 'Recent' })).not.toBeInTheDocument()
+    );
+    await closePalette();
+  });
 });

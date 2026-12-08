@@ -21,6 +21,7 @@ import { useSwitchWorkspace } from '@studio/components/WorkspaceDropdown/useSwit
 import { DEFAULT_LARGE_PAGE_SIZE } from '@studio/constants/constants';
 import { LINK_DOCS_STUDIO } from '@studio/constants/links';
 import { useWorkspaceFromPathIfExists } from '@studio/hooks/useWorkspaceFromPath';
+import { getWorkspaceDetailsDefaultRoute } from '@studio/routes/utils';
 import { useWorkspaceNavItems } from '@studio/routes/WorkspaceLayout/useWorkspaceNavItems';
 import { useMemo, type FC } from 'react';
 import { useNavigate } from 'react-router';
@@ -61,6 +62,7 @@ const WorkspaceNavCommands: FC<{ workspace: string }> = ({ workspace }) => {
         keywords: target.group ? [target.group] : undefined,
         icon: target.icon,
         shortcut: GO_TO_SHORTCUTS[target.id],
+        path: target.href,
         perform: () => navigate(target.href),
       })),
     [navItems, navigate]
@@ -88,6 +90,7 @@ const WorkspaceSwitchCommands: FC<{ workspace: string | undefined }> = ({ worksp
         title: `Switch to ${name}`,
         section: 'Workspaces',
         keywords: ['workspace', 'change'],
+        path: getWorkspaceDetailsDefaultRoute(name),
         perform: () => switchWorkspace(name),
       }));
   }, [recentWorkspaces, data, workspace, switchWorkspace]);

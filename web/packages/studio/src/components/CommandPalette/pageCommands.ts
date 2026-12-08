@@ -1,9 +1,15 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useRegisterCommands } from '@studio/components/CommandPalette/hooks';
+import {
+  useCommandRegistryActions,
+  useRegisterCommands,
+} from '@studio/components/CommandPalette/hooks';
+import { useRecents } from '@studio/components/CommandPalette/recents';
 import type { StudioCommand } from '@studio/components/CommandPalette/types';
-import { useMemo, useRef } from 'react';
+import { useWorkspaceFromPathIfExists } from '@studio/hooks/useWorkspaceFromPath';
+import { useEffect, useMemo, useRef } from 'react';
+import { useLocation } from 'react-router';
 
 /** A page action for the palette. Handlers may change every render; only the flags re-register. */
 export interface PageAction {
@@ -60,4 +66,22 @@ export const usePageCommands = (actions: readonly PageAction[]) => {
   );
 
   useRegisterCommands(commands);
+};
+
+/** Remember the current page under Recent so the palette can reopen it. */
+export const useRecordRecentVisit = (title: string | undefined) => {
+  const actions = useCommandRegistryActions();
+  const workspace = useWorkspaceFromPathIfExists();
+  const { pathname } = useLocation();
+  const { addRecent } = useRecents(workspace);
+  const addRecentRef = useRef(addRecent);
+  addRecentRef.current = addRecent;
+
+  useEffect(() => {
+    // No provider means the palette is off; nothing would ever read the entry.
+    if (!actions || !title) {
+      return;
+    }
+    addRecentRef.current({ id: `page:${pathname}`, title, path: pathname });
+  }, [actions, title, pathname]);
 };

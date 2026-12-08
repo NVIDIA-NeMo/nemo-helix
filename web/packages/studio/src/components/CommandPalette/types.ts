@@ -4,7 +4,10 @@
 import type { Shortcut } from '@studio/components/CommandPalette/shortcuts';
 import type { ReactNode } from 'react';
 
-/** Sections commands register into, in display order. The palette adds resource search after. */
+/**
+ * Sections commands register into, in display order. The palette adds two of its own
+ * around these: Recent (only before you type) and Resources (search results).
+ */
 export const COMMAND_SECTIONS = [
   'Current page',
   'Navigation',
@@ -26,6 +29,8 @@ export interface StudioCommand {
   readonly global?: boolean;
   /** Shown in the shortcuts sheet but not the palette. */
   readonly hidden?: boolean;
+  /** The Studio path the command navigates to, so Recent can reopen it after the command is gone. */
+  readonly path?: string;
   readonly perform: () => void;
 }
 
