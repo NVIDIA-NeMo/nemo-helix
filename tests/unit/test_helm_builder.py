@@ -11,6 +11,10 @@ import pytest
 import yaml
 from nemo_builder_plugin.config import BuilderConfig
 from nemo_helix_plugin.jobs.execution_profiles import KubernetesJobExecutionProfile
+from nhx.core.jobs.controllers.backends.base import (
+    RESERVED_JOB_ENVIRONMENT_VARIABLE_NAMES,
+    RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_PREFIXES,
+)
 
 ROOT = Path(__file__).parent.parent.parent
 HELM_DIR = ROOT / "k8s" / "helm"
@@ -146,6 +150,15 @@ def test_step_env_values_render_as_strings() -> None:
     assert {name: profiles[name].config.env for name in BUILD_PROFILES} == dict.fromkeys(
         BUILD_PROFILES, {"OMP_NUM_THREADS": "2"}
     )
+
+
+def test_reserved_step_env_names_are_refused() -> None:
+    """Jobs rejects a profile whose env takes a platform-reserved name, and with it every profile, so the chart refuses."""
+    prefixed = [f"{prefix}X" for prefix in RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_PREFIXES]
+    for name in [*sorted(RESERVED_JOB_ENVIRONMENT_VARIABLE_NAMES), *prefixed]:
+        with pytest.raises(subprocess.CalledProcessError) as refused:
+            _helm_template(*ENABLED, "--set", f"builder.stepConfig.env.{name}=x")
+        assert "platform-reserved" in refused.value.stderr, name
 
 
 def test_no_step_config_renders_the_build_profiles_without_it(tmp_path: Path) -> None:

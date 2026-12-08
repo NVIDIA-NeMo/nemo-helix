@@ -55,6 +55,21 @@ a profile the config adds doesn't inherit executor_defaults.
 {{- if .Values.builder.enabled }}
 {{- /* A release upgraded with --reuse-values keeps the old chart's defaults, which have no stepConfig. */}}
 {{- $stepConfig := .Values.builder.stepConfig | default dict }}
+{{- /* Jobs' platform-reserved env names, which fail every profile at load. test_helm_builder.py keeps them in step. */}}
+{{- $reservedEnv := list
+  "NEMO_JOB_ARTIFACT_BASE_PATH" "NEMO_JOB_ATTEMPT_ID" "NEMO_JOB_EPHEMERAL_TASK_STORAGE_PATH" "NEMO_JOB_FILESET"
+  "NEMO_JOB_ID" "NEMO_JOB_PERSISTENT_JOB_STORAGE_PATH" "NEMO_JOB_SECRETS" "NEMO_JOB_STEP"
+  "NEMO_JOB_STEP_CONFIG_FILE_PATH" "NEMO_JOB_STEP_CONFIG_STORAGE_PATH" "NEMO_JOB_TASK" "NEMO_JOB_UID"
+  "NEMO_JOB_WORKSPACE" "NEMO_WORKLOAD_TOKEN" "NEMO_WORKLOAD_TOKEN_FILE" "NHX_ACCESS_TOKEN"
+  "NHX_ACCESS_TOKEN_FILE" "NHX_AUTH_URL" "NHX_BASE_URL" "NHX_CONFIG_WARNINGS_DISABLED"
+  "NHX_FILES_URL" "NHX_JOBS_URL" "NHX_JOB_LOGS_ENDPOINT" "NHX_MODELS_URL"
+  "NHX_PRINCIPAL" "NHX_SECRETS_URL" "NHX_TASK_CONFIG" "NHX_WORKLOAD_IDENTITY_TOKEN_FILE"
+}}
+{{- range $name, $_ := $stepConfig.env }}
+{{- if or (has $name $reservedEnv) (regexMatch "^(NEMO|NHX)_(WORKLOAD|WORKFLOW)_" $name) }}
+{{- fail (printf "builder.stepConfig.env: %s is platform-reserved; Jobs sets it" $name) }}
+{{- end }}
+{{- end }}
 {{- /* Jobs takes its own spelling. Helm's (mountPath, secretName) would render, then fail every profile at load. */}}
 {{- range $stepConfig.additionalVolumeMounts }}
 {{- if not (and .name .mount_path) }}
