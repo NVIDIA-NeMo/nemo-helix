@@ -426,7 +426,11 @@ async def test_provider_passthrough_observes_mixed_sse_event_burst(observed_metr
     observed_metrics.assert_request("openai_responses", True, "success", first_output_s=1.0 + len(burst))
 
 
-@pytest.mark.parametrize(("extra_bytes", "first_output"), [(0, 1.0), (1, None)], ids=["at-limit", "over-limit"])
+@pytest.mark.parametrize(
+    ("extra_bytes", "first_output"),
+    [(0, 1.0), (1, None), (8192, None)],
+    ids=["at-limit", "over-limit", "two-extra-chunks-before-delimiter"],
+)
 async def test_provider_passthrough_observes_error_after_fragmented_sse_at_size_limit(
     observed_metrics, extra_bytes, first_output
 ):

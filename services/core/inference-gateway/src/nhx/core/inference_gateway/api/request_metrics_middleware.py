@@ -31,6 +31,7 @@ _LF = ord("\n")
 # Bound how much response data telemetry holds or parses. An oversized frame is
 # skipped, and later frames can still supply output or termination evidence.
 _MAX_OBSERVED_BODY_BYTES = 256 * 1024
+_MIN_FRAGMENT_FAST_PATH_BYTES = 1024
 _MAX_TRACKED_CHOICES = 128
 _JSON_DECODER = TypeAdapter(Any, config=ConfigDict(cache_strings="keys"))
 TYPED_SSE_OBSERVATION = "nhx.inference_gateway.observe_parsed_sse"
@@ -149,12 +150,29 @@ class _SSEFrames:
                 start = 1
             search_from = start
         else:
+            # Large continuation chunks often contain only frame data. Check the new
+            # bytes before copying them into the pending frame or scanning boundaries.
+            body_size = len(body)
+            data_only = (
+                body_size >= _MIN_FRAGMENT_FAST_PATH_BYTES
+                and isinstance(body, bytes)
+                and b"\n" not in body
+                and b"\r" not in body
+            )
+            if data_only and (self._discarding or len(pending) + body_size > _MAX_OBSERVED_BODY_BYTES):
+                self._discarding = self.skipped_frame = True
+                self._pending = body[-2:]
+                return
+
             # Only one newline (at most CRLF) can precede a split boundary.
             start = 0
             search_from = max(0, len(pending) - 2)
             if isinstance(pending, bytes):
                 pending = bytearray(pending)
             pending.extend(body)
+            if data_only:
+                self._pending = pending
+                return
             data = pending
 
         for boundary_start, boundary_end in _sse_boundaries(data, search_from):
