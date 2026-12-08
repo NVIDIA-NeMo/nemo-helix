@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
+import pyarrow as pa
 from anonymizer.engine.constants import COL_REPLACEMENT_APPLICATION
 from anonymizer.interface.anonymizer import Anonymizer
 from anonymizer.interface.results import AnonymizerResult
@@ -152,8 +153,9 @@ def write_result_artifacts(
     original_text_column: str,
 ) -> None:
     artifacts_dir.mkdir(parents=True, exist_ok=True)
-    result.dataframe.to_parquet(artifacts_dir / "dataset.parquet", index=False)
-    _encode_skipped_span_label_counts(result.trace_dataframe).to_parquet(artifacts_dir / "trace.parquet", index=False)
+    _encode_fieldless_structs(result.dataframe).to_parquet(artifacts_dir / "dataset.parquet", index=False)
+    trace = _encode_fieldless_structs(_encode_skipped_span_label_counts(result.trace_dataframe))
+    trace.to_parquet(artifacts_dir / "trace.parquet", index=False)
     with open(artifacts_dir / "metadata.json", "w", encoding="utf-8") as f:
         json.dump({"original_text_column": original_text_column}, f)
     if result.failed_records:
@@ -246,6 +248,34 @@ def _encode_skipped_span_label_counts(trace_dataframe: pd.DataFrame) -> pd.DataF
     encoded = trace_dataframe.copy(deep=False)
     encoded[COL_REPLACEMENT_APPLICATION] = trace_dataframe[COL_REPLACEMENT_APPLICATION].map(_encode)
     return encoded
+
+
+def _encode_fieldless_structs(frame: pd.DataFrame) -> pd.DataFrame:
+    """JSON-encode object columns whose inferred Arrow type has a struct with no fields, which Parquet rejects."""
+    encoded = frame
+    for column in frame.columns:
+        if frame[column].dtype != object:
+            continue
+        try:
+            arrow_type = pa.array(frame[column], from_pandas=True).type
+        except (pa.ArrowInvalid, pa.ArrowTypeError):
+            continue
+        if _has_fieldless_struct(arrow_type):
+            if encoded is frame:
+                encoded = frame.copy(deep=False)
+            encoded[column] = frame[column].map(lambda value: None if value is None else json.dumps(value, default=str))
+    return encoded
+
+
+def _has_fieldless_struct(arrow_type: pa.DataType) -> bool:
+    if pa.types.is_struct(arrow_type):
+        fields = [arrow_type.field(i) for i in range(arrow_type.num_fields)]
+        return not fields or any(_has_fieldless_struct(field.type) for field in fields)
+    if pa.types.is_list(arrow_type) or pa.types.is_large_list(arrow_type) or pa.types.is_fixed_size_list(arrow_type):
+        return _has_fieldless_struct(arrow_type.value_type)
+    if pa.types.is_map(arrow_type):
+        return _has_fieldless_struct(arrow_type.key_type) or _has_fieldless_struct(arrow_type.item_type)
+    return False
 
 
 def _get_original_text_column(trace_dataframe: object, fallback: str) -> str:

@@ -147,6 +147,27 @@ async def test_evaluate_to_spec_prefers_request_models_over_run_job(
     assert rendered["selected_models"]["evaluate"]["entity_coverage_judge"] == "other"
 
 
+async def test_evaluate_to_spec_layers_evaluate_overrides_on_run_selections(
+    monkeypatch: pytest.MonkeyPatch,
+    provider_registry: AsyncMock,
+) -> None:
+    run_selections = _selections()
+    run_selections.detection = {"entity_validator": "judge", "entity_augmenter": "judge"}
+    run_request = _run_request(AnonymizerConfig(replace=Substitute()), selected_models=run_selections)
+    _patch_jobs_client(monkeypatch, _returning(_run_job(run_request)))
+    request = EvaluateRequest(
+        job="anon-run-1",
+        selected_models=SelectedModelsOverrides(evaluate={"entity_coverage_judge": "judge"}),
+    )
+
+    step_config = await _to_spec(request)
+
+    rendered = yaml.safe_load(step_config.model_configs_yaml)["selected_models"]
+    assert rendered["detection"] == run_selections.detection
+    assert rendered["replace"] == run_selections.replace
+    assert rendered["evaluate"] == run_selections.evaluate
+
+
 @pytest.mark.parametrize(
     ("config", "evaluate_config", "missing_role"),
     [
@@ -229,6 +250,26 @@ def test_task_main_dispatches_evaluate_command(monkeypatch: pytest.MonkeyPatch) 
     assert task_main.main([]) == 3
 
 
+def test_write_result_artifacts_encodes_judge_columns_with_no_struct_fields(tmp_path: Path) -> None:
+    judged = pd.DataFrame(
+        {
+            "bio": ["Alice", "Bob"],
+            COL_JUDGE_EVALUATION: [{}, {}],
+            COL_MISSED_ENTITIES: [[{}], []],
+            COL_ENTITY_COVERAGE: [0.5, None],
+        }
+    )
+    result = AnonymizerResult(dataframe=judged, trace_dataframe=judged, resolved_text_column="bio", failed_records=[])
+
+    write_result_artifacts(result, tmp_path, original_text_column="bio")
+
+    dataset = pd.read_parquet(tmp_path / "dataset.parquet")
+    assert dataset[COL_JUDGE_EVALUATION].tolist() == ["{}", "{}"]
+    assert dataset[COL_MISSED_ENTITIES].tolist() == ["[{}]", "[]"]
+    assert dataset[COL_ENTITY_COVERAGE].tolist()[0] == 0.5
+    assert pd.read_parquet(tmp_path / "trace.parquet")[COL_JUDGE_EVALUATION].tolist() == ["{}", "{}"]
+
+
 def _saved_run_archive(tmp_path: Path) -> bytes:
     run_dir = tmp_path / "run-job"
     write_result_artifacts(
@@ -307,7 +348,7 @@ def _evaluate_saved_run(
 
     try:
         captured["exit_code"] = evaluate_task_module.evaluate_step_config(
-            step_config, ctx=ctx, sdk=Mock(spec=NemoClient)
+            step_config, ctx=ctx, client=Mock(spec=NemoClient)
         )
     finally:
         for name, (handlers, level, propagate) in logger_state.items():

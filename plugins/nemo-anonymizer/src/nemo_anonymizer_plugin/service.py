@@ -18,6 +18,7 @@ from starlette.responses import JSONResponse
 
 #: Evaluate jobs get their own ``source`` so neither job collection lists, and fails to render, the other's specs.
 EVALUATE_JOB_SOURCE = "nemo-anonymizer-plugin.evaluate"
+EVALUATE_JOB_DISCRIMINATOR = "evaluate"
 
 
 class AnonymizerService(NemoService):
@@ -55,13 +56,18 @@ class AnonymizerService(NemoService):
                 description="Streaming preview of an Anonymizer config.",
             ),
             RouterSpec(
-                add_job_routes(RunJob, authz=scope),
+                add_job_routes(RunJob, authz=scope, excluded_job_discriminator=EVALUATE_JOB_DISCRIMINATOR),
                 prefix="/v2/workspaces/{workspace}",
                 tag="Anonymizer",
                 description="Job endpoints",
             ),
             RouterSpec(
-                add_job_routes(EvaluateJob, service_name=EVALUATE_JOB_SOURCE, authz=scope),
+                add_job_routes(
+                    EvaluateJob,
+                    service_name=EVALUATE_JOB_SOURCE,
+                    authz=scope,
+                    job_discriminator=EVALUATE_JOB_DISCRIMINATOR,
+                ),
                 prefix="/v2/workspaces/{workspace}",
                 tag="Anonymizer",
                 description="Evaluate a completed Anonymizer run with LLM-as-judge metrics.",

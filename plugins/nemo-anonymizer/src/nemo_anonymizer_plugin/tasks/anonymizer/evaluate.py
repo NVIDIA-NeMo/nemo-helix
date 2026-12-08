@@ -41,10 +41,10 @@ logger = logging.getLogger(__name__)
 EVALUATE_TASK_COMMAND = "evaluate"
 
 
-def evaluate(sdk: NemoClient | None = None) -> int:
+def evaluate(client: NemoClient | None = None) -> int:
     try:
-        service_sdk = sdk or get_task_nemo_client("anonymizer")
-        return evaluate_step_config(_load_step_config(), ctx=_get_ctx(service_sdk), sdk=service_sdk)
+        service_client = client or get_task_nemo_client("anonymizer")
+        return evaluate_step_config(_load_step_config(), ctx=_get_ctx(service_client), client=service_client)
     except Exception:
         logger.exception("Anonymizer evaluate task failed")
         return 1
@@ -54,31 +54,31 @@ def evaluate_step_config(
     step_config: EvaluateStepConfig,
     *,
     ctx: JobContext,
-    sdk: NemoClient | None = None,
+    client: NemoClient | None = None,
 ) -> int:
     try:
-        return _evaluate_with_step_config(sdk, step_config, ctx=ctx)
+        return _evaluate_with_step_config(client, step_config, ctx=ctx)
     except Exception:
         logger.exception("Anonymizer evaluate task failed")
         return 1
 
 
 def _evaluate_with_step_config(
-    service_sdk: NemoClient | None,
+    service_client: NemoClient | None,
     step_config: EvaluateStepConfig,
     *,
     ctx: JobContext,
 ) -> int:
     _configure_logging()
-    if service_sdk is None:
+    if service_client is None:
         raise RuntimeError("Remote anonymizer evaluate task requires a NeMo Helix SDK.")
     if not step_config.model_configs_yaml:
         raise RuntimeError("Remote anonymizer evaluate task requires resolved model_configs.")
 
     storage_path = ctx.storage.persistent
-    dd_providers = resolve_provider_endpoints(service_sdk, step_config.dd_model_providers, ctx.workspace)
+    dd_providers = resolve_provider_endpoints(service_client, step_config.dd_model_providers, ctx.workspace)
     source_artifacts_dir = _download_run_artifacts(
-        service_sdk,
+        service_client,
         workspace=ctx.workspace,
         job=step_config.request.job,
         output_path=ctx.storage.ephemeral / "source",
@@ -112,8 +112,8 @@ def _evaluate_with_step_config(
     return 0
 
 
-def _download_run_artifacts(sdk: NemoClient, *, workspace: str, job: str, output_path: Path) -> Path:
-    jobs = client_from_platform(sdk, JobsClient)
+def _download_run_artifacts(client: NemoClient, *, workspace: str, job: str, output_path: Path) -> Path:
+    jobs = client_from_platform(client, JobsClient)
     archive = jobs.download_job_result(workspace=workspace, job=job, name=ARTIFACTS_RESULT_NAME).read()
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:*") as tar:
         safe_extract_tar(tar, output_path, error_cls=AnonymizerInternalError)

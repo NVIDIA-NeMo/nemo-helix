@@ -123,7 +123,7 @@ class EvaluateJob(NemoJob):
         sdk: NemoClient,
     ) -> dict:
         step_config = EvaluateStepConfig.model_validate(config)
-        return {"exit_code": evaluate_step_config(step_config, ctx=ctx, sdk=sdk)}
+        return {"exit_code": evaluate_step_config(step_config, ctx=ctx, client=sdk)}
 
 
 async def _load_run_step_config(async_sdk: AsyncNemoClient, workspace: str, job: str) -> AnonymizerStepConfig:

@@ -113,8 +113,19 @@ def resolve_evaluate_models(
     source_request: AnonymizerRequest,
 ) -> tuple[list[dd.ModelConfig] | None, SelectedModelsOverrides | None]:
     model_configs = request.model_configs or source_request.model_configs
-    selected_models = request.selected_models or source_request.selected_models
-    return model_configs, selected_models
+    return model_configs, _merge_selected_models(source_request.selected_models, request.selected_models)
+
+
+def _merge_selected_models(
+    base: SelectedModelsOverrides | None,
+    overrides: SelectedModelsOverrides | None,
+) -> SelectedModelsOverrides | None:
+    if base is None or overrides is None:
+        return overrides or base
+    merged = base.model_dump()
+    for section, roles in overrides.model_dump(exclude_none=True).items():
+        merged[section] = {**(merged[section] or {}), **roles}
+    return SelectedModelsOverrides.model_validate(merged)
 
 
 def _serialize_replace_method(replace: ReplaceMethodBase) -> dict:
