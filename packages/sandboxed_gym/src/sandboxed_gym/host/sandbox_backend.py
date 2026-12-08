@@ -61,7 +61,7 @@ from nhx_sandbox.core.backend import (
     WorkloadNeeds,
 )
 from nhx_sandbox.core.errors import UnsupportedOperation
-from nhx_sandbox.egress import EgressPolicy, EgressRule
+from nhx_sandbox.egress import EgressAllowlist, EgressPolicy, build_egress_policy
 
 from sandboxed_gym.config import JOB_ID_METADATA_KEY
 from sandboxed_gym.host.mailbox import (
@@ -259,8 +259,15 @@ class SandboxBackendGymHostProvider:
                 "provider's platform_egress to use the platform's network rules instead"
             )
 
-        # Only hosts are kept: the backend interface matches on address or name, not port.
-        return EgressPolicy(rules=tuple(EgressRule(target=rule.host) for rule in spec.egress_allow))
+        # The same policy the OpenSandbox provider sends: the allowed hosts, plus explicit denies for private
+        # ranges, so an allowed name can't resolve to an internal address. Only hosts are kept: the backend
+        # interface matches on address or name, not port.
+        return build_egress_policy(
+            EgressAllowlist(
+                targets=tuple(rule.host for rule in spec.egress_allow),
+                resolver_addresses=spec.resolver_addresses,
+            )
+        )
 
     async def _upload_inputs(self, backend: SandboxBackend, ref: SandboxRef, spec: GymHostSpec) -> None:
         """Upload what the host needs before it starts: the mailbox's helper program and the job's files.

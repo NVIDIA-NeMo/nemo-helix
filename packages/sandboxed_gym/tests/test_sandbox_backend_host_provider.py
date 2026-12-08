@@ -253,10 +253,15 @@ def test_the_host_gives_up_before_the_orchestrator_despite_the_mailbox_transit(
 
 
 def test_sends_the_hosts_egress_allowlist_as_its_policy(tmp_path: Path) -> None:
-    sandbox_spec = _provider(tmp_path)._sandbox_spec(_spec(tmp_path))
+    """The OpenSandbox provider's policy: deny by default, the allowed hosts, and explicit private-range denies."""
+    sandbox_spec = _provider(tmp_path)._sandbox_spec(_spec(tmp_path, resolver_addresses=()))
 
-    assert isinstance(sandbox_spec.egress, EgressPolicy)
-    assert [rule.target for rule in sandbox_spec.egress.rules] == ["inference.example.com"]
+    policy = sandbox_spec.egress
+    assert isinstance(policy, EgressPolicy) and policy.default_action == "deny"
+    assert [rule.target for rule in policy.rules if rule.action == "allow"] == ["inference.example.com"]
+    # So an allowed name can't resolve to an internal address, such as the cloud metadata service.
+    denied = {rule.target for rule in policy.rules if rule.action == "deny"}
+    assert {"10.0.0.0/8", "169.254.0.0/16", "192.168.0.0/16"} <= denied
     assert sandbox_spec.labels == {JOB_ID_METADATA_KEY: "job-1"}
 
 
