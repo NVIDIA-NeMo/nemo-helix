@@ -57,6 +57,13 @@ Image: `nvcr.io/nim/nvidia/nemotron-3-embed-1b:2.2.0`. Serving path is
 `/v1/embeddings`. Instruction prefixes go in the input text (`query: ` / `passage: `);
 do not also send `input_type`.
 
+**Switching export layouts?** `--exist-ok` returns the existing config or
+deployment unchanged. A deployment keeps the config version it was created
+with, so changing the config alone does not switch its weights path. To reuse
+these names, delete `embed-tuned`, wait for all its versions to reach `DELETED`,
+then delete it again to free the name. Delete `embed-tuned-cfg` before running the commands below.
+Leave the base deployment and config in place.
+
 ```bash
 EXECUTOR='{"gpu":1,"image_name":"nvcr.io/nim/nvidia/nemotron-3-embed-1b","image_tag":"2.2.0","override_config":{"nimLegacy":false}}'
 
