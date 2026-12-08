@@ -12,11 +12,12 @@ from aiohttp import ClientSession
 from fastapi import FastAPI
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nhx.common.service import RouterConfig, Service
+from nhx.core.inference_gateway.api.adapter_warmup import set_adapter_warmup
 
 logger = logging.getLogger(__name__)
 
 
-def _warm_typed_adapters() -> None:
+def warm_typed_adapters() -> None:
     from nhx.core.inference_gateway.api.typed_request import warm_request_adapters
     from nhx.core.inference_gateway.api.typed_response import warm_response_adapters
 
@@ -119,7 +120,8 @@ class InferenceGatewayService(Service):
             await load_middleware_plugins(model_cache, virtual_model_cache, plugin_client_factory=plugin_client_factory)
         )
         self._middleware_registry = middleware_registry
-        warm_task = asyncio.create_task(asyncio.to_thread(_warm_typed_adapters))
+        warm_task = asyncio.create_task(asyncio.to_thread(warm_typed_adapters))
+        set_adapter_warmup(warm_task)
         self._background_tasks.add(warm_task)
         warm_task.add_done_callback(self._background_tasks.discard)
         warm_task.add_done_callback(_log_warm_failure)
@@ -188,6 +190,7 @@ class InferenceGatewayService(Service):
     async def on_shutdown(self) -> None:
         """Cleanup resources on shutdown."""
 
+        set_adapter_warmup(None)
         for task in self._background_tasks:
             task.cancel()
         logger.debug("Cancelled background tasks for inference-gateway service")
