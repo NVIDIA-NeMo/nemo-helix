@@ -31,7 +31,7 @@ from nhx.core.jobs.controllers.backends.exceptions import (
     SchedulingDeferred,
 )
 from nhx.core.jobs.controllers.backends.registry import BackendRegistry
-from nhx.core.jobs.controllers.concurrency_admission import IN_FLIGHT_STATUSES, principal_of, round_robin_by_user
+from nhx.core.jobs.controllers.concurrency_admission import IN_FLIGHT_STATUSES, quota_key, round_robin_by_user
 from nhx.core.jobs.controllers.diagnostics import log_job_diagnostics_if_debug
 from opentelemetry import metrics, trace
 from opentelemetry.metrics import CallbackOptions, Observation
@@ -52,7 +52,7 @@ def _count_by_workspace_and_user(steps: Iterable[HelixJobStepWithContext]) -> St
     """Count steps per (workspace, user); steps without a principal count under ``unknown``."""
     counts: Counter[tuple[str, str]] = Counter()
     for step in steps:
-        counts[(step.workspace, principal_of(step) or UNKNOWN_USER)] += 1
+        counts[(step.workspace, quota_key(step) or UNKNOWN_USER)] += 1
     return dict(counts)
 
 
