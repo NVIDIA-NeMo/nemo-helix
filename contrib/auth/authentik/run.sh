@@ -2036,14 +2036,32 @@ write_k8s_workload_token() {
 
     output="$(k8s_workload_token_file_for_cluster "${cluster_name}")"
     if [[ "${DRY_RUN}" == "true" ]]; then
-        printf "+ kubectl --kubeconfig %q --context %q -n %q create token default --audience nemo-helix-workload --duration 1h > %q\n" \
+        printf "+ kubectl --kubeconfig %q --context %q -n %q create token default --audience nemo-helix-workload --duration 1h --bound-object-kind Pod --bound-object-name workload-subject > %q\n" \
             "${kubeconfig}" "${context}" "${HELM_NAMESPACE}" "${output}"
         return
     fi
+    # Workload token exchange only accepts tokens bound to a live pod.
+    kubectl --kubeconfig "${kubeconfig}" --context "${context}" -n "${HELM_NAMESPACE}" apply -f - <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: workload-subject
+spec:
+  serviceAccountName: default
+  automountServiceAccountToken: false
+  containers:
+    - name: sleep
+      image: $(image_ref)
+      imagePullPolicy: IfNotPresent
+      command: ["/bin/sleep", "86400"]
+EOF
+    kubectl --kubeconfig "${kubeconfig}" --context "${context}" -n "${HELM_NAMESPACE}" \
+        wait --for=condition=Ready pod/workload-subject --timeout=120s
     umask 077
     temporary="$(mktemp "${output}.tmp.XXXXXX")"
     kubectl --kubeconfig "${kubeconfig}" --context "${context}" -n "${HELM_NAMESPACE}" \
-        create token default --audience nemo-helix-workload --duration 1h >"${temporary}"
+        create token default --audience nemo-helix-workload --duration 1h \
+        --bound-object-kind Pod --bound-object-name workload-subject >"${temporary}"
     chmod 600 "${temporary}"
     mv -f "${temporary}" "${output}"
 }
