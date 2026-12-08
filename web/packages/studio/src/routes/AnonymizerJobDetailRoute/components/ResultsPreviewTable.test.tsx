@@ -74,13 +74,13 @@ describe('ResultsPreviewTable', () => {
     expect(recordTexts()).toEqual(['Alice record', 'Bob record', 'Carol record']);
   });
 
-  it('reports the original row index when a filtered row is selected', () => {
+  it('reports the visible rows and position when a filtered row is selected', () => {
     const onRowClick = vi.fn();
     render(<ResultsPreviewTable rows={rows} textColumn="text" isRewrite onRowClick={onRowClick} />);
 
     fireEvent.click(screen.getByRole('button', { name: 'High leak' }));
     fireEvent.click(screen.getByText('Bob record'));
 
-    expect(onRowClick).toHaveBeenCalledWith(rows[1], 1);
+    expect(onRowClick).toHaveBeenCalledWith([rows[1]], 0);
   });
 });
