@@ -50,11 +50,17 @@ class RecordingBackend(LocalProcessBackend):
     def __init__(self, base_dir: Path) -> None:
         super().__init__(base_dir=base_dir)
         self.requests: list[ExecRequest] = []
+        self.closed = 0
 
     async def exec(self, ref: SandboxRef, request: ExecRequest) -> ExecResult:
         """Record the command, then run it."""
         self.requests.append(request)
         return await super().exec(ref, request)
+
+    async def aclose(self) -> None:
+        """Count the close, then close."""
+        self.closed += 1
+        await super().aclose()
 
 
 @pytest.fixture
@@ -215,6 +221,8 @@ async def test_a_host_that_cant_be_connected_to_leaves_no_sandbox(
     with pytest.raises(OSError, match="no free port"):
         await provider.create_host(_spec(tmp_path))
     assert await backend.list_sandboxes({JOB_ID_METADATA_KEY: "job-1"}) == []
+    # No other host uses the backend's client, and the orchestrator has no handle to close it through.
+    assert backend.closed == 1
 
 
 async def test_destroying_a_host_deletes_its_sandbox_even_if_closing_the_mailbox_fails(
@@ -226,11 +234,33 @@ async def test_destroying_a_host_deletes_its_sandbox_even_if_closing_the_mailbox
     async def broken_close() -> None:
         raise RuntimeError("the pump had already failed")
 
-    monkeypatch.setattr(provider._require(handle).mailbox, "aclose", broken_close)
+    host = provider._require(handle)
+    monkeypatch.setattr(host.mailbox, "aclose", broken_close)
 
     with pytest.raises(RuntimeError, match="already failed"):
         await provider.destroy_host(handle)
     assert await backend.list_sandboxes({JOB_ID_METADATA_KEY: "job-1"}) == []
+    # The loopback server is closed too: nothing could close it once the host is untracked.
+    assert not host.shim._thread.is_alive()
+
+
+async def test_a_readiness_timeout_doesnt_wait_long_for_the_hosts_output(
+    tmp_path: Path, backend: RecordingBackend, state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider = _provider(tmp_path)
+    handle = await provider.create_host(_spec(tmp_path))
+    try:
+
+        async def stuck_tail() -> list[str]:
+            await asyncio.sleep(60)
+            return ["never"]
+
+        monkeypatch.setattr(provider._require(handle).mailbox, "host_log_tail", stuck_tail)
+        monkeypatch.setattr(sandbox_backend, "_LOG_TAIL_WAIT_S", 0.1)
+
+        assert await asyncio.wait_for(provider._log_tail_briefly(provider._require(handle)), timeout=5) == []
+    finally:
+        await provider.destroy_host(handle)
 
 
 def test_a_custom_label_cant_hide_the_sandbox_from_the_reaper(tmp_path: Path) -> None:

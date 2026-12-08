@@ -95,6 +95,8 @@ _HEALTH_POLL_S = 2.0
 _START_TIMEOUT_S = 120.0
 #: How long the command that stops the host may take before the sandbox is deleted anyway.
 _STOP_TIMEOUT_S = 30.0
+#: How long a readiness timeout may wait for the host's output to include in its message.
+_LOG_TAIL_WAIT_S = 10.0
 #: What a mailbox round may take beyond its wait in the sandbox, as ``SandboxMailbox`` allows it.
 _ROUND_OVERHEAD_S = 60.0
 #: The broker address the host gets. ``.invalid`` never resolves, so an episode request fails at once.
@@ -186,6 +188,31 @@ class SandboxBackendGymHostProvider:
             GymHostBootstrapFailed: The command that starts the host failed.
         """
         backend = await self._sandbox_backend()
+        try:
+            host = await self._start(backend, spec)
+        except BaseException:
+            # The orchestrator gets no handle for a host that didn't start, so nothing else would close the
+            # backend's client. It stays open while other hosts use it.
+            if not self._hosts:
+                with contextlib.suppress(Exception):
+                    await self._close_backend()
+            raise
+
+        self._hosts[host.ref.id] = host
+        LOGGER.info("Gym host %s started in sandbox %s; served on %s", spec.job_id, host.ref.name, host.shim.url)
+        return GymHostHandle(
+            host_id=host.ref.id,
+            health_url=f"{host.shim.url}/health",
+            rollout_url=f"{host.shim.url}/rollouts/run",
+            provider=self,
+        )
+
+    async def _start(self, backend: SandboxBackend, spec: GymHostSpec) -> _Host:
+        """Check, create and fill the host's sandbox, start the host, and connect to it.
+
+        Raises:
+            UnsupportedOperation: The backend can't run this host. Nothing was created.
+        """
         sandbox_spec = self._sandbox_spec(spec)
 
         # Ask first, so an unsupported host fails before anything is created or billed.
@@ -199,22 +226,13 @@ class SandboxBackendGymHostProvider:
         try:
             await self._upload_inputs(backend, ref, spec)
             await self._launch_host(backend, ref, spec)
-            host = self._connect(backend, ref, spec.runtime_http_port)
+            return self._connect(backend, ref, spec.runtime_http_port)
         except BaseException:
             # Includes cancellation: don't leave a sandbox behind for a host the orchestrator will never get a
             # handle to.
             with contextlib.suppress(Exception):
                 await backend.delete(ref)
             raise
-
-        self._hosts[ref.id] = host
-        LOGGER.info("Gym host %s started in sandbox %s; served on %s", spec.job_id, ref.name, host.shim.url)
-        return GymHostHandle(
-            host_id=ref.id,
-            health_url=f"{host.shim.url}/health",
-            rollout_url=f"{host.shim.url}/rollouts/run",
-            provider=self,
-        )
 
     def _sandbox_spec(self, spec: GymHostSpec) -> SandboxSpec:
         """Translate the orchestrator's host spec into the sandbox spec every backend understands.
@@ -389,7 +407,18 @@ class SandboxBackendGymHostProvider:
         message = f"the Gym host in sandbox {host.ref.name} was not ready within {timeout_s:g}s"
         if last_reason:
             message += f": {last_reason}"
-        raise TimeoutError(_with_tail(message, await host.mailbox.host_log_tail()))
+        raise TimeoutError(_with_tail(message, await self._log_tail_briefly(host)))
+
+    async def _log_tail_briefly(self, host: _Host) -> list[str]:
+        """The end of the host's output, or none if it can't be read within ``_LOG_TAIL_WAIT_S``.
+
+        Reading it waits for the mailbox round in flight, then runs a command of its own, so it could otherwise
+        hold up the timeout it explains by over a minute.
+        """
+        try:
+            return await asyncio.wait_for(host.mailbox.host_log_tail(), timeout=_LOG_TAIL_WAIT_S)
+        except TimeoutError:
+            return []
 
     async def _not_ready_reason(self, host: _Host, timeout_s: float) -> str | None:
         """Ask the host for ``/health`` once. Returns None if it's ready, or a short reason if it isn't yet.
@@ -431,9 +460,13 @@ class SandboxBackendGymHostProvider:
             return
 
         try:
-            # Fails any request still waiting, then stops the loopback server's thread.
-            await host.mailbox.aclose()
-            await asyncio.to_thread(host.shim.close)
+            try:
+                # Fails any request still waiting.
+                await host.mailbox.aclose()
+            finally:
+                # Then stops the loopback server's thread, even if the mailbox's shutdown failed: nothing else
+                # would close its socket once the host is untracked.
+                await asyncio.to_thread(host.shim.close)
         finally:
             # Even if closing those failed: this host is no longer tracked, so nothing else would delete it soon.
             backend = await self._sandbox_backend()
