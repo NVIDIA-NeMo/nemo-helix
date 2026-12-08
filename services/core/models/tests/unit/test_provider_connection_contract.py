@@ -135,3 +135,34 @@ def test_composed_write_schema_keeps_backend_caller_delegation_constraints(
     assert Draft202012Validator(schema).is_valid(payload) is (
         backend_type == "generic_http" or not calls_back_as_caller
     )
+
+
+@pytest.mark.parametrize(
+    "payload,valid",
+    [
+        ({}, True),
+        ({"description": None, "enabled_models": None, "request_path_rewrite_rules": None}, True),
+        ({"backend_config": {"api_key_secret_name": None, "auth_header_format": None}}, True),
+        ({"backend_config": {"region": None, "endpoint_url": None}}, True),
+        ({"project": "replacement-project"}, True),
+        ({"project": None}, False),
+        ({"backend_config": {}}, True),
+        ({"backend_config": None}, False),
+        ({"host_url": None}, False),
+        ({"backend_config": {"host_url": None}}, False),
+        ({"backend_config": {"model_discovery": None}}, False),
+        ({"backend_config": {"model_discovery": {"direct_models": None}}}, False),
+        ({"backend_type": None}, False),
+        ({"status": None}, False),
+        ({"calls_back_as_caller": None}, False),
+        ({"unknown": "value"}, False),
+    ],
+)
+def test_provider_patch_published_schema_distinguishes_null_from_omission(payload, valid):
+    from nemo_helix_plugin.models.types import PatchModelProviderRequest as ClientPatch
+    from nhx.core.models.schemas import PatchModelProviderRequest
+
+    assert ClientPatch is PatchModelProviderRequest
+    schema = PatchModelProviderRequest.model_json_schema()
+    _walk_spec(schema, _anyof_null_visitor)
+    assert Draft202012Validator(schema).is_valid(payload) is valid

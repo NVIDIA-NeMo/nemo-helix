@@ -109,12 +109,26 @@ from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.inference_gateway.client import InferenceGatewayClient
 from nemo_helix_plugin.inference_gateway.types import JsonBody
 from nemo_helix_plugin.models.client import ModelsClient
-from nemo_helix_plugin.models.types import CreateModelProviderRequest, UpsertModelProviderRequest
+from nemo_helix_plugin.models.types import CreateModelProviderRequest, PatchModelProviderRequest
 from nemo_helix_plugin.secrets.client import SecretsClient
 from nemo_helix_plugin.secrets.types import HelixSecretCreateRequest, HelixSecretUpdateRequest
 from pydantic import SecretStr
 
 SETUP_MOD = "nemo_helix_ext.cli.commands.setup"
+
+
+@pytest.fixture(autouse=True)
+def setup_clock(monkeypatch):
+    """Keep setup's deadlines and pauses local and deterministic, including probe retries."""
+    elapsed = 0.0
+
+    def pause(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    monkeypatch.setattr(setup_commands, "monotonic", lambda: elapsed)
+    monkeypatch.setattr(setup_commands, "wall_time", lambda: elapsed)
+    monkeypatch.setattr(setup_commands, "_pause", pause)
 
 
 @pytest.fixture(autouse=True)
@@ -450,7 +464,7 @@ def _make_mock_models_client(*, provider_exists: bool = False) -> MagicMock:
     models = MagicMock(spec=ModelsClient)
     models.get_provider = MagicMock()
     models.create_provider = MagicMock()
-    models.upsert_provider = MagicMock()
+    models.patch_provider = MagicMock()
     models.list_providers = MagicMock(return_value=_list_response([]))
     if provider_exists:
         models.get_provider.return_value = _entity_response(MagicMock())
@@ -464,7 +478,7 @@ def _make_mock_client(*, provider_exists: bool = False, secret_exists: bool = Fa
 
     Returns a ``SetupClients`` whose ``models``, ``secrets`` and ``gateway`` are
     spec'd MagicMocks (typed ``Any`` so tests can reach mock attributes) for
-    asserting on ``create_provider``/``upsert_provider``,
+    asserting on ``create_provider``/``patch_provider``,
     ``get_secret``/``create_secret``/``update_secret`` and ``openai_post``.
     """
     client = SetupClients(
@@ -484,9 +498,9 @@ def _create_body(client: Any) -> CreateModelProviderRequest:
     return body
 
 
-def _upsert_body(client: Any) -> UpsertModelProviderRequest:
-    body = client.models.upsert_provider.call_args.kwargs["body"]
-    assert isinstance(body, UpsertModelProviderRequest)
+def _patch_body(client: Any) -> PatchModelProviderRequest:
+    body = client.models.patch_provider.call_args.kwargs["body"]
+    assert isinstance(body, PatchModelProviderRequest)
     return body
 
 
@@ -652,9 +666,9 @@ class TestAutoSetup:
             result = _auto_setup(client, "default")
         assert result == "openai"
         client.models.create_provider.assert_not_called()
-        client.models.upsert_provider.assert_called_once()
-        assert client.models.upsert_provider.call_args.kwargs["name"] == "openai"
-        assert client.models.upsert_provider.call_args.kwargs["workspace"] == "default"
+        client.models.patch_provider.assert_called_once()
+        assert client.models.patch_provider.call_args.kwargs["name"] == "openai"
+        assert client.models.patch_provider.call_args.kwargs["workspace"] == "default"
 
     def test_priority_order(self):
         """NEMO_DEFAULT_INFERENCE_KEY takes priority over OPENAI_API_KEY."""
@@ -2106,7 +2120,7 @@ class TestProviderIdempotency:
         assert update_call.kwargs["body"].value.get_secret_value() == "new-key-value"
         client.secrets.create_secret.assert_not_called()
         client.models.create_provider.assert_called_once()
-        client.models.upsert_provider.assert_not_called()
+        client.models.patch_provider.assert_not_called()
 
     def test_existing_provider_gets_updated_with_secret(self):
         """When the provider exists, it should be updated to point at the secret."""
@@ -2125,11 +2139,11 @@ class TestProviderIdempotency:
         assert create_call.kwargs["body"].name == "nvidia-build-api-key"
         assert create_call.kwargs["body"].value.get_secret_value() == "my-key"
         client.secrets.update_secret.assert_not_called()
-        client.models.upsert_provider.assert_called_once()
-        upsert_call = client.models.upsert_provider.call_args
-        assert upsert_call.kwargs["name"] == "nvidia-build"
-        assert upsert_call.kwargs["workspace"] == "default"
-        body = _upsert_body(client)
+        client.models.patch_provider.assert_called_once()
+        patch_call = client.models.patch_provider.call_args
+        assert patch_call.kwargs["name"] == "nvidia-build"
+        assert patch_call.kwargs["workspace"] == "default"
+        body = _patch_body(client)
         assert body.backend_config.api_key_secret_name == "nvidia-build-api-key"
         assert body.backend_config.host_url == "https://integrate.api.nvidia.com"
         assert body.host_url is None and body.api_key_secret_name is None
@@ -2148,7 +2162,7 @@ class TestProviderIdempotency:
         client.secrets.create_secret.assert_called_once()
         client.models.create_provider.assert_called_once()
         client.secrets.update_secret.assert_not_called()
-        client.models.upsert_provider.assert_not_called()
+        client.models.patch_provider.assert_not_called()
 
     def test_existing_provider_updated_with_extra_headers(self):
         """Provider update repairs Anthropic auth without exposing the API key."""
@@ -2163,13 +2177,13 @@ class TestProviderIdempotency:
             auth_header_format="X-Api-Key: {{ auth_secret }}",
             default_extra_headers={"anthropic-version": "2023-06-01"},
         )
-        body = _upsert_body(client)
+        body = _patch_body(client)
         assert body.backend_config.api_key_secret_name == "anthropic-api-key"
         assert body.backend_config.auth_header_format == "X-Api-Key: {{ auth_secret }}"
         assert body.auth_header_format is None
         # The legacy required_extra_headers auth path is explicitly cleared on the wire.
         assert body.model_dump(exclude_unset=True)["required_extra_headers"] is None
-        assert api_key not in str(client.models.upsert_provider.call_args)
+        assert api_key not in str(client.models.patch_provider.call_args)
         assert body.default_extra_headers == {"anthropic-version": "2023-06-01"}
 
     def test_auto_setup_updates_existing_anthropic_auth(self):
@@ -2179,12 +2193,12 @@ class TestProviderIdempotency:
         with patch.dict("os.environ", {"ANTHROPIC_API_KEY": api_key}, clear=True):
             result = _auto_setup(client, "default")
         assert result == "anthropic"
-        body = _upsert_body(client)
+        body = _patch_body(client)
         assert body.backend_config.api_key_secret_name == "anthropic-api-key"
         assert body.backend_config.auth_header_format == "X-Api-Key: <auth_secret>"
         assert body.api_key_secret_name is None
         assert body.model_dump(exclude_unset=True)["required_extra_headers"] is None
-        assert api_key not in str(client.models.upsert_provider.call_args)
+        assert api_key not in str(client.models.patch_provider.call_args)
 
     # -- auto path --
 
@@ -2195,8 +2209,8 @@ class TestProviderIdempotency:
             result = _auto_setup(client, "default")
         assert result == "openai"
         client.secrets.create_secret.assert_called_once()
-        client.models.upsert_provider.assert_called_once()
-        assert _upsert_body(client).backend_config.api_key_secret_name == "openai-api-key"
+        client.models.patch_provider.assert_called_once()
+        assert _patch_body(client).backend_config.api_key_secret_name == "openai-api-key"
 
     def test_auto_setup_updates_existing_secret_value(self):
         """In auto mode, existing secret should be updated with the new key value."""

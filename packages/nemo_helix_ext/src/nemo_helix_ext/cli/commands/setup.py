@@ -39,7 +39,7 @@ from nemo_helix_plugin.entity_naming import NAME_MAX_LENGTH
 from nemo_helix_plugin.inference_gateway.client import InferenceGatewayClient
 from nemo_helix_plugin.inference_gateway.types import JsonBody
 from nemo_helix_plugin.models.client import ModelsClient
-from nemo_helix_plugin.models.types import CreateModelProviderRequest, UpsertModelProviderRequest
+from nemo_helix_plugin.models.types import CreateModelProviderRequest, PatchModelProviderRequest
 from nemo_helix_plugin.secrets.client import SecretsClient
 from nemo_helix_plugin.secrets.types import HelixSecretCreateRequest, HelixSecretUpdateRequest
 from nemo_helix_plugin.workspaces.client import WorkspacesClient
@@ -723,11 +723,15 @@ def _update_provider(
     auth_header_format: str | None = None,
     default_extra_headers: dict[str, str] | None = None,
 ) -> None:
-    fields: dict[str, Any] = {"host_url": host_url}
-    if secret_name:
-        fields["api_key_secret_name"] = secret_name
+    # Setup selects the complete authentication mode, including an unauthenticated one.
+    # Send null explicitly rather than retain the previous provider's credentials.
+    fields: dict[str, Any] = {
+        "backend_type": "generic_http",
+        "host_url": host_url,
+        "api_key_secret_name": secret_name,
+        "auth_header_format": auth_header_format,
+    }
     if auth_header_format:
-        fields["auth_header_format"] = auth_header_format
         fields["required_extra_headers"] = None
     if default_extra_headers:
         fields["default_extra_headers"] = default_extra_headers
@@ -736,7 +740,7 @@ def _update_provider(
     }
     provider_type = _provider_type_for_connection(name, host_url)
     try:
-        clients.models.upsert_provider(name=name, body=UpsertModelProviderRequest(**fields), workspace=workspace)
+        clients.models.patch_provider(name=name, body=PatchModelProviderRequest(**fields), workspace=workspace)
     except Exception:
         emit.emit_event(
             OnboardingStepEvent(
