@@ -138,10 +138,49 @@ From Python, use `customization.automodel.merge_jobs.create(spec={...}, workspac
 |-----------|-------------|---------|
 | `optimizer.learning_rate` | Step size for weight updates. Left unset, it depends on `finetuning_type` | `5e-5` (LoRA), `5e-6` (`all_weights`) |
 | `optimizer.weight_decay` | L2 regularization strength | `0.01` |
-| `optimizer.optimizer` | `auto`, `Adam`, `AdamW` or `FusedAdam`. `auto` uses Transformer Engine FusedAdam for retrieval recipes and torch Adam for SFT | `auto` |
+| `optimizer.optimizer` | `auto`, `Adam`, `AdamW` or `FusedAdam`. `auto` uses Transformer Engine FusedAdam, without master weights, for retrieval recipes and torch Adam for SFT | `auto` |
+| `optimizer.fused_adam` | FusedAdam options: `master_weights`, `store_param_remainders`, `adam_w_mode`. Master weights are off unless set. Requires `optimizer.optimizer: FusedAdam` written explicitly; `auto` is rejected, also for retrieval recipes. See [Full-Weight Training on bf16 Checkpoints](#full-weight-training-on-bf16-checkpoints) | unset |
 | `optimizer.adam_beta1`, `optimizer.adam_beta2` | Adam moment decay rates | `0.9`, `0.999` |
 | `optimizer.lr_decay_style` | `cosine`, `linear` or `constant` | `cosine` |
 | `optimizer.warmup_steps` | Linear warmup steps before the main schedule | `0` |
+
+#### Full-Weight Training on bf16 Checkpoints
+
+A bf16 weight keeps 8 significant bits, so an update smaller than about 0.2% to 0.4% of the weight's value is rounded away. Adam moves each weight by about the learning rate per step, so for typical weights of 0.01 to 0.05, learning rates under about `1e-4` lose part or all of every update, and more as the schedule decays. Training then stalls: the loss flattens early and the tuned model barely differs from the base.
+
+This applies to every job that trains the model's own weights (`finetuning_type: all_weights`, including `partial_sft` and `partial_distillation`) while they are stored in bf16: `training.precision` unset on a bf16 checkpoint, or set to `bf16`. Every default learning rate for these jobs is under the threshold:
+
+| Job | Default learning rate | Default optimizer (`auto`) | Keeps small updates by default? | What to set |
+|-----|-----------------------|----------------------------|---------------------------------|-------------|
+| `sft`, `partial_sft`, `distillation`, `partial_distillation` | `5e-6` | torch Adam | No | Master weights, below |
+| `bi_encoder` recipe | `1e-5` | FusedAdam without master weights | No | Master weights, below |
+| `cross_encoder` recipe | `3e-6` | FusedAdam without master weights | No | Master weights, below |
+
+To keep the updates, set the job's optimizer to FusedAdam with fp32 master weights:
+
+```json
+"optimizer": {
+  "optimizer": "FusedAdam",
+  "fused_adam": {"master_weights": true, "store_param_remainders": true}
+}
+```
+
+- `master_weights: true` keeps an fp32 copy of each trained weight in the optimizer and applies every update to it. The model's weights, gradients and checkpoints stay bf16.
+- `store_param_remainders: true` stores only the 16 bits of each fp32 copy that the bf16 weight lacks, instead of a full fp32 copy. It requires `master_weights` and bf16 weights; a job that also sets `training.precision` to `fp16` or `fp32` is rejected.
+- Write `"optimizer": "FusedAdam"` for retrieval recipes too. `auto` already picks FusedAdam there, but a job that sets `fused_adam` with `optimizer` left at `auto` is rejected.
+- FusedAdam applies weight decay the AdamW way (`adam_w_mode: true`). The torch Adam that `auto` picks for SFT adds weight decay to the gradient instead; set `adam_w_mode` to `false` to keep that behavior.
+
+The alternative is `training.precision: fp32`: weights, gradients and Adam state are stored in fp32, and training checkpoints are written in fp32. Don't combine it with `fused_adam`: the weights are already fp32, so master weights only add a second fp32 copy, and `store_param_remainders` is rejected.
+
+Approximate memory per trained weight, for the weight, its gradient and the optimizer state:
+
+| Setting | Bytes per weight | Keeps small updates |
+|---------|------------------|---------------------|
+| torch Adam, bf16 weights (SFT and distillation default) | 8 | No |
+| FusedAdam, bf16 weights, no master weights (retrieval default) | 12 | No |
+| FusedAdam with `master_weights` and `store_param_remainders` | 14 | Yes |
+| FusedAdam with `master_weights` only | 16 | Yes |
+| `training.precision: fp32` with torch Adam | 16 | Yes |
 
 Retrieval recipes replace the batch and optimizer defaults above. When `training.recipe` resolves to `bi_encoder` or `cross_encoder`, either set explicitly or chosen by `auto` from the checkpoint head, each of these fields you leave unset takes the recipe's value:
 
@@ -151,6 +190,8 @@ Retrieval recipes replace the batch and optimizer defaults above. When `training
 | `batch.micro_batch_size` | `8` | `8` |
 | `optimizer.learning_rate` | `1e-5` | `3e-6` |
 | `optimizer.warmup_steps` | `5` | `100` |
+
+Both learning rates are under the bf16 threshold, so `all_weights` retrieval jobs on bf16 checkpoints need fp32 master weights. See [Full-Weight Training on bf16 Checkpoints](#full-weight-training-on-bf16-checkpoints).
 
 <Note>
 `auto` reads the checkpoint head that model registration infers from the checkpoint's files. A Qwen3 reranker (a `Qwen3ForCausalLM` that scores with its yes/no logits) looks like a chat model unless its model card sets `pipeline_tag: text-ranking`, as the published Qwen3-Reranker does. A Qwen3 reranker trained by Customizer, or fine-tuned elsewhere, doesn't carry that tag, so `auto` trains it with `sft`. Set `training.recipe: cross_encoder` explicitly to re-tune it.
@@ -224,7 +265,7 @@ Why each setting is there:
 
 - **`target_modules`.** Names all 272 modules the upstream recipe adapts: Mamba `in_proj` and `out_proj`, attention `q_proj`, `k_proj`, `v_proj` and `o_proj`, the mixture-of-experts latent projections, and the shared experts. Left unset, the platform excludes the Mamba `out_proj` and adapts 232. None of the patterns match the vision tower.
 - **`dispatcher`.** Upstream uses `hybridep`. The platform's training image does not include it, so the spec leaves `dispatcher` unset and the compiler uses `torch`. It changes how tokens are routed between expert-parallel ranks, not the model's math.
-- **`optimizer`.** Upstream also sets FusedAdam `master_weights`, `store_param_remainders` and bf16 moments. The job spec has no fields for them, so they are not matched.
+- **`optimizer`.** Upstream also sets FusedAdam `master_weights`, `store_param_remainders` and bf16 moments. The spec leaves them unset. `optimizer.fused_adam` sets the first two, and there is no field for the moment dtypes.
 - **`parallelism`.** `expert_parallel_size` 8 divides the 8 GPUs and stays on one node. Tensor parallel stays at 1, as the mixture-of-experts rule requires.
 
 ### Distillation

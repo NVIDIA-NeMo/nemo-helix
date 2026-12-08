@@ -223,9 +223,34 @@ Example: 1 node, 2 GPUs, TP=1 → DP=2 → GBS must be a multiple of `2 × micro
 | `adam_beta1` | `0.9` | Adam optimizer beta1 |
 | `adam_beta2` | `0.999` | Adam optimizer beta2 |
 | `adam_eps` | `1e-8` | Adam/AdamW epsilon for numerical stability |
-| `optimizer` | `auto` | `auto` \| `Adam` \| `AdamW` \| `FusedAdam`; `auto` picks FusedAdam for retrieval recipes, Adam for SFT |
+| `optimizer` | `auto` | `auto` \| `Adam` \| `AdamW` \| `FusedAdam`; `auto` picks FusedAdam (without master weights) for retrieval recipes, Adam for SFT |
+| `fused_adam` | `null` | `{master_weights, store_param_remainders, adam_w_mode}`; master weights off unless set. Requires `optimizer: "FusedAdam"` written explicitly: with `optimizer: "auto"` the job is rejected, also for retrieval recipes. When to set it: § **Full-weight jobs on bf16 checkpoints** |
 | `lr_decay_style` | `cosine` | `cosine` \| `linear` \| `constant` |
 | `warmup_steps` | `0` | Encoder recipes rewrite unset values (`5` bi-encoder, `100` cross-encoder). Linear warmup; try ~10% of total steps for long SFT runs |
+
+### Full-weight jobs on bf16 checkpoints
+
+A bf16 weight rounds away any update smaller than about 0.2–0.4% of its value. Adam moves each weight by about the learning rate per step, so for typical weights (0.01–0.05) learning rates under about `1e-4` lose part or all of every update, and training stalls. This hits every job that trains the model's own weights (`finetuning_type: "all_weights"`, including `partial_sft` and `partial_distillation`) while they are stored in bf16 (`training.precision` null on a bf16 checkpoint, or `"bf16"`):
+
+| Job | Default LR | `auto` optimizer | Keeps small updates? | Set in the job JSON |
+|-----|------------|------------------|----------------------|---------------------|
+| `sft`, `partial_sft`, `distillation`, `partial_distillation` | `5e-6` | torch Adam | No | FusedAdam + master weights |
+| `bi_encoder` recipe | `1e-5` | FusedAdam, no master weights | No | FusedAdam + master weights |
+| `cross_encoder` recipe | `3e-6` | FusedAdam, no master weights | No | FusedAdam + master weights |
+
+FusedAdam + master weights:
+
+```json
+"optimizer": {
+  "optimizer": "FusedAdam",
+  "fused_adam": {"master_weights": true, "store_param_remainders": true}
+}
+```
+
+- `master_weights` applies every update to an fp32 copy in the optimizer; weights, gradients and checkpoints stay bf16. `store_param_remainders` stores only the 16 bits bf16 lacks (needs `master_weights` and bf16 weights; rejected with `precision` `"fp16"` or `"fp32"`). About 14 bytes per trained weight, against 8 for torch Adam on bf16 and 12 for FusedAdam without master weights.
+- Write `"FusedAdam"` even for retrieval: `fused_adam` with `optimizer: "auto"` fails validation.
+- FusedAdam uses AdamW-style weight decay; `"adam_w_mode": false` keeps the L2 decay of the torch Adam that `auto` picks for SFT.
+- Alternative: `training.precision: "fp32"` (about 16 bytes per weight, fp32 training checkpoints). Don't combine it with `fused_adam`.
 
 ### Retrieval recipe defaults
 
@@ -238,7 +263,7 @@ When the resolved recipe is `bi_encoder` or `cross_encoder` (explicit, or `auto`
 | `optimizer.learning_rate` | `5e-5` LoRA, `5e-6` `all_weights` | `1e-5` | `3e-6` |
 | `optimizer.warmup_steps` | `0` | `5` | `100` |
 
-`optimizer.optimizer: auto` still selects FusedAdam for these recipes and Adam for SFT.
+`optimizer.optimizer: auto` still selects FusedAdam for these recipes, without master weights, and Adam for SFT. Both retrieval learning rates are under the bf16 threshold: for `all_weights` retrieval on a bf16 checkpoint, set `"optimizer": "FusedAdam"` and `fused_adam` as in § **Full-weight jobs on bf16 checkpoints**.
 
 For `bi_encoder`, `micro_batch_size` also sets the in-batch negative pool, so
 lowering it costs retrieval quality rather than just speed — see
