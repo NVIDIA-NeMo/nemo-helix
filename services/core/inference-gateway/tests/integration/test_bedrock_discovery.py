@@ -23,6 +23,8 @@ from nhx.core.models.controllers.context import ModelContext
 from nhx.core.models.controllers.entity_cache import ModelEntityCache
 from nhx.core.models.controllers.provider_reconciler import ModelProviderReconciler
 
+pytestmark = pytest.mark.time_machine("2026-01-01T00:00:00Z", tick=False)
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("error_code", ["AccessDeniedException", "ThrottlingException"])

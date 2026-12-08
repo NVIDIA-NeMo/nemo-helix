@@ -36,8 +36,8 @@ def create_provider_entity(
     """Helper to create ModelProviderEntity with proper private attributes."""
     entity = ModelProviderEntity(**kwargs)
     entity._id = entity_id
-    entity._created_at = created_at or datetime.now(timezone.utc)
-    entity._updated_at = updated_at or datetime.now(timezone.utc)
+    entity._created_at = created_at or datetime(2026, 1, 1, tzinfo=timezone.utc)
+    entity._updated_at = updated_at or datetime(2026, 1, 1, tzinfo=timezone.utc)
     return entity
 
 
@@ -366,7 +366,7 @@ async def test_upsert_model_provider_update_existing(
         status=ModelProviderStatus.CREATED,
         status_message="Model provider created",
         created_at=sample_provider_entity.created_at,
-        updated_at=datetime.now(timezone.utc),
+        updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
     )
     mock_entity_client.update.return_value = updated_entity
 
@@ -621,7 +621,7 @@ async def test_update_model_provider_status_success(model_provider_service, mock
         status=ModelProviderStatus.READY,
         status_message="All models discovered",
         created_at=sample_provider_entity.created_at,
-        updated_at=datetime.now(timezone.utc),
+        updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
     )
     mock_entity_client.update.return_value = updated_entity
 
@@ -663,7 +663,7 @@ async def test_update_model_provider_status_partial(model_provider_service, mock
         status=sample_provider_entity.status,
         status_message=sample_provider_entity.status_message,
         created_at=sample_provider_entity.created_at,
-        updated_at=datetime.now(timezone.utc),
+        updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
     )
     mock_entity_client.update.return_value = updated_entity
 
@@ -814,8 +814,8 @@ def _create_model_entity(
         **kwargs,
     )
     model._id = f"model-{name}"
-    model._created_at = datetime.now(timezone.utc)
-    model._updated_at = datetime.now(timezone.utc)
+    model._created_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    model._updated_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
     return model
 
 

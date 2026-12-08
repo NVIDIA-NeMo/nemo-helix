@@ -22025,6 +22025,11 @@ components:
           format: date-time
           title: Updated At
           description: The timestamp of the last model entity update
+        db_version:
+          title: Db Version
+          description: Entity revision used to condition discovery status updates.
+          type: integer
+          minimum: 1.0
         description:
           title: Description
           description: Optional description of the model provider
@@ -25742,6 +25747,12 @@ components:
       description: Request model for updating Model Entity metadata.
     UpdateModelProviderStatusRequest:
       properties:
+        expected_db_version:
+          title: Expected Db Version
+          description: Apply only if the provider still has this entity revision;
+            otherwise return 409.
+          type: integer
+          minimum: 1.0
         model_deployment_id:
           title: Model Deployment Id
           description: Reference to the ModelDeployment ID if this provider is associated
