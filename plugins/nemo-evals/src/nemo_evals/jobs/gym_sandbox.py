@@ -79,6 +79,14 @@ _PROVIDERS_WITHOUT_PVC = frozenset({DOCKER_PROVIDER, SANDBOX_BACKEND_PROVIDER})
 ENVIRONMENT_MOUNT_NAME = "environment"
 _MAX_ROLLOUT_POSTS_IN_FLIGHT = 8
 _HOST_DEADLINE_GRACE_S = 30.0
+#: Providers that may run without sandbox_job_storage_pvc_claim. OpenSandbox gets the environment pushed in, so
+#: it must stay out of _PROVIDERS_WITHOUT_PVC: a stand-in claim or root_dir would turn the push off.
+_PVC_OPTIONAL_PROVIDERS = _PROVIDERS_WITHOUT_PVC | {OPENSANDBOX_PROVIDER}
+#: Where a host without a PVC keeps its environment and workspace while sandbox_job_mount_root is the default.
+#: The image's ``/job`` is root-owned, and a cluster may force the host to run as non-root, so they are ``/tmp``
+#: directories that user can write to.
+_PUSHED_ENVIRONMENT_PATH = "/tmp/nhx-environment"
+_PUSHED_WORK_PATH = "/tmp/nhx-work"
 
 
 class CollectionTimeoutError(TimeoutError):
@@ -177,7 +185,7 @@ def require_sandbox_available(config: EvaluatorConfig, target: GymRunnerTarget |
             "Set `sandbox_cluster_capable` once the selected host provider is available, or disable "
             "sandboxing for the selected execution profile to run Gym in the job container."
         )
-    if config.sandbox_host_provider not in _PROVIDERS_WITHOUT_PVC and not config.sandbox_job_storage_pvc_claim:
+    if config.sandbox_host_provider not in _PVC_OPTIONAL_PROVIDERS and not config.sandbox_job_storage_pvc_claim:
         raise SandboxUnavailableError("sandboxed Gym execution needs sandbox_job_storage_pvc_claim configured")
     if config.sandbox_host_provider == SANDBOX_BACKEND_PROVIDER and not _sandbox_backend_provider_installed():
         raise SandboxUnavailableError(
@@ -281,7 +289,7 @@ class SandboxPlan(BaseModel):
 
     @model_validator(mode="after")
     def require_provider_storage(self) -> SandboxPlan:
-        if self.host_provider not in _PROVIDERS_WITHOUT_PVC and not self.job_storage_pvc_claim:
+        if self.host_provider not in _PVC_OPTIONAL_PROVIDERS and not self.job_storage_pvc_claim:
             raise ValueError(f"the {self.host_provider} Gym host provider requires job_storage_pvc_claim")
         return self
 
@@ -581,6 +589,30 @@ def serve_config(
         environment_sub_path = ENVIRONMENT_STORAGE_DIR
         workspace_sub_path = WORKSPACE_STORAGE_DIR
 
+    environment_mount_path = job_mount_path(plan, ENVIRONMENT_MOUNT_NAME)
+    work_mount_path = job_mount_path(plan, "work")
+    environment_source_dir = None
+    if environment_pvc_claim:
+        # One claim, two sub-paths. The environment mount is read-only and the workspace is not,
+        # so they must not resolve to the same directory.
+        storage: dict[str, str] = {
+            "environment_pvc_claim": environment_pvc_claim,
+            "environment_sub_path": environment_sub_path,
+            "workspace_pvc_claim": environment_pvc_claim,
+            "workspace_sub_path": workspace_sub_path,
+        }
+    else:
+        storage = {}
+        if plan.job_mount_root == DEFAULT_SANDBOX_JOB_MOUNT_ROOT:
+            environment_mount_path, work_mount_path = _PUSHED_ENVIRONMENT_PATH, _PUSHED_WORK_PATH
+        if fileset_environment:
+            if persistent_storage_path is None:
+                raise SandboxUnavailableError(
+                    "FileSet-backed Gym execution without sandbox_job_storage_pvc_claim requires the job's "
+                    "persistent storage path"
+                )
+            environment_source_dir = str(persistent_storage_path / ENVIRONMENT_STORAGE_DIR)
+
     chunk_size, max_in_flight = rollout_parallelism(target.concurrency)
     if target.collection_timeout_s is None:
         chunk_deadline_s = float(DEFAULT_HOST_TTL_S)
@@ -605,8 +637,7 @@ def serve_config(
     # and the job loses every rollout. Evals' hosts only: GRPO provisions its own, which keep Gym's default.
     env[ROUTE_FAILURES_TO_SIDECAR_ENV_KEY] = "1"
 
-    environment_mount_path = job_mount_path(plan, ENVIRONMENT_MOUNT_NAME)
-    return {
+    payload: dict[str, Any] = {
         "job_id": sandbox_id,
         "host_provider": plan.host_provider,
         "environment_path": environment_mount_path if fileset_environment else None,
@@ -617,13 +648,8 @@ def serve_config(
             "image": plan.runtime_image,
             "env_mount_path": environment_mount_path,
             "dataset_mount_path": job_mount_path(plan, "dataset"),
-            "work_mount_path": job_mount_path(plan, "work"),
-            # One claim, two sub-paths. The environment mount is read-only and the workspace is not,
-            # so they must not resolve to the same directory.
-            "environment_pvc_claim": environment_pvc_claim,
-            "environment_sub_path": environment_sub_path,
-            "workspace_pvc_claim": environment_pvc_claim,
-            "workspace_sub_path": workspace_sub_path,
+            "work_mount_path": work_mount_path,
+            **storage,
             "resources": plan.resources,
             "rollout_chunk_size": chunk_size,
             "rollout_max_in_flight": max_in_flight,
@@ -646,6 +672,9 @@ def serve_config(
         "gym_global_config": gym_global_config(target),
         "host_env": env,
     }
+    if environment_source_dir is not None:
+        payload["environment_source_dir"] = environment_source_dir
+    return payload
 
 
 class SessionBackedGymRunner:

@@ -356,7 +356,7 @@ def test_an_incapable_cluster_refuses_rather_than_running_colocated() -> None:
 
 
 def test_a_host_without_storage_cannot_be_provisioned() -> None:
-    config = capable_config(sandbox_job_storage_pvc_claim=None)
+    config = capable_config(sandbox_host_provider="unknown", sandbox_job_storage_pvc_claim=None)
 
     with pytest.raises(SandboxUnavailableError, match="sandbox_job_storage_pvc_claim"):
         resolve_sandbox_plan(config, target())
@@ -1930,14 +1930,53 @@ def test_docker_plan_does_not_require_a_cluster_pvc(tmp_path: Path) -> None:
     assert spec.environment_mount.pvc_claim == "job-storage"
 
 
-@pytest.mark.parametrize("provider", ["opensandbox", "unknown"])
-def test_non_docker_plans_keep_requiring_a_pvc(provider: str) -> None:
+def test_other_providers_keep_requiring_a_pvc() -> None:
     from pydantic import ValidationError
 
     data = capable_plan().model_dump()
-    data.update(host_provider=provider, job_storage_pvc_claim=None)
+    data.update(host_provider="unknown", job_storage_pvc_claim=None)
     with pytest.raises(ValidationError):
         SandboxPlan.model_validate(data)
+
+
+def test_opensandbox_without_a_pvc_pushes_the_staged_environment(tmp_path: Path) -> None:
+    plan = capable_plan(sandbox_job_storage_pvc_claim=None)
+    fileset = target(environment=FilesetRef(root="default/environment"))
+
+    payload = serve_config(fileset, plan, job_id="job-9", sandbox_id="job-9", persistent_storage_path=tmp_path)
+    sandbox = payload["sandbox"]
+    assert not {"environment_pvc_claim", "workspace_pvc_claim", "environment_sub_path"} & sandbox.keys()
+    assert (sandbox["env_mount_path"], sandbox["work_mount_path"]) == ("/tmp/nhx-environment", "/tmp/nhx-work")
+    assert payload["environment_path"] == "/tmp/nhx-environment"
+    assert payload["environment_source_dir"] == str(tmp_path / "environment")
+    spec = built_host_spec(plan, fileset, persistent_storage_path=tmp_path)
+    assert spec.environment_mount is None and spec.workspace_mount is None
+    assert spec.entrypoint is not None and spec.entrypoint[3] == "/tmp/nhx-environment"
+
+    # A configured mount root is used instead of /tmp.
+    rooted = serve_config(
+        fileset,
+        capable_plan(sandbox_job_storage_pvc_claim=None, sandbox_job_mount_root="/sandbox"),
+        job_id="job-9",
+        sandbox_id="job-9",
+        persistent_storage_path=tmp_path,
+    )
+    assert (rooted["environment_path"], rooted["sandbox"]["work_mount_path"]) == (
+        "/sandbox/environment",
+        "/sandbox/work",
+    )
+
+    # An image-bundled environment has nothing to push.
+    bundled = serve_config(target(), plan, job_id="job-9", sandbox_id="job-9")
+    assert bundled["environment_path"] is None and "environment_source_dir" not in bundled
+
+    with pytest.raises(SandboxUnavailableError, match="persistent storage path"):
+        serve_config(fileset, plan, job_id="job-9", sandbox_id="job-9")
+
+    claimed = serve_config(
+        fileset, capable_plan(), job_id="job-9", sandbox_id="job-9", persistent_storage_path=tmp_path
+    )
+    assert claimed["sandbox"]["environment_pvc_claim"] == "job-storage" and "environment_source_dir" not in claimed
 
 
 def test_docker_without_a_fileset_uses_job_local_mounts_without_a_pvc() -> None:
