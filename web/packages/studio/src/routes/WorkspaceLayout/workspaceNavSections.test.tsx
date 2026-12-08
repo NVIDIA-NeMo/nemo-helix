@@ -26,6 +26,7 @@ vi.mock('@studio/routes/lazyRoute', () => ({
     preloads.set(page, preload);
     return page;
   },
+  waitForRouteLoads: () => Promise.resolve(),
 }));
 
 const WORKSPACE = 'ws';
