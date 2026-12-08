@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
 from nemo_builder_plugin.entities import ContainerImage, ImageRuntimeConfig, Provenance
 from nemo_builder_plugin.schema import BuildMount, FileSetSource, ImageSource, SubmitBuildResponse
@@ -27,6 +28,7 @@ from nemo_evals.agent_layers.runner import (
 )
 from nemo_evals.agent_layers.runtime import RuntimeLayerRecords
 from nemo_evals.agent_layers.service import AgentLayerService, AgentNotLayerableError, agent_layer_key, newest_layer
+from nemo_evals.api.v2 import job_runtime as job_runtime_routes
 from nemo_evals.entities import TaskEntity
 from nemo_evals.harbor.remote.images import PreparedImage
 from nemo_evals.image_builds.planning import ImagePlanError
@@ -752,6 +754,24 @@ async def test_a_ready_write_whose_response_was_lost_keeps_the_layer_ready(
     assert layer.status == "ready"
     assert (await stored(spec)).status == "ready"
     assert job_runtime.puts == 3  # running, the ready write whose response was lost, then the same write again
+
+
+async def test_a_layer_whose_revision_read_keeps_failing_is_failed_so_no_run_waits_for_it(
+    job_runtime, entity_store, store_task, tmp_path, stored, monkeypatch
+) -> None:
+    """Before, the Job exited on the route's 503 without writing, and the layer stayed pending for the runs' wait."""
+    spec, _ = await _requested(entity_store, store_task)
+
+    async def timed_out(*args, **kwargs):
+        raise httpx.ReadTimeout("Entity Store timed out")
+
+    monkeypatch.setattr(job_runtime_routes, "get_revision", timed_out)
+
+    layer = await _run(job_runtime, spec, _Builder(), _Files(), tmp_path)
+
+    assert (layer.status, layer.error) == ("failed", "agent-layer error: Entity Store timed out")
+    assert (await stored(spec)).status == "failed"
+    assert job_runtime.puts == 1
 
 
 async def test_an_error_while_polling_fails_the_layer_the_worker_still_owns(

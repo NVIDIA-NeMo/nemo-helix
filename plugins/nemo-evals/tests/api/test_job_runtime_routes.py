@@ -173,10 +173,11 @@ async def test_a_layer_whose_revision_cant_be_used_comes_back_with_why_for_the_r
     assert why in body["revision"]
 
 
-async def test_a_short_outage_reading_a_layers_revision_is_a_503_the_job_retries(
+async def test_an_outage_reading_a_layers_revision_is_returned_for_the_job_to_fail_the_layer(
     job_runtime, entity_store, store_task, monkeypatch, stored
 ) -> None:
-    """A read that may succeed next time must not fail the layer, and the runs waiting for it."""
+    """An outage that outlasted the Entity Store client's retries: the Job gets the layer and why, not a 503 it can't
+    record, which would leave the layer pending until runs stop waiting for it."""
     digest = await store_task(config={})
     await _create(entity_store, _LAYER, digest)
 
@@ -187,9 +188,8 @@ async def test_a_short_outage_reading_a_layers_revision_is_a_503_the_job_retries
 
     response = await job_runtime.http.get(_LAYER.path(digest, 1))
 
-    assert response.status_code == 503
-    assert response.headers["x-should-retry"] == "true"
-    assert (await stored(_LAYER.spec(digest, 1))).status == "pending"
+    assert response.status_code == 200
+    assert response.json()["revision"] == "Entity Store timed out"
 
 
 @_KINDS

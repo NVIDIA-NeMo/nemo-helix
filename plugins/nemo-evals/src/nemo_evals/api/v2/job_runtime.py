@@ -29,8 +29,6 @@ from nemo_evals.image_builds.runtime import JOB_BUILD_PATH, TaskImageBuildProgre
 from nemo_evals.job_grants import AgentLayerBuildGrant, TaskImageBuildGrant, admit
 from nemo_evals.job_records import RecordProgress
 from nemo_evals.revisions import (
-    RevisionConflictError,
-    RevisionContentMismatchError,
     RevisionNotFoundError,
     get_revision,
 )
@@ -75,15 +73,6 @@ _CALLERS = [CallerKind.PRINCIPAL, CallerKind.SERVICE_PRINCIPAL]
 
 # A refused write stays refused: the Job's client must not resend it.
 _NO_RETRY = {"x-should-retry": "false"}
-
-# The revision can't be used: missing, modified, or the submitter may not read it.
-_UNUSABLE_REVISION = (
-    RevisionNotFoundError,
-    RevisionContentMismatchError,
-    RevisionConflictError,
-    EntityNotFoundError,
-    PermissionDeniedError,
-)
 
 
 @router.get(JOB_BUILD_PATH, include_in_schema=False)
@@ -132,15 +121,10 @@ async def load_job_agent_layer(
         layer = await _layer(entities, head, spec, record_id)
         try:
             revision = await get_revision(entities, TaskRevisionEntity, head, spec.revision_digest)
-        except _UNUSABLE_REVISION as e:
-            # The Job fails the layer with this, so runs waiting for it stop waiting now, not at their deadline.
+        except Exception as e:
+            # Missing, modified, refused, or an outage that outlasted the Entity Store client's own retries. The Job
+            # fails the layer with this, so runs waiting for it run on the plain task image now, not at their deadline.
             return AgentLayerState(layer=layer, revision=str(e) or type(e).__name__)
-        except Exception as e:  # a short outage, such as an Entity Store 5xx or a timeout: the Job retries
-            raise HTTPException(
-                status.HTTP_503_SERVICE_UNAVAILABLE,
-                "Could not read the task revision; retry",
-                headers={"x-should-retry": "true"},
-            ) from e
     return AgentLayerState(layer=layer, revision=revision)
 
 
