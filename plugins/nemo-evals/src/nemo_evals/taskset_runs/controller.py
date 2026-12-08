@@ -1479,19 +1479,25 @@ class TasksetRunReconciler:
 
         unplaced = [settled[run_id] for run_id, entry in behind.items() if not entry.placed and run_id in settled]
         workspaces: dict[str, asyncio.Future[str | None]] = {}
+        # A wide snapshot failure places many runs at once: their reads go ``settle_concurrency`` at a time.
+        reads = asyncio.Semaphore(self.config.settle_concurrency)
 
         async def workspace_id(name: str) -> str | None:
-            try:
-                return await self.store.workspace_id(name)
-            except NotFoundError:
-                return None
+            async with reads:
+                try:
+                    return await self.store.workspace_id(name)
+                except NotFoundError:
+                    return None
 
         async def place(run: TasksetRunEntity) -> None:
             if run.workspace not in workspaces:  # once per workspace, whoever asks first
                 workspaces[run.workspace] = asyncio.ensure_future(workspace_id(run.workspace))
             found = await asyncio.shield(workspaces[run.workspace])
             # After the ID: a run that is still there belongs to the workspace the ID was read for.
-            there = await self.store.find(run.workspace, run.name) if found is not None else None
+            there = None
+            if found is not None:
+                async with reads:
+                    there = await self.store.find(run.workspace, run.name)
             entry = behind[run.id]
             entry.workspace_id = found if there is not None and there.id == run.id else None
             if run.id in self._inherited and entry.workspace_id is not None:
