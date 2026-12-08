@@ -1276,6 +1276,3 @@ async def test_start_with_a_snapshot_loses_to_a_cancel_request(store, entity_sto
     stored = await store.find(run.workspace, run.name)
     assert stored.cancel_requested_at == acceptance.accepted_at
     assert (stored.phase, stored.progress) == (TasksetRunPhase.ACCEPTED, None)
-
-
-CYCLE_AT = datetime(2026, 12, 3, 12, tzinfo=UTC)
