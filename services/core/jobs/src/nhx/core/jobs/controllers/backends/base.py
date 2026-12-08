@@ -217,6 +217,13 @@ class OtlpLogsEndpointConfig:
 
 
 class JobUpdate(BaseModel):
+    """A backend status update.
+
+    ``status_details["links"]`` may contain a list of ``{"label": str, "url": str}``
+    entries for the Job details page. Omitting the key keeps the saved links for
+    the step. A supplied list replaces them; an empty list clears them.
+    """
+
     status: HelixJobStatus
     status_details: dict | None = None
     error_details: dict | None = None
