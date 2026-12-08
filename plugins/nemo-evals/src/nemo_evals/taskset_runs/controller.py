@@ -15,9 +15,10 @@ controller does the rest, in cycles of two phases:
   creates, which already hold a slot.
 
 Each cycle stores a progress snapshot (:func:`progress_snapshot`) on every open run whose members changed: the
-run's counts, taken from the members the cycle already holds, so that readers need not count members
-themselves. Nothing reads it yet: the run API still counts members on every request. A run the grant phase won't touch gets its snapshot as soon as the settle phase is over; a run that
-is granted slots, or has creates to retry, gets it after the grant phase, so it counts those registrations. A
+run's counts, taken from the members the cycle already holds. The run API serves them as stored, so readers
+never count members themselves. A run the grant phase won't touch gets its snapshot as soon as the settle
+phase is over; a run that is granted slots, or has creates to retry, gets it after the grant phase, so it
+counts those registrations. A
 run's first slot writes its queued tasks with its start, and its final snapshot is written with its terminal
 phase, each in that one write.
 
