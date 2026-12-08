@@ -113,7 +113,19 @@ America/Los_Angeles.
    registration work to the configured internal release repository. Stable
    registration includes `source_team: nemo-helix-dev` and
    `container_version: <source-sha>` so containers are copied from the selected
-   SHA tag to the requested public release version.
+   SHA tag to the requested public release version. Creating a Git tag does not
+   rebuild or modify that image. For a `release/X.Y` branch build, dispatch uses
+   the stable tag in that series pointing at the source SHA, if there is exactly
+   one; otherwise an untagged SHA gets the next patch by the RC rule above.
+   Multiple matching tags are ambiguous and stop dispatch. CI passes the result
+   to Bake as `NHX_PACKAGE_VERSION`, so the image's installed `nemo-helix` wheel
+   carries that version. Stable registration checks the staged
+   API and CPU task images before promotion; a mismatch requires building the
+   intended source with the correct package version, not merely retagging it.
+   To reproduce a candidate after tags advance, replay the downstream build
+   request with the original source SHA and explicit `release_version`, rather
+   than rerunning the upstream tag lookup. For direct Bake builds use
+   `NHX_PACKAGE_VERSION=X.Y.Z` with the original source and staging tag.
 5. Packages the Helm chart with the planned chart version. An RC chart uses
    the same base version and timestamp as its wheels and containers:
    `X.Y.Z-rc-YYYYMMDDHHMMSS`. A stable chart uses the stable release version

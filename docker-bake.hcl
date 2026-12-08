@@ -104,6 +104,13 @@ variable "BAKE_TAG" {
   default = "local"
 }
 
+# Registry tags may be SHAs. The release-branch dispatcher knows the intended
+# stable package version before the image is promoted. Local builds can also
+# use a stable BAKE_TAG without supplying the version twice.
+variable "NHX_PACKAGE_VERSION" {
+  default = ""
+}
+
 # Tag for a published nhx-python-base image. Bake builds that target from
 # NHX_PYTHON_IMAGE (currently python:3.13.18-slim-trixie); this SHA is not
 # wired as a FROM pin. Rebuild the target in CI after changing NHX_PYTHON_IMAGE.
@@ -731,7 +738,10 @@ target "nhx-workspace" {
     nhx-python-base           = "target:nhx-python-base"
   }
   args = {
-    NHX_BASE = "nhx-python-base"
+    NHX_BASE            = "nhx-python-base"
+    BAKE_TAG            = BAKE_TAG
+    NHX_PACKAGE_VERSION = NHX_PACKAGE_VERSION
+    NHX_PYTHON_IMAGE    = NHX_PYTHON_IMAGE
   }
   platforms  = get_platforms()
 }
@@ -744,7 +754,10 @@ target "nhx-gpu-workspace" {
     nhx-gpu-base               = "target:nhx-gpu-base"
   }
   args = {
-    NHX_BASE = "nhx-gpu-base"
+    NHX_BASE            = "nhx-gpu-base"
+    BAKE_TAG            = BAKE_TAG
+    NHX_PACKAGE_VERSION = NHX_PACKAGE_VERSION
+    NHX_PYTHON_IMAGE    = NHX_PYTHON_IMAGE
   }
   platforms  = get_platforms()
 }
