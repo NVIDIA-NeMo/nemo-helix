@@ -42,6 +42,7 @@ if TYPE_CHECKING:
         EvaluationError,
         EvaluationPhase,
     )
+    from nhx_evals_sdk.metrics.asr_error_rate import ASRErrorRateMetric
     from nhx_evals_sdk.metrics.bleu import BLEUMetric
     from nhx_evals_sdk.metrics.exact_match import ExactMatchMetric
     from nhx_evals_sdk.metrics.f1 import F1Metric
@@ -147,6 +148,7 @@ _LAZY_ATTRS: dict[str, str] = {
     "Evaluator": ".execution.evaluator",
     "EvaluationError": ".execution.values",
     "EvaluationPhase": ".execution.values",
+    "ASRErrorRateMetric": ".metrics.asr_error_rate",
     "BLEUMetric": ".metrics.bleu",
     "ExactMatchMetric": ".metrics.exact_match",
     "F1Metric": ".metrics.f1",
@@ -217,6 +219,7 @@ _LAZY_ATTRS: dict[str, str] = {
 }
 
 __all__ = [
+    "ASRErrorRateMetric",
     "BLEUMetric",
     "Agent",
     "AgentBase",

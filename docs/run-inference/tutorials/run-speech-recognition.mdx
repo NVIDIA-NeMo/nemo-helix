@@ -1,0 +1,189 @@
+---
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+title: "Run Speech Recognition Models"
+description: "Register a speech-recognition model such as NVIDIA Nemotron 3.5 Transcribe, send it audio through the Inference Gateway, and score the transcripts."
+---
+<a id="tutorial-run-speech-recognition"></a>
+
+Send audio to a speech-recognition (ASR) model through the Inference Gateway and score what it returns. This page uses [NVIDIA-Nemotron-3.5-Transcribe-30B-A4B](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B) as the example. It applies to any server that accepts audio in an OpenAI-compatible chat request.
+
+<Note>
+
+NeMo Helix does not ship an ASR serving image. The model runs on a server you provide, and NeMo Helix routes requests to it as a provider. Check the model card for the serving requirements of the checkpoint you use. At the time of writing, the Nemotron 3.5 Transcribe card documents serving with vLLM, which needs a specific vLLM version and the NeMo Speech plugin. Check that the image you deploy includes them.
+
+</Note>
+
+## About the Example Model
+
+The model card states these facts, which this page relies on:
+
+| Property | Value on the model card |
+| -------- | ----------------------- |
+| Model ID | `nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B` (BF16). FP8 and NVFP4 checkpoints are listed as separate repositories. |
+| Parameters | 34B in total, about 4.3B active, including the audio encoder |
+| Input | Audio and text. WAV, FLAC, MP3, and OGG, 16 kHz mono, up to one hour |
+| Output | Text |
+| License | OpenMDW-1.1 |
+| Request format | OpenAI-compatible chat. The user message holds the text `Transcribe the following audio.` and an `audio_url` part. Use `temperature` 0 and `chat_template_kwargs` `{"enable_thinking": false}` |
+
+Read the card for the current serving command and prompt options before you deploy. Those details change between releases.
+
+The Python examples on this page use this setup:
+
+```python
+from nemo_helix_plugin.client.client import NemoClient
+from nemo_helix_plugin.inference_gateway.client import InferenceGatewayClient
+from nemo_helix_plugin.inference_gateway.types import JsonBody
+
+client = NemoClient.from_config()
+```
+
+## Register the Server as a Provider
+
+Create a provider that points at the server's OpenAI-compatible base URL, as for any [external provider](/documentation/models-and-inference/deploy-models).
+
+<Tabs>
+
+<Tab title="CLI">
+
+```bash
+# Only if the server requires an API key
+echo "$ASR_API_KEY" | nemo secrets create "asr-api-key" --from-file -
+
+nemo inference providers create "asr-server" \
+  --host-url "$ASR_BASE_URL" \
+  --api-key-secret-name "asr-api-key"
+
+nemo wait inference provider asr-server
+```
+
+</Tab>
+<Tab title="Python SDK">
+
+```python
+import os
+
+from nemo_helix_plugin.models.types import CreateModelProviderRequest
+
+provider = client.models.create_provider(
+    body=CreateModelProviderRequest(
+        name="asr-server",
+        host_url=os.environ["ASR_BASE_URL"].rstrip("/"),
+        api_key_secret_name="asr-api-key",
+    ),
+).data()
+
+client.models.wait_for_provider_status(provider_name="asr-server")
+```
+
+</Tab>
+
+</Tabs>
+
+## Describe the Model's Modalities
+
+A provider's `/v1/models` listing from vLLM does not report modalities, so the model entity's metadata starts empty. Set the input and output modalities yourself so that you and your tooling can find audio models with `filter[input_modalities]=audio`. Metadata that you set by hand has no `sources`, and automatic enrichment leaves it unchanged.
+
+```python
+from nemo_helix_plugin.models.types import ModelMetadata, ModelModality, UpdateModelEntityRequest
+
+client.models.update_model(
+    name="NVIDIA-Nemotron-3.5-Transcribe-30B-A4B",
+    body=UpdateModelEntityRequest(
+        metadata=ModelMetadata(
+            display_name="Nemotron 3.5 Transcribe",
+            input_modalities=[ModelModality.AUDIO, ModelModality.TEXT],
+            output_modalities=[ModelModality.TEXT],
+        ),
+    ),
+)
+```
+
+Use the entity name that `nemo models list` shows for the model on your provider.
+
+## Transcribe an Audio File
+
+An audio part of a chat message is an `audio_url` part. Its `url` is one of these forms:
+
+- `data:audio/wav;base64,...`: the audio bytes, inline in the request.
+- `http(s)://...`: the model server downloads the audio itself.
+- `fileset://<workspace>/<fileset>#<path>`: the gateway downloads the file from the fileset with the caller's permissions and inlines it as a `data:` URL. WAV, FLAC, MP3, or OGG, up to 50 MiB.
+
+A file in a fileset keeps large evaluation sets out of the request body you write, and Files enforces the caller's permissions on each file.
+
+```python
+completion = InferenceGatewayClient.from_client(client).provider_post(
+    name="asr-server",
+    trailing_uri="v1/chat/completions",
+    body=JsonBody({
+        "model": "nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B",
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Transcribe the following audio."},
+                    {"type": "audio_url", "audio_url": {"url": "fileset://default/speech-clips#clips/0001.wav"}},
+                ],
+            },
+        ],
+        "temperature": 0,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }),
+).data()
+print(completion["choices"][0]["message"]["content"])
+```
+
+- The gateway inlines `fileset://` audio on the model routes and on the provider route. An `input_audio` part carries base64 data directly and is forwarded unchanged.
+- A model server that you call directly reads only `data:` and `http(s)` URLs.
+- Speech endpoints that take a multipart upload, such as `/v1/audio/transcriptions`, work through the provider route. The gateway forwards the upload unchanged.
+
+## Score the Transcripts
+
+Score the model against reference transcripts with the [ASR Error Rate metric](/documentation/evaluate-models/metrics/similarity#asr-error-rate-metric). It reports word or character error rate for each row and for the whole set.
+
+```python
+from nemo_evals.sdk import Evaluator, FilesetRef
+from nhx_evals_sdk import ASRErrorRateMetric, InferenceParams, ModelRef, RunConfigOnlineModel
+
+evaluator = Evaluator.from_client(client)
+
+# An example row: {"audio": "clips/0001.wav", "text": "the reference transcript"}
+job = evaluator.submit(
+    metric=ASRErrorRateMetric(
+        reference="{{ item.text }}",
+        candidate="{{ sample.output_text | default('', true) | trim }}",
+        unit="word",
+    ),
+    dataset=FilesetRef(root="default/speech-clips#manifest.jsonl"),
+    config=RunConfigOnlineModel(
+        inference=InferenceParams(temperature=0, max_tokens=512),
+    ),
+    target=ModelRef(root="default/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B"),
+    prompt_template={
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Transcribe the following audio."},
+                    {
+                        "type": "audio_url",
+                        "audio_url": {"url": "fileset://default/speech-clips#{{ item.audio }}"},
+                    },
+                ],
+            },
+        ],
+    },
+)
+```
+
+- `default('', true)` keeps a row with an empty model answer in the score, as a row with all its words missed, instead of failing the row.
+- The request must go through the Inference Gateway, as a `ModelRef` target's requests do, so that the gateway can inline the `fileset://` audio.
+- The set score is `100 * sum(errors) / sum(units)` over all rows, not the mean of the row rates.
+
+## Limits
+
+- This page covers speech to text. A model that returns audio, such as a text-to-speech model, works only on the provider route today. The model routes expect a JSON response and return a 502 for an audio response.
+- Audio files in a fileset are limited to 50 MiB each when the gateway inlines them. Longer recordings need to be split, or served from an `http(s)` URL.
+- By default, the Customizer freezes the audio tower of a speech checkpoint and trains only the language model. Training on audio rows is not documented yet, so this tutorial does not fine-tune the audio encoder.
