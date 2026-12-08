@@ -47,6 +47,7 @@ IN_CLUSTER_ENVOY_BASE_URL = f"https://nemo-helix-envoy.{NAMESPACE}.svc.cluster.l
 DEPLOYMENT_WORKLOAD_CA_BUNDLE_FILE = "/etc/nhx/workload-token-ca/ca.crt"
 WORKLOAD_AUDIENCE = "nemo-helix"
 WORKLOAD_CLIENT_ID = "nemo-helix-workload"
+WORKLOAD_SUBJECT_POD = "workload-subject"
 AUTHENTIK_K8S_WORKLOAD_IDENTITY_PASSWORD = "workload-identity-dev-only"
 WORKLOAD_TOKEN_PRIVATE_KEY_FILE_ENV = "NHX_AUTHENTIK_K8S_WORKLOAD_TOKEN_PRIVATE_KEY_FILE"
 GATEWAY_PORT_ENV = "NHX_AUTHENTIK_K8S_GATEWAY_PORT"
@@ -1225,6 +1226,7 @@ class KubernetesAuthIdpRuntime:
         self._ca_temp_file: tempfile._TemporaryFileWrapper[bytes] | None = None
         self._port_forward_process: subprocess.Popen[str] | None = None
         self._diagnostics_collected = False
+        self._workload_subject_pod_ready = False
         self._reuse_cluster = False
         self._keep_cluster = False
         self._previous_client_ssl_cert_file = os.environ.get(NHX_CLIENT_SSL_CERT_FILE_ENVVAR)
@@ -1264,8 +1266,49 @@ class KubernetesAuthIdpRuntime:
         token = self._exchange_token(self.token_endpoint, grant)
         return TokenSet(access_token=token, claims=self._claims_for_token(token, grant))
 
+    def _ensure_workload_subject_pod(self) -> None:
+        # Workload token exchange only accepts tokens bound to a live pod.
+        assert self.cluster is not None
+        if self._workload_subject_pod_ready:
+            return
+        _apply_manifest(
+            self.cluster.context,
+            f"""apiVersion: v1
+kind: Pod
+metadata:
+  name: {WORKLOAD_SUBJECT_POD}
+  namespace: {self.namespace}
+spec:
+  serviceAccountName: default
+  automountServiceAccountToken: false
+  containers:
+    - name: sleep
+      image: {_platform_image()}
+      imagePullPolicy: IfNotPresent
+      command: ["/bin/sleep", "86400"]
+""",
+            self.cluster.kubeconfig,
+        )
+        _run(
+            _kubectl_command(
+                self.cluster.context,
+                [
+                    "-n",
+                    self.namespace,
+                    "wait",
+                    "--for=condition=Ready",
+                    f"pod/{WORKLOAD_SUBJECT_POD}",
+                    "--timeout=120s",
+                ],
+                self.cluster.kubeconfig,
+            ),
+            timeout=DEFAULT_COMMAND_TIMEOUT_SECONDS + 30,
+        )
+        self._workload_subject_pod_ready = True
+
     def workload_subject_token(self) -> str:
         assert self.cluster is not None
+        self._ensure_workload_subject_pod()
         return _run(
             _kubectl_command(
                 self.cluster.context,
@@ -1279,6 +1322,10 @@ class KubernetesAuthIdpRuntime:
                     WORKLOAD_CLIENT_ID,
                     "--duration",
                     SUBJECT_TOKEN_DURATION,
+                    "--bound-object-kind",
+                    "Pod",
+                    "--bound-object-name",
+                    WORKLOAD_SUBJECT_POD,
                 ],
                 self.cluster.kubeconfig,
             ),
