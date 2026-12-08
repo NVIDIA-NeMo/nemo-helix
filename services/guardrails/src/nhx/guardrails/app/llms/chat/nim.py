@@ -100,6 +100,18 @@ def _convert_chunk_to_generation_chunk(
     return ChatGenerationChunk(message=message_chunk, generation_info=generation_info or None)
 
 
+def _openai_client(**client_params: Any) -> Any:
+    from openai import OpenAI
+
+    return OpenAI(**client_params)
+
+
+def _async_openai_client(**client_params: Any) -> Any:
+    from openai import AsyncOpenAI
+
+    return AsyncOpenAI(**client_params)
+
+
 class ChatNIM(FlexibleChatModelBase, BaseRequest):
     """NGM Chat large language models API.
 
@@ -179,10 +191,8 @@ class ChatNIM(FlexibleChatModelBase, BaseRequest):
         if not client_params["api_key"]:
             client_params["api_key"] = "EMPTY"
 
-        from openai import AsyncOpenAI, OpenAI
-
-        values["client"] = OpenAI(**client_params)
-        values["async_client"] = AsyncOpenAI(**client_params)
+        values["client"] = _openai_client(**client_params)
+        values["async_client"] = _async_openai_client(**client_params)
 
         return values
 
