@@ -540,10 +540,6 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
             status_details["events"].extend(self.get_kai_pod_group_events(job))
         status_details.update(image_digest_updates(step.status_details, _task_image_id(self._core_v1, job, step)))
         task_has_error = update_all_tasks(self._nemo_client, self._core_v1, self.namespace, step)
-        if multi_node and status == HelixJobStatus.COMPLETED and not _kubernetes_job_has_finished(job):
-            # The leader finished but workers that wait on it keep the Job open. Delete it after
-            # update_all_tasks so each worker's last state is recorded.
-            self.terminate_job(job)
         teardown_lifecycle_statuses = {
             HelixJobStatus.PAUSING,
             HelixJobStatus.PAUSED,
@@ -849,6 +845,21 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
             self.terminate_job(jobs_by_name.pop(name))
             if on_progress is not None:
                 on_progress()
+        for job in jobs_by_name.values():
+            # Workers wait on the leader, so when it finishes they keep the Job open. Delete the Job only once
+            # the step is stored as terminal: a failed status write is retried while the Job is still there.
+            if (
+                _job_num_nodes(job) > 1
+                and job.status.succeeded
+                and not _kubernetes_job_has_finished(job)
+                and self.check_step_is_terminal(
+                    job=job.metadata.labels[JOB_ID_LABEL],
+                    step_name=job.metadata.labels[JOB_STEP_NAME_LABEL],
+                    workspace=job.metadata.labels[JOB_WORKSPACE_ID_LABEL],
+                    attempt_id=job.metadata.labels.get(JOB_ATTEMPT_ID_LABEL),
+                )
+            ):
+                self.terminate_job(job)
         for job in jobs_by_name.values():
             # Cleanup completed jobs immediately if the config says to. Otherwise rely on k8s job TTL.
             if (

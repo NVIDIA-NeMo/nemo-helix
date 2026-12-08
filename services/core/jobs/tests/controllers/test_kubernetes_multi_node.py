@@ -239,6 +239,32 @@ def test_pause_is_recognized_from_the_one_pod_left_after_the_siblings_were_stopp
 
 
 @pytest.mark.parametrize(
+    ("succeeded", "step_is_terminal", "deleted"),
+    [
+        (1, True, True),  # the leader finished and COMPLETED is stored: stop the waiting workers
+        (1, False, False),  # the status write has not landed: keep the Job so the next sync retries it
+        (None, True, False),  # nothing finished: not even a lookup
+    ],
+)
+def test_job_with_waiting_workers_is_deleted_only_after_the_step_is_stored_as_terminal(
+    kai_backend, test_step_active, succeeded, step_is_terminal, deleted
+):
+    job = _indexed_job(test_step_active)
+    job.status = client.V1JobStatus(active=NODES - 1, succeeded=succeeded)
+
+    with (
+        patch.object(kai_backend, "get_kubernetes_job_list_by_labels", return_value=[job]),
+        patch.object(kai_backend, "cancelled_step_workloads", return_value=[]),
+        patch.object(kai_backend, "check_step_is_terminal", return_value=step_is_terminal) as terminal,
+        patch.object(kai_backend, "terminate_job") as terminate,
+    ):
+        kai_backend.cleanup_steps()
+
+    assert terminate.called == deleted
+    assert terminal.called == (succeeded is not None)
+
+
+@pytest.mark.parametrize(
     ("capacity_ttl", "waited", "expected"),
     [
         (None, 5000, "reaching max TTL of 1800 seconds"),
