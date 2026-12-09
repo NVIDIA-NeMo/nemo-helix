@@ -12454,6 +12454,7 @@ nemo intake sessions [OPTIONS] COMMAND [ARGS]...
 **Commands:**
 
 * `get`: Get Session
+* `delete`: Delete one session's current telemetry (workspace Admin...
 
 ##### nemo intake sessions get
 
@@ -12472,6 +12473,43 @@ nemo intake sessions get [OPTIONS] ID
 **Options:**
 
 * `--workspace`
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for an entity. [possible values: json, yaml, raw, code]
+
+##### nemo intake sessions delete
+
+Delete one session's current telemetry (workspace Admin required).
+
+An evaluation association found before the deletion writes blocks the request.
+Concurrent uploads may be included, and later uploads may recreate telemetry.
+Evaluations, annotations, and evaluator results are retained. Use `--yes` for
+explicit confirmation in scripts.
+
+After a storage failure, repeat the command with the same workspace and
+session ID to repair incomplete deletion, even if sessions get returns 404.
+
+Example: nemo intake sessions delete session-1 `--workspace` team-a `--yes`
+
+**Usage:**
+
+```shell
+nemo intake sessions delete [OPTIONS] ID
+```
+
+**Arguments:**
+
+* `<ID>`: Session whose entire current telemetry will be deleted.
+
+**Options:**
+
+* `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+* `--yes, -y`: Skip the confirmation prompt. Required when not running interactively.
 
 **Help:**
 

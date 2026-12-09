@@ -338,6 +338,28 @@ service account, grant the account `ALTER DELETE` on the `spans` and
 Deletion covers spans and trace-index rows in the requested session. ClickHouse
 hides deleted rows from reads. Background merges reclaim disk space.
 
+### Studio and CLI
+
+Studio exposes **Delete session telemetry** in the session and selected-trace
+header. Confirmation identifies the workspace/session and shows available counts.
+The action always targets the complete session's current telemetry. Success leaves
+the deleted detail view and refreshes telemetry lists and metrics.
+
+```bash
+nemo intake sessions delete session-1 --workspace team-a
+# Explicit confirmation for scripts:
+nemo intake sessions delete session-1 --workspace team-a --yes
+# Show the typed Python call without sending a request:
+nemo intake sessions delete session-1 --workspace team-a --output-format code
+```
+
+Studio checks
+`GET /apis/intake/v2/workspaces/{workspace}/sessions/{id}/deletion-permission`
+before showing the action. This permission hint works for missing sessions; DELETE
+still enforces authorization and deletion eligibility. CLI API errors exit with
+code `3`. After a storage failure, retry with the same workspace and session ID
+even if session detail returns `404`.
+
 ### Concurrency and recovery
 
 Uploads can continue while a deletion is in progress. The span and trace-index
