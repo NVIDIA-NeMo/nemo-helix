@@ -186,7 +186,7 @@ def register(app: typer.Typer) -> None:
             raise typer.Exit(code=1) from exc
         typer.echo(json.dumps(result, indent=2, default=str))
         if submitted:
-            raise typer.Exit(code=follow_job(ctx.base_url, ctx.workspace, str(result["name"])).value)
+            raise typer.Exit(code=follow_job(ctx.sdk, ctx.workspace, str(result["name"])).value)
         raise typer.Exit(code=0 if result.get("status") == "completed" else 1)
 
     @app.command(name="synth-benign")
@@ -286,5 +286,5 @@ def register(app: typer.Typer) -> None:
             workspace=ctx.workspace,
         )
         typer.echo(json.dumps(result, indent=2, default=str))
-        if wait and not wait_for_job(ctx.base_url, ctx.workspace, str(result["name"])):
+        if wait and not wait_for_job(ctx.sdk, ctx.workspace, str(result["name"])):
             raise typer.Exit(code=1)

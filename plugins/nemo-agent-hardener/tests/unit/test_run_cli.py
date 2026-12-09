@@ -10,10 +10,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import click
 import pytest
 from _doubles import make_async_sdk, make_sdk
 from nemo_agent_hardener_plugin.cli import _shared, war_game
 from nemo_agent_hardener_plugin.cli._shared import JobOutcome
+from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
 from typer.testing import CliRunner
 
@@ -128,8 +130,7 @@ def _patch_cli(
     )
     monkeypatch.setattr(war_game, "follow_job", lambda _url, _ws, name: captured.update(followed=name) or job_outcome)
     monkeypatch.setattr(_shared, "require_host_preflight", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(_shared, "make_sdk", lambda _u: fake_sdk)
-    monkeypatch.setattr(_shared, "base_url", lambda: "http://localhost:8080")
+    monkeypatch.setattr(_shared, "platform_client", lambda: fake_sdk)
     monkeypatch.setattr(war_game, "missing_secrets", lambda _p, env_files: [])
     monkeypatch.setattr(
         _shared.AgentHardenerConfig,
@@ -324,7 +325,7 @@ def test_cli_run_reports_override_config_conflict(tmp_path: Path, monkeypatch: p
 
     captured: dict[str, Any] = {}
     app = _patch_cli(cli_main, monkeypatch, captured)
-    monkeypatch.setattr(_shared, "make_sdk", lambda _u: SimpleNamespace(agent_hardener=SimpleNamespace(run=_raise)))
+    monkeypatch.setattr(_shared, "platform_client", lambda: SimpleNamespace(agent_hardener=SimpleNamespace(run=_raise)))
     result = CliRunner().invoke(app, ["run", "--config", str(config), "--port", "9000"])
 
     assert result.exit_code == 1
@@ -451,7 +452,8 @@ def test_sdk_submit_sends_the_overrides_and_benign_suite_to_the_platform(
     )
     suite = _write_suite(tmp_path / "suite.csv")
 
-    result = sdk_module.AgentHardenerPluginResource(make_sdk(base_url="http://platform.test/")).submit(
+    platform = NemoClient(base_url="http://platform.test/", default_headers={"Authorization": "Bearer user-token"})
+    result = sdk_module.AgentHardenerPluginResource(platform).submit(
         manifest_id="finance",
         workspace="ws1",
         benign_suite=str(suite),
@@ -464,6 +466,9 @@ def test_sdk_submit_sends_the_overrides_and_benign_suite_to_the_platform(
     assert captured["job"] is sdk_module.AgentHardenerRunJob
     assert captured["workspace"] == "ws1"
     assert captured["base_url"] == "http://platform.test"
+    # The job is submitted as the caller, over the client's own transport (and so its CA bundle).
+    assert captured["headers"]["Authorization"] == "Bearer user-token"
+    assert captured["http_client"] is platform.http_client
     spec = captured["spec"]
     assert spec["manifest_id"] == "finance"
     assert (spec["rounds"], spec["port"]) == (2, 9000)
@@ -480,7 +485,7 @@ def test_follow_job_detaches_on_ctrl_c_and_leaves_the_job_running(
 
     monkeypatch.setattr(_shared, "wait_for_job", _interrupted)
 
-    assert _shared.follow_job("http://localhost:8080", "default", "job-x") is JobOutcome.DETACHED
+    assert _shared.follow_job(make_sdk(), "default", "job-x") is JobOutcome.DETACHED
     assert "Job job-x keeps running" in capsys.readouterr().out
 
 
@@ -493,7 +498,22 @@ def test_follow_job_reads_the_job_status_when_the_wait_deadline_passes(
 ) -> None:
     monkeypatch.setattr(_shared, "wait_for_job", lambda *_args: False)
     response = SimpleNamespace(data=lambda: SimpleNamespace(status=HelixJobStatus(status)))
-    monkeypatch.setattr(_shared, "JobsClient", lambda **_kwargs: SimpleNamespace(get_job_status=lambda **_kw: response))
+    monkeypatch.setattr(
+        _shared, "client_from_platform", lambda _sdk, _cls: SimpleNamespace(get_job_status=lambda **_kw: response)
+    )
 
-    assert _shared.follow_job("http://localhost:8080", "default", "job-x") is outcome
+    assert _shared.follow_job(make_sdk(), "default", "job-x") is outcome
     assert ("Job job-x keeps running" in capsys.readouterr().out) is (outcome is JobOutcome.DETACHED)
+
+
+def test_platform_client_is_the_nemo_cli_client_so_commands_carry_its_auth() -> None:
+    from nemo_agent_hardener_plugin.cli import client
+
+    cli_client = NemoClient(base_url="https://helix.example", default_headers={"Authorization": "Bearer user-token"})
+    state = SimpleNamespace(typed_client=lambda cls: cls.from_client(cli_client))
+
+    with click.Context(click.Command("run"), obj=state):
+        resolved = client.platform_client()
+
+    assert resolved.base_url == "https://helix.example"
+    assert resolved.default_headers["Authorization"] == "Bearer user-token"

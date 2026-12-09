@@ -15,6 +15,7 @@ import pytest
 from _doubles import make_sdk
 from nemo_agent_hardener_plugin.cli import _shared
 from nemo_agent_hardener_plugin.jobs.defenses import defense_ids, select_defense_ids
+from nemo_helix_plugin.client.client import NemoClient
 from typer.testing import CliRunner
 
 
@@ -89,7 +90,7 @@ def test_sdk_sanity_check_composes_and_builds_validate_only_spec(monkeypatch: py
             return {"name": "job-x"}
 
     monkeypatch.setattr(sdk_module, "NemoJobScheduler", _Scheduler)
-    resource = sdk_module.AgentHardenerPluginResource(make_sdk(base_url="http://platform.test/"))
+    resource = sdk_module.AgentHardenerPluginResource(NemoClient(base_url="http://platform.test/"))
     resource.sanity_check(
         manifest_id="clockbot-hardening",
         mitigations=_mitigations(),
@@ -137,8 +138,7 @@ def test_cli_sanity_check_submits_then_waits_for_the_job(
     )
     waited_for: list[str] = []
     monkeypatch.setattr(_shared, "require_host_preflight", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(_shared, "make_sdk", lambda _u: fake_sdk)
-    monkeypatch.setattr(_shared, "base_url", lambda: "http://localhost:8080")
+    monkeypatch.setattr(_shared, "platform_client", lambda: fake_sdk)
     monkeypatch.setattr(
         _shared.AgentHardenerConfig, "get", classmethod(lambda _cls: SimpleNamespace(default_workspace="default"))
     )
@@ -191,14 +191,14 @@ def test_wait_for_job_reports_the_platform_failure(
             return SimpleNamespace(data=lambda: SimpleNamespace(error_details=error))
 
     waited: dict[str, Any] = {}
-    monkeypatch.setattr(_shared, "JobsClient", _Jobs)
+    monkeypatch.setattr(_shared, "client_from_platform", lambda _sdk, _cls: _Jobs())
     monkeypatch.setattr(
         _shared,
         "wait_for_platform_job",
         lambda _jobs, name, **kwargs: waited.update(name=name, **kwargs) or completed,
     )
 
-    assert _shared.wait_for_job("http://localhost:8080", "default", "job-x") is completed
+    assert _shared.wait_for_job(make_sdk(), "default", "job-x") is completed
     assert waited == {"name": "job-x", "workspace": "default", "timeout": _shared.JOB_WAIT_TIMEOUT_S}
     out = capsys.readouterr().out
     for line in expected_lines:

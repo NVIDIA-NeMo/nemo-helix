@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 
+from nemo_helix_plugin.cli_state import current_cli_state
 from nemo_helix_plugin.client.client import NemoClient
 
 
@@ -18,3 +19,12 @@ def base_url() -> str:
 def make_sdk(base: str) -> NemoClient:
     """Construct a typed platform client against *base*."""
     return NemoClient(base_url=base)
+
+
+def platform_client() -> NemoClient:
+    """The ``nemo`` CLI's own client, so commands carry its token, CA bundle and ``--context``.
+
+    Outside ``nemo`` (a bare Typer app) there is no CLI state, so it falls back to an unauthenticated client.
+    """
+    state = current_cli_state()
+    return state.typed_client(NemoClient) if state is not None else make_sdk(base_url())

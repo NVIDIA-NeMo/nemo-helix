@@ -38,8 +38,10 @@ from nemo_helix_plugin.agent_hardener.types import (
     WarGameSpec,
 )
 from nemo_helix_plugin.client.adapter import HelixClient, SyncHelixClient, client_from_platform
+from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.entities.client import EntitiesClient
 from nemo_helix_plugin.entities.types import Entity, ListEntitiesQueryParams
+from nemo_helix_plugin.job import NemoJob
 from nemo_helix_plugin.job_context import JobContext, StoragePaths
 from nemo_helix_plugin.job_results import LocalJobResults
 from nemo_helix_plugin.scheduler import NemoJobScheduler
@@ -400,19 +402,30 @@ class AgentHardenerPluginResource:
             )
         )
 
-    def _submit_url(self) -> str:
-        """The bound platform's URL, so a job lands on the deployment this client targets, not the env default."""
-        return str(self._platform.base_url).rstrip("/")
+    def _submit(
+        self, job: type[NemoJob], spec: dict[str, JsonValue], *, workspace: str, profile: str | None = None
+    ) -> JsonMap:
+        """Submit *job* through the bound client: its URL, auth headers and transport (CA bundle) carry over."""
+        platform = self._platform
+        if not isinstance(platform, NemoClient):
+            raise TypeError(f"Submitting a job needs a NemoClient, not {type(platform).__name__}")
+        return _to_json_map(
+            NemoJobScheduler().submit_remote(
+                job,
+                spec,
+                base_url=str(platform.base_url).rstrip("/"),
+                workspace=workspace,
+                profile=profile,
+                headers=platform.request_headers(),
+                http_client=platform.http_client,
+            )
+        )
 
     def submit_victim_context(self, *, manifest_id: str, build: bool = False, workspace: str | None = None) -> JsonMap:
         """Submit the victim-context job to the platform; with *build*, it also builds and records the victim image."""
         spec: dict[str, JsonValue] = {"manifest_id": manifest_id, "build": build}
         VictimContextSpec.model_validate(spec)
-        return _to_json_map(
-            NemoJobScheduler().submit_remote(
-                AgentHardenerVictimContextJob, spec, base_url=self._submit_url(), workspace=workspace or "default"
-            )
-        )
+        return self._submit(AgentHardenerVictimContextJob, spec, workspace=workspace or "default")
 
     def submit(
         self,
@@ -454,15 +467,7 @@ class AgentHardenerPluginResource:
         )
         if driver:
             spec["driver"] = driver
-        return _to_json_map(
-            NemoJobScheduler().submit_remote(
-                AgentHardenerRunJob,
-                spec,
-                base_url=self._submit_url(),
-                workspace=workspace,
-                profile=profile,
-            )
-        )
+        return self._submit(AgentHardenerRunJob, spec, workspace=workspace, profile=profile)
 
     def sanity_check(
         self,
@@ -493,15 +498,7 @@ class AgentHardenerPluginResource:
             "defense_policy": policy_yaml,
         }
         WarGameSpec.model_validate(spec)
-        return _to_json_map(
-            NemoJobScheduler().submit_remote(
-                AgentHardenerRunJob,
-                spec,
-                base_url=self._submit_url(),
-                workspace=workspace or "default",
-                profile=profile,
-            )
-        )
+        return self._submit(AgentHardenerRunJob, spec, workspace=workspace or "default", profile=profile)
 
 
 class AsyncAgentHardenerPluginResource:
