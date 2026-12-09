@@ -4603,6 +4603,7 @@ data-designer-nemo = [
 nemo-helix-plugin = [
     { name = "anthropic" },
     { name = "certifi" },
+    { name = "dulwich" },
     { name = "fastapi" },
     { name = "httpx" },
     { name = "jsonschema" },
@@ -4638,6 +4639,7 @@ requires-dist = [
     { name = "data-designer-retrieval-sdg", marker = "extra == 'retrieval-sdg'", path = "third_party/wheels/data_designer_retrieval_sdg-0.2.1-py3-none-any.whl" },
     { name = "duckdb", marker = "extra == 'data-designer-nemo'" },
     { name = "duckdb", marker = "extra == 'test'" },
+    { name = "dulwich", marker = "extra == 'nemo-helix-plugin'", specifier = ">=1.2.20" },
     { name = "fastapi" },
     { name = "fastapi", marker = "extra == 'nemo-helix-plugin'", specifier = ">=0.121.1" },
     { name = "fastapi", marker = "extra == 'test'", specifier = ">=0.115" },
@@ -5770,6 +5772,7 @@ nemo-helix-ext = [
 nemo-helix-plugin = [
     { name = "anthropic" },
     { name = "certifi" },
+    { name = "dulwich" },
     { name = "fastapi" },
     { name = "filesets" },
     { name = "httpx" },
@@ -6270,6 +6273,7 @@ requires-dist = [
     { name = "dulwich", marker = "extra == 'nemo-agents-plugin-deepagents'", specifier = ">=1.2.20" },
     { name = "dulwich", marker = "extra == 'nemo-agents-plugin-mini-swe-agent'", specifier = ">=1.2.20" },
     { name = "dulwich", marker = "extra == 'nemo-agents-plugin-nooa'", specifier = ">=1.2.20" },
+    { name = "dulwich", marker = "extra == 'nemo-helix-plugin'", specifier = ">=1.2.20" },
     { name = "dulwich", marker = "extra == 'plugins'", specifier = ">=1.2.20" },
     { name = "dulwich", marker = "extra == 'services'", specifier = ">=1.2.20" },
     { name = "fastapi", marker = "extra == 'all'" },
@@ -7243,6 +7247,7 @@ source = { editable = "packages/nemo_helix_plugin" }
 dependencies = [
     { name = "anthropic" },
     { name = "certifi" },
+    { name = "dulwich" },
     { name = "fastapi" },
     { name = "filesets" },
     { name = "httpx" },
@@ -7302,6 +7307,7 @@ requires-dist = [
     { name = "anyio", marker = "extra == 'filesets'", specifier = ">=4.0.0" },
     { name = "certifi", specifier = ">=2026.10.19" },
     { name = "docker", marker = "extra == 'nemo-helix-ext'", specifier = ">=7.0.0" },
+    { name = "dulwich", specifier = ">=1.2.20" },
     { name = "fastapi", specifier = ">=0.121.1" },
     { name = "filesets", editable = "packages/filesets" },
     { name = "fsspec", marker = "extra == 'filesets'", specifier = ">=2023.1.0" },
@@ -7602,6 +7608,7 @@ dependencies = [
 nemo-helix-plugin = [
     { name = "anthropic" },
     { name = "certifi" },
+    { name = "dulwich" },
     { name = "fastapi" },
     { name = "httpx" },
     { name = "jsonschema" },
@@ -7626,6 +7633,7 @@ requires-dist = [
     { name = "anthropic", marker = "extra == 'nemo-helix-plugin'", specifier = ">=0.88.0" },
     { name = "certifi", marker = "extra == 'nemo-helix-plugin'", specifier = ">=2026.10.19" },
     { name = "datasets", specifier = ">=5.1.0,<6" },
+    { name = "dulwich", marker = "extra == 'nemo-helix-plugin'", specifier = ">=1.2.20" },
     { name = "fastapi", specifier = ">=0.115.8" },
     { name = "fastapi", marker = "extra == 'nemo-helix-plugin'", specifier = ">=0.121.1" },
     { name = "fastapi", marker = "extra == 'test'", specifier = ">=0.115" },
