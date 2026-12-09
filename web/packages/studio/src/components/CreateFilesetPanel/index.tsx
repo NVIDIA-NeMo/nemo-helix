@@ -65,28 +65,27 @@ export function CreateFilesetPanel({
   const copy = PANEL_COPY[purpose];
   const [state, dispatch] = useReducer(panelReducer, undefined, createInitialState);
   const { tab, submitErrors, takenNames } = state;
-  const draft = state.drafts[tab];
 
-  const hfSource = state.drafts.huggingface.source;
-  const hfParsed = parseSource('huggingface', hfSource);
+  const hfDraft = state.drafts.huggingface;
+  const hfParsed = parseSource('huggingface', hfDraft.source);
   // The card is read from the public hub, so it only describes a source on the default endpoint.
-  const hfEndpoint = state.drafts.huggingface.values.endpoint?.trim().replace(/\/+$/, '');
+  const hfEndpoint = hfDraft.values.endpoint?.trim().replace(/\/+$/, '');
   const onDefaultHub = !hfEndpoint || hfEndpoint === HF_DEFAULT_ENDPOINT;
   const { data: hfDescription } = useHuggingFaceDescription(
-    open && onDefaultHub && hfParsed.status === 'ok' && 'repo_id' in hfParsed.fields
+    open &&
+      onDefaultHub &&
+      !hfDraft.descriptionTouched &&
+      hfParsed.status === 'ok' &&
+      'repo_id' in hfParsed.fields
       ? hfParsed.fields
       : undefined
   );
-  useEffect(() => {
-    if (hfDescription && onDefaultHub) {
-      dispatch({
-        type: 'description-inferred',
-        tab: 'huggingface',
-        source: hfSource,
-        value: hfDescription,
-      });
-    }
-  }, [hfDescription, hfSource, onDefaultHub]);
+  // Until the user types a description, the card's is shown and submitted in its place.
+  const storedDraft = state.drafts[tab];
+  const draft =
+    tab === 'huggingface' && hfDescription && !storedDraft.descriptionTouched
+      ? { ...storedDraft, description: hfDescription }
+      : storedDraft;
 
   const secrets = useWorkspaceSecrets(workspace, open);
   const { submit, isPending } = useCreateFilesetFromDraft(workspace, open, purpose);
