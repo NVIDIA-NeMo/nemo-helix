@@ -855,14 +855,22 @@ describe('CreateFilesetPanel', () => {
       expect(posts[0]).toMatchObject({ description: alpacaCard });
     });
 
-    it('keeps a description the user typed', async () => {
-      const { user } = setup();
-      await user.type(field('Description'), 'my words');
+    it('keeps a description the user typed over the card, and stops looking cards up', async () => {
+      const { posts } = recordRequests();
+      const { user, onCreated } = setup();
       await paste(user, 'HuggingFace URL', HF_URL);
+      await waitFor(() => expect(field('Description')).toHaveValue(alpacaCard));
 
-      await waitFor(() => expect(cardRequests).toEqual(['tatsu-lab/alpaca@main']));
+      await user.clear(field('Description'));
+      await user.type(field('Description'), 'my words');
+      await paste(user, 'HuggingFace URL', `${HF_URL}/tree/dev`);
       await waitFor(() => expect(field('Name')).toHaveValue('alpaca'));
+
       expect(field('Description')).toHaveValue('my words');
+      expect(cardRequests).toEqual(['tatsu-lab/alpaca@main']);
+      await user.click(createButton());
+      await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
+      expect(posts[0]).toMatchObject({ description: 'my words' });
     });
 
     it('clears a filled-in description when the URL moves to a repo without one', async () => {
