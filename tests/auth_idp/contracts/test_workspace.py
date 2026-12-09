@@ -34,8 +34,6 @@ def _workload_platform_token_for_workspace_rbac(
     auth_idp_runtime: AuthIdpRuntime,
 ) -> TokenSet:
     require_capability(auth_idp_case, "workload_provider_token")
-    require_capability(auth_idp_case, "workload_subject_token")
-    require_capability(auth_idp_case, "workload_token_exchange")
     return auth_idp_runtime.workload_platform_token()
 
 
@@ -121,6 +119,10 @@ def test_provider_interactive_user_is_allowed_by_email_alias_binding(
 
     access_token = _interactive_user_access_token(auth_idp_case, auth_idp_runtime)
     token_claims = jwt_claims(access_token)
+    if auth_idp_case.provider.name == "authentik":
+        scopes = token_claims.get("scope")
+        assert isinstance(scopes, str)
+        assert {"platform:read", "platform:write"} <= set(scopes.split())
     email = token_claims.get("email")
     assert isinstance(email, str)
     assert email == auth_idp_case.provider.interactive_user_expected_email

@@ -305,7 +305,7 @@ Navigate to **Jobs** in the workspace sidebar to see all jobs in the current wor
 
 **Service routing** — Clicking a job navigates to its service-specific detail view when one exists. Jobs from services that aren't enabled fall back to the generic job detail view.
 
-**Cancelling a job** — Active or pending jobs can be cancelled from the job list or the detail page. Cancelling a job permanently stops it and cannot be undone.
+**Cancelling a job** — Created, queued, pending, active, pausing, paused, or resuming jobs can be cancelled from the job list or the detail page after you confirm. Cancelling a job permanently stops it and cannot be undone. A job in the Created status that has no current attempt cannot be cancelled: the UI may still offer **Cancel**, but the service rejects the request with a 409 conflict, so confirming does not stop the job.
 
 ### Secrets
 

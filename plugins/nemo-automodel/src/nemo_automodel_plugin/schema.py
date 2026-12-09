@@ -3,8 +3,6 @@
 
 """Automodel job input/output schemas (simplified JSON v1)."""
 
-from __future__ import annotations
-
 from typing import Any, Literal, Self
 
 from nemo_helix_plugin.deployment import (
@@ -427,6 +425,11 @@ class TrainingSpec(AutomodelSchema):
                 "freeze_modules and unfreeze_modules need training_type partial_sft or partial_distillation, "
                 f"not {self.training_type}"
             )
+        if self.unfreeze_modules and self.finetuning_type == "lora" and not (self.lora and self.lora.merge):
+            raise ValueError(
+                "unfreeze_modules with LoRA needs finetuning_type lora_merged: an unmerged adapter has nowhere "
+                "to keep the other trained weights"
+            )
         return self
 
 
@@ -616,6 +619,9 @@ class AutomodelJobInput(AutomodelSchema):
             recipe = "bi_encoder" if checkpoint_head_type == "embedding" else "cross_encoder"
         if TrainingType(self.training.training_type).is_distillation and recipe not in ("auto", "sft"):
             raise ValueError("distillation only supports the sft recipe")
+        if recipe in ("bi_encoder", "cross_encoder") and self.training.unfreeze_modules:
+            if self.training.finetuning_type.startswith("lora"):
+                raise ValueError(f"unfreeze_modules with LoRA is not supported for the {recipe} recipe")
 
         training = self.training.model_copy(update={"recipe": recipe})
         learning_rate = match_learning_rate_default(

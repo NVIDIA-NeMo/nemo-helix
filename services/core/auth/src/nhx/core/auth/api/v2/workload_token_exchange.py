@@ -25,6 +25,7 @@ import jwt
 from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from httpx import AsyncClient
+from nemo_helix_plugin.auth import SERVICE_ATTRIBUTES_CLAIM
 from nemo_helix_plugin.auth.workload_identity import docker_job_workload_group
 from nhx.common.auth.access_keys import public_jwk_from_private_key_pem_async
 from nhx.common.auth.signing_keys import RSASigningKey, RSASigningKeyCache
@@ -32,6 +33,7 @@ from nhx.common.auth.token_claims import (
     SUBJECT_ALIASES_CLAIM,
     groups_from_claim,
     is_unverified_email_subject,
+    service_attributes_claim,
     trusted_email_from_claims,
 )
 from nhx.common.auth.workload_delegations import (
@@ -908,7 +910,10 @@ def _build_delegated_claims(
     if verified_subject.groups:
         actor_claims["groups"] = ",".join(verified_subject.groups)
     claims["act"] = actor_claims
-    claims["nhx_service_attributes"] = {"auth": {"delegation_id": delegation.id}}
+    # Only a Job carries a grant. job_id, not workload_kind: only the Jobs controllers set job_id,
+    # while a Deployment's config chooses its own workload_kind.
+    grant = delegation.auth_context.service_attributes if delegation.job_id is not None else {}
+    claims[SERVICE_ATTRIBUTES_CLAIM] = service_attributes_claim(grant, delegation_id=delegation.id)
     return claims
 
 

@@ -85,6 +85,7 @@ def _workload_access_principal_from_claims(claims: TokenClaims) -> Principal:
 class ResolvedBearerToken:
     claims: TokenClaims
     token_kind: ResolvedTokenKind
+    require_api_scope: bool = False
 
     @property
     def principal(self) -> Principal:
@@ -177,4 +178,8 @@ async def resolve_bearer_token(
             and not (oidc_claims.verified_access_token_header or token_use == "access" or token_type == "Bearer")
         ):
             return None
-    return ResolvedBearerToken(claims=oidc_claims, token_kind=ResolvedTokenKind.OIDC_ACCESS_TOKEN)
+    return ResolvedBearerToken(
+        claims=oidc_claims,
+        token_kind=ResolvedTokenKind.OIDC_ACCESS_TOKEN,
+        require_api_scope=config.oidc.enabled,
+    )

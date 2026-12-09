@@ -1,40 +1,19 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""A run's progress, counted from its members on each read: nothing is stored on the run, and no Jobs call."""
+"""A run's progress, counted from its members.
+
+The run controller counts it from the members it already loaded and stores the result on the run
+(``TasksetRunEntity.progress``); the API returns that stored snapshot and never counts members itself.
+"""
 
 from collections import Counter
 from collections.abc import Iterable
+from datetime import datetime
 
 from nemo_evals.taskset_runs.entities import MemberPhase, TasksetRunMemberEntity, is_queued
-from nemo_evals.taskset_runs.trials import TrialCounts, sum_trial_counts
-from nemo_helix_plugin.jobs.schemas import HelixJobStatus
-from pydantic import BaseModel, Field
-
-
-class TasksetRunProgress(BaseModel):
-    """How far a run's tasks got, as of the controller's last writes to its members."""
-
-    tasks: int = Field(description="Members created; the plan's task count from the controller's first cycle on.")
-    members: dict[MemberPhase, int] = Field(
-        description="Members by phase, settled phases included; a phase with no members is left out."
-    )
-    queued: int = Field(description="Members waiting for a task-Job slot: image_ready without a create intent.")
-    task_jobs: dict[HelixJobStatus, int] = Field(
-        description=(
-            "Registered members by their task Job's status as the controller last read it, "
-            'for example {"active": 18, "pending": 2}.'
-        )
-    )
-    trial_counts: TrialCounts | None = Field(
-        default=None,
-        description=(
-            "Trial counts summed across the run's tasks. The reward is the mean of each task's mean reward, so "
-            "every task counts equally regardless of how many trials it ran. None when any task has no counts, "
-            "as in a run that was already going when trial counts were added: a total over only some of its "
-            "tasks would read as the whole run's."
-        ),
-    )
+from nemo_evals.taskset_runs.entities import TasksetRunProgress as TasksetRunProgress
+from nemo_evals.taskset_runs.trials import sum_trial_counts
 
 
 def build_progress(members: Iterable[TasksetRunMemberEntity]) -> TasksetRunProgress:
@@ -45,7 +24,7 @@ def build_progress(members: Iterable[TasksetRunMemberEntity]) -> TasksetRunProgr
     Trials sum the counts the controller copied onto each member from its task Job, but only when every member
     has them. A new run's members start with their planned trials counted, so a member without counts belongs to
     a run created before counts existed; its Job reported none and never will, so a total over the other members
-    would pass for the run's and is withheld instead.
+    would pass for the run's and is withheld instead. ``changed_at`` is left unset: only a stored snapshot has one.
     """
     members = list(members)
     counts = [member.trial_counts for member in members]
@@ -63,3 +42,23 @@ def build_progress(members: Iterable[TasksetRunMemberEntity]) -> TasksetRunProgr
         ),
         trial_counts=sum_trial_counts(counted) if len(counted) == len(counts) else None,
     )
+
+
+def progress_snapshot(
+    members: Iterable[TasksetRunMemberEntity], *, stored: TasksetRunProgress | None, now: datetime
+) -> TasksetRunProgress | None:
+    """The snapshot to store on a run with ``members``; None for a run without any.
+
+    A run has no members until the controller's first cycle creates them, and one stored as zero tasks would
+    read as a run that has nothing to do.
+
+    Returns ``stored`` itself while the counts are what it holds, so its ``changed_at`` stays and an unchanged
+    run is never written; counts that differ are stamped ``now``.
+    """
+    members = list(members)
+    if not members:
+        return None
+    counted = build_progress(members)
+    if stored is not None and stored.model_copy(update={"changed_at": None}) == counted:
+        return stored
+    return counted.model_copy(update={"changed_at": now})

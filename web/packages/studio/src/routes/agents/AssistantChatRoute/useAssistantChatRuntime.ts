@@ -6,6 +6,7 @@ import {
   CANCELLED_STATUS,
   COMPLETE_STATUS,
 } from '@nemo/common/src/components/AssistantChat/constants';
+import { isPlainObject } from '@nemo/common/src/utils/isPlainObject';
 import type {
   AgentDecisionChoice,
   AgentDecisionInputStatus,
@@ -103,9 +104,6 @@ export interface StudioNavigationRequest {
   suggestion: StudioUiNavigationSuggestion;
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null;
-
 const isDefined = <T>(value: T | undefined): value is T => value !== undefined;
 
 const trimString = (value: unknown): string | undefined => {
@@ -115,14 +113,14 @@ const trimString = (value: unknown): string | undefined => {
 };
 
 const parseAskUserQuestionOption = (value: unknown): AskUserQuestionOption | undefined => {
-  if (!isRecord(value)) return undefined;
+  if (!isPlainObject(value)) return undefined;
   const label = trimString(value.label);
   if (!label) return undefined;
   return { label, description: trimString(value.description) };
 };
 
 const parseAskUserQuestion = (value: unknown): AskUserQuestion | undefined => {
-  if (!isRecord(value)) return undefined;
+  if (!isPlainObject(value)) return undefined;
   const question = trimString(value.question);
   if (!question) return undefined;
   const options = Array.isArray(value.options)

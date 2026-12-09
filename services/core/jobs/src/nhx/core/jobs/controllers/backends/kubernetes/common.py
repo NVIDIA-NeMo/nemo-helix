@@ -125,7 +125,15 @@ class PodStatus(BaseModel):
     phase: str
 
 
+_MIN_KUBERNETES_CONNECTION_POOL_MAXSIZE = 20
 _load_kubernetes_config_once = False
+
+
+def _apply_min_kubernetes_connection_pool_size() -> None:
+    cfg = client.Configuration.get_default_copy()
+    if (cfg.connection_pool_maxsize or 0) < _MIN_KUBERNETES_CONNECTION_POOL_MAXSIZE:
+        cfg.connection_pool_maxsize = _MIN_KUBERNETES_CONNECTION_POOL_MAXSIZE
+        client.Configuration.set_default(cfg)
 
 
 def load_kubernetes_config():
@@ -143,6 +151,7 @@ def load_kubernetes_config():
         # Fall back to kubeconfig file
         load_kube_config()
 
+    _apply_min_kubernetes_connection_pool_size()
     _load_kubernetes_config_once = True
 
 

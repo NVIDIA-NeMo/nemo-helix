@@ -9,7 +9,11 @@ import { getWorkspaceDashboardRoute } from '@studio/routes/utils';
 import { LOCATION_DISPLAY_TEST_ID } from '@studio/tests/util/constants';
 import { LocationDisplay } from '@studio/tests/util/LocationDisplay';
 import { act, fireEvent, renderRoute, screen, waitFor, within } from '@studio/tests/util/render';
-import { SINGLE_KEY_SHORTCUTS_KEY, WORKSPACE_DROPDOWN_RECENT_KEY } from '@studio/util/localStorage';
+import {
+  SHORTCUT_OVERRIDES_KEY,
+  SINGLE_KEY_SHORTCUTS_KEY,
+  WORKSPACE_DROPDOWN_RECENT_KEY,
+} from '@studio/util/localStorage';
 import { useMemo, type FC } from 'react';
 
 vi.mock('@nemo/sdk/generated/platform/entity-store', async (importOriginal) => ({
@@ -158,6 +162,32 @@ describe('CommandPaletteRoot', () => {
       'other-workspace',
       WORKSPACE,
     ]);
+  });
+
+  it('applies a user shortcut override instead of the default', async () => {
+    window.localStorage.setItem(
+      SHORTCUT_OVERRIDES_KEY,
+      JSON.stringify({ 'test.chord': ['Control+y'] })
+    );
+    renderPalette();
+    await screen.findByTestId(LOCATION_DISPLAY_TEST_ID);
+    press({ key: 'y', ctrlKey: true });
+    expect(perform).toHaveBeenCalledTimes(1);
+    press({ key: 'x' });
+    expect(perform).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a global command remapped onto a plain key from firing in a field', async () => {
+    window.localStorage.setItem(
+      SHORTCUT_OVERRIDES_KEY,
+      JSON.stringify({ 'palette.toggle': ['p'] })
+    );
+    renderPalette();
+    const input = await screen.findByRole('textbox', { name: 'Search field' });
+    press({ key: 'p' }, input);
+    expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+    press({ key: 'p' });
+    expect(await screen.findByRole('combobox')).toBeVisible();
   });
 
   it('honors the single-key opt-out', async () => {

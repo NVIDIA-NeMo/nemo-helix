@@ -16,6 +16,8 @@ from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 from nhx.common.auth.client import AuthClient
 from nhx.common.auth.exceptions import InvalidPermissionFormatError
 from nhx.common.auth.models import Principal
+from nhx.common.auth.token_claims import TokenClaims
+from nhx.common.auth.token_resolver import ResolvedBearerToken, ResolvedTokenKind
 from nhx.common.client_factory import get_nemo_client_on_behalf_of
 from nhx.common.config import AuthConfig
 from nhx.common.config.base import OIDCConfig, OIDCWorkloadConfig, TokenSigningConfig
@@ -123,6 +125,26 @@ class TestHasPermissionsFormatValidation:
         assert out.allowed is True
         body = mock_post.call_args[1]["json"]["input"]
         assert body["scopes"] == ["platform:read", "models:read"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("granted_scopes", [[], ["platform:read"]])
+    async def test_authorize_request_uses_only_the_verified_access_grant(self, auth_config, principal, granted_scopes):
+        claims = TokenClaims(subject=principal.id, email=None, groups=[], scopes=granted_scopes, raw_claims={})
+        resolved = ResolvedBearerToken(
+            claims=claims, token_kind=ResolvedTokenKind.OIDC_ACCESS_TOKEN, require_api_scope=True
+        )
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"result": {"allowed": True}}
+        async with httpx.AsyncClient() as http_client:
+            with patch.object(http_client, "post", new=AsyncMock(return_value=mock_response)) as post:
+                auth_client = AuthClient(
+                    principal=principal, config=auth_config, http_client=http_client, resolved_bearer_token=resolved
+                )
+                await auth_client.authorize_request("GET", "/apis/models/v2/workspaces/ws/models", ["platform:write"])
+
+        auth_input = post.call_args.kwargs["json"]["input"]
+        assert auth_input["require_api_scope"] is True
+        assert auth_input["scopes"] == granted_scopes
 
     @pytest.mark.asyncio
     async def test_authorize_request_uses_service_bearer_for_pdp_in_token_exchange_mode(
