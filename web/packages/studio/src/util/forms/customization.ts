@@ -128,8 +128,12 @@ export const getActiveFinetuningType = (fields: FinetuningTypeSource): string | 
  * `nemo_unsloth_plugin/schema.py`, which is the authority the job itself uses.
  */
 export const producesAdapter = (fields: FinetuningTypeSource): boolean => {
-  if (getActiveFinetuningType(fields) !== 'lora') return false;
-  if (fields.backend !== 'unsloth') return true;
+  if (getActiveFinetuningType(fields) !== 'lora') {
+    return false;
+  }
+  if (fields.backend !== 'unsloth') {
+    return true;
+  }
   // Absent means the API default, which is `lora` — an unmerged adapter.
   const saveMethod = fields.unsloth?.output?.save_method;
   return saveMethod === undefined || saveMethod === 'lora';
@@ -404,9 +408,13 @@ export const formToAutomodelCreate = (
 const cleanIntegrations = (
   integrations: IntegrationsSpec | undefined | null
 ): IntegrationsSpec | undefined => {
-  if (!integrations) return undefined;
+  if (!integrations) {
+    return undefined;
+  }
   const prune = <T extends object>(obj: T | undefined | null): T | undefined => {
-    if (!obj) return undefined;
+    if (!obj) {
+      return undefined;
+    }
     const kept = Object.entries(obj).filter(([, v]) =>
       typeof v === 'string' ? v.trim() !== '' : Array.isArray(v) ? v.length > 0 : v != null
     );
@@ -425,7 +433,9 @@ const cleanIntegrations = (
  * user never asked for.
  */
 const omitIfEmpty = <T extends object>(group: T | undefined | null): T | undefined => {
-  if (!group) return undefined;
+  if (!group) {
+    return undefined;
+  }
   const kept = Object.entries(group).filter(([, v]) => v != null);
   return kept.length > 0 ? (Object.fromEntries(kept) as T) : undefined;
 };
@@ -613,8 +623,12 @@ export const formToUnslothCreate = (
 
 /** Null means "unset" in API responses and skill templates; the generated schemas want absent. */
 export const stripNulls = <T>(value: T): T => {
-  if (value === null) return undefined as unknown as T;
-  if (Array.isArray(value)) return value.map(stripNulls) as unknown as T;
+  if (value === null) {
+    return undefined as unknown as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map(stripNulls) as unknown as T;
+  }
   if (typeof value === 'object') {
     return Object.fromEntries(
       Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, stripNulls(v)])
@@ -641,7 +655,9 @@ const keepKnownKeys = (value: unknown, known: unknown): unknown => {
   if (Array.isArray(value) && Array.isArray(known)) {
     return value.map((item, i) => keepKnownKeys(item, known[i]));
   }
-  if (!isPlainObject(value) || !isPlainObject(known)) return value;
+  if (!isPlainObject(value) || !isPlainObject(known)) {
+    return value;
+  }
   return Object.fromEntries(
     Object.entries(value)
       .filter(([key]) => key in known)
@@ -653,7 +669,9 @@ const unwrapSchema = (schema: z.ZodTypeAny): z.ZodTypeAny => {
   if (schema instanceof z.ZodOptional || schema instanceof z.ZodNullable) {
     return unwrapSchema(schema.unwrap());
   }
-  if (schema instanceof z.ZodDefault) return unwrapSchema(schema.removeDefault());
+  if (schema instanceof z.ZodDefault) {
+    return unwrapSchema(schema.removeDefault());
+  }
   return schema;
 };
 
@@ -683,9 +701,13 @@ const keepSchemaKeys = (value: unknown, schema: z.ZodTypeAny): unknown => {
       ? value.map((item) => keepSchemaKeys(item, inner.element))
       : value;
   }
-  if (!isPlainObject(value)) return value;
+  if (!isPlainObject(value)) {
+    return value;
+  }
   const object = inner instanceof z.ZodUnion ? matchingUnionOption(inner, value) : inner;
-  if (!(object instanceof z.ZodObject)) return value;
+  if (!(object instanceof z.ZodObject)) {
+    return value;
+  }
   const shape = object.shape as z.ZodRawShape;
   return Object.fromEntries(
     Object.entries(value)
@@ -704,7 +726,9 @@ const keepSchemaKeys = (value: unknown, schema: z.ZodTypeAny): unknown => {
 const toSubmittableSpec = <T>(schema: z.AnyZodObject, spec: unknown): T => {
   const cleaned = stripNulls(spec) as Record<string, unknown>;
   const parsed = schema.safeParse(cleaned);
-  if (parsed.success) return keepKnownKeys(cleaned, parsed.data) as T;
+  if (parsed.success) {
+    return keepKnownKeys(cleaned, parsed.data) as T;
+  }
   return keepSchemaKeys(cleaned, schema) as T;
 };
 
@@ -817,7 +841,9 @@ export const jobToFormFields = (job: ReplayableJob): CustomizationFormFields => 
 export const getInitialFormValuesFromState = (
   state: unknown
 ): CustomizationFormFields | undefined => {
-  if (typeof state !== 'object' || state === null) return undefined;
+  if (typeof state !== 'object' || state === null) {
+    return undefined;
+  }
   const { initialValues, cloneFromJob } = state as {
     initialValues?: unknown;
     cloneFromJob?: unknown;
@@ -845,7 +871,9 @@ export const templateToFormFields = (
   template: Pick<CustomizationJobTemplate, 'backend' | 'config' | 'description'>
 ): CustomizationFormFields | null => {
   const backend = toCustomizationBackend(template.backend);
-  if (!backend) return null;
+  if (!backend) {
+    return null;
+  }
   return jobToFormFields({
     spec: template.config as unknown as CustomizationJob['spec'],
     description: template.description,

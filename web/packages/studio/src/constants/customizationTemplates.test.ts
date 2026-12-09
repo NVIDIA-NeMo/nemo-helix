@@ -39,7 +39,9 @@ describe('CUSTOMIZATION_TEMPLATES', () => {
       const registered = template.models.map((m) => `${WORKSPACE}/${m.name}`);
       expect(registered).toContain(fields.automodel.model);
       const teacher = fields.automodel.training.teacher_model;
-      if (teacher) expect(registered).toContain(teacher);
+      if (teacher) {
+        expect(registered).toContain(teacher);
+      }
     });
   });
 

@@ -47,7 +47,9 @@ const main = () => {
   const unused = new Set<string>();
   for (const issue of report.issues) {
     for (const dep of issue.dependencies ?? []) {
-      if (!exclusions.has(dep.name)) unused.add(dep.name);
+      if (!exclusions.has(dep.name)) {
+        unused.add(dep.name);
+      }
     }
   }
 

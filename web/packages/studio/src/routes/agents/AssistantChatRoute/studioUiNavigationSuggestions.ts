@@ -262,11 +262,17 @@ export const getStudioUiNavigationSuggestion = (
   workspace: string
 ): StudioUiNavigationSuggestion | undefined => {
   const trimmedPrompt = prompt.trim();
-  if (!trimmedPrompt) return undefined;
+  if (!trimmedPrompt) {
+    return undefined;
+  }
 
   for (const destination of STUDIO_UI_DESTINATIONS) {
-    if (!isDestinationEnabled(destination)) continue;
-    if (!destination.patterns.some((pattern) => pattern.test(trimmedPrompt))) continue;
+    if (!isDestinationEnabled(destination)) {
+      continue;
+    }
+    if (!destination.patterns.some((pattern) => pattern.test(trimmedPrompt))) {
+      continue;
+    }
 
     return {
       id: destination.id,

@@ -52,7 +52,11 @@ export const setKnownVariables = StateEffect.define<Set<string>>();
 export const knownVariablesField = StateField.define<Set<string>>({
   create: () => new Set<string>(),
   update(value, tr) {
-    for (const e of tr.effects) if (e.is(setKnownVariables)) return e.value;
+    for (const e of tr.effects) {
+      if (e.is(setKnownVariables)) {
+        return e.value;
+      }
+    }
     return value;
   },
 });
@@ -68,7 +72,11 @@ export const setVariableMatcher = StateEffect.define<VariableMatcher | null>();
 export const variableMatcherField = StateField.define<VariableMatcher | null>({
   create: () => null,
   update(value, tr) {
-    for (const e of tr.effects) if (e.is(setVariableMatcher)) return e.value;
+    for (const e of tr.effects) {
+      if (e.is(setVariableMatcher)) {
+        return e.value;
+      }
+    }
     return value;
   },
 });
@@ -130,10 +138,16 @@ export function variableCompletions({ getVariables }: VariableCompletionsOptions
       context.pos
     );
     const open = before.lastIndexOf('{{');
-    if (open === -1) return null;
+    if (open === -1) {
+      return null;
+    }
     const between = before.slice(open + 2);
-    if (between.includes('}}')) return null;
-    if (!/^[\w.\-[\]\s]*$/.test(between)) return null;
+    if (between.includes('}}')) {
+      return null;
+    }
+    if (!/^[\w.\-[\]\s]*$/.test(between)) {
+      return null;
+    }
 
     const from = context.pos - between.length;
     const variables = getVariables();

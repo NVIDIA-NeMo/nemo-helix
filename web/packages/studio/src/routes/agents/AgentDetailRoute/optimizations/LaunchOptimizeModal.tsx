@@ -34,8 +34,12 @@ interface LaunchOptimizeModalProps {
 }
 
 const bundleTitle = (strategy: OptimizationStrategy | undefined): string => {
-  if (!strategy) return 'Optimize bundle';
-  if (!strategy.requires_config) return 'Config bundle (optional)';
+  if (!strategy) {
+    return 'Optimize bundle';
+  }
+  if (!strategy.requires_config) {
+    return 'Config bundle (optional)';
+  }
   return 'Config bundle';
 };
 

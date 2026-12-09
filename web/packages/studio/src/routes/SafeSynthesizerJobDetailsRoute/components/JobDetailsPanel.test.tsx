@@ -33,8 +33,12 @@ vi.mock('@studio/routes/SafeSynthesizerJobDetailsRoute/util', () => ({
       status === 'completed' || status === 'error' || status === 'cancelled'
   ),
   getElapsedTime: vi.fn((created_at?: string, resultSummary_created_at?: string) => {
-    if (!created_at) return null;
-    if (!resultSummary_created_at) return '00:05:30'; // Running job
+    if (!created_at) {
+      return null;
+    }
+    if (!resultSummary_created_at) {
+      return '00:05:30';
+    } // Running job
     return '00:30:00'; // Completed job
   }),
   SAFE_SYNTHESIZER_POLLING_INTERVAL_MS: 5000,

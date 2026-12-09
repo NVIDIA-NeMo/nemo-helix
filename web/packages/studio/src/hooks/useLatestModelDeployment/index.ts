@@ -59,7 +59,9 @@ export const useLatestModelDeployment = (
   const isWaitingToServe =
     !isServed && Boolean(deployment?.status && LIVE_STATUSES.has(deployment.status));
   useEffect(() => {
-    if (!isWaitingToServe) return;
+    if (!isWaitingToServe) {
+      return;
+    }
     const interval = setInterval(() => {
       void queryClient.invalidateQueries({ queryKey: getModelsGetModelQueryKey(workspace, name) });
     }, JOB_POLLING_INTERVAL_MS);

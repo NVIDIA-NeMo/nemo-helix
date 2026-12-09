@@ -107,7 +107,9 @@ export async function getFirstRow(
  */
 export async function getFileRowCount(file: File, format: FileFormatType): Promise<number> {
   try {
-    if (format === 'parquet') return await parquetRowCount(file);
+    if (format === 'parquet') {
+      return await parquetRowCount(file);
+    }
 
     const text = await file.text();
 
@@ -248,7 +250,9 @@ export function resolveKeyPath(row: Record<string, unknown>, path: string): unkn
     }
     const predicate = /^\[(.+)=(.+)\]$/.exec(segment);
     if (predicate) {
-      if (!Array.isArray(current)) return undefined;
+      if (!Array.isArray(current)) {
+        return undefined;
+      }
       const [, key, literal] = predicate;
       current = current.findLast(
         (item: unknown) =>
@@ -256,7 +260,9 @@ export function resolveKeyPath(row: Record<string, unknown>, path: string): unkn
           item !== null &&
           (item as Record<string, unknown>)[key] === literal
       );
-      if (current === undefined) return undefined;
+      if (current === undefined) {
+        return undefined;
+      }
       continue;
     }
     if (!Object.prototype.hasOwnProperty.call(current, segment)) {
@@ -275,7 +281,9 @@ export function resolveKeyPath(row: Record<string, unknown>, path: string): unkn
  */
 export const getFileExtension = (file: File | string): string | null => {
   const fileName = typeof file === 'string' ? file : file.name;
-  if (!fileName.includes('.')) return null;
+  if (!fileName.includes('.')) {
+    return null;
+  }
   return fileName.substring(fileName.lastIndexOf('.')).toLowerCase();
 };
 
@@ -287,7 +295,9 @@ export const isAcceptedFileType = (
   file: File | string,
   acceptedFileTypes: readonly string[] | undefined
 ): boolean => {
-  if (!acceptedFileTypes || acceptedFileTypes.length === 0) return true;
+  if (!acceptedFileTypes || acceptedFileTypes.length === 0) {
+    return true;
+  }
   const extension = getFileExtension(file);
   return !!extension && acceptedFileTypes.some((type) => type.toLowerCase() === extension);
 };

@@ -124,7 +124,9 @@ export function useCreateFileset({
         return;
       }
 
-      if (nameTaken) return;
+      if (nameTaken) {
+        return;
+      }
 
       setIsSubmitPending(true);
 

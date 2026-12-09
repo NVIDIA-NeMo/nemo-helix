@@ -127,7 +127,9 @@ export const AgentEvaluationDetailRoute: FC = () => {
   const durationMs = evalDurationMs(evaluation?.metadata);
 
   const handleCancelJob = async () => {
-    if (!jobName) return;
+    if (!jobName) {
+      return;
+    }
     await evalsCancelAgentEvaluateJob(workspace, jobName);
     toast.success('Job cancelled');
     void queryClient.invalidateQueries({ queryKey: ['agent-eval-job', workspace, jobName] });

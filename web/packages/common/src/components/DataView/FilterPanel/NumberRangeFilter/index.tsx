@@ -43,9 +43,13 @@ export function NumberRangeFilterControl({ column }: { column: DataViewColumn })
   const parseField = useCallback(
     (text: string): number | undefined => {
       const trimmed = text.trim();
-      if (trimmed === '') return undefined;
+      if (trimmed === '') {
+        return undefined;
+      }
       const parsed = Number(trimmed);
-      if (!Number.isFinite(parsed)) return undefined;
+      if (!Number.isFinite(parsed)) {
+        return undefined;
+      }
       return hasBounds ? clamp(parsed, min, max) : parsed;
     },
     [hasBounds, min, max]
@@ -109,7 +113,9 @@ export function NumberRangeFilterControl({ column }: { column: DataViewColumn })
   };
 
   const handleTextKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Enter') applyTextEdit();
+    if (event.key === 'Enter') {
+      applyTextEdit();
+    }
   };
 
   // The slider always renders two in-bounds, ascending thumbs; an empty field

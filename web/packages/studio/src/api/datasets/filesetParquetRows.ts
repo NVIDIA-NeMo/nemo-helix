@@ -35,12 +35,18 @@ const RETRY_BASE_DELAY_MS = 300;
 export class TransientFilesetError extends Error {}
 
 const isTransient = (error: unknown): boolean => {
-  if (!(error instanceof AxiosError)) return false;
+  if (!(error instanceof AxiosError)) {
+    return false;
+  }
   // A cancelled request (unmount, cancelQueries) must never be retried.
-  if (error.code === AxiosError.ERR_CANCELED) return false;
+  if (error.code === AxiosError.ERR_CANCELED) {
+    return false;
+  }
   const status = error.response?.status;
   // No response at all means the request never completed — a network error or timeout.
-  if (status === undefined) return true;
+  if (status === undefined) {
+    return true;
+  }
   return status === 429 || status >= 500;
 };
 
@@ -169,7 +175,9 @@ export const fetchFilesetRows = async (
   let shardsRead = 0;
 
   for (const shard of shards) {
-    if (rows.length >= rowCount) break;
+    if (rows.length >= rowCount) {
+      break;
+    }
 
     shardsRead += 1;
     if (shardsRead > MAX_DATASET_SHARDS) {

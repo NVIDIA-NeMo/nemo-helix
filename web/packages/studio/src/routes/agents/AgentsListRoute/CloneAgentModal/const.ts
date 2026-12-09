@@ -32,7 +32,9 @@ export const applyModelToConfig = (
       llms[primaryKey].model_name = modelName;
     } else {
       for (const llm of Object.values(llms)) {
-        if (llm.model_name !== undefined) llm.model_name = modelName;
+        if (llm.model_name !== undefined) {
+          llm.model_name = modelName;
+        }
       }
     }
   }

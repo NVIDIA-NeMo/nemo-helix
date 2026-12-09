@@ -33,8 +33,12 @@ const toCamelCase = (str: string): string =>
  * e.g., "entities" -> "entity", "jobs" -> "job", "configs" -> "config"
  */
 const singularize = (word: string): string => {
-  if (word.endsWith('ies') && word.length > 3) return word.slice(0, -3) + 'y';
-  if (word.endsWith('s') && !word.endsWith('ss')) return word.slice(0, -1);
+  if (word.endsWith('ies') && word.length > 3) {
+    return word.slice(0, -3) + 'y';
+  }
+  if (word.endsWith('s') && !word.endsWith('ss')) {
+    return word.slice(0, -1);
+  }
   return word;
 };
 
@@ -45,7 +49,9 @@ const singularize = (word: string): string => {
  */
 const dedupeAdjacentWords = (words: string[]): string[] => {
   return words.filter((word, index) => {
-    if (index === 0) return true;
+    if (index === 0) {
+      return true;
+    }
     const prev = words[index - 1].toLowerCase();
     const curr = word.toLowerCase();
     return prev !== curr && singularize(prev) !== singularize(curr);
@@ -108,7 +114,9 @@ const extractAllPathResources = (pathPart: string): string[] => {
  *       -> "evaluate_suite_job_result"
  */
 const qualifyResource = (actionResource: string, pathResource: string): string => {
-  if (!actionResource || !pathResource) return actionResource;
+  if (!actionResource || !pathResource) {
+    return actionResource;
+  }
 
   const actionWords = actionResource.split('_');
   const pathWords = pathResource.split('_');

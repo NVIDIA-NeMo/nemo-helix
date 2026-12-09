@@ -65,7 +65,9 @@ export const ReportTraceModal = ({ open, onClose }: ReportTraceModalProps) => {
   }, [allTraces, showErrorsOnly]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      return;
+    }
 
     const traceQueue = TraceQueue.getInstance();
     const currentTraces = traceQueue.getTraces();

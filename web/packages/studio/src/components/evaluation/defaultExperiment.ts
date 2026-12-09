@@ -28,7 +28,9 @@ const findOrCreateDefault = async (
     const existing = await getExperiment(workspace, name, signal);
     return ownsDefault(existing, agent) ? existing : undefined;
   } catch (err) {
-    if (!isNotFoundError(err)) throw err;
+    if (!isNotFoundError(err)) {
+      throw err;
+    }
   }
   try {
     return await createExperiment(
@@ -41,7 +43,9 @@ const findOrCreateDefault = async (
       signal
     );
   } catch (err) {
-    if (!isConflictError(err)) throw err;
+    if (!isConflictError(err)) {
+      throw err;
+    }
     const winner = await getExperiment(workspace, name, signal);
     return ownsDefault(winner, agent) ? winner : undefined;
   }
@@ -55,7 +59,9 @@ export const ensureDefaultExperiment = async (
   const base = defaultExperimentName(agent);
   for (const name of [base, toValidEntityName(`${base}-default`, 'agent-experiment-default')]) {
     const experiment = await findOrCreateDefault(workspace, agent, name, signal);
-    if (experiment) return experiment;
+    if (experiment) {
+      return experiment;
+    }
   }
   throw new Error(`Could not resolve a default experiment for ${bareName(agent)}`);
 };

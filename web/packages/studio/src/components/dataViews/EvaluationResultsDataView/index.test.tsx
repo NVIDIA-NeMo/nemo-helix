@@ -312,7 +312,9 @@ describe('EvaluationResultsDataView experiments', () => {
     const jobsHandler = http.get(JOBS_URL, async ({ request }) => {
       const filtered = new URL(request.url).searchParams.get('filter')?.includes('$in');
       // The filtered page lands after the names do, leaving a window where only stale rows exist.
-      if (filtered) await delay(200);
+      if (filtered) {
+        await delay(200);
+      }
       return HttpResponse.json(filtered ? { ...mockJobsPage, data: [FILTERED_JOB] } : mockJobsPage);
     });
 

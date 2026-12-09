@@ -11,7 +11,9 @@ export const PARAM_SORT_PREFIX = 'param:';
 
 export const formatParamValue = (value: string): string => {
   const parsed = Number(value);
-  if (value.trim() === '' || Number.isNaN(parsed) || Number.isInteger(parsed)) return value;
+  if (value.trim() === '' || Number.isNaN(parsed) || Number.isInteger(parsed)) {
+    return value;
+  }
   const rounded = Number(parsed.toFixed(3));
   return rounded === 0 ? value : String(rounded);
 };

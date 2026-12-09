@@ -16,7 +16,9 @@ interface AgentDeployment {
  *  a 500 from the list call reads as "no deployments left", and a 409 from a delete reads as
  *  "deleted" — both leave the resource on the platform with nothing to show for it. */
 const assertDone = (response: APIResponse, what: string, tolerateMissing = true): void => {
-  if (response.ok() || (tolerateMissing && response.status() === 404)) return;
+  if (response.ok() || (tolerateMissing && response.status() === 404)) {
+    return;
+  }
   throw new Error(`Failed to ${what}: ${response.status()} ${response.statusText()}`);
 };
 
@@ -73,13 +75,17 @@ export class AgentsAPI {
    *  agent delete that follows is not rejected as still-deployed. */
   async removeDeployments(workspace: string, agent: string, timeout = 2 * 60 * 1000) {
     for (const deployment of await this.listDeploymentsForAgent(workspace, agent)) {
-      if (deployment.name) await this.deleteDeployment(workspace, deployment.name);
+      if (deployment.name) {
+        await this.deleteDeployment(workspace, deployment.name);
+      }
     }
 
     const deadline = Date.now() + timeout;
     for (;;) {
       const remaining = await this.listDeploymentsForAgent(workspace, agent);
-      if (remaining.length === 0) return;
+      if (remaining.length === 0) {
+        return;
+      }
       if (Date.now() >= deadline) {
         const names = remaining.map((deployment) => deployment.name ?? '<unnamed>').join(', ');
         throw new Error(

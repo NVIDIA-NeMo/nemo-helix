@@ -88,7 +88,9 @@ export function CreateFilesetPanel({
   // Closing by any route (Cancel, the header X, the host) discards every tab's draft (spec 2).
   // Also runs on mount when the panel starts closed, resetting an already-initial state.
   useEffect(() => {
-    if (!open) dispatch({ type: 'reset' });
+    if (!open) {
+      dispatch({ type: 'reset' });
+    }
   }, [open]);
 
   // The spec's own rules decide validity; the server is asked only about names that pass them.
@@ -137,7 +139,9 @@ export function CreateFilesetPanel({
       side="right"
       open={open}
       onOpenChange={(next) => {
-        if (!next) onClose();
+        if (!next) {
+          onClose();
+        }
       }}
       className="max-w-[600px] w-full"
       bordered
@@ -165,7 +169,9 @@ export function CreateFilesetPanel({
         className="w-full min-w-0"
         value={tab}
         onValueChange={(next) => {
-          if (isTabId(next)) dispatch({ type: 'tab-selected', tab: next });
+          if (isTabId(next)) {
+            dispatch({ type: 'tab-selected', tab: next });
+          }
         }}
       >
         <TabsList>

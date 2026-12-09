@@ -91,7 +91,9 @@ export function useCreateFilesetFromDraft(
           if (isConflictError(err)) {
             // Lost a race with another create: have the name check ask the server again.
             void invalidateFilesetNameCheck(queryClient, workspace, request.name);
-            if (!isClosed()) return { status: 'conflict' };
+            if (!isClosed()) {
+              return { status: 'conflict' };
+            }
           }
           toast.error(failureMessage(err, `Failed to create ${noun}`));
           return { status: 'failed' };
@@ -125,7 +127,9 @@ export function useCreateFilesetFromDraft(
         }
         return { status: 'created', fileset };
       } finally {
-        if (closes.current === startedAt) setIsPending(false);
+        if (closes.current === startedAt) {
+          setIsPending(false);
+        }
       }
     },
     [createFileset, noun, purpose, queryClient, toast, workspace]

@@ -11,7 +11,9 @@ export interface MessageSnippet {
  * an array of MessageSnippet objects.
  */
 export const splitMessageWithLabels = (message?: string | null): Array<MessageSnippet> => {
-  if (!message) return [];
+  if (!message) {
+    return [];
+  }
   const segments: MessageSnippet[] = [];
   let currentSegment = '';
   let isInCodeBlock = false;

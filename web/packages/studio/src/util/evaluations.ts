@@ -41,7 +41,9 @@ export const parseEvaluationModelValue = (
   value: string
 ): { modelUrn: string; adapterName: string | null } => {
   const idx = value.indexOf('::');
-  if (idx === -1) return { modelUrn: value, adapterName: null };
+  if (idx === -1) {
+    return { modelUrn: value, adapterName: null };
+  }
   return { modelUrn: value.substring(0, idx), adapterName: value.substring(idx + 2) };
 };
 

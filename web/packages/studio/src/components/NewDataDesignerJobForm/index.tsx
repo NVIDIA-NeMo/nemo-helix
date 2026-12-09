@@ -161,7 +161,9 @@ export const NewDataDesignerJobForm: FC = () => {
   const onSubmit = useCallback(
     async (fields: NewDataDesignerJobFormFields) => {
       const current = parseJsonContentToJobRequest(fields.jsonContent).jobRequest;
-      if (!current?.spec?.config) return;
+      if (!current?.spec?.config) {
+        return;
+      }
 
       const fromSpec = current.spec.num_records;
       const fromForm = Number(fields.rows);
@@ -170,8 +172,12 @@ export const NewDataDesignerJobForm: FC = () => {
         ...current,
         spec: { ...current.spec, num_records: numRecords },
       };
-      if (fields.name.trim()) merged.name = fields.name.trim();
-      if (fields.jobDescription.trim()) merged.description = fields.jobDescription.trim();
+      if (fields.name.trim()) {
+        merged.name = fields.name.trim();
+      }
+      if (fields.jobDescription.trim()) {
+        merged.description = fields.jobDescription.trim();
+      }
       const toSubmit = sanitizeJobRequestName(merged);
 
       try {

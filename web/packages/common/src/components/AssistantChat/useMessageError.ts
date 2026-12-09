@@ -19,7 +19,9 @@ const isStoppedEarlyReply = (status: MessageStatus | undefined): boolean =>
 export const useStoppedEarlyNotice = (): string | undefined =>
   useAuiState((state) => {
     const status = state.message.status;
-    if (!isStoppedEarlyReply(status) || status?.type !== 'incomplete') return undefined;
+    if (!isStoppedEarlyReply(status) || status?.type !== 'incomplete') {
+      return undefined;
+    }
     return typeof status.error === 'string' ? status.error : undefined;
   });
 

@@ -42,9 +42,15 @@ export const isAssistantSubtleToolCall = (toolName: string, args: AssistantToolA
   isAssistantSubtleToolCallName(toolName) && inferFileChangeFromArgs(toolName, args) === undefined;
 
 const toAssistantToolArgValue = (value: unknown): AssistantToolArgValue | undefined => {
-  if (value === null) return value;
-  if (typeof value === 'string' || typeof value === 'boolean') return value;
-  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
+  if (value === null) {
+    return value;
+  }
+  if (typeof value === 'string' || typeof value === 'boolean') {
+    return value;
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : undefined;
+  }
 
   if (Array.isArray(value)) {
     return value
@@ -52,18 +58,24 @@ const toAssistantToolArgValue = (value: unknown): AssistantToolArgValue | undefi
       .filter((item): item is AssistantToolArgValue => item !== undefined);
   }
 
-  if (isPlainObject(value)) return toAssistantToolArgs(value);
+  if (isPlainObject(value)) {
+    return toAssistantToolArgs(value);
+  }
 
   return undefined;
 };
 
 export const toAssistantToolArgs = (input: unknown): AssistantToolArgs => {
-  if (!isPlainObject(input)) return {};
+  if (!isPlainObject(input)) {
+    return {};
+  }
 
   const args: Record<string, AssistantToolArgValue> = {};
   for (const [key, value] of Object.entries(input)) {
     const nextValue = toAssistantToolArgValue(value);
-    if (nextValue !== undefined) args[key] = nextValue;
+    if (nextValue !== undefined) {
+      args[key] = nextValue;
+    }
   }
 
   return args;
@@ -115,7 +127,9 @@ export const isAssistantThinkingPart = (
   part.type === 'tool-call' && part.toolName === ASSISTANT_THINKING_TOOL_NAME;
 
 export const getAssistantThinkingPartText = (part: ThreadAssistantMessagePart): string => {
-  if (!isAssistantThinkingPart(part)) return '';
+  if (!isAssistantThinkingPart(part)) {
+    return '';
+  }
   const text = part.args.text;
   return typeof text === 'string' ? text : '';
 };
@@ -190,7 +204,9 @@ export const createAssistantCollapsedStudioDetailsPart = ({
   const serializedParts = groupConsecutiveAssistantSubtleToolCalls(parts)
     .map(serializeAssistantPart)
     .filter((part): part is SerializedAssistantPart => part !== undefined);
-  if (!serializedParts.length) return undefined;
+  if (!serializedParts.length) {
+    return undefined;
+  }
 
   const args = toAssistantToolArgs({ label, parts: serializedParts });
   return {
@@ -217,17 +233,23 @@ const getGroupedSubtleToolActions = (
   part: AssistantToolCallPart
 ): readonly AssistantSubtleToolAction[] => {
   const actions = part.args.actions;
-  if (!Array.isArray(actions)) return [];
+  if (!Array.isArray(actions)) {
+    return [];
+  }
 
   return actions
     .filter(isPlainObject)
     .map((action): AssistantSubtleToolAction | undefined => {
       const toolCallId = typeof action.toolCallId === 'string' ? action.toolCallId : undefined;
       const toolName = typeof action.toolName === 'string' ? action.toolName : undefined;
-      if (!toolCallId || !toolName) return undefined;
+      if (!toolCallId || !toolName) {
+        return undefined;
+      }
 
       const args = isPlainObject(action.args) ? toAssistantToolArgs(action.args) : {};
-      if (!isAssistantSubtleToolCall(toolName, args)) return undefined;
+      if (!isAssistantSubtleToolCall(toolName, args)) {
+        return undefined;
+      }
 
       return {
         args,
@@ -241,14 +263,18 @@ const getGroupedSubtleToolActions = (
 const getSubtleToolActions = (
   part: ThreadAssistantMessagePart
 ): readonly AssistantSubtleToolAction[] | undefined => {
-  if (part.type !== 'tool-call') return undefined;
+  if (part.type !== 'tool-call') {
+    return undefined;
+  }
 
   if (part.toolName === ASSISTANT_SUBTLE_TOOL_GROUP_NAME) {
     const actions = getGroupedSubtleToolActions(part);
     return actions.length ? actions : undefined;
   }
 
-  if (!isAssistantSubtleToolCall(part.toolName, part.args)) return undefined;
+  if (!isAssistantSubtleToolCall(part.toolName, part.args)) {
+    return undefined;
+  }
 
   return [
     {
@@ -294,7 +320,9 @@ export const groupConsecutiveAssistantSubtleToolCalls = (
   let currentGroup: AssistantSubtleToolPartGroup[] = [];
 
   const flushGroup = () => {
-    if (!currentGroup.length) return;
+    if (!currentGroup.length) {
+      return;
+    }
 
     const actions = currentGroup.flatMap((group) => group.actions);
     if (
@@ -312,7 +340,9 @@ export const groupConsecutiveAssistantSubtleToolCalls = (
   };
 
   for (const part of parts) {
-    if (isEmptyAssistantTextPart(part)) continue;
+    if (isEmptyAssistantTextPart(part)) {
+      continue;
+    }
 
     const actions = getSubtleToolActions(part);
     if (actions) {
@@ -331,10 +361,14 @@ export const groupConsecutiveAssistantSubtleToolCalls = (
 const getToolOnlyAssistantMessageParts = (
   message: ThreadMessageLike
 ): readonly ThreadAssistantMessagePart[] | undefined => {
-  if (message.role !== 'assistant' || !Array.isArray(message.content)) return undefined;
+  if (message.role !== 'assistant' || !Array.isArray(message.content)) {
+    return undefined;
+  }
 
   const visibleParts = message.content.filter((part) => !isEmptyAssistantTextPart(part));
-  if (!visibleParts.length || !visibleParts.every(isAssistantSubtleToolCallPart)) return undefined;
+  if (!visibleParts.length || !visibleParts.every(isAssistantSubtleToolCallPart)) {
+    return undefined;
+  }
   return visibleParts;
 };
 
@@ -346,7 +380,9 @@ export const mergeConsecutiveAssistantSubtleToolMessages = (
   let pendingParts: ThreadAssistantMessagePart[] = [];
 
   const flushPendingMessage = () => {
-    if (!pendingMessage) return;
+    if (!pendingMessage) {
+      return;
+    }
 
     mergedMessages.push({
       ...pendingMessage,

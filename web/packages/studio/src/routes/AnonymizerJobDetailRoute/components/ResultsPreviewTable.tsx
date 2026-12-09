@@ -61,7 +61,9 @@ export const ResultsPreviewTable: FC<ResultsPreviewTableProps> = memo(
     const sortingState = dataViewState.sorting.state;
     const sortedRows = useMemo(() => {
       const [sort] = sortingState;
-      if (!sort) return previewRows;
+      if (!sort) {
+        return previewRows;
+      }
       const compare = (a: PreviewRow, b: PreviewRow): number =>
         sort.id === 'count' ? a.count - b.count : a.text.localeCompare(b.text);
       return [...previewRows].sort((a, b) => (sort.desc ? -compare(a, b) : compare(a, b)));

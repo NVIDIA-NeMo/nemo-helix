@@ -24,7 +24,9 @@ const retrieveFileset = async (
   try {
     return await filesRetrieveFileset(workspace, name);
   } catch (error) {
-    if (isNotFoundError(error)) return undefined;
+    if (isNotFoundError(error)) {
+      return undefined;
+    }
     throw error;
   }
 };
@@ -49,7 +51,9 @@ export const createAgentFromTrial = async ({
       config_format: source.config_format,
       labels: agentSourceLabels(AgentSource.Optimization),
     });
-  if (!sourceFileset) return createAgent();
+  if (!sourceFileset) {
+    return createAgent();
+  }
 
   const sharesStorage = isRepositoryBackend(sourceFileset.storage.type);
   await filesCreateFileset(workspace, {

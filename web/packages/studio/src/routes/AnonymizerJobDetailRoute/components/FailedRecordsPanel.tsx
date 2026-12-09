@@ -48,7 +48,9 @@ export const FailedRecordsPanel: FC<FailedRecordsPanelProps> = ({ workspace, art
     }
   }, [data]);
 
-  if (error || !records.length) return null;
+  if (error || !records.length) {
+    return null;
+  }
 
   return (
     <Panel slotHeading={`Failed Records (${records.length})`} elevation="high" density="compact">

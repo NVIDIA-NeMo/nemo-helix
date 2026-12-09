@@ -20,14 +20,24 @@ export function getFilesetNameError(
   if (name === '') {
     return `Enter a name for this ${noun}`;
   }
-  if (!/^[a-z]/.test(name)) return 'Names must start with a lowercase letter';
-  if (name.length < ENTITY_NAME_MIN_LENGTH)
+  if (!/^[a-z]/.test(name)) {
+    return 'Names must start with a lowercase letter';
+  }
+  if (name.length < ENTITY_NAME_MIN_LENGTH) {
     return `Names must be at least ${ENTITY_NAME_MIN_LENGTH} characters`;
-  if (name.length > ENTITY_NAME_MAX_LENGTH)
+  }
+  if (name.length > ENTITY_NAME_MAX_LENGTH) {
     return `Names must be ${ENTITY_NAME_MAX_LENGTH} characters or fewer`;
-  if (name.includes('--')) return "Names can't contain two hyphens in a row";
-  if (name.endsWith('-')) return "Names can't end with a hyphen";
-  if (!/^[a-z0-9.-]+$/.test(name)) return 'Use lowercase letters, digits, hyphens, and dots only';
+  }
+  if (name.includes('--')) {
+    return "Names can't contain two hyphens in a row";
+  }
+  if (name.endsWith('-')) {
+    return "Names can't end with a hyphen";
+  }
+  if (!/^[a-z0-9.-]+$/.test(name)) {
+    return 'Use lowercase letters, digits, hyphens, and dots only';
+  }
   return undefined;
 }
 

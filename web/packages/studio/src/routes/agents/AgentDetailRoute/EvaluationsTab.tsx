@@ -39,8 +39,11 @@ export const EvaluationsTab: FC<EvaluationsTabProps> = ({ workspace, agentName, 
       setSearchParams(
         (previous) => {
           const params = new URLSearchParams(previous);
-          if (next === VIEW_EXPERIMENTS) params.set(VIEW_SEARCH_PARAM, next);
-          else params.delete(VIEW_SEARCH_PARAM);
+          if (next === VIEW_EXPERIMENTS) {
+            params.set(VIEW_SEARCH_PARAM, next);
+          } else {
+            params.delete(VIEW_SEARCH_PARAM);
+          }
           return params;
         },
         { replace: true }

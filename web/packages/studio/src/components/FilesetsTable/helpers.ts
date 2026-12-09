@@ -17,7 +17,9 @@ export function getStorageBackend(storage: StorageConfig | undefined): StorageBa
 }
 
 export function getStoragePath(storage: StorageConfig | undefined): string | null {
-  if (!storage) return null;
+  if (!storage) {
+    return null;
+  }
   const s = storage as {
     type?: string;
     path?: string;

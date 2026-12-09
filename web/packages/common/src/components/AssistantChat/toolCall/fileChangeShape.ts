@@ -46,7 +46,9 @@ export interface InferredFileChange {
 const getTrimmedString = (args: AssistantToolArgs, keys: readonly string[]): string | undefined => {
   for (const key of keys) {
     const value = args[key];
-    if (typeof value === 'string' && value.trim()) return value.trim();
+    if (typeof value === 'string' && value.trim()) {
+      return value.trim();
+    }
   }
   return undefined;
 };
@@ -73,7 +75,9 @@ export const inferFileChangeFromArgs = (
   }
 
   const path = getTrimmedString(args, FILE_PATH_ARG_KEYS);
-  if (!path) return undefined;
+  if (!path) {
+    return undefined;
+  }
 
   if (hasStringArg(args, OLD_STRING_ARG_KEYS) && hasStringArg(args, NEW_STRING_ARG_KEYS)) {
     return { kind: 'edit', path };

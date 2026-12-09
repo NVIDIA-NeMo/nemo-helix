@@ -25,7 +25,9 @@ const nonEmpty = (records: readonly unknown[]): DatasetInspection =>
  *  fields, and a file of scalars only fails once the job is running. */
 const inspectJsonText = (rawText: string): DatasetInspection => {
   const text = rawText.trim();
-  if (!text) return { error: 'File is empty' };
+  if (!text) {
+    return { error: 'File is empty' };
+  }
 
   let parsed: ParsedJsonRecords;
   try {
@@ -45,7 +47,9 @@ const isBlankLine = (cells: readonly string[]): boolean => cells.length === 1 &&
 
 // The evaluator reads CSV with pyarrow's defaults, which refuse both of these.
 const inspectCsvText = (text: string): DatasetInspection => {
-  if (!text.trim()) return { error: 'File is empty' };
+  if (!text.trim()) {
+    return { error: 'File is empty' };
+  }
 
   const [header, ...body] = parseCsvGrid(text);
   if ([header, ...body].some((cells) => cells.some((cell) => /[\r\n]/.test(cell)))) {

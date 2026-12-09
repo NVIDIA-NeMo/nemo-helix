@@ -27,7 +27,9 @@ export const isUnroutableHost = (url: string): boolean => {
 };
 
 export const resolveBrowserBaseUrl = (envValue: string | undefined): string => {
-  if (envValue && !isUnroutableHost(envValue)) return envValue;
+  if (envValue && !isUnroutableHost(envValue)) {
+    return envValue;
+  }
   return typeof window !== 'undefined' ? window.location.origin : '';
 };
 

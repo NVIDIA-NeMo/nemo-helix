@@ -75,7 +75,9 @@ const makeLogs = (count: number, options: LogOptions): HelixJobLog[] =>
 const useStreamedCount = (intervalMs: number) => {
   const [count, setCount] = useState(0);
   useEffect(() => {
-    if (intervalMs <= 0) return;
+    if (intervalMs <= 0) {
+      return;
+    }
     const timer = setInterval(() => setCount((prev) => prev + 1), intervalMs);
     return () => clearInterval(timer);
   }, [intervalMs]);
@@ -116,7 +118,9 @@ const PageWalkLogViewer: FC<StoryArgs> = ({ lineCount, ...args }) => {
     const timer = setInterval(() => {
       loaded = Math.min(lineCount, loaded + pageSize);
       setProgress({ loaded, total: lineCount });
-      if (loaded >= lineCount) clearInterval(timer);
+      if (loaded >= lineCount) {
+        clearInterval(timer);
+      }
     }, 400);
     return () => clearInterval(timer);
   }, [lineCount, pageSize]);
