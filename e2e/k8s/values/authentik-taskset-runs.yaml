@@ -77,4 +77,4 @@ nemo-helix:
         - entities
         - deployments
         - evals-taskset-runs
-        - builder-queue
+        - builder-settle
