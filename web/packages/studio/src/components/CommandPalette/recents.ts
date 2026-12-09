@@ -8,7 +8,7 @@ import { COMMAND_PALETTE_RECENTS_KEY_PREFIX } from '@studio/util/localStorage';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useLocation } from 'react-router';
 
-export const MAX_RECENTS = 8;
+export const MAX_RECENTS = 4;
 
 /**
  * A snapshot of something the user ran or visited. Snapshots outlive the command that made them
