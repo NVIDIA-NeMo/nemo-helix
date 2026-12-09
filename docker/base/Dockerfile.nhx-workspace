@@ -4,6 +4,30 @@
 
 # Workspace file bundle - used as a named context source for uv sync stages
 
+# Stamp only the nemo-helix project, not independently versioned workspace
+# packages. Changing its pyproject also invalidates uv's cached local wheel.
+ARG NHX_PYTHON_IMAGE=python:3.13.18-slim-trixie
+FROM --platform=$BUILDPLATFORM ${NHX_PYTHON_IMAGE} AS helix-metadata
+COPY packages/nemo_helix/pyproject.toml /stamp/pyproject.toml
+ARG BAKE_TAG
+ARG NHX_PACKAGE_VERSION
+RUN python - <<'PY'
+import os
+import re
+import tomllib
+from pathlib import Path
+
+explicit = os.environ.get("NHX_PACKAGE_VERSION")
+version = explicit or os.environ.get("BAKE_TAG", "")
+if re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version) and version != "0.0.0":
+    path = Path("/stamp/pyproject.toml")
+    text = path.read_text().replace("[tool.hatch.version]\n", f'[tool.hatch.version]\nfallback-version = "{version}"\n')
+    assert tomllib.loads(text)["tool"]["hatch"]["version"]["fallback-version"] == version
+    path.write_text(text)
+elif explicit:
+    raise ValueError(f"NHX_PACKAGE_VERSION must be a stable release version, got {explicit!r}")
+PY
+
 FROM scratch AS nhx-workspace
 COPY pyproject.toml uv.lock README.md ./
 COPY third_party/wheels/ third_party/wheels/
@@ -11,6 +35,7 @@ COPY docs/ docs/
 COPY openapi/ openapi/
 COPY skills/ skills/
 COPY packages/ packages/
+COPY --from=helix-metadata /stamp/pyproject.toml packages/nemo_helix/pyproject.toml
 COPY plugins/ plugins/
 COPY services/ services/
 COPY packages/nhx_platform/ entrypoint/
