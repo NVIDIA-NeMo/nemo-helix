@@ -29,6 +29,7 @@ from nhx.core.files.app.utils import warn_if_slow
 from nhx.core.files.exceptions import InvalidPathError, NotFoundError
 
 logger = logging.getLogger(__name__)
+_os_open = os.open
 
 
 def _revalidate_parent_dir(file_path: anyio.Path) -> None:
@@ -37,7 +38,7 @@ def _revalidate_parent_dir(file_path: anyio.Path) -> None:
     Best effort: if the parent cannot be opened, the retry that follows reports the miss.
     """
     with suppress(OSError):
-        os.close(os.open(os.fspath(file_path.parent), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)))
+        os.close(_os_open(os.fspath(file_path.parent), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)))
 
 
 async def _open_revalidating_on_miss(file_path: anyio.Path) -> None:
@@ -144,10 +145,10 @@ class LocalStorageImpl(StorageImpl):
         def _open_and_fstat() -> os.stat_result:
             flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
             try:
-                fd = os.open(file_path, flags)
+                fd = _os_open(file_path, flags)
             except FileNotFoundError:
                 _revalidate_parent_dir(file_path)
-                fd = os.open(file_path, flags)
+                fd = _os_open(file_path, flags)
             try:
                 return os.fstat(fd)
             finally:

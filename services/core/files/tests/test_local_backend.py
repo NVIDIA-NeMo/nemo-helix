@@ -195,7 +195,7 @@ async def test_get_file_revalidates_parent_and_retries_after_stale_miss(
             raise FileNotFoundError(errno.ENOENT, "stale negative lookup", name)
         return real_open(path, flags, *args, **kwargs)
 
-    monkeypatch.setattr(os, "open", stale_then_fresh_open)
+    monkeypatch.setattr(local_module, "_os_open", stale_then_fresh_open)
 
     file_info = await storage_impl.get_file("fresh.txt")
 
@@ -247,7 +247,7 @@ async def test_get_file_still_not_found_after_retry(
             raise FileNotFoundError(errno.ENOENT, "missing", name)
         return real_open(path, flags, *args, **kwargs)
 
-    monkeypatch.setattr(os, "open", always_missing_open)
+    monkeypatch.setattr(local_module, "_os_open", always_missing_open)
 
     with pytest.raises(NotFoundError, match="File not found"):
         await storage_impl.get_file("absent.txt")
