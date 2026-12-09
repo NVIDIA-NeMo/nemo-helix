@@ -29,9 +29,10 @@ from nemo_helix_plugin.client.errors import NemoHTTPError
 from nemo_helix_plugin.client.types import PLATFORM_DEFAULT_RETRY_POLICY
 from nemo_helix_plugin.config import Runtime
 from nemo_helix_plugin.jobs.client import JobsClient
-from nemo_helix_plugin.jobs.types import HelixJobStatus
+from nemo_helix_plugin.jobs.types import CreateHelixJobRequest, HelixJobStatus
 from nhx.core.files.app.backends.local import LocalStorageImpl
 from nhx.core.files.service import FilesService
+from nhx.core.jobs.app.test_helpers import TestConstants
 from nhx.core.jobs.config import DefaultExecutionProfileConfig
 from nhx.core.jobs.controllers.backends.config import get_default_executor_profiles_for_runtime
 from nhx.core.jobs.service import JobsService
@@ -136,7 +137,6 @@ def _execute_jobs(ctx: ClientContext) -> list[Any]:
     return [job for job in jobs if job.source == _EXECUTE_SOURCE]
 
 
-@pytest.mark.xfail(strict=True, reason="every retry of an unnamed submission still stores a new pending Job")
 def test_failed_unnamed_execute_submission_leaves_at_most_one_job(ctx: ClientContext) -> None:
     """An execute submission without a name, as ``nemo compass analyze`` sends it, reports the server error."""
     cli_client = AgentsClient.from_client(ctx.client.with_retry(PLATFORM_DEFAULT_RETRY_POLICY))
@@ -146,9 +146,34 @@ def test_failed_unnamed_execute_submission_leaves_at_most_one_job(ctx: ClientCon
         cli_client.create_execute_job(workspace="default", body=request)
 
     assert excinfo.value.status_code >= 500
+    assert "Files service" in excinfo.value.detail
     jobs = _execute_jobs(ctx)
     assert all(job.status == HelixJobStatus.CREATION_PENDING for job in jobs)
     assert len(jobs) <= 1, f"one failed submission left {len(jobs)} pending Jobs: {sorted(j.name for j in jobs)}"
+
+
+def test_failed_unnamed_jobs_create_leaves_at_most_one_job(ctx: ClientContext) -> None:
+    """A direct Jobs create without a name, as ``nemo jobs create`` sends it, is not resent after the Job is stored."""
+    cli_client = JobsClient.from_client(ctx.client.with_retry(PLATFORM_DEFAULT_RETRY_POLICY))
+    request = CreateHelixJobRequest.model_validate(
+        {
+            "source": "direct-submitter",
+            "spec": {},
+            "platform_spec": {
+                "steps": [
+                    {"name": "step", "executor": TestConstants.TEST_EXECUTOR.model_dump(mode="json"), "config": {}}
+                ]
+            },
+        }
+    )
+
+    with _unwritable_local_files(), pytest.raises(NemoHTTPError) as excinfo:
+        cli_client.create_job(workspace="default", body=request)
+
+    assert excinfo.value.status_code == 500
+    jobs = [job for job in JobsClient.from_client(ctx.client).list_jobs(workspace="default").items()]
+    assert [job.source for job in jobs] == ["direct-submitter"]
+    assert jobs[0].status == HelixJobStatus.CREATION_PENDING
 
 
 def test_separate_unnamed_execute_submissions_still_create_distinct_jobs(ctx: ClientContext) -> None:

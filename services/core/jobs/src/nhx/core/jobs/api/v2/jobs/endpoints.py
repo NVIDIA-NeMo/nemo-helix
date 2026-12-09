@@ -15,7 +15,7 @@ from fastapi.openapi.models import Example
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.api.response_policy import PolicyRoutes
 from nemo_helix_plugin.auth.access import AuthContextResponsePolicy
-from nemo_helix_plugin.client.errors import HTTPClientError
+from nemo_helix_plugin.client.errors import HTTPClientError, NemoHTTPError
 from nemo_helix_plugin.entities.base import ID_PATTERN
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.jobs.result_manager import download_from_result_info
@@ -70,6 +70,7 @@ from nhx.core.jobs.app.dispatcher import (
     JobOperationConflictError,
     JobOutputLocationError,
     JobSecretValidationError,
+    JobSetupFailedError,
     JobStatusUpdateSkippedError,
     JobStorageReclaimPendingError,
     PauseTTLLimitError,
@@ -265,6 +266,26 @@ def get_platform_jobs_steps_list_filter(request: Request) -> HelixJobStepsListFi
         ) from exc
 
 
+def _job_setup_failed(exc: JobSetupFailedError) -> HTTPException:
+    """A 500 that names the stored Job and tells every client not to send the create again.
+
+    The Job is already stored as ``creation_pending``, so a resend would store a second Job (or fail on the
+    taken name). ``x-should-retry: false`` stops the retry policies of the caller and of any service that
+    relays this reply.
+    """
+    cause = exc.__cause__
+    if isinstance(cause, NemoHTTPError):
+        reason = f"the Files service answered HTTP {cause.status_code}: {cause.detail}"
+    else:
+        reason = "an unexpected error occurred"
+    return HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail=f"{exc} Allocating its artifacts or starting it failed: {reason}. "
+        "The platform will clean up this Job; submit again to create a new one.",
+        headers={"x-should-retry": "false"},
+    )
+
+
 def validate_job_spec(
     job_spec: HelixJobSpec,
     execution_profiles: list[ExecutionProfileT],
@@ -418,6 +439,14 @@ async def create_job(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=_format_entity_validation_error(exc, resource="job"),
         ) from exc
+    except JobSetupFailedError as exc:
+        logger.error(
+            "Setup of stored job '%s' in workspace '%s' failed",
+            sanitize_for_log(exc.job_name),
+            sanitize_for_log(workspace),
+            exc_info=True,
+        )
+        raise _job_setup_failed(exc) from exc
 
 
 @router.get(

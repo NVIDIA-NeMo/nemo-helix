@@ -39,7 +39,8 @@ from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.api.parsed_filter import ParsedFilter, make_filter_dep
 from nemo_helix_plugin.authz import GENERATED_ROUTE_CALLERS, AuthzScope, path_rule
 from nemo_helix_plugin.client.client import AsyncNemoClient
-from nemo_helix_plugin.client.errors import NemoHTTPError
+from nemo_helix_plugin.client.errors import NemoHTTPError, NemoTransportError
+from nemo_helix_plugin.client.retry import body_was_sent
 from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.client_provider import get_async_nemo_client
 from nemo_helix_plugin.dependencies import (
@@ -161,6 +162,42 @@ _JOB_PERMISSION_DESCRIPTIONS: dict[str, str] = {
 # on typed definition updates; direct core Jobs updates remain a generic surface. The factory
 # strips this reserved field before validating or returning the plugin's public spec.
 _JOB_ROUTE_DISCRIMINATOR_SPEC_KEY = "_nemo_job_route"
+
+#: Retries for creating a job: a 5xx the Jobs service sent without ``x-should-retry: false`` came before it
+#: stored the job, so sending the create again is safe. A failure after the body may have arrived (a read timeout,
+#: a dropped connection) is not resent, since the Jobs service may have stored the job without answering.
+_JOB_CREATE_RETRY = RetryPolicy(
+    max_retries=2,
+    retryable_status_codes=(408, 429),
+    retry_all_server_errors=True,
+    respect_retry_decision_headers=True,
+    respect_retry_after_headers=True,
+    resend_after_body_sent=False,
+)
+
+_NO_RETRY_HEADERS = {"x-should-retry": "false"}
+
+
+def _job_may_exist_error(exc: NemoHTTPError | NemoTransportError) -> HTTPException | None:
+    """The reply for a failed Jobs create that may have stored the job, or None when resending it is safe.
+
+    The Jobs service marks a create that failed after storing the job with ``x-should-retry: false``; a lost reply
+    after the body was sent leaves the same doubt. Relaying either with ``x-should-retry: false`` stops the
+    submitter's own retries, each of which would otherwise store another job under a new generated name.
+    """
+    if isinstance(exc, NemoTransportError):
+        if not body_was_sent(exc.error):
+            return None
+        return HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="The Jobs service did not answer the create request, so the job may or may not exist. "
+            "List the jobs before submitting again.",
+            headers=_NO_RETRY_HEADERS,
+        )
+    if exc.status_code < 500 or exc.http_response.headers.get("x-should-retry") != "false":
+        return None
+    return HTTPException(status_code=exc.status_code, detail=exc.detail, headers=_NO_RETRY_HEADERS)
+
 
 JobConfigT = TypeVar("JobConfigT", bound=BaseModel)
 JobInputT = TypeVar("JobInputT", bound=BaseModel)
@@ -1451,8 +1488,15 @@ def job_route_factory(
             if request.output_location is not None:
                 create_fields["output_location"] = request.output_location
 
-            jobs = AsyncJobsClient.from_client(async_client)
-            job_resp = (await jobs.create_job(workspace=workspace, body=CreateHelixJobRequest(**create_fields))).data()
+            jobs = AsyncJobsClient.from_client(async_client).with_retry(_JOB_CREATE_RETRY)
+            try:
+                job_resp = (
+                    await jobs.create_job(workspace=workspace, body=CreateHelixJobRequest(**create_fields))
+                ).data()
+            except (NemoHTTPError, NemoTransportError) as exc:
+                if (reply := _job_may_exist_error(exc)) is not None:
+                    raise reply from exc
+                raise
             return from_response(job_resp)
 
         async def list_jobs(
