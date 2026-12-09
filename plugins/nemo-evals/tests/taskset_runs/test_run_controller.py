@@ -2334,7 +2334,7 @@ async def test_the_first_cycle_stores_a_snapshot_that_counts_its_grants(make_har
         "members": {"registered": 2, "image_ready": 2},
         "queued": 2,
         "task_jobs": {"created": 2},
-        "trial_counts": {"total": 4, "phases": {"pending": 4}, "rewarded": 0, "errors": {}},
+        "trial_counts": {"total": 4, "phases": {"pending": 4}, "rewarded": 0, "errors": {}, "completed": 0},
         "changed_at": "2026-10-15T12:00:30Z",  # the cycle's time
     }
     assert report.progress_writes == 1
