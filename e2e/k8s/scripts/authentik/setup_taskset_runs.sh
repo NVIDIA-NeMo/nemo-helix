@@ -7,11 +7,10 @@
 # auth-on-exchange-true row, and locally. Idempotent: rerun it to reapply the values after a code or image change.
 # How to run it locally, and what trips it up: e2e/k8s/authentik-taskset-runs.md.
 #
-#   1. contrib/auth/authentik/run.sh up k8s: the cluster (created, or reused), Authentik and the platform
+#   1. contrib/auth/authentik/run.sh up k8s: install Authentik and Helix with the taskset overlay
 #   2. with NHX_E2E_LOAD_IMAGES=1, load the step, builder and kaniko images from the local Docker into kind
 #   3. OpenSandbox, with sandboxes pulling task images from the builder's registry
-#   4. helm upgrade --reuse-values -f e2e/k8s/values/authentik-taskset-runs.yaml: evals, builder, controllers
-#   4b. the gateway's CA Secret in the build namespace, for the build steps' builder.stepConfig mount
+#   4. the gateway's public CA in the build namespace
 #   5. the node pulls from the in-cluster builder registry
 #   6. the gateway on https://127.0.0.1:18082, kept up
 #   7. nemo-setup becomes the platform admin and creates the builder's secrets in `system`; tokens last 3 h
@@ -41,13 +40,14 @@ password_file="${BUILDER_REGISTRY_PASSWORD_FILE:-${STATE_DIR}/builder-registry-p
 [[ -s "${password_file}" ]] || (umask 077; openssl rand -hex 16 | tr -d '\n' >"${password_file}")
 cd "${REPO_ROOT}"
 
-# 1. Cluster, Authentik and the platform. run.sh's helm upgrade drops step 4's values, so step 4 always reapplies them.
+# 1. Install Authentik and Helix. The build PVC binds when the first build pod starts.
+# Use the shared setup's rollout checks so Helm can complete before that pod exists.
 log "run.sh up k8s on ${CLUSTER} with $(image nhx-api)"
-helm repo add authentik https://charts.goauthentik.io --force-update >/dev/null
-helm dependency build k8s/helm >/dev/null
-helm dependency build contrib/auth/authentik/helm >/dev/null
 gateway_stop  # a previous setup's gateway holds the port run.sh checks
-NHX_AUTHENTIK_K8S_CLUSTER_NAME="${CLUSTER}" contrib/auth/authentik/run.sh up k8s --runtime kind --image "$(image nhx-api)"
+NHX_AUTHENTIK_K8S_CLUSTER_NAME="${CLUSTER}" contrib/auth/authentik/run.sh up k8s \
+    --runtime kind --image "$(image nhx-api)" --helm-skip-resource-wait \
+    --helm-values e2e/k8s/values/authentik-taskset-runs.yaml \
+    --helm-set-file "nemo-helix.builder.devRegistry.password=${password_file}"
 [[ -f "${KUBECONFIG}" ]] || die "run.sh wrote no kubeconfig at ${KUBECONFIG}"
 
 # 2. Local builds: the Job images by the tag the platform config names. CI pre-pulls them onto the node instead.
@@ -81,14 +81,7 @@ log "installing OpenSandbox"
 KUBE_NAMESPACE="${NAMESPACE}" BATCHSANDBOX_TEMPLATE=e2e/k8s/values/batchsandbox-kind-template.yaml \
     SANDBOX_PULL_SECRET=builder-registry-pull e2e/k8s/scripts/install_opensandbox_minikube.sh
 
-# 4. Evals, builder and taskset runs. No --wait: a hook can hold it for its whole timeout with every pod ready.
-log "helm upgrade with e2e/k8s/values/authentik-taskset-runs.yaml"
-helm -n "${NAMESPACE}" upgrade "${RELEASE}" contrib/auth/authentik/helm --reuse-values \
-    -f e2e/k8s/values/authentik-taskset-runs.yaml \
-    --set-file nemo-helix.builder.devRegistry.password="${password_file}" >/dev/null
-
-# 4b. The build steps trust the gateway's self-signed CA: step 4's values mount it (builder.stepConfig) from a copy of
-# the CA Secret in the build namespace, which this step makes. Then wait for the rollout the values started.
+# 4. Copy only the public CA files into the Builder namespace so build workloads can reach the gateway.
 log "copying the gateway CA into the build namespace"
 config="$(kubectl -n "${NAMESPACE}" get configmap nemo-helix-config -o jsonpath='{.data.config\.yaml}')"
 builds_namespace="$(uv run --frozen python -c '
@@ -121,10 +114,7 @@ for service in evals builder; do
     [[ "${status}" == *"\"${service}\""* ]] || die "${service} is not running: ${status}"
 done
 
-# 7. The platform admin (no demo user has auth.admin_email) and the builder's push secrets in `system`.
-authentik_admin set-email nemo-setup "${PLATFORM_ADMIN_EMAIL}"
-# One token outlasts both tests (up to 84 min within their budgets), not Authentik's 1 h default. Set here, after both
-# blueprint applies (run.sh's and the helm upgrade's), not in the shared demo blueprint, whose reapply keeps it.
+# 7. The setup identity provisions Builder's system secrets. Set its token lifetime after Helm applies the blueprint.
 authentik_admin token-validity nemo-helix hours=3
 key="${STATE_DIR}/builder-signing-key.pem"
 [[ -s "${key}" ]] || (umask 077; openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out "${key}")

@@ -39,16 +39,10 @@ Related helpers outside this folder:
    cd "${REPO_ROOT}"
 
    # Cluster, Authentik and the platform.
-   helm repo add authentik https://charts.goauthentik.io --force-update >/dev/null
-   helm dependency build k8s/helm >/dev/null
-   helm dependency build contrib/auth/authentik/helm >/dev/null
    gateway_stop  # an earlier gateway holds the port run.sh checks
-   NHX_AUTHENTIK_K8S_CLUSTER_NAME="${CLUSTER}" contrib/auth/authentik/run.sh up k8s --runtime kind --image "<nhx-api image>"
-
-   # Your layer. run.sh's upgrade drops earlier values, so always reapply them with --reuse-values.
-   helm -n "${NAMESPACE}" upgrade "${RELEASE}" contrib/auth/authentik/helm --reuse-values \
-       -f e2e/k8s/values/authentik-<feature>.yaml
-   kubectl -n "${NAMESPACE}" rollout status deploy/nemo-helix-api --timeout=10m
+   NHX_AUTHENTIK_K8S_CLUSTER_NAME="${CLUSTER}" contrib/auth/authentik/run.sh up k8s \
+       --runtime kind --image "<nhx-api image>" \
+       --helm-values "e2e/k8s/values/authentik-<feature>.yaml"
 
    gateway_keepalive  # https://127.0.0.1:18082, restarted when the port-forward drops
    ```
@@ -65,8 +59,8 @@ Related helpers outside this folder:
 ### Users
 
 - `nemo-user`: a non-admin editor, the usual submitter.
-- `nemo-setup`: the demo's setup user. To make it the platform admin, which writes to the `system` workspace needs,
-  run `authentik_admin set-email nemo-setup "${PLATFORM_ADMIN_EMAIL}"`.
+- `nemo-setup`: the demo's setup user. The taskset test overlay grants its signed subject the platform admin role
+  so it can provision builder secrets in `system`.
 
 ### Settings
 
@@ -80,7 +74,7 @@ Related helpers outside this folder:
   use the platform chart with `e2e/k8s/values/auth-overlay.yaml`, `allow_unsigned_jwt` and `unsigned_user_token.sh`,
   as the nightly's `auth-on-exchange-false` row does.
 - **Tokens last 1 hour by default.** That's Authentik's default for the `nemo-helix` client. For longer, have your
-  setup run `authentik_admin token-validity nemo-helix hours=3` after its helm upgrade, as `setup_taskset_runs.sh`
+  setup run `authentik_admin token-validity nemo-helix hours=3` after Helm applies the blueprint, as `setup_taskset_runs.sh`
   does. Keep it out of the shared demo blueprint, which the other demos and the auth-idp tests use.
 - **Use one checkout per cluster.** `run.sh` keeps the cluster's secrets in that checkout's git-ignored
   `contrib/auth/authentik/.generated/`. The taskset guide's
