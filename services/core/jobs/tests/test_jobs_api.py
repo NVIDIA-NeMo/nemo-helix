@@ -45,6 +45,7 @@ from nhx.core.jobs.app.dispatcher import (
     JobHasNoAttemptError,
     JobOutputLocationError,
     JobSecretValidationError,
+    JobSetupFailedError,
     JobStatusUpdateSkippedError,
     StateTransitionConflictError,
 )
@@ -680,6 +681,46 @@ async def test_create_job_missing_output_location_returns_422(
 
     assert response.status_code == 422
     assert "ghost" in response.json()["detail"]
+
+
+def _raise_setup_failed(cause: Exception) -> JobSetupFailedError:
+    try:
+        raise JobSetupFailedError("eval-job", "default") from cause
+    except JobSetupFailedError as exc:
+        return exc
+
+
+@pytest.mark.asyncio
+async def test_create_job_setup_failure_returns_500_that_must_not_be_retried(
+    test_client: AsyncClient,
+    mock_dispatcher: JobDispatcher,
+):
+    """A failure after the Job was stored tells clients not to resend, and hides the raw exception."""
+    err = _raise_setup_failed(RuntimeError("Local storage path /vol/files is not writable."))
+    with patch.object(mock_dispatcher, "create_job", new=AsyncMock(side_effect=err)):
+        response = await test_client.post(
+            "/apis/jobs/v2/workspaces/default/jobs",
+            json={
+                "source": "test-source",
+                "spec": {},
+                "platform_spec": {
+                    "steps": [
+                        {
+                            "name": "valid-step",
+                            "executor": TestConstants.TEST_EXECUTOR.model_dump(mode="json"),
+                            "config": {},
+                        }
+                    ]
+                },
+            },
+        )
+
+    assert response.status_code == 500
+    assert response.headers["x-should-retry"] == "false"
+    detail = response.json()["detail"]
+    assert "Job 'eval-job'" in detail
+    assert "an unexpected error occurred" in detail
+    assert "/vol/files" not in detail
 
 
 def test_create_job_conflict_does_not_classify_generic_message():
