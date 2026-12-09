@@ -11,16 +11,19 @@ import type {
   ModelDownloadFrame,
   PreviewDatasetFrame,
   PreviewRequest,
+  ProgressFrame,
   TraceDatasetFrame,
 } from '@nemo/sdk/generated/anonymizer/schema';
 import { LogFrameLevel } from '@nemo/sdk/generated/anonymizer/schema/LogFrameLevel';
 import { ModelDownloadFrameStatus } from '@nemo/sdk/generated/anonymizer/schema/ModelDownloadFrameStatus';
+import { ProgressFrameEvent } from '@nemo/sdk/generated/anonymizer/schema/ProgressFrameEvent';
 import { asRecord } from '@studio/util/guards';
 import { readLineDelimitedStream } from '@studio/util/lineStream';
 
 export type PreviewFrame =
   | LogFrame
   | ModelDownloadFrame
+  | ProgressFrame
   | PreviewDatasetFrame
   | TraceDatasetFrame
   | FailedRecordsFrame
@@ -30,6 +33,12 @@ export type PreviewFrame =
 
 const LOG_LEVELS: readonly string[] = Object.values(LogFrameLevel);
 const DOWNLOAD_STATUSES: readonly string[] = Object.values(ModelDownloadFrameStatus);
+const PROGRESS_EVENTS: readonly string[] = Object.values(ProgressFrameEvent);
+
+const optionalString = (value: unknown): string | undefined =>
+  typeof value === 'string' ? value : undefined;
+
+const countOrZero = (value: unknown): number => (typeof value === 'number' ? value : 0);
 
 const asRecordList = (value: unknown): Record<string, unknown>[] =>
   Array.isArray(value)
@@ -72,6 +81,21 @@ export const parsePreviewFrame = (line: string): PreviewFrame | undefined => {
       return {
         kind,
         status: status as ModelDownloadFrame['status'],
+        message: typeof message === 'string' ? message : '',
+      };
+    }
+    case 'progress': {
+      const { event, message } = frame;
+      if (!PROGRESS_EVENTS.includes(String(event))) {
+        return undefined;
+      }
+      return {
+        kind,
+        event: event as ProgressFrame['event'],
+        stage: optionalString(frame.stage),
+        model: optionalString(frame.model),
+        elapsed_seconds: countOrZero(frame.elapsed_seconds),
+        model_calls_completed: countOrZero(frame.model_calls_completed),
         message: typeof message === 'string' ? message : '',
       };
     }
