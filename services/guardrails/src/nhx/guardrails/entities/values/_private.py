@@ -881,7 +881,8 @@ class JailbreakDetectionConfig(Value):
         """Migrate deprecated nim_url/nim_port fields to nim_base_url format."""
         if self.nim_url and not self.nim_base_url:
             port = self.nim_port or 8000
-            self.nim_base_url = f"http://{self.nim_url}:{port}/v1"
+            host = f"[{self.nim_url}]" if ":" in self.nim_url and not self.nim_url.startswith("[") else self.nim_url
+            self.nim_base_url = f"http://{host}:{port}/v1"
         return self
 
     @model_validator(mode="after")
