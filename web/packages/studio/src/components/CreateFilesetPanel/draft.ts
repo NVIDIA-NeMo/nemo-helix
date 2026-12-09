@@ -137,8 +137,13 @@ function reduceDraft(tab: TabId, draft: Draft, action: PanelAction): Draft {
       return draft.nameTouched ? { ...draft, nameShown: true } : draft;
     case 'description-changed':
       return { ...draft, description: action.value, descriptionTouched: true };
-    case 'value-changed':
-      return { ...draft, values: { ...draft.values, [action.key]: action.value } };
+    case 'value-changed': {
+      const next = { ...draft, values: { ...draft.values, [action.key]: action.value } };
+      // A filled-in description came from the default hub, so a different endpoint drops it.
+      return action.key === 'endpoint' && !draft.descriptionTouched
+        ? { ...next, description: '' }
+        : next;
+    }
     case 'files-picked':
       return inferFromFiles({ ...draft, looseFiles: action.entries });
     case 'folder-picked':

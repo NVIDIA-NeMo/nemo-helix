@@ -41,6 +41,7 @@ import {
   visibleErrors,
 } from '@studio/components/CreateFilesetPanel/validateDraft';
 import { useFilesetNameStatus } from '@studio/components/filesets/hooks/useFilesetNameStatus';
+import { HF_DEFAULT_ENDPOINT } from '@studio/util/storageConfigFromUrl';
 import { useEffect, useReducer } from 'react';
 
 export interface CreateFilesetPanelProps {
@@ -68,11 +69,16 @@ export function CreateFilesetPanel({
 
   const hfSource = state.drafts.huggingface.source;
   const hfParsed = parseSource('huggingface', hfSource);
+  // The card is read from the public hub, so it only describes a source on the default endpoint.
+  const hfEndpoint = state.drafts.huggingface.values.endpoint?.trim().replace(/\/+$/, '');
+  const onDefaultHub = !hfEndpoint || hfEndpoint === HF_DEFAULT_ENDPOINT;
   const { data: hfDescription } = useHuggingFaceDescription(
-    open && hfParsed.status === 'ok' && 'repo_id' in hfParsed.fields ? hfParsed.fields : undefined
+    open && onDefaultHub && hfParsed.status === 'ok' && 'repo_id' in hfParsed.fields
+      ? hfParsed.fields
+      : undefined
   );
   useEffect(() => {
-    if (hfDescription) {
+    if (hfDescription && onDefaultHub) {
       dispatch({
         type: 'description-inferred',
         tab: 'huggingface',
@@ -80,7 +86,7 @@ export function CreateFilesetPanel({
         value: hfDescription,
       });
     }
-  }, [hfDescription, hfSource]);
+  }, [hfDescription, hfSource, onDefaultHub]);
 
   const secrets = useWorkspaceSecrets(workspace, open);
   const { submit, isPending } = useCreateFilesetFromDraft(workspace, open, purpose);
