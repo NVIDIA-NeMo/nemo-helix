@@ -61,6 +61,11 @@ class SessionNotFoundError(Exception):
         self.session_id = session_id
 
 
+class SessionInEvaluationError(Exception):
+    def __init__(self, workspace: str, session_id: str) -> None:
+        super().__init__(f"Session {workspace}/{session_id} is associated with an evaluation and cannot be deleted")
+
+
 class AnnotationNotFoundError(Exception):
     def __init__(self, workspace: str, annotation_id: str) -> None:
         super().__init__(f"Annotation {workspace}/{annotation_id} not found")
@@ -190,6 +195,19 @@ class IntakeSpansService:
         if session is None:
             raise SessionNotFoundError(workspace, session_id)
         return session
+
+    async def delete_session(self, *, workspace: str, session_id: str) -> None:
+        session = await self._sessions.get_session(workspace=workspace, session_id=session_id)
+        if session is None and not await self._sessions.has_live_trace_index(
+            workspace=workspace, session_id=session_id
+        ):
+            raise SessionNotFoundError(workspace, session_id)
+        evaluation_names = await self._sessions.get_evaluation_names(
+            workspace=workspace, session_id=session_id, include_deleted=session is None
+        )
+        if evaluation_names:
+            raise SessionInEvaluationError(workspace, session_id)
+        await self._sessions.delete_session(workspace=workspace, session_id=session_id)
 
     async def create_evaluator_result(self, result: EvaluatorResult) -> EvaluatorResult:
         """Persist one evaluator_result. Loose target — no span existence check."""
