@@ -70,35 +70,32 @@ async def _roll_back(job_id: str, attempt_id: str, rollback: Rollback, timeout_s
         return ()
 
 
-async def _destroy_creates_in_flight(job_id: str, timeout_s: float) -> list[str]:
-    """Roll back each of the job's open creates until it has destroyed something, the create returned, or time ran out."""
-    pending = {attempt: rollback for attempt, (job, rollback) in dict(_CREATES_IN_FLIGHT).items() if job == job_id}
-    removed: list[str] = []
+async def _poll_rollback(job_id: str, attempt_id: str, rollback: Rollback, deadline: float) -> tuple[str, ...]:
+    """Roll back one open create until it has destroyed something, the create returned, or ``deadline`` passed."""
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout_s
-    while True:
-        for attempt_id in [attempt for attempt in pending if attempt not in _CREATES_IN_FLIGHT]:
-            del pending[attempt_id]
+    while attempt_id in _CREATES_IN_FLIGHT:
         remaining = deadline - loop.time()
-        if not pending:
-            return removed
         if remaining <= 0:
             LOGGER.warning(
-                "sandbox create(s) %s for job %s still in flight when the reap gave up; the server may yet make them",
-                ", ".join(pending),
+                "sandbox create %s for job %s still in flight when the reap gave up; the server may yet make it",
+                attempt_id,
                 job_id,
             )
-            return removed
-        attempts = list(pending.items())
-        results = await asyncio.gather(
-            *(_roll_back(job_id, attempt_id, rollback, remaining) for attempt_id, rollback in attempts)
-        )
-        for (attempt_id, _), destroyed in zip(attempts, results, strict=True):
-            if destroyed:
-                removed.extend(destroyed)
-                del pending[attempt_id]
-        if pending:
-            await asyncio.sleep(max(0.0, min(SETTLE_POLL_S, deadline - loop.time())))
+            return ()
+        if destroyed := await _roll_back(job_id, attempt_id, rollback, remaining):
+            return destroyed
+        await asyncio.sleep(max(0.0, min(SETTLE_POLL_S, deadline - loop.time())))
+    return ()
+
+
+async def _destroy_creates_in_flight(job_id: str, timeout_s: float) -> list[str]:
+    """Roll back each of the job's open creates, each polled on its own so a slow one holds up no other."""
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    attempts = [(attempt, rollback) for attempt, (job, rollback) in dict(_CREATES_IN_FLIGHT).items() if job == job_id]
+    results = await asyncio.gather(
+        *(_poll_rollback(job_id, attempt_id, rollback, deadline) for attempt_id, rollback in attempts)
+    )
+    return [sandbox_id for destroyed in results for sandbox_id in destroyed]
 
 
 class _InlineExecutor(concurrent.futures.ThreadPoolExecutor):

@@ -416,3 +416,17 @@ def test_a_hung_rollback_does_not_starve_another_create(fake_job_sweep: _FakeHos
         removed = reap_job_sandboxes("eval-1", host_provider="opensandbox", timeout_s=1)
 
     assert removed == ("gym-host-late", "gym-host-1")
+
+
+def test_a_hung_rollback_does_not_stop_another_create_being_polled_again(fake_job_sweep: _FakeHostProvider) -> None:
+    async def _hangs() -> tuple[str, ...]:
+        await asyncio.sleep(60)
+        return ()
+
+    with (
+        create_in_flight("eval-1", "attempt-hung", _hangs),
+        create_in_flight("eval-1", "attempt-late", _ServerStillCreating(appears_on_call=3)),
+    ):
+        removed = reap_job_sandboxes("eval-1", host_provider="opensandbox", timeout_s=1)
+
+    assert removed == ("gym-host-late", "gym-host-1")
