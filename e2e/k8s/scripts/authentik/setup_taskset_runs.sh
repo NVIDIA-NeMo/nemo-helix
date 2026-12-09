@@ -11,7 +11,7 @@
 #   2. with NHX_E2E_LOAD_IMAGES=1, load the step, builder and kaniko images from the local Docker into kind
 #   3. OpenSandbox, with sandboxes pulling task images from the builder's registry
 #   4. helm upgrade --reuse-values -f e2e/k8s/values/authentik-taskset-runs.yaml: evals, builder, controllers
-#   4b. the builder's build-* profiles trust the gateway's CA
+#   4b. the gateway's CA Secret in the build namespace, for the build steps' builder.stepConfig mount
 #   5. the node pulls from the in-cluster builder registry
 #   6. the gateway on https://127.0.0.1:18082, kept up
 #   7. nemo-setup becomes the platform admin and creates the builder's secrets in `system`; tokens last 3 h
@@ -87,10 +87,9 @@ helm -n "${NAMESPACE}" upgrade "${RELEASE}" contrib/auth/authentik/helm --reuse-
     -f e2e/k8s/values/authentik-taskset-runs.yaml \
     --set-file nemo-helix.builder.devRegistry.password="${password_file}" >/dev/null
 
-# 4b. The builder's steps trust the gateway's self-signed CA. The chart renders the build-* profiles without it, so
-# their launcher fails "x509: certificate signed by unknown authority". Give them the workload profile's CA env and
-# mount, from a copy of the CA secret in the build namespace. A helm upgrade drops it; this step reapplies it.
-log "mounting the gateway CA on the build-* profiles"
+# 4b. The build steps trust the gateway's self-signed CA: step 4's values mount it (builder.stepConfig) from a copy of
+# the CA Secret in the build namespace, which this step makes. Then wait for the rollout the values started.
+log "copying the gateway CA into the build namespace"
 config="$(kubectl -n "${NAMESPACE}" get configmap nemo-helix-config -o jsonpath='{.data.config\.yaml}')"
 builds_namespace="$(uv run --frozen python -c '
 import sys, yaml
@@ -109,40 +108,6 @@ print(json.dumps({
 }))
 ' | kubectl -n "${builds_namespace}" apply --server-side --force-conflicts --field-manager=authentik-e2e -f - >/dev/null
 # Server-side: client-side apply keeps a copy in an annotation, and the bundle's public roots overflow its 256 KiB.
-uv run --frozen python -c '
-import sys, yaml
-config = yaml.safe_load(sys.stdin)
-ca_dir = "/etc/nhx/workload-token-ca"
-
-
-def with_entry(entries, entry):
-    """``entries`` with ``entry`` added, or replacing the one of the same name; the others are kept."""
-    return [item for item in entries or [] if item.get("name") != entry["name"]] + [entry]
-
-
-for executor in config["jobs"]["executors"]:
-    if not str(executor.get("profile", "")).startswith("build-"):
-        continue
-    step = executor.setdefault("config", {})
-    step.setdefault("env", {}).update({
-        "NHX_CLIENT_SSL_CERT_FILE": f"{ca_dir}/ca.crt",
-        "SSL_CERT_FILE": f"{ca_dir}/ca-bundle.crt",
-        "REQUESTS_CA_BUNDLE": f"{ca_dir}/ca-bundle.crt",
-    })
-    storage = step.setdefault("storage", {})
-    # Mounts the chart already gives build steps, such as a registry CA, stay.
-    storage["additional_volumes"] = with_entry(storage.get("additional_volumes"), {
-        "name": "workload-token-tls-ca",
-        "secret": {"secret_name": "nemo-helix-envoy-tls",
-                   "items": [{"key": "ca.crt", "path": "ca.crt"}, {"key": "ca-bundle.crt", "path": "ca-bundle.crt"}]},
-    })
-    storage["additional_volume_mounts"] = with_entry(
-        storage.get("additional_volume_mounts"), {"name": "workload-token-tls-ca", "mount_path": ca_dir, "read_only": True}
-    )
-print(yaml.safe_dump(config, sort_keys=False), end="")
-' <<<"${config}" | kubectl -n "${NAMESPACE}" create configmap nemo-helix-config --from-file=config.yaml=/dev/stdin \
-    --dry-run=client -o yaml | kubectl -n "${NAMESPACE}" apply --server-side --force-conflicts --field-manager=helm -f - >/dev/null
-kubectl -n "${NAMESPACE}" rollout restart deploy/nemo-helix-api deploy/nemo-helix-core-controller >/dev/null
 kubectl -n "${NAMESPACE}" rollout status deploy/nemo-helix-api --timeout=10m
 kubectl -n "${NAMESPACE}" rollout status deploy/nemo-helix-core-controller --timeout=5m
 

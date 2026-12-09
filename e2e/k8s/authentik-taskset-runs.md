@@ -110,7 +110,8 @@ The evidence JSON in `E2E_SERVICES_LOG_DIR` records each step. These are the out
   because the build stays "building" until `JOB_GRACE` (2 min) runs out and `runs submit` times out without the
   cause. The evidence's `job_pods` shows who each pod ran as.
 - `[image-build] … x509: certificate signed by unknown authority` in a `builder-…` Job's log means the build-*
-  profiles lack the gateway CA: rerun the setup, whose step 4b adds it. A `helm upgrade` on its own drops it.
+  profiles lack the gateway CA: rerun the setup. Its values mount the CA (`builder.stepConfig`) from the copy of the
+  CA Secret that step 4b makes in the build namespace.
 - `[identity] …` means the run didn't exercise the row's Job identity: discovery disagrees with
   `NHX_E2E_WORKLOAD_TOKEN_EXCHANGE`, or a Job pod ran as another ServiceAccount, without the workload token with
   exchange on, or with it with exchange off.
