@@ -38,6 +38,7 @@ const findOrCreateDefault = async (
       {
         name,
         description: `Runs of ${bareName(agent)}`,
+        type: 'agent',
         metadata: { [DEFAULT_EXPERIMENT_AGENT_KEY]: bareName(agent) },
       },
       signal
