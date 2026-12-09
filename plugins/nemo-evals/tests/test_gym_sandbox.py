@@ -42,6 +42,7 @@ from nemo_evals.jobs.gym_sandbox import (
     rollout_parallelism,
     serve_config,
 )
+from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
 from nemo_helix_plugin.jobs.execution_profiles import (
     KubernetesJobExecutionProfile,
     KubernetesJobExecutionProfileConfig,
@@ -1283,7 +1284,8 @@ def test_a_job_that_does_not_ask_for_docker_keeps_the_plain_gym_host() -> None:
 
 
 def test_a_docker_job_is_refused_on_a_deployment_without_a_docker_profile() -> None:
-    with pytest.raises(SandboxUnavailableError, match="sandbox_docker_profile"):
+    # The Jobs API turns HelixJobCompilationError into a 422; anything else surfaces as a 500.
+    with pytest.raises(HelixJobCompilationError, match="sandbox_docker_profile"):
         resolve_sandbox_plan(capable_config(), target(docker=True))
 
 
