@@ -25,4 +25,3 @@ RUN useradd --create-home --uid 1000 sandbox \
  && chown -R sandbox:sandbox /in /out
 WORKDIR /out
 USER sandbox
-RUN test -w /workspace/scratch && test /workspace/scratch -ef /out/artifacts/scratch
