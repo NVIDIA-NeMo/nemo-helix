@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { formatEvaluatorScore } from '@nemo/common/src/utils/formatters';
 import { Star } from '@nemo/icons/icons';
 import { useListEvaluations } from '@nemo/sdk/generated/platform/evaluations';
@@ -19,7 +20,7 @@ import { Metric } from '@studio/routes/ExperimentRoute/Metric';
 import { UpdatedAt } from '@studio/routes/ExperimentRoute/UpdatedAt';
 import { getExperimentDetailRoute } from '@studio/routes/utils';
 import { type FC, useMemo } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { useNavigate } from 'react-router';
 
 interface ExperimentCardProps {
   group: ExperimentResponse;

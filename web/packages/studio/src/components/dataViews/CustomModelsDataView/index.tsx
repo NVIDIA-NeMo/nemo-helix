@@ -12,6 +12,7 @@ import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfi
 import { DisabledReasonTooltip } from '@nemo/common/src/components/DisabledReasonTooltip';
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import {
   type QuickActionItem,
   QuickActionsMenuRoot,
@@ -58,7 +59,7 @@ import {
 } from '@studio/routes/utils';
 import { keepPreviousData } from '@tanstack/react-query';
 import { type ComponentProps, type FC, useCallback, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { useNavigate } from 'react-router';
 
 type SearchQuery = Record<string, unknown>;
 

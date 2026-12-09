@@ -9,6 +9,7 @@ import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfi
 import { ElapsedTime } from '@nemo/common/src/components/ElapsedTime';
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { getDataViewEmptyStateVariant } from '@nemo/common/src/components/EntityEmptyState/getDataViewEmptyStateVariant';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
@@ -41,7 +42,7 @@ import {
 } from '@studio/routes/utils';
 import { useQueryClient } from '@tanstack/react-query';
 import { type ComponentProps, type FC, useCallback, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { useNavigate } from 'react-router';
 
 interface AgentEvalTableRow {
   id: string;

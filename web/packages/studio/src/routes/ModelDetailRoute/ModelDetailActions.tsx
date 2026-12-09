@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import type { Adapter, ModelEntity } from '@nemo/sdk/generated/platform/schema';
 import { Button } from '@nvidia/foundations-react-core';
 import type { ModelLineage } from '@studio/hooks/useModelLineage';
@@ -9,7 +10,6 @@ import { DeploymentActions } from '@studio/routes/ModelDetailRoute/DeploymentTab
 import { DetailsActions } from '@studio/routes/ModelDetailRoute/DetailsTab/DetailsActions';
 import { getFilesetRoute, getWorkspaceCustomizationJobDetailsRoute } from '@studio/routes/utils';
 import type { FC } from 'react';
-import { Link } from 'react-router';
 
 export interface ModelDetailActionsProps {
   selectedTab: ModelDetailTab;

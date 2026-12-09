@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { Banner, Button, Flex, Modal, Stack, Text } from '@nvidia/foundations-react-core';
 import type { TemplateFilesetConflict } from '@studio/components/CreateCustomizationStart/templatePreflight';
 import { getFilesetRoute } from '@studio/routes/utils';
 import { type FC, useState } from 'react';
-import { Link } from 'react-router';
 
 interface Props {
   conflict: TemplateFilesetConflict;

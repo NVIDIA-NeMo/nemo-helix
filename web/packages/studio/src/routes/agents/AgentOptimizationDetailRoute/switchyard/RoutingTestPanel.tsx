@@ -3,6 +3,7 @@
 
 import type { AssistantMessageCompletion } from '@nemo/common/src/components/AssistantChat/types';
 import { ParamsDropdown } from '@nemo/common/src/components/ModelSelectV2/ParamsDropdown';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { ChatMulti } from '@nemo/icons/icons';
 import { useModelsListProviders } from '@nemo/sdk/generated/platform/model-providers';
 import {
@@ -43,7 +44,6 @@ import {
 } from '@studio/routes/agents/AgentOptimizationDetailRoute/switchyard/switchyardResults';
 import { getVirtualModelDetailRoute } from '@studio/routes/utils';
 import { type FC, useCallback, useMemo, useState } from 'react';
-import { Link } from 'react-router';
 
 const PARAM_METADATA = chatParamMetadataWithMaxTokens(1024);
 

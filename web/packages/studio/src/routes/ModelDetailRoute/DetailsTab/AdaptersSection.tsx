@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { formatAbsoluteTimestamp } from '@nemo/common/src/components/RelativeTime/util';
 import { formatFinetuningType } from '@nemo/common/src/utils/formatters';
 import type { Adapter } from '@nemo/sdk/generated/platform/schema';
@@ -8,7 +9,6 @@ import { Badge, Card, Flex, Grid, Stack, Text } from '@nvidia/foundations-react-
 import { DetailSection } from '@studio/routes/ModelDetailRoute/DetailsTab/layout/DetailSection';
 import { getModelDetailRoute } from '@studio/routes/utils';
 import type { FC, ReactNode } from 'react';
-import { Link } from 'react-router';
 
 export interface AdaptersSectionProps {
   workspace: string;
