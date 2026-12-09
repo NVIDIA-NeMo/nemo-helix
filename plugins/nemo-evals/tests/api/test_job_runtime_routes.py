@@ -242,6 +242,11 @@ async def test_slow_reads_before_a_revision_read_that_hangs_count_toward_the_lay
     assert response.json()["revision"] == f"the task revision wasn't read within {budget:g} s of the request"
 
 
+def test_the_layer_load_deadline_is_below_the_gateways_default_route_timeout() -> None:
+    """Envoy's default route timeout is 15 s; past it the gateway's 504 replaces the layer's failure reason."""
+    assert job_runtime_routes.LAYER_LOAD_SECONDS < 15.0
+
+
 @_KINDS
 async def test_an_admitted_job_whose_record_is_missing_gets_404(job_runtime, store_task, kind) -> None:
     digest = await store_task(config={})

@@ -75,10 +75,12 @@ _CALLERS = [CallerKind.PRINCIPAL, CallerKind.SERVICE_PRINCIPAL]
 # A refused write stays refused: the Job's client must not resend it.
 _NO_RETRY = {"x-should-retry": "false"}
 
-#: How long loading a layer may take, from the request's arrival to the revision read's end, retries included. Below the
-#: Job client's 60 s read timeout, so a revision read that hangs, even after slow task and layer reads, still answers
-#: the Job, with the layer to fail, before the Job gives up on the request.
-LAYER_LOAD_SECONDS = 45.0
+#: How long loading a layer may take, from the request's arrival to the revision read's end, retries included. Below
+#: both limits on the Job's request, so a revision read that hangs, even after slow task and layer reads, still answers
+#: the Job, with the layer to fail:
+#: - the gateway's route timeout (Envoy's 15 s default) -> a 504 reaches the Job instead of the reason
+#: - the Job client's 60 s read timeout -> the Job gives up on the request
+LAYER_LOAD_SECONDS = 10.0
 
 
 @router.get(JOB_BUILD_PATH, include_in_schema=False)
