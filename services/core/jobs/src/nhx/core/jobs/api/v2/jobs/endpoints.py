@@ -281,7 +281,8 @@ def _job_setup_failed(exc: JobSetupFailedError) -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         detail=f"{exc} Allocating its artifacts or starting it failed: {reason}. "
-        "The platform will clean up this Job; submit again to create a new one.",
+        "Check this Job's status before submitting again: the platform cleans it up if it is still "
+        "creation_pending.",
         headers={"x-should-retry": "false"},
     )
 
