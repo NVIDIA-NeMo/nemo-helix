@@ -48,8 +48,8 @@ export const PANEL_COPY: Record<PanelPurpose, PanelCopy> = {
     heading: 'New Model Fileset',
     submit: 'Create Model Fileset',
     urlPlaceholders: {
-      huggingface: 'https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct',
-      ngc: 'https://catalog.ngc.nvidia.com/orgs/nvidia/teams/nemo/models/llama-3_1-8b-instruct',
+      huggingface: 'https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16',
+      ngc: 'https://catalog.ngc.nvidia.com/orgs/nvidia/teams/nemo/models/nemotron-h-47b-base-8k',
       github: 'https://github.com/owner/model-repo',
       s3: 's3://my-bucket/path/to/model',
     },
