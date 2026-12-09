@@ -149,3 +149,42 @@ Some older S3-compatible systems may require `signature_version: s3` instead of 
 | `endpoint_url` | string | - | Custom S3 endpoint for S3-compatible storage |
 | `use_sdk_auth` | boolean | - | Use boto3 credential chain for authentication |
 | `signature_version` | string | `s3v4` | AWS signature version (`s3v4` or `s3` for legacy systems) |
+
+## Monitor retained Files bytes
+
+The Files inventory reports the logical size of platform-managed filesets on local or S3 storage,
+including managed Job artifacts and stored Job logs.
+
+Set `platformConfig.files.retained_bytes_mode` in your Helm values.
+
+| Mode | Behavior |
+| --- | --- |
+| `off` (default) | Disables background inventory. |
+| `aggregate` | Publishes aggregate retained-byte and inventory-freshness gauges. |
+| `per-job` | Publishes both gauges and emits per-Job snapshots when direct OTLP log export is enabled. |
+
+```yaml
+platformConfig:
+  files:
+    retained_bytes_mode: per-job
+    retained_bytes_refresh_seconds: 60
+```
+
+Helix starts the inventory at startup. Set `platformConfig.files.retained_bytes_refresh_seconds` to
+control how many seconds Helix waits after each scan finishes before starting the next. The default
+is 60 seconds.
+
+Per-Job snapshots use the next successful scan at least 300 seconds after the previous snapshot
+batch. Failed Job inventory lookups are retried on the next scan after the 300-second interval.
+
+For Prometheus, set `telemetry.OTEL_METRICS_EXPORTER` to `prometheus` and enable
+`api.serviceMonitor.enabled` if you use Prometheus Operator. `nhx_files_retained_bytes` reports the
+last successful total. Use `nhx_files_retained_snapshot_timestamp_seconds` to check its freshness.
+When API replicas share storage, use one fresh replica's value for the shared total.
+
+Per-Job snapshots use [direct OTLP log export](/documentation/kubernetes-deployment/setup/observability#python-application-logs).
+Look for the latest `nhx.files.job.retained_bytes` event for each Job with a verified managed output
+location. For output locations shared by Jobs with the same name over time, Helix checks ownership
+again after scanning and omits samples it cannot attribute. These bytes still count toward the
+aggregate total. To filter direct OTLP logs by namespace, see
+[Kubernetes resource attributes](/documentation/kubernetes-deployment/setup/observability#kubernetes-resource-attributes).

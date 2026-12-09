@@ -3,7 +3,10 @@
 
 """Files service implementation."""
 
+import asyncio
 import logging
+from contextlib import suppress
+from functools import partial
 from typing import ClassVar, List
 
 import sniffio
@@ -16,7 +19,10 @@ from nhx.core.files.api.v2.hf import endpoints as hf
 from nhx.core.files.api.v2.otlp import endpoints as otlp
 from nhx.core.files.app.backends import storage_impl_factory
 from nhx.core.files.app.http_session import close_http_session
+from nhx.core.files.app.job_artifact_inventory import build_job_artifact_inventory
+from nhx.core.files.app.retained_bytes import JobRetainedBytesReporter, RetainedBytesInventory
 from nhx.core.files.config import FilesConfig
+from opentelemetry import metrics
 from starlette import status
 from starlette.responses import JSONResponse
 
@@ -31,6 +37,7 @@ class FilesService(Service[FilesConfig]):
     def __init__(self):
         """Initialize the files service."""
         super().__init__(name="files", module_name="nhx.core.files")
+        self._inventory_task: asyncio.Task[None] | None = None
 
     def get_routers(self) -> List[RouterConfig]:
         """Return routers for the files service."""
@@ -64,8 +71,28 @@ class FilesService(Service[FilesConfig]):
         impl = storage_impl_factory(self._service_config.default_storage_config)
         await impl.validate_storage()
 
+        mode = self._service_config.retained_bytes_mode
+        if mode == "off":
+            return
+
+        default_storage = self._service_config.default_storage_config
+        storage = storage_impl_factory(default_storage.copy_config("filesets"))
+        job_reporter = None
+        if mode == "per-job":
+            entities = self.dependency_provider.get_service_entity_client(self.name)
+            job_reporter = JobRetainedBytesReporter(partial(build_job_artifact_inventory, entities, default_storage))
+        inventory = RetainedBytesInventory(storage, meter=metrics.get_meter(__name__), job_reporter=job_reporter)
+        self._inventory_task = asyncio.create_task(
+            inventory.run(refresh_seconds=self._service_config.retained_bytes_refresh_seconds)
+        )
+
     async def on_shutdown(self) -> None:
         """Clean up resources on shutdown."""
+        if self._inventory_task is not None:
+            self._inventory_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._inventory_task
+            self._inventory_task = None
         await close_http_session()
         await super().on_shutdown()
 

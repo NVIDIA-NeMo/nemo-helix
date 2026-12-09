@@ -3,6 +3,7 @@
 
 """Tests for LocalStorageImpl backend."""
 
+import os
 from pathlib import Path
 
 import anyio
@@ -147,6 +148,26 @@ async def test_list_files_includes_size(storage_impl: LocalStorageImpl, storage_
     sizes = {f.path: f.size for f in files}
     assert sizes["file1.txt"] == len(content1)
     assert sizes["file2.txt"] == len(content2)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+async def test_unreadable_subdirectory_is_skipped_by_listing_but_fails_inventory(
+    storage_impl: LocalStorageImpl, storage_path: Path
+):
+    (storage_path / "visible.txt").write_bytes(b"visible")
+    unreadable = storage_path / "unreadable"
+    unreadable.mkdir()
+    (unreadable / "hidden.txt").write_bytes(b"hidden")
+    unreadable.chmod(0)
+    try:
+        files = await storage_impl.list_files()
+        assert [(file.path, file.size) for file in files] == [("visible.txt", 7)]
+
+        with pytest.raises(PermissionError):
+            async for _ in storage_impl.iter_files():
+                pass
+    finally:
+        unreadable.chmod(0o700)
 
 
 async def test_download_with_byte_range(storage_impl: LocalStorageImpl, storage_path: Path):
