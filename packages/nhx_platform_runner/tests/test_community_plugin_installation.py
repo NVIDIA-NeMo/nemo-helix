@@ -153,6 +153,35 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Rig]:
         yield Rig(client, app, service.store, manifest, external_calls, secret_calls, service, credentials)
 
 
+def test_v2_review_binds_hidden_values_and_refuses_install(rig: Rig) -> None:
+    rig.manifest["schema_version"] = 2
+    binding = {"name": "MODE", "value": "private-literal"}
+    rig.manifest["plugin"]["components"] = {
+        "controller": {
+            "source": {"boot": {"wheel": {"url": "https://example.org/pkg.whl", "sha256": "f" * 64}}},
+            "env": [binding],
+            "secrets": [{"name": "KEY", "secret_name": "system-key"}],
+        }
+    }
+    rig.manifest["plugin"]["permissions"] = ["intake.read"]
+    reviewed = rig.preview()
+    assert binding["value"] not in json.dumps(reviewed)
+    controller = reviewed["manifest"]["plugin"]["components"]["controller"]
+    assert controller["env"] == [{"name": "MODE"}]
+    assert controller["secrets"] == [{"name": "KEY", "secret_name": "system-key"}]
+    assert controller["replicas"] == 1
+    assert "dependencies" in reviewed["warning"]
+    consent = {**SOURCE, "manifest_sha256": reviewed["manifest_sha256"], "consent": True}
+    response = rig.client.post(f"{BASE}/installed", json=consent)
+    assert response.status_code == 501 and "not yet supported" in response.text
+    binding["value"] = "different-literal"
+    assert rig.preview()["manifest_sha256"] != reviewed["manifest_sha256"]
+    assert rig.client.post(f"{BASE}/installed", json=consent).status_code == 409
+    assert not rig.store.path.exists()
+    assert not rig.secret_calls
+    assert all(request.url.path == "/manifest.json" for request in rig.external_calls)
+
+
 def test_preview_consent_bundle_proxy_disable_and_uninstall(rig: Rig) -> None:
     reviewed = rig.preview()
     assert "not in a sandbox" in reviewed["warning"]

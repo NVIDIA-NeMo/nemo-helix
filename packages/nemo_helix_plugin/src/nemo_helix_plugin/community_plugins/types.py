@@ -10,6 +10,7 @@ source of truth for the HTTP contract.
 
 from __future__ import annotations
 
+from nemo_helix_plugin.community_plugins.deployable import DeploymentManifest, EnvName
 from nemo_helix_plugin.community_plugins.registry import ExternalPlugin, validate_remote_url
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
@@ -52,7 +53,7 @@ class PluginManifest(BaseModel):
 
 
 class PreviewResponse(BaseModel):
-    manifest: PluginManifest
+    manifest: PluginManifest | DeploymentManifest[EnvName]
     manifest_sha256: str
     warning: str = TRUST_WARNING
 

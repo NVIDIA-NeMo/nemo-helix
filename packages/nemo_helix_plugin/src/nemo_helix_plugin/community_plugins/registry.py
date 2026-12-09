@@ -103,16 +103,15 @@ class WorkspaceSecretCredential(BaseModel):
     scheme: Literal["bearer"] = "bearer"
 
 
-class EndpointMapping(BaseModel):
+class EndpointDeclaration(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     method: Literal["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
     path: str
     access: Literal["read", "write"]
-    upstream_url: str
 
     @model_validator(mode="after")
-    def validate_mapping(self) -> EndpointMapping:
+    def validate_route(self) -> EndpointDeclaration:
         segments = path_segments(self.path)
         if segments[0] == "-":
             raise ValueError("The /-/ namespace is reserved for gateway metadata")
@@ -123,6 +122,19 @@ class EndpointMapping(BaseModel):
         expected = "read" if self.method in {"GET", "HEAD"} else "write"
         if self.access != expected:
             raise ValueError("GET/HEAD must be read; other supported methods must be write")
+        return self
+
+    def validate_target_path(self, path: str) -> None:
+        names = set(path_segments(self.path))
+        if any(s not in names for s in path_segments(path) if _PARAMETER.fullmatch(s)):
+            raise ValueError("Upstream parameters must come from the declared endpoint path")
+
+
+class EndpointMapping(EndpointDeclaration):
+    upstream_url: str
+
+    @model_validator(mode="after")
+    def validate_mapping(self) -> EndpointMapping:
         if any(ord(character) <= 32 or character == "\\" for character in self.upstream_url):
             raise ValueError("Upstream URLs cannot contain whitespace, controls, or backslashes")
         url = urlsplit(self.upstream_url)
@@ -138,10 +150,7 @@ class EndpointMapping(BaseModel):
             raise ValueError("Upstream URLs cannot contain credentials, query strings, or fragments")
         if "{" in url.netloc or "}" in url.netloc:
             raise ValueError("Upstream authority cannot contain parameters")
-        target_segments = path_segments(url.path)
-        names = {s for s in segments if _PARAMETER.fullmatch(s)}
-        if any(s not in names for s in target_segments if _PARAMETER.fullmatch(s)):
-            raise ValueError("Upstream parameters must come from the declared endpoint path")
+        self.validate_target_path(url.path)
         return self
 
     def resolve(self, path: str) -> str | None:
@@ -161,13 +170,16 @@ class EndpointMapping(BaseModel):
         return self.upstream_url.format_map(parameters)
 
 
-class ExternalPlugin(BaseModel):
-    """Consented external endpoint/UI declaration; never a deployment definition."""
-
+class PluginIdentity(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     name: str = Field(pattern=r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$", min_length=2, max_length=80)
     title: str = Field(min_length=1, max_length=160)
+
+
+class ExternalPlugin(PluginIdentity):
+    """Consented external endpoint/UI declaration; never a deployment definition."""
+
     enabled: bool = True
     endpoints: tuple[EndpointMapping, ...] = Field(min_length=1, max_length=256)
     bundle: BundleSpec | None = None
@@ -184,19 +196,20 @@ class ExternalPlugin(BaseModel):
 
     @model_validator(mode="after")
     def reject_ambiguous_mappings(self) -> ExternalPlugin:
-        if self.credential is not None:
-            for endpoint in self.endpoints:
-                parts = path_segments(endpoint.path)
-                if len(parts) < 4 or parts[:2] != ["v2", "workspaces"] or parts[2] != "{workspace}":
-                    raise ValueError("Workspace-secret endpoints must use /v2/workspaces/{workspace}/...")
-        for index, endpoint in enumerate(self.endpoints):
-            left = path_segments(endpoint.path)
-            for other in self.endpoints[index + 1 :]:
-                right = path_segments(other.path)
-                if endpoint.method == other.method and len(left) == len(right):
-                    if all(a == b or _PARAMETER.fullmatch(a) or _PARAMETER.fullmatch(b) for a, b in zip(left, right)):
-                        raise ValueError("Overlapping endpoint mappings for the same method are not allowed")
+        validate_routes(self.endpoints, self.credential)
         return self
+
+
+def validate_routes(endpoints: tuple[EndpointDeclaration, ...], credential: WorkspaceSecretCredential | None) -> None:
+    for index, endpoint in enumerate(endpoints):
+        left = path_segments(endpoint.path)
+        if credential and left[:3] != ["v2", "workspaces", "{workspace}"]:
+            raise ValueError("Workspace-secret endpoints must use /v2/workspaces/{workspace}/...")
+        for other in endpoints[index + 1 :]:
+            right = path_segments(other.path)
+            if endpoint.method == other.method and len(left) == len(right):
+                if all(a == b or _PARAMETER.fullmatch(a) or _PARAMETER.fullmatch(b) for a, b in zip(left, right)):
+                    raise ValueError("Overlapping endpoint mappings for the same method are not allowed")
 
 
 class ExternalPluginRegistry(BaseModel):

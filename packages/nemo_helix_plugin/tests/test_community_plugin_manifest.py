@@ -33,6 +33,7 @@ def test_yaml_and_json_normalize_to_same_consent_snapshot() -> None:
     first = ExternalPlugin.model_validate(raw["plugin"])
     second = ExternalPlugin.model_validate(parsed_json["plugin"])
     assert first.manifest_sha256 == second.manifest_sha256
+    assert first.manifest_sha256 == "d73256513c9807c136ef83757e783cea7cef7d2e2bab24435ea56746a876030f"
     assert first.model_dump() == second.model_dump()
 
 

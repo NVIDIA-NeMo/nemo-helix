@@ -23,6 +23,21 @@ const Mono: FC<{ children: ReactNode }> = ({ children }) => (
  */
 export const PluginPreview: FC<{ preview: PreviewResponse }> = ({ preview }) => {
   const { plugin } = preview.manifest;
+  if ('components' in plugin) {
+    return (
+      <Stack gap="density-lg">
+        <Banner status="warning" kind="inline">
+          {preview.warning}
+        </Banner>
+        <Section title="Deployment manifest">
+          <pre className="whitespace-pre-wrap break-all text-xs">
+            {JSON.stringify(plugin, null, 2)}
+          </pre>
+          <Mono>SHA-256 {preview.manifest_sha256}</Mono>
+        </Section>
+      </Stack>
+    );
+  }
   const { bundle } = plugin;
 
   return (

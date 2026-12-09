@@ -18,6 +18,13 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from nemo_helix_plugin.authz import AuthzScope, CallerKind, PermissionSet, path_rule, perm
 from nemo_helix_plugin.community_plugins.assets import MAX_BUNDLE_BYTES, AssetStore
+from nemo_helix_plugin.community_plugins.deployable import (
+    BootSource,
+    BuildSource,
+    DeploymentManifest,
+    EnvSetting,
+    review_manifest,
+)
 from nemo_helix_plugin.community_plugins.manifest import MAX_MANIFEST_BYTES, parse_manifest_document
 from nemo_helix_plugin.community_plugins.registry import (
     RegistryConflictError,
@@ -125,7 +132,24 @@ async def _fetch_artifact(client: httpx.AsyncClient, url: str, limit: int) -> by
 async def preview(client: httpx.AsyncClient, source: ManifestSource) -> PreviewResponse:
     data = await fetch_artifact(client, source.url, MAX_MANIFEST_BYTES)
     try:
-        manifest = PluginManifest.model_validate(parse_manifest_document(data))
+        document = parse_manifest_document(data)
+        if isinstance(document, dict) and document.get("schema_version") == 2:
+            authored = DeploymentManifest[EnvSetting].model_validate(document)
+            public, digest = review_manifest(authored)
+            components = authored.plugin.components
+            sources = [c.source for c in (components.api, components.controller) if c is not None]
+            warning = (
+                TRUST_WARNING
+                + " Deployable plugins run publisher code with the approved secrets and permissions. Version 2 installation is not yet supported."
+            )
+            if any(isinstance(source, BootSource) for source in sources):
+                warning += " Boot pins the wheel, not its dependencies; resolution at startup may change."
+            if any(isinstance(source, BuildSource) for source in sources):
+                warning += (
+                    " Builds require a configured builder; preview does not build an image or establish its digest."
+                )
+            return PreviewResponse(manifest=public, manifest_sha256=digest, warning=warning)
+        manifest = PluginManifest.model_validate(document)
     except ValueError as exc:
         raise HTTPException(422, "Invalid community plugin manifest") from exc
     return PreviewResponse(manifest=manifest, manifest_sha256=manifest.plugin.manifest_sha256)
@@ -166,6 +190,8 @@ def build_installation_router(store: RegistryStore, get_client: Callable[[], htt
         reviewed = await preview(get_client(), body)
         if not hmac.compare_digest(reviewed.manifest_sha256, body.manifest_sha256):
             raise HTTPException(409, "Manifest changed since preview; review and consent again")
+        if not isinstance(reviewed.manifest, PluginManifest):
+            raise HTTPException(501, "Version 2 plugin installation is not yet supported")
         plugin = reviewed.manifest.plugin
         # Protect installed Python/core plugin identities without loading their code.
         from nhx.platform_runner.registry import AVAILABLE_SERVICES

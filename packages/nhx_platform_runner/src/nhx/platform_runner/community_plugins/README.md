@@ -8,11 +8,52 @@ The registry declares gateway endpoint mappings, optional workspace credential
 bindings, and optional pinned Studio UI assets. JSON remains accepted as a wire
 format. Both formats validate to the same snapshot and consent digest.
 
-The API service runs elsewhere. Its deployment can be composed independently
+In version 1 (the default), the API service runs elsewhere. Its deployment can be composed independently
 using any language/runtime/host; registration neither deploys it nor invokes its
 Python entry points. The earlier wheel/virtualenv/subprocess prototype has been
-removed from this implementation. Deployment, containers, and sandbox runtimes
-remain out of scope.
+removed from this implementation.
+
+## Version 2: preview only
+
+`schema_version: 2` adds `plugin.components` and requested `permissions` (dotted
+Helix permission IDs, not OAuth scopes). Preview validates declarations only; it
+never pulls an image, builds a context, downloads a wheel, or grants access.
+Install returns HTTP 501 after checking consent. Use v1 for existing installs.
+
+```yaml
+schema_version: 2
+plugin:
+  name: calendar
+  title: Calendar
+  components:
+    api:
+      source:
+        image: ghcr.io/example/calendar@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      port: 6010
+      health: /health
+      env: [{name: MODE, value: auto}]
+  endpoints:
+    - method: GET
+      access: read
+      path: /v2/workspaces/{workspace}/date
+      upstream: {component: api, path: '/date/{workspace}'}
+```
+
+`api` and singleton `controller` each take one source: `image` by digest,
+`build` with a `fileset: workspace/name` or `{url, sha256}` archive and optional
+context-relative `dockerfile`, or `boot: {wheel: {url, sha256}}`. A fileset is a
+reference, not a pinned output image. Boot does not pin transitive dependencies.
+An image keeps its own entrypoint: **no API or controller command overrides**.
+Only `components.tasks` accept `command` (an argv list) and require a pinned image.
+The UI is a `bundle`, served by `component: api` + `path` or by external `url`.
+Both forms require `sha256` and `sidecar`. Endpoints select one target form:
+`upstream_url` or `upstream: {component: api, path: ...}`.
+
+The v2 consent digest is SHA-256 of the full validated versioned document as
+canonical JSON (including defaults and env values). The preview is a redacted
+copy: it shows env and secret binding names, not env values. Changing a hidden
+value invalidates prior consent. Use secret references rather than literal
+credentials. The v1 digest still covers the normalized v1 plugin object.
 
 - [GATEWAY.md](GATEWAY.md): API contract, trust model, and runnable demo flow.
 - [`../../../../examples/community_plugins/tavily.yaml`](../../../../examples/community_plugins/tavily.yaml):

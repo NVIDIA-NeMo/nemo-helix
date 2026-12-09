@@ -13049,6 +13049,83 @@ components:
       required:
       - data
       title: AnnotationsPage
+    ApiComponent_EnvName_:
+      properties:
+        source:
+          anyOf:
+          - $ref: '#/components/schemas/ImageSource'
+          - $ref: '#/components/schemas/BuildSource'
+          - $ref: '#/components/schemas/BootSource'
+          title: Source
+        env:
+          items:
+            $ref: '#/components/schemas/EnvName'
+          type: array
+          maxItems: 128
+          title: Env
+          default: []
+        secrets:
+          items:
+            $ref: '#/components/schemas/SecretBinding'
+          type: array
+          maxItems: 128
+          title: Secrets
+          default: []
+        port:
+          type: integer
+          maximum: 65535.0
+          minimum: 1.0
+          title: Port
+        health:
+          type: string
+          title: Health
+        replicas:
+          type: integer
+          minimum: 1.0
+          title: Replicas
+          default: 1
+      additionalProperties: false
+      type: object
+      required:
+      - source
+      - port
+      - health
+      title: ApiComponent_EnvName_
+    ApiTarget:
+      properties:
+        component:
+          type: string
+          const: api
+          title: Component
+        path:
+          type: string
+          title: Path
+      additionalProperties: false
+      type: object
+      required:
+      - component
+      - path
+      title: ApiTarget
+    ArchiveContext:
+      properties:
+        url:
+          type: string
+          maxLength: 2048
+          title: Url
+        sha256:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          title: Sha256
+        dockerfile:
+          type: string
+          title: Dockerfile
+          default: Dockerfile
+      additionalProperties: false
+      type: object
+      required:
+      - url
+      - sha256
+      title: ArchiveContext
     AtifAgent:
       properties:
         name:
@@ -13751,6 +13828,27 @@ components:
       title: BackendFormat
       description: Inference backend API wire formats understood by IGW and middleware
         plugins.
+    BootSource:
+      properties:
+        boot:
+          $ref: '#/components/schemas/WheelInstall'
+      additionalProperties: false
+      type: object
+      required:
+      - boot
+      title: BootSource
+    BuildSource:
+      properties:
+        build:
+          anyOf:
+          - $ref: '#/components/schemas/FilesetContext'
+          - $ref: '#/components/schemas/ArchiveContext'
+          title: Build
+      additionalProperties: false
+      type: object
+      required:
+      - build
+      title: BuildSource
     BundleSpec:
       properties:
         url:
@@ -14268,6 +14366,76 @@ components:
         \ is stored as the *hidden* ids rather than a map over every column, so a\
         \ column that\nappears later (a new evaluator, a new metadata key) shows up\
         \ by default."
+    ComponentBundle:
+      properties:
+        component:
+          type: string
+          const: api
+          title: Component
+        path:
+          type: string
+          title: Path
+        sha256:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          title: Sha256
+        sidecar:
+          $ref: '#/components/schemas/StudioSidecar'
+      additionalProperties: false
+      type: object
+      required:
+      - component
+      - path
+      - sha256
+      - sidecar
+      title: ComponentBundle
+    ComponentMapping:
+      properties:
+        method:
+          type: string
+          enum:
+          - GET
+          - HEAD
+          - POST
+          - PUT
+          - PATCH
+          - DELETE
+          title: Method
+        path:
+          type: string
+          title: Path
+        access:
+          type: string
+          enum:
+          - read
+          - write
+          title: Access
+        upstream:
+          $ref: '#/components/schemas/ApiTarget'
+      additionalProperties: false
+      type: object
+      required:
+      - method
+      - path
+      - access
+      - upstream
+      title: ComponentMapping
+    Components_EnvName_:
+      properties:
+        api:
+          $ref: '#/components/schemas/ApiComponent_EnvName_'
+        controller:
+          $ref: '#/components/schemas/ControllerComponent_EnvName_'
+        tasks:
+          items:
+            $ref: '#/components/schemas/PluginTask'
+          type: array
+          maxItems: 128
+          title: Tasks
+          default: []
+      additionalProperties: false
+      type: object
+      title: Components_EnvName_
     ComputeResourceSpec:
       properties:
         cpu:
@@ -14534,6 +14702,39 @@ components:
       type: object
       title: ContextBloatDetectionConfig
       description: Configuration for context bloat / context manipulation detection.
+    ControllerComponent_EnvName_:
+      properties:
+        source:
+          anyOf:
+          - $ref: '#/components/schemas/ImageSource'
+          - $ref: '#/components/schemas/BuildSource'
+          - $ref: '#/components/schemas/BootSource'
+          title: Source
+        env:
+          items:
+            $ref: '#/components/schemas/EnvName'
+          type: array
+          maxItems: 128
+          title: Env
+          default: []
+        secrets:
+          items:
+            $ref: '#/components/schemas/SecretBinding'
+          type: array
+          maxItems: 128
+          title: Secrets
+          default: []
+        replicas:
+          type: integer
+          maximum: 1.0
+          minimum: 1.0
+          title: Replicas
+          default: 1
+      additionalProperties: false
+      type: object
+      required:
+      - source
+      title: ControllerComponent_EnvName_
     CostRollupResponse:
       properties:
         sum:
@@ -15332,6 +15533,75 @@ components:
       required:
       - id
       title: DeleteResponse
+    DeployablePlugin_EnvName_:
+      properties:
+        name:
+          type: string
+          maxLength: 80
+          minLength: 2
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+          title: Name
+        title:
+          type: string
+          maxLength: 160
+          minLength: 1
+          title: Title
+        components:
+          $ref: '#/components/schemas/Components_EnvName_'
+        permissions:
+          items:
+            type: string
+            maxLength: 160
+            pattern: ^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$
+          type: array
+          maxItems: 128
+          title: Permissions
+          default: []
+        endpoints:
+          items:
+            anyOf:
+            - $ref: '#/components/schemas/EndpointMapping'
+            - $ref: '#/components/schemas/ComponentMapping'
+          type: array
+          maxItems: 256
+          title: Endpoints
+          default: []
+        bundle:
+          anyOf:
+          - $ref: '#/components/schemas/BundleSpec'
+          - $ref: '#/components/schemas/ComponentBundle'
+          title: Bundle
+        navigation:
+          items:
+            $ref: '#/components/schemas/NavigationItem'
+          type: array
+          maxItems: 32
+          title: Navigation
+          default: []
+        credential:
+          $ref: '#/components/schemas/WorkspaceSecretCredential'
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      - title
+      - components
+      title: DeployablePlugin_EnvName_
+    DeploymentManifest_EnvName_:
+      properties:
+        schema_version:
+          type: integer
+          maximum: 2.0
+          minimum: 2.0
+          title: Schema Version
+        plugin:
+          $ref: '#/components/schemas/DeployablePlugin_EnvName_'
+      additionalProperties: false
+      type: object
+      required:
+      - schema_version
+      - plugin
+      title: DeploymentManifest_EnvName_
     DialogRails:
       properties:
         single_call:
@@ -15916,6 +16186,18 @@ components:
         Routes that write entities declare this for 422. Declaring any 422 model
 
         replaces FastAPI''s request-validation schema, so the union keeps both shapes.'
+    EnvName:
+      properties:
+        name:
+          type: string
+          maxLength: 128
+          pattern: ^[a-zA-Z_][a-zA-Z0-9_]*$
+          title: Name
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      title: EnvName
     EnvironmentMetadataContent:
       properties:
         format:
@@ -17417,6 +17699,22 @@ components:
       enum:
       - fileset
       title: FileStorageType
+    FilesetContext:
+      properties:
+        fileset:
+          type: string
+          maxLength: 256
+          pattern: ^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$
+          title: Fileset
+        dockerfile:
+          type: string
+          title: Dockerfile
+          default: Dockerfile
+      additionalProperties: false
+      type: object
+      required:
+      - fileset
+      title: FilesetContext
     FilesetFileOutput:
       properties:
         file_ref:
@@ -20155,6 +20453,18 @@ components:
       - name
       title: ImagePullSecret
       description: Kubernetes image pull secret reference.
+    ImageSource:
+      properties:
+        image:
+          type: string
+          maxLength: 512
+          pattern: ^(?:[a-z0-9.-]+(?::[0-9]+)?/)?(?:[a-z0-9]+(?:[._-]+[a-z0-9]+)*/)*[a-z0-9]+(?:[._-]+[a-z0-9]+)*(?::[\w.-]+)?@sha256:[a-f0-9]{64}$
+          title: Image
+      additionalProperties: false
+      type: object
+      required:
+      - image
+      title: ImageSource
     ImageURL:
       properties:
         url:
@@ -23626,6 +23936,22 @@ components:
       type: object
       title: PatronusRailConfig
       description: Configuration data for the Patronus Evaluate API
+    PinnedAsset:
+      properties:
+        url:
+          type: string
+          maxLength: 2048
+          title: Url
+        sha256:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          title: Sha256
+      additionalProperties: false
+      type: object
+      required:
+      - url
+      - sha256
+      title: PinnedAsset
     PluginManifest:
       properties:
         schema_version:
@@ -23641,6 +23967,31 @@ components:
       required:
       - plugin
       title: PluginManifest
+    PluginTask:
+      properties:
+        name:
+          type: string
+          maxLength: 63
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+          title: Name
+        source:
+          $ref: '#/components/schemas/ImageSource'
+        command:
+          items:
+            type: string
+            maxLength: 4096
+            minLength: 1
+          type: array
+          maxItems: 128
+          minItems: 1
+          title: Command
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      - source
+      - command
+      title: PluginTask
     PolygrafDetection:
       properties:
         server_endpoint:
@@ -23680,7 +24031,10 @@ components:
     PreviewResponse:
       properties:
         manifest:
-          $ref: '#/components/schemas/PluginManifest'
+          anyOf:
+          - $ref: '#/components/schemas/PluginManifest'
+          - $ref: '#/components/schemas/DeploymentManifest_EnvName_'
+          title: Manifest
         manifest_sha256:
           type: string
           title: Manifest Sha256
@@ -24699,6 +25053,23 @@ components:
       required:
       - bucket
       title: S3StorageConfig
+    SecretBinding:
+      properties:
+        name:
+          type: string
+          maxLength: 128
+          pattern: ^[a-zA-Z_][a-zA-Z0-9_]*$
+          title: Name
+        secret_name:
+          type: string
+          pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$
+          title: Secret Name
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      - secret_name
+      title: SecretBinding
     SecretRef:
       type: string
       pattern: ^[a-z0-9_-]+(/[a-z0-9_-]+)?$
@@ -27075,6 +27446,15 @@ components:
       - account_id
       - authz_aliases
       title: WebSessionResponse
+    WheelInstall:
+      properties:
+        wheel:
+          $ref: '#/components/schemas/PinnedAsset'
+      additionalProperties: false
+      type: object
+      required:
+      - wheel
+      title: WheelInstall
     WorkloadTokenExchangeErrorResponse:
       properties:
         error:

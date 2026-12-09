@@ -20,6 +20,7 @@ from nemo_helix_plugin.community_plugins.types import (
     EnableRequest,
     InstallRequest,
     ManifestSource,
+    PluginManifest,
     PreviewResponse,
 )
 
@@ -81,6 +82,9 @@ def _plugins_client(state: CLIContext) -> CommunityPluginsClient:
 
 def _render_preview(preview: PreviewResponse) -> str:
     """Human-readable summary of everything an install would approve."""
+    if not isinstance(preview.manifest, PluginManifest):
+        snapshot = preview.manifest.model_dump_json(by_alias=True, exclude_none=True, indent=2)
+        return f"{snapshot}\nManifest sha256: {preview.manifest_sha256}\n\nWARNING: {preview.warning}"
     plugin = preview.manifest.plugin
     lines = [f"Plugin:   {plugin.name} ({plugin.title})", "Endpoints:"]
     lines += [
