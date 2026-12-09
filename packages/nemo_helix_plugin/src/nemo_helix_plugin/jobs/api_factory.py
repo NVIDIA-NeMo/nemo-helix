@@ -163,9 +163,10 @@ _JOB_PERMISSION_DESCRIPTIONS: dict[str, str] = {
 # strips this reserved field before validating or returning the plugin's public spec.
 _JOB_ROUTE_DISCRIMINATOR_SPEC_KEY = "_nemo_job_route"
 
-#: Retries for creating a job: a 5xx the Jobs service sent without ``x-should-retry: false`` came before it
-#: stored the job, so sending the create again is safe. A failure after the body may have arrived (a read timeout,
-#: a dropped connection) is not resent, since the Jobs service may have stored the job without answering.
+#: Retries for creating a job.
+#: The Jobs service adds ``x-should-retry: false`` when a create fails after it has stored the job, so any other
+#: 5xx means nothing was stored and retrying is safe. A request whose reply was lost (a read timeout or a dropped
+#: connection) is not retried, because the Jobs service may have stored the job before the connection failed.
 _JOB_CREATE_RETRY = RetryPolicy(
     max_retries=2,
     retryable_status_codes=(408, 429),
@@ -179,11 +180,13 @@ _NO_RETRY_HEADERS = {"x-should-retry": "false"}
 
 
 def _job_may_exist_error(exc: NemoHTTPError | NemoTransportError) -> HTTPException | None:
-    """The reply for a failed Jobs create that may have stored the job, or None when resending it is safe.
+    """Return the error to send the submitter when a failed Jobs create may have stored the job.
 
-    The Jobs service marks a create that failed after storing the job with ``x-should-retry: false``; a lost reply
-    after the body was sent leaves the same doubt. Relaying either with ``x-should-retry: false`` stops the
-    submitter's own retries, each of which would otherwise store another job under a new generated name.
+    Two failures mean the job may exist: the Jobs service replied with ``x-should-retry: false``, or the
+    request was sent but its reply was lost. The returned error carries ``x-should-retry: false`` so the
+    submitter does not retry; each retry would store another job under a new name.
+
+    Returns None when nothing can have been stored, so the original error can be raised and retried.
     """
     if isinstance(exc, NemoTransportError):
         if not body_was_sent(exc.error):

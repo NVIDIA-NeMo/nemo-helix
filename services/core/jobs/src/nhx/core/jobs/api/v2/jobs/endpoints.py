@@ -275,7 +275,7 @@ def _job_setup_failed(exc: JobSetupFailedError) -> HTTPException:
     """
     cause = exc.__cause__
     if isinstance(cause, NemoHTTPError):
-        reason = f"the Files service answered HTTP {cause.status_code}: {cause.detail}"
+        reason = f"a platform service it depends on answered HTTP {cause.status_code}: {cause.detail}"
     else:
         reason = "an unexpected error occurred"
     return HTTPException(

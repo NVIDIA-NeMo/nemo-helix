@@ -146,7 +146,7 @@ def test_failed_unnamed_execute_submission_leaves_at_most_one_job(ctx: ClientCon
         cli_client.create_execute_job(workspace="default", body=request)
 
     assert excinfo.value.status_code >= 500
-    assert "Files service" in excinfo.value.detail
+    assert "a platform service it depends on answered HTTP 500" in excinfo.value.detail
     jobs = _execute_jobs(ctx)
     assert all(job.status == HelixJobStatus.CREATION_PENDING for job in jobs)
     assert len(jobs) <= 1, f"one failed submission left {len(jobs)} pending Jobs: {sorted(j.name for j in jobs)}"
