@@ -4,13 +4,13 @@
 import { dateTimeFilter } from '@nemo/common/src/components/DataView/dateTimeFilter';
 import type * as DataView from '@nemo/common/src/components/DataView/internal';
 import { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
+import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { Eye, Trash } from '@nemo/icons/icons';
 import {
   Anchor,
   Badge,
   Button,
-  type DropdownEntry,
   Flex,
   Stack,
   Text,
@@ -19,10 +19,6 @@ import {
 } from '@nvidia/foundations-react-core';
 import type { Meta, StoryObj } from '@storybook/react';
 import { type ComponentProps, type FC, useCallback } from 'react';
-
-// ---------------------------------------------------------------------------
-// Mock datasets
-// ---------------------------------------------------------------------------
 
 interface Job {
   id: string;
@@ -192,10 +188,6 @@ const SECRETS: Secret[] = [
   { id: 's-003', key: 'NGC_API_KEY', created_at: '2025-12-20T09:00:00Z' },
 ];
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
 const STATUS_COLORS: Record<Job['status'], 'green' | 'blue' | 'red' | 'gray'> = {
   completed: 'green',
   running: 'blue',
@@ -219,10 +211,6 @@ function formatNumber(n: number) {
   return n.toLocaleString();
 }
 
-// ---------------------------------------------------------------------------
-// Meta
-// ---------------------------------------------------------------------------
-
 const fixedHeightDecorator = (Story: FC) => (
   <div className="h-[600px]">
     <Story />
@@ -236,10 +224,6 @@ const meta: Meta<typeof StudioDataView> = {
 };
 
 export default meta;
-
-// ---------------------------------------------------------------------------
-// Stories
-// ---------------------------------------------------------------------------
 
 export const Default: StoryObj = {
   decorators: [fixedHeightDecorator],
@@ -374,26 +358,26 @@ export const WithSelectionAndActions: StoryObj = {
         rowActionsColumn({
           size: 58,
           enableResizing: false,
-          rowActions: (job): DropdownEntry[] => [
-            {
-              children: 'View details',
-              onSelect: () => alert(`View: ${job.name}`),
-            },
-            {
-              children: 'Evaluate',
-              onSelect: () => alert(`Evaluate: ${job.name}`),
-            },
-            {
-              children: 'Chat',
-              disabled: job.status !== 'completed',
-              onSelect: () => alert(`Chat: ${job.name}`),
-            },
-            {
-              children: 'Delete',
-              danger: true,
-              onSelect: () => alert(`Delete: ${job.name}`),
-            },
-          ],
+          cell: ({ row }) => (
+            <QuickActionsMenuRoot
+              actions={[
+                {
+                  label: 'View details',
+                  onSelect: () => alert(`View: ${row.original.name}`),
+                },
+                {
+                  label: 'Evaluate',
+                  onSelect: () => alert(`Evaluate: ${row.original.name}`),
+                },
+                {
+                  label: 'Chat',
+                  disabled: row.original.status !== 'completed',
+                  onSelect: () => alert(`Chat: ${row.original.name}`),
+                },
+              ]}
+              deleteAction={{ onSelect: () => alert(`Delete: ${row.original.name}`) }}
+            />
+          ),
         }),
       ],
       []
@@ -466,21 +450,21 @@ export const LongTextWrapping: StoryObj = {
         rowActionsColumn({
           size: 58,
           enableResizing: false,
-          rowActions: (dataset): DropdownEntry[] => [
-            {
-              children: 'View',
-              onSelect: () => alert(`View: ${dataset.name}`),
-            },
-            {
-              children: 'Edit',
-              onSelect: () => alert(`Edit: ${dataset.name}`),
-            },
-            {
-              children: 'Delete',
-              danger: true,
-              onSelect: () => alert(`Delete: ${dataset.name}`),
-            },
-          ],
+          cell: ({ row }) => (
+            <QuickActionsMenuRoot
+              actions={[
+                {
+                  label: 'View',
+                  onSelect: () => alert(`View: ${row.original.name}`),
+                },
+                {
+                  label: 'Edit',
+                  onSelect: () => alert(`Edit: ${row.original.name}`),
+                },
+              ]}
+              deleteAction={{ onSelect: () => alert(`Delete: ${row.original.name}`) }}
+            />
+          ),
         }),
       ],
       []
@@ -706,11 +690,8 @@ export const ManyRows: StoryObj = {
   },
 };
 
-/**
- * Demonstrates the recommended consumer pattern for full-height tables.
- * The page layout uses a flex column with a header at natural height and the
- * data view filling remaining space via `flex-1 min-h-0`.
- */
+/** Recommended full-height table pattern: a flex column with the header at natural height
+ * and the data view filling the remaining space via `flex-1 min-h-0`. */
 export const FlexHeightLayout: StoryObj = {
   name: 'Flex Height Layout (Page Pattern)',
   parameters: { layout: 'fullscreen' },
@@ -819,14 +800,12 @@ export const InteractiveElementExclusion: StoryObj = {
         rowActionsColumn({
           size: 58,
           enableResizing: false,
-          rowActions: (job): DropdownEntry[] => [
-            { children: 'View', onSelect: () => alert(`Menu: ${job.name}`) },
-            {
-              children: 'Delete',
-              danger: true,
-              onSelect: () => alert(`Delete: ${job.name}`),
-            },
-          ],
+          cell: ({ row }) => (
+            <QuickActionsMenuRoot
+              actions={[{ label: 'View', onSelect: () => alert(`Menu: ${row.original.name}`) }]}
+              deleteAction={{ onSelect: () => alert(`Delete: ${row.original.name}`) }}
+            />
+          ),
         }),
       ],
       []

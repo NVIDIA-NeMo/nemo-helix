@@ -9,14 +9,25 @@ from typing import Any
 
 import httpx
 import jwt
+from nemo_helix_plugin.auth import SERVICE_ATTRIBUTES_CLAIM, ServiceAttributes
 from nemo_helix_plugin.client.auth import ServicePrincipalTokenProvider
 from nhx.common.auth.jwks import AsyncJWKSClient
 from nhx.common.config import AuthConfig, get_platform_config
 
+from .json_payload import JsonObject
 from .models import Principal
 from .signing_keys import RSASigningKey, RSASigningKeyCache
-from .token_claims import SUBJECT_ALIASES_CLAIM, ActorClaims, TokenClaims, groups_from_claim, scopes_from_claim
-from .token_resolver import ResolvedBearerToken
+from .token_claims import (
+    SUBJECT_ALIASES_CLAIM,
+    ActorClaims,
+    TokenClaims,
+    groups_from_claim,
+    is_unverified_email_subject,
+    scopes_from_claim,
+    service_attributes_claim,
+    trusted_email_from_claims,
+)
+from .token_resolver import ResolvedBearerToken, ResolvedTokenKind
 
 WORKLOAD_TOKEN_PATH = "/apis/auth/token"
 WORKLOAD_JWKS_PATH = "/apis/auth/jwks"
@@ -208,6 +219,8 @@ def _principal_claims(principal: Principal) -> dict[str, Any]:
         claims["email"] = principal.email
     if principal.groups:
         claims["groups"] = ",".join(principal.groups)
+    if principal.account_id:
+        claims["nhx_subject_account_id"] = principal.account_id
     if principal.authz_aliases:
         claims[SUBJECT_ALIASES_CLAIM] = list(principal.authz_aliases)
     return claims
@@ -252,6 +265,30 @@ def _encode_access_token(
         signing_key.private_key,
         algorithm="RS256",
         headers={"kid": signing_key.kid},
+    )
+
+
+def issue_subprocess_job_access_token(
+    config: AuthConfig,
+    *,
+    task_id: str,
+    submitter: Principal,
+    service_attributes: ServiceAttributes | None = None,
+) -> str:
+    """Issue a delegated token with a shared workload actor and a signed task ID.
+
+    *service_attributes* is the Job's grant; the token carries it without the reserved namespaces.
+    """
+    subject_claims = _principal_claims(submitter.effective_principal)
+    subject_claims["act"] = {"sub": "nhx:jobs:runtime"}
+    subject_claims["nhx_workload_task_id"] = task_id
+    if service_attributes and (claim := service_attributes_claim(service_attributes)):
+        subject_claims[SERVICE_ATTRIBUTES_CLAIM] = claim
+    return _encode_access_token(
+        config,
+        workload_signing_key(config),
+        subject_claims=subject_claims,
+        scope=granted_workload_scope(config, None),
     )
 
 
@@ -348,7 +385,12 @@ async def resolve_workload_access_token(
     claims = await validate_workload_access_token(config, token)
     if claims is None:
         return None
-    return ResolvedBearerToken(claims=claims, token_kind="workload_access_token")
+    return ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.WORKLOAD_ACCESS_TOKEN)
+
+
+def has_kubernetes_service_account_subject(claims: JsonObject) -> bool:
+    subject = claims.get("sub")
+    return isinstance(subject, str) and subject.startswith("system:serviceaccount:")
 
 
 async def validate_workload_subject_token(
@@ -376,15 +418,18 @@ async def validate_workload_subject_token(
             options={"require": ["exp"]},
         )
         issuer = claims.get("iss")
-        if issuer not in workload.subject_issuers:
+        if issuer not in workload.subject_issuers or has_kubernetes_service_account_subject(claims):
             return None
         subject = claims.get(config.oidc.subject_claim, claims.get("sub"))
         if not isinstance(subject, str) or not subject:
             return None
-        email = claims.get(config.oidc.email_claim)
+        email = trusted_email_from_claims(config, claims)
+        subject_claim = config.oidc.subject_claim if config.oidc.subject_claim in claims else "sub"
+        if is_unverified_email_subject(config, subject_claim, claims):
+            return None
         return TokenClaims(
             subject=subject,
-            email=email if isinstance(email, str) else None,
+            email=email,
             groups=groups_from_claim(claims.get(config.oidc.groups_claim, claims.get("groups", []))),
             scopes=scopes_from_claim(claims.get("scope") or claims.get("scp")),
             raw_claims=claims,
@@ -400,4 +445,4 @@ async def resolve_workload_subject_token(
     claims = await validate_workload_subject_token(config, token)
     if claims is None:
         return None
-    return ResolvedBearerToken(claims=claims, token_kind="workload_subject_token")
+    return ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.WORKLOAD_SUBJECT_TOKEN)

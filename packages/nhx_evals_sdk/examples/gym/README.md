@@ -18,7 +18,7 @@ uv pip install --python ~/gym-env/bin/python nemo-gym tiktoken
 export PATH="$HOME/gym-env/bin:$PATH"
 ```
 
-`nemo-gym` declares `Requires-Python: >=3.13.14`, which `uv` downloads on demand. A `uv` predating that build fails with `No interpreter found for Python 3.13.14` — upgrade `uv` instead of dropping to an earlier Python, and note the Flox-pinned `uv` in this repo is too old for it.
+`nemo-gym` declares `Requires-Python: >=3.13.14`, which `uv` downloads on demand. A `uv` predating that build fails with `No interpreter found for Python 3.13.14` — upgrade `uv` instead of dropping to an earlier Python, and note the checkout-pinned `uv` in this repo is too old for it.
 
 The runner shells out to whatever `gym` is on PATH. There is deliberately no setting for a checkout, another venv, or a search root: this config becomes a serialized job spec when Gym runs as a platform job, and a local path means nothing on the other side of that boundary.
 

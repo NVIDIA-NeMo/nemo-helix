@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useModelsGetModel } from '@nemo/sdk/generated/platform/models';
-import type { Adapter, ModelEntity } from '@nemo/sdk/generated/platform/schema';
+import type { Adapter, ModelEntity, ModelProvider } from '@nemo/sdk/generated/platform/schema';
 import { FinetuningType } from '@nemo/sdk/generated/platform/schema/FinetuningType';
 import { ModelDeploymentStatus } from '@nemo/sdk/generated/platform/schema/ModelDeploymentStatus';
+import { ModelProviderStatus } from '@nemo/sdk/generated/platform/schema/ModelProviderStatus';
 import { useModelChatAvailability } from '@studio/hooks/useModelChatAvailability';
 import { useModelDeploymentStatus } from '@studio/hooks/useModelDeploymentStatus';
 import { useModelIsServed } from '@studio/hooks/useModelIsServed';
@@ -157,6 +158,67 @@ describe('useModelChatAvailability', () => {
       const { result } = renderHook(() => useModelChatAvailability(model()));
 
       expect(result.current.isAdapterUnserved).toBe(false);
+    });
+  });
+
+  describe('provider status', () => {
+    const provider = (status: ModelProviderStatus, status_message?: string): ModelProvider => ({
+      workspace: 'default',
+      name: 'build',
+      host_url: 'https://integrate.api.nvidia.com',
+      created_at: '2020-01-01T00:00:00Z',
+      updated_at: '2020-01-01T00:00:00Z',
+      status,
+      status_message,
+    });
+    const endpointModel = model({ api_endpoint: { url: 'https://integrate.api.nvidia.com/v1' } });
+
+    it('disables chat for an endpoint model whose provider failed, with its reason', () => {
+      mockIsServed.mockReturnValue({
+        isServed: true,
+        provider: provider(ModelProviderStatus.ERROR, '401 Unauthorized'),
+        isLoading: false,
+        isError: false,
+      });
+
+      const { result } = renderHook(() => useModelChatAvailability(endpointModel));
+
+      expect(result.current.modelChatStatus).toBe('disabled');
+      expect(result.current.unavailableReason).toBe(
+        'Provider default/build is ERROR: 401 Unauthorized'
+      );
+    });
+
+    it('is pending while the provider is starting', () => {
+      mockIsServed.mockReturnValue({
+        isServed: true,
+        provider: provider(ModelProviderStatus.PENDING),
+        isLoading: false,
+        isError: false,
+      });
+
+      const { result } = renderHook(() => useModelChatAvailability(endpointModel));
+
+      expect(result.current.modelChatStatus).toBe('pending');
+      expect(result.current.unavailableReason).toBeUndefined();
+    });
+
+    it('keeps the deployment reason when the deployment already blocks chat', () => {
+      mockDeploymentStatus.mockReturnValue({
+        status: ModelDeploymentStatus.ERROR,
+        isLoading: false,
+      });
+      mockIsServed.mockReturnValue({
+        isServed: true,
+        provider: provider(ModelProviderStatus.ERROR, 'down'),
+        isLoading: false,
+        isError: false,
+      });
+
+      const { result } = renderHook(() => useModelChatAvailability(model()));
+
+      expect(result.current.modelChatStatus).toBe('disabled');
+      expect(result.current.unavailableReason).toBeUndefined();
     });
   });
 });

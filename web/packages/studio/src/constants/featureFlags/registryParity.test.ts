@@ -2,15 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * A feature flag is only controllable end-to-end if it is declared in all three
- * registries: the Studio flag definitions, the `.env.fastapi` marker file that the
- * Vite build bakes into the bundle, and the `env_mappings.py` table that substitutes
- * those markers at serve time.
+ * A feature flag is only controllable in a deployed Studio if `env_mappings.py`
+ * declares it: that table is what the Studio service resolves into the runtime
+ * config it writes into index.html.
  *
- * Missing the `.env.fastapi` entry is silent — the flag still compiles, still has an
- * `env_mappings.py` row, and still reads as its code default. The only symptom is that
- * `studio.feature_flags.<key>` stops doing anything in a deployed Studio. These tests
- * turn that into a failure at the point the flag is added.
+ * A missing row is silent — the flag still compiles and reads as its code default.
+ * The only symptom is that `studio.feature_flags.<key>` does nothing in a deployed
+ * Studio. This test turns that into a failure at the point the flag is added.
  */
 
 import fs from 'node:fs';
@@ -35,21 +33,11 @@ const flagDefinitionEnvVars = (): string[] => {
   return matches(block[1], /'(VITE_FF_[A-Z0-9_]+)'/g);
 };
 
-const fastApiMarkerEnvVars = (): string[] =>
-  matches(read('web/packages/studio/env/.env.fastapi'), /^(VITE_FF_[A-Z0-9_]+)=/gm);
-
 const envMappingEnvVars = (): string[] =>
-  matches(
-    read('services/studio/src/nhx/studio/env_mappings.py'),
-    /marker="STUDIO_UI_(VITE_FF_[A-Z0-9_]+)"/g
-  );
+  matches(read('services/studio/src/nhx/studio/env_mappings.py'), /key="(VITE_FF_[A-Z0-9_]+)"/g);
 
 describe('feature flag registry parity', () => {
-  it('declares every flag in .env.fastapi so the build emits a substitutable marker', () => {
-    expect(fastApiMarkerEnvVars()).toEqual(flagDefinitionEnvVars());
-  });
-
-  it('declares every flag in env_mappings.py so the marker resolves from platform config', () => {
+  it('declares every flag in env_mappings.py so platform config reaches the runtime config', () => {
     expect(envMappingEnvVars()).toEqual(flagDefinitionEnvVars());
   });
 });

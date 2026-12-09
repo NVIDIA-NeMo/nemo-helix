@@ -1,17 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { DataDesignerConfig } from '@nemo/sdk/generated/data-designer/schema';
-import { platformFetch } from '@nemo/sdk/src/utils/platformRequest';
-import { PLATFORM_BASE_URL } from '@studio/constants/environment';
+import { dataDesignerPreviewfunctionRoute } from '@nemo/sdk/generated/data-designer/data-designer';
+import type { PreviewSpec } from '@nemo/sdk/generated/data-designer/schema';
 import { asRecord } from '@studio/util/guards';
 import { readLineDelimitedStream } from '@studio/util/lineStream';
-
-/** Request body for the data designer preview stream endpoint */
-export interface PreviewRequestBody {
-  config: DataDesignerConfig;
-  num_records?: number;
-}
 
 /**
  * Format preview log text for display: lines that are JSON are pretty-printed for readability.
@@ -114,21 +107,18 @@ export function dispatchPreviewLine(line: string, handlers: PreviewStreamHandler
  * Stream the data designer preview endpoint, routing each frame to `handlers`.
  */
 export async function streamPreview(
-  path: string,
-  requestBody: PreviewRequestBody,
+  workspace: string,
+  previewSpec: PreviewSpec,
   accessToken: string | undefined,
   signal: AbortSignal,
   handlers: PreviewStreamHandlers
 ): Promise<void> {
-  const response = await platformFetch(`${PLATFORM_BASE_URL}${path}`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
-    },
-    body: JSON.stringify(requestBody),
-    signal,
-  });
+  const response = await dataDesignerPreviewfunctionRoute(
+    workspace,
+    previewSpec,
+    accessToken ? { headers: { Authorization: `Bearer ${accessToken}` } } : undefined,
+    signal
+  );
 
   if (!response.ok) {
     const text = await response.text();

@@ -44,6 +44,8 @@ def docker_backend_pull(mock_client: MagicMock, mock_entities: AsyncMock, mock_d
     ):
         backend = DockerDeploymentBackend(mock_client, {"docker_timeout": 60, "pull_images": True})
         backend._client = mock_docker_client
+        # Missing locally, so the backend pulls it.
+        mock_docker_client.images.get.side_effect = NotFound("missing locally")
         yield backend
 
 

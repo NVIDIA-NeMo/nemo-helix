@@ -4171,6 +4171,7 @@ nemo jobs [OPTIONS] COMMAND [ARGS]...
 * `results`: Manage results
 * `steps`: Manage steps
 * `tasks`: Manage tasks
+* `user-limits`: Manage per-user concurrency limit overrides (admin).
 
 #### nemo jobs cancel
 
@@ -5137,6 +5138,145 @@ nemo jobs tasks get [OPTIONS] NAME
 **Output Options:**
 
 * `--output-format, --output, -f <CHOICE>`: Output format for an entity. [possible values: json, yaml, raw, code]
+
+#### nemo jobs user-limits
+
+Manage per-user concurrency limit overrides (admin).
+
+**Usage:**
+
+```shell
+nemo jobs user-limits [OPTIONS] COMMAND [ARGS]...
+```
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Commands:**
+
+* `create`: Give a user a non-default concurrency limit.
+* `get`: Get a user's concurrency limit override.
+* `list`: List per-user concurrency limit overrides.
+* `update`: Change a user's concurrency limit override.
+* `delete`: Remove a user's override so they fall back to the default...
+
+##### nemo jobs user-limits create
+
+Give a user a non-default concurrency limit.
+
+**Usage:**
+
+```shell
+nemo jobs user-limits create [OPTIONS] USER_ID
+```
+
+**Arguments:**
+
+* `<USER_ID>`: Principal ID of the user, as set by your identity-provider configuration (an email address when principal IDs are emails).
+
+**Options:**
+
+* `--max-concurrent-jobs <INTEGER RANGE>`: Maximum active jobs for this user.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for an entity. [possible values: json, yaml, raw, code]
+
+##### nemo jobs user-limits get
+
+Get a user's concurrency limit override.
+
+**Usage:**
+
+```shell
+nemo jobs user-limits get [OPTIONS] USER_ID
+```
+
+**Arguments:**
+
+* `<USER_ID>`: Principal ID of the user, as set by your identity-provider configuration (an email address when principal IDs are emails).
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for an entity. [possible values: json, yaml, raw, code]
+
+##### nemo jobs user-limits list
+
+List per-user concurrency limit overrides.
+
+**Usage:**
+
+```shell
+nemo jobs user-limits list [OPTIONS]
+```
+
+**Options:**
+
+* `--page <INTEGER>`: Page number.
+* `--page-size <INTEGER>`: Page size.
+* `--all-pages`: Fetch all pages
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for the list of results. [possible values: table, json, yaml, markdown, csv, raw, code]
+* `--no-truncate`: Don't truncate long values in table/markdown/csv output.
+
+##### nemo jobs user-limits update
+
+Change a user's concurrency limit override.
+
+**Usage:**
+
+```shell
+nemo jobs user-limits update [OPTIONS] USER_ID
+```
+
+**Arguments:**
+
+* `<USER_ID>`: Principal ID of the user, as set by your identity-provider configuration (an email address when principal IDs are emails).
+
+**Options:**
+
+* `--max-concurrent-jobs <INTEGER RANGE>`: Maximum active jobs for this user.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for an entity. [possible values: json, yaml, raw, code]
+
+##### nemo jobs user-limits delete
+
+Remove a user's override so they fall back to the default limit.
+
+**Usage:**
+
+```shell
+nemo jobs user-limits delete [OPTIONS] USER_ID
+```
+
+**Arguments:**
+
+* `<USER_ID>`: Principal ID of the user, as set by your identity-provider configuration (an email address when principal IDs are emails).
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
 
 ### nemo models
 
@@ -6299,6 +6439,7 @@ nemo agents [OPTIONS] [COMMAND] [ARGS]...
 * `environment-specs`: Manage agent environment specs.
 * `environments`: Manage agent environments.
 * `compute-specs`: Manage agent compute specs.
+* `skills`: Manage agent skills.
 * `post-run-actions`: Discover the post-run actions an execute-agent job can...
 
 *Deployed agent interaction:*
@@ -6610,9 +6751,9 @@ outcome of runtime startup instead of merely the API call.  Use
 scripted pipelines that prefer to poll separately via ``nemo agents
 deployments wait``.
 
-Container modes (``--mode docker|k8s|openshell``) compile to the nemo-deployments
+Container modes (``--mode docker|k8s|openshell|opensandbox``) compile to the nemo-deployments
 plugin. Requires a configured deployments executor (``deployments.executors``
-/ ``agents.deployments.docker_executor``, ``k8s_executor``, or ``openshell_executor``). Container
+/ ``agents.deployments.docker_executor``, ``k8s_executor``, ``openshell_executor``, or ``opensandbox_executor``). Container
 endpoint gateway routing and the full k8s runtime contract (in-cluster
 inference gateway, wheel staging) are still evolving — docker mode is the
 supported local path today.
@@ -6627,8 +6768,8 @@ nemo agents deploy [OPTIONS]
 
 * `--agent, -a`: Name of the agent to deploy.
 * `--name, -n`: Deployment name (auto-generated if omitted).
-* `--mode`: Runtime backend: subprocess, docker, k8s, or openshell. Defaults to subprocess when the platform allows it, otherwise to the first enabled mode that needs no `--image`.
-* `--image, -i`: Container image for docker/k8s/openshell modes. Falls back to the agent's reference.container_image, then deployments.default_image.
+* `--mode`: Runtime backend: subprocess, docker, k8s, openshell, or opensandbox. Defaults to subprocess when the platform allows it, otherwise to the first enabled mode that needs no `--image`.
+* `--image, -i`: Container image for docker/k8s/openshell/opensandbox modes. Falls back to the agent's reference.container_image, then deployments.default_image.
 * `--use-image-entrypoint`: For docker/k8s modes, preserve the image ENTRYPOINT/CMD instead of injecting the platform-owned agent server command.
 * `--environment, -e`: AgentEnvironment to deploy under, as a 'workspace/name' ref (e.g. 'default/repo-research-ben'). Its EnvironmentSpec is merged into the agent config and its ComputeSpec/secret refs are snapshotted onto the deployment at create time.
 * `--gateway-read-timeout-seconds <INTEGER RANGE>`: Maximum seconds the gateway waits between reads from the agent.
@@ -6667,13 +6808,13 @@ nemo agents redeploy [OPTIONS]
 * `--label, -l`: Agent label as KEY=VALUE. Repeatable. Replaces the agent's labels; omit to keep them. [default: ]
 * `--clear-labels`: Recreate the agent with no labels. Cannot be combined with `--label`.
 * `--name, -n`: Deployment name for the new deployment (auto-generated if omitted).
-* `--mode`: Runtime backend: subprocess, docker, k8s, or openshell. Auto-detected from the existing deployment when omitted.
-* `--image, -i`: Container image for docker/k8s/openshell modes. Auto-detected from the existing deployment when omitted.
+* `--mode`: Runtime backend: subprocess, docker, k8s, openshell, or opensandbox. Auto-detected from the existing deployment when omitted.
+* `--image, -i`: Container image for docker/k8s/openshell/opensandbox modes. Auto-detected from the existing deployment when omitted.
 * `--use-image-entrypoint, --no-use-image-entrypoint`: For docker/k8s modes, preserve the image ENTRYPOINT/CMD instead of injecting the platform-owned agent server command. Auto-detected from the existing deployment when omitted.
-* `--environment, -e`: AgentEnvironment to deploy under, as a 'workspace/name' ref. Auto-detected from the existing deployment when omitted; pass an empty string to deploy with no environment.
+* `--environment, -e`: Environment as a 'workspace/name' ref or inline JSON object. Omit to keep the existing environment or pass an empty string to clear it.
 * `--gateway-read-timeout-seconds <INTEGER RANGE>`: Maximum seconds the gateway waits between reads from the agent.
 * `--wait, --no-wait`: Wait for the new deployment to reach a terminal status (running or failed) before returning. Exits 0 only on running; exits 1 on failure or timeout. Pass `--no-wait` to return the pending deployment immediately as JSON.
-* `--timeout, -t <INTEGER>`: Maximum seconds to wait for a terminal status (only with `--wait`). [default: 300]
+* `--timeout, -t <INTEGER>`: Maximum seconds to wait for deletion of a reused name and, separately, for startup with `--wait`. [default: 300]
 * `--yes, -y`: Skip the confirmation prompt. Required when not running interactively.
 * `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
 
@@ -7301,6 +7442,132 @@ nemo agents compute-specs delete [OPTIONS] NAME
 
 * `--help, -h`: Show this message and exit.
 
+#### nemo agents skills
+
+Manage agent skills.
+
+**Usage:**
+
+```shell
+nemo agents skills [OPTIONS] COMMAND [ARGS]...
+```
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Commands:**
+
+* `create`: Create a skill that points at a folder of a FileSet.
+* `list`: List skills.
+* `get`: Get a skill by name.
+* `delete`: Delete a skill by name.
+
+##### nemo agents skills create
+
+Create a skill that points at a folder of a FileSet.
+
+The files need not exist yet: a run that names the skill checks them when it is submitted. Upload them
+with, for example, `nemo files upload ./code-review/ review-skills`.
+
+**Usage:**
+
+```shell
+nemo agents skills create [OPTIONS] NAME
+```
+
+**Arguments:**
+
+* `<NAME>`: Unique skill name. It is the folder an agent finds the skill under.
+
+**Options:**
+
+* `--fileset`: FileSet that holds the skill, as 'workspace/name', or 'name' in the workspace.
+* `--path`: Folder of the FileSet that holds the skill's SKILL.md. Default: the whole FileSet.
+* `--description`: Human-readable description of the skill. [default: ]
+* `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+##### nemo agents skills list
+
+List skills.
+
+**Usage:**
+
+```shell
+nemo agents skills list [OPTIONS]
+```
+
+**Options:**
+
+* `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for the list of results. [possible values: table, json, yaml, markdown, csv, raw, code]
+* `--no-truncate`: Don't truncate long values in table/markdown/csv output.
+* `--output-columns, -c`: Columns to display: 'default', 'all', or comma-separated names. Only affects table/csv/markdown formats.
+
+**Pagination Options:**
+
+* `--all-pages`: Fetch all pages.
+
+##### nemo agents skills get
+
+Get a skill by name.
+
+**Usage:**
+
+```shell
+nemo agents skills get [OPTIONS] NAME
+```
+
+**Arguments:**
+
+* `<NAME>`: Skill name.
+
+**Options:**
+
+* `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for an entity. [possible values: json, yaml, raw, code]
+
+##### nemo agents skills delete
+
+Delete a skill by name. The files its source names are left as they are.
+
+**Usage:**
+
+```shell
+nemo agents skills delete [OPTIONS] NAME
+```
+
+**Arguments:**
+
+* `<NAME>`: Skill name.
+
+**Options:**
+
+* `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+* `--yes, -y`: Skip the confirmation prompt. Required when not running interactively.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
 #### nemo agents post-run-actions
 
 Discover the post-run actions an execute-agent job can run after the agent.
@@ -7777,8 +8044,9 @@ nemo agents package [OPTIONS]
 * `--dockerfile <FILE>`: Use an existing Dockerfile instead of rendering (skips render stage).
 * `--tag, -t`: Image tag.  Defaults to '&lt;agent-name>-&lt;agent-id>:&lt;agent-version>'.
 * `--platform`: Target platform (e.g. 'linux/amd64' or 'linux/arm64'). When omitted, defaults to the local daemon's native platform. Multi-arch builds via buildx are not yet implemented; pass at most one value.
-* `--registry, -r`: Remote registry URL (required when `--publish` is set).
-* `--push-tag`: Fully-qualified remote tag.  Defaults to '&lt;registry>/&lt;tag>'.
+* `--registry, -r`: Registry to push to, without a URL scheme, e.g. nvcr.io/my-org (required when `--publish` is set).
+* `--push-tag`: Fully-qualified remote tag.  Defaults to '&lt;registry>/&lt;tag>', with a UTC timestamp to the second appended to the tag when `--tag` is also omitted.
+* `--nemo-version`: Published nemo-helix release the image pins, e.g. the one the target platform runs (shown by `nemo cluster-info`). Defaults to this CLI's installed version. Fabric agents only.
 * `--output, -o <PATH>`: Output path for rendered Dockerfile (only used with `--no-build`). Defaults to 'Dockerfile' next to `--pyproject` when given (project root, so COPY statements resolve), otherwise next to the agent config.
 * `--base-image-url`: [env: NEMO_AGENTS_BASE_IMAGE_URL=]
 * `--base-image-tag`: [env: NEMO_AGENTS_BASE_IMAGE_TAG=]
@@ -10659,6 +10927,9 @@ nemo customization automodel.jobs [OPTIONS] [COMMAND] [ARGS]...
 * `--optimizer.adam-beta2 <FLOAT>`: Adam optimizer beta2.
 * `--optimizer.warmup-steps <INTEGER>`: Override `optimizer.warmup_steps` in the spec.
 * `--optimizer.adam-eps <FLOAT>`: Adam/AdamW epsilon for numerical stability.
+* `--optimizer.fused-adam.master-weights`: Keep fp32 master weights. Updates are applied to the fp32 copy and rounded to the low-precision parameter, so small updates are not lost to bf16 or fp16 rounding.
+* `--optimizer.fused-adam.store-param-remainders`: Store only the 16 bits of each fp32 master weight that a bf16 parameter lacks, instead of a full fp32 copy. Requires master_weights and bf16 parameters.
+* `--optimizer.fused-adam.adam-w-mode`: Decoupled weight decay (AdamW). False applies weight decay as L2 regularization, like torch Adam.
 * `--parallelism.num-nodes <INTEGER>`: Override `parallelism.num_nodes` in the spec.
 * `--parallelism.num-gpus-per-node <INTEGER>`: Override `parallelism.num_gpus_per_node` in the spec.
 * `--parallelism.tensor-parallel-size <INTEGER>`: Override `parallelism.tensor_parallel_size` in the spec.
@@ -10983,8 +11254,36 @@ nemo compass [OPTIONS] COMMAND [ARGS]...
 
 **Commands:**
 
+* `import-insights`: Upsert local findings, preserving lifecycle state and...
 * `analyze`: Run the Compass analyst on an agent's telemetry.
 * `analysis`: Manage periodic agent analysis opt-in state.
+
+#### nemo compass import-insights
+
+Upsert local findings, preserving lifecycle state and existing trace evidence.
+
+**Usage:**
+
+```shell
+nemo compass import-insights [OPTIONS] PATH
+```
+
+**Arguments:**
+
+* `<PATH>`: Compass YAML file (list root or insights mapping).
+
+**Options:**
+
+* `--agent`: Name of the agent these insights describe.
+* `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for the list of results. [possible values: table, json, yaml, markdown, csv, raw, code]
 
 #### nemo compass analyze
 
@@ -11213,12 +11512,14 @@ nemo safe-synthesizer generate [OPTIONS] [COMMAND] [ARGS]...
 * `--config.evaluation.time-series.autocorrelation.max-lag <INTEGER>`: Maximum requested lag; short sequences use a smaller stable lag cap. Scores computed with different lag horizons are not directly comparable.
 * `--config.evaluation.time-series.autocorrelation.min-points <INTEGER>`: Minimum finite observations required in each sequence.
 * `--config.evaluation.time-series.autocorrelation.max-groups <INTEGER>`: Maximum shared groups to evaluate using a reproducible sample to bound runtime.
+* `--config.evaluation.time-series.window-group-mia.window-size <INTEGER>`: Number of consecutive observations compared as one window. Training and holdout windows use a stride of half the window_size, and synthetic windows use a stride of 1. Shorter windows detect partial copies in shorter sequences, and longer windows detect copies blurred by noise. Scores computed with different windows are not directly comparable.
+* `--config.evaluation.time-series.window-group-mia.max-windows <INTEGER>`: Maximum training and holdout windows compared, each, using a reproducible sample across groups to bound runtime. Fewer windows make the score noisier but faster to compute. The score needs at least 20 of each.
+* `--config.evaluation.time-series.window-group-mia.max-columns <INTEGER>`: Maximum automatically selected numeric columns combined into each window, chosen with a reproducible sample to bound runtime. Explicit value_columns are always used in full.
 * `--config.training.num-input-records-to-sample <INTEGER>`: Number of records the model will see during training. This parameter is a proxy for training time. For example, if its value is the same size as the input dataset, this is like training for a single epoch. If its value is larger, this is like training for multiple (possibly fractional) epochs. If its value is smaller, this is like training for a fraction of an epoch. Supports 'auto' where a reasonable value is chosen based on other config params and data. This flag accepts the integer form only; use `--spec` or `--spec-file` for the other union form(s).
 * `--config.training.batch-size <INTEGER>`: The batch size per device for training. Must be >= 1.
 * `--config.training.gradient-accumulation-steps <INTEGER>`: Number of update steps to accumulate the gradients for, before performing a backward/update pass. This technique increases the effective batch size that will fit into GPU memory. Must be >= 1.
 * `--config.training.weight-decay <FLOAT>`: The weight decay to apply to all layers except all bias and LayerNorm weights in the AdamW optimizer. Must be in (0, 1).
 * `--config.training.warmup-steps <FLOAT>`: Linear warmup from 0 to the learning rate. A whole number of 1 or more sets the exact number of warmup steps; a float in (0, 1) is treated as a ratio of total training steps; 0 disables warmup. Must be finite and >= 0, and cannot be fractional at or above 1.
-* `--config.training.warmup-ratio <FLOAT>`: Deprecated. Use warmup_steps instead.
 * `--config.training.lr-scheduler`: The scheduler type to use. See the HuggingFace documentation of ``SchedulerType`` for all possible values.
 * `--config.training.learning-rate <FLOAT>`: The initial learning rate for `AdamW` optimizer. Must be in (0, 1). Setting to 'auto' uses a model-specific default if one exists. This flag accepts the number form only; use `--spec` or `--spec-file` for the other union form(s).
 * `--config.training.lora-r <INTEGER>`: The rank of the LoRA update matrices. Lower rank results in smaller update matrices with fewer trainable parameters. Must be > 0.
@@ -11228,7 +11529,7 @@ nemo safe-synthesizer generate [OPTIONS] [COMMAND] [ARGS]...
 * `--config.training.validation-steps <INTEGER>`: The number of steps between validation checks for the HF Trainer arguments. Must be > 0.
 * `--config.training.pretrained-model`: Pretrained model to use for fine-tuning. Defaults to SmolLM3. May be a Hugging Face model ID (loaded from the Hugging Face Hub or cache) or a local path. See security note in docs before using untrusted sources.
 * `--config.training.quantize-model`: Whether to quantize the model during training. This can reduce memory usage and potentially speed up training, but may also impact model accuracy.
-* `--config.training.quantization-scheme`: Quantization scheme to use when ``quantize_model=True``. Accepts ``bnb-4bit``, ``bnb-8bit``, ``fp8``, ``nvfp4``, or ``mxfp4``. If unset, falls back to ``quantization_bits`` for backward compatibility. Non-bitsandbytes schemes are incompatible with ``peft_implementation='loftq'``.
+* `--config.training.quantization-scheme`: Quantization scheme to use when ``quantize_model=True``. Accepts ``bnb-4bit``, ``bnb-8bit``, ``fp8``, ``nvfp4``, or ``mxfp4``. Non-bitsandbytes schemes are incompatible with ``peft_implementation='loftq'``.
 * `--config.training.peft-implementation`: The PEFT (Parameter-Efficient Fine-Tuning) implementation to use. Options: 'lora' for Low-Rank Adaptation, 'QLORA' for Quantized LoRA.
 * `--config.training.max-vram-fraction <FLOAT>`: The fraction of the total VRAM to use for training. Modify this to allow longer sequences. Must be in [0, 1].
 * `--config.training.attn-implementation`: The attention implementation to use for model loading. Default uses 'sdpa' (PyTorch scaled dot product attention) for broad compatibility. Other common values: 'flash_attention_2' (requires flash-attn pip package), 'flash_attention_3' (requires flash-attn-3 support), 'eager' (standard PyTorch). Custom HuggingFace Kernels Hub paths (e.g. 'kernels-community/flash-attn2') are also supported.
@@ -11257,22 +11558,26 @@ nemo safe-synthesizer generate [OPTIONS] [COMMAND] [ARGS]...
 * `--config.time-series.timestamp-column`: Name of the column containing timestamps used to order records when ``is_timeseries`` is ``True``. Required only when ``is_timeseries`` is ``True`` and ``timestamp_interval_seconds`` is not provided.
 * `--config.time-series.timestamp-interval-seconds <INTEGER>`: Positive whole-number interval in seconds between timestamps. If not provided, the timestamp column will be used to infer the interval.
 * `--config.time-series.timestamp-format`: Format of the timestamp column. Accepts either: (1) Python strftime format codes for string timestamps (e.g., '%Y-%m-%d %H:%M:%S', '%m/%d/%Y'), or (2) 'elapsed_seconds' for numeric (int/float) timestamps representing seconds as an increasing counter (e.g., 0, 60, 120 for 1-minute intervals). If not provided, the format will be inferred from the data.
-* `--config.replace-pii.globals.seed <INTEGER>`: Optional random seed.
-* `--config.replace-pii.globals.classify.enable-classify`: Enable column classification.
-* `--config.replace-pii.globals.classify.num-samples <INTEGER>`: Number of column values to sample for classification.
-* `--config.replace-pii.globals.classify.classify-model-provider`: Name of the model provider in the Inference Gateway for column classification. The job compiler will resolve this to the appropriate endpoint URL.
-* `--config.replace-pii.globals.ner.ner-threshold <FLOAT>`: NER model threshold.
-* `--config.replace-pii.globals.ner.enable-regexps`: Enable NER regular expressions (experimental).
-* `--config.replace-pii.globals.ner.gliner.enable-gliner`: Enable GLiNER NER module.
-* `--config.replace-pii.globals.ner.gliner.enable-batch-mode`: Enable GLiNER batch mode.
-* `--config.replace-pii.globals.ner.gliner.batch-size <INTEGER>`: GLiNER batch size.
-* `--config.replace-pii.globals.ner.gliner.chunk-length <INTEGER>`: GLiNER batch chunk length in characters.
-* `--config.replace-pii.globals.ner.gliner.gliner-model`: GLiNER model name.
+* `--config.replace-pii.locale`: Locale for generated names and addresses, for reading phone numbers written without a country code, and of the Nemotron-Personas dataset (datasets/\{locale}.parquet).
+* `--config.replace-pii.seed <INTEGER>`: Seed for synthetic value generation. When unset, each run draws a random seed and saves it in the resolved configuration. Anyone who knows the seed can test guesses for original values in the replaced data, so keep a configuration that contains it as private as the input data.
+* `--config.replace-pii.sampler.backend`: Person sampler backend: downloaded Nemotron-Personas assets or Faker.
+* `--config.replace-pii.sampler.nemotron-personas-path`: Root directory containing downloaded Nemotron-Personas files as datasets/\{locale}.parquet. Defaults to NSS_NEMOTRON_PERSONAS_PATH or ~/.data-designer/managed-assets.
+* `--config.replace-pii.replacement-plan`: 'auto_discovery' to discover the plan from the data; an inline plan; or the path of a YAML plan file. A relative path is resolved against the directory of the configuration file. This flag accepts the string form only; use `--spec` or `--spec-file` for the other union form(s).
+* `--config.replace-pii.llm.model-id`: Model identifier for PII inference. When unset, uses NSS_INFERENCE_MODEL. Without an inference endpoint, selects the bundled local vLLM profile and defaults to nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16; with an endpoint, a model ID is required.
+* `--config.replace-pii.llm.max-workers <INTEGER>`: Maximum concurrent requests for LLM-assisted plan discovery. Must be at least 1.
+* `--config.replace-pii.free-text-detection.model-id`: GLiNER2 model identifier used to detect PII spans in free-text columns. Must be nonempty.
+* `--config.replace-pii.free-text-detection.model-revision`: Hugging Face revision (commit, branch, or tag) of model_id to load. Defaults to the commit of the default model that the default thresholds were tuned on. When model_id is changed and model_revision is not set, the latest revision is loaded. Set null to load the latest revision.
+* `--config.replace-pii.free-text-detection.checked-national-id-threshold <FLOAT>`: Minimum GLiNER2 confidence score for a detected national ID that python-stdnum accepts as a personal ID of replace_pii.locale's country, such as a US Social Security number for en_US. It replaces entity_thresholds.national_id for those values, since the check rather than the score tells them apart. Locales without a check, such as en_GB, use only the national_id threshold.
+* `--config.replace-pii.free-text-detection.find-and-replace`: Search free text for values already known in the same record or group and replace the occurrences the detectors missed. Detected spans reuse a known value's replacement either way; this setting only adds the search. Known values are original values of structured replacement columns, including the words of a plain full name, and values detected elsewhere in free text. Only whole words are matched, ignoring case. Values shorter than three characters, one-word values that are common English words, such as 'Will' or 'Brown', and missing-value placeholders such as 'Unknown' are not searched for, and text inside a name-exclusion span, such as a medical condition, is never replaced this way. Set false to replace only detected spans, for example to measure what the search adds. The search runs only when replace_pii.locale is en_US, because the common-word list is English.
+* `--config.replace-pii.free-text-detection.batch-size <INTEGER>`: Number of text chunks processed in one GLiNER2 inference batch. Must be positive.
+* `--config.replace-pii.free-text-detection.chunk-length <INTEGER>`: Maximum length of each GLiNER2 text chunk. Must be positive.
+* `--config.replace-pii.free-text-detection.chunk-overlap <INTEGER>`: Overlap between adjacent GLiNER2 text chunks. Must be nonnegative and smaller than chunk_length.
 * `--config.emit-telemetry`: Whether to emit anonymous Safe Synthesizer telemetry events. Defaults from NEMO_TELEMETRY_ENABLED when unset.
 * `--config.enable-synthesis`: Whether to run LLM training and generation phases. When false the task only performs PII replacement and returns the processed data.
 * `--config.enable-replace-pii`: Whether to run the default PII replacement pipeline before synthesis.
 * `--hf-token-secret`: Name of platform secret containing the HuggingFace token. Must exist in the same workspace as the job.
 * `--pretrained-model-job`: Optional previous NSS job whose stored adapter artifact is reused for generation-only synthesis. Accepts either '&lt;job>' in the current workspace or '&lt;workspace>/&lt;job>'. The plugin resolves the prior job's 'adapter' result from Files.
+* `--pii-model-provider`: Inference Gateway model provider, as '&lt;workspace>/&lt;provider>', that PII replacement uses to find PII. Required when PII replacement discovers its plan automatically; set the model it serves in config.replace_pii.llm.model_id.
 * `--enable-synthesis`: Whether to run LLM training and generation phases. When False the task only performs PII replacement and returns the processed data.
 
 **Spec Source:**
@@ -11290,7 +11595,7 @@ nemo safe-synthesizer generate [OPTIONS] [COMMAND] [ARGS]...
 
 Job Spec flags are generated from the SafeSynthesizerJobConfig Pydantic schema. Precedence: `--spec-file` (base) → `--spec` JSON (overlay) → per-flag values (top).
 
-Some spec fields cannot be represented as CLI flags: `config.data.max_sequences_per_example (other union forms)`, `config.evaluation.mia_excluded_columns`, `config.evaluation.pii_replay_entities`, `config.evaluation.pii_replay_columns`, `config.evaluation.time_series.autocorrelation.value_columns`, `config.training.num_input_records_to_sample (other union forms)`, `config.training.learning_rate (other union forms)`, `config.training.lora_target_modules`, `config.training.rope_scaling_factor (other union forms)`, `config.training.quantization_bits`, `config.generation.structured_generation.backend`, `config.generation.structured_generation.schema_method`, `config.privacy.delta (other union forms)`, `config.time_series.start_timestamp`, `config.time_series.stop_timestamp`, `config.replace_pii.globals.locales`, `config.replace_pii.globals.classify.entities`, `config.replace_pii.globals.ner.ner_entities`, `config.replace_pii.globals.lock_columns`, `config.replace_pii.steps`, `config.preflight.disabled_checks`, `config.unknown_fields`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
+Some spec fields cannot be represented as CLI flags: `config.data.max_sequences_per_example (other union forms)`, `config.evaluation.mia_excluded_columns`, `config.evaluation.pii_replay_entities`, `config.evaluation.pii_replay_columns`, `config.evaluation.time_series.autocorrelation.value_columns`, `config.evaluation.time_series.window_group_mia.value_columns`, `config.training.num_input_records_to_sample (other union forms)`, `config.training.learning_rate (other union forms)`, `config.training.lora_target_modules`, `config.training.rope_scaling_factor (other union forms)`, `config.generation.structured_generation.backend`, `config.generation.structured_generation.schema_method`, `config.privacy.delta (other union forms)`, `config.time_series.start_timestamp`, `config.time_series.stop_timestamp`, `config.replace_pii.schema_version`, `config.replace_pii.replacement_plan (other union forms)`, `config.replace_pii.free_text_detection.entity_thresholds`, `config.replace_pii.free_text_detection.name_exclusion_thresholds`, `config.preflight.disabled_checks`, `config.unknown_fields`. Supply them with `--spec` or `--spec-file`. Individual flags override values from the supplied spec.
 ​
 
 **Commands:**
@@ -11553,6 +11858,7 @@ nemo intake [OPTIONS] COMMAND [ARGS]...
 **Commands:**
 
 * `annotations`: Manage annotations
+* `evaluations`: Manage evaluations
 * `evaluator-results`: Manage evaluator_results
 * `ingest`: Ingest operations
 * `sessions`: Manage sessions
@@ -11716,6 +12022,57 @@ nemo intake annotations get [OPTIONS] ANNOTATION_ID
 **Options:**
 
 * `--workspace`
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for an entity. [possible values: json, yaml, raw, code]
+
+#### nemo intake evaluations
+
+Manage evaluations
+
+**Usage:**
+
+```shell
+nemo intake evaluations [OPTIONS] COMMAND [ARGS]...
+```
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Commands:**
+
+* `compare`: Compare two evaluations per test case on one metric.
+
+##### nemo intake evaluations compare
+
+Compare two evaluations per test case on one metric.
+
+Both runs' attempts are averaged per test case (a failed evaluator result scores 0;
+an unscored attempt is omitted), the shared test cases are paired, and the result
+reports the better/same/worse counts, the mean paired difference, a 95% bootstrap
+interval over the paired mean differences, and P(candidate better).
+
+**Usage:**
+
+```shell
+nemo intake evaluations compare [OPTIONS] BASELINE CANDIDATE
+```
+
+**Arguments:**
+
+* `<BASELINE>`: Name of the baseline Evaluation.
+* `<CANDIDATE>`: Name of the candidate Evaluation.
+
+**Options:**
+
+* `--workspace`
+* `--metric`: Metric to compare: an evaluator as 'evaluators.&lt;name>', or one of 'cost_usd', 'latency_ms', 'tokens'. Evaluator scores are higher-is-better; the rollup metrics are lower-is-better.
 
 **Help:**
 

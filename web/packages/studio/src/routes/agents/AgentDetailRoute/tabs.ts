@@ -2,13 +2,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { DetailPageTab } from '@studio/components/Layouts/DetailPageLayout';
-import { AGENT_OPTIMIZATIONS_ENABLED, OPTIMIZER_ENABLED } from '@studio/constants/environment';
+import {
+  AGENT_OPTIMIZATIONS_ENABLED,
+  INTAKE_ENABLED,
+  OPTIMIZER_ENABLED,
+} from '@studio/constants/environment';
 
 export const TAB_SEARCH_PARAM = 'tab';
 
 const DETAIL_TABS = [
   'overview',
   'chat',
+  'traces',
   'evaluations',
   'insights',
   'optimizations',
@@ -21,6 +26,7 @@ export type AgentDetailTab = (typeof DETAIL_TABS)[number];
 const TAB_LABELS: Record<AgentDetailTab, string> = {
   overview: 'Overview',
   chat: 'Chat',
+  traces: 'Traces',
   evaluations: 'Evaluations',
   insights: 'Insights',
   optimizations: 'Optimizations',
@@ -29,6 +35,7 @@ const TAB_LABELS: Record<AgentDetailTab, string> = {
 };
 
 const TAB_ENABLED: Partial<Record<AgentDetailTab, boolean>> = {
+  traces: INTAKE_ENABLED,
   insights: OPTIMIZER_ENABLED,
   optimizations: AGENT_OPTIMIZATIONS_ENABLED,
 };

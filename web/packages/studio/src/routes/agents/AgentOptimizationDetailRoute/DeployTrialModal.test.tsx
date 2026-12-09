@@ -268,31 +268,12 @@ describe('DeployTrialModal deploy after create', () => {
     renderModal();
 
     const { dialog, deploy } = await deployButton();
-    expect(
-      await within(dialog).findByRole('checkbox', { name: 'Deploy after creating' })
-    ).toBeChecked();
+    expect(within(dialog).queryByRole('checkbox')).not.toBeInTheDocument();
     await user.click(deploy);
 
     expect(await screen.findByText('Agent detail page')).toBeInTheDocument();
     await waitFor(() =>
       expect(deployments).toEqual([{ agent: 'hermes-trial-4', deployment_mode: 'subprocess' }])
     );
-  });
-
-  it('creates without deploying when the box is cleared', async () => {
-    const user = userEvent.setup();
-    const captured = mockHelix();
-    const deployments = captureDeployments();
-    renderModal();
-
-    const { dialog, deploy } = await deployButton();
-    await user.click(
-      await within(dialog).findByRole('checkbox', { name: 'Deploy after creating' })
-    );
-    await user.click(deploy);
-
-    expect(await screen.findByText('Agent detail page')).toBeInTheDocument();
-    expect(captured.agent.name).toBe('hermes-trial-4');
-    expect(deployments).toEqual([]);
   });
 });

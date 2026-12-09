@@ -96,7 +96,7 @@ const collectImageParts = (parts: readonly unknown[]): ImageMessagePart[] =>
  * (a data URL) in each attachment's content on send, so the two sources are
  * unified here.
  */
-export const getMessageImageParts = (message: {
+const getMessageImageParts = (message: {
   content: ThreadMessageLike['content'];
   attachments?: readonly { readonly content: readonly unknown[] }[];
 }): ImageMessagePart[] => {
@@ -151,11 +151,30 @@ const getOpenAIMessage = (message: ThreadMessageLike): ChatCompletionMessagePara
   } as ChatCompletionMessageParam;
 };
 
+const isFailedReply = (message: ThreadMessageLike): boolean =>
+  message.role === 'assistant' &&
+  message.status?.type === 'incomplete' &&
+  message.status.reason === 'error';
+
+const withoutFailedTurns = (messages: readonly ThreadMessageLike[]): ThreadMessageLike[] => {
+  const kept: ThreadMessageLike[] = [];
+  for (const message of messages) {
+    if (!isFailedReply(message)) {
+      kept.push(message);
+      continue;
+    }
+    if (kept.at(-1)?.role === 'user') {
+      kept.pop();
+    }
+  }
+  return kept;
+};
+
 export const getOpenAIMessages = (
   messages: readonly ThreadMessageLike[],
   systemPrompt?: string
 ): ChatCompletionMessageParam[] => {
-  const openAIMessages = messages
+  const openAIMessages = withoutFailedTurns(messages)
     .map(getOpenAIMessage)
     .filter((message): message is ChatCompletionMessageParam => message !== undefined);
 

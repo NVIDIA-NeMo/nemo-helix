@@ -597,15 +597,93 @@ async def test_validate_access_key_token_returns_token_claims(tmp_path):
     assert claims.scopes == []
 
 
-async def test_validate_access_key_token_accepts_legacy_list_groups_claim(tmp_path):
+async def test_validate_access_key_token_drops_email_without_verified_marker(tmp_path):
     config = _access_key_config(tmp_path, max_expires_in_seconds=None)
     now = 1785280000
-    signing_key = await access_keys_mod._access_key_signing_key_async(config)
+    signing_key = await access_keys_mod.get_platform_signing_key(config)
+    token = jwt.encode(
+        {
+            "iss": access_keys_mod.access_key_issuer(config),
+            "aud": config.access_keys.audience,
+            "sub": "usr-alice",
+            "iat": now,
+            "nbf": now,
+            "jti": "ak_pre_upgrade",
+            "nhx_token_type": ACCESS_KEY_TOKEN_TYPE,
+            "nhx_access_key": {"version": 2},
+            "email": "alice@example.com",
+        },
+        signing_key.private_key,
+        algorithm="RS256",
+        headers={"kid": config.token_signing.key_id},
+    )
+    jwks = {"keys": [await public_jwk_from_private_key_pem_async(config)]}
+
+    claims = await validate_access_key_token(config, token, jwks_override=jwks)
+
+    assert claims is not None
+    assert claims.email is None
+
+
+async def test_validate_access_key_token_rejects_unverified_email_principal_id_without_email_claim(tmp_path):
+    config = _access_key_config(tmp_path, max_expires_in_seconds=None)
+    now = 1785280000
+    signing_key = await access_keys_mod.get_platform_signing_key(config)
     token = jwt.encode(
         {
             "iss": access_keys_mod.access_key_issuer(config),
             "aud": config.access_keys.audience,
             "sub": "alice@example.com",
+            "iat": now,
+            "nbf": now,
+            "jti": "ak_pre_upgrade_email_subject_no_claim",
+            "nhx_token_type": ACCESS_KEY_TOKEN_TYPE,
+            "nhx_access_key": {"version": 2},
+            "email": "other@example.com",
+        },
+        signing_key.private_key,
+        algorithm="RS256",
+        headers={"kid": config.token_signing.key_id},
+    )
+    jwks = {"keys": [await public_jwk_from_private_key_pem_async(config)]}
+
+    assert await validate_access_key_token(config, token, jwks_override=jwks) is None
+
+
+async def test_validate_access_key_token_rejects_unverified_email_principal_id(tmp_path):
+    config = _access_key_config(tmp_path, max_expires_in_seconds=None)
+    now = 1785280000
+    signing_key = await access_keys_mod.get_platform_signing_key(config)
+    token = jwt.encode(
+        {
+            "iss": access_keys_mod.access_key_issuer(config),
+            "aud": config.access_keys.audience,
+            "sub": "alice@example.com",
+            "iat": now,
+            "nbf": now,
+            "jti": "ak_pre_upgrade_email_subject",
+            "nhx_token_type": ACCESS_KEY_TOKEN_TYPE,
+            "nhx_access_key": {"version": 2},
+            "email": "alice@example.com",
+        },
+        signing_key.private_key,
+        algorithm="RS256",
+        headers={"kid": config.token_signing.key_id},
+    )
+    jwks = {"keys": [await public_jwk_from_private_key_pem_async(config)]}
+
+    assert await validate_access_key_token(config, token, jwks_override=jwks) is None
+
+
+async def test_validate_access_key_token_accepts_legacy_list_groups_claim(tmp_path):
+    config = _access_key_config(tmp_path, max_expires_in_seconds=None)
+    now = 1785280000
+    signing_key = await access_keys_mod.get_platform_signing_key(config)
+    token = jwt.encode(
+        {
+            "iss": access_keys_mod.access_key_issuer(config),
+            "aud": config.access_keys.audience,
+            "sub": "usr-alice",
             "iat": now,
             "nbf": now,
             "jti": "ak_legacy",
@@ -809,7 +887,7 @@ async def test_validate_access_key_token_rejects_service_entity_type_for_user_su
     created = await issuer.create_async(AccessKeyCreateRequest(expires_in_seconds=600))
     claims = jwt.decode(created.token, options={"verify_signature": False})
     claims["nhx_access_key"]["entity_type"] = "SERVICE_ACCOUNT"
-    signing_key = await access_keys_mod._access_key_signing_key_async(config)
+    signing_key = await access_keys_mod.get_platform_signing_key(config)
     token = jwt.encode(
         claims,
         signing_key.private_key,
@@ -834,7 +912,7 @@ async def test_validate_access_key_token_rejects_service_subject_without_service
     )
     claims = jwt.decode(created.token, options={"verify_signature": False})
     claims["nhx_access_key"].pop("entity_type")
-    signing_key = await access_keys_mod._access_key_signing_key_async(config)
+    signing_key = await access_keys_mod.get_platform_signing_key(config)
     token = jwt.encode(
         claims,
         signing_key.private_key,
@@ -857,7 +935,7 @@ async def test_validate_access_key_token_rejects_service_principal_subjects(tmp_
     created = await issuer.create_async(AccessKeyCreateRequest(expires_in_seconds=600))
     claims = jwt.decode(created.token, options={"verify_signature": False})
     claims["sub"] = subject
-    signing_key = await access_keys_mod._access_key_signing_key_async(config)
+    signing_key = await access_keys_mod.get_platform_signing_key(config)
     token = jwt.encode(
         claims,
         signing_key.private_key,
@@ -896,13 +974,13 @@ async def test_validate_access_key_token_returns_none_when_feature_disabled() ->
 async def test_validate_access_key_token_parses_list_scp_claim(tmp_path) -> None:
     config = _access_key_config(tmp_path, max_expires_in_seconds=None)
     now = 1_785_280_000
-    signing_key = await access_keys_mod._access_key_signing_key_async(config)
+    signing_key = await access_keys_mod.get_platform_signing_key(config)
     jwks = {"keys": [await public_jwk_from_private_key_pem_async(config)]}
     token = jwt.encode(
         {
             "iss": access_keys_mod.access_key_issuer(config),
             "aud": config.access_keys.audience,
-            "sub": "alice@example.com",
+            "sub": "usr-alice",
             "iat": now,
             "nbf": now,
             "jti": "ak_" + "a" * 32,
@@ -919,3 +997,16 @@ async def test_validate_access_key_token_parses_list_scp_claim(tmp_path) -> None
 
     assert claims is not None
     assert claims.scopes == ["read", "write"]
+
+
+async def test_validate_access_key_token_accepts_new_key_for_email_shaped_principal_without_email(tmp_path):
+    config = _access_key_config(tmp_path, max_expires_in_seconds=None)
+    issuer = AccessKeyIssuerService(config=config, principal=Principal(id="svc@corp.test"), now=lambda: 1785280000)
+    created = await issuer.create_async(AccessKeyCreateRequest(name="svc", expires_in_seconds=None))
+    jwks = {"keys": [await public_jwk_from_private_key_pem_async(config)]}
+
+    claims = await validate_access_key_token(config, created.token, jwks_override=jwks)
+
+    assert claims is not None
+    assert claims.subject == "svc@corp.test"
+    assert claims.email is None

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError
 from unittest.mock import patch
@@ -10,7 +11,13 @@ from unittest.mock import patch
 import pytest
 from nemo_helix_plugin.jobs.telemetry import build_job_telemetry_custom_fields
 from nemo_helix_plugin.telemetry.handler import QueuedEvent, _redact_endpoint, build_payload
-from nhx.core.jobs.telemetry import _send_job_run_event, _source_client_version, build_job_run_telemetry
+from nhx.core.jobs.telemetry import (
+    _pending_job_run_events,
+    _send_job_run_event,
+    _source_client_version,
+    build_job_run_telemetry,
+    emit_job_run_event,
+)
 
 
 @pytest.mark.parametrize(
@@ -206,3 +213,27 @@ async def test_send_job_run_event_logs_only_redacted_endpoint(monkeypatch: pytes
     debug.assert_any_call(
         "Telemetry POST failed to %s; routing events to DLQ", "https://example.test/events?<redacted>"
     )
+
+
+@pytest.mark.asyncio
+async def test_emit_job_run_event_keeps_task_until_it_finishes() -> None:
+    event = build_job_run_telemetry(
+        source="job",
+        status="completed",
+        status_details={},
+        custom_fields=build_job_telemetry_custom_fields("session-123"),
+        created_at=None,
+        updated_at=None,
+    )
+    release = asyncio.Event()
+
+    async def wait_for_release(_telemetry: object) -> None:
+        await release.wait()
+
+    with patch("nhx.core.jobs.telemetry._send_job_run_event", wait_for_release):
+        emit_job_run_event(event)
+        (task,) = _pending_job_run_events
+        release.set()
+        await task
+
+    assert task not in _pending_job_run_events

@@ -16,6 +16,9 @@ export const CHAT_CORS_HEADERS = {
   'x-stainless-timeout': null,
 };
 
+/** Mirrors `SESSION_ID_HEADER` in the nemo-agents plugin's `session_protocol.py`. */
+export const AGENT_SESSION_ID_HEADER = 'X-Nemo-Session-Id';
+
 /**
  * Custom error class for when a model name is missing from the chat request
  */

@@ -7,7 +7,7 @@ import json
 import logging
 import re
 import uuid
-from collections.abc import AsyncIterable
+from collections.abc import AsyncIterable, Coroutine
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, AsyncIterator, Union
 from urllib.parse import urlsplit, urlunsplit
@@ -21,6 +21,7 @@ from multidict import CIMultiDict, CIMultiDictProxy
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NotFoundError as ClientNotFoundError
 from nemo_helix_plugin.inference_middleware import (
+    SYSTEMONE_PATH,
     BackendFormat,
     ImmediateResponse,
     InferenceAccessRequest,
@@ -29,10 +30,10 @@ from nemo_helix_plugin.inference_middleware import (
     InferenceResponse,
 )
 from nemo_helix_plugin.inference_middleware_models import VirtualModel
-from nemo_helix_plugin.inference_middleware_types import SYSTEMONE_PATH
 from nemo_helix_plugin.refs import ENTITY_REF_PATTERN
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 from nhx.common.entities.utils import format_adapter_composite, parse_adapters_suffix, parse_model_entity_ref
+from nhx.core.inference_gateway.api.adapter_warmup import wait_for_adapter_warmup
 from nhx.core.inference_gateway.api.authz import enforce_model_ref_access
 from nhx.core.inference_gateway.api.backend_format import resolve_backend_format
 from nhx.core.inference_gateway.api.caller_context import context_headers, gateway_seal, refuse_router_keys
@@ -67,6 +68,16 @@ ResponseResult = Union[dict[str, Any], AsyncIterator[dict[str, Any]]]
 logger = logging.getLogger(__name__)
 
 DEFAULT_CHUNK_SIZE = 4096
+
+_post_response_tasks: set[asyncio.Task[None]] = set()
+
+
+def _start_post_response_task(coro: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
+    task = asyncio.create_task(coro)
+    _post_response_tasks.add(task)
+    task.add_done_callback(_post_response_tasks.discard)
+    return task
+
 
 # A model name safe to blind-substring-replace inside an error body: the entity-ref
 # shape (``[\w.-]`` segments with an optional ``/``), which both the entity store
@@ -1115,9 +1126,13 @@ async def virtual_model_proxy(
             request_id=request_id,
             workspace=workspace,
             path=trailing_uri,
+            method=request.method,
             headers=dict(request.headers),
             virtual_model_id=f"{workspace}/{vm_name}",
             requested_model=json_body["model"] if isinstance(json_body.get("model"), str) else None,
+            middleware_names=frozenset(
+                call.name for call in (*virtual_model.request_middleware, *virtual_model.response_middleware)
+            ),
         ),
     )
     if (workspace, vm_name) in registry.broken_vms:
@@ -1171,6 +1186,7 @@ async def virtual_model_proxy(
     # Inline fileset image references before any middleware runs, so plugins (e.g.
     # guardrails) and the original_request snapshot see the actual image.
     await resolve_fileset_images(json_body, workspace=workspace, request_nemo_client=request_nemo_client)
+    await wait_for_adapter_warmup()
 
     # Build per-request context.  original_request captures the state after model
     # seeding but before any plugin runs; plugins receive a separate InferenceRequest
@@ -1193,6 +1209,7 @@ async def virtual_model_proxy(
         virtual_model_name=vm_name,
         workspace=workspace,
         original_request=original_request,
+        method=request.method,
         request_nemo_client=request_nemo_client,
     )
     initial_request = build_inference_request(
@@ -1478,7 +1495,7 @@ async def virtual_model_proxy(
                 ctx.backend_format,
                 response_body_annotations=inference_response.response_body_annotations,
             )
-        post_response_task = asyncio.create_task(
+        post_response_task = _start_post_response_task(
             execute_post_response_middleware(
                 post_response_middleware_calls,
                 registry.plugins,

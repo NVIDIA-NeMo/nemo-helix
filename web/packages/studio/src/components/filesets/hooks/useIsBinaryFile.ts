@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { isBinaryExtension } from '@nemo/common/src/utils/binaryFile';
 import { KNOWN_TEXT_EXTENSIONS } from '@studio/constants/constants';
-import { isBinaryExtension } from '@studio/util/binaryFile';
 
 function isKnownTextExtension(path: string): boolean {
   const ext = path.split('.').at(-1)?.toLowerCase();

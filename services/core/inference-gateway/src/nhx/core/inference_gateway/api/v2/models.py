@@ -5,7 +5,7 @@ import logging
 from typing import Annotated
 
 from aiohttp import ClientSession
-from fastapi import APIRouter, Depends, Path, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response, status
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nhx.common.service.dependencies import get_nemo_client
 from nhx.core.inference_gateway.api.authz import (
@@ -116,17 +116,19 @@ async def model_entity_proxy(
     validate_model_entity_name(name, field_name="name")
     logger.info(f"Model entity proxy request: {workspace}/{name}/-/{trailing_uri}")
 
-    virtual_model = resolve_vm_for_model(virtual_model_cache, workspace, name)
-
-    if virtual_model is None or virtual_model.name is None:
-        raise_virtual_model_not_found(workspace, name)
-
     # Parse body before handing off — bodyless requests (e.g. GET) get an
     # empty dict; virtual_model_proxy handles the rest.
     try:
-        json_body: dict = await request.json()
+        json_body = await request.json()
     except Exception:
         json_body = {}
+
+    # The model's rails may change while the request body is arriving.
+    virtual_model = resolve_vm_for_model(virtual_model_cache, workspace, name)
+    if virtual_model is None or virtual_model.name is None:
+        raise_virtual_model_not_found(workspace, name)
+    if not isinstance(json_body, dict):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="Request body must be a JSON object.")
 
     # For a LoRA composite URL name (``base&adapters/{ws}/{adapter}``), the routing intent
     # is the URL ``name``, not the body model — seed it into ``body["model"]`` so the

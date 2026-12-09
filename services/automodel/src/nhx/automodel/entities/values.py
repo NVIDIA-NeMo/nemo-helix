@@ -9,13 +9,16 @@
 """
 
 from enum import Enum
+from typing import Self
 
 from nhx.customization_common.schemas.values import FinetuningType, OutputNameType
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 __all__ = [
     "CheckpointFormat",
     "CheckpointSelection",
     "FinetuningType",
+    "FusedAdamOptions",
     "OutputNameType",
     "Precision",
     "TrainingType",
@@ -118,3 +121,34 @@ class TrainingType(str, Enum):
     def is_distillation(self) -> bool:
         """Distillation needs a teacher model and trains with the KD loss, partial or not."""
         return self in (TrainingType.DISTILLATION, TrainingType.PARTIAL_DISTILLATION)
+
+
+class FusedAdamOptions(BaseModel):
+    """Transformer Engine FusedAdam options. Only valid with ``optimizer: FusedAdam``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    master_weights: bool = Field(
+        default=False,
+        description=(
+            "Keep fp32 master weights. Updates are applied to the fp32 copy and rounded to the "
+            "low-precision parameter, so small updates are not lost to bf16 or fp16 rounding."
+        ),
+    )
+    store_param_remainders: bool = Field(
+        default=False,
+        description=(
+            "Store only the 16 bits of each fp32 master weight that a bf16 parameter lacks, instead of "
+            "a full fp32 copy. Requires master_weights and bf16 parameters."
+        ),
+    )
+    adam_w_mode: bool = Field(
+        default=True,
+        description="Decoupled weight decay (AdamW). False applies weight decay as L2 regularization, like torch Adam.",
+    )
+
+    @model_validator(mode="after")
+    def _remainders_need_master_weights(self) -> Self:
+        if self.store_param_remainders and not self.master_weights:
+            raise ValueError("store_param_remainders requires master_weights.")
+        return self

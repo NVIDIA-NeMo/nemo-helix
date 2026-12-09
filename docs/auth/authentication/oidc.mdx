@@ -19,9 +19,17 @@ When OIDC is enabled:
 1. **Platform configuration** points to your IdP and defines independent public, confidential, and workload client profiles.
 2. **Discovery**: Clients and the platform discover token and device-auth endpoints from the IdP's `.well-known/openid-configuration` (or from NeMo Helix's aggregated discovery at `{BASE_URL}/apis/auth/discovery`).
 3. **Login**: Users obtain tokens via **device flow** (browser) or **password grant** (CI) using the CLI, or authorization code flow in Studio.
-4. **API calls**: Clients send the access token in the `Authorization: Bearer <token>` header. NeMo Helix validates signed JWTs (signature, issuer, audience, and expiry) and extracts the principal and configured groups for authorization.
+4. **API calls** use the configured bearer token. NeMo Helix validates the credential and uses the principal and configured groups to evaluate role bindings.
 
-OIDC provides the identity; workspace authorization comes from NeMo Helix role bindings. OAuth `scope` or `scp` values never become group principals or grant roles, but recognized NeMo Helix API scopes such as `platform:read` can narrow which APIs the bearer token can call.
+## Choose a token mode
+
+For a public client that sends IdP tokens directly to the Helix API, set
+`auth.oidc.public_client.bearer_token_source` based on how you want to grant access.
+
+| Mode | When to use it | What Helix checks |
+| --- | --- | --- |
+| `id_token` | Choose this mode if Helix role bindings provide the access control you need. You can skip registering Helix API scopes in your IdP. | Helix validates the ID token for the login client and applies role bindings. The token can exercise every permission those bindings grant. |
+| `access_token` (default) | Use this when individual tokens need narrower permissions. Register Helix API scopes in your IdP and configure clients to request them. | On a scope-protected endpoint, the token needs a matching granted API scope and the principal needs the required role permissions. A read-only grant cannot authorize a write even if the user has write permissions. |
 
 ## Flows Supported
 
@@ -40,13 +48,14 @@ Public clients use direct identity-provider sessions by default. The CLI obtains
 and refreshes its provider tokens without routing them through NeMo Helix.
 
 Set `public_client.server_side_sessions: true` when the public client should use
-the NeMo Helix login broker instead. The client remains public and does not gain
-a client secret; NeMo Helix completes Authorization Code + PKCE, stores the
-provider refresh token in encrypted account credentials, and returns an opaque
-refresh handle to the CLI.
+the NeMo Helix login broker. The client remains public. Helix completes
+Authorization Code + PKCE and issues its own CLI credentials. The broker
+requires an HTTPS token endpoint.
 
 ```yaml
 auth:
+  token_signing:
+    private_key_file: "/etc/nhx/token-signing/private-key.pem"
   oidc:
     public_client:
       client_id: "your-public-client-id"
@@ -60,9 +69,85 @@ auth:
 Create the session encryption key and inject it before setting
 `server_side_sessions`. See
 [Deployment Secrets](/documentation/access-control/deployment/deployment-secrets).
-The environment variable must come from a deployment secret, not from the
-platform ConfigMap. Studio does not use the login broker yet, so deployments
-that serve Studio must leave this option disabled.
+Supply the environment variable through a deployment secret. Use HTTPS for the
+token endpoint in production. The broker sends the client secret and sign-in
+code in its request to that endpoint. Studio uses an
+HTTP-only session cookie when a brokered profile is selected. For brokered
+sign-in from Studio or the CLI, Helix sets a temporary host-only cookie with the
+`__Host-nhx_oidc_login-` prefix for each sign-in. The cookie binds the provider
+callback to the browser that started it. It expires after ten minutes, and Helix
+clears it on successful sign-in. For direct public sign-in, Studio uses the provider's
+authorization code flow and the CLI uses the provider's device flow by default.
+
+Studio and the CLI use the public profile by default when it is configured and
+the confidential profile when it is the only profile. To choose a different
+profile for bundled Studio, set `studio.oidc_client_id` to its exact client ID.
+For example, select the confidential client for Studio while leaving the public
+client available to the CLI. A standalone Studio build can select an advertised
+client ID through `VITE_AUTH_CLIENT_ID`. The CLI selects profiles by name.
+
+### Choose which provider token the broker validates
+
+Set `bearer_token_source: id_token` on the confidential profile or on a public
+profile with `server_side_sessions: true`. Include `openid` in the profile's
+scopes and configure `auth.token_signing.private_key_file` with a mounted RSA
+signing key. The broker checks the ID token's signature, issuer, expiry,
+and sign-in nonce. The audience must include the sign-in client ID and may
+also include the configured service audience. If the token includes
+`azp` or `client_id`, each claim must match the sign-in client ID. For example, an IdP can
+return service roles under the configured `groups_claim`, and Helix role bindings
+can map those roles to permissions in this installation.
+
+Use `bearer_token_source: access_token` (the default) for providers that issue
+access tokens for the Helix API. The broker carries the granted API scopes into
+the Helix access token and caps its lifetime at the provider grant's expiration.
+To request resource-qualified scopes, set `scope_prefix` on the brokered profile.
+The broker adds it to short scopes containing `:` or ending in `.default`.
+Standard OIDC scopes and already qualified scopes are sent as configured.
+
+With either setting, the brokered CLI receives a Helix-signed access token and an
+opaque refresh handle. Configure the RSA signing key for both settings. An access
+token lasts up to five minutes. Each CLI refresh issues a replacement handle.
+The `auth.oidc.server_sessions.broker_refresh_ttl_seconds` setting controls how
+long each handle lasts from issuance and defaults to 30 days. In ID-token mode,
+Helix uses the identity and roles recorded at sign-in. Provider-side role
+changes take effect after a new sign-in. In access-token mode, Helix can renew
+the provider grant with a refresh token kept encrypted on the server. Without
+one, access ends when the provider access token expires.
+
+A brokered Studio session expires 30 days after sign-in by default. Set
+`auth.oidc.server_sessions.web_session_ttl_seconds` to change that deadline.
+When Studio uses a provider access token, Helix enforces the provider grant's
+scopes and expiration and can renew the grant server-side.
+Studio cookie requests trust the deployment's advertised origin by default.
+If Studio is served from another origin, add its scheme, host, and port to
+`auth.oidc.server_sessions.web_session_allowed_origins`. An Envoy authorization
+callout must forward `Origin` along with `Cookie` and `X-Source`.
+When workload authentication is enabled, the gateway uses the same Helix signing
+key to pass Studio's authenticated user identity to downstream services.
+Provider tokens stay server-side in both modes. Studio sessions created before
+grant checks were added require a new sign-in.
+
+### Direct public clients
+
+With `server_side_sessions: false`, Helix accepts the configured provider token
+directly. In `access_token` mode, Helix validates the token against the configured
+provider and API audience. Client ID claims do not determine acceptance, including
+when both public and confidential profiles are configured. In `id_token` mode,
+the signed ID token must name the configured public client in its audience.
+
+Discovery advertises the configured source for direct public clients and
+`access_token` for brokered profiles. Brokered clients receive a Helix-issued
+token in that response field. Upgrade older clients before enabling direct
+ID-token authentication.
+
+Before upgrading a deployment that uses brokered sign-in, mount the unencrypted
+RSA key at `auth.token_signing.private_key_file`. The CLI exchange requires this
+key in both token-source modes, including deployments without workload token exchange.
+Changing the OIDC issuer or token endpoint requires users to sign in again in Studio and the CLI.
+The same applies to existing brokered sessions and refresh handles created before
+Helix recorded the provider binding. Helix CLI access tokens already issued
+remain valid until expiry, for up to five minutes.
 
 ## Step-by-Step Configuration
 
@@ -120,19 +205,38 @@ uv run python -m nhx.platform_seed
 
 The seed task creates the **HelixAdmin** binding for `auth.admin_email`, the wildcard **Editor** binding for the `default` workspace, the wildcard **Viewer** binding for the `system` workspace, and the wildcard **WorkspaceCreator** binding for `system` that preserves open workspace creation by default. Without this step, OIDC login can succeed while admin operations, workspace creation, and access to the default and system workspaces can still return `403 Forbidden`.
 
-### Step 4: Configure Login Scopes (Optional)
+### Step 4: Configure Login Scopes
 
-Configure the OAuth scopes requested during CLI and Studio login:
+For direct **ID-token mode**, add the following to your OIDC configuration.
+Request `openid` and the identity scopes your IdP needs to issue the claims
+used by your role bindings. This example reads role values from the `roles`
+claim. Bind a Helix role to the exact value the IdP sends. For example, if
+the token contains `"roles": ["research"]`, bind `research` to `Viewer` in the
+workspace.
+
+```yaml
+auth:
+  oidc:
+    groups_claim: roles
+    public_client:
+      client_id: "your-public-client-id"
+      bearer_token_source: id_token
+      default_scopes: "openid profile email offline_access"
+```
+
+For direct **access-token mode**, register API scopes with the IdP and add
+them to `default_scopes` so the CLI and Studio request them during login.
+A token granted only identity scopes can sign in but cannot call
+scope-protected endpoints.
 
 ```yaml
 auth:
   oidc:
     public_client:
       client_id: "your-public-client-id"
+      bearer_token_source: access_token
       default_scopes: "platform:read platform:write openid profile email offline_access"
 ```
-
-These are the scopes requested from the IdP during login. Most deployments request OIDC protocol scopes such as `openid`, `profile`, `email`, and `offline_access`. A deployment can also request NeMo Helix API scope names, such as `platform:read` and `platform:write`, when those scopes are exposed by the IdP application. If your IdP application does not expose NeMo Helix API scopes, omit them; RBAC still applies.
 
 Keep the short NeMo Helix names in `default_scopes`. When the IdP expects `api://<client-id>/platform:read`, set `public_client.scope_prefix` to `api://<client-id>/`. The CLI and Studio add that prefix to scopes that contain `:` or end with `.default`, and send `openid`, `profile`, `email`, and `offline_access` unchanged. Discovery includes the prefix on the interactive client. The login prompt prints both forms, for example `platform:read (api://<client-id>/platform:read)`. Pass the short name to `nemo auth login --scope`. See [API Scopes](/documentation/access-control/authorization/api-scopes) for the scope value stored on the token.
 
@@ -162,6 +266,7 @@ nemo workspaces list
 | `audience` | string | Expected `aud` claim. Required when `enabled` is true. If several applications share this audience at your IdP, restrict which clients can get tokens for it. |
 | `additional_audiences` | list of strings | Other accepted `aud` values, for IdPs that set `aud` to each client's ID. Default: empty. |
 | `email_claim` | string | JWT claim for email (default: `email`). |
+| `require_verified_email` | bool | Trust the email only when the token has `email_verified: true` (default: `true`). |
 | `subject_claim` | string | JWT claim for subject (default: `sub`). |
 | `groups_claim` | string | JWT claim for groups (default: `groups`). |
 | `jwks_uri` | string | Override JWKS URI. |
@@ -196,8 +301,8 @@ translate them at runtime.
 | `workload_token_issuer`, `workload_token_ttl_seconds`, `workload_token_key_id`, `workload_token_private_key_file` | The corresponding `workload.token_*` field |
 | `workload_allowed_audiences`, `workload_subject_jwks_uri`, `workload_subject_issuers`, `workload_subject_jwks_cache_ttl_seconds` | The corresponding `workload` subject-validation field |
 
-On Kubernetes, TokenReview is automatic when `auth.oidc.workload` is configured;
-no separate toggle is required.
+On Kubernetes, workload exchange uses issuer discovery and a namespaced pod
+lookup when `auth.oidc.workload` is configured.
 
 Auth discovery now exposes interactive clients only through structured
 `oidc.clients` entries. Removed top-level client IDs, endpoints, scopes,
@@ -247,6 +352,12 @@ NeMo Helix maps JWT claims to [trusted identity headers](/documentation/access-c
 | Subject (Principal ID) | `subject_claim` | `sub` | `X-NHX-Principal-Id` |
 | Email | `email_claim` | `email` | `X-NHX-Principal-Email` |
 | Groups | `groups_claim` | `groups` | `X-NHX-Principal-Groups` |
+
+<Warning>
+Role bindings can name an email address, so NeMo Helix only treats the email claim as an identity when the token also carries `email_verified: true`. An unverified email is dropped from the principal, and a token whose `subject_claim` is the email claim is rejected when the email is unverified. If your IdP does not emit `email_verified` but guarantees that emails are directory-managed and immutable, set `require_verified_email: false`. Never set it for an IdP where users can edit their own email or where an address can be reassigned to another user, such as Azure AD `upn`. For Azure AD, bind roles to an immutable identifier such as `oid`, or to groups.
+
+Browser sessions issued before this check are not accepted, so users sign in again once. Access keys issued before it carry no verified-email marker: NeMo Helix ignores their email, and rejects a key whose principal ID is that email until it is reissued. Bindings on a stable subject are unaffected.
+</Warning>
 
 <Note>
 

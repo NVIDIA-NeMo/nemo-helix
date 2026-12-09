@@ -96,7 +96,7 @@ describe('IntakeTracesTable', () => {
       history: '/workspaces/default/intake/traces',
       routes: [
         {
-          path: ROUTES.workspace.intakeTraces,
+          path: '/workspaces/:workspace/intake/traces',
           element: <IntakeTracesTable workspace="default" />,
         },
         {
@@ -153,7 +153,7 @@ describe('IntakeTracesTable', () => {
       history: '/workspaces/default/intake/traces',
       routes: [
         {
-          path: ROUTES.workspace.intakeTraces,
+          path: '/workspaces/:workspace/intake/traces',
           element: <IntakeTracesTable workspace="default" />,
         },
         {
@@ -268,7 +268,8 @@ describe('IntakeTracesTable', () => {
     expect(screen.queryByText('Evaluation Run ID')).not.toBeInTheDocument();
   });
 
-  it('filters trace list requests by agent from a deep link', async () => {
+  it('scopes list requests to agentName and does not offer the agent column filter', async () => {
+    const user = userEvent.setup();
     const agentParams: (string | null)[] = [];
     server.use(
       http.get(mockApiUrl(getListTracesQueryKey, ':workspace'), ({ request }) => {
@@ -277,11 +278,17 @@ describe('IntakeTracesTable', () => {
       })
     );
 
-    renderRoute(<IntakeTracesTable workspace="default" />, {
-      history: getIntakeTracesRoute('default', { agentName: 'email-security-triage' }),
+    renderRoute(<IntakeTracesTable workspace="default" agentName="agent-a" />, {
+      history: '/workspaces/default/intake/traces',
     });
 
-    await waitFor(() => expect(agentParams).toContain('email-security-triage'));
+    await screen.findByText('Answer customer policy question');
+    expect(agentParams.length).toBeGreaterThan(0);
+    expect(agentParams.every((value) => value === 'agent-a')).toBe(true);
+
+    await user.click(await screen.findByTestId('open-filters-button'));
+    expect(await screen.findByTestId('column-filter-session_id')).toBeInTheDocument();
+    expect(screen.queryByTestId('column-filter-agent_name')).not.toBeInTheDocument();
   });
   it('offers the intake skill and CLI when no traces have been ingested', async () => {
     const user = userEvent.setup();

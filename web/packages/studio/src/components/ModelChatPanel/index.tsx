@@ -88,6 +88,7 @@ export const ModelChatPanel: FC<ModelChatPanelProps> = ({
 
   const {
     modelChatStatus,
+    unavailableReason,
     isLoading: isChatStatusLoading,
     isAdapterUnserved,
   } = useModelChatAvailability(modelEntity, { adapter });
@@ -180,8 +181,11 @@ export const ModelChatPanel: FC<ModelChatPanelProps> = ({
           key={`${panel.modelURN ?? 'none'}:${panel.adapter ?? ''}`}
           model={chatModelName ?? ''}
           workspace={modelWorkspace}
-          disabled={!modelName || isLoadingChat || adapterUnresolved}
+          disabled={!modelName || isLoadingChat || adapterUnresolved || undefined}
           modelChatStatus={modelChatStatus}
+          unavailableReason={unavailableReason}
+          deployModelRef={modelName ? `${modelWorkspace}/${modelName}` : undefined}
+          deployModelLabel={panel.adapter ? 'Deploy base model' : undefined}
           emptyState={
             !modelName
               ? { slotHeading: 'Select a model to start chatting' }

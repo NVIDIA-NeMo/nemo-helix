@@ -15,9 +15,10 @@ Usage::
         ComputeSpecInline,
         EnvironmentSpecInline,
     )
+    from nemo_helix_plugin.agents.types import FilesetSkillSource
     from nemo_helix_plugin.client.client import NemoClient
 
-    client = NemoClient(base_url="http://localhost:8000", workspace="default")
+    client =NemoClient(base_url="http://localhost:8000", workspace="default")
     agents = AgentsResource(client)
 
     # Agent CRUD
@@ -48,6 +49,11 @@ Usage::
         name="big", spec=ComputeSpecInline(resources=ComputeResources(limits={"cpu": "2"})),
     )
     dep = agents.deployments.create(agent="calculator", environment="default/repo-research-ben")
+
+    # Skills: named pointers to where a skill's files live
+    skill = agents.skills.create(
+        name="code-review", source=FilesetSkillSource(fileset="review-skills", path="code-review"),
+    )
 
     # Invocation (routes through the agents gateway)
     result = agents.invoke(agent="calculator", input="What is 2+2?")
@@ -87,6 +93,8 @@ from nemo_helix_plugin.agents.types import (
     CreateDeploymentRequest,
     CreateEnvironmentRequest,
     CreateEnvironmentSpecRequest,
+    CreateSkillRequest,
+    FilesetSkillSource,
     InvokeAgentRequest,
     JsonMap,
     ListAgentJobsQueryParams,
@@ -172,6 +180,7 @@ class AgentsResource:
         self._environments: _EnvironmentResource | None = None
         self._environment_specs: _EnvironmentSpecResource | None = None
         self._compute_specs: _ComputeSpecResource | None = None
+        self._skills: _SkillResource | None = None
         self._jobs: _JobsResource | None = None
 
     # ------------------------------------------------------------------
@@ -282,6 +291,13 @@ class AgentsResource:
         return self._compute_specs
 
     @property
+    def skills(self) -> "_SkillResource":
+        """Sub-resource for Skill CRUD (``nemo.agents.skills``)."""
+        if self._skills is None:
+            self._skills = _SkillResource(self._client)
+        return self._skills
+
+    @property
     def jobs(self) -> "_JobsResource":
         """Sub-resource for agents job collections."""
         if self._jobs is None:
@@ -384,7 +400,7 @@ class _DeploymentResource:
             agent: Name of the agent to deploy.
             name: Deployment name (auto-generated if omitted).
             deployment_mode: Runtime backend — ``"subprocess"`` (default),
-                ``"docker"``, ``"k8s"``, or ``"openshell"``. Container modes run the agent as a
+                ``"docker"``, ``"k8s"``, ``"openshell"``, or ``"opensandbox"``. Container modes run the agent as a
                 durable container through the deployments plugin and require a
                 configured executor.
             image: Container image for container modes. When omitted, uses the
@@ -609,6 +625,53 @@ class _ComputeSpecResource:
     def delete(self, name: str, workspace: str | None = None) -> None:
         """Delete a compute spec by name."""
         self._client.delete_compute_spec(workspace=workspace, name=name).data()
+
+
+class _SkillResource:
+    """Skill CRUD under ``nemo.agents.skills``.
+
+    A Skill names where an agent skill's files live: a folder of a FileSet that holds a ``SKILL.md``. A run
+    that names the Skill copies the files from there when it is submitted.
+    """
+
+    def __init__(self, client: AgentsClient) -> None:
+        self._client = client
+
+    def create(
+        self,
+        *,
+        name: str,
+        source: FilesetSkillSource | Mapping[str, object],
+        description: str = "",
+        workspace: str | None = None,
+    ) -> JsonMap:
+        """Create a Skill.
+
+        Args:
+            name: Unique skill name within the workspace. It is the folder an agent finds the skill under.
+            source: Where the skill's files live, as a :class:`FilesetSkillSource` or a plain dict. The files
+                need not exist yet: a run that names the Skill checks them when it is submitted.
+            description: Human-readable description of the skill.
+            workspace: Target workspace.
+
+        Returns:
+            The created Skill as a dict.
+        """
+        payload = {"name": name, "description": description, "source": _spec_to_dict(source)}
+        response = self._client.create_skill(workspace=workspace, body=CreateSkillRequest.model_validate(payload))
+        return _json_map_from_response(response)
+
+    def list(self, workspace: str | None = None) -> JsonMap:
+        """List Skills in *workspace*."""
+        return _json_map_from_page(self._client.list_skills(workspace=workspace))
+
+    def get(self, name: str, workspace: str | None = None) -> JsonMap:
+        """Get a Skill by name."""
+        return _json_map_from_response(self._client.get_skill(workspace=workspace, name=name))
+
+    def delete(self, name: str, workspace: str | None = None) -> None:
+        """Delete a Skill by name. The files its source names are left as they are."""
+        self._client.delete_skill(workspace=workspace, name=name).data()
 
 
 def _environment_spec_body(value: str | Mapping[str, object] | EnvironmentSpecInline) -> str | EnvironmentSpecInline:

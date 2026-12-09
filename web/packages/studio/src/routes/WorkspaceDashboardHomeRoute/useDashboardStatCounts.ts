@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useAgentsListAgents } from '@nemo/sdk/generated/agents/agents';
-import { useCompassListInsights } from '@nemo/sdk/generated/compass/compass-insights';
 import { useEvalsListEvaluateJobs } from '@nemo/sdk/generated/evals/evals-plugin-jobs-routes';
 import { useListExperiments } from '@nemo/sdk/generated/platform/experiments';
 import { useModelsListModels } from '@nemo/sdk/generated/platform/models';
@@ -27,7 +26,6 @@ export interface DashboardStatCount {
 
 export interface DashboardStatCounts {
   readonly agents: DashboardStatCount;
-  readonly insights: DashboardStatCount;
   readonly testCases: DashboardStatCount;
   readonly experiments: DashboardStatCount;
   readonly customModels: DashboardStatCount;
@@ -36,14 +34,13 @@ export interface DashboardStatCounts {
 /** Which counts to actually fetch — mirrors the StatTiles a caller intends to render. */
 export interface DashboardStatCountsEnabled {
   readonly agents: boolean;
-  readonly insights: boolean;
   readonly testCases: boolean;
   readonly experiments: boolean;
   readonly customModels: boolean;
 }
 
 const toStatCount = (query: {
-  data?: { pagination?: { total_results?: number } };
+  data?: { pagination?: { total_results?: number } | null };
   isLoading: boolean;
   isError: boolean;
 }): DashboardStatCount => ({
@@ -59,9 +56,6 @@ export const useDashboardStatCounts = (
   const agents = useAgentsListAgents(workspace, MINIMAL_PAGE, {
     query: { enabled: enabled.agents },
   });
-  const insights = useCompassListInsights(workspace, MINIMAL_PAGE, {
-    query: { enabled: enabled.insights },
-  });
   const testCases = useEvalsListEvaluateJobs(workspace, MINIMAL_PAGE, {
     query: { enabled: enabled.testCases },
   });
@@ -76,7 +70,6 @@ export const useDashboardStatCounts = (
 
   return {
     agents: toStatCount(agents),
-    insights: toStatCount(insights),
     testCases: toStatCount(testCases),
     experiments: toStatCount(experiments),
     customModels: toStatCount(customModels),

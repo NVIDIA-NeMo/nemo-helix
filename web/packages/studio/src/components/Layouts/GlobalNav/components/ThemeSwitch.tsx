@@ -3,8 +3,11 @@
 
 import { Moon, SunHigh } from '@nemo/icons/icons';
 import { Button, type Theme, Tooltip, useTheme } from '@nvidia/foundations-react-core';
+import { useRegisterCommands } from '@studio/components/CommandPalette/hooks';
+import type { StudioCommand } from '@studio/components/CommandPalette/types';
 import { useLocalStorage } from '@studio/util/hooks/useLocalStorage';
 import { UI_THEME } from '@studio/util/localStorage';
+import { useMemo } from 'react';
 
 /**
  * @remarks
@@ -13,6 +16,25 @@ import { UI_THEME } from '@studio/util/localStorage';
 export function ThemeSwitch() {
   const { theme, setTheme } = useTheme();
   const [, setSavedTheme] = useLocalStorage<Theme>(UI_THEME, 'system');
+
+  const nextTheme = theme === 'light' ? 'dark' : 'light';
+
+  const commands = useMemo<StudioCommand[]>(
+    () => [
+      {
+        id: 'view.toggle-theme',
+        title: `Switch to ${nextTheme} theme`,
+        section: 'Actions',
+        keywords: ['theme', 'appearance', 'dark mode', 'light mode'],
+        perform: () => {
+          setTheme(nextTheme);
+          setSavedTheme(nextTheme);
+        },
+      },
+    ],
+    [nextTheme, setTheme, setSavedTheme]
+  );
+  useRegisterCommands(commands);
 
   const changeTheme = (newTheme: Theme) => {
     setTheme(newTheme);

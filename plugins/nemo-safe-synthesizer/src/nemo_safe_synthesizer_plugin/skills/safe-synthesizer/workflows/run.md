@@ -8,7 +8,7 @@
 - The Safe Synthesizer service, Jobs service, and GPU execution backend are available.
 - `data_source` points to a platform fileset path such as `default/my-fileset#input.csv`.
 - If `hf_token_secret` is set, the named platform secret exists in the target workspace.
-- If PII classification is enabled, the model provider exists and is referenced as `<workspace>/<provider_name>`.
+- If PII replacement uses the default `auto_discovery` plan, the PII model provider exists and is referenced as `<workspace>/<provider_name>`.
 - The Jobs backend can pull the configured Safe Synthesizer task image.
 
 For platform jobs, start services first (`nemo setup --start-services` or `nemo services run`), then optionally register model filesets:
@@ -30,11 +30,16 @@ export NEMO_SAFE_SYNTHESIZER_CONTAINER_IMAGE=nhx-safe-synthesizer-tasks
 
 This resolves platform job steps to `nvcr.io/nvidia/nemo-helix/nhx-safe-synthesizer-tasks:<tag>`.
 
-For a local Docker-built image on a Docker executor, set a full image reference override:
+For a local Docker executor, build from the repository root against the Docker daemon
+used by Jobs. Set the image override in the Safe Synthesizer service environment
+before starting or restarting the service. Use `linux/arm64` instead for an arm64 executor.
 
 ```bash
-docker buildx bake nhx-safe-synthesizer-tasks-docker
 export NEMO_SAFE_SYNTHESIZER_CONTAINER_IMAGE_REF=nhx-safe-synthesizer-tasks:local
+BUILD_ARCH=linux/amd64 docker buildx bake nhx-safe-synthesizer-tasks-docker \
+  --set "nhx-safe-synthesizer-tasks-docker.tags=$NEMO_SAFE_SYNTHESIZER_CONTAINER_IMAGE_REF" \
+  --set 'nhx-safe-synthesizer-tasks-docker.output=type=docker'
+docker image inspect "$NEMO_SAFE_SYNTHESIZER_CONTAINER_IMAGE_REF"
 ```
 
 For Kubernetes, push the local build to a registry the cluster can pull, then set `NEMO_SAFE_SYNTHESIZER_CONTAINER_IMAGE_REF` to that pushed image reference.

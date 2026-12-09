@@ -280,6 +280,24 @@ describe('useDeferredUnmount', () => {
       expect(result.current.value).toBe('id-3');
     });
 
+    it('closing twice and reopening keeps the reopened value', () => {
+      const { result } = renderHook(() => useDeferredUnmount<string>());
+
+      act(() => {
+        result.current.open('id-1');
+        result.current.close();
+        result.current.onOpenChange(false);
+        result.current.open('id-2');
+      });
+
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+
+      expect(result.current.isOpen).toBe(true);
+      expect(result.current.value).toBe('id-2');
+    });
+
     it('open() with same value as current value works correctly', () => {
       const { result } = renderHook(() => useDeferredUnmount<string>());
 

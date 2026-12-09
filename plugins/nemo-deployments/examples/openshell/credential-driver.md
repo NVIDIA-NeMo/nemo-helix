@@ -3,7 +3,9 @@
 
 # Connect a local OpenShell gateway to Helix secrets
 
-The NeMo credential driver lets OpenShell retrieve Helix secrets for agents and store its own SSH keys and launch material. This example runs it alongside an OpenShell 0.1.6 gateway whose providers are registered by Helix.
+The NeMo credential driver lets OpenShell retrieve Helix secrets for agents and store its own SSH keys and launch material. This example runs it alongside an OpenShell 0.1.10 gateway (`quay.io/ai-openshell/*:0.1.10`) whose providers are registered by Helix.
+
+OpenShell workspace secrets are not supported with this driver. Keep `enable_workspace_secrets` off on the gateway; the driver refuses `workspace-secret-*` owners with `FAILED_PRECONDITION`, so OpenShell's workspace Secrets API fails cleanly instead of storing those values.
 
 Before starting, follow the JWT-key generation instructions in [docker-compose.yml](docker-compose.yml) and check that another gateway is not using `/var/lib/openshell` or host port 17670. Both are fixed in the base configuration, regardless of the Compose project name.
 
@@ -34,7 +36,7 @@ export NEMO_DRIVER_GATEWAY_ID=docker-dev
 export NEMO_DRIVER_CACHE_LIFETIME_SECONDS=300
 ```
 
-The Helix URL must be reachable from the driver container over HTTPS with a trusted certificate. The overlay provides `host.docker.internal` for reaching Helix on the Docker host. For certificates issued by a private CA, mount the CA's PEM bundle read-only through an additional Compose overlay and point `SSL_CERT_FILE` in `credential-driver.environment` to that path.
+The Helix URL must use HTTPS with a certificate the driver trusts, in both authentication modes. The driver refuses an `http://` URL; `--allow-insecure-localhost` accepts only loopback hostnames, which a containerized driver cannot use to reach Helix. The overlay provides `host.docker.internal` for reaching Helix on the Docker host. For certificates issued by a private CA, mount the CA's PEM bundle read-only through an additional Compose overlay and point `NHX_CLIENT_SSL_CERT_FILE` in `credential-driver.environment` to that path. It adds the CA for Helix requests only; `SSL_CERT_FILE` would replace the system trust store instead. Python 3.13 rejects a CA certificate without the `keyCertSign` key usage, so issue the CA with `keyUsage=critical,keyCertSign,cRLSign`.
 
 OpenShell may cache resolved provider credentials for `NEMO_DRIVER_CACHE_LIFETIME_SECONDS`, which defaults to 300 seconds and accepts values from 1–3600. Changing this setting requires recreating the driver container and affects newly resolved credentials; those already cached retain their existing deadlines. Internal SSH keys and launch material remain valid until OpenShell deletes their handles.
 
@@ -54,6 +56,37 @@ docker compose -p nemo-secrets-dev -f docker-compose.yml -f docker-compose.crede
 ## Connect the Helix controller
 
 The Helix controller registers workload providers with the driver using the shared signing key and gateway ID. Mount `registration.key` into the controller and configure its OpenShell executor or job execution profile with that ID and the approved injection profiles, as described in the [environment integration guide](../../../nemo-agents/docs/provider-fulfillments.md#operator-configuration).
+
+The controller reads the key from any regular file of 32 to 65536 bytes and follows symlinks, like the token-signing key. On Kubernetes, store the key in a Secret, mount it read-only on the controller through `core.controller.extraVolumes` and `core.controller.extraVolumeMounts`, and point `gateway_credentials.registration_key_file` at the mounted file.
+
+Install each injection profile on the gateway with the OpenShell CLI. A profile for the bearer token slot `API_TOKEN` looks like this; OpenShell 0.1.10 requires `header_name` for `auth_style: bearer`, and Helix renewal requires `stable_placeholder: true`:
+
+```yaml
+id: service-read
+display_name: Service read access
+description: Bearer token for the example service
+category: data
+credentials:
+  - name: api_token
+    description: Service API token
+    env_vars: [API_TOKEN]
+    required: true
+    stable_placeholder: true
+    auth_style: bearer
+    header_name: authorization
+endpoints:
+  - host: service.example
+    port: 443
+    path: /v1/items
+    protocol: rest
+    enforcement: enforce
+    rules:
+      - allow:
+          method: GET
+          path: /v1/items
+binaries:
+  - /usr/local/bin/python3.13
+```
 
 The readiness check confirms that the driver is listening, but does not exercise Helix authorization or credential injection. Leave `credential_refresh_verified: false` in the controller's `gateway_credentials` configuration until the installation passes the lifetime, rotation, cleanup and isolation checks in that guide.
 

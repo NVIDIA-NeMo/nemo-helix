@@ -410,3 +410,14 @@ async def test_stream_replays_new_file_after_truncation(tmp_path: Path) -> None:
     # size < position and replay from the start rather than sit past EOF.
     log.write_text("gamma\n", encoding="utf-8")
     assert await _next_message(gen) == "gamma"
+
+
+def test_stream_route_declares_server_sent_events_in_openapi() -> None:
+    app = FastAPI()
+    app.include_router(module.router, prefix="/apis/agents/v2/workspaces/{workspace}")
+
+    ok = app.openapi()["paths"]["/apis/agents/v2/workspaces/{workspace}/deployments/{name}/logs/stream"]["get"][
+        "responses"
+    ]["200"]
+
+    assert list(ok["content"]) == ["text/event-stream"]

@@ -4,17 +4,17 @@
 
 set -euo pipefail
 
-_flox_ver="$(yq '.install.uv.version // .vars.UV_VERSION' tools/python/.flox/env/manifest.toml)"
+_mise_ver="$(yq -r '.tools.uv' mise.toml)"
 _make_ver="$(sed -n 's/^UV_VERSION[[:space:]]*:=[[:space:]]*\([^[:space:]#]*\).*/\1/p' Makefile)"
 _pyproject_minimum="$(sed -n 's/^required-version = ">=\([^"]*\)"/\1/p' pyproject.toml)"
 
-if [[ ! "${_flox_ver}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  printf "Flox must install an exact uv version, found: %s\n" "${_flox_ver}" >&2
+if [[ ! "${_mise_ver}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  printf "Mise must install an exact uv version, found: %s\n" "${_mise_ver}" >&2
   exit 1
 fi
 
-if [[ -z "${_make_ver}" || "${_make_ver}" != "${_flox_ver}" ]]; then
-  printf "Makefile UV_VERSION %s does not match Flox uv version %s.\n" "${_make_ver:-missing}" "${_flox_ver}" >&2
+if [[ -z "${_make_ver}" || "${_make_ver}" != "${_mise_ver}" ]]; then
+  printf "Makefile UV_VERSION %s does not match Mise uv version %s.\n" "${_make_ver:-missing}" "${_mise_ver}" >&2
   exit 1
 fi
 
@@ -36,9 +36,9 @@ fi
 for _workflow in "${_workflows[@]}"; do
   _ci_ver="$(yq '.env.UV_VERSION' "${_workflow}")"
 
-  if [[ "${_ci_ver}" != "${_flox_ver}" ]]; then
-    printf "CI and Flox uv versions differ:\n\n" >&2
-    printf "workflow flox-env\n%s %s\n" "${_workflow}:${_ci_ver}" "${_flox_ver}" | column -t >&2
+  if [[ "${_ci_ver}" != "${_mise_ver}" ]]; then
+    printf "CI and Mise uv versions differ:\n\n" >&2
+    printf "workflow mise-env\n%s %s\n" "${_workflow}:${_ci_ver}" "${_mise_ver}" | column -t >&2
     exit 1
   fi
 done

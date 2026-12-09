@@ -1027,9 +1027,9 @@ paths:
       x-codeSamples:
       - lang: Python
         source: "import requests\n\nresponse = requests.post(\n    \"http://localhost:8080/apis/auth/v2/logout\"\
-          ,\n    headers={\"X-Source\": \"NeMo Studio\"},\n    cookies={\"nhx_session\"\
-          : \"YOUR_SESSION_COOKIE\"},\n)\nresponse.raise_for_status()\nprint(response.status_code)\
-          \  # 204: no response body\n"
+          ,\n    headers={\"X-Source\": \"NeMo Studio\", \"Origin\": \"http://localhost:8080\"\
+          },\n    cookies={\"nhx_session\": \"YOUR_SESSION_COOKIE\"},\n)\nresponse.raise_for_status()\n\
+          print(response.status_code)  # 204: no response body\n"
       - lang: JavaScript
         source: "const response = await fetch(\"http://localhost:8080/apis/auth/v2/logout\"\
           , {\n  method: \"POST\",\n  headers: {\"X-Source\": \"NeMo Studio\"},\n\
@@ -1040,9 +1040,9 @@ paths:
       - code-samples:
         - sdk: python
           code: "import requests\n\nresponse = requests.post(\n    \"http://localhost:8080/apis/auth/v2/logout\"\
-            ,\n    headers={\"X-Source\": \"NeMo Studio\"},\n    cookies={\"nhx_session\"\
-            : \"YOUR_SESSION_COOKIE\"},\n)\nresponse.raise_for_status()\nprint(response.status_code)\
-            \  # 204: no response body\n"
+            ,\n    headers={\"X-Source\": \"NeMo Studio\", \"Origin\": \"http://localhost:8080\"\
+            },\n    cookies={\"nhx_session\": \"YOUR_SESSION_COOKIE\"},\n)\nresponse.raise_for_status()\n\
+            print(response.status_code)  # 204: no response body\n"
         - sdk: javascript
           code: "const response = await fetch(\"http://localhost:8080/apis/auth/v2/logout\"\
             , {\n  method: \"POST\",\n  headers: {\"X-Source\": \"NeMo Studio\"},\n\
@@ -1871,6 +1871,8 @@ paths:
                 $ref: '#/components/schemas/Entity'
         '403':
           description: Not allowed to read entities in the requested workspace.
+        '409':
+          description: Task image build Job binding is pending.
         '404':
           description: Entity or workspace not found
           content:
@@ -3541,6 +3543,77 @@ paths:
                     type: string
         '502':
           description: Storage backend unavailable
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  detail:
+                    type: string
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/files/v2/workspaces/{workspace}/git-repositories/find-files:
+    post:
+      tags:
+      - Files
+      summary: Find Files in a Git Repository
+      description: 'Find every file with a given name in the commit a git storage
+        config resolves to.
+
+
+        Without `known_hosts`, returns the host''s public keys instead and reads nothing,
+        as
+
+        ssh prompts on a first connection: confirm one key''s fingerprint, then repeat
+        the
+
+        request with only that key''s `known_hosts_line`. This needs only the storage
+        `url`.
+
+
+        With `known_hosts`, `ssh_key_secret` and `file_name` are required. It runs
+        the same
+
+        checks as creating a fileset with this storage, without creating one. A fileset
+        created afterwards from the same branch or tag
+
+        resolves it again, so if the branch has moved since, its files may differ.'
+      operationId: find_git_repository_files_apis_files_v2_workspaces__workspace__git_repositories_find_files_post
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FindGitRepositoryFilesRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FindGitRepositoryFilesResponse'
+        '400':
+          description: The storage, its secret, or its host was rejected
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  detail:
+                    type: string
+        '502':
+          description: The host or repository could not be reached
           content:
             application/json:
               schema:
@@ -5385,6 +5458,79 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /apis/intake/v2/workspaces/{workspace}/evaluations/compare:
+    get:
+      tags:
+      - Evaluations
+      summary: Compare Evaluations
+      description: 'Pair two evaluations per test case and compare them on one metric.
+
+
+        Both runs'' attempts are averaged per test case (a failed evaluator result
+        scores
+
+        0; an unscored attempt is omitted), the shared test cases are paired, and
+        the
+
+        response reports the mean paired difference with a 95% bootstrap interval,
+        the
+
+        fraction of resamples favoring the candidate, and the better/same/worse counts.'
+      operationId: compare_evaluations_apis_intake_v2_workspaces__workspace__evaluations_compare_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: baseline
+        in: query
+        required: true
+        schema:
+          type: string
+          description: Name of the baseline Evaluation.
+          title: Baseline
+        description: Name of the baseline Evaluation.
+      - name: candidate
+        in: query
+        required: true
+        schema:
+          type: string
+          description: Name of the candidate Evaluation.
+          title: Candidate
+        description: Name of the candidate Evaluation.
+      - name: metric
+        in: query
+        required: true
+        schema:
+          type: string
+          description: 'Metric to compare: an evaluator as ''evaluators.<name>'',
+            or one of ''cost_usd'', ''latency_ms'', ''tokens''. Evaluator scores are
+            higher-is-better; the rollup metrics are lower-is-better.'
+          title: Metric
+        description: 'Metric to compare: an evaluator as ''evaluators.<name>'', or
+          one of ''cost_usd'', ''latency_ms'', ''tokens''. Evaluator scores are higher-is-better;
+          the rollup metrics are lower-is-better.'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvaluationCompareResponse'
+        '400':
+          description: Unsupported metric
+        '404':
+          description: Baseline or candidate Evaluation not found
+        '503':
+          description: Telemetry store unavailable
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /apis/intake/v2/workspaces/{workspace}/evaluations/{name}:
     get:
       tags:
@@ -6650,7 +6796,8 @@ paths:
         description: Filter spans by session_id, trace_id, parent_span_id, project,
           evaluation_name, test_case_name, source, kind, status, model, tool_name,
           provider, agent_id, agent_name, and started_at. Every field takes one exact
-          value, except started_at, which takes gte and lte.
+          value, except started_at, which takes gte and lte. Use attributes for AND-combined
+          stored span key/value pairs, e.g. {"attributes":{"label.source":"relay","label.task":"pick-place"}}.
       responses:
         '200':
           description: Successful Response
@@ -6907,8 +7054,11 @@ paths:
         explode: true
         schema:
           $ref: '#/components/schemas/TraceFilter'
-        description: Filter root-span-backed traces by id, session_id, root status,
-          root span started_at, evaluation_name, test_case_name, and agent_name.
+        description: 'Filter root-span-backed traces by id, session_id, root status,
+          root span started_at, evaluation_name, test_case_name, and agent_name. Use
+          attributes for stored span key/value pairs: all pairs must match on one
+          live span anywhere in the trace, e.g. {"attributes":{"label.source":"relay","label.task":"pick-place"}}.
+          Returned rollups still cover the entire trace.'
       responses:
         '200':
           description: Successful Response
@@ -7099,6 +7249,200 @@ paths:
                 type: array
                 title: Response Get Execution Profiles Apis Jobs V2 Execution Profiles
                   Get
+  /apis/jobs/v2/user-concurrency-limits:
+    post:
+      tags:
+      - Jobs
+      summary: Create User Concurrency Limit
+      description: Grant a user a non-default concurrency limit.
+      operationId: create_user_concurrency_limit_apis_jobs_v2_user_concurrency_limits_post
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateUserConcurrencyLimitRequest'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserConcurrencyLimitResponse'
+        '409':
+          description: An override already exists for this user
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    get:
+      tags:
+      - Jobs
+      summary: List User Concurrency Limits
+      description: List all per-user concurrency limit overrides.
+      operationId: list_user_concurrency_limits_apis_jobs_v2_user_concurrency_limits_get
+      parameters:
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          default: 1
+          title: Page
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          default: 100
+          title: Page Size
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserConcurrencyLimitResponsesPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/jobs/v2/user-concurrency-limits/{user_id}:
+    get:
+      tags:
+      - Jobs
+      summary: Get User Concurrency Limit
+      description: Get a user's concurrency limit override.
+      operationId: get_user_concurrency_limit_apis_jobs_v2_user_concurrency_limits__user_id__get
+      parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: User Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserConcurrencyLimitResponse'
+        '404':
+          description: No override for this user
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    put:
+      tags:
+      - Jobs
+      summary: Update User Concurrency Limit
+      description: Change a user's concurrency limit override.
+      operationId: update_user_concurrency_limit_apis_jobs_v2_user_concurrency_limits__user_id__put
+      parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: User Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateUserConcurrencyLimitRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserConcurrencyLimitResponse'
+        '404':
+          description: No override for this user
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - Jobs
+      summary: Delete User Concurrency Limit
+      description: Remove a user's override so they fall back to the default limit.
+      operationId: delete_user_concurrency_limit_apis_jobs_v2_user_concurrency_limits__user_id__delete
+      parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: User Id
+      responses:
+        '204':
+          description: Successful Response
+        '404':
+          description: No override for this user
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      x-codeSamples:
+      - lang: Python
+        source: 'import requests
+
+
+          url = "http://localhost:8080/apis/jobs/v2/user-concurrency-limits/my-user-concurrency-limit"
+
+
+          response = requests.request("DELETE", url)
+
+          response.raise_for_status()
+
+          print(response.status_code)  # no response body
+
+          '
+      - lang: JavaScript
+        source: "const response = await fetch(\"http://localhost:8080/apis/jobs/v2/user-concurrency-limits/my-user-concurrency-limit\"\
+          , {\n  method: \"DELETE\",\n});\nif (!response.ok) throw new Error(`HTTP\
+          \ ${response.status}`);\nconsole.log(response.status); // no response body\n"
+      x-fern-examples:
+      - code-samples:
+        - sdk: curl
+          code: "curl --fail-with-body \\\n  --request DELETE \\\n  http://localhost:8080/apis/jobs/v2/user-concurrency-limits/my-user-concurrency-limit\n"
+        - sdk: python
+          code: 'import requests
+
+
+            url = "http://localhost:8080/apis/jobs/v2/user-concurrency-limits/my-user-concurrency-limit"
+
+
+            response = requests.request("DELETE", url)
+
+            response.raise_for_status()
+
+            print(response.status_code)  # no response body
+
+            '
+        - sdk: javascript
+          code: "const response = await fetch(\"http://localhost:8080/apis/jobs/v2/user-concurrency-limits/my-user-concurrency-limit\"\
+            , {\n  method: \"DELETE\",\n});\nif (!response.ok) throw new Error(`HTTP\
+            \ ${response.status}`);\nconsole.log(response.status); // no response\
+            \ body\n"
   /apis/jobs/v2/workspaces/{workspace}/jobs:
     post:
       tags:
@@ -11959,18 +12303,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -12069,18 +12418,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -12636,6 +12990,16 @@ components:
           type: array
           title: Principal On Behalf Of Authz Aliases
           description: Alternate trusted identifiers for the on-behalf-of principal
+        service_attributes:
+          additionalProperties:
+            additionalProperties:
+              $ref: '#/components/schemas/JsonValue'
+            type: object
+          type: object
+          title: Service Attributes
+          description: Attributes the creating platform service set, by service name.
+            Signed into the workload access tokens of the Job it created, in the nhx_service_attributes
+            claim
       type: object
       required:
       - principal_id
@@ -13684,6 +14048,23 @@ components:
         output_location:
           title: Output Location
           type: string
+        service_attributes:
+          title: Service Attributes
+          description: 'Facts the creating platform service vouches for, signed into
+            the Job''s workload access tokens under that service''s name in the nhx_service_attributes
+            claim; backends that issue no workload token, such as OpenShell, carry
+            none. With auth on, only a platform service acting for a principal may
+            set them; with auth off, a valid value is ignored. A definition update
+            (PATCH /jobs/{name}) or a rerun through the API drops them for every step
+            that starts afterwards, including later steps of an attempt already running;
+            a step already running keeps receiving tokens with them until it ends.
+            Control updates, such as PATCH /jobs/{name}/control, keep them. Same limits
+            as a Scoped Access Key''s service_attributes, checked in every mode: an
+            invalid value, such as an empty object, gets 422 even with auth off.'
+          nullable: true
+          additionalProperties:
+            $ref: '#/components/schemas/JsonValue'
+          type: object
       type: object
       required:
       - spec
@@ -14118,6 +14499,26 @@ components:
       - name
       title: CreatePromptRequest
       description: Request model for creating a Prompt.
+    CreateUserConcurrencyLimitRequest:
+      properties:
+        user_id:
+          type: string
+          minLength: 1
+          title: User Id
+          description: Identity of the user this limit applies to. Must match the
+            submitting user's identity exactly (including case). Cannot contain '/'
+            or leading/trailing whitespace.
+        max_concurrent_jobs:
+          type: integer
+          minimum: 1.0
+          title: Max Concurrent Jobs
+          description: Maximum active jobs this user may have at once
+      type: object
+      required:
+      - user_id
+      - max_concurrent_jobs
+      title: CreateUserConcurrencyLimitRequest
+      description: Grant a user a non-default concurrency limit.
     CreateVirtualModelRequest:
       properties:
         default_model_entity:
@@ -14601,18 +15002,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
         group_counts:
           title: Group Counts
           additionalProperties:
@@ -14845,6 +15251,104 @@ components:
       required:
       - detail
       title: ErrorResponse
+    EvaluationCompareResponse:
+      properties:
+        workspace:
+          type: string
+          title: Workspace
+        baseline:
+          type: string
+          title: Baseline
+          description: Name of the baseline Evaluation.
+        candidate:
+          type: string
+          title: Candidate
+          description: Name of the candidate Evaluation.
+        metric:
+          type: string
+          title: Metric
+          description: 'The compared metric: ''evaluators.<name>'', ''cost_usd'',
+            ''latency_ms'', or ''tokens''.'
+        higher_is_better:
+          type: boolean
+          title: Higher Is Better
+          description: 'Direction of the metric: true when a higher value is better
+            (evaluator scores), false when lower is better (cost, latency, tokens).'
+        n_pairs:
+          type: integer
+          title: N Pairs
+          description: Test cases present on both sides, i.e. the pairs compared.
+        better:
+          type: integer
+          title: Better
+          description: Paired test cases where the candidate is better.
+        same:
+          type: integer
+          title: Same
+          description: Paired test cases within a 1e-9 absolute difference of the
+            baseline.
+        worse:
+          type: integer
+          title: Worse
+          description: Paired test cases where the candidate is worse.
+        mean_paired_difference:
+          title: Mean Paired Difference
+          description: Mean of the per-test-case differences, signed candidate minus
+            baseline. Null when no test case is shared.
+          nullable: true
+          type: number
+        interval_low:
+          title: Interval Low
+          description: Lower bound of the 95% bootstrap interval of the mean paired
+            difference.
+          nullable: true
+          type: number
+        interval_high:
+          title: Interval High
+          description: Upper bound of the 95% bootstrap interval of the mean paired
+            difference.
+          nullable: true
+          type: number
+        p_candidate_better:
+          title: P Candidate Better
+          description: Fraction of bootstrap resamples whose mean paired difference
+            favors the candidate under the metric's direction. Resamples within 1e-9
+            of zero are ties and count as neither better nor worse, so 1 minus this
+            value is not the chance the candidate is worse. Null when no test case
+            is shared.
+          nullable: true
+          type: number
+        interval_caveat:
+          title: Interval Caveat
+          description: 'Plain-language caveat about the interval: absent pairs, or
+            a small pair count, make it a weak estimate.'
+          nullable: true
+          type: string
+      type: object
+      required:
+      - workspace
+      - baseline
+      - candidate
+      - metric
+      - higher_is_better
+      - n_pairs
+      - better
+      - same
+      - worse
+      title: EvaluationCompareResponse
+      description: 'Paired baseline-vs-candidate comparison of one metric across shared
+        test cases.
+
+
+        Differences are signed ``candidate - baseline``. ``interval_low``/``interval_high``
+
+        bound a 95% bootstrap interval over the paired test-case mean differences,
+        and
+
+        ``p_candidate_better`` is the fraction of resamples whose mean favors the
+        candidate
+
+        under the metric''s direction. All three are null when no test case is shared.'
     EvaluationContext:
       properties:
         evaluation_name:
@@ -15103,6 +15607,14 @@ components:
           type: array
           title: Experiment Ids
           description: Entity ids of the Experiments this Evaluation belongs to (>=1).
+        experiments:
+          items:
+            $ref: '#/components/schemas/ExperimentReference'
+          type: array
+          title: Experiments
+          description: The Experiments this Evaluation belongs to, resolved to id
+            and name, in the same order as `experiment_ids`. An Experiment that has
+            since been deleted is omitted, so this can be shorter than `experiment_ids`.
         dataset_name:
           type: string
           title: Dataset Name
@@ -15229,18 +15741,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -15367,18 +15884,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -15603,18 +16125,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -15694,6 +16221,23 @@ components:
           type: object
       title: ExperimentFilter
       type: object
+    ExperimentReference:
+      properties:
+        id:
+          type: string
+          title: Id
+          description: Entity id of the Experiment.
+        name:
+          type: string
+          title: Name
+          description: Name of the Experiment, usable in Experiment API paths and
+            Studio routes.
+      type: object
+      required:
+      - id
+      - name
+      title: ExperimentReference
+      description: Lightweight reference to the Experiment an Evaluation belongs to.
     ExperimentRequest:
       properties:
         name:
@@ -15844,18 +16388,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -16258,18 +16807,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -16302,6 +16856,50 @@ components:
         storage backend recorded on the fileset. Prefix a field with ``-`` for
 
         descending order.'
+    FindGitRepositoryFilesRequest:
+      properties:
+        storage:
+          allOf:
+          - $ref: '#/components/schemas/GitLookupStorageConfig'
+          description: The storage a git fileset would be created with. Leave known_hosts
+            empty to get the host's keys; that needs only the url.
+        file_name:
+          title: File Name
+          description: A file name, without a directory, to look for anywhere under
+            the storage path. Required with known_hosts.
+          type: string
+          minLength: 1
+          pattern: ^[^/]+$
+      type: object
+      required:
+      - storage
+      title: FindGitRepositoryFilesRequest
+    FindGitRepositoryFilesResponse:
+      properties:
+        host_keys:
+          items:
+            $ref: '#/components/schemas/SshHostKey'
+          type: array
+          title: Host Keys
+          description: 'Set when the storage had no known_hosts: the keys the host
+            presents, ed25519 first. Each was fetched over its own unverified connection,
+            so confirm one key''s fingerprint and repeat the request with only that
+            key''s known_hosts_line. The repository is not read.'
+        revision:
+          title: Revision
+          description: The commit SHA the storage's revision resolved to. Unset when
+            host_keys is set.
+          type: string
+        paths:
+          items:
+            type: string
+          type: array
+          title: Paths
+          description: 'Paths of every file with that name, relative to the storage
+            path. Empty when host_keys is set: the repository was not read, so an
+            empty list then says nothing about its files.'
+      type: object
+      title: FindGitRepositoryFilesResponse
     FinetuningType:
       type: string
       enum:
@@ -16856,6 +17454,61 @@ components:
         with ``-`` for
 
         descending order.'
+    GitLookupStorageConfig:
+      properties:
+        read_chunk_size:
+          type: integer
+          title: Read Chunk Size
+          description: 'Chunk size in bytes for reading/streaming files. Larger chunks
+            reduce async overhead but increase memory per concurrent download. Default:
+            1MB.'
+          default: 1048576
+        type:
+          type: string
+          const: git
+          title: Type
+          default: git
+        url:
+          type: string
+          title: Url
+          description: SSH remote, e.g. 'git@gitlab.example.com:org/repo.git' or 'ssh://host:2222/org/repo.git'
+        revision:
+          type: string
+          title: Revision
+          description: Branch, tag, or commit SHA. 'HEAD' resolves to the remote's
+            default branch.
+          default: HEAD
+        original_revision:
+          title: Original Revision
+          description: The original revision requested by the user before resolution
+            (e.g., 'main'). The 'revision' field contains the resolved commit SHA.
+          type: string
+        path:
+          type: string
+          title: Path
+          description: Optional directory within the repository. All paths are relative
+            to it.
+          default: ''
+        ssh_key_secret:
+          allOf:
+          - $ref: '#/components/schemas/SecretRef'
+          description: Secret holding an unencrypted SSH private key with read access.
+            Required with known_hosts; not used to return the host's keys.
+        known_hosts:
+          type: string
+          title: Known Hosts
+          description: known_hosts lines for the remote host, e.g. the output of `ssh-keyscan
+            host` once its fingerprint has been checked against one obtained through
+            a trusted channel. The host key is verified against these and nothing
+            else. Required to read the repository; leave it empty only to have find-files
+            return the host's keys.
+          default: ''
+      type: object
+      required:
+      - url
+      title: GitLookupStorageConfig
+      description: 'A git storage as find-files takes it: the SSH key is needed to
+        read the repository, not to scan its host.'
     GitStorageConfig:
       properties:
         read_chunk_size:
@@ -16901,12 +17554,13 @@ components:
           description: known_hosts lines for the remote host, e.g. the output of `ssh-keyscan
             host` once its fingerprint has been checked against one obtained through
             a trusted channel. The host key is verified against these and nothing
-            else.
+            else. Required to read the repository; leave it empty only to have find-files
+            return the host's keys.
+          default: ''
       type: object
       required:
       - url
       - ssh_key_secret
-      - known_hosts
       title: GitStorageConfig
     GithubStorageConfig:
       properties:
@@ -17308,18 +17962,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -17530,18 +18189,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -17757,18 +18421,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -17839,7 +18508,8 @@ components:
           description: The name of the secret
         value:
           title: Value
-          description: The secret value submitted with the job
+          description: Legacy inline secret value. Job creation and spec updates reject
+            non-null values. Use a named from_secret reference in the step environment.
           type: string
         ref_id:
           title: Ref Id
@@ -17849,7 +18519,8 @@ components:
       required:
       - name
       title: HelixJobSecret
-      description: Inline secret material submitted with a job spec.
+      description: Legacy secret entry retained for compatibility with stored job
+        specs.
     HelixJobSecretEnvironmentVariableRef:
       properties:
         name:
@@ -18267,18 +18938,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -18610,18 +19286,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -20019,6 +20700,15 @@ components:
           title: Num Shared Experts
           description: Number of shared experts (replicated, not sharded by EP)
           default: 0
+        shared_expert_ffn_size:
+          title: Shared Expert Ffn Size
+          description: FFN size for shared experts (if different from expert_ffn_size)
+          type: integer
+        expert_latent_size:
+          title: Expert Latent Size
+          description: Width the routed experts run in when narrower than hidden_size
+            (latent MoE).
+          type: integer
       type: object
       required:
       - num_experts
@@ -20378,18 +21068,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -20486,18 +21181,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -20791,18 +21491,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -21152,18 +21857,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -22221,18 +22931,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -22448,18 +23163,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -22474,7 +23194,9 @@ components:
           title: Default
         bearer_token_source:
           type: string
-          const: access_token
+          enum:
+          - access_token
+          - id_token
           title: Bearer Token Source
           default: access_token
         default_scopes:
@@ -23019,18 +23741,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -23420,6 +24147,23 @@ components:
       title: SpanEvaluationContext
     SpanFilter:
       properties:
+        attributes:
+          description: 'Exact, type-sensitive matches on stored span attribute keys,
+            e.g. {"label.source":"relay","label.task":"pick-place"}. All pairs must
+            match on the same span. Use string, number, or boolean values; null, arrays,
+            and non-equality operators are unsupported. For number and boolean values,
+            use a top-level JSON-encoded filter rather than deepObject bracket serialization
+            (including the generated web SDK''s default object serialization). Bracket
+            values are strings, except empty or comma-containing values: use top-level
+            JSON for those too. Keys address the stored attribute bags, not source
+            aliases or fields inside serialized JSON.'
+          title: Attributes
+          additionalProperties:
+            anyOf:
+            - type: string
+            - type: number
+            - type: boolean
+          type: object
         session_id:
           description: Filter by span session id.
           title: Session Id
@@ -23541,18 +24285,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
         grouped_by:
           items:
             $ref: '#/components/schemas/SpanGroupBy'
@@ -23600,22 +24349,48 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
       title: SpansPage
+    SshHostKey:
+      properties:
+        key_type:
+          type: string
+          title: Key Type
+          description: Key algorithm, e.g. 'ssh-ed25519'
+        fingerprint:
+          type: string
+          title: Fingerprint
+          description: SHA256 fingerprint, in the form ssh prints it
+        known_hosts_line:
+          type: string
+          title: Known Hosts Line
+          description: The key as a known_hosts line. Store only the line of the key
+            whose fingerprint was confirmed
+      type: object
+      required:
+      - key_type
+      - fingerprint
+      - known_hosts_line
+      title: SshHostKey
     StatusEnum:
       type: string
       enum:
@@ -24136,6 +24911,23 @@ components:
       title: Trace
     TraceFilter:
       properties:
+        attributes:
+          description: 'Exact, type-sensitive matches on stored span attribute keys,
+            e.g. {"label.source":"relay","label.task":"pick-place"}. All pairs must
+            match on the same span. Use string, number, or boolean values; null, arrays,
+            and non-equality operators are unsupported. For number and boolean values,
+            use a top-level JSON-encoded filter rather than deepObject bracket serialization
+            (including the generated web SDK''s default object serialization). Bracket
+            values are strings, except empty or comma-containing values: use top-level
+            JSON for those too. Keys address the stored attribute bags, not source
+            aliases or fields inside serialized JSON.'
+          title: Attributes
+          additionalProperties:
+            anyOf:
+            - type: string
+            - type: number
+            - type: boolean
+          type: object
         id:
           description: Filter by canonical Intake trace id.
           title: Id
@@ -24258,18 +25050,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -24650,6 +25447,18 @@ components:
 
 
         The prompt name and workspace come from the URL path and cannot be changed.'
+    UpdateUserConcurrencyLimitRequest:
+      properties:
+        max_concurrent_jobs:
+          type: integer
+          minimum: 1.0
+          title: Max Concurrent Jobs
+          description: Maximum active jobs this user may have at once
+      type: object
+      required:
+      - max_concurrent_jobs
+      title: UpdateUserConcurrencyLimitRequest
+      description: Change a user's concurrency limit.
     UpdateVirtualModelRequest:
       properties:
         default_model_entity:
@@ -24820,6 +25629,57 @@ components:
         reasons.
 
         Use PUT /status endpoint to update status-related fields only.'
+    UserConcurrencyLimitResponse:
+      properties:
+        user_id:
+          type: string
+          title: User Id
+        max_concurrent_jobs:
+          type: integer
+          title: Max Concurrent Jobs
+        created_at:
+          title: Created At
+          type: string
+          format: date-time
+        updated_at:
+          title: Updated At
+          type: string
+          format: date-time
+      type: object
+      required:
+      - user_id
+      - max_concurrent_jobs
+      title: UserConcurrencyLimitResponse
+      description: A user's concurrency limit override.
+    UserConcurrencyLimitResponsesPage:
+      properties:
+        data:
+          items:
+            $ref: '#/components/schemas/UserConcurrencyLimitResponse'
+          type: array
+          title: Data
+        pagination:
+          oneOf:
+          - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
+          description: Pagination information.
+        sort:
+          oneOf:
+          - type: string
+          - type: 'null'
+          title: Sort
+          description: The field on which the results are sorted.
+        filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Filter
+          description: Filtering information.
+      type: object
+      required:
+      - data
+      title: UserConcurrencyLimitResponsesPage
     UserMessagesConfig:
       properties:
         embeddings_only:
@@ -25078,18 +25938,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -25582,18 +26447,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data

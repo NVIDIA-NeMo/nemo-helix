@@ -60,6 +60,12 @@ def test_model_entity_proxy_not_found(client: TestClient):
     assert "No VirtualModel" in response.json()["detail"]
 
 
+def test_model_entity_proxy_rejects_non_object_body(client: TestClient, mock_proxy_client):
+    response = client.post("/v2/workspaces/e2e-test/model/meta_llama-3.2-1b-instruct/-/v1/responses", json=[])
+    assert response.status_code == 400
+    mock_proxy_client.request.assert_not_called()
+
+
 def test_model_entity_proxy_with_auth(
     client: TestClient, mock_proxy_client, mock_proxy_response, model_cache: ModelCache
 ):

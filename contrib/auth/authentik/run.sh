@@ -2005,9 +2005,9 @@ k8s_deployment_context_file_for_cluster() {
     printf "%s/deployment-context.json" "$(k8s_state_dir_for_cluster "${cluster_name}")"
 }
 
-k8s_workload_token_file_for_cluster() {
+k8s_unmanaged_token_file_for_cluster() {
     local cluster_name="$1"
-    printf "%s/workload-token" "$(k8s_state_dir_for_cluster "${cluster_name}")"
+    printf "%s/unmanaged-k8s-token" "$(k8s_state_dir_for_cluster "${cluster_name}")"
 }
 
 write_compose_deployment_context() {
@@ -2027,14 +2027,14 @@ write_compose_deployment_context() {
         --credential-env-file "$(auth_idp_e2e_env_file)"
 }
 
-write_k8s_workload_token() {
+write_k8s_unmanaged_token() {
     local cluster_name="$1"
     local context="$2"
     local kubeconfig="$3"
     local output
     local temporary
 
-    output="$(k8s_workload_token_file_for_cluster "${cluster_name}")"
+    output="$(k8s_unmanaged_token_file_for_cluster "${cluster_name}")"
     if [[ "${DRY_RUN}" == "true" ]]; then
         printf "+ kubectl --kubeconfig %q --context %q -n %q create token default --audience nemo-helix-workload --duration 1h > %q\n" \
             "${kubeconfig}" "${context}" "${HELM_NAMESPACE}" "${output}"
@@ -2055,7 +2055,7 @@ write_k8s_deployment_context() {
     local gateway_url="$4"
     local ca_bundle="$5"
 
-    write_k8s_workload_token "${cluster_name}" "${context}" "${kubeconfig}"
+    write_k8s_unmanaged_token "${cluster_name}" "${context}" "${kubeconfig}"
     run_in_repo uv run --frozen python tests/auth_idp/deployment_context.py \
         --output "$(k8s_deployment_context_file_for_cluster "${cluster_name}")" \
         --provider authentik \
@@ -2068,7 +2068,7 @@ write_k8s_deployment_context() {
         --provider-manifest "${AUTHENTIK_ROOT}/manifest.yaml" \
         --namespace "${HELM_NAMESPACE}" \
         --credential-env-file "$(auth_idp_e2e_env_file)" \
-        --workload-token-file "$(k8s_workload_token_file_for_cluster "${cluster_name}")" \
+        --unmanaged-kubernetes-token-file "$(k8s_unmanaged_token_file_for_cluster "${cluster_name}")" \
         --port-forward-pid-file "$(k8s_port_forward_pid_file_for_cluster "${cluster_name}")" \
         --port-forward-log-file "$(k8s_port_forward_log_file_for_cluster "${cluster_name}")" \
         --kubernetes-context "${context}"
@@ -2191,7 +2191,8 @@ run_k8s_tests() {
     validate_k8s_runtime
     if [[ "${K8S_REUSE_CLUSTER}" != "1" && -z "${K8S_CLUSTER_NAME}" ]]; then
         if [[ "${K8S_RUNTIME}" == "k3d" ]]; then
-            K8S_CLUSTER_NAME="nhx-ak-e2e-$(date -u +%Y%m%d%H%M%S)-$$"
+            # k3d caps names at 32 characters; leave room for Linux's seven-digit PIDs.
+            K8S_CLUSTER_NAME="nhx-ak-e2e-$(date -u +%y%m%d%H%M%S)-$$"
         else
             K8S_CLUSTER_NAME="nhx-authentik-e2e-$(date -u +%Y%m%d%H%M%S)-$$"
         fi

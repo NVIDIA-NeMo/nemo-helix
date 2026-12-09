@@ -47,29 +47,6 @@ AUTH_CALLOUT_RESPONSE_PRINCIPAL_HEADERS = {
 SEALED_EXTERNAL_PRINCIPAL_HEADERS = AUTH_CALLOUT_RESPONSE_PRINCIPAL_HEADERS
 
 
-def _strip_leading_helm_spdx_comments(template: str) -> str:
-    lines = template.splitlines(keepends=True)
-    idx = 0
-    while idx < len(lines):
-        if lines[idx].startswith("{{/* SPDX-"):
-            idx += 1
-            continue
-        if lines[idx].strip() == "{{/*":
-            block_start = idx
-            idx += 1
-            while idx < len(lines) and lines[idx].strip() != "*/}}":
-                idx += 1
-            if idx < len(lines):
-                idx += 1
-                if any("SPDX-" in line for line in lines[block_start:idx]):
-                    continue
-            idx = block_start
-        break
-    while idx < len(lines) and not lines[idx].strip():
-        idx += 1
-    return "".join(lines[idx:])
-
-
 def _load_yaml(path: Path) -> dict:
     return yaml.safe_load(path.read_text(encoding="utf-8"))
 
@@ -1066,6 +1043,8 @@ def test_authentik_umbrella_values_configure_nemo_envoy_as_the_only_edge_proxy()
 
     protected_api_route = next(route for route in routes if route["match"] == {"prefix": "/apis/"})
     assert "typed_per_filter_config" not in protected_api_route
+    # The chart's route timeout, not Envoy's 15 s default, which would cut long and streamed API requests.
+    assert protected_api_route["route"]["timeout"] == "0s"
 
     public_broker_route = next(route for route in routes if "safe_regex" in route["match"])
     assert public_broker_route["match"]["safe_regex"]["regex"] == (
@@ -1110,6 +1089,7 @@ def test_authentik_umbrella_values_configure_nemo_envoy_as_the_only_edge_proxy()
     assert oidc["additional_issuers"][2] == f"{PUBLIC_GATEWAY_URL_TEMPLATE}/application/o/nemo-user/"
     assert oidc["additional_issuers"][3] == f"{PUBLIC_GATEWAY_URL_TEMPLATE}/application/o/nemo-cli/"
     assert oidc["additional_issuers"][4] == f"{PUBLIC_GATEWAY_URL_TEMPLATE}/application/o/nemo/"
+    assert oidc["additional_issuers"][5] == f"{ENVOY_SERVICE_URL_TEMPLATE}/application/o/nemo-user/"
     assert public_client["client_id"] == "nemo-helix-cli"
     assert public_client["server_side_sessions"] is False
     assert public_client["authorization_endpoint"] == f"{PUBLIC_GATEWAY_URL_TEMPLATE}/application/o/authorize/"
@@ -1117,7 +1097,7 @@ def test_authentik_umbrella_values_configure_nemo_envoy_as_the_only_edge_proxy()
     assert public_client["device_authorization_endpoint"] == f"{PUBLIC_GATEWAY_URL_TEMPLATE}/application/o/device/"
     assert confidential_client["client_id"] == "nemo-helix-user"
     assert confidential_client["authorization_endpoint"] == f"{PUBLIC_GATEWAY_URL_TEMPLATE}/application/o/authorize/"
-    assert confidential_client["token_endpoint"] == f"{AUTHENTIK_SERVICE_URL_TEMPLATE}/application/o/token/"
+    assert confidential_client["token_endpoint"] == f"{ENVOY_SERVICE_URL_TEMPLATE}/application/o/token/"
     assert confidential_client["client_secret_env_var"] == "NHX_OIDC_CLIENT_SECRET"
     assert oidc["server_sessions"] == {"encryption_key_env_var": "NHX_AUTH_SESSION_ENCRYPTION_KEY"}
     assert workload["subject_jwks_uri"] == f"{AUTHENTIK_SERVICE_URL_TEMPLATE}/application/o/nemo-workload/jwks/"
@@ -1257,18 +1237,31 @@ def test_authentik_umbrella_values_mount_workload_token_signing_key_as_file() ->
         "/etc/nhx/workload-token/private-key.pem"
     )
 
+    assert nemo_values["api"]["env"]["SSL_CERT_FILE"] == "/etc/nhx/workload-token-ca/ca-bundle.crt"
     assert nemo_values["api"]["extraVolumes"] == [
         {
             "name": "workload-token-signing-key",
             "secret": {"secretName": "nemo-workload-token-signing-key"},
-        }
+        },
+        {
+            "name": "workload-token-tls-ca",
+            "secret": {
+                "secretName": "nemo-helix-envoy-tls",
+                "items": [{"key": "ca-bundle.crt", "path": "ca-bundle.crt"}],
+            },
+        },
     ]
     assert nemo_values["api"]["extraVolumeMounts"] == [
         {
             "name": "workload-token-signing-key",
             "mountPath": "/etc/nhx/workload-token",
             "readOnly": True,
-        }
+        },
+        {
+            "name": "workload-token-tls-ca",
+            "mountPath": "/etc/nhx/workload-token-ca",
+            "readOnly": True,
+        },
     ]
 
 
@@ -1327,19 +1320,8 @@ def test_authentik_umbrella_chart_applies_blueprint_with_waitable_helm_hook() ->
 
 
 @pytest.mark.auth_idp_k8s
-def test_authentik_tokenreview_rbac_does_not_grant_pod_or_job_reads() -> None:
-    template = (HELM_DIR / "templates" / "tokenreview-rbac.yaml").read_text(encoding="utf-8")
-    cluster_role = yaml.safe_load(_strip_leading_helm_spdx_comments(template).split("---", maxsplit=1)[0])
-    rules = cluster_role["rules"]
-    permissions = {
-        (tuple(rule.get("apiGroups", [])), tuple(rule.get("resources", [])), tuple(rule.get("verbs", [])))
-        for rule in rules
-    }
-
-    assert (("authentication.k8s.io",), ("tokenreviews",), ("create",)) in permissions
-    granted_resources = {resource for rule in rules for resource in rule.get("resources", [])}
-    assert not {"pods", "pods/log", "jobs", "jobs/status"} & granted_resources
-    assert ".Values.integration.nemoHelix.apiServiceAccountName" in template
+def test_authentik_chart_leaves_workload_rbac_to_helix() -> None:
+    assert not (HELM_DIR / "templates" / "tokenreview-rbac.yaml").exists()
 
 
 def test_authentik_kubernetes_runner_uses_helm_not_kustomize() -> None:
@@ -2097,3 +2079,44 @@ def test_authentik_helm_demo_does_not_inject_legacy_workload_token_envs() -> Non
     assert "NEMO_WORKLOAD_TOKEN" not in combined
     assert "NEMO_WORKLOAD_TOKEN_FILE" not in combined
     assert WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR not in combined
+
+
+def _deep_contains(outer: object, inner: object) -> bool:
+    if isinstance(inner, dict):
+        return isinstance(outer, dict) and all(k in outer and _deep_contains(outer[k], v) for k, v in inner.items())
+    return outer == inner
+
+
+def test_authentik_taskset_runs_overlay_extends_the_demo_and_the_kind_values() -> None:
+    """The nightly's auth-on-exchange-true overlay repeats the demo's lists (Helm replaces lists) and the kind row's values."""
+    overlay = yaml.safe_load(Path("e2e/k8s/values/authentik-taskset-runs.yaml").read_text())["nemo-helix"]
+    demo = yaml.safe_load((HELM_DIR / "values.yaml").read_text())["nemo-helix"]
+
+    assert overlay["api"]["services"] == [*demo["api"]["services"], "evals", "builder"]
+    assert overlay["core"]["controller"]["controllers"] == [
+        *demo["core"]["controller"]["controllers"],
+        "evals-taskset-runs",
+        "builder-queue",
+    ]
+    for kind_values in ("e2e/k8s/values/builder.yaml", "e2e/k8s/values/taskset-runs.yaml"):
+        assert _deep_contains(overlay, yaml.safe_load(Path(kind_values).read_text())), kind_values
+
+
+def test_nightly_taskset_run_matrix_covers_only_supported_auth_modes() -> None:
+    workflow = _load_yaml(Path(".github/workflows/nightly-taskset-runs-e2e.yaml"))
+    matrix = workflow["jobs"]["kind-taskset-runs-e2e"]["strategy"]["matrix"]
+    # Plan picks the auth axis: both when the revision has the auth-row harness, as this one does.
+    assert matrix["auth"] == "${{ fromJSON(needs.plan.outputs.auths) }}"
+    (select_rows,) = [step for step in workflow["jobs"]["plan"]["steps"] if step.get("id") == "rows"]
+    assert """auths='["off", "on"]'""" in select_rows["run"]
+    rows = {
+        (auth, exchange)
+        for auth in ("off", "on")
+        for exchange in matrix["workload_token_exchange"]
+        if not any(
+            {"auth": auth, "workload_token_exchange": exchange}.items() >= exclusion.items()
+            for exclusion in matrix.get("exclude", [])
+        )
+    }
+
+    assert rows == {("off", False), ("on", False), ("on", True)}

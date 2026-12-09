@@ -3,12 +3,24 @@
 
 """Unit tests for the SPAStaticFiles handler."""
 
+import json
+import re
 from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from nhx.studio.static_files import DEFAULT_CSP, SPAStaticFiles, build_csp
+from nhx.studio.static_files import (
+    DEFAULT_CSP,
+    IMMUTABLE_CACHE_CONTROL,
+    REVALIDATE_CACHE_CONTROL,
+    RUNTIME_CONFIG_ELEMENT_ID,
+    SPAStaticFiles,
+    build_csp,
+    cache_control_for,
+    inject_runtime_config,
+    render_runtime_config,
+)
 
 
 @pytest.fixture()
@@ -194,3 +206,271 @@ class TestHasFileExtension:
 
     def test_root_path(self):
         assert SPAStaticFiles._has_file_extension("/") is False
+
+
+def _runtime_config_from(html: str) -> dict[str, str]:
+    """Parse the runtime config element back out of a served page, as the browser would."""
+    match = re.search(
+        rf'<script type="application/json" id="{RUNTIME_CONFIG_ELEMENT_ID}">(.*?)</script>', html, re.DOTALL
+    )
+    assert match is not None, f"no runtime config element in {html!r}"
+    return json.loads(match.group(1))
+
+
+class TestRuntimeConfig:
+    """The runtime config reaches the UI as a JSON block in its HTML; JS is served as built."""
+
+    SETTINGS = {"VITE_PLATFORM_BASE_URL": "https://api.example.com", "VITE_FF_EVALS_ENABLED": "true"}
+
+    @pytest.fixture()
+    def config_dir(self, tmp_path: Path) -> Path:
+        (tmp_path / "index.html").write_text(
+            '<html><head><script type="module" src="/studio/assets/main.js"></script></head><body></body></html>',
+            encoding="utf-8",
+        )
+        assets = tmp_path / "assets"
+        assets.mkdir()
+        (assets / "main.js").write_text("const env = {VITE_PLATFORM_BASE_URL: ''};", encoding="utf-8")
+        # Other HTML in the build output that does not run the app.
+        (tmp_path / "stats.html").write_text("<html><head></head><body>report</body></html>", encoding="utf-8")
+        reports = tmp_path / "reports"
+        reports.mkdir()
+        (reports / "index.html").write_text("<html><head></head><body>nested</body></html>", encoding="utf-8")
+        return tmp_path
+
+    @pytest.fixture()
+    def config_client(self, config_dir: Path) -> TestClient:
+        app = FastAPI()
+        app.mount(
+            "/studio",
+            SPAStaticFiles(directory=str(config_dir), html=True, runtime_config=self.SETTINGS),
+            name="studio-static",
+        )
+        return TestClient(app)
+
+    @pytest.mark.parametrize("path", ["/studio/", "/studio/index.html", "/studio/workspaces/default/jobs"])
+    def test_every_page_carries_the_config(self, config_client: TestClient, path: str):
+        response = config_client.get(path)
+        assert response.status_code == 200
+        assert _runtime_config_from(response.text) == self.SETTINGS
+
+    def test_config_precedes_every_script(self, config_client: TestClient):
+        html = config_client.get("/studio/").text
+        assert html.index("<script") == html.index('<script type="application/json"')
+
+    def test_javascript_is_served_unmodified(self, config_client: TestClient, config_dir: Path):
+        response = config_client.get("/studio/assets/main.js")
+        assert response.status_code == 200
+        assert response.text == (config_dir / "assets" / "main.js").read_text(encoding="utf-8")
+
+    @pytest.mark.parametrize(
+        ("path", "file"), [("/studio/stats.html", "stats.html"), ("/studio/reports/", "reports/index.html")]
+    )
+    def test_other_html_is_served_as_built(self, config_client: TestClient, config_dir: Path, path: str, file: str):
+        """Only the app's entry page gets the config; reports like stats.html are not held in memory or altered."""
+        response = config_client.get(path)
+        assert response.status_code == 200
+        assert response.text == (config_dir / file).read_text(encoding="utf-8")
+
+    def test_without_runtime_config_html_is_served_as_built(self, client: TestClient):
+        assert client.get("/studio/").text == "<html><body>hello</body></html>"
+
+    def test_json_data_block_needs_no_csp_allowance(self, config_dir: Path):
+        app = FastAPI()
+        app.mount(
+            "/studio",
+            SPAStaticFiles(directory=str(config_dir), html=True, runtime_config=self.SETTINGS),
+            name="studio-static",
+        )
+        response = TestClient(app).get("/studio/")
+        assert response.headers["content-security-policy"] == DEFAULT_CSP
+
+
+class TestRenderRuntimeConfig:
+    def test_values_cannot_close_the_element(self):
+        hostile = {"VITE_DEFAULT_MODEL": "</script><script>alert(1)</script><!--"}
+        element = render_runtime_config(hostile)
+        inner = element.removeprefix(f'<script type="application/json" id="{RUNTIME_CONFIG_ELEMENT_ID}">')
+        inner = inner.removesuffix("</script>")
+        assert "<" not in inner and ">" not in inner
+        assert json.loads(inner) == hostile
+
+    def test_ampersands_round_trip(self):
+        settings = {"VITE_AUTH_SCOPES": "a&b"}
+        assert _runtime_config_from(render_runtime_config(settings)) == settings
+
+    def test_injects_at_the_top_of_head_case_insensitively(self):
+        page = '<HTML><HEAD><script type="module" src="a.js"></script></HEAD><body></body></HTML>'
+        html = inject_runtime_config(page, {"A": "1"})
+        assert html == page.replace("<HEAD>", "<HEAD>" + render_runtime_config({"A": "1"}))
+
+    def test_keeps_a_leading_meta_charset_first(self):
+        page = (
+            '<!doctype html><html><head>\n  <meta charset="UTF-8" />\n  <script type="module"></script></head></html>'
+        )
+        html = inject_runtime_config(page, {"A": "1"})
+        charset_end = html.index('<meta charset="UTF-8" />') + len('<meta charset="UTF-8" />')
+        assert html.index("<script") == charset_end
+
+    @pytest.mark.parametrize(
+        ("page", "after"),
+        [
+            ("<!doctype html><html lang='en'><head><title>x</title><body></body></html>", "<head>"),
+            ("<!doctype html><html lang='en'><body></body></html>", "<html lang='en'>"),
+            ("<!DOCTYPE html><p>bare</p>", "<!DOCTYPE html>"),
+        ],
+    )
+    def test_without_head_close_keeps_the_doctype_first(self, page: str, after: str):
+        html = inject_runtime_config(page, {"A": "1"})
+        assert html.startswith(page[:15])
+        assert html.index(after) + len(after) == html.index("<script")
+        assert html.replace(render_runtime_config({"A": "1"}), "") == page
+
+    def test_prepends_when_there_is_nothing_to_follow(self):
+        html = inject_runtime_config("<p>bare</p>", {"A": "1"})
+        assert html.startswith('<script type="application/json"')
+        assert html.endswith("<p>bare</p>")
+
+
+class TestCacheControlFor:
+    """Only content-hashed build output (assets/, vendor/) may be cached without revalidation."""
+
+    def test_header_values(self):
+        assert IMMUTABLE_CACHE_CONTROL == "public, max-age=31536000, immutable"
+        assert REVALIDATE_CACHE_CONTROL == "no-cache"
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "assets/index-BdX3f9a1.js",
+            "assets/index-C4pQ2mZk.css",
+            "assets/inter-latin-400-Dx4kXJAl.woff2",
+            "assets/runtime-worker-D8a1Qe2x.js",
+            "vendor/react-dom-KJxlpmKW.js",
+            "vendor/react-dom-KJxlpmKW.js.map",
+        ],
+    )
+    def test_hashed_build_output_is_immutable(self, path: str):
+        assert cache_control_for(path) == IMMUTABLE_CACHE_CONTROL
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "index.html",
+            ".",
+            "favicon.svg",
+            "stats.html",
+            "LICENSES.txt",
+            "sample-agents/README.md",
+            "reports/index.html",
+            "assets.js",
+            "assetsfoo/main.js",
+            "vendorfoo/main.js",
+            "assets/report.html",
+            "vendor/report.html",
+            "../assets/escaped.js",
+            "../vendor/escaped.js",
+        ],
+    )
+    def test_everything_else_revalidates(self, path: str):
+        assert cache_control_for(path) == REVALIDATE_CACHE_CONTROL
+
+
+class TestCacheControlHeaders:
+    """Served responses carry the Cache-Control their build path calls for."""
+
+    @pytest.fixture()
+    def build_dir(self, tmp_path: Path) -> Path:
+        """A build output shaped like Studio's: hashed assets/ and vendor/, root files."""
+        (tmp_path / "index.html").write_text(
+            '<html><head><script type="module" src="/studio/assets/index-BdX3f9a1.js"></script></head>'
+            "<body></body></html>",
+            encoding="utf-8",
+        )
+        assets = tmp_path / "assets"
+        assets.mkdir()
+        (assets / "index-BdX3f9a1.js").write_text("console.log('app')", encoding="utf-8")
+        (assets / "index-C4pQ2mZk.css").write_text("body{margin:0}", encoding="utf-8")
+        vendor = tmp_path / "vendor"
+        vendor.mkdir()
+        (vendor / "react-dom-KJxlpmKW.js").write_text("export default {}", encoding="utf-8")
+        (tmp_path / "favicon.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>", encoding="utf-8")
+        reports = tmp_path / "reports"
+        reports.mkdir()
+        (reports / "index.html").write_text("<html><body>report</body></html>", encoding="utf-8")
+        return tmp_path
+
+    @pytest.fixture(
+        params=[None, {"VITE_PLATFORM_BASE_URL": "https://api.example.com"}],
+        ids=["as-built", "runtime-config"],
+    )
+    def cache_client(self, request: pytest.FixtureRequest, build_dir: Path) -> TestClient:
+        app = FastAPI()
+        app.mount(
+            "/studio",
+            SPAStaticFiles(directory=str(build_dir), html=True, runtime_config=request.param),
+            name="studio-static",
+        )
+        return TestClient(app)
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/studio/assets/index-BdX3f9a1.js",
+            "/studio/assets/index-C4pQ2mZk.css",
+            "/studio/vendor/react-dom-KJxlpmKW.js",
+        ],
+    )
+    def test_hashed_build_output_is_cached_for_a_year(self, cache_client: TestClient, path: str):
+        response = cache_client.get(path)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == IMMUTABLE_CACHE_CONTROL
+
+    @pytest.mark.parametrize("path", ["/studio/assets/index-BdX3f9a1.js", "/studio/vendor/react-dom-KJxlpmKW.js"])
+    def test_revalidated_hashed_file_stays_immutable(self, cache_client: TestClient, path: str):
+        etag = cache_client.get(path).headers["etag"]
+        response = cache_client.get(path, headers={"If-None-Match": etag})
+        assert response.status_code == 304
+        assert response.headers["cache-control"] == IMMUTABLE_CACHE_CONTROL
+
+    @pytest.mark.parametrize(
+        ("path", "accept"),
+        [
+            ("/studio/", "*/*"),
+            ("/studio/index.html", "*/*"),
+            ("/studio/workspaces/default/jobs", "*/*"),
+            ("/studio/workspaces/default/filesets/kern/file/report.md", "text/html"),
+            # Client routes under assets/ or vendor/ fall back to index.html, which must not become immutable.
+            ("/studio/assets/not/a/file", "*/*"),
+            ("/studio/vendor/not/a/file", "*/*"),
+        ],
+    )
+    def test_entry_page_and_spa_fallback_revalidate(self, cache_client: TestClient, path: str, accept: str):
+        response = cache_client.get(path, headers={"Accept": accept})
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/html")
+        assert response.headers["cache-control"] == REVALIDATE_CACHE_CONTROL
+
+    @pytest.mark.parametrize("path", ["/studio/favicon.svg", "/studio/reports/"])
+    def test_files_with_stable_urls_revalidate(self, cache_client: TestClient, path: str):
+        response = cache_client.get(path)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == REVALIDATE_CACHE_CONTROL
+        assert "etag" in response.headers
+
+    def test_unchanged_stable_file_revalidates_to_304(self, cache_client: TestClient):
+        etag = cache_client.get("/studio/favicon.svg").headers["etag"]
+        response = cache_client.get("/studio/favicon.svg", headers={"If-None-Match": etag})
+        assert response.status_code == 304
+        assert response.headers["cache-control"] == REVALIDATE_CACHE_CONTROL
+
+    @pytest.mark.parametrize("path", ["/studio/assets/missing-Zz9yXw8v.js", "/studio/vendor/missing-Zz9yXw8v.js"])
+    def test_missing_hashed_file_is_not_cached(self, cache_client: TestClient, path: str):
+        response = cache_client.get(path)
+        assert response.status_code == 404
+        assert "cache-control" not in response.headers
+
+    def test_directory_redirect_is_not_cached(self, cache_client: TestClient):
+        response = cache_client.get("/studio/reports", follow_redirects=False)
+        assert response.status_code == 307
+        assert "cache-control" not in response.headers

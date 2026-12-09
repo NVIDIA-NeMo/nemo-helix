@@ -6,22 +6,51 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Self
 
 from nemo_deployments_plugin.backends.base import DeploymentBackend, MissingBackendDependencyError
-from nemo_deployments_plugin.backends.docker.backend import DockerDeploymentBackend
-from nemo_deployments_plugin.backends.k8s.backend import K8sDeploymentBackend
-from nemo_deployments_plugin.backends.openshell.backend import OpenShellDeploymentBackend
 from nemo_helix_plugin.client.client import AsyncNemoClient
 
 logger = logging.getLogger(__name__)
 
-BACKEND_CLASSES: dict[str, type[DeploymentBackend]] = {
-    "docker": DockerDeploymentBackend,
-    "k8s": K8sDeploymentBackend,
-    "openshell": OpenShellDeploymentBackend,
+
+def _docker_backend() -> type[DeploymentBackend]:
+    from nemo_deployments_plugin.backends.docker.backend import DockerDeploymentBackend
+
+    return DockerDeploymentBackend
+
+
+def _k8s_backend() -> type[DeploymentBackend]:
+    from nemo_deployments_plugin.backends.k8s.backend import K8sDeploymentBackend
+
+    return K8sDeploymentBackend
+
+
+def _openshell_backend() -> type[DeploymentBackend]:
+    from nemo_deployments_plugin.backends.openshell.backend import OpenShellDeploymentBackend
+
+    return OpenShellDeploymentBackend
+
+
+def _opensandbox_backend() -> type[DeploymentBackend]:
+    from nemo_deployments_plugin.backends.opensandbox.backend import OpenSandboxDeploymentBackend
+
+    return OpenSandboxDeploymentBackend
+
+
+# Imported on use: the k8s and openshell backends pull in kubernetes and grpc.
+BACKEND_LOADERS: dict[str, Callable[[], type[DeploymentBackend]]] = {
+    "docker": _docker_backend,
+    "k8s": _k8s_backend,
+    "openshell": _openshell_backend,
+    "opensandbox": _opensandbox_backend,
 }
+
+
+def load_backend_class(backend: str) -> type[DeploymentBackend]:
+    return BACKEND_LOADERS[backend]()
 
 
 @dataclass(frozen=True)
@@ -70,18 +99,23 @@ class ExecutorRegistry:
         default_executor: str | None = None,
         backend_classes: dict[str, type[DeploymentBackend]] | None = None,
     ) -> Self:
-        classes = backend_classes if backend_classes is not None else BACKEND_CLASSES
+        known_backends = backend_classes.keys() if backend_classes is not None else BACKEND_LOADERS.keys()
         if len({spec.name for spec in specs}) != len(specs):
             raise ValueError("Duplicate executor names are not allowed.")
         executors: dict[str, DeploymentBackend] = {}
         unavailable: dict[str, UnavailableExecutor] = {}
         try:
             for spec in specs:
-                if spec.backend not in classes:
+                if spec.backend not in known_backends:
                     raise UnknownBackendTypeError(f"Unknown backend type '{spec.backend}' for executor '{spec.name}'.")
                 try:
-                    executors[spec.name] = classes[spec.backend](client, spec.config)
-                except MissingBackendDependencyError as exc:
+                    backend_class = (
+                        backend_classes[spec.backend]
+                        if backend_classes is not None
+                        else load_backend_class(spec.backend)
+                    )
+                    executors[spec.name] = backend_class(client, spec.config)
+                except (MissingBackendDependencyError, ImportError) as exc:
                     # Capability missing (optional packaging extra, unreachable Docker
                     # daemon, etc.): skip just that executor so the deployments service
                     # can still boot. Remember it so resolving the name later explains

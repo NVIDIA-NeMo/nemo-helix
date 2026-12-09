@@ -22,7 +22,7 @@ from nhx.common.auth.client import AuthClient
 from nhx.common.auth.dependencies import auth_client_context
 from nhx.common.auth.models import Principal
 from nhx.common.auth.token_claims import TokenClaims
-from nhx.common.auth.token_resolver import ResolvedBearerToken
+from nhx.common.auth.token_resolver import ResolvedBearerToken, ResolvedTokenKind
 from nhx.common.config import AuthConfig
 from nhx.common.config.base import AccessKeyConfig, TokenSigningConfig
 from nhx.common.entities import EntityConflictError
@@ -862,7 +862,7 @@ def _scoped_caller_auth_client(services: list[str] | None) -> AuthClient:
     return AuthClient(
         principal=Principal(id="alice@example.com", email="alice@example.com", groups=["team-ml"]),
         config=AuthConfig(enabled=True, access_keys=AccessKeyConfig(enabled=True)),
-        resolved_bearer_token=ResolvedBearerToken(claims=claims, token_kind="access_key"),
+        resolved_bearer_token=ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.ACCESS_KEY),
     )
 
 
@@ -974,7 +974,7 @@ def test_oidc_caller_scopes_do_not_restrict_access_key_creation(client):
     auth_client = AuthClient(
         principal=Principal(id="alice@example.com", email="alice@example.com", groups=["team-ml"]),
         config=AuthConfig(enabled=True, access_keys=AccessKeyConfig(enabled=True)),
-        resolved_bearer_token=ResolvedBearerToken(claims=claims, token_kind="oidc_access_token"),
+        resolved_bearer_token=ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.OIDC_ACCESS_TOKEN),
     )
     token = auth_client_context.set(auth_client)
     try:

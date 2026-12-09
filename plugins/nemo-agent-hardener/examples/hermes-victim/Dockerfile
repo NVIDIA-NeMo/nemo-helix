@@ -8,9 +8,9 @@ FROM python:3.12-slim
 COPY --from=ghcr.io/astral-sh/uv:0.13.4 /uv /usr/local/bin/uv
 ENV UV_PYTHON_INSTALL_DIR=/opt/uv/python
 
-# iproute2 and a `sandbox` user: the OpenShell sandbox needs both.  [war-game]
+# git and CA certificates for the agent; a `sandbox` user for the OpenShell sandbox.  [war-game]
 RUN apt-get update \
- && apt-get install -y --no-install-recommends iproute2 git ca-certificates \
+ && apt-get install -y --no-install-recommends git ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --system sandbox \
  && useradd --system --gid sandbox --create-home --home-dir /home/sandbox --shell /bin/bash sandbox

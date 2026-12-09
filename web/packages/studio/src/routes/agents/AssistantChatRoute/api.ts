@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { platformFetch } from '@nemo/sdk/src/utils/platformRequest';
+import { trimTrailingSlashes } from '@nemo/sdk/src/utils/url';
 import { BASE_URL, PLATFORM_BASE_URL } from '@studio/constants/environment';
 import {
   cleanAssistantArtifactText,
   createEmptyAssistantChatArtifacts,
   updateAssistantChatArtifactsFromHistoryItems,
 } from '@studio/routes/agents/AssistantChatRoute/artifacts';
-import { parseJsonObject, parseSseChunk } from '@studio/routes/agents/AssistantChatRoute/stream';
+import { parseJsonObject } from '@studio/routes/agents/AssistantChatRoute/stream';
 import type {
   AssistantResponseHistoryPart,
   AssistantChatArtifacts,
@@ -27,6 +28,7 @@ import type {
   AssistantSkill,
   AssistantStreamHandlers,
 } from '@studio/routes/agents/AssistantChatRoute/types';
+import { readSseStream, type SseEvent } from '@studio/util/sseStream';
 
 const ASSISTANT_API_BASE_PATH = '/apis/studio/v2/assistant';
 
@@ -48,7 +50,7 @@ const assistantFetch = platformFetch;
 const getStudioBaseUrl = (): string | undefined => {
   if (typeof window === 'undefined') return undefined;
 
-  const normalizedBaseUrl = BASE_URL.replace(/\/+$/, '');
+  const normalizedBaseUrl = trimTrailingSlashes(BASE_URL);
   const basePath = normalizedBaseUrl && normalizedBaseUrl !== '/' ? normalizedBaseUrl : '';
   return `${window.location.origin}${basePath}`;
 };
@@ -404,10 +406,11 @@ const parseInputRequest = (payload: unknown): AssistantInputRequest | undefined 
   };
 };
 
-const handleSseEvent = (
-  event: { event?: string; data: string },
-  handlers: AssistantStreamHandlers
-): boolean => {
+const handleSseEvent = (event: SseEvent, handlers: AssistantStreamHandlers): boolean => {
+  if (!event.event && !event.data) {
+    return true;
+  }
+
   if (event.event === 'done') {
     handlers.onDone();
     return true;
@@ -559,39 +562,7 @@ export const streamAssistantMessage = async ({
     throw new Error('NeMo Assistant response did not include a stream');
   }
 
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffered = '';
-  let shouldCancelReader = true;
-
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        shouldCancelReader = false;
-        break;
-      }
-
-      buffered += decoder.decode(value, { stream: true });
-      const parsed = parseSseChunk(buffered);
-      buffered = parsed.rest;
-
-      for (const event of parsed.events) {
-        if (!handleSseEvent(event, handlers)) return;
-      }
-    }
-
-    buffered += decoder.decode();
-    if (buffered) {
-      const parsed = parseSseChunk(`${buffered}\n\n`);
-      for (const event of parsed.events) {
-        if (!handleSseEvent(event, handlers)) return;
-      }
-    }
-  } finally {
-    if (shouldCancelReader) {
-      await reader.cancel().catch(() => undefined);
-    }
-    reader.releaseLock();
-  }
+  await readSseStream(response.body, (event) => handleSseEvent(event, handlers), {
+    flushIncompleteEvent: true,
+  });
 };

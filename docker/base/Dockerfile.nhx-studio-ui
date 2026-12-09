@@ -27,6 +27,7 @@ COPY web/package.json package.json
 
 # Copy package.json from each workspace package for dependency resolution.
 COPY web/packages/sdk/package.json packages/sdk/package.json
+COPY web/packages/runtime-config/package.json packages/runtime-config/package.json
 COPY web/packages/common/package.json packages/common/package.json
 COPY web/packages/testing/package.json packages/testing/package.json
 COPY web/packages/studio/package.json packages/studio/package.json
@@ -36,6 +37,7 @@ COPY web/packages/studio/package.json packages/studio/package.json
 COPY web/packages/sdk/generateAll.ts packages/sdk/generateAll.ts
 COPY web/packages/sdk/orval.config.ts packages/sdk/orval.config.ts
 COPY web/packages/sdk/orval packages/sdk/orval
+COPY web/packages/sdk/src/utils/streamFetch.ts packages/sdk/src/utils/streamFetch.ts
 COPY openapi /app/openapi
 COPY plugins/nemo-anonymizer/openapi /app/plugins/nemo-anonymizer/openapi
 COPY plugins/nemo-data-designer/openapi /app/plugins/nemo-data-designer/openapi
@@ -53,6 +55,7 @@ RUN pnpm install --frozen-lockfile
 # ---- Source files (changes more frequently) ----
 # Copy workspace package source files.
 COPY web/packages/sdk packages/sdk
+COPY web/packages/runtime-config packages/runtime-config
 COPY web/packages/common packages/common
 COPY web/packages/testing packages/testing
 
@@ -69,14 +72,15 @@ COPY plugins/nemo-customizer/src/nemo_customizer/skills/nemo-customizer/referenc
 # --------------- BUILD --------------- #
 FROM base AS build
 
-# Uses a single env file across all envs. FastAPI handles find/replace for values,
-# including the version (STUDIO_UI_VITE_VERSION_SHA), so the build is independent of the commit.
+# Uses a single env file across all envs. The Studio service supplies every deployment
+# setting at runtime, including the version (VITE_VERSION_SHA), by writing them into
+# index.html, so the build is independent of the commit and of any deployment.
 ARG ENV_FILE=".env.fastapi"
 ARG NODE_ENV=production
 RUN echo "Building Studio using env file ${ENV_FILE}"
 COPY web/packages/studio/env/${ENV_FILE} packages/studio/env/.env
 
-# Build the UI with mode set for FastAPI env replacement for subpath routing.
+# Build the UI in fastapi mode, which serves it under the /studio/ subpath.
 # QEMU arm64 builds occasionally hang in Vite chunk rendering; bound each attempt
 # so the Dockerfile can retry before the GitHub job-level timeout cancels the run.
 RUN set -eu; \
@@ -105,3 +109,20 @@ RUN set -eu; \
 FROM scratch AS artifacts
 WORKDIR /artifacts
 COPY --from=build /app/web/packages/studio/dist .
+
+# --------------- PLUGIN UIS --------------- #
+# Plugin web dirs are standalone pnpm roots; they only need web/package.json for the pnpm pin.
+FROM --platform=$BUILDPLATFORM ${DOCKERHUB_MIRROR}/node:${NODE_VERSION}-bookworm AS plugin-build
+WORKDIR /app
+RUN npm i -g corepack@0.31.0 && \
+  corepack enable pnpm
+COPY web/package.json web/package.json
+COPY script/build-plugin-web.sh script/build-plugin-web.sh
+COPY --parents plugins/*/web /app/
+RUN bash script/build-plugin-web.sh && \
+  mkdir /artifacts && \
+  cp --parents plugins/*/src/*/web/dist/index.js /artifacts/
+
+# Repo-relative plugins/<plugin>/src/<package>/web/dist/index.js, laid over the workspace.
+FROM scratch AS plugin-artifacts
+COPY --from=plugin-build /artifacts /

@@ -14,7 +14,12 @@ from typing import TYPE_CHECKING
 import pandas as pd
 from nemo_safe_synthesizer.cli.artifact_structure import RunName, Workdir
 from nemo_safe_synthesizer.config.internal_results import SafeSynthesizerResults
-from nemo_safe_synthesizer_plugin.job_config import DEFAULT_PRETRAINED_MODEL
+from nemo_safe_synthesizer_plugin.job_config import DEFAULT_PRETRAINED_MODEL, drop_removed_pii_v2_fields
+from nemo_safe_synthesizer_plugin.tasks.safe_synthesizer.pii_inference import (
+    PiiInference,
+    inference_environment,
+    pii_replay_needs_local_llm,
+)
 
 if TYPE_CHECKING:
     from nemo_safe_synthesizer.sdk.library_builder import SafeSynthesizer
@@ -143,12 +148,22 @@ def create_generation_workdir(parent_workdir: Workdir, save_path: Path) -> Workd
     )
 
 
-def _apply_generation_overrides(ss: SafeSynthesizer, job_config: SafeSynthesizerJobConfig) -> None:
+def _apply_generation_overrides(
+    ss: SafeSynthesizer, job_config: SafeSynthesizerJobConfig, pii_inference: PiiInference | None
+) -> None:
     """Apply generation and evaluation overrides from the job spec onto a resumed run."""
     if ss._nss_config is None:
         raise RuntimeError("SafeSynthesizer config was not loaded from the prior run")
     ss._nss_config.generation = job_config.config.generation
     ss._nss_config.evaluation = job_config.config.evaluation
+    if pii_replay_needs_local_llm(ss._nss_config, pii_inference):
+        ss._nss_config.evaluation = ss._nss_config.evaluation.model_copy(update={"pii_replay_enabled": False})
+
+
+def _drop_removed_pii_v2_fields_from_saved_config(config_file: Path) -> None:
+    saved_config = json.loads(config_file.read_text(encoding="utf-8"))
+    if isinstance(saved_config, dict) and drop_removed_pii_v2_fields(saved_config):
+        config_file.write_text(json.dumps(saved_config), encoding="utf-8")
 
 
 def _write_cached_training_split(parent_workdir: Workdir, data_source: pd.DataFrame) -> None:
@@ -166,6 +181,7 @@ def run_generation_from_prior_adapter(
     save_path: Path,
     *,
     adapter_location: str | None = None,
+    pii_inference: PiiInference | None = None,
 ) -> tuple[SafeSynthesizerResults, Path | None]:
     """Generate synthetic data from a prior adapter without retraining."""
     from nemo_safe_synthesizer.sdk.library_builder import SafeSynthesizer
@@ -188,11 +204,12 @@ def run_generation_from_prior_adapter(
         gen_workdir.run_dir,
     )
 
-    ss = SafeSynthesizer(config=job_config.config, workdir=gen_workdir)
+    ss = SafeSynthesizer(config=job_config.config, workdir=gen_workdir, inference=inference_environment(pii_inference))
     if data_source is not None:
         ss = ss.with_data_source(data_source)
+    _drop_removed_pii_v2_fields_from_saved_config(gen_workdir.source_config)
     ss.load_from_save_path()
-    _apply_generation_overrides(ss, job_config)
+    _apply_generation_overrides(ss, job_config, pii_inference)
     ss.generate().evaluate()
     ss.save_results()
     return ss.results, parent_workdir.adapter_path

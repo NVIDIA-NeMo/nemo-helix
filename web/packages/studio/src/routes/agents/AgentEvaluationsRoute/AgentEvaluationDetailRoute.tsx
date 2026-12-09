@@ -3,6 +3,7 @@
 
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { AccordionPanel } from '@nemo/common/src/components/AccordionPanel';
+import { CancelConfirmationModal } from '@nemo/common/src/components/CancelConfirmationModal';
 import { DownloadMenu } from '@nemo/common/src/components/DownloadMenu';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
 import { KVPair } from '@nemo/common/src/components/KVPair';
@@ -21,7 +22,6 @@ import {
   Flex,
   Badge,
   Grid,
-  Modal,
   PageHeader,
   Panel,
   Spinner,
@@ -38,6 +38,7 @@ import {
   joinBundleByTask,
   joinBundleByTrial,
   parseBundleRef,
+  taskCountForJob,
 } from '@studio/api/evaluation/agent-evaluations';
 import { evalRunOutcomeOf } from '@studio/api/evaluation/runOutcome';
 import { evalDurationMs } from '@studio/api/evaluation/utils';
@@ -112,7 +113,6 @@ export const AgentEvaluationDetailRoute: FC = () => {
   const isJobTerminal = isTerminal(job?.status);
   const canCancelJob = !!job?.status && !isJobTerminal;
   const [cancelModalOpen, setCancelModalOpen] = useState(false);
-  const [isCancelling, setIsCancelling] = useState(false);
   const liveSeconds = useLiveSeconds({
     startDate: !isJobTerminal ? utcToLocalDate(job?.created_at) : undefined,
   });
@@ -128,17 +128,9 @@ export const AgentEvaluationDetailRoute: FC = () => {
 
   const handleCancelJob = async () => {
     if (!jobName) return;
-    setIsCancelling(true);
-    try {
-      await evalsCancelAgentEvaluateJob(workspace, jobName);
-      toast.success('Job cancelled');
-      setCancelModalOpen(false);
-      void queryClient.invalidateQueries({ queryKey: ['agent-eval-job', workspace, jobName] });
-    } catch {
-      toast.error('Failed to cancel job. Please try again.');
-    } finally {
-      setIsCancelling(false);
-    }
+    await evalsCancelAgentEvaluateJob(workspace, jobName);
+    toast.success('Job cancelled');
+    void queryClient.invalidateQueries({ queryKey: ['agent-eval-job', workspace, jobName] });
   };
 
   // Aggregate scores (mean/min/max per metric) from the queryable result record.
@@ -273,7 +265,7 @@ export const AgentEvaluationDetailRoute: FC = () => {
               <KVPair label="Cost" value={formatCost(evaluation?.cost_usd?.sum)} />
               <KVPair
                 label="Tasks"
-                value={String(job.spec.tasks?.length ?? '-')}
+                value={String(taskCountForJob(job) ?? '-')}
                 loading={isLoadingJob}
               />
               {evalConfigName(job) && (
@@ -375,35 +367,16 @@ export const AgentEvaluationDetailRoute: FC = () => {
         </AccordionPanel>
       </Stack>
 
-      <Modal
-        open={cancelModalOpen}
-        onOpenChange={(open) => !isCancelling && setCancelModalOpen(open)}
-        slotHeading={
-          <Flex align="center" gap="density-sm">
-            <CloseCircle />
-            Cancel Evaluation Job
-          </Flex>
-        }
-        slotFooter={
-          <Flex justify="end" gap="density-xs" align="center" className="w-full">
-            <Button
-              onClick={() => setCancelModalOpen(false)}
-              kind="tertiary"
-              color="neutral"
-              disabled={isCancelling}
-            >
-              Go Back
-            </Button>
-            <Button color="danger" onClick={handleCancelJob} disabled={isCancelling}>
-              {isCancelling ? 'Cancelling...' : 'Cancel Job'}
-            </Button>
-          </Flex>
-        }
-      >
-        <Stack gap="density-md">
-          <Text>Cancelling stops this evaluation. Partial results are not retained.</Text>
-        </Stack>
-      </Modal>
+      {cancelModalOpen && (
+        <CancelConfirmationModal
+          open
+          entity="evaluation job"
+          id={jobName}
+          description="Cancelling stops this evaluation. Partial results are not retained."
+          onCancel={handleCancelJob}
+          onClose={() => setCancelModalOpen(false)}
+        />
+      )}
     </AccessibleTitle>
   );
 };

@@ -36,5 +36,5 @@ def test_render_authentik_compose_e2e_config_sets_dynamic_docker_resources(tmp_p
     assert config["auth"]["oidc"]["public_client"]["server_side_sessions"] is False
     assert config["auth"]["oidc"]["server_sessions"] == {"encryption_key_env_var": "NHX_AUTH_SESSION_ENCRYPTION_KEY"}
     assert config["auth"]["oidc"]["confidential_client"]["token_endpoint"] == (
-        "http://authentik-server:9000/application/o/token/"
+        "https://nemo-gateway:8080/application/o/token/"
     )

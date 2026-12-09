@@ -3,12 +3,12 @@
 
 import { logger } from '@nemo/common/src/utils/logger';
 
-export const DEFAULT_FETCH_ALL_PAGE_SIZE = 100;
-export const DEFAULT_FETCH_ALL_MAX_PAGES = 1000;
+const DEFAULT_FETCH_ALL_PAGE_SIZE = 100;
+const DEFAULT_FETCH_ALL_MAX_PAGES = 1000;
 
 export interface PaginatedResponse<T> {
   data?: T[];
-  pagination?: { total_pages?: number };
+  pagination?: { total_pages?: number } | null;
 }
 
 export interface FetchAllPagesOptions {

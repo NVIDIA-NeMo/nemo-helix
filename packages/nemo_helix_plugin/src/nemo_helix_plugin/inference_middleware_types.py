@@ -12,10 +12,8 @@ import anthropic.types.message_create_params as anthropic_params
 import openai.types.chat as openai_chat_types
 import openai.types.chat.completion_create_params as openai_chat_params
 import openai.types.responses.response_create_params as openai_responses_params
+from nemo_helix_plugin.inference_middleware import SYSTEMONE_PATH as SYSTEMONE_PATH
 from pydantic import BaseModel, ConfigDict, Field
-
-SYSTEMONE_PATH = "v1/systemone"
-"""Backend-relative path of the System One decision API."""
 
 
 class SystemOneQuestion(TypedDict):

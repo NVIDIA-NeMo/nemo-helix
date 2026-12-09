@@ -5,16 +5,23 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from nemo_evals.intake.mapping import score_to_evaluator_results
+from nemo_evals.intake.mapping import (
+    atif_steps_from_trial,
+    score_to_evaluator_results,
+    trial_instruction,
+    trial_to_atif_ingest,
+)
 from nemo_evals.intake.row_adapter import RowIdentityError, row_result_to_agent_eval_result
 from nhx_evals_sdk.agent_eval.scores import AgentEvalScoreStatus
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrialStatus, TrialError
 from nhx_evals_sdk.metrics.protocol import MetricOutput
+from nhx_evals_sdk.values.evidence import CandidateEvidence, EvidenceDescriptor
 from nhx_evals_sdk.values.multi_metric_results import BenchmarkEvaluationResult
 from nhx_evals_sdk.values.protocol import MetricDiagnostic
 from nhx_evals_sdk.values.results import AggregatedMetricResult, EvaluationResult, RowScore
@@ -31,13 +38,16 @@ def _row(
     metrics: dict[str, list[MetricOutput]] | None = None,
     metric_errors: dict[str, str] | None = None,
     metric_diagnostics: dict[str, list[Any]] | None = None,
+    requests: list[dict[str, Any]] | None = None,
+    generation_request_count: int | None = None,
 ) -> RowScore:
     return RowScore(
         row_index=row_index,
         item=item if item is not None else {"question": "2+2?"},
         sample=sample if sample is not None else {"output_text": "4", "response": {"choices": []}},
         metrics=metrics if metrics is not None else {"exact_match": [MetricOutput(name="score", value=1.0)]},
-        requests=[],
+        requests=requests if requests is not None else [],
+        generation_request_count=generation_request_count,
         metric_errors=metric_errors,
         metric_diagnostics=metric_diagnostics,
     )
@@ -160,6 +170,12 @@ def test_duplicate_id_column_values_are_rejected() -> None:
     # A named column that repeats is a misconfiguration: the submitter said it identifies rows.
     with pytest.raises(RowIdentityError, match="share test case id 'q-1'"):
         _adapt([_row(item={"qid": "q-1"}), _row(row_index=1, item={"qid": "q-1"})], test_case_id_field="qid")
+
+
+@pytest.mark.parametrize("blank", ["", "  "])
+def test_blank_id_column_values_are_rejected(blank: str) -> None:
+    with pytest.raises(RowIdentityError, match="blank 'qid'"):
+        _adapt([_row(item={"qid": blank})], test_case_id_field="qid")
 
 
 def test_identical_rows_are_trials_of_one_test_case() -> None:
@@ -383,3 +399,313 @@ def test_recorded_generation_runtime_becomes_the_trial_runtime() -> None:
 def test_a_runtime_key_in_the_sample_is_not_treated_as_measured_runtime() -> None:
     trial = _adapt([_row(sample={"output_text": "4", "response": {}, "runtime_sec": 18.5})]).trials[0]
     assert trial.measurements.runtime_sec is None
+
+
+# --- what the target was asked ------------------------------------------------
+
+GENERATION_RESPONSE = {"choices": [{"message": {"role": "assistant", "content": "4"}}]}
+JUDGE_CALL = {
+    "request": {"model": "judge", "messages": [{"role": "user", "content": "Is 4 right?"}]},
+    "response": {"choices": [{"message": {"role": "assistant", "content": "yes"}}]},
+}
+
+
+def _chat_row() -> RowScore:
+    generation_call = {
+        "request": {
+            "model": "provider/model",
+            "messages": [
+                {"role": "system", "content": "Answer with a number."},
+                {"role": "user", "content": "2+2?"},
+            ],
+        },
+        "response": GENERATION_RESPONSE,
+    }
+    return _row(
+        sample={"output_text": "4", "response": GENERATION_RESPONSE},
+        requests=[generation_call, JUDGE_CALL],
+    )
+
+
+async def test_published_trajectory_carries_the_request_before_the_output() -> None:
+    trial = _adapt([_chat_row()]).trials[0]
+
+    recorded = await atif_steps_from_trial(trial, started_at=STARTED_AT)
+
+    assert recorded is not None
+    assert [(step["source"], step["message"]) for step in recorded.steps] == [
+        ("system", "Answer with a number."),
+        ("user", "2+2?"),
+        ("agent", "4"),
+    ]
+    assert recorded.steps[-1]["model_name"] == "provider/model"
+    body = trial_to_atif_ingest(
+        trial, run_id=RUN_ID, evaluation_name="eval", agent_name="agent", started_at=STARTED_AT, steps=recorded
+    )
+    assert body["steps"][0]["message"] == "Answer with a number."
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"statement": "s", "contract": "c"},
+        {"messages": ["s"], "prompt": "c"},
+        {"messages": [{"statement": "s"}], "contract": "c"},
+    ],
+)
+async def test_a_generic_targets_rendered_body_is_the_user_step(body: dict[str, Any]) -> None:
+    row = _row(
+        sample={"output_text": "ok", "response": {"answer": "ok"}},
+        requests=[{"request": body, "response": {"answer": "ok"}}],
+    )
+
+    recorded = await atif_steps_from_trial(_adapt([row]).trials[0], started_at=STARTED_AT)
+
+    assert recorded is not None
+    assert [step["source"] for step in recorded.steps] == ["user", "agent"]
+    assert json.loads(recorded.steps[0]["message"]) == body
+
+
+async def test_agent_target_publishes_raw_request_despite_normalized_response() -> None:
+    raw_reply = {"answer": "4", "trace": ["done"]}
+    sample = {"output_text": "4", "response": {**GENERATION_RESPONSE, "trajectory": raw_reply["trace"]}}
+    row = _row(
+        sample=sample,
+        requests=[
+            {"request": {"question": "2+2?"}, "response": raw_reply},
+            {**JUDGE_CALL, "response": sample["response"]},
+        ],
+        generation_request_count=1,
+    )
+
+    recorded = await atif_steps_from_trial(_adapt([row]).trials[0], started_at=STARTED_AT)
+
+    assert recorded is not None
+    assert json.loads(recorded.steps[0]["message"]) == {"question": "2+2?"}
+    assert recorded.steps[-1]["message"] == "4"
+
+
+def test_known_judge_only_row_does_not_publish_even_a_matching_judge_response() -> None:
+    row = _row(
+        sample={"output_text": "yes", "response": JUDGE_CALL["response"]},
+        requests=[JUDGE_CALL],
+        generation_request_count=0,
+    )
+    assert _adapt([row]).trials[0].evidence is None
+
+
+def test_judge_calls_are_not_mistaken_for_the_request() -> None:
+    # An offline row was never generated, so its only requests are the metric's judge calls.
+    row = _row(sample={"output_text": "4", "response": {"cached": True}}, requests=[JUDGE_CALL])
+
+    assert _adapt([row]).trials[0].evidence is None
+
+
+async def test_a_failed_generation_still_publishes_what_was_asked() -> None:
+    request = {"model": "provider/model", "messages": [{"role": "user", "content": "2+2?"}]}
+    response = {"error": "upstream 500"}
+    row = _row(
+        sample={"inference_error": "upstream 500", "response": response},
+        requests=[{"request": request, "response": response}],
+    )
+
+    trial = _adapt([row]).trials[0]
+    recorded = await atif_steps_from_trial(trial, started_at=STARTED_AT)
+
+    assert trial.status == AgentEvalTrialStatus.FAILED
+    assert recorded is not None
+    assert [(step["source"], step["message"]) for step in recorded.steps] == [("user", "2+2?")]
+
+
+# --- input ------------------------------------------------------------------
+
+
+def _online(row: RowScore, generation: dict[str, Any], *judges: dict[str, Any]) -> RowScore:
+    """``row`` as an online row that logged its ``generation`` request, then the ``judges``' requests."""
+    logged = [{"request": generation, "response": {}}]
+    logged += [{"request": judge, "response": {}} for judge in judges]
+    return row.model_copy(update={"runtime_sec": 1.0, "requests": logged, "generation_request_count": 1})
+
+
+def _inputs(rows: list[RowScore]) -> list[str | None]:
+    return [trial_instruction(trial, None) for trial in _adapt(rows).trials]
+
+
+def test_the_first_user_turn_of_the_generation_request_is_the_input() -> None:
+    row = _online(
+        _row(),
+        {
+            "messages": [
+                {"role": "system", "content": "be terse"},
+                {"role": "user", "content": "earlier turn"},
+                {"role": "assistant", "content": "ok"},
+                {"role": "user", "content": "2+2?"},
+            ]
+        },
+        {"messages": [{"role": "user", "content": "judge prompt"}]},
+    )
+    assert _inputs([row]) == ["earlier turn"]
+
+
+@pytest.mark.parametrize(
+    ("request_body", "expected"),
+    [
+        ({"prompt": "complete me"}, "complete me"),
+        ({"input_message": "nat input"}, "nat input"),
+        (
+            {"messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]},
+            '[{"text": "hi", "type": "text"}]',
+        ),
+    ],
+)
+def test_prompt_nat_and_multimodal_requests_yield_a_string_input(request_body: dict[str, Any], expected: str) -> None:
+    assert _inputs([_online(_row(), request_body)]) == [expected]
+
+
+def test_an_offline_rows_judge_request_is_not_its_input() -> None:
+    row = _row().model_copy(update={"requests": [{"request": {"messages": [{"role": "user", "content": "judge"}]}}]})
+    assert _inputs([row]) == [None]
+
+
+def test_a_failed_generations_logged_request_is_its_input() -> None:
+    failed = {
+        "request": {"prompt": "2+2?"},
+        "response": None,
+        "error": "RuntimeError: boom",
+    }
+    row = _row(sample={"output_text": None, "response": {}, "inference_error": "boom"}).model_copy(
+        update={"runtime_sec": 1.0, "requests": [failed], "generation_request_count": 1}
+    )
+    result = _adapt([row])
+
+    assert result.trials[0].status == AgentEvalTrialStatus.FAILED
+    assert trial_instruction(result.trials[0], None) == "2+2?"
+
+
+def test_a_known_judge_only_rows_request_is_not_its_input() -> None:
+    # An inference function that logs nothing leaves only the judge's call, even one whose response
+    # happens to equal the sample's.
+    judge = {"request": {"prompt": "You are a grader."}, "response": {"choices": []}}
+    row = _row().model_copy(update={"runtime_sec": 1.0, "requests": [judge], "generation_request_count": 0})
+    assert _inputs([row]) == [None]
+
+
+def test_a_generic_body_is_its_input_and_a_conversation_without_a_user_turn_has_none() -> None:
+    assert _inputs([_online(_row(), {"args": "x"})]) == ['{"args": "x"}']
+    assert _inputs([_online(_row(), {"messages": [{"role": "system", "content": "x"}]})]) == [None]
+
+
+def test_rows_sharing_a_test_case_keep_their_own_inputs() -> None:
+    # The content hash skips canonical columns such as `input`, so these rows share a test case.
+    rows = [
+        _online(_row(item={"input": "a"}), {"prompt": "a"}),
+        _online(_row(item={"input": "b"}), {"prompt": "b"}),
+        _row(item={"input": "c"}),
+    ]
+    result = _adapt(rows)
+
+    assert len({trial.task_id for trial in result.trials}) == 1
+    assert _inputs(rows) == ["a", "b", None]
+
+
+# --- trajectory -------------------------------------------------------------
+
+
+def _atif(message: str) -> dict[str, Any]:
+    return {
+        "schema_version": "ATIF-v1.7",
+        "session_id": "agent-session",
+        "agent": {"name": "agent", "version": "1"},
+        "steps": [
+            {"step_id": 1, "source": "user", "message": "2+2?"},
+            {"step_id": 2, "source": "agent", "message": message},
+        ],
+    }
+
+
+async def test_a_returned_atif_trajectory_is_published_as_steps() -> None:
+    trial = _adapt([_row(sample={"output_text": "4", "trajectory": _atif("4")})]).trials[0]
+
+    recorded = await atif_steps_from_trial(trial, started_at=STARTED_AT)
+
+    assert recorded is not None
+    assert [step["source"] for step in recorded.steps] == ["user", "agent"]
+
+
+def test_a_trajectory_without_an_atif_schema_is_not_evidence() -> None:
+    trial = _adapt([_row(sample={"output_text": "4", "trajectory": {"steps": ["x"]}})]).trials[0]
+    assert trial.evidence is None
+
+
+async def test_a_typed_evidence_trace_wins_over_the_raw_trajectory() -> None:
+    evidence = CandidateEvidence(
+        descriptors={"trace": EvidenceDescriptor(kind="trace", format="atif", data=_atif("typed"))}
+    )
+    trial = _adapt([_row(sample={"output_text": "4", "evidence": evidence, "trajectory": _atif("raw")})]).trials[0]
+
+    recorded = await atif_steps_from_trial(trial, started_at=STARTED_AT)
+
+    assert recorded is not None
+    assert recorded.steps[-1]["message"] == "typed"
+
+
+async def test_a_returned_trajectory_wins_over_the_generation_request() -> None:
+    row = _chat_row().model_copy(update={"sample": {**_chat_row().sample, "trajectory": _atif("returned")}})
+
+    recorded = await atif_steps_from_trial(_adapt([row]).trials[0], started_at=STARTED_AT)
+
+    assert recorded is not None
+    assert recorded.steps[-1]["message"] == "returned"
+
+
+async def test_evidence_without_a_trace_still_publishes_the_generation_request() -> None:
+    payload = EvidenceDescriptor(kind="request_payload", format="json", data={"q": "2+2?"})
+    row = _chat_row().model_copy(
+        update={
+            "sample": {**_chat_row().sample, "evidence": CandidateEvidence(descriptors={"request_payload": payload})}
+        }
+    )
+    trial = _adapt([row]).trials[0]
+
+    recorded = await atif_steps_from_trial(trial, started_at=STARTED_AT)
+
+    assert recorded is not None
+    assert [step["source"] for step in recorded.steps] == ["system", "user", "agent"]
+    assert trial.evidence is not None
+    assert trial.evidence.descriptors["request_payload"] is payload
+
+
+async def test_a_trajectory_is_still_published_as_steps_beside_an_otlp_trace() -> None:
+    otlp = EvidenceDescriptor(kind="trace", format="otlp", data={"resourceSpans": []})
+    evidence = CandidateEvidence(descriptors={"trace": otlp})
+    trial = _adapt([_row(sample={"output_text": "4", "evidence": evidence, "trajectory": _atif("4")})]).trials[0]
+
+    recorded = await atif_steps_from_trial(trial, started_at=STARTED_AT)
+
+    assert recorded is not None
+    assert recorded.steps[-1]["message"] == "4"
+    assert trial.evidence is not None
+    assert trial.evidence.descriptors["trace"] is otlp
+
+
+async def test_malformed_evidence_is_dropped_with_a_warning_and_the_trajectory_kept(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    rows = [
+        _row(row_index=0, sample={"output_text": "4", "evidence": {"descriptors": "nope"}, "trajectory": _atif("4")}),
+        _row(row_index=1, item={"question": "3+3?"}),
+    ]
+
+    with caplog.at_level(logging.WARNING):
+        result = _adapt(rows)
+
+    assert len(result.trials) == 2
+    recorded = await atif_steps_from_trial(result.trials[0], started_at=STARTED_AT)
+    assert recorded is not None
+    assert recorded.steps[-1]["message"] == "4"
+    assert "malformed evidence on row 0" in caplog.text
+    assert "nope" not in caplog.text
+
+
+def test_a_row_without_trajectory_or_evidence_has_no_evidence() -> None:
+    assert _adapt([_row()]).trials[0].evidence is None

@@ -12,10 +12,10 @@ import { getAgentsListAgentsQueryKey, useAgentsGetAgent } from '@nemo/sdk/genera
 import type { RegisterAgentRequestConfig } from '@nemo/sdk/generated/agents/schema/RegisterAgentRequestConfig';
 import { Banner, Flex, Stack, Text } from '@nvidia/foundations-react-core';
 import { AgentSpecFilesetOrphanError } from '@studio/api/agents/agentSpecFileset';
+import type { DeploymentPlan } from '@studio/api/agents/deploymentTarget';
 import { useCreateAgentFromTrial } from '@studio/api/agents/useCreateAgentFromTrial';
 import {
   DEPLOY_ON_CREATE_FORM_DEFAULTS,
-  type DeployOnCreatePlan,
   deployOnCreateFormSchema,
   useDeployOnCreate,
 } from '@studio/api/agents/useDeployOnCreate';
@@ -77,7 +77,7 @@ export const DeployRouteModal: FC<DeployRouteModalProps> = ({
   const sourceRef = resolveAgentRef(results.agent || job.spec.agent, results.workspace);
   const [replaceArmedFor, setReplaceArmedFor] = useState<string | null>(null);
   // Set on submit, so the choice made for this agent is the one that runs once it exists.
-  const deployAfterCreate = useRef<DeployOnCreatePlan | null>(null);
+  const deployAfterCreate = useRef<DeploymentPlan | null>(null);
   const deployOnCreate = useDeployOnCreate(workspace, { enabled: open });
 
   const {
@@ -137,7 +137,10 @@ export const DeployRouteModal: FC<DeployRouteModalProps> = ({
     mode: 'onTouched',
   });
   const watchedName = useWatch({ control, name: 'name' });
-  const watchedDeploy = useWatch({ control, name: 'deploy' });
+  const [deploymentMode, imageSource, image, registry] = useWatch({
+    control,
+    name: ['deploymentMode', 'imageSource', 'image', 'registry'],
+  });
   const replaceOrphan = replaceArmedFor !== null && replaceArmedFor === watchedName?.trim();
 
   // The VirtualModel is already named `<agent>-<digest>`, unique per routing setup.
@@ -190,7 +193,12 @@ export const DeployRouteModal: FC<DeployRouteModalProps> = ({
     return undefined;
   };
   const loadError = getLoadError();
-  const awaitingDeployModes = deployOnCreate.blocksSubmit(Boolean(watchedDeploy));
+  const awaitingDeployModes = deployOnCreate.blocksSubmit({
+    deploymentMode,
+    imageSource,
+    image,
+    registry,
+  });
   const errorText =
     loadError ?? (createError ? getErrorMessage(createError, 'Failed to create agent') : undefined);
 
@@ -251,11 +259,7 @@ export const DeployRouteModal: FC<DeployRouteModalProps> = ({
           </Stack>
         </Stack>
       )}
-      <DeployOnCreateFields
-        deployOnCreate={deployOnCreate}
-        deployControllerProps={{ control, name: 'deploy' }}
-        modeControllerProps={{ control, name: 'deploymentMode' }}
-      />
+      <DeployOnCreateFields deployOnCreate={deployOnCreate} control={control} />
     </FormModal>
   );
 };

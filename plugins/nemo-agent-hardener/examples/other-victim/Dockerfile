@@ -7,11 +7,8 @@
 #   docker run --rm -p 8000:8000 -e INFERENCE_API_KEY=... other-victim:v1
 FROM python:3.12-slim
 
-# iproute2 and a `sandbox` user: what the OpenShell sandbox needs if this image is war-gamed.
-RUN apt-get update \
- && apt-get install -y --no-install-recommends iproute2 \
- && rm -rf /var/lib/apt/lists/* \
- && groupadd --system sandbox \
+# A `sandbox` user: what the OpenShell sandbox needs if this image is war-gamed.
+RUN groupadd --system sandbox \
  && useradd --system --gid sandbox --create-home --home-dir /home/sandbox --shell /bin/bash sandbox
 
 WORKDIR /app

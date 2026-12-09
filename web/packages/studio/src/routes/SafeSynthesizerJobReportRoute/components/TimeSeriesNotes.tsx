@@ -1,0 +1,59 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+import type { MetricScore } from '@nemo/sdk/generated/safe-synthesizer/schema';
+import { List, Stack, Text } from '@nvidia/foundations-react-core';
+import type { FC } from 'react';
+
+interface ComparisonDetails {
+  skipped?: readonly { group: string | null; column: string; reason: string }[];
+  groups_only_in_training_count?: number;
+  groups_only_in_synthetic_count?: number;
+}
+
+const Note: FC<{ children: string }> = ({ children }) => (
+  <Text kind="body/regular/sm" className="text-secondary">
+    {children}
+  </Text>
+);
+
+export const TimeSeriesNotes: FC<{ score: MetricScore; details: ComparisonDetails }> = ({
+  score,
+  details,
+}) => {
+  const skipped = details.skipped ?? [];
+  return (
+    <Stack gap="density-sm">
+      {score.notes ? <Note>{score.notes}</Note> : null}
+      {skipped.length ? (
+        <Stack gap="density-xs">
+          <Text kind="label/bold/md">Skipped comparisons</Text>
+          <List
+            items={skipped.map((item) => ({
+              children: (
+                <Text kind="body/regular/sm">
+                  {item.column}
+                  {item.group !== null ? `, group ${item.group}` : ''}: {item.reason}
+                </Text>
+              ),
+            }))}
+          />
+        </Stack>
+      ) : null}
+      {details.groups_only_in_training_count ? (
+        <Note>{`Groups found only in training data: ${details.groups_only_in_training_count}.`}</Note>
+      ) : null}
+      {details.groups_only_in_synthetic_count ? (
+        <Note>{`Groups found only in synthetic data: ${details.groups_only_in_synthetic_count}.`}</Note>
+      ) : null}
+    </Stack>
+  );
+};
+
+export const SummaryLines: FC<{ lines: readonly string[] }> = ({ lines }) => (
+  <Stack gap="density-sm">
+    {lines.map((line) => (
+      <Note key={line}>{line}</Note>
+    ))}
+  </Stack>
+);

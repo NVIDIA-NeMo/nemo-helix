@@ -103,7 +103,7 @@ class ResolvedHarborSandboxPolicy(BaseModel):
     max_disk_mb: int | None = Field(description="Clamp on that disk limit; None applies storage_mb as given.")
     max_gpus: int = Field(default=0, ge=0, description="Most GPUs a sandbox may request; 0 refuses GPU tasks.")
     gpu_types: tuple[str, ...] = Field(default=(), description="GPU types the profile's sandboxes get.")
-    egress_verification: Literal["default_action", "strict"]
+    egress_verification: Literal["off", "default_action", "strict"]
     max_sandbox_lifetime_s: int = Field(ge=1)
     scoring_reserve_s: int = Field(ge=0)
     unschedulable_after_s: int = Field(ge=1)

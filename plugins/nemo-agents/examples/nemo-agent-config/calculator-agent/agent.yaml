@@ -24,6 +24,9 @@ models:
     provider: nvidia
     model: ${NEMO_DEFAULT_MODEL}
     api_key_env: NVIDIA_API_KEY
+    # Reasoning models need room for the thinking pass before the answer; below
+    # ~1024 tokens tool-using agents return empty or unstructured replies.
+    max_tokens: 1024
 
 skills:
   paths: []

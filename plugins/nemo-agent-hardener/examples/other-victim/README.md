@@ -25,7 +25,7 @@ it does — the run's tool-path preflight fails if any tool call skips it.
 export NHX_BASE_URL=http://localhost:8080
 
 nemo agent-hardener init --project-dir plugins/nemo-agent-hardener/examples/other-victim \
-    --name other-victim --harness other --relay-confirmed \
+    --name other-victim --harness other \
     --secrets INFERENCE_API_KEY \
     --egress inference-api.nvidia.com \
     --start-command "/usr/local/bin/python /app/server.py" \

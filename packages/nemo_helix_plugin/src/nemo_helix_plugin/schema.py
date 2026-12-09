@@ -72,15 +72,18 @@ plain ``BaseModel``::
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Generic, Optional, TypeVar
+from typing import Annotated, Any, Generic, Optional, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
+from pydantic import BaseModel, ConfigDict, Field, GetJsonSchemaHandler, RootModel, model_validator
+from pydantic.json_schema import JsonSchemaValue
+from pydantic_core import CoreSchema
 
 __all__ = [
     "DatetimeFilter",
     "Filter",
     "NemoFilter",
     "NemoListResponse",
+    "NullInSpec",
     "Page",
     "PaginationData",
     "SecretRef",
@@ -200,11 +203,33 @@ class NemoListResponse(BaseModel, Generic[T]):
 EntityT = TypeVar("EntityT")
 
 
+class NullInSpec:
+    """Keep an optional field's ``null`` in the published OpenAPI spec.
+
+    Pydantic emits ``anyOf: [<schema>, {type: null}]`` for ``X | None``, and the
+    spec normalizer collapses that to ``<schema>``, so a client validating against
+    the spec rejects the ``null`` the server sends. Annotating the field
+    re-emits the union as ``oneOf``, which the normalizer leaves alone::
+
+        error: Annotated[str | None, NullInSpec()] = None
+    """
+
+    def __get_pydantic_json_schema__(self, core_schema: CoreSchema, handler: GetJsonSchemaHandler) -> JsonSchemaValue:
+        schema = handler(core_schema)
+        if "anyOf" not in schema:
+            raise TypeError(f"NullInSpec needs an optional type, got schema {schema}")
+        return {"oneOf": schema.pop("anyOf"), **schema}
+
+
 class Page(Value, Generic[EntityT]):
     data: list[EntityT]
-    pagination: Optional[PaginationData] = Field(default=None, description="Pagination information.")
-    sort: Optional[str] = Field(default=None, description="The field on which the results are sorted.")
-    filter: Optional[dict] = Field(default=None, description="Filtering information.")
+    pagination: Annotated[Optional[PaginationData], NullInSpec()] = Field(
+        default=None, description="Pagination information."
+    )
+    sort: Annotated[Optional[str], NullInSpec()] = Field(
+        default=None, description="The field on which the results are sorted."
+    )
+    filter: Annotated[Optional[dict], NullInSpec()] = Field(default=None, description="Filtering information.")
 
 
 class DatetimeFilter(Filter):

@@ -11,8 +11,8 @@ get a working package quickly, or as a starting point for your own build.
 
 Run it with a dedicated interpreter, not ``uv run`` (that is the project ``.venv``).
 ``wheels-v1`` calls ``sys.executable -m pip``, and installing into the project
-environment makes it diverge from ``uv.lock``. ``flox activate`` then fails trying
-to recreate ``.venv``, which blocks commits and uploads.
+environment makes it diverge from ``uv.lock``. Use a separate environment to keep
+workspace syncs from removing conversion dependencies.
 
     UV_PROJECT_ENVIRONMENT=.venv-conversion uv sync --frozen --package nhx-rl
     .venv-conversion/bin/python scripts/grpo-examples/gym_to_env_package.py \\

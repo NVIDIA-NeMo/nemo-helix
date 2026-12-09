@@ -44,7 +44,7 @@ from nemo_deployments_plugin.backends.openshell.backend import (
     _service_name,
 )
 from nemo_deployments_plugin.backends.openshell.config import HelixEgressConfig
-from nemo_deployments_plugin.backends.registry import BACKEND_CLASSES
+from nemo_deployments_plugin.backends.registry import load_backend_class
 from nemo_deployments_plugin.constants import MANAGED_BY_LABEL
 from nemo_deployments_plugin.entities import (
     ConfigFile,
@@ -259,7 +259,7 @@ def _delivery_requests(mock_stub: MagicMock) -> list[pb.ExecSandboxRequest]:
 
 
 def test_registry_contains_openshell() -> None:
-    assert BACKEND_CLASSES["openshell"] is OpenShellDeploymentBackend
+    assert load_backend_class("openshell") is OpenShellDeploymentBackend
 
 
 @pytest.mark.parametrize("creator_id", [None, "user:mallory"])

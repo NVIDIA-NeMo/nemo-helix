@@ -19,12 +19,15 @@ import logging
 import sys
 import tempfile
 import time
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import cast
 
 import pandas as pd
 from datasets import Dataset, DatasetDict, load_dataset
 from filesets import FilesetFileSystem, parse_fileset_ref
+from nemo_helix_plugin.client.auth_proxy_server import platform_auth_proxy
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.client_provider import get_nemo_client
 from nemo_helix_plugin.files.client import FilesClient
@@ -41,11 +44,13 @@ from nemo_helix_plugin.jobs.constants import (
 )
 from nemo_helix_plugin.jobs.file_manager import FilesetFileManager, TmpDirPath
 from nemo_helix_plugin.jobs.schemas import FileStorageType, HelixJobResultCreateRequest
+from nemo_safe_synthesizer.config.evaluation_report_data import EvaluationReportData
 from nemo_safe_synthesizer.config.internal_results import SafeSynthesizerResults
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.observability import initialize_observability
 from nemo_safe_synthesizer.sdk.library_builder import SafeSynthesizer
 from nemo_safe_synthesizer_plugin.job_config import (
+    PII_INFERENCE_ENDPOINT_PATH_ENVVAR,
     SafeSynthesizerJobConfig,
     parse_pretrained_model_job_ref,
 )
@@ -57,6 +62,11 @@ from nemo_safe_synthesizer_plugin.tasks.safe_synthesizer.adapter_resolution impo
 from nemo_safe_synthesizer_plugin.tasks.safe_synthesizer.jsonl_loader import load_jsonl_file
 from nemo_safe_synthesizer_plugin.tasks.safe_synthesizer.logging_setup import configure_logging
 from nemo_safe_synthesizer_plugin.tasks.safe_synthesizer.model_init import init_models_sync
+from nemo_safe_synthesizer_plugin.tasks.safe_synthesizer.pii_inference import (
+    PiiInference,
+    inference_environment,
+    pii_replay_needs_local_llm,
+)
 
 configure_logging(os.environ.get("LOG_LEVEL", "INFO"))
 
@@ -142,6 +152,26 @@ def _load_local_dataset(path: str) -> pd.DataFrame:
     return cast(pd.DataFrame, hf_dataset.to_pandas())
 
 
+def _upload_report_data(
+    report_data: EvaluationReportData,
+    *,
+    file_manager: FilesetFileManager,
+    client: NemoClient,
+    workspace: str,
+    job_id: str,
+    attempt_id: str,
+    results_path: str,
+) -> None:
+    try:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            report_data_path = Path(temp_dir) / "evaluation_report_data.json"
+            report_data_path.write_text(report_data.model_dump_json(), encoding="utf-8")
+            artifact_url = file_manager.upload(report_data_path, f"{results_path}/evaluation-report-data")
+        _create_job_result(client, workspace, job_id, attempt_id, "evaluation-report-data", artifact_url)
+    except Exception:
+        logger.exception("Failed to publish evaluation report data; skipping the evaluation-report-data result")
+
+
 def upload_results(result: SafeSynthesizerResults, adapter_path: Path | None = None):
     """Upload job results to the files service using FilesetFileManager."""
     job_id = os.environ.get(NEMO_JOB_ID_ENVVAR)
@@ -200,6 +230,17 @@ def upload_results(result: SafeSynthesizerResults, adapter_path: Path | None = N
         embed_run_config_in_adapter(adapter_path)
         artifact_url = file_manager.upload(adapter_path, f"{results_path}/adapter")
         _create_job_result(client, workspace, job_id, attempt_id, "adapter", artifact_url)
+
+    if result.evaluation_report_data is not None:
+        _upload_report_data(
+            result.evaluation_report_data,
+            file_manager=file_manager,
+            client=client,
+            workspace=workspace,
+            job_id=job_id,
+            attempt_id=attempt_id,
+            results_path=results_path,
+        )
 
 
 def _create_job_result(
@@ -273,21 +314,45 @@ def _resolve_pretrained_model(
     return tmp_dir_path, adapter_path
 
 
-def _setup_classify_endpoint():
-    """Set up upstream Safe Synthesizer PII classification env vars from platform env vars."""
-    endpoint_path = os.environ.get("CLASSIFY_LLM_ENDPOINT_PATH")
-    if endpoint_path:
-        models_url = os.environ.get("NHX_MODELS_URL")
-        if not models_url:
-            logger.warning(
-                "CLASSIFY_LLM_ENDPOINT_PATH is set but NHX_MODELS_URL is not available. "
-                "Column classification may not work correctly."
-            )
-            return
-        full_url = models_url.rstrip("/") + endpoint_path
-        os.environ["NSS_INFERENCE_ENDPOINT"] = full_url
-        os.environ.setdefault("NSS_INFERENCE_KEY", "not-needed")
-        logger.info("Configured column classification endpoint: %s", full_url)
+def _pii_model_id(job_config: SafeSynthesizerJobConfig) -> str | None:
+    replace_pii = job_config.config.replace_pii
+    if replace_pii is None:
+        return None
+    return replace_pii.llm.model_id
+
+
+@contextmanager
+def _pii_inference(job_config: SafeSynthesizerJobConfig) -> Generator[PiiInference | None, None, None]:
+    """Route PII inference to the job's model provider as the job's own identity."""
+    endpoint_path = os.environ.get(PII_INFERENCE_ENDPOINT_PATH_ENVVAR)
+    if not endpoint_path:
+        yield None
+        return
+    model_id = _pii_model_id(job_config)
+    if not model_id:
+        logger.warning(
+            f"{PII_INFERENCE_ENDPOINT_PATH_ENVVAR} is set but config.replace_pii.llm.model_id is not. "
+            "PII inference will not use the model provider."
+        )
+        yield None
+        return
+
+    with platform_auth_proxy() as proxy_origin:
+        if proxy_origin is not None:
+            base_url = proxy_origin
+        else:
+            models_url = os.environ.get("NHX_MODELS_URL")
+            if not models_url:
+                logger.warning(
+                    f"{PII_INFERENCE_ENDPOINT_PATH_ENVVAR} is set but NHX_MODELS_URL is not available. "
+                    "PII inference may not work correctly."
+                )
+                yield None
+                return
+            base_url = models_url.rstrip("/")
+        endpoint_url = base_url + endpoint_path
+        logger.info("Configured PII inference endpoint: %s", endpoint_url)
+        yield PiiInference(endpoint_url=endpoint_url, model_id=model_id)
 
 
 def _validate_flat_tabular_data(data: pd.DataFrame) -> None:
@@ -319,6 +384,7 @@ def run_config(
     save_path: Path,
     *,
     adapter_location: str | Path | None = None,
+    pii_inference: PiiInference | None = None,
 ) -> tuple[SafeSynthesizerResults, Path | None]:
     """Run NSS against a validated config and already-loaded data source."""
     _validate_flat_tabular_data(data_source)
@@ -343,6 +409,7 @@ def run_config(
                 data_source,
                 save_path,
                 adapter_location=str(location) if location is not None else None,
+                pii_inference=pii_inference,
             )
 
         nss_config = job_config.config
@@ -359,7 +426,12 @@ def run_config(
                 }
             )
 
-        ss: SafeSynthesizer = SafeSynthesizer(config=nss_config, save_path=save_path).with_data_source(data_source)
+        if pii_replay_needs_local_llm(nss_config, pii_inference):
+            nss_config = nss_config.with_config_patch({"evaluation": {"pii_replay_enabled": False}})
+
+        ss: SafeSynthesizer = SafeSynthesizer(
+            config=nss_config, save_path=save_path, inference=inference_environment(pii_inference)
+        ).with_data_source(data_source)
         if enable_synthesis:
             ss.run()
         else:
@@ -398,8 +470,6 @@ def run_from_env() -> None:
     else:
         logger.info("Successfully initialized %d model(s)", len(results))
 
-    _setup_classify_endpoint()
-
     data_source_url = os.environ.get("DATA_SOURCE")
     if data_source_url is None:
         raise ValueError("DATA_SOURCE is not set")
@@ -415,12 +485,14 @@ def run_from_env() -> None:
     save_path = Path(os.environ.get(EPHEMERAL_TASK_STORAGE_PATH_ENVVAR, DEFAULT_TASK_STORAGE_PATH))
     pretrained_model_tmp, adapter_path = _resolve_pretrained_model(job_config, workspace=workspace, client=client)
     try:
-        result, adapter_path = run_config(
-            job_config,
-            data_source,
-            save_path,
-            adapter_location=adapter_path,
-        )
+        with _pii_inference(job_config) as pii_inference:
+            result, adapter_path = run_config(
+                job_config,
+                data_source,
+                save_path,
+                adapter_location=adapter_path,
+                pii_inference=pii_inference,
+            )
         upload_results(result=result, adapter_path=adapter_path)
     finally:
         if pretrained_model_tmp is not None:

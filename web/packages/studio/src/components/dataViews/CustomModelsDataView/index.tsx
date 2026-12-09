@@ -48,12 +48,10 @@ import { FinetuningTypeFilterField } from '@studio/components/dataViews/CustomMo
 import { KindTag } from '@studio/components/dataViews/CustomModelsDataView/KindTag';
 import { BaseModelSearchFilterField } from '@studio/components/FilterFields';
 import type { ModelPanelTab } from '@studio/components/sidePanels/ModelPanels/ModelPanel';
-import { INTAKE_ENABLED } from '@studio/constants/environment';
 import { DELETE_ADAPTER_DESCRIPTION, DELETE_MODEL_DESCRIPTION } from '@studio/constants/models';
 import { useCustomizationJobsForModels } from '@studio/hooks/useCustomizationJobsForModels';
 import { useModelDeploymentStatuses } from '@studio/hooks/useModelDeploymentStatuses';
 import {
-  getIntakeTracesRoute,
   getNewCustomizationJobRoute,
   getWorkspaceCustomizationJobDetailsRoute,
 } from '@studio/routes/utils';
@@ -447,16 +445,6 @@ export const CustomModelsDataView: FC<CustomModelsDataViewProps> = ({
                       },
                       ...jobEntries,
                       ...deployEntries,
-                      ...(INTAKE_ENABLED
-                        ? [
-                            {
-                              label: 'View Intake',
-                              onSelect: () => {
-                                navigate(getIntakeTracesRoute(workspace));
-                              },
-                            },
-                          ]
-                        : []),
                     ],
                     deleteAction: {
                       onSelect: () => setDeleteTarget({ kind: 'model', name: row.name }),

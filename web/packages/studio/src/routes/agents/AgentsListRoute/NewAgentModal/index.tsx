@@ -2,25 +2,29 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { zodResolver } from '@hookform/resolvers/zod';
-import { getErrorMessage } from '@nemo/common/src/api/common/utils';
+import { getErrorMessage, isServerError } from '@nemo/common/src/api/common/utils';
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
 import { FormModal } from '@nemo/common/src/components/FormModal';
 import { WorkspaceModelSelect } from '@nemo/common/src/components/ModelSelectV2/WorkspaceModelSelect';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
+import type { AgentConfig } from '@nemo/common/src/utils/agents';
 import { toValidEntityName } from '@nemo/common/src/utils/entityName';
+import { toSentence } from '@nemo/common/src/utils/formatters';
 import { hasModelProvider } from '@nemo/common/src/utils/models';
+import { Refresh } from '@nemo/icons/icons';
 import {
   getAgentsListAgentsQueryKey,
   useAgentsRegisterAgent,
 } from '@nemo/sdk/generated/agents/agents';
 import type { Agent } from '@nemo/sdk/generated/agents/schema/Agent';
+import type { RegisterAgentRequestConfig } from '@nemo/sdk/generated/agents/schema/RegisterAgentRequestConfig';
 import {
   Anchor,
   Banner,
   Button,
+  Divider,
   Flex,
   FormField,
-  Label,
   Select,
   Stack,
   TabsContent,
@@ -32,28 +36,56 @@ import {
   UploadRoot,
   UploadTrigger,
 } from '@nvidia/foundations-react-core';
+import { AgentSource, agentSourceLabels } from '@studio/api/agents/agentSource';
 import { AgentSpecFilesetOrphanError } from '@studio/api/agents/agentSpecFileset';
-import { useCreateAgentFromGitHub } from '@studio/api/agents/useCreateAgentFromGitHub';
+import type { DeploymentPlan } from '@studio/api/agents/deploymentTarget';
+import {
+  AgentConfigNotFoundError,
+  useCreateAgentFromRepository,
+} from '@studio/api/agents/useCreateAgentFromRepository';
 import { useCreateAgentFromUpload } from '@studio/api/agents/useCreateAgentFromUpload';
-import { type DeployOnCreatePlan, useDeployOnCreate } from '@studio/api/agents/useDeployOnCreate';
+import { useDeployOnCreate } from '@studio/api/agents/useDeployOnCreate';
 import { CodingAgentPromptEditor } from '@studio/components/CodingAgentPromptEditor';
 import { DeployOnCreateFields } from '@studio/components/DeployOnCreateFields';
+import { TraceFileImportPanel } from '@studio/components/ImportTracesModal/TraceFileImportPanel';
+import { TraceImportSkillPrompt } from '@studio/components/ImportTracesModal/TraceImportSkillPrompt';
+import { useTraceFileImport } from '@studio/components/ImportTracesModal/useTraceFileImport';
 import { DEFAULT_MODEL, PLATFORM_BASE_URL } from '@studio/constants/environment';
+import { featureFlags } from '@studio/constants/featureFlags';
 import { LINK_GITHUB_NEW_FINE_GRAINED_TOKEN } from '@studio/constants/links';
+import { useAgentModelsChatStatus } from '@studio/hooks/useAgentModelsChatStatus';
 import { agentIntegrationPrompt } from '@studio/routes/agents/AgentDetailRoute/overview/codingAgentPrompts';
 import {
-  AGENT_CONFIG_FILENAME,
+  agentNameSchema,
   isNewAgentTab,
   UPLOAD_AGENT_FORM_DEFAULTS,
   uploadAgentFormSchema,
 } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/const';
 import {
-  type GitHubAgentSource,
-  agentNameFromSource,
+  type GitAgentSource,
+  formatGitSource,
+  gitStorageConfig,
+  scpPortHint,
+  sshKeySecretDefaults,
+} from '@studio/routes/agents/AgentsListRoute/NewAgentModal/git';
+import {
   formatGitHubSource,
+  githubStorageConfig,
   githubTokenSecretDefaults,
-  parseGitHubSource,
 } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/github';
+import { HostKeyConfirmation } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/HostKeyConfirmation';
+import {
+  type RepositorySource,
+  agentNameFromRepository,
+  formatRepositorySource,
+  parseRepositorySource,
+  withRepositoryPath,
+} from '@studio/routes/agents/AgentsListRoute/NewAgentModal/repository';
+import { RepositoryFormatHelp } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/RepositoryFormatHelp';
+import {
+  ImportTarget,
+  TracedAgentTarget,
+} from '@studio/routes/agents/AgentsListRoute/NewAgentModal/TracedAgentTarget';
 import type {
   NewAgentModalProps,
   NewAgentTab,
@@ -61,15 +93,18 @@ import type {
   UploadAgentEntry,
   UploadAgentFormData,
 } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/type';
+import { useRegisteredAgentNames } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/useRegisteredAgentNames';
+import { useSshHostTrust } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/useSshHostTrust';
 import { useTraceAgentNames } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/useTraceAgentNames';
 import {
   agentNameFromConfig,
+  bindDefaultModel,
   collectAgentEntries,
   containsDefaultModelPlaceholder,
   DEFAULT_MODEL_PLACEHOLDER,
   DefaultModelRequiredError,
   findNonUtf8Path,
-  parseAgentConfig,
+  resolveAgentConfig,
   pickedFromDataTransfer,
   pickedFromFileList,
   selectionRootName,
@@ -85,12 +120,30 @@ import {
   type DragEventHandler,
   type FC,
   useCallback,
+  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from 'react';
 import { Controller, type SubmitHandler, useForm, useWatch } from 'react-hook-form';
+
+interface AgentDirectoryChoice {
+  repositoryPath: string;
+  configFile: string;
+}
+
+interface DiscoveredAgents {
+  repository: string;
+  directories: readonly AgentDirectoryChoice[];
+}
+
+const NO_AGENT_NAMES: readonly string[] = [];
+
+const canonicalAgentName = (name: string): string | undefined => {
+  const parsed = agentNameSchema.safeParse(name);
+  return parsed.success ? parsed.data : undefined;
+};
 
 export const NewAgentModal: FC<NewAgentModalProps> = ({
   open,
@@ -108,6 +161,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     node?.setAttribute('webkitdirectory', '');
   }, []);
   const [entries, setEntries] = useState<UploadAgentEntry[]>([]);
+  const [configPath, setConfigPath] = useState('');
   const [sourceLabel, setSourceLabel] = useState('');
   const [selectionError, setSelectionError] = useState<string | undefined>(undefined);
   const [replaceArmedFor, setReplaceArmedFor] = useState<string | null>(null);
@@ -121,12 +175,16 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   }
   const [isSecretModalOpen, setSecretModalOpen] = useState(false);
   const [repoBlurred, setRepoBlurred] = useState(false);
+  const [committedSsh, setCommittedSsh] = useState<GitAgentSource | undefined>(undefined);
+  const [discoveredAgents, setDiscoveredAgents] = useState<DiscoveredAgents | null>(null);
   const [tracedAgent, setTracedAgent] = useState('');
   const [uploadNeedsModel, setUploadNeedsModel] = useState(false);
-  // GitHub's agent.yaml is only read during registration, so the need surfaces as that attempt's error.
+  // Kept so the models it names can be checked before it is registered.
+  const [uploadConfig, setUploadConfig] = useState<RegisterAgentRequestConfig | null>(null);
+  // A repository's agent config is only read during registration, so the need surfaces as that attempt's error.
   const [modelRequiredForRepo, setModelRequiredForRepo] = useState<string | null>(null);
   // Set on submit, so an agent created from traces, which has no config to run, is never deployed.
-  const deployAfterCreate = useRef<DeployOnCreatePlan | null>(null);
+  const deployAfterCreate = useRef<DeploymentPlan | null>(null);
   const deployOnCreate = useDeployOnCreate(workspace, { enabled: open });
 
   // Stays open while the deployment is requested, so submit shows it is still working.
@@ -151,13 +209,13 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     error: repoError,
     isPending: isImporting,
     reset: resetRepoMutation,
-  } = useCreateAgentFromGitHub({ onSuccess: onAgentCreated });
+  } = useCreateAgentFromRepository({ onSuccess: onAgentCreated });
 
   const isPending = isUploading || isImporting;
   const onUploadTab = tab === 'upload';
-  const onGitHubTab = tab === 'github';
+  const onGitTab = tab === 'git';
   const onTracesTab = tab === 'imported-traces';
-  const onCreateTab = onUploadTab || onGitHubTab || onTracesTab;
+  const onCreateTab = onUploadTab || onGitTab || onTracesTab;
 
   const formDefaults = {
     ...UPLOAD_AGENT_FORM_DEFAULTS,
@@ -177,14 +235,77 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     mode: 'onTouched',
   });
 
-  const tracedAgents = useTraceAgentNames(workspace, open && tab === 'imported-traces');
+  const traceImport = useTraceFileImport({ open, workspace });
+  // Fetched on open, not on the tab, so switching to the tab does not reflow the modal.
+  const tracedAgents = useTraceAgentNames(workspace, open);
+  const hasTracedAgents = tracedAgents.isLoading || tracedAgents.names.length > 0;
+  const hasTraceFiles = traceImport.files.length > 0;
+  const namedLookup = useRegisteredAgentNames(
+    workspace,
+    traceImport.namedAgents,
+    open && onTracesTab
+  );
+  const existingNamedAgents = namedLookup.registered;
+  const newNamedAgents = traceImport.namedAgents.filter(
+    (name) => !existingNamedAgents.includes(name)
+  );
+  const invalidNamedAgents = newNamedAgents.filter((name) => canonicalAgentName(name) !== name);
+  const validNewNamedAgents = newNamedAgents.filter((name) => !invalidNamedAgents.includes(name));
+  const [importTarget, setImportTarget] = useState<ImportTarget>(ImportTarget.Existing);
+  const [newTracedName, setNewTracedName] = useState('');
+  const canonicalNewTracedName = canonicalAgentName(newTracedName.trim());
+  const deferredCanonicalName = useDeferredValue(canonicalNewTracedName ?? '');
+  const needsTracedName =
+    hasTraceFiles &&
+    (traceImport.namedAgents.length === 0 ||
+      (existingNamedAgents.length > 0
+        ? importTarget === ImportTarget.New
+        : invalidNamedAgents.length > 0));
+  const takenLookup = useRegisteredAgentNames(
+    workspace,
+    needsTracedName && deferredCanonicalName ? [deferredCanonicalName] : NO_AGENT_NAMES,
+    open && onTracesTab
+  );
+  const newTracedNameError = !needsTracedName
+    ? undefined
+    : takenLookup.registered.length > 0
+      ? `An agent named "${deferredCanonicalName}" already exists.`
+      : newTracedName.trim()
+        ? agentNameSchema.safeParse(newTracedName.trim()).error?.issues[0]?.message
+        : undefined;
+  const firstInvalidNamedAgent = invalidNamedAgents[0];
+  const suggestedTracedName =
+    existingNamedAgents[0] ??
+    (firstInvalidNamedAgent === undefined
+      ? ''
+      : (canonicalAgentName(firstInvalidNamedAgent) ?? ''));
+  const [prefilledFor, setPrefilledFor] = useState(suggestedTracedName);
+  if (prefilledFor !== suggestedTracedName) {
+    setPrefilledFor(suggestedTracedName);
+    setNewTracedName(suggestedTracedName);
+  }
+  const tracedAgentsToRegister =
+    needsTracedName && canonicalNewTracedName ? [canonicalNewTracedName] : validNewNamedAgents;
+  const invalidNameBlocksAdd =
+    existingNamedAgents.length > 0 &&
+    invalidNamedAgents.length > 0 &&
+    importTarget === ImportTarget.Existing;
+  const tracesReady =
+    traceImport.canImport &&
+    namedLookup.allAnswered &&
+    !invalidNameBlocksAdd &&
+    (!needsTracedName ||
+      (!!canonicalNewTracedName &&
+        !newTracedNameError &&
+        canonicalNewTracedName === deferredCanonicalName &&
+        takenLookup.allAnswered));
 
   const {
     mutateAsync: createTracedAgent,
     error: tracedCreateError,
     isPending: isCreatingTraced,
     reset: resetTracedMutation,
-  } = useAgentsRegisterAgent({ mutation: { onSuccess: onAgentCreated } });
+  } = useAgentsRegisterAgent();
 
   // useWatch re-renders this modal on every keystroke; the summary depends only on entries.
   const entriesSummary = useMemo(() => {
@@ -198,26 +319,53 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   const agentNameError = touchedFields.name || isSubmitted ? errors.name?.message : undefined;
   const watchedRepoUrl = useWatch({ control, name: 'repoUrl' });
   const watchedSecretKey = useWatch({ control, name: 'secretKey' });
-  const watchedDeploy = useWatch({ control, name: 'deploy' });
+  const watchedSshKeySecret = useWatch({ control, name: 'sshKeySecret' });
   const watchedDefaultModel = useWatch({ control, name: 'defaultModel' });
+  const [deploymentMode, imageSource, image, registry] = useWatch({
+    control,
+    name: ['deploymentMode', 'imageSource', 'image', 'registry'],
+  });
 
   // A repository is only a source once it parses; a half-typed URL must not enable submit.
-  const parsedRepo = useMemo((): { source?: GitHubAgentSource; problem?: string } => {
+  const parsedRepo = useMemo((): { source?: RepositorySource; problem?: string } => {
     if (!watchedRepoUrl?.trim()) return {};
     try {
-      return { source: parseGitHubSource(watchedRepoUrl) };
+      return { source: parseRepositorySource(watchedRepoUrl) };
     } catch (error) {
       return { problem: getErrorMessage(error as Error) };
     }
   }, [watchedRepoUrl]);
   const repoSource = parsedRepo.source;
-  const repoKey = repoSource ? formatGitHubSource(repoSource) : null;
-  // With a platform default to preselect, the picker shows up front: agent.yaml is only read on submit.
-  const needsModel = onGitHubTab
+  const repoKey = repoSource ? formatRepositorySource(repoSource) : null;
+  // With a platform default to preselect, the picker shows up front: the agent config is only read on submit.
+  const needsModel = onGitTab
     ? repoKey !== null && (Boolean(DEFAULT_MODEL) || modelRequiredForRepo === repoKey)
     : uploadNeedsModel;
   // Held back until the field is left, so the message is not a running commentary on typing.
   const repoFieldError = errors.repoUrl?.message ?? (repoBlurred ? parsedRepo.problem : undefined);
+  const isSsh = repoSource?.kind === 'ssh';
+  const secretField = isSsh ? 'sshKeySecret' : 'secretKey';
+  const portHint = isSsh ? scpPortHint(watchedRepoUrl ?? '') : undefined;
+  const liveSsh = repoSource?.kind === 'ssh' ? repoSource.source : undefined;
+  const sshCommitted = Boolean(
+    committedSsh && liveSsh && committedSsh.url === liveSsh.url && committedSsh.ref === liveSsh.ref
+  );
+  const hostTrust = useSshHostTrust(workspace, open ? committedSsh?.url : undefined);
+  const knownHosts = sshCommitted ? hostTrust.knownHosts : '';
+
+  const repositoryWithoutPath = repoSource
+    ? formatRepositorySource(withRepositoryPath(repoSource, ''))
+    : undefined;
+  const agentDirectories =
+    discoveredAgents && discoveredAgents.repository === repositoryWithoutPath
+      ? discoveredAgents.directories
+      : [];
+  const chosenDirectory = agentDirectories.find(
+    (directory) => directory.repositoryPath === (repoSource?.source.path ?? '')
+  );
+
+  const hostUntrusted = isSsh && !knownHosts;
+  const repoReady = Boolean(repoSource && (!isSsh || (watchedSshKeySecret && knownHosts)));
   // Derived, not stored: an armed replace targets one fileset, so editing the name
   // disarms it in the same render rather than one render later.
   const replaceOrphan = replaceArmedFor !== null && replaceArmedFor === agentPreview;
@@ -233,8 +381,15 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     setSelectionError(undefined);
     setReplaceArmedFor(null);
     setRepoBlurred(false);
+    hostTrust.reset();
+    setCommittedSsh(undefined);
+    setDiscoveredAgents(null);
     setTracedAgent('');
+    traceImport.reset();
+    setImportTarget(ImportTarget.Existing);
+    setNewTracedName('');
     setUploadNeedsModel(false);
+    setUploadConfig(null);
     setModelRequiredForRepo(null);
     onClose();
   };
@@ -250,6 +405,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     setSelectionError(undefined);
     setReplaceArmedFor(null);
     setUploadNeedsModel(false);
+    setUploadConfig(null);
     return () => selection !== selectionSeq.current;
   };
 
@@ -278,23 +434,20 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
       return;
     }
 
-    const configEntry = collected.find((item) => item.path === AGENT_CONFIG_FILENAME);
-    try {
-      const config = parseAgentConfig((await configEntry?.file.text()) ?? '');
-      if (superseded()) return;
-      setValue('name', initialName ?? agentNameFromConfig(config) ?? '', {
-        shouldValidate: true,
-      });
-      setUploadNeedsModel(containsDefaultModelPlaceholder(config));
-    } catch (error) {
-      if (superseded()) return;
+    const resolution = await resolveAgentConfig(collected);
+    if (superseded()) return;
+    if (!resolution.ok) {
       setEntries([]);
-      setSelectionError(
-        getErrorMessage(error as Error) || `Could not read ${AGENT_CONFIG_FILENAME}`
-      );
+      setSelectionError(resolution.error);
       return;
     }
 
+    setValue('name', initialName ?? agentNameFromConfig(resolution.config) ?? '', {
+      shouldValidate: true,
+    });
+    setUploadNeedsModel(containsDefaultModelPlaceholder(resolution.config));
+    setUploadConfig(resolution.config);
+    setConfigPath(resolution.path);
     setEntries(collected);
   };
 
@@ -303,8 +456,22 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
 
   const onRepoUrlBlur = () => {
     setRepoBlurred(true);
+    setCommittedSsh(repoSource?.kind === 'ssh' ? repoSource.source : undefined);
     if (!repoSource || watchedName?.trim()) return;
-    setValue('name', agentNameFromSource(repoSource), { shouldValidate: true });
+    setValue('name', agentNameFromRepository(repoSource), { shouldValidate: true });
+  };
+
+  const chooseAgentPath = (value: string) => {
+    if (!repoSource) {
+      return;
+    }
+    const chosen = withRepositoryPath(repoSource, value);
+    const name = watchedName?.trim();
+    if (!name || name === agentNameFromRepository(repoSource)) {
+      setValue('name', agentNameFromRepository(chosen), { shouldValidate: true });
+    }
+    setValue('repoUrl', formatRepositorySource(chosen), { shouldValidate: true });
+    resetRepoMutation();
   };
 
   const rejectOversized = (count: number): boolean => {
@@ -360,13 +527,29 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     const defaultModel = needsModel ? formData.defaultModel || undefined : undefined;
     deployAfterCreate.current = deployOnCreate.plan(formData);
     try {
-      if (onGitHubTab) {
-        if (!repoSource) return;
+      if (onGitTab) {
+        if (!repoSource || !repoReady) {
+          return;
+        }
+        const { storage, sourceLabel } =
+          repoSource.kind === 'ssh'
+            ? {
+                storage: gitStorageConfig(repoSource.source, formData.sshKeySecret, knownHosts),
+                sourceLabel: formatGitSource(repoSource.source),
+              }
+            : {
+                storage: githubStorageConfig(
+                  repoSource.source,
+                  formData.secretKey?.trim() || undefined
+                ),
+                sourceLabel: formatGitHubSource(repoSource.source),
+              };
         await createAgentFromRepo({
           workspace,
           name,
-          source: repoSource,
-          secretName: formData.secretKey?.trim() || undefined,
+          storage,
+          sourceLabel,
+          configPath: chosenDirectory?.configFile,
           defaultModel,
           replaceOrphanedFileset: replaceOrphan,
         });
@@ -376,14 +559,25 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
         workspace,
         name,
         entries,
+        configPath,
         defaultModel,
         replaceOrphanedFileset: replaceOrphan,
       });
     } catch (error) {
       // An orphaned fileset is recoverable, so the next submit replaces it.
       setReplaceArmedFor(error instanceof AgentSpecFilesetOrphanError ? name : null);
-      if (error instanceof DefaultModelRequiredError && onGitHubTab) {
+      if (error instanceof DefaultModelRequiredError && onGitTab) {
         setModelRequiredForRepo(repoKey);
+      }
+      if (error instanceof AgentConfigNotFoundError && repoSource) {
+        const root = repoSource.source.path;
+        setDiscoveredAgents({
+          repository: formatRepositorySource(withRepositoryPath(repoSource, '')),
+          directories: error.directories.map(({ path, configFile }) => ({
+            repositoryPath: root ? `${root}/${path}` : path,
+            configFile,
+          })),
+        });
       }
     }
   };
@@ -391,16 +585,71 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   // An agent seen only in telemetry has no config to register, and the platform defaults an
   // empty one to nat-workflow-v1. It exists so its traces, evaluations and insights attach to a
   // real agent; deploying or chatting with it still needs a config.
-  const createFromTraces = async () => {
-    if (!tracedAgent) return;
+  const registerTracedAgents = async (names: readonly string[]) => {
     deployAfterCreate.current = null;
-    await createTracedAgent({ workspace, data: { name: tracedAgent, config: {} } }).catch(() => {
-      // Rendered in the error banner.
-    });
+    const registered: Agent[] = [];
+    const failed: string[] = [];
+    for (const name of names) {
+      try {
+        registered.push(
+          await createTracedAgent({
+            workspace,
+            data: { name, config: {}, labels: agentSourceLabels(AgentSource.Traces) },
+          })
+        );
+      } catch {
+        failed.push(name);
+      }
+    }
+    const [first, ...others] = registered;
+    if (!first) {
+      return;
+    }
+    if (others.length > 0) {
+      toast.success(`Also registered ${others.map(({ name }) => `"${name}"`).join(', ')}.`);
+    }
+    if (failed.length > 0) {
+      toast.error(
+        `Could not register ${failed.map((name) => `"${name}"`).join(', ')}; their traces were imported.`
+      );
+    }
+    await onAgentCreated(first);
+  };
+
+  const registerFromTraceFiles = async () => {
+    const override = needsTracedName ? canonicalNewTracedName : undefined;
+    const outcome = await traceImport.runImport(override ? { agent: override } : undefined);
+    if (!outcome || outcome.succeeded === 0) {
+      return;
+    }
+    const toRegister = override
+      ? [override]
+      : tracedAgentsToRegister.filter((name) => outcome.agents.includes(name));
+    if (toRegister.length > 0) {
+      await registerTracedAgents(toRegister);
+      return;
+    }
+    const [existing] = existingNamedAgents;
+    if (!existing) {
+      return;
+    }
+    await deployOnCreate.openCreatedAgent(workspace, existing, null);
+    resetAndClose();
+  };
+
+  const registerFromTraces = async () => {
+    resetTracedMutation();
+    if (hasTraceFiles) {
+      await registerFromTraceFiles();
+      return;
+    }
+    if (tracedAgent) {
+      await registerTracedAgents([tracedAgent]);
+    }
   };
 
   // No fallback argument: getErrorMessage prefers one over a plain Error's own message.
-  const failure = onGitHubTab
+  const failure = onGitTab
     ? repoError
     : onTracesTab
       ? tracedCreateError
@@ -412,6 +661,9 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
         ? getErrorMessage(failure) || 'Failed to create agent'
         : undefined;
 
+  const canRetryRepository =
+    isServerError(repoError) || (repoError instanceof Error && isServerError(repoError.cause));
+
   const errorBannerRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (errorMessage) {
@@ -420,8 +672,31 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
   }, [errorMessage]);
 
   const busy = isPending || isCreatingTraced || deployOnCreate.isDeploying;
-  const awaitingDeployModes = deployOnCreate.blocksSubmit(Boolean(watchedDeploy));
+  const awaitingDeployModes = deployOnCreate.blocksSubmit({
+    deploymentMode,
+    imageSource,
+    image,
+    registry,
+  });
   const awaitingModel = needsModel && !watchedDefaultModel;
+
+  // A warning, never a block: the model may be created, or its provider recovered, after registering.
+  // Gated on open: a file read that settles after closing must not start lookups behind it.
+  const pickedModel =
+    open && (onUploadTab || onGitTab) && needsModel ? watchedDefaultModel || undefined : undefined;
+  // A repository's agent config is only read on submit, so only an upload's own models can be checked here.
+  const configToCheck = useMemo((): AgentConfig | undefined => {
+    if (!open || !onUploadTab || !uploadConfig) return undefined;
+    if (!uploadNeedsModel) return uploadConfig as AgentConfig;
+    return pickedModel ? (bindDefaultModel(uploadConfig, pickedModel) as AgentConfig) : undefined;
+  }, [open, onUploadTab, uploadConfig, uploadNeedsModel, pickedModel]);
+  const modelsStatus = useAgentModelsChatStatus(configToCheck, pickedModel ? [pickedModel] : []);
+  const modelWarning =
+    modelsStatus.status === 'disabled'
+      ? `${toSentence(modelsStatus.reason ?? 'A model this agent uses is unavailable.')} The agent will fail until it is available, but you can still register it.`
+      : modelsStatus.status === 'pending'
+        ? "The provider serving this agent's model is still starting. The agent will fail until it is ready, but you can still register it."
+        : undefined;
 
   const defaultModelField = needsModel ? (
     <Controller
@@ -432,7 +707,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
           slotLabel="Model"
           slotHelp={
             DEFAULT_MODEL
-              ? `Used wherever ${AGENT_CONFIG_FILENAME} sets a model to ${DEFAULT_MODEL_PLACEHOLDER}. Starts as the platform's default model.`
+              ? `Used wherever the agent config sets a model to ${DEFAULT_MODEL_PLACEHOLDER}. Starts as the platform's default model.`
               : 'No default model is selected. Choose the model this agent will use.'
           }
         >
@@ -442,7 +717,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
             value={field.value ? { model: field.value } : null}
             onValueChange={({ model }) => field.onChange(model)}
             placeholder="Select a model"
-            disabled={field.disabled}
+            disabled={field.disabled || (onGitTab && hostUntrusted)}
             hideAdapters
             fullWidth
             aria-label="Model"
@@ -452,13 +727,7 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
     />
   ) : null;
 
-  const deployFields = (
-    <DeployOnCreateFields
-      deployOnCreate={deployOnCreate}
-      deployControllerProps={{ control, name: 'deploy' }}
-      modeControllerProps={{ control, name: 'deploymentMode' }}
-    />
-  );
+  const deployFields = <DeployOnCreateFields deployOnCreate={deployOnCreate} control={control} />;
 
   return (
     <>
@@ -467,24 +736,35 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
         onClose={resetAndClose}
         className="w-[800px] max-w-[90vw]"
         title="Register an agent with NeMo Helix"
-        submitButtonText={replaceOrphan ? 'Replace and register' : 'Register'}
+        submitButtonText={
+          replaceOrphan
+            ? 'Replace and register'
+            : onTracesTab &&
+                hasTraceFiles &&
+                !needsTracedName &&
+                tracedAgentsToRegister.length === 0
+              ? 'Import traces'
+              : 'Register'
+        }
         onSubmit={(event) => {
           // The traced-agent choice is not part of the upload form, so it submits on its own
           // rather than through a resolver that would reject the empty name field.
           if (onTracesTab) {
             event.preventDefault();
-            void createFromTraces();
+            void registerFromTraces();
             return;
           }
           handleSubmit(onSubmit)(event);
         }}
-        disabled={busy}
-        loading={busy}
+        disabled={busy || traceImport.isImporting}
+        loading={busy || traceImport.isImporting}
         submitDisabled={
-          onGitHubTab
-            ? !repoSource || awaitingDeployModes || awaitingModel
+          onGitTab
+            ? !repoReady || awaitingDeployModes || awaitingModel
             : onTracesTab
-              ? !tracedAgent
+              ? hasTraceFiles
+                ? !tracesReady
+                : !tracedAgent
               : entries.length === 0 || awaitingDeployModes || awaitingModel
         }
         slotFooterRight={
@@ -498,37 +778,46 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
         <TabsRoot
           value={tab}
           onValueChange={(value) => {
-            if (isNewAgentTab(value)) {
+            if (isNewAgentTab(value) && !traceImport.isImporting) {
               setTab(value);
             }
           }}
         >
           <TabsList aria-label="Ways to register an agent">
-            <TabsTrigger value="upload">Register with code upload</TabsTrigger>
-            <TabsTrigger value="github">Register from GitHub</TabsTrigger>
-            <TabsTrigger value="imported-traces">Register from traces</TabsTrigger>
-            <TabsTrigger value="coding-agent-prompt">Coding agent prompt</TabsTrigger>
+            <TabsTrigger value="upload" disabled={traceImport.isImporting}>
+              Register with code upload
+            </TabsTrigger>
+            <TabsTrigger value="git" disabled={traceImport.isImporting}>
+              {featureFlags.gitAgentsEnabled ? 'Register from Git' : 'Register from GitHub'}
+            </TabsTrigger>
+            <TabsTrigger value="imported-traces" disabled={traceImport.isImporting}>
+              Register from traces
+            </TabsTrigger>
+            <TabsTrigger value="coding-agent-prompt" disabled={traceImport.isImporting}>
+              Coding agent prompt
+            </TabsTrigger>
           </TabsList>
 
           <TabsContent value="upload" className="items-stretch p-0 pt-density-lg">
             <Stack gap="density-md">
-              <Text kind="label/semibold/md">Select agent config files</Text>
-              <UploadRoot multiple disabled={isPending}>
-                <UploadTrigger
-                  className="w-full"
-                  data-testid="agent-directory-dropzone"
-                  onDrop={onFilesDropped}
-                  slotAnchor={sourceLabel ? 'Choose a different folder' : 'Choose a folder'}
-                  slotHeaderText=" containing agent.yaml, or drop it here."
-                >
-                  <UploadInputElement
-                    ref={setFolderInput}
-                    data-testid="agent-directory-input"
-                    multiple
-                    onChange={onFilesPicked}
-                  />
-                </UploadTrigger>
-              </UploadRoot>
+              <FormField slotLabel="Select agent config files" labelable={false}>
+                <UploadRoot multiple disabled={isPending}>
+                  <UploadTrigger
+                    className="w-full"
+                    data-testid="agent-directory-dropzone"
+                    onDrop={onFilesDropped}
+                    slotAnchor={sourceLabel ? 'Choose a different folder' : 'Choose a folder'}
+                    slotHeaderText=" containing an agent config, or drop it here."
+                  >
+                    <UploadInputElement
+                      ref={setFolderInput}
+                      data-testid="agent-directory-input"
+                      multiple
+                      onChange={onFilesPicked}
+                    />
+                  </UploadTrigger>
+                </UploadRoot>
+              </FormField>
               <Flex justify={entriesSummary ? 'between' : 'end'} align="center">
                 {entriesSummary ? <Text kind="body/regular/sm">{entriesSummary}</Text> : null}
                 {/* A native picker offers files or directories, never both, so the file pick is its own control. */}
@@ -569,39 +858,77 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
             </Stack>
           </TabsContent>
 
-          <TabsContent value="github" className="items-stretch p-0 pt-density-lg">
+          <TabsContent value="git" className="items-stretch p-0 pt-density-lg">
             <Stack gap="density-md">
               <ControlledTextInput
                 label="Repository URL"
-                placeholder="https://github.com/owner/repo"
+                placeholder={
+                  featureFlags.gitAgentsEnabled
+                    ? 'github.com/owner/repo or git@host:org/repo.git'
+                    : 'github.com/owner/repo'
+                }
                 disabled={isPending}
                 useControllerProps={{ control, name: 'repoUrl' }}
                 formFieldProps={{
-                  slotInfo:
-                    'github.com/owner/repo, optionally with @branch and #sub/directory. The files are read from GitHub on demand, not copied.',
+                  slotInfo: <RepositoryFormatHelp />,
+                  slotHelp: portHint
+                    ? `${portHint.port} is read as part of the path, so Studio connects on port 22. To use port ${portHint.port}, enter ${portHint.sshUrl}`
+                    : undefined,
                   slotError: repoFieldError,
                   // FormField drops slotError unless the field is also marked failed.
                   status: repoFieldError ? 'error' : undefined,
                 }}
                 attributes={{ Input: { onBlur: onRepoUrlBlur } }}
               />
+              {isSsh && sshCommitted ? (
+                <HostKeyConfirmation
+                  hostKeys={hostTrust.hostKeys}
+                  settled={hostTrust.settled}
+                  trusted={hostTrust.trusted}
+                  onTrustedChange={hostTrust.setTrusted}
+                  host={hostTrust.host}
+                  disabled={isPending}
+                />
+              ) : null}
               <SecretSearchableSelect
+                key={secretField}
                 workspace={workspace}
-                queryEnabled={open && onGitHubTab && Boolean(workspace)}
-                ensureOptionValue={watchedSecretKey || undefined}
-                useControllerProps={{ control, name: 'secretKey' }}
+                queryEnabled={open && onGitTab && Boolean(workspace)}
+                ensureOptionValue={(isSsh ? watchedSshKeySecret : watchedSecretKey) || undefined}
+                useControllerProps={{ control, name: secretField }}
                 onRequestNewSecret={() => setSecretModalOpen(true)}
                 triggerPlaceholder=""
+                disabled={isPending}
                 formFieldProps={{
-                  slotLabel: 'Access token secret',
-                  slotInfo:
-                    "Needed only for a private repository: a workspace secret holding a GitHub personal access token that can read the repository's contents. Choose New Secret to store one.",
-                  slotError: errors.secretKey?.message,
+                  slotLabel: isSsh ? 'SSH private key' : 'Access token secret',
+                  slotHelp: isSsh
+                    ? 'A workspace secret holding an unencrypted private key that can read the repository, such as a deploy key.'
+                    : undefined,
+                  slotInfo: isSsh
+                    ? undefined
+                    : "Needed only for a private repository: a workspace secret holding a GitHub personal access token that can read the repository's contents. Choose New Secret to store one.",
+                  slotError: errors[secretField]?.message,
                 }}
               />
+              {agentDirectories.length > 0 ? (
+                <FormField slotLabel="Agent directory">
+                  <Select
+                    aria-label="Agent directory"
+                    value={chosenDirectory?.repositoryPath ?? ''}
+                    onValueChange={chooseAgentPath}
+                    disabled={isPending || hostUntrusted}
+                    placeholder="Select an agent directory"
+                    items={agentDirectories.map(({ repositoryPath }) => ({
+                      value: repositoryPath,
+                      children: repositoryPath,
+                    }))}
+                  />
+                </FormField>
+              ) : null}
               <ControlledTextInput
                 useControllerProps={{ control, name: 'name' }}
                 label="Name"
+                disabled={isPending || hostUntrusted}
                 formFieldProps={{
                   slotHelp: agentNameError ? undefined : agentPreview ? (
                     <>
@@ -619,37 +946,66 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
           </TabsContent>
 
           <TabsContent value="imported-traces" className="items-stretch p-0 pt-density-lg">
-            {!tracedAgents.isLoading && tracedAgents.names.length === 0 ? (
-              // The min-height gives the panel something to center within; the tab's content
-              // is otherwise only as tall as this sentence.
-              <Flex
-                direction="col"
-                align="center"
-                justify="center"
-                className="min-h-[220px] w-full text-center"
-                data-testid="no-traced-agents"
-              >
-                <Text kind="body/regular/md" color="subtle" className="max-w-[64ch]">
-                  No traces with agent.name parameter found. You can import traces with the intake
-                  trace import skill to get started.
-                </Text>
-              </Flex>
-            ) : (
-              <Stack gap="density-sm">
-                <Label>Unregistered agents that appear in ingested traces</Label>
-                <Select
-                  aria-label="Agent from imported traces"
-                  value={tracedAgent}
-                  onValueChange={(value) => {
-                    resetTracedMutation();
-                    setTracedAgent(value);
-                  }}
-                  disabled={isCreatingTraced || tracedAgents.isLoading}
-                  placeholder={tracedAgents.isLoading ? 'Loading...' : 'Select an agent'}
-                  items={tracedAgents.names.map((name) => ({ value: name, children: name }))}
+            <Stack gap="density-2xl">
+              <TraceFileImportPanel
+                traceImport={traceImport}
+                description={
+                  <Text kind="body/regular/sm" color="subtle">
+                    Register an agent from its traces. Add exported runs as ATIF trajectories,
+                    OpenTelemetry spans (JSON, JSONL or protobuf) or captured chat completions, and
+                    Register imports them and registers the agent they name.
+                    {hasTracedAgents && !hasTraceFiles
+                      ? ` Or pick an agent that has already sent traces to workspace ${workspace}.`
+                      : null}
+                  </Text>
+                }
+              />
+              {hasTraceFiles ? (
+                <TracedAgentTarget
+                  existingAgents={existingNamedAgents}
+                  newAgents={validNewNamedAgents}
+                  invalidAgents={invalidNamedAgents}
+                  includesUnattributable={traceImport.includesUnattributable}
+                  canonicalName={canonicalNewTracedName}
+                  target={importTarget}
+                  onTargetChange={setImportTarget}
+                  newName={newTracedName}
+                  onNewNameChange={setNewTracedName}
+                  newNameError={newTracedNameError}
+                  disabled={traceImport.isImporting || busy}
                 />
-              </Stack>
-            )}
+              ) : null}
+              <TraceImportSkillPrompt
+                workspace={workspace}
+                title="Or have a coding agent import them with a skill"
+                collapsible
+              />
+              {hasTracedAgents && !hasTraceFiles ? (
+                <>
+                  <Flex align="center" gap="density-md">
+                    <Divider className="flex-1" />
+                    <Text kind="label/semibold/sm" className="text-secondary">
+                      OR
+                    </Text>
+                    <Divider className="flex-1" />
+                  </Flex>
+                  <FormField slotLabel="Choose an unregistered agent from ingested traces">
+                    <Select
+                      value={tracedAgent}
+                      onValueChange={(value) => {
+                        resetTracedMutation();
+                        setTracedAgent(value);
+                      }}
+                      disabled={
+                        isCreatingTraced || tracedAgents.isLoading || traceImport.isImporting
+                      }
+                      placeholder={tracedAgents.isLoading ? 'Loading...' : 'Select an agent'}
+                      items={tracedAgents.names.map((name) => ({ value: name, children: name }))}
+                    />
+                  </FormField>
+                </>
+              ) : null}
+            </Stack>
           </TabsContent>
 
           <TabsContent value="coding-agent-prompt" className="items-stretch p-0 pt-density-lg">
@@ -658,8 +1014,31 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
             />
           </TabsContent>
         </TabsRoot>
+        {(onUploadTab || onGitTab) && modelWarning && (
+          <Banner kind="inline" status="warning" data-testid="agent-model-warning">
+            {modelWarning}
+          </Banner>
+        )}
         {onCreateTab && errorMessage && (
-          <Banner ref={errorBannerRef} kind="inline" status="error">
+          <Banner
+            ref={errorBannerRef}
+            kind="inline"
+            status="error"
+            slotActions={
+              onGitTab && canRetryRepository ? (
+                <Button
+                  kind="secondary"
+                  size="small"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleSubmit(onSubmit)()}
+                >
+                  <Refresh size="14" aria-hidden />
+                  Retry
+                </Button>
+              ) : undefined
+            }
+          >
             {errorMessage}
           </Banner>
         )}
@@ -667,21 +1046,32 @@ export const NewAgentModal: FC<NewAgentModalProps> = ({
       {isSecretModalOpen ? (
         <CreateSecretModal
           workspace={workspace}
-          instruction="Store a GitHub personal access token so NeMo Helix can read the repository. A fine-grained token limited to that repository, with Contents set to read-only, is enough."
-          initialValues={githubTokenSecretDefaults(repoSource)}
+          instruction={
+            isSsh
+              ? 'Paste an unencrypted SSH private key that can read the repository, such as a deploy key, including its BEGIN and END lines.'
+              : 'Store a GitHub personal access token so NeMo Helix can read the repository. A fine-grained token limited to that repository, with Contents set to read-only, is enough.'
+          }
+          initialValues={
+            repoSource?.kind === 'ssh'
+              ? sshKeySecretDefaults(repoSource.source)
+              : githubTokenSecretDefaults(repoSource?.source)
+          }
+          multilineValue={isSsh}
           valueHelp={
-            <Anchor
-              href={LINK_GITHUB_NEW_FINE_GRAINED_TOKEN}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Create a token on GitHub
-            </Anchor>
+            isSsh ? undefined : (
+              <Anchor
+                href={LINK_GITHUB_NEW_FINE_GRAINED_TOKEN}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Create a token on GitHub
+              </Anchor>
+            )
           }
           open
           onClose={() => setSecretModalOpen(false)}
           onSecretCreated={(secretName) => {
-            setValue('secretKey', secretName, { shouldValidate: true });
+            setValue(secretField, secretName, { shouldValidate: true });
             setSecretModalOpen(false);
           }}
         />

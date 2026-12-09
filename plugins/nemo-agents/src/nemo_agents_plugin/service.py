@@ -84,6 +84,7 @@ class AgentsService(NemoService):
             post_run_actions,
             sample_agent,
             sessions,
+            skills,
         )
 
         _prefix = "/v2/workspaces/{workspace}"
@@ -115,6 +116,7 @@ class AgentsService(NemoService):
                 description="AgentEnvironment, EnvironmentSpec, and ComputeSpec CRUD",
                 prefix=_prefix,
             ),
+            RouterSpec(skills.router, tag="Agent Skills", description="Skill CRUD", prefix=_prefix),
             RouterSpec(
                 deployment_logs.router,
                 tag="Agent Deployments",

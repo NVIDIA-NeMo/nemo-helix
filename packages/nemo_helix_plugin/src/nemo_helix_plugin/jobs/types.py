@@ -17,10 +17,14 @@ The deep spec types live in sibling modules:
 from __future__ import annotations
 
 import re
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Annotated, Any, NotRequired, Optional, Self, TypedDict
 
+from nemo_helix_plugin.auth import ServiceAttributes
+from nemo_helix_plugin.auth.access_keys.types import validate_service_attributes
 from nemo_helix_plugin.entities.types import HTTPValidationError
 from nemo_helix_plugin.entity_naming import NAME_MAX_LENGTH, NAME_PATTERN, NAME_PATTERN_DESCRIPTION
 from nemo_helix_plugin.files.types import MAX_LENGTH as FILESET_NAME_MAX_LENGTH
@@ -33,7 +37,7 @@ from nemo_helix_plugin.jobs.schemas import (
 from nemo_helix_plugin.jobs.spec import HelixJobSpec, HelixJobStepSpec
 from nemo_helix_plugin.k8s_naming import k8s_safe_name, workspace_name_identity
 from nemo_helix_plugin.schema import Value
-from pydantic import BaseModel, ConfigDict, Field, RootModel, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel, field_validator, model_validator
 
 _FILESET_NAME_RE = re.compile(FILESET_NAME_PATTERN)
 
@@ -152,6 +156,13 @@ class AuthContext(BaseModel):
         default_factory=list,
         description="Alternate trusted identifiers for the on-behalf-of principal",
     )
+    service_attributes: ServiceAttributes = Field(
+        default_factory=dict,
+        description=(
+            "Attributes the creating platform service set, by service name. Signed into the workload access "
+            "tokens of the Job it created, in the nhx_service_attributes claim"
+        ),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -243,6 +254,23 @@ class JobDryRunCheck(BaseModel):
     name: str = Field(description="What was checked.")
     passed: bool
     message: str = Field(description="What the check found; on failure, what to fix.")
+
+
+@dataclass(frozen=True)
+class StoredJobSpec:
+    """The spec a new job stores in place of its canonical spec (see ``NemoJob.store_spec``).
+
+    Attributes:
+        spec: The spec the job record stores, an instance of the job's stored spec schema. When storing wrote
+            something outside the record, ``spec`` should bind it with a digest that the job's reader checks
+            before using it, as agent-evaluate's ``frozen_tasks.digest`` does.
+        discard: Undoes what storing the spec wrote outside the record. The job route calls it when the Jobs
+            service refuses the job with a 4xx, or when the create's connection never opened, so no job will own
+            those writes. A 5xx or a lost reply leaves the job's existence unknown, so the route doesn't call it.
+    """
+
+    spec: BaseModel
+    discard: Callable[[], Awaitable[None]] | None = None
 
 
 class JobDryRunFailureDetail(BaseModel):
@@ -441,8 +469,29 @@ class CreateHelixJobRequest(BaseModel):
     ownership: Optional[dict] = None
     custom_fields: Optional[dict] = None
     output_location: Optional[str] = None
+    # What a reader may rely on is stated on RuntimeAuthClient.workload_service_attributes.
+    service_attributes: Optional[dict[str, JsonValue]] = Field(
+        default=None,
+        json_schema_extra={"nullable": True},
+        description=(
+            "Facts the creating platform service vouches for, signed into the Job's workload access tokens under "
+            "that service's name in the nhx_service_attributes claim; backends that issue no workload token, such "
+            "as OpenShell, carry none. With auth on, only a platform service acting for a principal may set them; "
+            "with auth off, a valid value is ignored. A definition update (PATCH /jobs/{name}) or a rerun through "
+            "the API drops them for every step that starts afterwards, including later steps of an attempt already "
+            "running; a step already running keeps receiving tokens with them until it ends. Control updates, such as PATCH /jobs/{name}/control, keep them. "
+            "Same limits as a Scoped Access Key's service_attributes, "
+            "checked in every mode: an invalid value, such as an empty object, gets 422 even with auth off."
+        ),
+    )
 
     _validate_output_location = field_validator("output_location")(validate_output_location)
+
+    @model_validator(mode="after")
+    def _validate_service_attributes(self) -> Self:
+        if self.service_attributes is not None:
+            validate_service_attributes(self.service_attributes)
+        return self
 
 
 class UpdateHelixJobRequest(BaseModel):
@@ -549,3 +598,45 @@ class JobLogsQueryParams(TypedDict, total=False):
     step_id: NotRequired[str]
     task_id: NotRequired[str]
     tail: NotRequired[int]
+
+
+class ListUserConcurrencyLimitsQueryParams(TypedDict, total=False):
+    page: NotRequired[int]
+    page_size: NotRequired[int]
+
+
+class CreateUserConcurrencyLimitRequest(BaseModel):
+    """Grant a user a non-default concurrency limit."""
+
+    user_id: str = Field(
+        ...,
+        min_length=1,
+        description=(
+            "Identity of the user this limit applies to. Must match the submitting user's identity exactly "
+            "(including case). Cannot contain '/' or leading/trailing whitespace."
+        ),
+    )
+    max_concurrent_jobs: int = Field(..., ge=1, description="Maximum active jobs this user may have at once")
+
+    @field_validator("user_id")
+    @classmethod
+    def _user_id_is_path_safe(cls, value: str) -> str:
+        # The id is a single URL path segment on the item routes, and authz matches one segment per placeholder.
+        if "/" in value or value != value.strip():
+            raise ValueError("user_id cannot contain '/' or leading/trailing whitespace")
+        return value
+
+
+class UpdateUserConcurrencyLimitRequest(BaseModel):
+    """Change a user's concurrency limit."""
+
+    max_concurrent_jobs: int = Field(..., ge=1, description="Maximum active jobs this user may have at once")
+
+
+class UserConcurrencyLimitResponse(BaseModel):
+    """A user's concurrency limit override."""
+
+    user_id: str
+    max_concurrent_jobs: int
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None

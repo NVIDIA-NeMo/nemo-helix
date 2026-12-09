@@ -146,12 +146,13 @@ export function useDeferredUnmount<T>(
    * The value remains available during the delay for exit animations.
    */
   const close = useCallback(() => {
+    clearPendingTimeout();
     setIsOpen(false);
     timeoutRef.current = setTimeout(() => {
       setValue(null);
       timeoutRef.current = null;
     }, delay);
-  }, [delay]);
+  }, [clearPendingTimeout, delay]);
 
   /**
    * Handles open state changes from controlled components.

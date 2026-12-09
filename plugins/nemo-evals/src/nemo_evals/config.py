@@ -45,7 +45,16 @@ class HarborSandboxProfileConfig(BaseModel):
             "killed. Empty adds nothing to the task's policy during setup."
         ),
     )
-    egress_verification: Literal["default_action", "strict"] = "strict"
+    egress_verification: Literal["off", "default_action", "strict"] = Field(
+        default="strict",
+        description=(
+            "How a sandbox's egress policy is checked once it is created. `strict` and `default_action` read it "
+            "back from the sandbox and fail the trial on a mismatch. `off` reads nothing back and never changes "
+            "the policy: for a cluster whose sandboxes can't run the egress sidecar, where nothing enforces the "
+            "policy and a task's code reaches whatever the cluster's network lets it. Only for tasks and agents "
+            'you trust. Write it quoted, `"off"`: YAML reads a bare `off` as the boolean false.'
+        ),
+    )
     max_sandbox_lifetime_s: int = Field(
         default=8 * 3600 + 30 * 60, ge=1, description="OpenSandbox TTL backstop: longest trial plus margin."
     )
@@ -101,6 +110,16 @@ class HarborSandboxProfileConfig(BaseModel):
             "aren't pinned to a type: list only types that every GPU node they can land on has."
         ),
     )
+
+    @field_validator("egress_verification", mode="before")
+    @classmethod
+    def _bare_off_is_a_yaml_boolean(cls, value: object) -> object:
+        # Helm values and the platform config are YAML 1.1, where a bare off, no or false is the boolean false.
+        if value is False:
+            raise ValueError(
+                'egress_verification came out of YAML as the boolean false: write "off" in quotes to turn the check off'
+            )
+        return value
 
 
 class HarborTaskJobsConfig(BaseModel):
@@ -376,15 +395,22 @@ class EvaluatorConfig(NemoConfig):
     # --- Sandboxed Gym execution -------------------------------------------------------------
     #
     # Whether a Gym evaluation runs its environment inside a sandbox is a property of the
-    # deployment, not of the job: the same submitted `GymRunnerTarget` runs colocated on a trusted
-    # dev box and sandboxed on a shared cluster. Customizer settled the same question the same way
-    # for GRPO (`NHX_RL_SANDBOXED_GYM_DEFAULT`), so the submit contract stays identical across both.
+    # deployment and selected execution profile, not a job-level sandbox switch: the same target
+    # runs colocated on a trusted dev box and sandboxed on a shared cluster. Profile overrides
+    # preserve one submit contract while administrators select each profile's execution policy.
 
     sandboxed_gym_default: bool = Field(
         default=False,
         description="Run Gym evaluations inside a sandboxed Gym host instead of the job container. "
         "Defaults off, unlike the RL equivalent: an existing evaluator deployment has no OpenSandbox "
         "to provision against, so defaulting on would break every one of them.",
+    )
+    sandboxed_gym_profiles: dict[str, bool] = Field(
+        default_factory=dict,
+        description="Administrator overrides for Gym sandbox execution by execution-profile name. "
+        "An unlisted profile inherits sandboxed_gym_default; an omitted profile uses the name default. "
+        "These overrides select execution mode only and do not bypass sandbox capability, credential "
+        "or storage checks. Provider, runtime image and sandbox policy remain deployment settings.",
     )
     sandbox_cluster_capable: bool = Field(
         default=False,
@@ -477,6 +503,10 @@ class EvaluatorConfig(NemoConfig):
         "`jobs.executor_defaults.<backend>.env` as well. This setting is the access control: submitters "
         "choose their job's executor profile, so opting in only some profiles restricts nothing.",
     )
+
+    def sandboxed_gym_for_profile(self, profile: str | None) -> bool:
+        """Resolve administrator policy without changing the shared deployment configuration."""
+        return self.sandboxed_gym_profiles.get(profile or "default", self.sandboxed_gym_default)
 
 
 def get_config() -> EvaluatorConfig:

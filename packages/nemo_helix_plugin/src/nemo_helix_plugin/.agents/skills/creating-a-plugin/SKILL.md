@@ -28,7 +28,7 @@ my-plugin/
 [project]
 name = "nemo-my-plugin"
 version = "0.1.0"
-dependencies = ["nemo-helix-plugin", "nemo-helix"]
+dependencies = ["nemo-helix-plugin"]
 
 [project.entry-points."nemo.services"]
 my-plugin = "nemo_my_plugin.service:MyService"
@@ -72,8 +72,10 @@ Every plugin route needs an authz rule — the `@scope.read`/`.write` scope gate
 
 **Step 4: Install editable**
 
+Install the plugin, plus `nemo-helix[all]` for the `nemo` CLI and platform used in Step 5. Keep `nemo-helix` out of the plugin's runtime dependencies.
+
 ```bash
-uv pip install -e .
+uv pip install -e . "nemo-helix[all]"
 ```
 
 **Step 5: Start and test**
@@ -91,7 +93,12 @@ name = "nemo-my-plugin"
 version = "0.1.0"
 description = "My NeMo Helix plugin."
 requires-python = ">=3.11"
-dependencies = ["nemo-helix-plugin", "nemo-helix", "pydantic>=2.0.0"]
+dependencies = ["nemo-helix-plugin", "pydantic>=2.0.0"]
+
+# Optional: install the `nemo` CLI and platform for local development.
+# A plugin must not depend on `nemo-helix` at runtime.
+[dependency-groups]
+dev = ["nemo-helix[all]"]
 
 [project.entry-points."nemo.services"]
 my-plugin = "nemo_my_plugin.service:MyService"
@@ -281,7 +288,7 @@ discover_entry_points.cache_clear()
 
 - **No `__init__.py`**: The package directory does not need one. Do not add it.
 - **`name` must match entry-point key**: For jobs, `NemoJob.name` is the suffix after the dot, not the full key.
-- **Both `nemo-helix-plugin` AND `nemo-helix` required**: `nemo-helix-plugin` provides the ABCs; `nemo-helix` provides the platform runtime (`get_entity_client`, typed-client providers, services).
+- **`nemo-helix-plugin` at runtime, `nemo-helix[all]` to run it**: the plugin declares only `nemo-helix-plugin` (the ABCs, typed clients, and `get_entity_client`). Running it needs the platform runtime from `nemo-helix[all]` (services, entity-client injection), installed next to the plugin as in Step 4, never in its `dependencies`.
 - **Install with `-e` (editable)**: `uv pip install -e .` — non-editable installs require reinstall on every change.
 - **`discover.cache_clear()` in tests**: Any test that mocks entry-points must call both `discover.cache_clear()` and `discover_entry_points.cache_clear()` to avoid stale caches between tests.
 - **`packages = ["src/nemo_my_plugin"]` in hatchling config**: Without this, the wheel will not include the `nhx` namespace package correctly.

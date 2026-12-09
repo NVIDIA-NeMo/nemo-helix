@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { isPlainObject } from '@nemo/common/src/utils/isPlainObject';
 import type {
   AutomodelJobOutput,
   AutomodelJobsJob,
@@ -26,9 +27,6 @@ export type RlJob = RlJobsJob;
 export type CustomizationJob = AutomodelJobsJob | UnslothJobsJob | RlJobsJob;
 export type CustomizationJobStatusDetails = Record<string, unknown>;
 
-const isObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null;
-
 /**
  * Discriminator values for the RL training union. Orval inlines discriminator
  * literals rather than emitting a const object, so there is no generated enum to
@@ -41,17 +39,17 @@ const RL_TRAINING_TYPES: readonly string[] = [
 ];
 
 export const isAutomodelSpec = (spec: unknown): spec is AutomodelJobOutput =>
-  isObject(spec) && 'parallelism' in spec;
+  isPlainObject(spec) && 'parallelism' in spec;
 
 export const isUnslothSpec = (spec: unknown): spec is UnslothJobOutput =>
-  isObject(spec) && 'hardware' in spec;
+  isPlainObject(spec) && 'hardware' in spec;
 
 const hasRlTraining = (spec: unknown): boolean =>
-  isObject(spec) &&
+  isPlainObject(spec) &&
   !('parallelism' in spec) &&
   !('hardware' in spec) &&
   'training' in spec &&
-  isObject((spec as { training: unknown }).training) &&
+  isPlainObject((spec as { training: unknown }).training) &&
   RL_TRAINING_TYPES.includes((spec as { training: { type?: string } }).training.type ?? '');
 
 export const isRlSpec = (spec: unknown): spec is RlJobOutput => hasRlTraining(spec);

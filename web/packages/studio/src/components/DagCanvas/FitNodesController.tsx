@@ -24,8 +24,8 @@ export const FitNodesController: FC<FitNodesControllerProps> = ({ nodeIds }) => 
     if (fitKey === lastFitKey.current) return;
     const visibleNodes = nodes.filter(({ id }) => nodeIds?.includes(id));
     if (visibleNodes.length !== nodeIds?.length) return;
-    lastFitKey.current = fitKey;
-    requestAnimationFrame(() => {
+    const frame = requestAnimationFrame(() => {
+      lastFitKey.current = fitKey;
       fitView({
         nodes: visibleNodes.map(({ id }) => ({ id })),
         duration: getGraphMotionDuration(),
@@ -34,6 +34,7 @@ export const FitNodesController: FC<FitNodesControllerProps> = ({ nodeIds }) => 
         maxZoom: 1,
       });
     });
+    return () => cancelAnimationFrame(frame);
   }, [fitKey, fitView, nodeIds, nodes]);
 
   return null;

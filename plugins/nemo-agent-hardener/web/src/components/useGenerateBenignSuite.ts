@@ -117,8 +117,12 @@ export const useGenerateBenignSuite = (
   const review = pendingReview(details);
 
   const patch = useJobsUpdateJobAttemptStatusDetails();
-  const respond = (data: Record<string, unknown>) =>
-    job && patch.mutate({ workspace, job: jobName, attempt: job.attempt_id, data });
+  const respond = (data: Record<string, unknown>) => {
+    if (!job?.attempt_id) {
+      return;
+    }
+    patch.mutate({ workspace, job: jobName, attempt: job.attempt_id, data });
+  };
 
   const status = job?.status;
   const terminal = Boolean(status && CJobTerminalStatuses.includes(status));

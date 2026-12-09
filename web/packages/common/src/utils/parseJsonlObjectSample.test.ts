@@ -3,6 +3,7 @@
 
 import {
   buildRowsAndKeysFromJsonlSample,
+  buildRowsAndKeysFromRecords,
   formatJsonlSampleCellValue,
   JSONL_SAMPLE_RAW_LINE_KEY,
   JSONL_SAMPLE_SCALAR_KEY,
@@ -34,6 +35,24 @@ describe('buildRowsAndKeysFromJsonlSample', () => {
   it('preserves invalid JSON line text after filtering blank lines', () => {
     const { rows } = buildRowsAndKeysFromJsonlSample('  not json  \n\n{"ok":true}');
     expect(rows[0].values[JSONL_SAMPLE_RAW_LINE_KEY]).toBe('  not json  ');
+  });
+});
+
+describe('buildRowsAndKeysFromRecords', () => {
+  it('builds rows from parsed records and unions keys in first-seen order', () => {
+    const { rows, columnKeys } = buildRowsAndKeysFromRecords([
+      { name: 'a', size: '1' },
+      { name: 'b', label: 'x' },
+    ]);
+    expect(columnKeys).toEqual(['name', 'size', 'label']);
+    expect(rows.map((row) => row.rowIndex)).toEqual([1, 2]);
+    expect(rows[1].values).toEqual({ name: 'b', label: 'x' });
+  });
+
+  it('wraps non-object records in the synthetic scalar column', () => {
+    const { rows, columnKeys } = buildRowsAndKeysFromRecords([42, null]);
+    expect(columnKeys).toEqual([JSONL_SAMPLE_SCALAR_KEY]);
+    expect(rows.map((row) => row.values[JSONL_SAMPLE_SCALAR_KEY])).toEqual(['42', 'null']);
   });
 });
 

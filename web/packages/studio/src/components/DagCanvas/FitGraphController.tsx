@@ -27,8 +27,8 @@ export const FitGraphController: FC<FitGraphControllerProps> = ({
       return;
     }
     if (graphId === lastFittedGraph.current) return;
-    lastFittedGraph.current = graphId;
-    requestAnimationFrame(() => {
+    const frame = requestAnimationFrame(() => {
+      lastFittedGraph.current = graphId;
       const savedViewport = viewportStorageKey ? readViewport(viewportStorageKey) : null;
       const savedZoom = savedViewport
         ? Math.min(Math.max(savedViewport.zoom, MIN_GRAPH_ZOOM), 2)
@@ -41,6 +41,7 @@ export const FitGraphController: FC<FitGraphControllerProps> = ({
         maxZoom: savedZoom ?? 1,
       });
     });
+    return () => cancelAnimationFrame(frame);
   }, [fitView, graphId, nodes, nodesInitialized, selectedNodeId, viewportStorageKey]);
 
   return null;

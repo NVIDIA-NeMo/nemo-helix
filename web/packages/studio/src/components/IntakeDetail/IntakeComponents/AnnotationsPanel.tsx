@@ -120,9 +120,10 @@ export const AnnotationsPanel: FC<AnnotationsPanelProps> = ({
       sort: AnnotationSortField['-created_at'],
       filter: {
         span_id: spanId,
+        session_id: sessionId,
       },
     }),
-    [spanId]
+    [spanId, sessionId]
   );
 
   const {

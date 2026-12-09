@@ -212,6 +212,17 @@ def _default_config_for_features(features: set[str]) -> str:
     return AUTH_QUICKSTART_CONFIG if "auth" in features else DEFAULT_QUICKSTART_CONFIG
 
 
+def _pin_env(name: str, value: str, source: str) -> None:
+    """Set ``name`` to an explicit e2e setting. An inherited, different value stops the run instead: overriding
+    one of the endpoint and the credential but not the other would send a token to the wrong platform."""
+    inherited = os.environ.get(name)
+    if inherited and inherited != value:
+        raise pytest.UsageError(
+            f"{source} (or its NHX_E2E_ variable) differs from the inherited {name}; unset {name} or pass the same value"
+        )
+    os.environ[name] = value
+
+
 def pytest_configure(config: pytest.Config) -> None:
     """Enable mock inference provider and Platform-Deploy-compatible e2e mode."""
     global _active_platform, _selected_features
@@ -227,17 +238,17 @@ def pytest_configure(config: pytest.Config) -> None:
         _active_platform = "kubernetes"
         if not cluster_url:
             raise pytest.UsageError("When using --kubernetes, set --cluster-url or NHX_E2E_CLUSTER_URL.")
-        os.environ.setdefault("NHX_BASE_URL", cluster_url)
+        _pin_env("NHX_BASE_URL", cluster_url, "--cluster-url")
         os.environ.setdefault("NHX_E2E_INTERNAL_HOST", DEFAULT_KUBERNETES_INTERNAL_HOST)
     elif use_docker:
         _active_platform = "docker"
         if cluster_url:
-            os.environ.setdefault("NHX_BASE_URL", cluster_url)
+            _pin_env("NHX_BASE_URL", cluster_url, "--cluster-url")
         os.environ.setdefault("NHX_E2E_INTERNAL_HOST", DEFAULT_DOCKER_INTERNAL_HOST)
     else:
         _active_platform = "kubernetes" if cluster_url else "subprocess"
         if cluster_url:
-            os.environ.setdefault("NHX_BASE_URL", cluster_url)
+            _pin_env("NHX_BASE_URL", cluster_url, "--cluster-url")
 
     if use_docker or use_kubernetes or cluster_url:
         # Root conftest skips e2e tests unless --run-e2e is set. Selecting an
@@ -246,7 +257,7 @@ def pytest_configure(config: pytest.Config) -> None:
 
     access_token = config.getoption("--access-token", default=None) or os.environ.get("NHX_E2E_ACCESS_TOKEN")
     if access_token:
-        os.environ.setdefault("NHX_ACCESS_TOKEN", access_token)
+        _pin_env("NHX_ACCESS_TOKEN", access_token, "--access-token")
     registry = config.getoption("--registry", default=None) or os.environ.get("NHX_E2E_REGISTRY")
     if registry:
         os.environ.setdefault("NHX_E2E_IMAGE_REGISTRY", registry)

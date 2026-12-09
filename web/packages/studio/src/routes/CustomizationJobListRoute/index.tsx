@@ -11,16 +11,12 @@ import {
   ModelPanel,
   type ModelPanelTab,
 } from '@studio/components/sidePanels/ModelPanels/ModelPanel';
-import { INTAKE_ENABLED, MODEL_DETAILS_ENABLED } from '@studio/constants/environment';
+import { MODEL_DETAILS_ENABLED } from '@studio/constants/environment';
 import { useCustomizationJobForModel } from '@studio/hooks/useCustomizationJobForModel';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
 import { ModelDetailTab } from '@studio/routes/ModelDetailRoute/constants';
-import {
-  getEvaluationResultsRoute,
-  getIntakeTracesRoute,
-  getModelDetailRoute,
-} from '@studio/routes/utils';
+import { getEvaluationResultsRoute, getModelDetailRoute } from '@studio/routes/utils';
 import { type FC, useState } from 'react';
 import { useNavigate } from 'react-router';
 
@@ -97,16 +93,6 @@ export const CustomizationJobListRoute: FC = () => {
             <Flex gap="density-md" align="center">
               {selectedModel && (
                 <CustomizeModelButton model={selectedModel} workspace={workspace} />
-              )}
-              {INTAKE_ENABLED && (
-                <Button
-                  className="flex-1"
-                  kind="secondary"
-                  size="small"
-                  onClick={() => navigate(getIntakeTracesRoute(workspace))}
-                >
-                  View Intake Traces
-                </Button>
               )}
               <Button
                 className="flex-1"

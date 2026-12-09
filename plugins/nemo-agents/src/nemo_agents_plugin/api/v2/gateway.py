@@ -108,8 +108,19 @@ _PLATFORM_INTERNAL_HEADERS = {
     "x-nhx-principal-on-behalf-of",
 }
 
-# Headers we strip before forwarding to the agent process (hop-by-hop + platform-internal + session ID)
-_REQUEST_HEADERS_TO_STRIP = _HOP_BY_HOP_HEADERS | _PLATFORM_INTERNAL_HEADERS | {SESSION_ID_HEADER.lower()}
+# The caller's platform credentials authenticate the call to the gateway only. The agent
+# process must never receive them, or it could act as the caller.
+_CALLER_CREDENTIAL_HEADERS = {
+    "authorization",
+    "cookie",
+    "x-api-key",
+}
+
+# Headers we strip before forwarding to the agent process
+# (hop-by-hop + platform-internal + caller credentials + session ID)
+_REQUEST_HEADERS_TO_STRIP = (
+    _HOP_BY_HOP_HEADERS | _PLATFORM_INTERNAL_HEADERS | _CALLER_CREDENTIAL_HEADERS | {SESSION_ID_HEADER.lower()}
+)
 
 # Headers we strip before forwarding to the client (hop-by-hop + platform-internal)
 _RESPONSE_HEADERS_TO_STRIP = _HOP_BY_HOP_HEADERS | _PLATFORM_INTERNAL_HEADERS

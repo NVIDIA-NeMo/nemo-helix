@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from nemo_agent_hardener_plugin._perms import AgentHardenerManifestPerms
 from nemo_agent_hardener_plugin.agent_resolver import (
     GATEWAY_BACKEND_NAME,
@@ -49,6 +49,7 @@ from nemo_agent_hardener_plugin.api.v2.schemas import (
 )
 from nemo_agent_hardener_plugin.authz import scope
 from nemo_agent_hardener_plugin.cli.client import base_url
+from nemo_agent_hardener_plugin.config import manifest_agent
 from nemo_agent_hardener_plugin.entities import AgentHardenerManifest
 from nemo_agent_hardener_plugin.filesets import (
     UploadedFileset,
@@ -56,10 +57,22 @@ from nemo_agent_hardener_plugin.filesets import (
     download_and_extract_project,
     upload_project_dir,
 )
-from nemo_agent_hardener_plugin.jobs._common import resolve_model_key, victim_image_required
+from nemo_agent_hardener_plugin.jobs._common import (
+    missing_secret_refs,
+    missing_secret_refs_message,
+    model_key_refs,
+    resolve_model_key,
+    victim_image_required,
+)
 from nemo_agent_hardener_plugin.jobs.errors import AgentHardenerRunError
 from nemo_agent_hardener_plugin.jobs.manifest import _apply_agent_port
-from nemo_agent_hardener_plugin.model_config import ModelConfigDefaults, WarGameModels, model_config_defaults
+from nemo_agent_hardener_plugin.model_config import (
+    ModelChoice,
+    ModelConfigDefaults,
+    WarGameModels,
+    model_config_defaults,
+    needs_own_key,
+)
 from nemo_agent_hardener_plugin.model_preflight import validate_choice
 from nemo_agent_hardener_plugin.project_resolver import HERMES_RUNTIME_ENV, build_project_manifest_dict, inspect_project
 from nemo_agent_hardener_plugin.schema_migrations import migrate_schema_manifest
@@ -205,6 +218,11 @@ async def validate_model_config(workspace: str, body: ValidateModelRequest) -> V
         # Falls back to the provisioned agent-hardener key when no Secret is named — the documented meaning of
         # a null `api_key_secret`. Probing with no key at all reported 401 for every model that a run would
         # in fact reach, which made this endpoint (and Studio's "Test connection") reject valid choices.
+        if needs_own_key(ModelChoice(base_url=body.base_url, api_key_secret=body.api_key_secret)):
+            # Never send the workspace's inference key to an endpoint the caller chose.
+            return ValidateModelResponse(
+                ok=False, reason="auth", detail="this endpoint needs its own API key Secret; set api_key_secret."
+            )
         api_key = resolve_model_key(client, body.api_key_secret, workspace=workspace)
         verdict = validate_choice(body.model, body.base_url, api_key)
         return ValidateModelResponse(
@@ -310,6 +328,16 @@ def _secrets_or_422(specs: list[str] | None) -> tuple[list[str] | None, dict[str
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+async def _require_secrets_exist(workspace: str, refs: dict[str, str]) -> None:
+    """422 naming every referenced Secret that does not exist; checks existence only, never reads a value."""
+    if not refs:
+        return
+    async with get_async_nemo_client(as_service="agent-hardener", internal=True, workspace=workspace) as client:
+        missing = await missing_secret_refs(client, refs, workspace)
+    if missing:
+        raise HTTPException(status_code=422, detail=missing_secret_refs_message(missing))
+
+
 def _stored_user_backends(manifest_yaml: str) -> list[dict[str, Any]]:
     """The non-gateway backends in a saved manifest, which refresh must not drop.
 
@@ -326,15 +354,40 @@ def _stored_user_backends(manifest_yaml: str) -> list[dict[str, Any]]:
     return [b for b in entries if isinstance(b, dict) and b.get("name") != GATEWAY_BACKEND_NAME]
 
 
-@router.post("/manifests", response_model=AgentHardenerManifest, status_code=201, tags=["Agent Hardener Manifests"])
+@router.post(
+    "/manifests",
+    response_model=AgentHardenerManifest,
+    status_code=201,
+    responses={
+        200: {"model": AgentHardenerManifest, "description": "Project manifest updated in place (`update_existing`)."}
+    },
+    tags=["Agent Hardener Manifests"],
+)
 @scope.write
 @path_rule(callers=[CallerKind.PRINCIPAL], permissions=[AgentHardenerManifestPerms.WRITE])
 async def create_manifest(
     workspace: str,
     body: ManifestInit,
+    response: Response,
     entity_client: NemoEntitiesClient = Depends(get_entity_client),
 ) -> AgentHardenerManifest:
-    """`init`: resolve the named source into a manifest and persist it by ``name``."""
+    """`init`: resolve the named source into a manifest and persist it by ``name``.
+
+    With ``update_existing``, a project upload on a name that already holds a project manifest updates
+    that manifest in place (200, not 201): a project has no registered agent to `refresh` from, so
+    re-uploading it is how it takes changes. The flag is opt-in so a form that means "create" cannot
+    replace someone's manifest by reusing its name. Any other collision is refused before anything is
+    resolved or uploaded, so a refusal leaves no orphaned scaffold behind.
+    """
+    # Before resolving: a bad reference should not cost a scaffold upload.
+    _, secret_refs = _secrets_or_422(body.secrets)
+    await _require_secrets_exist(workspace, {**secret_refs, **model_key_refs(body.models)})
+    existing = await _find_manifest(entity_client, workspace, body.name)
+    if existing is not None:
+        if body.update_existing and body.source_type == "project" and existing.source_type == "project":
+            response.status_code = 200
+            return await _update_project_manifest(entity_client, workspace, body, existing)
+        raise HTTPException(status_code=409, detail=_name_taken_detail(existing, body.source_type, workspace))
     manifest = (
         await _build_project_manifest(workspace, body)
         if body.source_type == "project"
@@ -349,6 +402,94 @@ async def create_manifest(
     except Exception as exc:
         logger.exception("Failed to persist agent-hardener manifest '%s'", sanitize_for_log(body.name))
         raise HTTPException(status_code=500, detail="Failed to create agent-hardener manifest.") from exc
+
+
+async def _find_manifest(entity_client: NemoEntitiesClient, workspace: str, name: str) -> AgentHardenerManifest | None:
+    """The manifest saved under *name*, or None when there is none."""
+    try:
+        return await entity_client.get(AgentHardenerManifest, name=name, workspace=workspace)
+    except NemoEntityNotFoundError:
+        return None
+
+
+def _name_taken_detail(existing: AgentHardenerManifest, source_type: str, workspace: str) -> str:
+    """Why `init` will not reuse *existing*'s name, and what to run instead."""
+    taken = f"Manifest '{existing.name}' already exists in workspace '{workspace}'"
+    if source_type == "agent" and existing.source_type == "agent":
+        return (
+            f"{taken} for agent '{existing.agent}'. Run `refresh` on it to take the agent's latest changes, "
+            "or choose another name."
+        )
+    if source_type == "project" and existing.source_type == "project":
+        return f"{taken}. Choose another name, or set update_existing to read this upload into it."
+    origin = f"agent '{existing.agent}'" if existing.source_type == "agent" else "an uploaded project"
+    return f"{taken} and was created from {origin}; choose another name, or delete it first."
+
+
+async def _update_project_manifest(
+    entity_client: NemoEntitiesClient, workspace: str, body: ManifestInit, existing: AgentHardenerManifest
+) -> AgentHardenerManifest:
+    """Re-inspect a re-uploaded project into the manifest already saved under its name.
+
+    Same derivation as create (see :func:`_build_project_manifest` for what is kept). The run-time
+    choices that never came from the project — defenders, intensity, rounds and the cached benign
+    suite — are kept as they are. The victim image is cleared: it was built from the previous upload,
+    so running it would measure code that is no longer the project's.
+    """
+    rebuilt = await _build_project_manifest(workspace, body, stored=existing)
+    updated = existing.model_copy(
+        update={field: getattr(rebuilt, field) for field in _PROJECT_BUILD_FIELDS} | {"victim_image": ""}
+    )
+    # The only write: everything above can fail and leave the saved manifest exactly as it was.
+    try:
+        return await entity_client.update(updated)
+    except NemoEntityConflictError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Manifest '{body.name}' was modified concurrently; this upload was not saved. Run init again.",
+        ) from exc
+    except Exception as exc:
+        logger.exception("Failed to update agent-hardener manifest '%s'", sanitize_for_log(body.name))
+        raise HTTPException(
+            status_code=500, detail=f"Failed to update manifest '{body.name}'; the saved manifest is unchanged."
+        ) from exc
+
+
+# What `_build_project_manifest` decides; everything else on a stored manifest survives a re-init.
+_PROJECT_BUILD_FIELDS = (
+    "project_fileset",
+    "manifest_yaml",
+    "dockerfile",
+    "binaries",
+    "port",
+    "secrets",
+    "secret_refs",
+    "egress",
+    "env",
+    "warnings",
+    "models",
+)
+
+
+def _stored_agent_block(stored: AgentHardenerManifest) -> dict[str, Any]:
+    """The ``agent`` mapping of the manifest a re-init updates.
+
+    Unparseable YAML is a 409, not ``{}``: a re-init keeps the operator's start command, harness and Relay
+    confirmation from this block, and an empty one would drop them without a word.
+    """
+    try:
+        return manifest_agent(stored.manifest_yaml)
+    except yaml.YAMLError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Manifest {stored.name!r} cannot be updated: its saved YAML is unreadable ({exc}). "
+            "Pass another name to save the project as a new manifest.",
+        ) from exc
+
+
+def _merged(kept: list[str], derived: list[str]) -> list[str]:
+    """*kept* followed by whatever *derived* adds, in order and without repeats."""
+    return list(dict.fromkeys([*kept, *derived]))
 
 
 async def _get_manifest_or_404(entity_client: NemoEntitiesClient, workspace: str, name: str) -> AgentHardenerManifest:
@@ -445,23 +586,39 @@ async def _build_agent_manifest(workspace: str, body: ManifestInit) -> AgentHard
     return manifest
 
 
-async def _build_project_manifest(workspace: str, body: ManifestInit) -> AgentHardenerManifest:
+async def _build_project_manifest(
+    workspace: str, body: ManifestInit, *, stored: AgentHardenerManifest | None = None
+) -> AgentHardenerManifest:
     """Build a manifest from an uploaded project bundle, deriving everything the project states.
 
     The bundle is already a fileset, so unlike the agent path there is nothing to materialize and
     nothing to freeze — the upload *is* the frozen target. Caller-supplied values win over derived
     ones: they were asked for precisely because the project could not state them.
+
+    *stored* is the manifest a re-init replaces. The Dockerfile and port are derived again, falling back
+    to the stored value only where the project is silent. The start command and binaries keep the stored
+    value unless *body* sets them, since they may be the operator's correction of what the project states.
+    What the operator chose (egress, secrets, env, backends, models, harness, the Relay confirmation) is
+    kept unless *body* sets it; egress and secrets also take any new entries the project now declares, so
+    a requirement it added is not dropped.
     """
-    backends = _backends_or_422(body.backends)
+    stored_agent = _stored_agent_block(stored) if stored else {}
+    if stored is None or body.backends is not None:
+        backends = _backends_or_422(body.backends)
+    else:
+        backends = _stored_user_backends(stored.manifest_yaml)
     secret_names, secret_refs = _secrets_or_422(body.secrets)
+    if stored is not None and body.secrets is None:
+        secret_refs = dict(stored.secret_refs)
+    operator_env = body.env if body.env is not None or stored is None else stored.env
     client = get_nemo_client(as_service="agent-hardener", internal=True)
 
     def _inspect() -> dict[str, Any]:
         with tempfile.TemporaryDirectory() as tmp:
             return inspect_project(
                 download_and_extract_project(client, body.project_fileset or "", Path(tmp)),
-                dockerfile=body.dockerfile or None,
-                env_overrides=body.env,
+                dockerfile=body.dockerfile or (stored.dockerfile if stored else None) or None,
+                env_overrides=operator_env,
             )
 
     try:
@@ -469,8 +626,23 @@ async def _build_project_manifest(workspace: str, body: ManifestInit) -> AgentHa
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=f"Could not read the project bundle: {exc}") from exc
 
-    start_command = body.start_command or derived.get("start_command", "")
-    binaries = body.binaries or derived.get("binaries") or []
+    # On a re-init the saved value wins over the project's: it may be the operator's correction of what the
+    # project states (an absolute start command, an interpreter installed elsewhere), and a re-init without
+    # the flag must not silently undo it. The CLI says when the project now states something different.
+    start_command = body.start_command or stored_agent.get("start_command") or derived.get("start_command") or ""
+    binaries = body.binaries or (stored.binaries if stored else []) or derived.get("binaries") or []
+    if secret_names is not None:
+        secrets = secret_names
+    elif stored is not None:
+        secrets = _merged(stored.secrets, derived.get("secrets", []))
+    else:
+        secrets = derived.get("secrets", [])
+    if body.egress is not None:
+        egress = body.egress
+    elif stored is not None:
+        egress = _merged(stored.egress, derived.get("egress", []))
+    else:
+        egress = derived.get("egress", [])
     missing = [
         field
         for field, value in (
@@ -490,8 +662,11 @@ async def _build_project_manifest(workspace: str, body: ManifestInit) -> AgentHa
         )
 
     runtime_env = derived.get("env", {})
-    if body.env:
-        runtime_env = {**{key: value for key, value in runtime_env.items() if key in HERMES_RUNTIME_ENV}, **body.env}
+    if operator_env:
+        runtime_env = {
+            **{key: value for key, value in runtime_env.items() if key in HERMES_RUNTIME_ENV},
+            **operator_env,
+        }
 
     manifest_dict = build_project_manifest_dict(
         agent_name=body.name,
@@ -499,12 +674,15 @@ async def _build_project_manifest(workspace: str, body: ManifestInit) -> AgentHa
         dockerfile=derived["dockerfile"],
         start_command=start_command,
         binaries=list(binaries),
-        port=body.port or derived.get("port", 8000),
-        secrets=secret_names if secret_names is not None else derived.get("secrets", []),
-        egress=body.egress if body.egress is not None else derived.get("egress", []),
+        # The project's own port, else the saved one on a re-init, else the default.
+        port=body.port
+        or derived.get("declared_port")
+        or (stored.port if stored else None)
+        or derived.get("port", 8000),
+        secrets=secrets,
+        egress=egress,
         backends=backends,
-        harness=body.harness,
-        relay_integration_confirmed=body.relay_integration_confirmed,
+        harness=body.harness or stored_agent.get("harness"),
         env=runtime_env,
     )
     manifest = AgentHardenerManifest.from_project_upload(
@@ -517,9 +695,9 @@ async def _build_project_manifest(workspace: str, body: ManifestInit) -> AgentHa
         port=manifest_dict["agent"]["port"],
         secrets=manifest_dict["agent"]["secrets"],
         egress=manifest_dict["agent"].get("egress", []),
-        env=body.env or {},
+        env=operator_env or {},
         warnings=derived.get("warnings", []),
-        models=body.models or WarGameModels(),
+        models=body.models or (stored.models if stored else None) or WarGameModels(),
         secret_refs=secret_refs,
     )
     manifest.manifest_yaml = _yaml_with_agent_settings(manifest.manifest_yaml, manifest)
@@ -542,6 +720,7 @@ async def update_manifest(
     `POST /manifests/{name}/refresh` to re-resolve the one it already targets.
     """
     existing = (await _get_manifest_or_404(entity_client, workspace, name)).model_copy(deep=True)
+    await _require_secrets_exist(workspace, model_key_refs(body.models))
     existing = await run_in_threadpool(
         migrate_schema_manifest,
         existing,
@@ -595,6 +774,11 @@ async def refresh_manifest(
     the cached benign suite. Only the scaffold and its rendered manifest are rebuilt.
     """
     existing = await _get_manifest_or_404(entity_client, workspace, name)
+    if existing.source_type == "project":
+        raise HTTPException(
+            status_code=422,
+            detail="Project manifests are updated by re-running `init --project-dir <dir>` with the same name.",
+        )
     if not existing.agent:
         raise HTTPException(
             status_code=422,

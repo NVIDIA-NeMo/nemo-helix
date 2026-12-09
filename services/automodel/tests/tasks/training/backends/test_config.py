@@ -11,6 +11,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from nhx.automodel.entities.values import FusedAdamOptions
 from nhx.automodel.tasks.training.backends.config import (
     _build_base_model,
     _build_integrations,
@@ -885,6 +886,26 @@ def test_full_weight_kd_student_keeps_fp32_weights(
     _keep_full_weight_kd_student_in_fp32(cfg, config)
 
     assert cfg["model"]["torch_dtype"] == expected
+
+
+def test_fused_adam_options_reach_the_optimizer(tmp_path: Path) -> None:
+    config = _lora_step_config()
+    config.optimizer.optimizer_name = "FusedAdam"
+    config.optimizer.fused_adam = FusedAdamOptions(master_weights=True, store_param_remainders=True, adam_w_mode=False)
+
+    optimizer = _compile_causal_lm(config, tmp_path)["optimizer"]
+
+    assert optimizer["_target_"].endswith("FusedAdam")
+    assert optimizer["master_weights"] is True
+    assert optimizer["store_param_remainders"] is True
+    assert optimizer["adam_w_mode"] is False
+    assert optimizer["lr"] == config.optimizer.learning_rate
+
+
+def test_optimizer_without_fused_adam_options_adds_no_extra_arguments(tmp_path: Path) -> None:
+    optimizer = _compile_causal_lm(_lora_step_config(), tmp_path)["optimizer"]
+
+    assert set(optimizer) == {"_target_", "lr", "weight_decay", "betas", "eps"}
 
 
 def test_compile_prepares_training_for_pause_and_resume(tmp_path: Path) -> None:

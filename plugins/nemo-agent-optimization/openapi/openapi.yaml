@@ -1088,18 +1088,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -1199,18 +1204,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data

@@ -236,11 +236,17 @@ nemo-helix:
       - studio
     env:
       NHX_AUTH_TOKEN_SIGNING__PRIVATE_KEY_FILE: "/etc/nhx/workload-token/private-key.pem"
+      NHX_AUTH_OIDC__INTROSPECTION_CLIENT_ID:
+        valueFrom:
+          secretKeyRef:
+            name: *zitadelSeedStateSecretName
+            key: introspection_client_id
+            optional: true
       NHX_AUTH_OIDC_INTROSPECTION_CLIENT_SECRET:
         valueFrom:
           secretKeyRef:
             name: *zitadelSeedStateSecretName
-            key: nemo_client_secret
+            key: introspection_client_secret
             optional: true
       NHX_OIDC_CLIENT_SECRET:
         valueFrom:
@@ -369,7 +375,13 @@ nemo-helix:
           authorization_endpoint: '{{ include "nemo-helix-zitadel.publicGatewayUrl" . }}/oauth/v2/authorize'
           token_endpoint: '{{ include "nemo-helix-zitadel.publicGatewayUrl" . }}/oauth/v2/token'
           device_authorization_endpoint: '{{ include "nemo-helix-zitadel.publicGatewayUrl" . }}/oauth/v2/device_authorization'
-          default_scopes: "openid email profile offline_access groups urn:zitadel:iam:org:project:id:__ZITADEL_PROJECT_ID__:aud"
+          scope_prefix: "urn:zitadel:iam:org:project:role:/"
+          default_scopes: >-
+            openid email profile offline_access groups
+            urn:zitadel:iam:org:project:id:__ZITADEL_PROJECT_ID__:aud
+            urn:zitadel:iam:org:project:id:__ZITADEL_INTROSPECTION_PROJECT_ID__:aud
+            urn:zitadel:iam:org:project:role:/platform:read
+            urn:zitadel:iam:org:project:role:/platform:write
         server_sessions:
           encryption_key_env_var: NHX_AUTH_SESSION_ENCRYPTION_KEY
         confidential_client:
@@ -378,11 +390,16 @@ nemo-helix:
           login_redirect_uri: '{{ include "nemo-helix-zitadel.publicGatewayUrl" . }}/apis/auth/v2/login/callback'
           authorization_endpoint: '{{ include "nemo-helix-zitadel.publicGatewayUrl" . }}/oauth/v2/authorize'
           token_endpoint: '{{ include "nemo-helix-zitadel.serviceUrl" (dict "root" . "serviceName" "nemo-helix-envoy" "namespace" .Values.envoyProxy.serviceNamespace "scheme" "https" "port" 8080) }}/oauth/v2/token'
-          default_scopes: "openid email profile offline_access groups urn:zitadel:iam:org:project:id:__ZITADEL_PROJECT_ID__:aud"
+          scope_prefix: "urn:zitadel:iam:org:project:role:/"
+          default_scopes: >-
+            openid email profile offline_access groups
+            urn:zitadel:iam:org:project:id:__ZITADEL_PROJECT_ID__:aud
+            urn:zitadel:iam:org:project:id:__ZITADEL_INTROSPECTION_PROJECT_ID__:aud
+            urn:zitadel:iam:org:project:role:/platform:read
+            urn:zitadel:iam:org:project:role:/platform:write
         jwks_uri: '{{ include "nemo-helix-zitadel.serviceUrl" (dict "root" . "serviceName" "nemo-helix-envoy" "namespace" .Values.envoyProxy.serviceNamespace "scheme" "https" "port" 8080) }}/oauth/v2/keys'
         introspect_opaque_tokens: true
         introspection_endpoint: '{{ include "nemo-helix-zitadel.serviceUrl" (dict "root" . "serviceName" "nemo-helix-envoy" "namespace" .Values.envoyProxy.serviceNamespace "scheme" "https" "port" 8080) }}/oauth/v2/introspect'
-        introspection_client_id: "__ZITADEL_INTROSPECTION_CLIENT_ID__"
         introspection_client_secret_env_var: "NHX_AUTH_OIDC_INTROSPECTION_CLIENT_SECRET"
         resolve_opaque_tokens_via_userinfo: false
         userinfo_endpoint: '{{ include "nemo-helix-zitadel.publicGatewayUrl" . }}/oidc/v1/userinfo'

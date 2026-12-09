@@ -35,9 +35,9 @@ platform:
   sandbox_api_key_secret:
   # Key inside sandbox_api_key_secret that stores the OpenSandbox API key. | default: 'api-key'
   sandbox_api_key_secret_key: api-key
-  # Docker registry for NeMo Helix images (e.g., 'nvcr.io/nvidia/nemo-helix'). | default: 'my-registry'
+  # Docker registry for NeMo Helix images (e.g., 'nvcr.io/nvidia/nemo-helix'). Published wheels default to their release's registry; source checkouts default to 'my-registry'. | default: 'my-registry'
   image_registry: my-registry
-  # Default tag for NeMo Helix images. | default: 'local'
+  # Default tag for NeMo Helix images. Published wheels default to their release's tag; source checkouts default to 'local'. | default: 'local'
   image_tag: local
   # Shared Docker configuration for services using Docker backends.
   docker:
@@ -121,6 +121,8 @@ auth:
     additional_audiences: []
     # JWT claim containing the principal email (maps to X-NHX-Principal-Email). Set explicitly for your IdP. | default: 'email'
     email_claim: email
+    # Trust the email claim (principal email and role-binding alias) only when the token also carries `email_verified: true`. Otherwise the email is dropped; a token whose `subject_claim` is the email is rejected. Set to false only if the IdP guarantees verified, immutable emails but does not emit `email_verified`. | default: True
+    require_verified_email: true
     # JWT claim containing user groups. Supports 'groups' (standard) and 'cognito:groups' (AWS Cognito). | default: 'groups'
     groups_claim: groups
     # JWT claim to use as principal ID (maps to X-NHX-Principal-Id). Set explicitly for your IdP. | default: 'sub'
@@ -205,6 +207,10 @@ entities:
     connections_limit: 10
     # Connection timeout in seconds. For PostgreSQL (asyncpg) and SQLite, how long to wait when connecting or acquiring a lock. | default: 30
     connect_timeout_seconds: 30
+    # Test each pooled connection with a round trip before handing it out. Costs about three database round trips per checkout; leave off unless connections are dropped without the pool noticing. With it off, the first query on a connection the server closed fails once and the pool replaces it. | default: False
+    pool_pre_ping: false
+    # Close and replace pooled PostgreSQL connections this many seconds after they were opened. Keep it below the idle timeout of any proxy or load balancer in front of the database, so a connection the proxy has dropped is never reused. 0 disables recycling. | default: 300
+    pool_recycle_seconds: 300
     # Enable SQLAlchemy echo for the database connection | default: False
     echo: false
   # Interval in seconds to run the workspace cleanup routine. | default: 10
@@ -217,6 +223,12 @@ entities:
   principal_bindings_cache_ttl_sec: 60.0
   # Max distinct principal keys in the role-binding cache before LRU eviction (NHX_ENTITIES_PRINCIPAL_BINDINGS_CACHE_MAX_SIZE). | default: 256
   principal_bindings_cache_max_size: 256
+  # Enable in-process caching of resolved (issuer, subject) account identities, so each authorization does not query the database. Only active identities are cached. A deactivated account stays authorized on a given replica for up to the TTL. Set via NHX_ENTITIES_ACCOUNT_IDENTITY_CACHE_ENABLED. | default: True
+  account_identity_cache_enabled: true
+  # TTL in seconds for cached account identities, at most 60 so a deactivated identity cannot stay cached for long (NHX_ENTITIES_ACCOUNT_IDENTITY_CACHE_TTL_SEC). | default: 30.0
+  account_identity_cache_ttl_sec: 30.0
+  # Max distinct (issuer, subject) pairs in the account identity cache before LRU eviction (NHX_ENTITIES_ACCOUNT_IDENTITY_CACHE_MAX_SIZE). | default: 4096
+  account_identity_cache_max_size: 4096
 ```
 
 ### `files`
@@ -511,6 +523,8 @@ jobs:
       graceful_shutdown_timeout_seconds: 10
   # Interval in seconds for the job reconciler to run | default: 2
   reconcile_interval_seconds: 2
+  # Minimum seconds between reconciler housekeeping scans (unstarted-rerun recovery and delegation grant sweep). Set to 0 to run on every reconcile tick. | default: 30
+  housekeeping_interval_seconds: 30
   # Interval in seconds for the job scheduler to run | default: 5
   schedule_interval_seconds: 5
   # Default maximum number of jobs a single user may have admitted concurrently. | default: 50
@@ -985,6 +999,8 @@ studio:
   static_files_path:
   # Base URL of the platform. This is used by the Studio UI to make API calls. | default: ''
   platform_base_url: ''
+  # OIDC client ID for Studio. Defaults to the public profile if configured, then the confidential profile.
+  oidc_client_id:
   # Enable Studio UI browser telemetry export. | default: False
   telemetry_enabled: false
   # Model Studio preselects when a registered agent config uses ${NEMO_DEFAULT_MODEL}, as a `workspace/name` model reference. Defaults to the NEMO_DEFAULT_MODEL environment variable.

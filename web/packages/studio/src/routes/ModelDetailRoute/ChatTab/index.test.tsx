@@ -58,21 +58,15 @@ describe('ChatTab', () => {
     expect(screen.getByRole('listitem')).toHaveTextContent('ws/my-model my-adapter locked');
   });
 
-  it('offers to deploy a model that is not deployed instead of the playground', () => {
-    mockAvailability({ modelChatStatus: 'disabled' });
-    render(<ChatTab model={model} adapter={null} />);
+  it.each(['disabled', 'pending'] as const)(
+    'keeps the playground mounted while chat is %s',
+    (modelChatStatus) => {
+      mockAvailability({ modelChatStatus });
+      render(<ChatTab model={model} adapter={null} />);
 
-    expect(screen.getByText('Chat Unavailable')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Deploy this model' })).toBeInTheDocument();
-    expect(screen.queryByRole('listitem')).not.toBeInTheDocument();
-  });
-
-  it('says a deployment is on its way while it starts', () => {
-    mockAvailability({ modelChatStatus: 'pending' });
-    render(<ChatTab model={model} adapter={null} />);
-
-    expect(screen.getByText('Model Deployment in Progress')).toBeInTheDocument();
-  });
+      expect(screen.getByRole('listitem')).toHaveTextContent('ws/my-model locked');
+    }
+  );
 
   it('offers to deploy the base model while an adapter is not served', () => {
     mockAvailability({ isAdapterUnserved: true });

@@ -24,7 +24,7 @@ from nhx.common.platform_endpoint import (
 )
 
 from .token_claims import TokenClaims
-from .token_resolver import ResolvedBearerToken
+from .token_resolver import ResolvedBearerToken, ResolvedTokenKind
 
 logger = logging.getLogger(__name__)
 ACCESS_KEY_LIFECYCLE_CIRCUIT_FAILURE_THRESHOLD = 3
@@ -168,5 +168,5 @@ class AccessKeyLifecycleAuthenticator:
                     **({"email": result.email} if result.email is not None else {}),
                 },
             ),
-            token_kind="access_key",
+            token_kind=ResolvedTokenKind.ACCESS_KEY,
         )

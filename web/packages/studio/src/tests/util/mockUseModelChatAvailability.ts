@@ -9,9 +9,10 @@ interface MockUseModelChatAvailabilityOptions {
   isChatAvailable?: boolean;
   isLoading?: boolean;
   isAdapterUnserved?: boolean;
+  unavailableReason?: string;
 }
 
-const defaults: Required<MockUseModelChatAvailabilityOptions> = {
+const defaults: Required<Omit<MockUseModelChatAvailabilityOptions, 'unavailableReason'>> = {
   modelChatStatus: 'enabled',
   isChatAvailable: true,
   isLoading: false,
@@ -21,6 +22,7 @@ const defaults: Required<MockUseModelChatAvailabilityOptions> = {
 export const mockUseModelChatAvailability = (overrides?: MockUseModelChatAvailabilityOptions) => {
   vi.spyOn(useModelChatAvailabilityModule, 'useModelChatAvailability').mockReturnValue({
     ...defaults,
+    unavailableReason: undefined,
     ...overrides,
   });
 };

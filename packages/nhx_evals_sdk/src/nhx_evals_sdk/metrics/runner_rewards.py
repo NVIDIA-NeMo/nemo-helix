@@ -88,7 +88,7 @@ class GymRewardMetric(MetricBase):
 
     async def compute_scores(self, input: MetricInput) -> MetricResult:
         reward = input.candidate.metadata.get("reward")
-        value = float(reward) if reward is not None else None
+        value = float(reward) if reward is not None else float("nan")
         outputs = [MetricOutput(name=self.output_name, value=value)]
         components = input.candidate.metadata.get(GYM_REWARD_COMPONENTS_KEY)
         if isinstance(components, Mapping):

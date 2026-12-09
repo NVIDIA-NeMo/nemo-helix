@@ -28,7 +28,6 @@ from nemo_anonymizer_plugin.app import gliner_detector
 from nemo_anonymizer_plugin.app.input import AnonymizerInputSpec
 from nemo_anonymizer_plugin.app.model_configs import SelectedModelsOverrides
 from nemo_anonymizer_plugin.app.task_config import AnonymizerRequest, AnonymizerStepConfig
-from nemo_anonymizer_plugin.jobs import run as run_module
 from nemo_anonymizer_plugin.jobs.run import RunJob
 from nemo_anonymizer_plugin.sdk.job_results import AnonymizerJobResults
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
@@ -190,7 +189,7 @@ async def test_run_serialized_step_config_can_be_revalidated(
     )
     monkeypatch.setattr(RunJob, "_validate_anonymizer_config", classmethod(lambda cls, config: None))
     monkeypatch.setattr(context_module, "make_model_provider_registry", AsyncMock(return_value=None))
-    monkeypatch.setattr(run_module, "run_step_config", lambda *args, **kwargs: 0)
+    monkeypatch.setattr(task_run_module, "run_step_config", lambda *args, **kwargs: 0)
 
     step_config = await _to_run_spec(request, async_sdk=_make_async_sdk())
 

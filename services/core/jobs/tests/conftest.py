@@ -528,11 +528,11 @@ def backend_registry(mock_nemo_client, job_config_with_many_profiles) -> Backend
         # subprocess profile and the cpu→subprocess translation in the Jobs
         # API fires consistently with production deployments).
         backends={
-            BackendKey("cpu", "docker"): MockDockerCPUJobBackend,
-            BackendKey("gpu", "docker"): MockDockerGPUJobBackend,
-            BackendKey("cpu", "kubernetes_job"): MockKubernetesCPUJobBackend,
-            BackendKey("gpu", "kubernetes_job"): MockKubernetesGPUJobBackend,
-            BackendKey("subprocess", "subprocess"): SubprocessJobBackend,
+            BackendKey("cpu", "docker"): lambda: MockDockerCPUJobBackend,
+            BackendKey("gpu", "docker"): lambda: MockDockerGPUJobBackend,
+            BackendKey("cpu", "kubernetes_job"): lambda: MockKubernetesCPUJobBackend,
+            BackendKey("gpu", "kubernetes_job"): lambda: MockKubernetesGPUJobBackend,
+            BackendKey("subprocess", "subprocess"): lambda: SubprocessJobBackend,
         },
     )
 

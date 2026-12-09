@@ -191,6 +191,42 @@ To prepare a taskset without submitting a run:
    - Submit rejects the run if any task's image isn't built yet.
    - To keep the source dataset's name in the Experiment leaderboard, add `--experiment` and `--intake-dataset`. See [Label the dataset](#label-the-dataset).
 
+### Follow a taskset's image builds from your own client
+
+`tasksets build-images` requests one build per task, through
+`POST /apis/evals/v2/workspaces/{workspace}/tasks/{name}/revisions/{digest}/image-builds`. A client that
+requests builds itself can follow every member of a pinned taskset in one request per page:
+
+```bash
+curl "${NHX_BASE_URL:-http://localhost:8080}/apis/evals/v2/workspaces/$WS/tasksets/<name>/revisions/<digest>/image-builds?page_size=500"
+```
+
+Each row is one member, in the taskset's order:
+
+```json
+{
+  "data": [
+    {"task": "default/anko-default-function-arguments", "revision": "3f9c…",
+     "build": {"id": "2", "status": "failed", "error": "…"}, "unavailable": null},
+    {"task": "default/geo-shapeindex-serialization", "revision": "8d1e…",
+     "build": null, "unavailable": null}
+  ],
+  "pagination": {"page": 1, "page_size": 500, "current_page_size": 2, "total_pages": 1, "total_results": 2}
+}
+```
+
+- `build` is the member's newest build for the deployment's default platform, the one submit takes; submit
+  reads it again when it runs. When every row's build is `ready`, a submit that follows finds every task's
+  images built, unless a build has since been deleted or replaced by a newer attempt. Submit's other checks, such as the sandbox
+  profile's resource limits, still apply. With `unavailable` null, `build: null` means the member
+  has no build.
+- A newer attempt, such as a rebuild someone else requested, replaces the row's build, so a `ready`
+  member can go back to `pending`. A row with `unavailable` null that showed a build and now shows `null`
+  or an older attempt means that build was deleted.
+- `unavailable` is `forbidden` when you may not read image builds in the member's workspace, and
+  `missing` when the member's task or task revision no longer exists. Neither fails the request.
+- Pages hold up to 1000 rows. The typed client's method is `list_taskset_image_builds`.
+
 ### Submit and track with the Python SDK
 
 Use `Evaluator.taskset_runs` for Kubernetes execution, rather than the local
@@ -353,6 +389,7 @@ Save as `openhands-run.json`:
 - `max_retries: 1`: a trial that errors, such as a failed agent install, reruns once in a new sandbox. Agent or verifier timeouts, auth errors and unknown models aren't retried.
 - `execution` is required. `{}` uses the deployment's defaults.
 - The task source on the command line supplies `spec.tasks`.
+- To give the agent MCP servers for this run, add `mcp_servers` to `source`. An agent that supports skills, which openhands doesn't, also takes `skills` there; see [Give an agent MCP servers and skills](/documentation/evaluate-models/agent-eval/harbor-runner#give-an-agent-mcp-servers-and-skills).
 
 <Note>
 

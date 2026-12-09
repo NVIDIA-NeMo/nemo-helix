@@ -193,7 +193,7 @@ variable "CAUSAL_CONV1D_VERSION" {
 # Keep in sync with the magi_attention rev in Automodel's [tool.uv.sources]
 # (AUTOMODEL_COMMIT in docker/automodel/Dockerfile.nhx-automodel-base).
 variable "MAGI_ATTENTION_COMMIT" {
-  default = "d7ea8afd44c790b65fab68a04a6a0fdd5adbf182"
+  default = "2ed6ff5e2b0807325eff82e29617d7c57c662353"
 }
 
 # nvidia-nvshmem-cu13 that magi-attention-wheel builds against and nhx-automodel-base ships; the
@@ -692,6 +692,13 @@ target "nhx-studio-ui" {
   cache-from = maybe_registry_cache_from("nhx-studio-ui")
 }
 
+target "nhx-plugin-ui" {
+  inherits   = ["nhx-studio-ui"]
+  target     = "plugin-artifacts"
+  cache-to   = maybe_registry_cache_to("nhx-plugin-ui")
+  cache-from = maybe_registry_cache_from("nhx-plugin-ui")
+}
+
 target "nhx-gpu-base" {
   target     = "nhx-gpu-base"
   context    = "."
@@ -760,6 +767,7 @@ target "nhx-api-docker" {
     nhx-workspace             = "target:nhx-workspace"
     nhx-jobs-launcher         = "target:nhx-jobs-launcher"
     nhx-studio-ui             = "target:nhx-studio-ui"
+    nhx-plugin-ui             = "target:nhx-plugin-ui"
     policy-wasm-artifacts     = "target:root-policy-wasm-artifacts"
     root-busybox              = "target:root-busybox"
     fastembed-cache           = FASTEMBED_CACHE_CONTEXT
@@ -788,6 +796,7 @@ target "nhx-agents-deepagents-e2e-docker" {
     nhx-workspace             = "target:nhx-workspace"
     nhx-jobs-launcher         = "target:nhx-jobs-launcher"
     nhx-studio-ui             = "target:nhx-studio-ui"
+    nhx-plugin-ui             = "target:nhx-plugin-ui"
     policy-wasm-artifacts     = "target:root-policy-wasm-artifacts"
     root-busybox              = "target:root-busybox"
     fastembed-cache           = FASTEMBED_CACHE_CONTEXT
@@ -1115,16 +1124,15 @@ target "nhx-kaniko-smoke-test" {
   platforms  = get_platforms()
 }
 
-# The self-contained agent installer an agent layer's build mounts (nemo-evals agent layers).
+# The self-contained agent installer an agent layer's build mounts (nemo-evals agent layers). No nhx-python-base
+# context: a target's platforms follow `*.platform` overrides, and every variant must build an installer per platform.
 target "nhx-agent-installer-docker" {
   target     = "runtime"
   context    = "."
   dockerfile = "docker/Dockerfile.nhx-agent-installer"
-  contexts = {
-    nhx-python-base = "target:nhx-python-base"
-  }
   args = {
     NHX_COLLECT_SOURCES = NHX_COLLECT_SOURCES
+    NHX_PYTHON_IMAGE    = NHX_PYTHON_IMAGE
   }
   cache-to   = maybe_registry_cache_to("nhx-agent-installer")
   cache-from = maybe_registry_cache_from("nhx-agent-installer")
@@ -1137,11 +1145,9 @@ target "nhx-agent-installer-smoke-test" {
   target     = "smoke-test"
   context    = "."
   dockerfile = "docker/Dockerfile.nhx-agent-installer"
-  contexts = {
-    nhx-python-base = "target:nhx-python-base"
-  }
   args = {
     NHX_COLLECT_SOURCES = NHX_COLLECT_SOURCES
+    NHX_PYTHON_IMAGE    = NHX_PYTHON_IMAGE
   }
   cache-from = maybe_registry_cache_from("nhx-agent-installer")
   output     = ["type=cacheonly"]
@@ -1341,11 +1347,25 @@ target "root-golang-artifacts" {
   platforms  = get_platforms()
 }
 
+# Seconds for the policy WASM build's OPA download, per attempt and with retries; empty keeps the script's 30 and 45.
+# Raise them on a slow link: OPA_DOWNLOAD_MAX_TIME=180 OPA_DOWNLOAD_RETRY_MAX_TIME=240 make docker-load ...
+variable "OPA_DOWNLOAD_MAX_TIME" {
+  default = ""
+}
+
+variable "OPA_DOWNLOAD_RETRY_MAX_TIME" {
+  default = ""
+}
+
 # Auth policy WASM bundle (built from Rego during container build; multi-arch).
 target "root-policy-wasm-artifacts" {
   target     = "root-policy-wasm-artifacts"
   context    = "."
   dockerfile = "docker/base/Dockerfile.policy-wasm"
+  args = {
+    OPA_DOWNLOAD_MAX_TIME       = OPA_DOWNLOAD_MAX_TIME
+    OPA_DOWNLOAD_RETRY_MAX_TIME = OPA_DOWNLOAD_RETRY_MAX_TIME
+  }
   platforms  = get_platforms()
 }
 

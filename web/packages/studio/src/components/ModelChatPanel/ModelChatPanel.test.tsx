@@ -8,6 +8,7 @@ import {
   CHAT_INFERENCE_PARAM_METADATA,
 } from '@studio/components/chat/params';
 import { ModelChatPanel } from '@studio/components/ModelChatPanel';
+import { mockUseModelChatAvailability } from '@studio/tests/util/mockUseModelChatAvailability';
 import { TestProviders } from '@studio/tests/util/TestProviders';
 import { act, render } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
@@ -155,6 +156,23 @@ describe('ModelChatPanel — URN routing', () => {
     expect(modelChatSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         promptData: { inference_params: { temperature: 0.7, max_tokens: 256 } },
+      })
+    );
+  });
+
+  it('hands chat status, reason, and deploy target to the chat so it can explain itself', () => {
+    mockUseModelChatAvailability({
+      modelChatStatus: 'disabled',
+      unavailableReason: 'Provider nvidia/build is ERROR.',
+    });
+    renderPanel('nvidia/llama-70b');
+
+    expect(modelChatSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        disabled: undefined,
+        modelChatStatus: 'disabled',
+        unavailableReason: 'Provider nvidia/build is ERROR.',
+        deployModelRef: 'nvidia/llama-70b',
       })
     );
   });

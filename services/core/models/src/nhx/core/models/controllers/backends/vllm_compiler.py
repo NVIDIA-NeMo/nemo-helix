@@ -101,8 +101,8 @@ def compute_tensor_parallel_size(
     rather than importing ``nhx.core.models.parallelism`` -- that package pulls in
     torch/transformers, which are not installed in the models controller runtime.
 
-    Falls back to ``1`` when the model entity spec lacks the architecture fields
-    the constraints need.
+    Raises ``ValueError`` when the spec lacks those fields: guessing ``1`` would
+    start an under-provisioned engine that runs out of memory.
     """
     if gpu <= 1:
         return 1
@@ -112,10 +112,13 @@ def compute_tensor_parallel_size(
     num_heads = getattr(spec, "num_attention_heads", None)
     num_kv_heads = getattr(spec, "num_kv_heads", None)
     if spec is None or hidden_size is None or num_heads is None:
-        logger.info(
-            "Model entity spec missing architecture fields for TP auto-tune; defaulting tensor-parallel-size to 1"
+        workspace = getattr(model_entity, "workspace", None)
+        name = getattr(model_entity, "name", None)
+        model_ref = f"{workspace}/{name}" if workspace and name else "the model"
+        raise ValueError(
+            f"Cannot pick --tensor-parallel-size for {gpu} GPUs: {model_ref} has no model spec yet. "
+            "Retry once it is populated, or set --tensor-parallel-size in additional_args."
         )
-        return 1
 
     # num_kv_heads may be absent for non-GQA models; fall back to num_heads.
     if num_kv_heads is None:

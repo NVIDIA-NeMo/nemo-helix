@@ -119,12 +119,13 @@ def mock_files_client() -> AsyncMock:
 
 
 @pytest.fixture
-def test_app(mock_entity_client: AsyncMock, mock_files_client: AsyncMock) -> FastAPI:
+def test_app(mock_entity_client: AsyncMock, mock_files_client: AsyncMock, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
     """FastAPI app with the agents router mounted to match the production path.
 
     Production: platform mounts at /apis/agents, RouterSpec.prefix adds
     /v2/workspaces/{workspace}.  We replicate both here.
     """
+    monkeypatch.setattr(agents_router_module, "require_redeploy_lock", AsyncMock())
     app = FastAPI()
     app.include_router(
         agents_router_module.router,

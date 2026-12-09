@@ -27,12 +27,6 @@ from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
 
-# The upstream-pinned GLiNER2 checkpoint is imported from the library so a bump
-# moves both the download target and the Fileset pin together.
-from anonymizer.interface.anonymizer import Anonymizer
-from anonymizer.notebooks.local_inference.gliner2 import MODEL_ID as GLINER_MODEL_ID
-from anonymizer.notebooks.local_inference.gliner2 import MODEL_REVISION as GLINER_MODEL_REVISION
-from data_designer.config.models import ModelProvider as DDModelProvider
 from huggingface_hub import snapshot_download
 from huggingface_hub.file_download import repo_folder_name
 from nemo_anonymizer_plugin.app.errors import AnonymizerInternalError
@@ -63,8 +57,23 @@ _GLINER_HF_TOKEN = "service:anonymizer"
 _prewarm_lock = threading.Lock()
 
 
+def gliner_model_id() -> str:
+    """Upstream-pinned GLiNER2 repo id, read from the library so a bump moves the Fileset pin too."""
+    # Imported on use: anonymizer.notebooks loads its whole runtime (data_designer, nltk) on import.
+    from anonymizer.notebooks.local_inference.gliner2 import MODEL_ID
+
+    return MODEL_ID
+
+
+def gliner_model_revision() -> str:
+    """Upstream-pinned GLiNER2 revision; see :func:`gliner_model_id`."""
+    from anonymizer.notebooks.local_inference.gliner2 import MODEL_REVISION
+
+    return MODEL_REVISION
+
+
 @contextmanager
-def _hf_hub_offline() -> Generator[None, None, None]:
+def hf_hub_offline() -> Generator[None, None, None]:
     """Temporarily force ``HF_HUB_OFFLINE=1`` for the duration of the block.
 
     The GLiNER child runtime inherits a snapshot of the parent environment at
@@ -92,9 +101,9 @@ def _files_hf_endpoint(base_url: str) -> str:
 
 def _gliner_storage_config() -> HuggingfaceStorageConfig:
     return HuggingfaceStorageConfig(
-        repo_id=GLINER_MODEL_ID,
+        repo_id=gliner_model_id(),
         repo_type="model",
-        revision=GLINER_MODEL_REVISION,
+        revision=gliner_model_revision(),
     )
 
 
@@ -107,11 +116,11 @@ def _validate_existing_fileset_matches(storage: object) -> None:
     """
     storage_type = getattr(storage, "type", None)
     repo_id = getattr(storage, "repo_id", None)
-    if storage_type != StorageConfigType.HUGGINGFACE or repo_id != GLINER_MODEL_ID:
+    if storage_type != StorageConfigType.HUGGINGFACE or repo_id != gliner_model_id():
         raise AnonymizerInternalError(
             f"Fileset '{GLINER_FILESET_WORKSPACE}/{GLINER_FILESET_NAME}' already exists but is not the "
             f"expected HuggingFace-backed GLiNER source (got storage type {storage_type!r}, repo_id "
-            f"{repo_id!r}; expected 'huggingface'/{GLINER_MODEL_ID!r}). Refusing to resolve weights "
+            f"{repo_id!r}; expected 'huggingface'/{gliner_model_id()!r}). Refusing to resolve weights "
             "against it."
         )
 
@@ -265,8 +274,8 @@ def gliner_caches_under(scratch_dir: Path) -> Generator[None, None, None]:
 
 def _upstream_snapshot_dir() -> Path:
     """Cache snapshot dir upstream's ``snapshot_download(MODEL_ID, MODEL_REVISION)`` reads."""
-    storage_folder = _hf_hub_cache_dir() / repo_folder_name(repo_id=GLINER_MODEL_ID, repo_type="model")
-    return storage_folder / "snapshots" / GLINER_MODEL_REVISION
+    storage_folder = _hf_hub_cache_dir() / repo_folder_name(repo_id=gliner_model_id(), repo_type="model")
+    return storage_folder / "snapshots" / gliner_model_revision()
 
 
 def is_gliner_cached() -> bool:
@@ -293,7 +302,7 @@ def _fileset_cache_folder() -> Path:
 
 def _upstream_cache_folder() -> Path:
     """Repo-cache folder upstream's ``snapshot_download(MODEL_ID)`` reads."""
-    return _hf_hub_cache_dir() / repo_folder_name(repo_id=GLINER_MODEL_ID, repo_type="model")
+    return _hf_hub_cache_dir() / repo_folder_name(repo_id=gliner_model_id(), repo_type="model")
 
 
 def _align_fileset_cache_to_upstream_repo() -> None:
@@ -338,9 +347,9 @@ def _align_fileset_cache_to_upstream_repo() -> None:
     shutil.copytree(src, dst, symlinks=True)
 
     # Step 2: make the pinned SHA resolvable as a snapshot dir.
-    sha_snapshot = dst / "snapshots" / GLINER_MODEL_REVISION
+    sha_snapshot = dst / "snapshots" / gliner_model_revision()
     if not sha_snapshot.exists():
-        ref_file = dst / "refs" / GLINER_MODEL_REVISION
+        ref_file = dst / "refs" / gliner_model_revision()
         files_commit = ref_file.read_text().strip() if ref_file.is_file() else None
         actual_snapshot = dst / "snapshots" / files_commit if files_commit else None
         if actual_snapshot is not None and actual_snapshot.is_dir():
@@ -376,7 +385,7 @@ def prewarm_gliner_cache(base_url: str, *, on_download_start: Callable[[], None]
 
         fileset_snapshot = snapshot_download(
             repo_id=f"{GLINER_FILESET_WORKSPACE}/{GLINER_FILESET_NAME}",
-            revision=GLINER_MODEL_REVISION,
+            revision=gliner_model_revision(),
             endpoint=_files_hf_endpoint(base_url),
             token=_GLINER_HF_TOKEN,
             cache_dir=str(_hf_hub_cache_dir()),
@@ -407,42 +416,6 @@ def caller_supplied_entity_detector(selected_models: object | None) -> bool:
     """
     detection = getattr(selected_models, "detection", None)
     return bool(detection) and bool(detection.get("entity_detector"))
-
-
-def build_gliner_anonymizer(
-    *,
-    model_configs_yaml: str,
-    dd_providers: list[DDModelProvider] | None,
-    artifact_path: str | Path | None = None,
-) -> Anonymizer:
-    """Build an :class:`Anonymizer` whose entity detector runs in-process on GLiNER2.
-
-    Starts upstream's owned, dependency-isolated GLiNER2 loopback runtime and
-    injects it as the detector — mirroring ``anonymizer.notebooks.create_anonymizer``
-    but adding an ``artifact_path`` the run-job needs. **Weights must already be
-    cached** (via :func:`ensure_gliner_weights` or :func:`prewarm_gliner_cache`);
-    the isolated server then loads from cache with outgoing HuggingFace traffic
-    disabled, so no network is needed here.
-    """
-    from anonymizer.notebooks._model_config import build_notebook_model_configuration
-    from anonymizer.notebooks._runtime import _ensure_runtime, _runtime_lock
-
-    # Weights are cached; keep the isolated server offline so it loads from cache
-    # instead of re-resolving the pinned repo against public HuggingFace. Scope
-    # the env var to the synchronous runtime start (the child captures it at
-    # spawn) so the long-lived parent environment is not mutated process-wide.
-    with _runtime_lock, _hf_hub_offline():
-        runtime = _ensure_runtime("cpu")
-        configuration = build_notebook_model_configuration(
-            model_configs=model_configs_yaml,
-            model_providers=dd_providers,
-            endpoint=runtime.endpoint,
-        )
-        return Anonymizer(
-            model_configs=configuration.model_configs,
-            model_providers=configuration.model_providers,
-            artifact_path=artifact_path,
-        )
 
 
 def stop_gliner_runtime() -> None:

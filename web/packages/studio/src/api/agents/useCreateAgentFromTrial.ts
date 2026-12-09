@@ -7,6 +7,7 @@ import { agentsRegisterAgent } from '@nemo/sdk/generated/agents/agents';
 import type { Agent } from '@nemo/sdk/generated/agents/schema/Agent';
 import { filesCreateFileset, filesRetrieveFileset } from '@nemo/sdk/generated/platform/files';
 import type { FilesetOutput } from '@nemo/sdk/generated/platform/schema';
+import { AgentSource, agentSourceLabels } from '@studio/api/agents/agentSource';
 import { claimFileset, rollbackFileset } from '@studio/api/agents/agentSpecFileset';
 import type {
   CreateAgentFromTrialParams,
@@ -46,6 +47,7 @@ export const createAgentFromTrial = async ({
       description: source.description,
       config,
       config_format: source.config_format,
+      labels: agentSourceLabels(AgentSource.Optimization),
     });
   if (!sourceFileset) return createAgent();
 

@@ -37,6 +37,8 @@ Detailed best practices provided by the Studio UI/UX Design team.
 ### Menus
 
 - **Avoid** using icons in popover menus or `<QuickActionsMenuRoot>` items.
+- Put Delete and Remove options in the `deleteAction` prop of `<ActionsMenu>` or `<QuickActionsMenuRoot>`, never in `actions`. It renders them last, in red, below a divider. Don't set `danger` on menu items.
+- Put a job's Cancel option in the `cancelAction` prop, never in `actions`. It renders in red, above Delete. Show Cancel only while the job can be cancelled, and Delete only once it has finished or is stuck being created.
 
 ### Forms and Form elements
 
@@ -50,4 +52,6 @@ Detailed best practices provided by the Studio UI/UX Design team.
 
 - Avoid adding icons to `slotHeading` within `<Modal>`. If you do not use `slotHeading`, still avoid including icons near the title of a Modal.
 - If a dialog will perform a destructive action, use `color="danger"` for the primary button.
-- If a dialog confirms an action, such as "Delete {item}", display the item's name if possible. Example: "Delete my-project-name?". If the action affects multiple items at once, use a count instead (e.g., "Delete 2 Models?")
+- If a dialog confirms an action, such as "Delete {item}", display the item's name if possible. Example: "Delete my-project-name?". If the action affects multiple items at once, use a count instead (e.g., "Delete 2 models?")
+- Confirm deletes and removes with `<DeleteConfirmationModal>`. It generates the heading, button and toasts from `entity` and `ids`. Give it a one-sentence `description` of the consequence. Don't use "Are you sure?" copy or type-to-confirm.
+- Confirm cancels with `<CancelConfirmationModal>`. It generates the heading and button from `entity` and `id`. Give it a one-sentence `description`; for a platform job, use `CANCEL_JOB_DESCRIPTION`.

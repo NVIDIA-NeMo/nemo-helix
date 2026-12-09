@@ -1,10 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// Mirrors the rules Studio enforces in web/eslint.config.js. That config is not
-// reusable from here — it hardcodes `packages/*` paths and lives in a different
-// pnpm root — so the shared rules are restated and the plugin-specific ones
-// (shared-dep imports) added on top.
+// Restates web/eslint.config.js, which this separate pnpm root can't import,
+// plus plugin-only rules for shared-dep imports.
 
 import eslintConfigs from '@eslint/js';
 import stylistic from '@stylistic/eslint-plugin';
@@ -87,12 +85,32 @@ export default [
             "JSXAttribute[value.type='JSXExpressionContainer'][value.expression.type='Literal'][value.expression.value=true]",
           message: "Omit the explicit '={true}'; use shorthand boolean JSX attribute instead.",
         },
-        // Studio bans inline `style` because it has Tailwind to fall back on.
-        // A plugin does not: Studio's Tailwind only scans web/packages/**, so
-        // any utility class here that Studio does not already emit has no CSS
-        // at all — and fails silently, as unstyled UI. Binding `style` to
-        // Studio's theme custom properties (see src/theme.ts) is the
-        // theme-aware option available to a plugin, so it is not banned.
+        {
+          selector:
+            "ObjectExpression:has(> Property[key.name='onSelect']) > Property[key.name='danger']",
+          message:
+            'Red menu items are reserved for cancel, delete and remove. Pass the action as `cancelAction` or `deleteAction` on QuickActionsMenuRoot from "@nemo/common" instead of setting `danger`.',
+        },
+        {
+          selector:
+            "JSXOpeningElement[name.name=/^(Dropdown|Menu)/] > JSXAttribute[name.name='danger']",
+          message:
+            'Red menu items are reserved for cancel, delete and remove. Pass the action as `cancelAction` or `deleteAction` on QuickActionsMenuRoot from "@nemo/common" instead of setting `danger`.',
+        },
+        {
+          selector:
+            "ArrayExpression > ObjectExpression:has(> Property[key.name='onSelect']) > Property[key.name=/^(label|children)$/]:matches([value.value=/^(Delete|Remove)\\b/], [value.quasis.0.value.raw=/^(Delete|Remove)\\b/])",
+          message:
+            'Delete and Remove menu items go in the `deleteAction` prop of QuickActionsMenuRoot from "@nemo/common", which renders them last, in red, below a divider. For DataView rows, render QuickActionsMenuRoot from the rowActionsColumn `cell` (see AgentHardenerRunsDataView) and confirm with DeleteConfirmationModal.',
+        },
+        {
+          selector:
+            "JSXOpeningElement[name.name=/Modal$/]:not([name.name='DeleteConfirmationModal']) > JSXAttribute[name.name=/^(title|slotHeading|submitButtonText)$/]:matches([value.value=/^(Delete|Remove)\\b/], [value.expression.value=/^(Delete|Remove)\\b/], [value.expression.quasis.0.value.raw=/^(Delete|Remove)\\b/])",
+          message:
+            'Confirm a delete or remove with DeleteConfirmationModal from "@nemo/common", passing `entity`, `ids`, a one-sentence `description` and `onNotify`. It generates the heading, button and toasts.',
+        },
+        // Inline `style` is allowed here: Studio's Tailwind doesn't scan plugins, so `style`
+        // bound to Studio's theme properties (src/theme.ts) is the theme-aware option.
       ],
     },
   },

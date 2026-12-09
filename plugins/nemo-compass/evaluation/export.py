@@ -20,27 +20,14 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TextIO
-from urllib.parse import urlparse
 
-from nemo_helix_ext.client.bootstrap import build_async_nemo_client, build_direct_async_nemo_client
-from nemo_helix_ext.config.config import Config
+from nemo_compass_plugin.platform_client import make_client
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.intake.client import AsyncIntakeClient
 
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 PAGE_SIZE = 1000
 TRACE_EXPORT_CONCURRENCY = 8
-
-_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
-
-
-def make_client(base_url: str) -> AsyncNemoClient:
-    """Async typed platform client; platform auth only for remote URLs."""
-    host = (urlparse(base_url).hostname or "").lower()
-    config_path = Config.get_default_config_path()
-    if host in _LOOPBACK_HOSTS or not config_path.exists():
-        return build_direct_async_nemo_client(base_url=base_url, timeout=60.0)
-    return build_async_nemo_client(base_url=base_url, config_path=config_path, timeout=60.0)
 
 
 def _intake_client(client: AsyncNemoClient) -> AsyncIntakeClient:

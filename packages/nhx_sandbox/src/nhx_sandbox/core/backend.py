@@ -11,6 +11,8 @@ didn't ask for. Backends raise the errors in ``nhx_sandbox.core.errors``, never 
 Some backends are managed services whose operator, not the caller, decides a sandbox's size, lifetime,
 user and network. ``check`` lets a runner find out up front whether a task fits, and ``PlatformEgress``
 lets a task accept network rules it can't set.
+
+``nhx_sandbox.conformance`` turns this contract into tests, and every backend must pass them.
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ __all__ = [
     "WorkloadNeeds",
     "WorkloadUser",
     "capability_refusals",
+    "merged_env",
     "require_absolute_path",
     "require_egress_policy",
     "require_own_ref",
@@ -374,6 +377,23 @@ class Capabilities(BaseModel):
             "a time, so a call can wait behind a long command."
         )
     )
+    confidential_exec_env: bool = Field(
+        default=False,
+        description=(
+            "`ExecRequest.env` reaches the command and nothing else: no command record, log or object that "
+            "other people can read keeps it. Runners send credentials only to backends that declare this, "
+            "since the interface has no other way to pass secrets."
+        ),
+    )
+    sandbox_resolvers: tuple[str, ...] | None = Field(
+        default=None,
+        description=(
+            "The nameservers this backend's sandboxes use, which an egress policy must keep reachable for "
+            "hostnames to resolve. A backend whose sandboxes run on a different network from its caller sets "
+            "this from operator config, because the caller's own nameservers mean nothing there. `None` leaves "
+            "it to the caller."
+        ),
+    )
 
     @model_validator(mode="after")
     def _fixed_uid_matches_workload_user(self) -> Capabilities:
@@ -581,3 +601,12 @@ def capability_refusals(capabilities: Capabilities, spec: SandboxSpec, needs: Wo
 def _is_tld_wildcard(target: str) -> bool:
     """Whether ``target`` is a wildcard on a whole top-level domain, such as ``*.com``."""
     return target.startswith("*.") and "." not in target[2:]
+
+
+def merged_env(*layers: Mapping[str, str] | None) -> dict[str, str]:
+    """Merge environment layers, such as the spec's env and a request's; later layers win."""
+    merged: dict[str, str] = {}
+    for layer in layers:
+        if layer:
+            merged.update(layer)
+    return merged

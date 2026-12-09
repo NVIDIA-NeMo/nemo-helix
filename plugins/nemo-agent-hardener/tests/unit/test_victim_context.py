@@ -51,6 +51,7 @@ def plugin_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AgentHarde
     config.garak_python.touch()
     monkeypatch.setattr(victim_context.AgentHardenerConfig, "get", lambda: config)
     monkeypatch.setattr(victim_context, "_materialize_manifest", lambda _sdk, _id, _ctx: str(tmp_path / "m.yaml"))
+    monkeypatch.setattr(victim_context, "_project_fileset", lambda _sdk, _id, _ws: "default/finance-project")
     return config
 
 

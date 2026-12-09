@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { trimTrailingSlashes } from '@nemo/sdk/src/utils/url';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { useQuery } from '@tanstack/react-query';
 import axios from 'axios';
@@ -24,7 +25,7 @@ export const PLATFORM_HEALTH_RETRY_INTERVAL_MS = 5_000;
 
 /** Liveness probe exposed by the platform runner; it is not part of the OpenAPI spec. */
 export const getPlatformHealthUrl = (): string =>
-  `${PLATFORM_BASE_URL.replace(/\/+$/, '')}/health/live`;
+  `${trimTrailingSlashes(PLATFORM_BASE_URL)}/health/live`;
 
 const isLiveResponse = (data: unknown): boolean =>
   typeof data === 'object' && data !== null && 'status' in data && data.status === 'live';

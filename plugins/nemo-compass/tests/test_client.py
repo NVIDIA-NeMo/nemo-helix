@@ -1,53 +1,53 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from nemo_compass_plugin.platform_client import make_client
+from nemo_helix_plugin.client.client import AsyncNemoClient
 
 REMOTE_URL = "https://nemo-helix.example.com"
 
 
-def test_remote_uses_local_oauth_context() -> None:
-    config_path = MagicMock()
-    config_path.exists.return_value = True
+def test_no_base_url_uses_active_context() -> None:
+    with patch("nemo_compass_plugin.platform_client.AsyncNemoClient.from_config") as from_config:
+        client = make_client(None)
 
-    with (
-        patch("nemo_compass_plugin.platform_client.Config.get_default_config_path", return_value=config_path),
-        patch("nemo_compass_plugin.platform_client.build_async_nemo_client") as build,
-    ):
-        client = make_client(REMOTE_URL)
-
-    build.assert_called_once_with(base_url=REMOTE_URL, config_path=config_path)
-    assert client is build.return_value
+    from_config.assert_called_once_with()
+    assert client is from_config.return_value
 
 
-def test_remote_rejects_http_before_credential_bootstrap() -> None:
-    config_path = MagicMock()
-    config_path.exists.return_value = True
-    base_url = "http://nemo-helix.example.com"
-
-    with (
-        patch("nemo_compass_plugin.platform_client.Config.get_default_config_path", return_value=config_path),
-        patch("nemo_compass_plugin.platform_client.build_async_nemo_client") as build,
-        pytest.raises(ValueError, match="non-HTTPS remote URL"),
-    ):
-        make_client(base_url)
-
-    build.assert_not_called()
-
-
-def test_remote_http_without_config_uses_direct_client() -> None:
-    config_path = MagicMock()
-    config_path.exists.return_value = False
-    base_url = "http://nemo-helix.example.com"
-
-    with (
-        patch("nemo_compass_plugin.platform_client.Config.get_default_config_path", return_value=config_path),
-        patch("nemo_compass_plugin.platform_client.build_direct_async_nemo_client") as build_direct,
-    ):
+@pytest.mark.parametrize("base_url", ["http://localhost:8080", "http://127.0.0.1:8080"])
+async def test_loopback_uses_unauthenticated_direct_client(base_url: str) -> None:
+    with patch("nemo_compass_plugin.platform_client.AsyncNemoClient.from_config") as from_config:
         client = make_client(base_url)
 
-    build_direct.assert_called_once_with(base_url=base_url)
-    assert client is build_direct.return_value
+    from_config.assert_not_called()
+    assert isinstance(client, AsyncNemoClient)
+    assert client.base_url.rstrip("/") == base_url
+    await client.close()
+
+
+def test_remote_matching_active_context_uses_its_auth() -> None:
+    with (
+        patch("nemo_compass_plugin.platform_client.Config.load") as load,
+        patch("nemo_compass_plugin.platform_client.AsyncNemoClient.from_config") as from_config,
+    ):
+        load.return_value.resolve.return_value.cluster.base_url = f"{REMOTE_URL}/"
+        client = make_client(REMOTE_URL)
+
+    from_config.assert_called_once_with()
+    assert client is from_config.return_value
+
+
+def test_remote_other_than_active_context_is_rejected_before_auth() -> None:
+    with (
+        patch("nemo_compass_plugin.platform_client.Config.load") as load,
+        patch("nemo_compass_plugin.platform_client.AsyncNemoClient.from_config") as from_config,
+        pytest.raises(ValueError, match="nemo config use-context"),
+    ):
+        load.return_value.resolve.return_value.cluster.base_url = "https://other.example.com"
+        make_client(REMOTE_URL)
+
+    from_config.assert_not_called()

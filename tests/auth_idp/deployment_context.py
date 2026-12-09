@@ -45,7 +45,7 @@ class AuthIdpDeploymentContext(BaseModel):
     capabilities: tuple[str, ...]
     namespace: str | None = None
     credential_env_files: tuple[Path, ...] = ()
-    workload_token_file: Path | None = None
+    unmanaged_kubernetes_token_file: Path | None = None
     deployment_ca_file: str
     port_forward: PortForwardContext | None = None
 
@@ -77,8 +77,11 @@ def load_deployment_context(path: Path) -> AuthIdpDeploymentContext:
     for required_path in (context.ca_bundle, context.provider_manifest, *context.credential_env_files):
         if not required_path.is_file():
             raise ValueError(f"deployment context references missing file: {required_path}")
-    if context.workload_token_file is not None and not context.workload_token_file.is_file():
-        raise ValueError(f"deployment context references missing workload token: {context.workload_token_file}")
+    if context.unmanaged_kubernetes_token_file is not None and not context.unmanaged_kubernetes_token_file.is_file():
+        raise ValueError(
+            f"deployment context references missing unmanaged Kubernetes token: "
+            f"{context.unmanaged_kubernetes_token_file}"
+        )
     return context
 
 
@@ -138,7 +141,9 @@ def write_deployment_context(args: argparse.Namespace) -> None:
         capabilities=_runtime_capabilities(args.provider_manifest, args.runtime_id),
         namespace=args.namespace,
         credential_env_files=tuple(path.resolve() for path in args.credential_env_file),
-        workload_token_file=args.workload_token_file.resolve() if args.workload_token_file else None,
+        unmanaged_kubernetes_token_file=(
+            args.unmanaged_kubernetes_token_file.resolve() if args.unmanaged_kubernetes_token_file else None
+        ),
         deployment_ca_file=args.deployment_ca_file,
         port_forward=port_forward,
     )
@@ -160,7 +165,7 @@ def main() -> None:
     parser.add_argument("--provider-manifest", type=Path, required=True)
     parser.add_argument("--namespace")
     parser.add_argument("--credential-env-file", type=Path, action="append", default=[])
-    parser.add_argument("--workload-token-file", type=Path)
+    parser.add_argument("--unmanaged-kubernetes-token-file", type=Path)
     parser.add_argument("--deployment-ca-file", required=True)
     parser.add_argument("--port-forward-pid-file", type=Path)
     parser.add_argument("--port-forward-log-file", type=Path)

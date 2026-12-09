@@ -7,12 +7,15 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from nemo_compass_plugin.entities import Insight
 from nemo_compass_plugin.evidence import TraceEvidence
 from nemo_compass_plugin.service import CompassService
+from nemo_helix_plugin.client.client import AsyncNemoClient
+from nemo_helix_plugin.dependencies import get_nemo_client
 from nemo_helix_plugin.entity_client import NemoPaginationInfo, get_entity_client
 from nhx.intake.entities.experiments import ExperimentGroup
 from nhx.intake.spans.api.dependencies import get_spans_service
@@ -35,6 +38,7 @@ def _app(entity_client: AsyncMock, spans_service: AsyncMock) -> FastAPI:
     for spec in CompassService().get_routers():
         app.include_router(spec.router, prefix=spec.prefix)
     app.dependency_overrides[get_entity_client] = lambda: entity_client
+    app.dependency_overrides[get_nemo_client] = lambda: None  # unrelated writes must not call Intake
     app.dependency_overrides[get_spans_service] = lambda: spans_service
     return app
 
@@ -54,6 +58,7 @@ def test_api_returns_converted_evidence_and_persists_span_updates() -> None:
             "title": "Original title",
             "description": "Original description",
             "agent": "test-agent",
+            "status": "resolved",  # A legacy resolution need not have a note or a resolving evaluation.
             "trace_refs": ["trace-a"],
             "trace_links": {"trace-a": "https://provider/trace-a"},
         }
@@ -64,6 +69,8 @@ def test_api_returns_converted_evidence_and_persists_span_updates() -> None:
     client = TestClient(_app(entity_client, AsyncMock()))
     response = client.get("/v2/workspaces/default/insights/insight-a")
     assert response.status_code == 200
+    for key in ("resolved_by_evaluation", "resolved_by_evaluation_id", "resolution_note"):
+        assert response.json()[key] is None
     assert "trace_refs" not in response.json()
     assert response.json()["evidence"][0]["url"] == "https://provider/trace-a"
     response = client.patch(
@@ -112,6 +119,46 @@ def test_api_preserves_optional_ratings_through_create_and_evidence_update(sever
     response = client.patch("/v2/workspaces/default/insights/insight-a", json={"severity": None})
     assert response.status_code == 200
     assert response.json()["severity"] is None
+
+
+@pytest.mark.parametrize(
+    "upstream_status, status, detail",
+    [
+        (403, 403, "You cannot read the resolving evaluation."),
+        (404, 404, "Resolving evaluation not found in this workspace."),
+        (401, 502, "Intake could not read the resolving evaluation."),
+        (429, 502, "Intake could not read the resolving evaluation."),
+        (500, 502, "Intake could not read the resolving evaluation."),
+        (200, 502, "Intake returned an invalid evaluation response."),
+        (None, 503, "Intake is unavailable."),
+    ],
+)
+def test_unreadable_or_missing_evaluation_does_not_resolve(upstream_status, status, detail, caplog):
+    entities = AsyncMock()
+    entities.find_one.return_value = _insight("problem", "insight-a")
+    app = _app(entities, AsyncMock())
+
+    def intake(request: httpx.Request):
+        assert request.url.path == "/apis/intake/v2/workspaces/default/evaluations/other"
+        assert request.headers["Authorization"] == "Bearer caller"
+        if upstream_status is None:
+            raise httpx.ConnectError("connection refused", request=request)
+        return httpx.Response(upstream_status, json={})
+
+    app.dependency_overrides[get_nemo_client] = lambda: AsyncNemoClient(
+        base_url="https://test",
+        default_headers={"Authorization": "Bearer caller"},
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(intake)),
+    )
+    client = TestClient(app)
+    response = client.patch(
+        "/v2/workspaces/default/insights/insight-a", json={"status": "resolved", "resolved_by_evaluation": "other"}
+    )
+    assert response.status_code == status
+    assert response.json()["detail"] == detail
+    entities.update.assert_not_awaited()
+    if status >= 500:
+        assert any("resolution evidence" in record.message for record in caplog.records)
 
 
 def test_list_insights_enriches_the_page_with_counts_and_last_seen_at() -> None:
@@ -177,6 +224,13 @@ def test_normalized_openapi_preserves_nullable_insight_fields():
             for value in (None, "low", "med", "high"):
                 validator.validate(value)
             assert not validator.is_valid("critical")
+        props = spec["components"]["schemas"][name]["properties"]
+        for field in ("resolved_by_evaluation", "resolution_note"):
+            assert props[field]["type"] == ["string", "null"]
+        if name in ("Insight", "InsightListItem"):
+            assert props["resolved_by_evaluation_id"]["type"] == ["string", "null"]
+        else:
+            assert "resolved_by_evaluation_id" not in props
         date_schema = spec["components"]["schemas"][name]["properties"]["updated_date"]
         assert date_schema["format"] == "date-time"
         validator = Draft202012Validator(date_schema)

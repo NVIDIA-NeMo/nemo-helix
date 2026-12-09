@@ -192,27 +192,28 @@ async def test_a_batch_is_split_to_fit_intakes_body_limit(monkeypatch: pytest.Mo
 
 async def test_an_unreachable_intake_never_blocks_recording_and_drops_its_batches() -> None:
     """Recording only enqueues, so an Intake that hangs or fails costs the call nothing."""
-    calls = 0
+    sending = asyncio.Event()
 
     async def hanging_sink(workspace: str, spans: list[ResourceSpans]) -> int:
-        nonlocal calls
-        calls += 1
+        sending.set()
         await asyncio.Event().wait()
         return 0
 
-    recorder = CallRecorder(_reader(TOKEN), hanging_sink, max_queued_calls=2, flush_interval_sec=0.01)
+    # One call per batch, so the sender hands the first call to Intake without waiting out a collection window.
+    recorder = CallRecorder(_reader(TOKEN), hanging_sink, max_queued_calls=2, max_batch_size=1, flush_interval_sec=60)
     recorder.start()
-    recorder.record(_finished())
-    await asyncio.sleep(0.05)  # the sender is now stuck on that call's batch
-
-    started = time.monotonic()
-    for _ in range(5):
+    try:
         recorder.record(_finished())
-    assert time.monotonic() - started < 0.01
-    assert recorder.dropped == 3  # two fit in the queue
+        await asyncio.wait_for(sending.wait(), timeout=30)  # the sender is now stuck on that call's batch
 
-    await recorder.stop(timeout_sec=0.05)
-    assert calls >= 1
+        # record() is synchronous: each call returns here while the sender is still parked in Intake.
+        for _ in range(5):
+            recorder.record(_finished())
+        assert recorder.dropped == 3  # two fit in the queue
+    finally:
+        await recorder.stop(timeout_sec=0.05)
+
+    assert recorder.dropped == 6  # plus the call stuck in Intake and the two the shutdown flush can't send
 
 
 async def test_a_failing_intake_drops_the_batch_and_keeps_sending() -> None:

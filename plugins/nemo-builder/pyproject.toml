@@ -14,12 +14,7 @@ dependencies = [
   "kubernetes>=29.0.0",
 ]
 
-[project.optional-dependencies]
-# Only the API process needs the SDK, for a FastAPI dependency in service.py. No step imports it.
-service = ["nemo-helix"]
-
 [tool.uv.sources]
-nemo-helix = { workspace = true }
 nemo-helix-plugin = { workspace = true }
 
 [project.entry-points."nemo.services"]

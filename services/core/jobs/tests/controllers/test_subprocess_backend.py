@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from nemo_helix_plugin.jobs.spec import HelixJobSecretEnvironmentVariableRef
+from nhx.common.auth import AuthContext
 from nhx.common.config import HelixConfig
 from nhx.common.jobs.schemas import HelixJobStatus
 from nhx.core.jobs.app.providers import SubprocessExecutionProvider
@@ -100,7 +101,7 @@ def test_prepare_runtime_rejects_step_env_for_platform_injected_names(
     step.step_spec.environment = [HelixJobEnvironmentVariable(name=name, value="attacker-chosen")]
 
     with pytest.raises(ValueError, match=name):
-        backend._prepare_runtime(step)
+        backend._prepare_runtime(step, {})
     assert not any(tmp_path.iterdir())
 
 
@@ -112,7 +113,7 @@ def test_prepare_runtime_rejects_plain_env_name_that_spoofs_reserved_name(
     step.step_spec.environment = [HelixJobEnvironmentVariable(name="NHX_PRINCIPAL=x", value="attacker")]
 
     with pytest.raises(ValueError, match="must not contain"):
-        backend._prepare_runtime(step)
+        backend._prepare_runtime(step, {})
 
 
 def test_prepare_runtime_rejects_secret_env_name_that_injects_reserved_name(
@@ -127,7 +128,7 @@ def test_prepare_runtime_rejects_secret_env_name_that_injects_reserved_name(
     ]
 
     with pytest.raises(ValueError, match="must match"):
-        backend._prepare_runtime(step)
+        backend._prepare_runtime(step, {})
 
 
 def test_created_step_does_not_ttl_before_backend_acceptance(
@@ -180,20 +181,25 @@ def test_first_sync_of_a_queued_step_does_not_kill_its_running_process(
         metadata.process.wait(timeout=5)
 
 
+@pytest.mark.parametrize(
+    ("exit_code", "expected_status"),
+    [(0, HelixJobStatus.COMPLETED), (7, HelixJobStatus.ERROR)],
+)
 def test_first_sync_of_a_queued_step_reports_its_finished_process(
-    mock_nemo_client, mock_jobs_client, tmp_path, mock_platform_config, test_step_pending
+    mock_nemo_client, mock_jobs_client, tmp_path, mock_platform_config, test_step_pending, exit_code, expected_status
 ):
     backend = _subprocess_backend(mock_nemo_client, tmp_path, mock_platform_config)
-    step = _step_with_command(test_step_pending, ["/bin/sh", "-c", "true"])
+    step = _step_with_command(test_step_pending, ["/bin/sh", "-c", f"exit {exit_code}"])
     metadata = _schedule_step_created_ago(
         backend, step, backend._execution_profile_config.ttl_seconds_before_active + 300
     )
-    assert metadata.process.wait(timeout=5) == 0
+    assert metadata.process.wait(timeout=5) == exit_code
 
     update = backend.sync(step)
 
-    assert update.status == HelixJobStatus.COMPLETED
-    assert mock_jobs_client.update_attempt_step_task.call_args.kwargs["body"].status == HelixJobStatus.COMPLETED
+    assert update.status == expected_status
+    assert update.status_details["exit_code"] == exit_code
+    assert mock_jobs_client.update_attempt_step_task.call_args.kwargs["body"].status == expected_status
 
 
 @pytest.mark.parametrize("status", [HelixJobStatus.PENDING, HelixJobStatus.ACTIVE])
@@ -768,38 +774,105 @@ def test_cancelling_terminates_running_process(mock_nemo_client, tmp_path, mock_
     assert metadata.process.poll() is not None
 
 
-def test_sync_uses_persisted_task_when_local_metadata_is_missing(
-    mock_nemo_client, mock_jobs_client, tmp_path, mock_platform_config, test_step_active
+@pytest.mark.parametrize("status", [HelixJobStatus.PENDING, HelixJobStatus.ACTIVE])
+def test_sync_after_restart_fails_only_after_the_subprocess_is_gone(
+    mock_nemo_client, mock_jobs_client, tmp_path, mock_platform_config, test_step_pending, status
 ):
     backend = _subprocess_backend(mock_nemo_client, tmp_path, mock_platform_config)
-    step = _step_with_command(test_step_active, ["/bin/sh", "-c", "sleep 10"])
+    step = _step_with_command(test_step_pending, ["/bin/sleep", "30"])
+    published = _schedule_without_otel_export(backend, step)
+    try:
+        if status == HelixJobStatus.ACTIVE:
+            published = backend.sync(step)
+        assert published.status == status
+        step.status = status
+        restarted = _subprocess_backend(mock_nemo_client, tmp_path, mock_platform_config)
+        mock_jobs_client.list_attempt_step_tasks.return_value = data_response(
+            SimpleNamespace(
+                data=[
+                    SimpleNamespace(
+                        status=published.status,
+                        status_details=published.status_details,
+                        error_details={},
+                        created_at=step.created_at,
+                        updated_at=step.updated_at,
+                    )
+                ]
+            )
+        )
+        # Losing the handle is not itself evidence that the child died.
+        surviving = restarted.sync(step)
+        assert surviving.status == status
+        assert surviving.status_details == published.status_details
+        assert not surviving.error_details
+    finally:
+        backend.shutdown()
 
-    _schedule_without_otel_export(backend, step)
-    key = SubprocessProcessKey(step.workspace, step.job, str(step.attempt_id), step.name)
-    metadata = backend._process_registry.get(key)
-    assert metadata is not None
-    metadata.process.terminate()
-    assert metadata.process.wait(timeout=5) is not None
-    backend._process_registry.pop(key)
-    mock_jobs_client.list_job_step_tasks.return_value = data_response(
+    # A controller starting after the child exits reports the error on its first sync.
+    update = _subprocess_backend(mock_nemo_client, tmp_path, mock_platform_config).sync(step)
+
+    assert update.status == HelixJobStatus.ERROR
+    assert update.error_details is not None
+    assert "without a recorded result" in update.error_details["message"]
+
+
+@pytest.fixture
+def mock_session_lookup():
+    with patch("nhx.core.jobs.controllers.backends.subprocess.os", wraps=os) as local_os:
+        yield local_os.getsid
+
+
+def test_missing_session_leader_detects_pid_reuse(mock_session_lookup):
+    mock_session_lookup.return_value = 23
+    assert SubprocessJobBackend._session_leader_is_gone({"pid": 17, "pgid": 17})
+    mock_session_lookup.assert_called_once_with(17)
+
+
+@pytest.mark.parametrize("exc", [PermissionError(), OSError(), OverflowError()])
+def test_session_lookup_failure_is_not_evidence_of_exit(mock_session_lookup, exc):
+    mock_session_lookup.side_effect = exc
+    assert not SubprocessJobBackend._session_leader_is_gone({"pid": 17, "pgid": 17})
+
+
+@pytest.mark.parametrize(
+    "details",
+    [
+        {},
+        {"pid": 17},
+        {"pid": "17", "pgid": 17},
+        {"pid": True, "pgid": 1},
+        {"pid": 1, "pgid": True},
+        {"pid": 0, "pgid": 0},
+        {"pid": -1, "pgid": -1},
+        {"pid": 17, "pgid": 23},
+    ],
+)
+def test_malformed_session_metadata_is_not_probed(mock_session_lookup, details):
+    assert not SubprocessJobBackend._session_leader_is_gone(details)
+    mock_session_lookup.assert_not_called()
+
+
+@pytest.mark.parametrize("terminal", [HelixJobStatus.COMPLETED, HelixJobStatus.ERROR, HelixJobStatus.CANCELLED])
+def test_sync_honors_a_terminal_task_without_probing_its_pid(
+    mock_nemo_client, mock_jobs_client, tmp_path, mock_platform_config, test_step_active, mock_session_lookup, terminal
+):
+    backend = _subprocess_backend(mock_nemo_client, tmp_path, mock_platform_config)
+    details = {"pid": 17, "pgid": 17, "message": "recorded outcome"}
+    error = {"message": "recorded cause"} if terminal == HelixJobStatus.ERROR else {}
+    mock_jobs_client.list_attempt_step_tasks.return_value = data_response(
         SimpleNamespace(
             data=[
                 SimpleNamespace(
-                    status=HelixJobStatus.ACTIVE.value,
-                    status_details={"message": "Job is running"},
-                    error_details={},
-                    created_at=step.created_at,
-                    updated_at=step.updated_at,
+                    status=terminal, status_details=details, error_details=error, updated_at=test_step_active.updated_at
                 )
             ]
         )
     )
-
-    update = backend.sync(step)
-
-    assert update.status == HelixJobStatus.ACTIVE
-    assert update.status_details == {"message": "Job is running"}
-    assert update.error_details == {}
+    update = backend.sync(test_step_active)
+    mock_session_lookup.assert_not_called()
+    assert update.status == terminal
+    assert update.status_details == details
+    assert update.error_details == error
 
 
 def test_get_task_fallback_update_handles_missing_task_timestamps(
@@ -847,6 +920,16 @@ def test_sync_keeps_recent_pending_step_pending_when_local_metadata_is_missing(
 
     assert update.status == HelixJobStatus.PENDING
     assert update.error_details == {}
+
+
+def test_sync_fails_stale_pending_step_without_a_task(
+    mock_nemo_client, mock_jobs_client, tmp_path, mock_platform_config, test_step_pending
+):
+    backend = _subprocess_backend(mock_nemo_client, tmp_path, mock_platform_config)
+    test_step_pending.updated_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    mock_jobs_client.list_attempt_step_tasks.return_value = data_response(SimpleNamespace(data=[]))
+
+    assert backend.sync(test_step_pending).status == HelixJobStatus.ERROR
 
 
 def test_pending_step_missing_metadata_stale_check_accepts_typed_timestamp(test_step_pending):
@@ -1067,8 +1150,10 @@ def _auth_metadata(tmp_path, *, exited: bool = False, refreshed_ago: float = 0.0
     process = SimpleNamespace(poll=lambda: 0 if exited else None)
     return SimpleNamespace(
         process=process,
+        task_id="task-123",
         task_auth_env={"NHX_PRINCIPAL": '{"id": "creator"}'},
         task_auth_token_file=tmp_path / ".nhx-access-token",
+        task_auth_service_attributes={"evals": {"build": "b-1"}},
         task_auth_refreshed_at=time.monotonic() - refreshed_ago,
     )
 
@@ -1097,7 +1182,12 @@ def test_refresh_task_auth_rotates_token_only_for_running_processes_past_half_tt
 
     assert refresh.called is expect_refresh
     if expect_refresh:
-        refresh.assert_called_once_with(metadata.task_auth_env, metadata.task_auth_token_file)
+        refresh.assert_called_once_with(
+            metadata.task_auth_env,
+            metadata.task_auth_token_file,
+            metadata.task_auth_service_attributes,
+            task_id=metadata.task_id,
+        )
         assert time.monotonic() - metadata.task_auth_refreshed_at < 5
 
 
@@ -1204,7 +1294,7 @@ def test_failed_secret_injection_leaves_no_task_token_file(
         patch("nhx.core.jobs.controllers.backends.subprocess.inject_subprocess_task_auth") as inject_auth,
         pytest.raises(RuntimeError),
     ):
-        backend._prepare_runtime(step)
+        backend._prepare_runtime(step, {})
 
     inject_auth.assert_not_called()
 
@@ -1222,8 +1312,10 @@ def test_task_token_file_removal_is_retried_after_a_failure(mock_nemo_client, tm
 
 
 def _schedule_with_delegated_token(backend: SubprocessJobBackend, step, token_file_name: str = ".nhx-access-token"):
-    def _inject(env: dict[str, str], token_file) -> dict[str, str]:
+    def _inject(env: dict[str, str], token_file: Path, service_attributes, *, task_id: str) -> dict[str, str]:
         assert token_file.name == token_file_name
+        assert token_file.parent.parent.name == task_id
+        assert service_attributes == (step.auth_context.service_attributes if step.auth_context else {})
         token_file.write_text("minted-token", encoding="utf-8")
         env["NHX_ACCESS_TOKEN_FILE"] = str(token_file)
         env["NHX_PRINCIPAL"] = '{"id": "creator"}'
@@ -1238,8 +1330,13 @@ def test_schedule_registers_the_delegated_token_for_rotation(
 ):
     backend = _subprocess_backend(mock_nemo_client, tmp_path, mock_platform_config)
     step = _step_with_command(test_step_pending, ["/bin/sh", "-c", "exit 0"])
+    step.auth_context = AuthContext(
+        principal_id="service:evals", principal_on_behalf_of="creator", service_attributes={"evals": {"build": "b-1"}}
+    )
 
     _schedule_with_delegated_token(backend, step)
+    # A later change to the step's context must not reach the grant every refresh signs.
+    step.auth_context.service_attributes["evals"]["build"] = "b-2"
 
     key = SubprocessProcessKey(step.workspace, step.job, str(step.attempt_id), step.name)
     metadata = backend._process_registry.get(key)
@@ -1248,6 +1345,7 @@ def test_schedule_registers_the_delegated_token_for_rotation(
     assert metadata.task_auth_token_file is not None
     assert metadata.task_auth_token_file.read_text(encoding="utf-8") == "minted-token"
     assert metadata.task_auth_env == {"NHX_PRINCIPAL": '{"id": "creator"}'}
+    assert metadata.task_auth_service_attributes == {"evals": {"build": "b-1"}}
 
 
 def test_sync_rotates_the_token_of_a_running_process(
@@ -1272,4 +1370,9 @@ def test_sync_rotates_the_token_of_a_running_process(
         metadata.process.kill()
         metadata.process.wait(timeout=5)
 
-    refresh.assert_called_once_with(metadata.task_auth_env, metadata.task_auth_token_file)
+    refresh.assert_called_once_with(
+        metadata.task_auth_env,
+        metadata.task_auth_token_file,
+        metadata.task_auth_service_attributes,
+        task_id=metadata.task_id,
+    )

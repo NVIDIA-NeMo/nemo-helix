@@ -10,14 +10,14 @@
  * its affiliates is strictly prohibited.
  */
 
+import { readEnv } from '@nemo/runtime-config';
 import { resolveBrowserBaseUrl } from '@nemo/sdk/src/utils/url';
 
 /**
- * Use this function to get environment variables.
- * We use import.meta.env to get the environment variables, but replace at runtime to support dynamic k8s environment variables.
- * @param envVarKey - The key of the environment variable to get.
- * @returns The value of the environment variable, or undefined if the environment variable is not set.
+ * A setting's value, lowercased: the deployment's runtime config when it sets
+ * one, else the build env (see @nemo/runtime-config).
+ * @param envVarKey - The setting's name, e.g. VITE_PLATFORM_BASE_URL.
  */
-const getEnvVar = (envVarKey: string) => (import.meta.env[envVarKey] as string)?.toLowerCase();
+const getEnvVar = (envVarKey: string) => readEnv(envVarKey)?.toLowerCase();
 
 export const PLATFORM_BASE_URL = resolveBrowserBaseUrl(getEnvVar('VITE_PLATFORM_BASE_URL'));

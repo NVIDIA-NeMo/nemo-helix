@@ -34,9 +34,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # Keep the CI uv binary aligned with the Flox development environment.
+  # Keep the CI uv binary aligned with the Mise development environment.
   UV_VERSION: "0.13.4"
-  # Jobs here provision their own toolchain, so Make bypasses Flox activation.
+  # Jobs here provision their own toolchain, so Make uses the system toolchain.
   TOOLCHAIN: system
   # Every setup-uv step that enables the cache also sets `prune-cache: false`. Pruning drops
   # downloaded wheels before the cache is saved, so each job would re-download them all, including
@@ -68,6 +68,9 @@ jobs:
       docs: ${{ steps.changes.outputs.docs }}
       web-studio: ${{ steps.changes.outputs.web-studio }}
       customizer-skill-references: ${{ steps.changes.outputs.customizer-skill-references }}
+      web-plugins: ${{ steps.changes.outputs.web-plugins }}
+      web-plugins-shared: ${{ steps.changes.outputs.web-plugins-shared }}
+      web-plugins-files: ${{ steps.changes.outputs.web-plugins-files }}
       github-scripts: ${{ steps.changes.outputs.github-scripts }}
       tools: ${{ steps.changes.outputs.tools }}
       docker: ${{ steps.changes.outputs.docker }}
@@ -196,15 +199,11 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
-      - name: Install Flox
-        uses: flox/install-flox-action@c94e7e1ab56ae14fe98bae4fd84384fd135f0c2a # v2.4.0
+      - uses: ./.github/actions/setup-mise
         with:
-          disable-metrics: "true"
+          tools: actionlint shellcheck
       - name: Lint GitHub workflows and actions
-        uses: flox/activate-action@410568008895a0f2e09a34bbd9523f8ef1f2d292 # v1.1.0
-        with:
-          dir: ./tools/actionlint
-          command: actionlint
+        run: mise exec -- actionlint
 
   ngc-metadata-test:
     name: Test NGC metadata sync
@@ -574,15 +573,11 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
-      - name: Install Flox
-        uses: flox/install-flox-action@c94e7e1ab56ae14fe98bae4fd84384fd135f0c2a # v2.4.0
+      - uses: ./.github/actions/setup-mise
         with:
-          disable-metrics: "true"
+          tools: helm helm-docs kubeconform
       - name: Lint and validate Helm chart
-        uses: flox/activate-action@410568008895a0f2e09a34bbd9523f8ef1f2d292 # v1.1.0
-        with:
-          dir: ./tools/helm
-          command: tools/lint/lint-helm.sh
+        run: mise exec -- bash tools/lint/lint-helm.sh
       - name: Upload Helm lint artifacts
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -735,10 +730,9 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
-      - name: Install flox
-        uses: flox/install-flox-action@c94e7e1ab56ae14fe98bae4fd84384fd135f0c2a # v2.4.0
+      - uses: ./.github/actions/setup-mise
         with:
-          disable-metrics: "true"
+          tools: helm-docs osv-scanner yq
       - name: Install uv
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
@@ -759,13 +753,7 @@ jobs:
           NODE_ENV: production
         run: pnpm --filter nemo-studio-ui --fail-if-no-match build:fastapi
       - name: Run Lint
-        uses: flox/activate-action@410568008895a0f2e09a34bbd9523f8ef1f2d292 # v1.1.0
-        env:
-          CI_PROJECT_DIR: ${{ github.workspace }}
-        with:
-          dir: ./tools/lint
-          command: |
-            tools/lint/lint-all.sh
+        run: mise exec -- bash tools/lint/lint-all.sh
       - name: Upload lint artifacts
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -805,11 +793,7 @@ jobs:
         # Test failures must fail CI status, not block consumers of a valid WASM.
         continue-on-error: true
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        uses: flox/activate-action@410568008895a0f2e09a34bbd9523f8ef1f2d292 # v1.1.0
-        with:
-          dir: ./tools/open-policy-agent
-          command: |
-            opa test services/core/auth/src/nhx/core/auth/app/policies services/core/auth/src/nhx/core/auth/app/policy_tests services/core/auth/src/nhx/core/auth/assets/static-authz.yaml -v
+        run: mise exec -- make test-policy
 
   python-unit-test-tools:
     name: Python unit tests (tools)
@@ -839,13 +823,26 @@ jobs:
           cache-dependency-glob: uv.lock
       - name: Run tools unit tests
         run: uv run pytest tools -v --junit-xml=report.xml
+      - name: Record test provenance
+        # Same file and fields as in python-unit-test below.
+        if: always()
+        env:
+          LEG: tools
+          PYTHON: "3.13"
+        run: >-
+          jq -n --argjson run_id "$GITHUB_RUN_ID" --argjson run_attempt "$GITHUB_RUN_ATTEMPT"
+          --arg checkout_sha "$(git rev-parse HEAD)" --arg leg "$LEG" --arg python "$PYTHON"
+          '{version: 1, run_id: $run_id, run_attempt: $run_attempt, checkout_sha: $checkout_sha, leg: $leg, python: $python}'
+          > test-provenance.json
       - name: Upload test artifacts
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: python-unit-test-tools-results
           retention-days: 30
-          path: report.xml
+          path: |
+            report.xml
+            test-provenance.json
 
   python-unit-test:
     name: Python unit tests (py${{ matrix.python-version }}, ${{ matrix.group }})
@@ -869,14 +866,14 @@ jobs:
           persist-credentials: false
       # Each leg gets its own WASM instead of waiting for the policy-wasm job's artifact.
       # The key covers every input of build_policy_wasm.sh (Rego sources, the script that pins
-      # OPA_VERSION, the OPA Flox env), and there are no restore-keys, so a hit is always a WASM
+      # OPA_VERSION, the locked toolchain), and there are no restore-keys, so a hit is always a WASM
       # built from this commit's policies.
       - name: Restore policy WASM
         id: policy-wasm-cache
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
-          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'tools/open-policy-agent/.flox/env/manifest.lock') }}
+          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'mise.lock', '.miserc.toml') }}
       - name: Build policy WASM
         if: steps.policy-wasm-cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/build-policy-wasm
@@ -908,6 +905,19 @@ jobs:
           # back to the much slower CTracer.
           PYTEST_COVERAGE: ${{ matrix.python-version == '3.14' }}
           _TYPER_FORCE_DISABLE_TERMINAL: "1"
+      - name: Record test provenance
+        # Flaky-test detection compares report.xml outcomes across attempts of the same
+        # commit. Artifact names repeat across re-run attempts, and a pull request's API
+        # head_sha is not the merge commit checked out here, so record both in the artifact.
+        if: always()
+        env:
+          LEG: py${{ matrix.python-version }}-${{ matrix.group }}
+          PYTHON: ${{ matrix.python-version }}
+        run: >-
+          jq -n --argjson run_id "$GITHUB_RUN_ID" --argjson run_attempt "$GITHUB_RUN_ATTEMPT"
+          --arg checkout_sha "$(git rev-parse HEAD)" --arg leg "$LEG" --arg python "$PYTHON"
+          '{version: 1, run_id: $run_id, run_attempt: $run_attempt, checkout_sha: $checkout_sha, leg: $leg, python: $python}'
+          > test-provenance.json
       - name: Upload test artifacts
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -917,6 +927,7 @@ jobs:
           include-hidden-files: true
           path: |
             report.xml
+            test-provenance.json
             coverage.xml
             coverage.json
             coverage-html/
@@ -1025,8 +1036,9 @@ jobs:
         run: uv run --frozen --group opensandbox-ext pytest packages/nhx_sandbox/tests/opensandbox_ext -v
       # The workspace venv carries a single Harbor release, but NemoOpenSandboxEnvironment must run on
       # every runner harbor_opensandbox accepts: those whose requirements pin the OpenSandbox SDK.
+      # SandboxBackendEnvironment supports the same runners, so its tests run here too.
       # Build each runner's venv from its own requirements, as the image does, and run the tests there.
-      - name: Run harbor_opensandbox environment tests on each supported Harbor runner
+      - name: Run Harbor environment tests on each supported Harbor runner
         working-directory: packages/nhx_sandbox
         run: |
           set -eu
@@ -1044,7 +1056,7 @@ jobs:
             PYTHONPATH="$GITHUB_WORKSPACE" "$venv/bin/python" -m pytest -p no:cacheprovider -v \
               -p tests.shared_patch_guard --shared-patch-guard=strict -o shared_patch_first_party=nhx_sandbox \
               tests/test_harbor_opensandbox_environment.py tests/test_harbor_opensandbox_driver.py \
-              tests/test_harbor_opensandbox_compose_services.py
+              tests/test_harbor_opensandbox_compose_services.py tests/test_harbor_backend_environment.py
             echo "::endgroup::"
           done
 
@@ -1212,7 +1224,7 @@ jobs:
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
-          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'tools/open-policy-agent/.flox/env/manifest.lock') }}
+          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'mise.lock', '.miserc.toml') }}
       - name: Build policy WASM
         if: steps.policy-wasm-cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/build-policy-wasm
@@ -1234,6 +1246,19 @@ jobs:
         run: |
           docker pull nginx:1.29.4-alpine-slim
           docker pull alpine:3.23
+        shell: bash
+      # Intake's ClickHouse tests pull the ~1 GB image when it is missing and then create the container
+      # while other workers keep the daemon busy; that create has timed out. Pull it before the tests.
+      # The reference comes from Intake's config, so a version bump needs no edit here. `uv run` syncs
+      # the same environment the tests use, so this moves the sync instead of adding one.
+      # Best effort and bounded: if the lookup or pull fails or stalls, the tests still run, and the ones
+      # that need ClickHouse pull the image themselves.
+      - name: Pull Intake ClickHouse image
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          image="$(uv run --frozen python -c 'from nhx.intake.config import DEFAULT_CLICKHOUSE_IMAGE; print(DEFAULT_CLICKHOUSE_IMAGE)')"
+          docker pull "${image}"
         shell: bash
       - name: Run integration tests
         run: make test-integration-ci
@@ -1305,7 +1330,7 @@ jobs:
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
-          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'tools/open-policy-agent/.flox/env/manifest.lock') }}
+          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'mise.lock', '.miserc.toml') }}
       - name: Build policy WASM
         if: steps.policy-wasm-cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/build-policy-wasm
@@ -1325,6 +1350,16 @@ jobs:
           prune-cache: false
           save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: uv.lock
+      # test_publish_to_intake starts ClickHouse; pull its image first, as python-integration-test does.
+      # Best effort and bounded: if the lookup or pull fails or stalls, the tests still run, and the ones
+      # that need ClickHouse pull the image themselves.
+      - name: Pull Intake ClickHouse image
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          image="$(uv run --frozen python -c 'from nhx.intake.config import DEFAULT_CLICKHOUSE_IMAGE; print(DEFAULT_CLICKHOUSE_IMAGE)')"
+          docker pull "${image}"
+        shell: bash
       - name: Run evaluator integration tests
         run: >-
           uv run --frozen pytest plugins/nemo-evals/tests/integration
@@ -1363,7 +1398,7 @@ jobs:
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
-          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'tools/open-policy-agent/.flox/env/manifest.lock') }}
+          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'mise.lock', '.miserc.toml') }}
       - name: Build policy WASM
         if: steps.policy-wasm-cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/build-policy-wasm
@@ -1431,7 +1466,7 @@ jobs:
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: services/core/auth/src/nhx/core/auth/assets/policy.wasm
-          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'tools/open-policy-agent/.flox/env/manifest.lock') }}
+          key: policy-wasm-${{ hashFiles('services/core/auth/src/nhx/core/auth/app/policies/**', 'script/build_policy_wasm.sh', 'mise.lock', '.miserc.toml') }}
       - name: Build policy WASM
         if: steps.policy-wasm-cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/build-policy-wasm
@@ -1502,11 +1537,24 @@ jobs:
       - name: Run auth-idp static tests
         run: |
           set -euo pipefail
+          # The authentik and zitadel charts download from GitHub Releases, which intermittently
+          # fails to serve an asset, so retry those builds instead of failing the job.
+          retry() {
+            local attempt
+            for attempt in 1 2 3; do
+              "$@" && return 0
+              if [ "${attempt}" -lt 3 ]; then
+                echo "::warning::'$*' failed on attempt ${attempt} of 3; retrying"
+                sleep $((attempt * 15))
+              fi
+            done
+            return 1
+          }
           docker pull docker.io/envoyproxy/envoy:v1.37.0
           docker pull envoyproxy/envoy:v1.36.2
           helm dependency build k8s/helm
-          helm dependency build contrib/auth/authentik/helm
-          helm dependency build contrib/auth/zitadel/helm
+          retry helm dependency build contrib/auth/authentik/helm
+          retry helm dependency build contrib/auth/zitadel/helm
           uv run --frozen --group auth-idp-e2e pytest tests/auth_idp/static -v
         env:
           _TYPER_FORCE_DISABLE_TERMINAL: "1"
@@ -1553,6 +1601,9 @@ jobs:
           # Sentinel epoch — the wheel version is meaningless for a CI test
           # build, but stamp_sdk_version.py requires \d{14}.
           rc-timestamp: "19700101000000"
+          # No published images exist for the sentinel version; keep the
+          # source image defaults (my-registry/local).
+          stamp-image-defaults: "false"
           python-version: ${{ matrix.python-version }}
       - name: Upload nemo-helix wheel
         if: ${{ !cancelled() && steps.helix.outcome == 'success' }}
@@ -1766,6 +1817,45 @@ jobs:
           # Out-of-tree plugins vendor this artifact; it must stay current.
           git diff --exit-code -- packages/common/plugin-types
 
+  web-plugins:
+    name: Plugin web UIs
+    needs: [changes]
+    if: >
+      !cancelled() && (
+        github.event_name == 'workflow_dispatch' ||
+        needs.changes.outputs.web-plugins == 'true'
+      )
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      # Plugin tsconfigs resolve @nemo/common and @nemo/sdk from web/, so it needs installing too.
+      - name: Set up web dependencies
+        uses: ./.github/actions/setup-web
+      - name: Check and build plugin web UIs
+        shell: bash
+        env:
+          CHECK_ALL: ${{ github.event_name == 'workflow_dispatch' || needs.changes.outputs.web-plugins-shared == 'true' }}
+          CHANGED_FILES: ${{ needs.changes.outputs.web-plugins-files }}
+        run: |
+          plugins=()
+          if [ "${CHECK_ALL}" != "true" ]; then
+            mapfile -t plugins < <(jq -r '.[]' <<< "${CHANGED_FILES:-[]}" | sed -nE 's#^(plugins/[^/]+)/web/.*#\1#p' | sort -u)
+            existing=()
+            for plugin in "${plugins[@]}"; do
+              if [ -f "${plugin}/web/package.json" ]; then
+                existing+=("${plugin}")
+              fi
+            done
+            if [ "${#existing[@]}" -eq 0 ]; then
+              echo "No remaining plugin web UIs changed"
+              exit 0
+            fi
+            plugins=("${existing[@]}")
+          fi
+          bash script/build-plugin-web.sh --check "${plugins[@]}"
+
   agents-mini-swe-agent-tests:
     name: Mini-SWE-Agent adapter integration tests
     needs: [changes]
@@ -1948,16 +2038,13 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
-      - name: Install Flox
-        uses: flox/install-flox-action@c94e7e1ab56ae14fe98bae4fd84384fd135f0c2a # v2.4.0
+      - uses: ./.github/actions/setup-mise
         with:
-          disable-metrics: "true"
+          tools: go
       - name: Test and vet Go module
-        uses: flox/activate-action@410568008895a0f2e09a34bbd9523f8ef1f2d292 # v1.1.0
-        with:
-          dir: ./tools/go
-          command: >-
-            bash -euc 'cd "$NHX_GO_MODULE" && go test -race ./... && go vet ./...'
+        run: |
+          mise exec -- go -C "$NHX_GO_MODULE" test -race ./...
+          mise exec -- go -C "$NHX_GO_MODULE" vet ./...
 
   openshell-tests:
     # Share setup between backend suites while retaining each suite's path filter.
@@ -2281,6 +2368,7 @@ jobs:
       - web-typecheck
       - web-test
       - web-static
+      - web-plugins
       - go-test
       - openshell-tests
       - guardrails-benchmark

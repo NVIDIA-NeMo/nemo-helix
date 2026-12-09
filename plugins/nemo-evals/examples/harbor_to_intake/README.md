@@ -46,7 +46,7 @@ pipeline smoke test, not an evaluation.
   ```bash
   make bootstrap-studio
   ```
-  It needs the Node.js and pnpm versions pinned in the Flox environment. Everything else in the
+  It needs the Node.js and pnpm versions pinned in `mise.lock`. Everything else in the
   example works without it — Studio starts either way and shows a "not built" notice in place of the
   UI.
 

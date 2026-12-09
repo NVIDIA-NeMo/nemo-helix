@@ -677,7 +677,22 @@ paths:
       - Agent Hardener Manifests
       summary: Create Manifest
       description: '`init`: resolve the named source into a manifest and persist it
-        by ``name``.'
+        by ``name``.
+
+
+        With ``update_existing``, a project upload on a name that already holds a
+        project manifest updates
+
+        that manifest in place (200, not 201): a project has no registered agent to
+        `refresh` from, so
+
+        re-uploading it is how it takes changes. The flag is opt-in so a form that
+        means "create" cannot
+
+        replace someone''s manifest by reusing its name. Any other collision is refused
+        before anything is
+
+        resolved or uploaded, so a refusal leaves no orphaned scaffold behind.'
       operationId: create_manifest_apis_agent_hardener_v2_workspaces__workspace__manifests_post
       parameters:
       - name: workspace
@@ -695,6 +710,12 @@ paths:
       responses:
         '201':
           description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentHardenerManifest'
+        '200':
+          description: Project manifest updated in place (`update_existing`).
           content:
             application/json:
               schema:
@@ -1102,8 +1123,8 @@ paths:
       tags:
       - Agent Hardener Runs
       summary: Delete Run
-      description: Delete a war-game run record. The underlying platform job is cancelled/deleted
-        separately.
+      description: Delete a war-game run record and, by cascade, its events. The platform
+        job is cancelled/deleted separately.
       operationId: delete_run_apis_agent_hardener_v2_workspaces__workspace__runs__name__delete
       parameters:
       - name: workspace
@@ -1235,7 +1256,8 @@ paths:
       tags:
       - Agent Hardener Events
       summary: Ingest Event
-      description: Ingest one run event (the run's EventBus POSTs here).
+      description: Ingest one run event (the run's EventBus POSTs here); a resent
+        event is stored once.
       operationId: ingest_event_apis_agent_hardener_v2_workspaces__workspace__runs__name__events_post
       parameters:
       - name: workspace
@@ -1269,13 +1291,7 @@ paths:
       tags:
       - Agent Hardener Events
       summary: Get Events
-      description: 'Return all persisted run events with sequence id greater than
-        *after*.
-
-
-        Falls back to downloading from the run''s ``events_fileset`` when the local
-
-        file is absent (e.g. after a pod restart).'
+      description: Return the run's events with sequence id greater than *after*.
       operationId: get_events_apis_agent_hardener_v2_workspaces__workspace__runs__name__events_get
       parameters:
       - name: workspace
@@ -2752,12 +2768,6 @@ components:
           description: Fileset ref of the garak hitlog this run produced, if any;
             replay a later run from it.
           default: ''
-        events_fileset:
-          type: string
-          title: Events Fileset
-          description: Fileset ref of the run's events.jsonl, uploaded at completion
-            for durable history.
-          default: ''
         source_run:
           type: string
           title: Source Run
@@ -2913,6 +2923,17 @@ components:
           type: object
           title: Payload
           default: {}
+        sink_id:
+          title: Sink Id
+          description: Id of the sending process's sink; with `seq`, makes a resent
+            event idempotent.
+          type: string
+        seq:
+          title: Seq
+          description: The sender's own counter for this event, increasing within
+            one `sink_id`.
+          type: integer
+          minimum: 1.0
       type: object
       required:
       - event
@@ -3440,10 +3461,10 @@ components:
         relay_integration_confirmed:
           type: boolean
           title: Relay Integration Confirmed
-          description: The author confirms NeMo Relay is attached (middleware + plugin.initialize()).
-            Not knowable from the project; without Relay the victim emits no telemetry
-            and cannot be scored.
+          description: Deprecated and ignored. Relay is verified from the run's tool
+            traffic.
           default: false
+          deprecated: true
         port:
           title: Port
           description: Victim port (defaults to 8000).
@@ -3490,6 +3511,16 @@ components:
           - $ref: '#/components/schemas/WarGameModels'
           description: Stored default model selection (attack/analysis/agent groups);
             omit to use agent-hardener's built-in defaults.
+        update_existing:
+          type: boolean
+          title: Update Existing
+          description: 'When a project manifest is already saved under ``name``, read
+            this upload into it instead of failing with 409: what the project states
+            is derived again, and settings not passed here (egress, secrets, env,
+            backends, models, harness, defenders, intensity, rounds, benign suite)
+            are kept. Has no effect on an agent manifest, which takes its agent''s
+            changes through refresh.'
+          default: false
       type: object
       required:
       - name
@@ -3811,18 +3842,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -3922,18 +3958,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -4169,18 +4210,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -4280,18 +4326,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -4311,6 +4362,13 @@ components:
           minLength: 1
           pattern: \S
           title: Manifest Id
+        build:
+          type: boolean
+          title: Build
+          description: Also build the victim image from the staged context with the
+            builder, and record its digest-pinned reference as the manifest's `victim_image`
+            once it is ready.
+          default: false
       type: object
       required:
       - manifest_id
@@ -4433,18 +4491,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -4544,18 +4607,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data

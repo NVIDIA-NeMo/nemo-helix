@@ -30,3 +30,24 @@ export const resolveBrowserBaseUrl = (envValue: string | undefined): string => {
   if (envValue && !isUnroutableHost(envValue)) return envValue;
   return typeof window !== 'undefined' ? window.location.origin : '';
 };
+
+/**
+ * Drops trailing slashes. A loop rather than `/\/+$/`, which backtracks quadratically on long runs
+ * of `/` that are not at the end of the string.
+ */
+export const trimTrailingSlashes = (value: string): string => {
+  let end = value.length;
+  while (end > 0 && value[end - 1] === '/') {
+    end -= 1;
+  }
+  return value.slice(0, end);
+};
+
+/** Drops leading and trailing slashes, in linear time (see {@link trimTrailingSlashes}). */
+export const trimSlashes = (value: string): string => {
+  let start = 0;
+  while (start < value.length && value[start] === '/') {
+    start += 1;
+  }
+  return trimTrailingSlashes(value.slice(start));
+};

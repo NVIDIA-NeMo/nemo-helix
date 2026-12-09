@@ -14,6 +14,7 @@ from typing import Any, Callable
 import httpx
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
+from nemo_helix_plugin.auth import SERVICE_ATTRIBUTES_CLAIM
 from nemo_helix_plugin.auth.access_keys.issuer import (
     AccessKeyFeatureDisabledError,
     AccessKeyIssuer,
@@ -45,7 +46,8 @@ from .token_claims import TokenClaims, groups_from_claim, scopes_from_claim
 ACCESS_KEY_TOKEN_TYPE = "access_key"
 ACCESS_KEY_TOKEN_TYPE_CLAIM = "nhx_token_type"
 ACCESS_KEY_METADATA_CLAIM = "nhx_access_key"
-ACCESS_KEY_SERVICE_ATTRIBUTES_CLAIM = "nhx_service_attributes"
+ACCESS_KEY_EMAIL_VERIFIED_CLAIM = "nhx_email_verified"
+ACCESS_KEY_SERVICE_ATTRIBUTES_CLAIM = SERVICE_ATTRIBUTES_CLAIM
 # Keys travel in an Authorization header; 7 KiB leaves room under the 8 KiB header line many proxies allow by default.
 ACCESS_KEY_TOKEN_MAX_BYTES = 7 * 1024
 ACCESS_KEY_JWKS_PATH = "/apis/auth/jwks"
@@ -143,7 +145,7 @@ def _access_key_signing_key(config: AuthConfig) -> RSASigningKey:
     )
 
 
-async def _access_key_signing_key_async(config: AuthConfig) -> RSASigningKey:
+async def get_platform_signing_key(config: AuthConfig) -> RSASigningKey:
     return await _ACCESS_KEY_SIGNING_KEY_CACHE.get_from_file_async(
         kid=config.token_signing.key_id,
         private_key_file=config.token_signing.private_key_file,
@@ -161,7 +163,7 @@ def public_jwk_from_private_key_pem(config: AuthConfig) -> dict[str, Any]:
 
 
 async def public_jwk_from_private_key_pem_async(config: AuthConfig) -> dict[str, Any]:
-    signing_key = await _access_key_signing_key_async(config)
+    signing_key = await get_platform_signing_key(config)
     return dict(signing_key.public_jwk)
 
 
@@ -174,7 +176,7 @@ def _access_key_jwks_client(config: AuthConfig) -> AsyncJWKSClient:
     return client
 
 
-async def _access_key_signing_key_from_remote_jwks(config: AuthConfig, token: str) -> Any:
+async def platform_signing_key_from_jwks(config: AuthConfig, token: str) -> Any:
     return (await _access_key_jwks_client(config).get_signing_key_from_jwt(token)).key
 
 
@@ -382,7 +384,7 @@ async def _create_access_key_token_async(
         expires_in_seconds=expires_in_seconds,
         now=now,
     )
-    signing_key = await _access_key_signing_key_async(config)
+    signing_key = await get_platform_signing_key(config)
     return _access_key_response_from_payload(payload, signing_key)
 
 
@@ -421,6 +423,8 @@ def _build_access_key_token_payload(
         "jti": jti,
         ACCESS_KEY_TOKEN_TYPE_CLAIM: ACCESS_KEY_TOKEN_TYPE,
         ACCESS_KEY_METADATA_CLAIM: access_key_metadata,
+        # Marks keys issued after the verified-email check; the principal's email, if any, was verified.
+        ACCESS_KEY_EMAIL_VERIFIED_CLAIM: True,
     }
     resolved_scope = list(dict.fromkeys(service.strip() for service in (scope or []) if service.strip()))
     if resolved_scope:
@@ -514,7 +518,7 @@ async def validate_access_key_token(
             return None
 
         if jwks_override is None:
-            signing_key = await _access_key_signing_key_from_remote_jwks(config, token)
+            signing_key = await platform_signing_key_from_jwks(config, token)
         else:
             signing_key = signing_jwk_from_jwks(token, jwks_override).key
 
@@ -553,9 +557,18 @@ async def validate_access_key_token(
 
         groups = groups_from_claim(claims.get("groups", []))
         scope_claim = claims.get("scope") or claims.get("scp")
+        email_claim = claims.get("email")
+        email = email_claim if isinstance(email_claim, str) else None
+        if claims.get(ACCESS_KEY_EMAIL_VERIFIED_CLAIM) is not True:
+            # Keys issued before email verification was enforced carry no marker. Their email is not
+            # trusted, and a key whose principal ID is an email must be reissued.
+            if "@" in subject or subject == email:
+                logger.warning("Access key principal is an unverified email; reissue the key")
+                return None
+            email = None
         return TokenClaims(
             subject=subject,
-            email=claims.get("email") if isinstance(claims.get("email"), str) else None,
+            email=email,
             groups=groups,
             scopes=scopes_from_claim(scope_claim),
             raw_claims=claims,

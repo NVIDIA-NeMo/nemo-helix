@@ -63,6 +63,7 @@ class IdentityStore(AccountIdentityStore):
         claims_snapshot: dict[str, Any] | None = None,
         linked_via: str = "resolver_materialization",
         linked_by: str | None = None,
+        use_cache: bool = True,
     ) -> AccountIdentityRecord:
         if self.fault == "inactive":
             raise AccountIdentityUnavailableError("private inactive identity")
@@ -156,7 +157,6 @@ def scenarios(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> ScenarioFactor
         engine.set_policy_data(data)
         pdp_app = FastAPI()
         pdp_app.include_router(endpoints.router, prefix="/apis/auth")
-        pdp_app.dependency_overrides[endpoints.get_entity_client] = lambda: store
         protected_pdp = AuthorizationMiddleware(pdp_app, service_name="auth")
         requests: list[httpx.Request] = []
         calls: list[str] = []

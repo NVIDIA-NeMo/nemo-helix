@@ -4,16 +4,20 @@
 import { ChevronDoubleLeft, ChevronDoubleRight } from '@nemo/icons/icons';
 import { AppBar, Button, Flex, Stack, Text, Tooltip } from '@nvidia/foundations-react-core';
 import { Breadcrumbs } from '@studio/components/Breadcrumbs';
+import { CommandPaletteTrigger } from '@studio/components/CommandPalette/CommandPaletteTrigger';
+import { useRegisterCommands } from '@studio/components/CommandPalette/hooks';
+import { TOGGLE_SIDEBAR_SHORTCUT } from '@studio/components/CommandPalette/shortcuts';
+import type { StudioCommand } from '@studio/components/CommandPalette/types';
 import { DocumentationLink } from '@studio/components/Layouts/GlobalNav/components/DocumentationLink';
 import { ThemeSwitch } from '@studio/components/Layouts/GlobalNav/components/ThemeSwitch';
 import { UserPopover } from '@studio/components/UserPopover';
-import { FLAG_OVERRIDES_ENABLED } from '@studio/constants/environment';
+import { COMMAND_PALETTE_ENABLED, FLAG_OVERRIDES_ENABLED } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
 import { useWorkspaceFromPathIfExists } from '@studio/hooks/useWorkspaceFromPath';
 import { AssistantTopBarChat } from '@studio/routes/agents/AssistantChatRoute/AssistantTopBarChat';
 import { getWorkspaceDetailsDefaultRoute } from '@studio/routes/utils';
 import { useSidebarState } from '@studio/util/hooks/useSidebarState';
-import { lazy, Suspense, type FC, type ReactNode } from 'react';
+import { lazy, Suspense, useMemo, type FC, type ReactNode } from 'react';
 import { Link, matchPath, useLocation } from 'react-router';
 
 const WelcomeTour = lazy(() =>
@@ -48,6 +52,23 @@ const GlobalNavContent: FC<GlobalNavContentProps> = ({
     : 'bg-surface-navigation';
 
   const toggleLabel = expanded ? 'Collapse sidebar' : 'Expand sidebar';
+  const sidebarCommands = useMemo<StudioCommand[]>(
+    () =>
+      sideNav
+        ? [
+            {
+              id: 'view.toggle-sidebar',
+              title: toggleLabel,
+              section: 'Actions',
+              keywords: ['sidebar', 'navigation', 'collapse', 'expand'],
+              shortcut: TOGGLE_SIDEBAR_SHORTCUT,
+              perform: toggle,
+            },
+          ]
+        : [],
+    [sideNav, toggleLabel, toggle]
+  );
+  useRegisterCommands(sidebarCommands);
   const ToggleSidebarButton = (
     <Tooltip slotContent={toggleLabel} side="right">
       <Button
@@ -88,6 +109,7 @@ const GlobalNavContent: FC<GlobalNavContentProps> = ({
         }
         slotEnd={
           <Flex gap="density-md" align="center">
+            {COMMAND_PALETTE_ENABLED ? <CommandPaletteTrigger /> : null}
             <Suspense>
               <WelcomeTour />
             </Suspense>

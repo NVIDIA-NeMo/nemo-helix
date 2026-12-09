@@ -57,14 +57,16 @@ export const ImportTracesResultList: FC<ImportTracesResultListProps> = ({
   <Stack gap="density-lg" role="status" aria-label="Import results">
     <Stack gap="density-md">
       <Text kind="body/semibold/sm">Results</Text>
-      {results.map(({ label, status, message }, index) => (
-        <ResultRow
-          key={`${label}-${status}-${index}`}
-          slotIcon={status === 'success' ? successIcon : errorIcon}
-          title={label}
-          message={message}
-        />
-      ))}
+      <Stack gap="density-md" className="max-h-48 overflow-y-auto">
+        {results.map(({ label, status, message }, index) => (
+          <ResultRow
+            key={`${label}-${status}-${index}`}
+            slotIcon={status === 'success' ? successIcon : errorIcon}
+            title={label}
+            message={message}
+          />
+        ))}
+      </Stack>
     </Stack>
 
     {insightsResults && insightsResults.length > 0 && (

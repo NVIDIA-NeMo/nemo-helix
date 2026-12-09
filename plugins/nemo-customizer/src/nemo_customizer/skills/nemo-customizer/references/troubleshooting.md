@@ -69,7 +69,7 @@ Check both before any data work, after `SKILL.md`'s platform check passes. Neith
 **Training image.** The platform resolves each backend's image when it starts, from its environment:
 
 - `NHX_<BACKEND>_TRAINING_IMAGE` (`NHX_AUTOMODEL_…`, `NHX_UNSLOTH_…`, `NHX_RL_…`), if set, is the image verbatim.
-- Otherwise it is `<registry>/nhx-<backend>-training:<tag>`: `<registry>` is `NHX_<BACKEND>_IMAGE_REGISTRY`, else `NHX_IMAGE_REGISTRY`; `<tag>` is `NHX_IMAGE_TAG`. With neither set, a local platform uses `my-registry` and `local`, which exist only if built on that host. A Helm install uses `nvcr.io/nvidia/nemo-helix` and the chart's app version. The CPU steps' image is resolved the same way, as `nhx-customizer-tasks` for automodel and rl and `nhx-unsloth-tasks` for unsloth, with `NHX_<BACKEND>_TASKS_IMAGE` as its override.
+- Otherwise it is `<registry>/nhx-<backend>-training:<tag>`: `<registry>` is `NHX_<BACKEND>_IMAGE_REGISTRY`, else `NHX_IMAGE_REGISTRY`; `<tag>` is `NHX_IMAGE_TAG`. With neither set, a platform run from a source checkout uses `my-registry` and `local`, which exist only if built on that host, while one installed from a published wheel uses that release's images: `nvcr.io/nvidia/nemo-helix` at the release version for stable releases and pre-releases (`0.12.0`, `0.12.0-rc1`), and `ghcr.io/nvidia-nemo/nemo-helix` at `rc-<timestamp>` for release candidates. A Helm install uses `nvcr.io/nvidia/nemo-helix` and the chart's app version. The CPU steps' image is resolved the same way, as `nhx-customizer-tasks` for automodel and rl and `nhx-unsloth-tasks` for unsloth, with `NHX_<BACKEND>_TASKS_IMAGE` as its override.
 
 When you do not know the platform's environment (you did not start it), ask the user for the image or its registry and tag. Then check it:
 
@@ -208,6 +208,10 @@ nemo customization <plugin> --job-json /tmp/job.json --workspace default [--prof
 ```
 
 Then poll until terminal status. Offer to re-submit once the user confirms the image is on the target — do not attempt a local Docker build from the agent for a remote platform.
+
+## Deployment fails with `ImageNotFound` / `No such image`
+
+This is a **model deployment** (vLLM, NIM, LoRA adapter serving), not a job step. The deployments plugin's Docker executor pulls missing images only when `pull_images` is `true` on the executor (the bundled local config sets it). If the platform runs with a custom `--config` that sets `pull_images: false` on `local-docker`, set it to `true` and restart the platform (`nemo services restart`), or pre-pull the missing image named in the error on the platform's daemon (`docker pull <image>`). Only after that, check the registry and credentials if the pull itself fails (`Failed to pull image …`).
 
 ## W&B / integrations not working
 

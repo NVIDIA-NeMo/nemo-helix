@@ -741,7 +741,15 @@ jobs:
 
           printf '%s' "${GHCR_TOKEN}" | helm registry login ghcr.io \
             --username "${GITHUB_ACTOR}" --password-stdin
-          helm push "${CHART_PACKAGE}" "${HELM_OCI_REGISTRY}"
+
+          # GHCR can briefly 404 a manifest it just accepted, failing helm's tag step.
+          # Retrying the same package is idempotent: the blobs and manifest are already there.
+          for attempt in 1 2 3; do
+            helm push "${CHART_PACKAGE}" "${HELM_OCI_REGISTRY}" && break
+            [[ "${attempt}" -lt 3 ]] || exit 1
+            echo "::warning::helm push failed on attempt ${attempt} of 3; retrying"
+            sleep $((attempt * 15))
+          done
 
       - name: Push stable Helm chart to NGC
         if: >-

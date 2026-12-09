@@ -14,6 +14,7 @@ const TRACE_SCAN_PAGE_SIZE = 1000;
 export interface TraceAgentNames {
   /** Agent names seen on traces that have no agent entity yet, oldest naming preserved. */
   readonly names: readonly string[];
+  readonly registeredNames: readonly string[];
   readonly isLoading: boolean;
 }
 
@@ -56,6 +57,7 @@ export const useTraceAgentNames = (workspace: string, enabled: boolean): TraceAg
       // Only a confirmed 404 means unregistered; any other failure leaves the name out rather
       // than offering one whose create would collide.
       names: tracedNames.filter((_, index) => isNotFoundError(lookups[index]?.error)),
+      registeredNames: tracedNames.filter((_, index) => lookups[index]?.isSuccess),
       isLoading: isTracesLoading || lookups.some((lookup) => lookup.isLoading),
     }),
     [tracedNames, lookups, isTracesLoading]

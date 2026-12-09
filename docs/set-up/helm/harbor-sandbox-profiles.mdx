@@ -82,7 +82,7 @@ Host format: hostname, `*.` wildcard hostname, IP or CIDR. No port.
 | `egress_allow` | `[]` | Hosts the sandbox of a `public` or `allowlist` task may reach. Everything else is denied |
 | `agent_channel` | `[]` | Hosts the sandbox of a `no-network` or `allowlist` task may also reach, so its agent can call a model through the Inference Gateway. Empty: `no-network` tasks reach nothing; `allowlist` tasks reach only their own hosts |
 | `agent_setup_egress` | `[]` | Hosts added to the sandbox's policy only while the agent installs itself. Removed before the agent runs; processes started during setup that still hold an outside connection are killed |
-| `egress_verification` | `strict` | After creating a sandbox, evals reads back its egress policy. `strict`: any missing rule fails the trial. `default_action`: only a wrong default (allow instead of deny) fails it. Use `default_action` only if `strict` fails on rules the sandbox reformatted |
+| `egress_verification` | `strict` | After creating a sandbox, evals reads back its egress policy. `strict`: any missing rule fails the trial. `default_action`: only a wrong default (allow instead of deny) fails it. Use `default_action` only if `strict` fails on rules the sandbox reformatted. `"off"`, in quotes: nothing is read back; see [Clusters without an egress sidecar](#clusters-without-an-egress-sidecar) |
 
 How the profile combines with the network mode in the task's `task.toml`:
 
@@ -98,6 +98,28 @@ How the profile combines with the network mode in the task's `task.toml`:
   - `no-network`: the profile's `agent_channel` doesn't include the API host.
   - `allowlist`: neither `agent_channel` nor the task's `allowed_hosts` includes it.
 - Any mode → `agent_setup_egress` is added while the agent installs itself.
+
+#### Clusters without an egress sidecar
+
+The egress sidecar that enforces a sandbox's policy needs the `NET_ADMIN` capability. Where the cluster refuses it, sandbox pods run without the sidecar, and every trial fails when evals tries to read the policy back.
+
+`egress_verification: "off"` lets a profile run on such a cluster. Keep the quotes: YAML reads a bare `off` as the boolean `false`, and the config refuses it.
+
+- Evals still asks for the policy when it creates the sandbox, but reads nothing back.
+- Nothing enforces the policy. Task and agent code reaches whatever the cluster's network lets a sandbox pod reach, whatever the task's network mode.
+- `agent_setup_egress` isn't used: there is no policy to open the hosts in.
+- Each task Job and each sandbox logs a warning, and the trial's `nemo-applied-egress-*.json` record carries `"verification": "off"`.
+
+<Warning>
+A profile is not an access boundary: anyone who can submit a run can pick any profile the deployment offers. Offering a profile with `"off"` lets every such user run task and agent code with no egress policy, so treat it as a setting of the whole deployment, and only offer it where you trust everyone who can submit runs and the tasks and agents they run. Restrict what sandbox pods can reach another way first, for example with a network policy on their namespace.
+</Warning>
+
+Roll it out in this order:
+
+1. Upgrade the API, the core-controller and the task image to a release that knows `"off"`. A pinned `dispatcher_image` must be from that release too.
+2. Then add the profile.
+
+A run is accepted with the mode and the task image it had at submit. One accepted while the task image was older fails every task before a sandbox starts, and changing the config doesn't repair it: submit it again as a new run.
 
 ### Resources
 

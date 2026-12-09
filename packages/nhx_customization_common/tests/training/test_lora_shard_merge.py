@@ -522,6 +522,21 @@ def test_the_named_chat_templates_of_the_base_checkpoint_are_kept(tmp_path: Path
     assert (merged / "additional_chat_templates" / "tool_use.jinja").read_text() == "{{ tools }}"
 
 
+def test_pickled_weight_files_of_the_base_checkpoint_are_not_copied(tmp_path: Path) -> None:
+    """Stale pickled weights (``.pt``, ``.bin``) would sit next to the merged shards."""
+    base, merged = tmp_path / "base", tmp_path / "merged"
+    base.mkdir()
+    (base / "config.json").write_text("{}")
+    (base / "input_embeddings.pt").write_bytes(b"offload")
+    (base / "pytorch_model.bin").write_bytes(b"pickle")
+    (base / "model-00001.safetensors").write_bytes(b"shard")
+    merged.mkdir()
+
+    copy_checkpoint_files(base, merged)
+
+    assert [path.name for path in merged.iterdir()] == ["config.json"]
+
+
 # Variants are architecture-independent, so llama carries them.
 LORA_VARIANTS: dict[str, dict[str, Any]] = {
     "rslora": {"use_rslora": True},

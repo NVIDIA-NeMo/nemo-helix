@@ -135,10 +135,18 @@ CMD ["-m", "nhx.rl.tasks.training", "--help"]
 
 USER ${USER_UID}:${USER_GID}
 
+# GRPO also uses this image as its offline Gym sandbox. Seed the *runtime*
+# user's cache from the policy component's lock, not the RL driver's lock.
+RUN --mount=type=bind,source=docker/rl/scripts/sync-policy-model-cache.sh,target=/tmp/sync-policy-model-cache.sh,readonly \
+    bash /tmp/sync-policy-model-cache.sh
+
 # Smoke-test stage: CPU-only import checks (tests/smoke_gpu/test_rl_training.py, pytest marker
 # `smoke_nhx_rl_training`). Wired into docker-bake.hcl as target `nhx-rl-training-smoke-test`; runs
 # on a CPU runner and catches missing-module / ABI errors before any GPU device is touched.
 FROM runtime AS smoke-test
+# Rebuild from scratch without the package index or the build-time venv.
+RUN --network=none --mount=type=bind,source=docker/rl/scripts/sync-policy-model-cache.sh,target=/tmp/sync-policy-model-cache.sh,readonly \
+    UV_OFFLINE=1 bash /tmp/sync-policy-model-cache.sh
 ARG SMOKE_MARKER
 USER 0
 COPY tests/smoke_gpu/ /smoke_test/

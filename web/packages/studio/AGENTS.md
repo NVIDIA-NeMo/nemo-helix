@@ -57,3 +57,55 @@ Wrong — transparent dropdown:
 
 Exception: call sites that fill SelectContent with custom children containing their
 own background (e.g. a sticky Block with bg-surface) are fine as-is.
+
+### Delete and remove menu items
+
+- Pass the Delete or Remove option as `deleteAction` on `ActionsMenu` or `QuickActionsMenuRoot`. It renders last, in red, below a divider. Never add it to `actions` or `rowActions`, and never set `danger` on a menu item.
+- In a DataView, override the `rowActionsColumn` `cell` to render `QuickActionsMenuRoot` (see `SafeSynthesizerJobsDataView`).
+- Confirm with `DeleteConfirmationModal`, passing `entity`, `ids` and a one-sentence `description`.
+- For a Remove (taking an item out of a group without deleting it), pass `label: 'Remove'` on `deleteAction` and `verb="remove"` on `DeleteConfirmationModal`. Both default to Delete.
+
+```tsx
+<QuickActionsMenuRoot
+  actions={[{ label: 'Edit', onSelect: openEdit }]}
+  deleteAction={{ onSelect: () => setToDelete(row.original) }}
+/>
+```
+
+ESLint (`no-restricted-syntax` in `web/eslint.config.js`) fails on a Delete/Remove entry in an item array and on `danger` in a menu.
+
+### Delete confirmations
+
+- Confirm every delete or remove with `DeleteConfirmationModal`. Don't build one from `ConfirmationModal`, `FormModal` or `Modal`.
+- Pass `entity` (singular, lowercase except product names, e.g. "Data Designer job"), `ids` (the names shown to the user) and a one-sentence `description` that names the consequence, e.g. "The agent and all of its deployments are deleted and can't be restored." Pass `entityPlural` when adding "s" is wrong.
+- The heading ("Delete model 'x'?", or "Delete 3 models?" with a list of the first 3 ids), the button and the toasts are generated, and Cancel gets the initial focus. Don't pass a title, write "Are you sure…?" copy, or ask the user to type a name to confirm.
+- Throw from `onDelete` instead of toasting your own error, so the modal shows one error toast with the API detail. Override `successText` only when the delete is asynchronous, e.g. "Started deleting deployment 'x'.".
+- When the selection can change while the dialog is open (bulk bars, explorers), snapshot the items when it opens.
+
+ESLint (`no-restricted-syntax`) fails on a modal other than `DeleteConfirmationModal` whose `title`, `slotHeading` or `submitButtonText` starts with Delete or Remove.
+
+### Cancel menu items
+
+- Pass the Cancel option for a job as `cancelAction` on `ActionsMenu` or `QuickActionsMenuRoot`. It renders in red, below the divider and above Delete. Never add it to `actions` or `rowActions`.
+- Pass `cancelAction` only while the job can be cancelled (`CJobCancellableStatuses`), and `deleteAction` only once it has finished or while it is `creation_pending` (`CJobDeletableStatuses`): the jobs service rejects deleting a running job with a 409. Known exception: a `created` job with no current attempt is in `CJobCancellableStatuses`, but the service rejects cancelling it with a 409, so confirming does not stop it.
+- The label defaults to "Cancel". A custom label must start with Cancel, e.g. `label: 'Cancel Job'`.
+- A table whose only row action is Cancel keeps the inline `CancelJobButton` instead of a one-item menu (see `JobsDataView`).
+
+```tsx
+<QuickActionsMenuRoot
+  actions={[{ label: 'Clone', onSelect: clone }]}
+  cancelAction={isCancellable ? { onSelect: () => setShowCancelModal(true) } : undefined}
+  deleteAction={isDeletable ? { onSelect: () => setShowDeleteModal(true) } : undefined}
+/>
+```
+
+ESLint (`no-restricted-syntax` in `web/eslint.config.js`) fails on a Cancel entry with a string label and `onSelect` in an item array.
+
+### Cancel confirmations
+
+- Confirm every cancel with `CancelConfirmationModal`. Don't build one from `ConfirmationModal`, `FormModal` or `Modal`.
+- Pass `entity` (singular, lowercase except product names, e.g. "Data Designer job"), `id` (the name shown to the user) and a one-sentence `description`. For a platform job, use `CANCEL_JOB_DESCRIPTION`.
+- The heading ("Cancel Data Designer job 'x'?") and the button ("Cancel Data Designer Job") are generated, and the dismiss button gets the initial focus.
+- Throw from `onCancel` instead of toasting your own error, so a failure closes the modal with one error toast that shows the API detail. The modal shows no success toast: announce the result from the mutation, e.g. with `useAnnounceCancellation`.
+
+ESLint (`no-restricted-syntax`) fails on a modal other than `CancelConfirmationModal` whose `title`, `slotHeading` or `submitButtonText` starts with Cancel.

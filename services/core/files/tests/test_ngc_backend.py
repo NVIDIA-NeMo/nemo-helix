@@ -89,7 +89,7 @@ def ngc_secrets() -> dict[str, str]:
             {
                 "api_key": _FULL_API_KEY,
                 "org_name": "test-org",
-                "team_name": "test-team",
+                "team_name": "no-team",
             },
         ),
         # Private org + model -> ModelAPI
@@ -102,7 +102,7 @@ def ngc_secrets() -> dict[str, str]:
             {
                 "api_key": _FULL_API_KEY,
                 "org_name": "test-org",
-                "team_name": "test-team",
+                "team_name": "no-team",
             },
         ),
         # Public org + resource -> ResourceAPI (GuestResourceAPI not used)

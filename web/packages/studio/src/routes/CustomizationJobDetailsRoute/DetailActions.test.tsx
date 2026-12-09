@@ -13,9 +13,9 @@ import { mockUseNavigate, mockUseParams } from '@studio/tests/util/mockUseParams
 import { TestProviders } from '@studio/tests/util/TestProviders';
 import { CustomizationBackend } from '@studio/util/customizationBackend';
 import { QueryClient } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { delay, http, HttpResponse } from 'msw';
+import { http, HttpResponse } from 'msw';
 
 describe('DetailActions', () => {
   beforeEach(() => {
@@ -49,39 +49,71 @@ describe('DetailActions', () => {
     );
     expect(screen.queryByRole('button', { name: 'Evaluate' })).not.toBeInTheDocument();
   });
-  it('should render loading button when mutation is pending', async () => {
-    // Override the default handler with an infinite delay to capture the loading state
-    server.use(
-      http.post(
-        `${PLATFORM_BASE_URL}/apis/customization/v2/workspaces/:workspace/:backend/jobs/:name/cancel`,
-        async () => {
-          await delay('infinite'); // Delay indefinitely to ensure loading state is captured
+  describe('cancel confirmation', () => {
+    const cancelUrl = `${PLATFORM_BASE_URL}/apis/customization/v2/workspaces/:workspace/:backend/jobs/:name/cancel`;
+
+    const openDialog = async () => {
+      const user = userEvent.setup();
+      render(
+        <TestProviders>
+          <DetailActions
+            status={HelixJobStatus.active}
+            backend={CustomizationBackend.unsloth}
+            name={customizationJob1.name}
+          />
+        </TestProviders>
+      );
+      await user.click(screen.getByRole('menuitem', { name: 'Cancel Job' }));
+      const dialog = await screen.findByRole('dialog');
+      return { user, dialog };
+    };
+
+    it('asks before cancelling, then cancels through the job backend', async () => {
+      const backends: string[] = [];
+      server.use(
+        http.post(cancelUrl, ({ params }) => {
+          backends.push(String(params.backend));
           return HttpResponse.json(customizationJob1);
-        }
-      )
-    );
+        })
+      );
 
-    const user = userEvent.setup();
-    render(
-      <TestProviders>
-        <DetailActions
-          status={HelixJobStatus.created}
-          backend={CustomizationBackend.automodel}
-          name={customizationJob1.name}
-        />
-      </TestProviders>
-    );
+      const { user, dialog } = await openDialog();
 
-    await user.click(screen.getByRole('menuitem', { name: 'Cancel Job' }));
+      expect(
+        within(dialog).getByText(`Cancel customization job '${customizationJob1.name}'?`)
+      ).toBeInTheDocument();
+      expect(backends).toEqual([]);
 
-    // While the mutation is pending the item becomes disabled and its label changes
-    const cancellingItem = await screen.findByRole('menuitem', { name: 'Cancelling…' });
-    expect(cancellingItem).toBeDisabled();
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel Customization Job' }));
+
+      expect(await screen.findByTestId('mock-toast-success')).toHaveTextContent(
+        'Job cancelled successfully.'
+      );
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect(backends).toEqual([CustomizationBackend.unsloth]);
+    });
+
+    it('closes and shows the API detail as an error toast when cancelling fails', async () => {
+      server.use(
+        http.post(cancelUrl, () =>
+          HttpResponse.json({ detail: 'Job is already finishing' }, { status: 409 })
+        )
+      );
+
+      const { user, dialog } = await openDialog();
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel Customization Job' }));
+
+      expect(await screen.findByTestId('mock-toast-error')).toHaveTextContent(
+        'Job is already finishing'
+      );
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    });
   });
   it.each([
+    HelixJobStatus.cancelling,
     HelixJobStatus.cancelled,
     HelixJobStatus.error, // Platform uses 'error' instead of 'failed'
-    HelixJobStatus.paused, // Platform doesn't have 'unknown', using 'paused' instead
+    HelixJobStatus.completed,
   ])('should render nothing when status is %s', (status) => {
     render(
       <TestProviders>
@@ -92,9 +124,24 @@ describe('DetailActions', () => {
         />
       </TestProviders>
     );
-    expect(screen.queryByRole('button', { name: 'Cancel Job' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Cancel Job' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Evaluate' })).not.toBeInTheDocument();
   });
+  it.each([HelixJobStatus.queued, HelixJobStatus.paused])(
+    'should render the cancel item when status is %s',
+    (status) => {
+      render(
+        <TestProviders>
+          <DetailActions
+            status={status}
+            backend={CustomizationBackend.automodel}
+            name={customizationJob1.name}
+          />
+        </TestProviders>
+      );
+      expect(screen.getByRole('menuitem', { name: 'Cancel Job' })).toBeEnabled();
+    }
+  );
 
   describe('save as template', () => {
     const openModal = async () => {

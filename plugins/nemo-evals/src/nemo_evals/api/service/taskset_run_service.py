@@ -53,7 +53,7 @@ from nemo_evals.jobs.agent_evaluate import AgentEvalJob
 from nemo_evals.jobs.agent_spec import (
     AgentEvalSpec,
     ResolvedTask,
-    registered_agent_files_receipt,
+    agent_files_receipt,
     registered_agent_source,
     target_agent_identity,
 )
@@ -577,7 +577,7 @@ class TasksetRunService:
             notices.append(f"submitting returns run {replay.name}, which this idempotency_key already accepted")
 
         pinned, spec = await self._resolve(req, workspace, dry_run=dry_run)
-        snapshot = registered_agent_files_receipt(spec.target)
+        snapshot = agent_files_receipt(spec.target)
         acceptance_started = False
         try:
             try:

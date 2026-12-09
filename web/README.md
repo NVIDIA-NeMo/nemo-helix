@@ -7,25 +7,40 @@ NeMo Studio is a UI built on the NeMo Helix, which is aimed at improving agents 
 
 ## Getting Started
 
-1. For first setup, install Flox from the repository root and run `make bootstrap-studio`; it provides the pinned Node.js and pnpm versions without requiring global installation. For interactive web work, activate Flox:
+1. Install Mise 2026.11.15 or newer and run `make bootstrap-studio` from the
+   repository root to install pinned Node.js, pnpm, and web dependencies and
+   build the Studio assets. Enable Mise in Bash or Zsh to use Node.js and pnpm
+   directly:
 
    ```bash
-   flox -q activate   # from the repository root
+   eval "$(mise activate)"
+   cd web
+   pnpm --version
    ```
 
-   Or install the Node.js and pnpm versions printed by `make toolchain-versions`, then use `TOOLCHAIN=system make bootstrap-studio` from the repository root.
+   Fish uses `mise activate | source` for activation.
+
+   From an unactivated shell in `web/`, use `mise exec -- pnpm <command>`.
+   To use preinstalled tools, match `make toolchain-versions` and run
+   `make TOOLCHAIN=system bootstrap-studio` from the root.
 
 2. Copy `.env` files from `web/`. `make bootstrap-studio` already installs the
-   workspace dependencies. In an activated Flox environment, Corepack provides
-   the repository-pinned pnpm:
+   workspace dependencies:
 
    ```bash
-   pnpm install
    cp packages/studio/env/.env.dev.local.sample packages/studio/env/.env.dev.local && \
      cp packages/studio/env/.env.e2e packages/studio/env/.env.e2e.local
    ```
 
    `pnpm install` also syncs the KUI `kaizen-ui` agent skill from the `@nvidia/foundations-react-core` design system package into `web/.agents/skills/` (via the root `sync-skills` script). The synced skill is gitignored; re-run `pnpm sync-skills` from `web/` to refresh it after upgrading the package.
+
+After changing branches or pulling a web manifest or lockfile change, run
+`pnpm install --frozen-lockfile` from `web/` when the manifests and lockfile match.
+After editing manifests, use `pnpm install` to update the lockfile too.
+Activation supplies the tools. See the [developer toolchain guide](../CONTRIBUTING.md#developer-toolchain)
+for Python environment synchronization. Rebuild
+the FastAPI bundle with `make bootstrap-studio` from the repository root.
+Each worktree has its own web dependencies and build output.
 
 ## Running Studio Locally
 
@@ -86,19 +101,22 @@ pnpm test -- --coverage  # coverage report
 
 ### Environment Variables
 
-Studio is configured using environment variables. How they make their way into the React app depends on the environment Studio is running in. For the full list of environment variables Studio accepts, look at `packages/studio/env/.env.fastapi`.
+Studio reads its settings (`VITE_*` names) through `readEnv` in `packages/runtime-config/src/index.ts`. Where the values come from depends on how Studio is running:
 
-When the bundle is built for the **Studio FastAPI** app (`pnpm build --mode fastapi`), `STUDIO_UI_*` placeholders come from `packages/studio/env/.env.fastapi` and are resolved at runtime using **`services/studio/src/nhx/studio/env_mappings.py`** at the NeMo Helix repository root (alongside `web/`). Keep `.env.fastapi` and `env_mappings.py` in sync (see the parity comment in `.env.fastapi`).
+- **Served by the Studio FastAPI app** (`pnpm build --mode fastapi`): at startup the service resolves every entry in **`services/studio/src/nhx/studio/env_mappings.py`** (at the NeMo Helix repository root, alongside `web/`) from platform config and writes the results into `index.html` as a `<script type="application/json" id="studio-runtime-config">` block. The built JavaScript is served unmodified. `env_mappings.py` is the full list of settings a deployment can set. Entries marked `browser=False` (URLs only the service's Content-Security-Policy uses, the telemetry collector URL) are resolved but kept out of the page, which any visitor can read.
+- **Local development and tests**: values come from the Vite env files below.
+
+Read settings with `readEnv`. `common` and `studio` never use `import.meta.env` at all (ESLint rejects it): a direct read only sees the build env and ignores the deployment. For a value Vite sets at build time, use or add an explicit helper in `@nemo/runtime-config`, such as `readBaseUrl` for `BASE_URL`.
 
 #### Local Development
 
 `.env` files in `packages/studio/env` control which microservice deployments your local Studio points to. `.local` files are gitignored — edit them freely to point at different deployments.
 
-| File                    | Used by                                                               |
-| ----------------------- | --------------------------------------------------------------------- |
-| `.env.dev.local`        | `pnpm dev` - copied from `.env.dev.local.sample` during setup         |
-| `.env.dev.local.sample` | Template for `.env.dev.local`                                         |
-| `.env.fastapi`          | `pnpm build --mode fastapi`; must stay in sync with `env_mappings.py` |
-| `.env.test`             | Vitest, locally and in CI                                             |
-| `.env.e2e`              | E2E tests in CI                                                       |
-| `.env.e2e.local`        | E2E tests locally - copied from `.env.e2e`                            |
+| File                    | Used by                                                           |
+| ----------------------- | ----------------------------------------------------------------- |
+| `.env.dev.local`        | `pnpm dev` - copied from `.env.dev.local.sample` during setup     |
+| `.env.dev.local.sample` | Template for `.env.dev.local`                                     |
+| `.env.fastapi`          | `pnpm build --mode fastapi`; build-time settings only (base path) |
+| `.env.test`             | Vitest, locally and in CI                                         |
+| `.env.e2e`              | E2E tests in CI                                                   |
+| `.env.e2e.local`        | E2E tests locally - copied from `.env.e2e`                        |

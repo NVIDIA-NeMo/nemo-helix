@@ -252,7 +252,9 @@ def request_digest(req: TasksetRunInput) -> str:
     Returns:
         SHA-256 of compact JSON with sorted keys, excluding idempotency_key. An omitted
         ``publication``, a Harbor target's unset ``closed_book``, and empty result-retention
-        settings are left out too, so requests from before those fields existed keep their digest.
+        settings are left out too, so requests from before those fields existed keep their digest. A
+        built-in Harbor agent's empty ``mcp_servers`` and ``skills`` and unset
+        ``files`` and ``fileset_id`` leave themselves out.
     """
     exclude = {"idempotency_key"} if req.publication is not None else {"idempotency_key", "publication"}
     body = req.model_dump(mode="json", exclude=exclude)
@@ -440,7 +442,8 @@ def to_status(run: TasksetRunEntity) -> TasksetRunStatus:
     Raises:
         ValidationError: A domain field has no corresponding public status field or its value is invalid.
     """
-    data = run.model_dump(exclude=run.__base_fields__ | _INTERNAL_FIELDS, exclude_computed_fields=True)
+    # The run's stored progress snapshot is not served yet: readers still count the run's members themselves.
+    data = run.model_dump(exclude=run.__base_fields__ | _INTERNAL_FIELDS | {"progress"}, exclude_computed_fields=True)
     return TasksetRunStatus.model_validate(
         {**data, "run_id": run.name, "workspace": run.workspace, "created_by": run.created_by}
     )

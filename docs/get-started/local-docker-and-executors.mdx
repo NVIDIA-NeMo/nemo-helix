@@ -77,6 +77,21 @@ Configure profiles under `jobs.executors` and related knobs such as `jobs.enable
 
 See [Deploy Agents](/documentation/agents/deploy-agents) and [Deploy Models](/documentation/models-and-inference/deploy-models).
 
+## Image pulls
+
+The local Docker backends pull a container image when it is not already in the Docker daemon: the Jobs service pulls job images, and the deployments `local-docker` executor pulls the images for model deployments and agents (vLLM, the volume-permissions busybox image, `nhx-*` images). The first deployment on a fresh machine is slow while images download, and a registry that needs credentials (for example NGC) must be reachable from the daemon.
+
+The deployments executor controls this with `pull_images`, which the bundled local config sets to `true`. It checks the daemon first: an image already there, such as a locally built `nhx-api:local`, is used as is and not pulled again. So a newer image pushed under a tag the daemon already has is not picked up until you run `docker pull <image>` yourself or remove the local copy. Set `pull_images` to `false` on the executor only when you run images that are already in the daemon (pre-loaded, or built locally); a missing image then fails with `docker.errors.ImageNotFound` / `No such image` instead of being pulled. This covers the deployment's own containers (init, main and sidecars). A deployment that uses workload identity still pulls the executor's token-writer image (`workload_token_writer_image`) when the daemon does not have it.
+
+```yaml
+deployments:
+  executors:
+    - name: local-docker
+      backend: docker
+      config:
+        pull_images: true   # default; false = use only images already in the local daemon
+```
+
 ## Escape hatches
 
 If you cannot or do not want Docker on the laptop:

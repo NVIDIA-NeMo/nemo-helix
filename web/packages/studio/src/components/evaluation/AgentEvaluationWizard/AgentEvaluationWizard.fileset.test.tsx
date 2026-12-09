@@ -4,11 +4,9 @@
 import { DEFAULT_WORKSPACE } from '@nemo/common/src/models/constants';
 import { evalsCreateEvaluateJob } from '@nemo/sdk/generated/evals/evals-plugin-jobs-routes';
 import { getListEvaluationsQueryKey } from '@nemo/sdk/generated/platform/evaluations';
+import { getListExperimentsQueryKey } from '@nemo/sdk/generated/platform/experiments';
 import {
-  createExperiment,
-  getListExperimentsQueryKey,
-} from '@nemo/sdk/generated/platform/experiments';
-import {
+  filesCreateFileset,
   filesDeleteFileset,
   filesDownloadFile,
   filesUploadFile,
@@ -17,6 +15,7 @@ import {
 } from '@nemo/sdk/generated/platform/files';
 import { AgentEvaluationWizard } from '@studio/components/evaluation/AgentEvaluationWizard';
 import { DATASET_SNAPSHOT_KEY } from '@studio/components/evaluation/AgentEvaluationWizard/datasetSnapshot';
+import { ensureDefaultExperiment } from '@studio/components/evaluation/defaultExperiment';
 import { createRunEvaluation } from '@studio/components/evaluation/experimentEvalConfig';
 import type { DownloadFileAsArrayBufferArgs } from '@studio/components/filesets/hooks/useDownloadFileAsArrayBuffer';
 import { ROUTES } from '@studio/constants/routes';
@@ -33,9 +32,9 @@ vi.mock('@nemo/sdk/generated/evals/evals-plugin-jobs-routes', async (importOrigi
   evalsCreateEvaluateJob: vi.fn(),
 }));
 
-vi.mock('@nemo/sdk/generated/platform/experiments', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@nemo/sdk/generated/platform/experiments')>()),
-  createExperiment: vi.fn(),
+vi.mock('@studio/components/evaluation/defaultExperiment', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@studio/components/evaluation/defaultExperiment')>()),
+  ensureDefaultExperiment: vi.fn(),
 }));
 
 vi.mock('@nemo/sdk/generated/platform/files', async (importOriginal) => ({
@@ -193,10 +192,7 @@ const mockListApis = (datasetPaths = ['output/part-0.parquet']) => {
 type User = ReturnType<typeof userEvent.setup>;
 
 const openConfigurationStep = async (user: User) => {
-  await user.click(await screen.findByRole('radio', { name: /Create a new experiment/ }));
-  await user.click(screen.getByRole('button', { name: 'Next' }));
-  await user.type(await screen.findByLabelText('Name'), 'model-update-tests');
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
+  await user.click(await screen.findByRole('radio', { name: /Configure a new evaluation run/ }));
   await user.click(screen.getByRole('button', { name: 'Next' }));
 };
 
@@ -235,7 +231,9 @@ const leaveConfiguration = async (user: User) => {
 };
 
 const nameAndRun = async (user: User) => {
-  await user.type(await screen.findByLabelText('Evaluation Name'), 'run-1');
+  const runName = await screen.findByLabelText('Evaluation Run Name');
+  await user.clear(runName);
+  await user.type(runName, 'run-1');
   await waitFor(() => expect(screen.getByRole('button', { name: 'Run Evaluation' })).toBeEnabled());
   await user.click(screen.getByRole('button', { name: 'Run Evaluation' }));
 };
@@ -267,9 +265,9 @@ beforeEach(() => {
       : parquetFile(PARQUET.twoRows)
   );
   vi.mocked(evalsCreateEvaluateJob).mockResolvedValue({ name: 'job-1' } as never);
-  vi.mocked(createExperiment).mockResolvedValue({
-    id: 'grp_new',
-    name: 'model-update-tests',
+  vi.mocked(ensureDefaultExperiment).mockResolvedValue({
+    id: 'grp_default',
+    name: 'my-agent-experiment',
   } as never);
   vi.mocked(createRunEvaluation).mockResolvedValue('eval_new' as never);
 });
@@ -319,9 +317,130 @@ describe('AgentEvaluationWizard dataset', () => {
     await nameAndRun(user);
 
     await waitFor(() => expect(filesDeleteFileset).toHaveBeenCalled());
-    expect(createExperiment).not.toHaveBeenCalled();
+    expect(ensureDefaultExperiment).not.toHaveBeenCalled();
     expect(createRunEvaluation).not.toHaveBeenCalled();
     expect(evalsCreateEvaluateJob).not.toHaveBeenCalled();
+  });
+
+  it("adds a run with no experiment picked to the agent's default experiment", async () => {
+    const user = userEvent.setup();
+    renderWizard();
+
+    await openConfigurationStep(user);
+    await pickDataset(user);
+    await chooseConfigKind(user, 'Upload');
+    await uploadConfig(user);
+    await leaveConfiguration(user);
+    await nameAndRun(user);
+
+    await submittedSpec();
+    expect(ensureDefaultExperiment).toHaveBeenCalledWith(DEFAULT_WORKSPACE, AGENT);
+    expect(filesCreateFileset).toHaveBeenCalledWith(
+      DEFAULT_WORKSPACE,
+      expect.objectContaining({ name: 'run-1-data' }),
+      expect.anything()
+    );
+    expect(createRunEvaluation).toHaveBeenCalledWith(
+      DEFAULT_WORKSPACE,
+      expect.objectContaining({
+        experimentIds: ['grp_default'],
+        name: 'run-1',
+        filesetName: 'run-1-data',
+      })
+    );
+  });
+
+  it('adds the run to a picked experiment, offering no default experiments', async () => {
+    server.use(
+      http.get(mockApiUrl(getListExperimentsQueryKey, ':workspace'), () =>
+        HttpResponse.json({
+          data: [
+            { id: 'grp_sweep', name: 'temperature-sweep' },
+            {
+              id: 'grp_other_default',
+              name: 'other-agent-experiment',
+              metadata: { studio_default_for_agent: 'other-agent' },
+            },
+          ],
+        })
+      )
+    );
+    const user = userEvent.setup();
+    renderWizard();
+
+    await openConfigurationStep(user);
+    await pickDataset(user);
+    await chooseConfigKind(user, 'Upload');
+    await uploadConfig(user);
+    await leaveConfiguration(user);
+    await user.click(await screen.findByRole('combobox', { name: /Experiment/ }));
+    expect(
+      screen.queryByRole('option', { name: 'other-agent-experiment' })
+    ).not.toBeInTheDocument();
+    await user.click(await screen.findByRole('option', { name: 'temperature-sweep' }));
+    await nameAndRun(user);
+
+    await submittedSpec();
+    expect(ensureDefaultExperiment).not.toHaveBeenCalled();
+    expect(createRunEvaluation).toHaveBeenCalledWith(
+      DEFAULT_WORKSPACE,
+      expect.objectContaining({ experimentIds: ['grp_sweep'] })
+    );
+  });
+
+  it('creates an experiment from the picker and adds the run to it', async () => {
+    server.use(
+      http.post(mockApiUrl(getListExperimentsQueryKey, ':workspace'), async ({ request }) => {
+        const { name } = (await request.json()) as { name: string };
+        return HttpResponse.json({ id: 'grp_created', name });
+      })
+    );
+    const user = userEvent.setup();
+    renderWizard();
+
+    await openConfigurationStep(user);
+    await pickDataset(user);
+    await chooseConfigKind(user, 'Upload');
+    await uploadConfig(user);
+    await leaveConfiguration(user);
+    await user.click(await screen.findByRole('combobox', { name: /Experiment/ }));
+    await user.click(await screen.findByRole('menuitem', { name: 'New Experiment' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('switch', { name: /favorite/i })).not.toBeVisible();
+    await user.type(within(dialog).getByLabelText('Name'), 'fresh-experiment');
+    await user.click(within(dialog).getByRole('button', { name: 'Create' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.getByRole('combobox', { name: /Experiment/ })).toHaveTextContent(
+      'fresh-experiment'
+    );
+    await nameAndRun(user);
+
+    await submittedSpec();
+    expect(ensureDefaultExperiment).not.toHaveBeenCalled();
+    expect(createRunEvaluation).toHaveBeenCalledWith(
+      DEFAULT_WORKSPACE,
+      expect.objectContaining({ experimentIds: ['grp_created'] })
+    );
+  });
+
+  it('generates a name from the agent when none is typed', async () => {
+    const user = userEvent.setup();
+    renderWizard();
+
+    await openConfigurationStep(user);
+    await pickDataset(user);
+    await chooseConfigKind(user, 'Upload');
+    await uploadConfig(user);
+    await leaveConfiguration(user);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Run Evaluation' })).toBeEnabled()
+    );
+    await user.click(screen.getByRole('button', { name: 'Run Evaluation' }));
+
+    await submittedSpec();
+    const [, { name, filesetName }] = vi.mocked(createRunEvaluation).mock.calls[0];
+    expect(name).toMatch(/^my-agent-[a-z0-9]{8}$/);
+    expect(filesetName).toBe(`${name}-data`);
   });
 
   it('names a dataset from another workspace with its workspace', async () => {

@@ -348,6 +348,29 @@ class TestProxyByDeploymentName:
         assert resp.status_code == 200
         assert "text/event-stream" in resp.headers.get("content-type", "")
 
+    def test_caller_credentials_not_forwarded_to_agent(self, client: TestClient, mock_entity_client: AsyncMock) -> None:
+        dep = _make_deployment(status="running", endpoint="http://localhost:9001")
+        mock_entity_client.get = AsyncMock(return_value=dep)
+        httpx_mock = _make_httpx_mock(200, b'{"ok": true}')
+
+        with patch("nemo_agents_plugin.api.v2.gateway.AsyncClient", return_value=httpx_mock):
+            resp = client.post(
+                "/apis/agents/v2/workspaces/default/deployments/calc-dep/-/v1/chat/completions",
+                json={},
+                headers={
+                    "Authorization": "Bearer caller-token",
+                    "Cookie": "session=caller-session",
+                    "X-Api-Key": "caller-key",
+                    "X-Request-Id": "kept",
+                },
+            )
+
+        assert resp.status_code == 200
+        mock_client = httpx_mock.__aenter__.return_value
+        forwarded = {k.lower(): v for k, v in mock_client.stream.call_args.kwargs["headers"].items()}
+        assert not {"authorization", "cookie", "x-api-key"} & forwarded.keys()
+        assert forwarded["x-request-id"] == "kept"
+
     def test_session_id_response_header_forwarded(self, client: TestClient, mock_entity_client: AsyncMock) -> None:
         dep = _make_deployment(status="running", endpoint="http://localhost:9001")
         mock_entity_client.get = AsyncMock(return_value=dep)

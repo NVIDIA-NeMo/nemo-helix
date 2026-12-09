@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
-import * as React$1 from "react";
-import react__default, { AriaAttributes, CSSProperties, ChangeEvent, ComponentProps, ComponentPropsWithRef, ComponentPropsWithoutRef, ComponentType, ElementType, FC, ForwardRefExoticComponent, JSX as JSX$1, JSXElementConstructor, MouseEventHandler, PropsWithChildren, ReactElement, ReactNode, RefAttributes, RefObject, SVGProps } from "react";
+import * as React$2 from "react";
+import React$1, { AriaAttributes, CSSProperties, ChangeEvent, ComponentProps, ComponentPropsWithRef, ComponentPropsWithoutRef, ComponentType, ElementType, FC, ForwardRefExoticComponent, JSX as JSX$1, JSXElementConstructor, KeyboardEventHandler, LabelHTMLAttributes, MouseEventHandler, PropsWithChildren, ReactElement, ReactNode, Ref, RefAttributes, RefObject, SVGProps } from "react";
 import { ThreadMessageLike, ThreadPrimitive, ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { FilesListFilesetFilesParams, FilesListFilesetsParams, FilesetFileOutput, FilesetOutput, FilesetOutputsPage, FilesetPurpose, HelixJobLog, HelixJobStatus, InferenceParams, ListFilesetFilesResponse, ModelEntity, ModelEntityFilter, ModelEntitysPage, ModelProvidersPage, ModelsListModelsParams, ModelsListProvidersParams, PromptData } from "@nemo/sdk/generated/platform/schema";
 import { Agent } from "@nemo/sdk/generated/agents/schema";
@@ -683,6 +683,8 @@ interface AssistantChatProps {
    * Optional OpenAI-compatible tools for the request.
    */
   tools?: ChatCompletionTool[];
+  /** Extra headers sent with every completion request; memoize it. */
+  extraHeaders?: Record<string, string>;
   /**
    * Display name used in the composer placeholder.
    */
@@ -719,6 +721,8 @@ interface AssistantChatProps {
    * parent derive seed-chip visibility from whether any messages exist.
    */
   onEmptyChange?: (isEmpty: boolean) => void;
+  /** Fires after the user resets the thread. */
+  onReset?: () => void;
   /**
    * Controls whether the internal composer is shown and how input is driven.
    * In `broadcast-all` mode the composer is suppressed; a page-level composer
@@ -903,11 +907,11 @@ type OmitUndefined<T> = T extends undefined ? never : T;
 type StringToBoolean<T> = T extends "true" | "false" ? boolean : T;
 //#endregion
 //#region ../../node_modules/.pnpm/@radix-ui+react-primitive@2.1.4_@types+react-dom@19.2.3_@types+react@19.2.14__@types+re_79f9cc29726bbcca5df2cac469f5e931/node_modules/@radix-ui/react-primitive/dist/index.d.mts
-type PrimitivePropsWithRef$1<E extends React$1.ElementType> = React$1.ComponentPropsWithRef<E> & {
+type PrimitivePropsWithRef$1<E extends React$2.ElementType> = React$2.ComponentPropsWithRef<E> & {
   asChild?: boolean;
 };
 //#endregion
-//#region ../../node_modules/.pnpm/@nvidia+foundations-react-core@1.21.0_@types+react-dom@19.2.3_@types+react@19.2.14__@ty_e143e0c6b544f39812942ec6b511f7a3/node_modules/@nvidia/foundations-react-core/dist/sanitize-href-hVQjmGx5.d.ts
+//#region ../../node_modules/.pnpm/@nvidia+foundations-react-core@1.24.0_@types+react-dom@19.2.3_@types+react@19.2.14__@ty_040bddb4e17ed61660c5529f25531073/node_modules/@nvidia/foundations-react-core/dist/sanitize-href-C-UPtCBA.d.ts
 /**
  * Common attributes
  * @see {@link https://react.dev/reference/react-dom/components/common}
@@ -943,7 +947,7 @@ type ComponentType$1<P = any, T = any> = ForwardRefExoticComponent<P & RefAttrib
  * type InputField = ElementComponentPair<"input", typeof InputComponent>;
  * ```
  */
-type ElementComponentPair<T extends keyof react__default.JSX.IntrinsicElements = keyof react__default.JSX.IntrinsicElements, C extends ComponentType$1 = ComponentType$1> = readonly [T, C];
+type ElementComponentPair<T extends keyof JSX$1.IntrinsicElements = keyof JSX$1.IntrinsicElements, C extends ComponentType$1 = ComponentType$1> = readonly [T, C];
 /**
  * Type utility that allows mapping native HTML attributes to a component while ensuring type safety.
  * It filters out attributes that would conflict with the component's props and allows data attributes to be passed through.
@@ -959,10 +963,10 @@ type ElementComponentPair<T extends keyof react__default.JSX.IntrinsicElements =
  * }
  * ```
  */
-type NativeElementAttributes<T extends ElementComponentPair[0], C extends ElementComponentPair[1]> = { [K in keyof react__default.JSX.IntrinsicElements[T] as K extends "children" ? never : K extends keyof react__default.ComponentProps<C> ? react__default.ComponentProps<C>[K] extends react__default.JSX.IntrinsicElements[T][K] ? react__default.JSX.IntrinsicElements[T][K] extends react__default.ComponentProps<C>[K] ? K : never : never : K]: react__default.JSX.IntrinsicElements[T][K]; } & {
+type NativeElementAttributes<T extends ElementComponentPair[0], C extends ElementComponentPair[1]> = { [K in keyof JSX$1.IntrinsicElements[T] as K extends "children" ? never : K extends keyof ComponentProps<C> ? ComponentProps<C>[K] extends JSX$1.IntrinsicElements[T][K] ? JSX$1.IntrinsicElements[T][K] extends ComponentProps<C>[K] ? K : never : never : K]: JSX$1.IntrinsicElements[T][K]; } & {
   [key: `data-${string}`]: string | number | boolean;
-} & ("ref" extends keyof react__default.ComponentProps<C> ? {
-  ref?: react__default.ComponentProps<C>["ref"];
+} & ("ref" extends keyof ComponentProps<C> ? {
+  ref?: ComponentProps<C>["ref"];
 } : Record<string, never>);
 /**
  * Maps to our static attribute definitions from ELEMENT_ATTRIBUTE_MAP
@@ -971,7 +975,7 @@ type AttributeMap = typeof ELEMENT_ATTRIBUTE_MAP;
 /**
  * Recursively finds the first element that accepts an attribute and returns its type
  */
-type GetAttributeTypeForIndex<K extends string, T extends readonly ElementComponentPair[]> = T extends readonly [infer First extends ElementComponentPair, ...infer Rest extends ElementComponentPair[]] ? K extends keyof react__default.JSX.IntrinsicElements[First[0]] ? react__default.JSX.IntrinsicElements[First[0]][K] : GetAttributeTypeForIndex<K, Rest> : never;
+type GetAttributeTypeForIndex<K extends string, T extends readonly ElementComponentPair[]> = T extends readonly [infer First extends ElementComponentPair, ...infer Rest extends ElementComponentPair[]] ? K extends keyof JSX$1.IntrinsicElements[First[0]] ? JSX$1.IntrinsicElements[First[0]][K] : GetAttributeTypeForIndex<K, Rest> : never;
 /**
  * Creates a type containing all valid HTML attributes that can be hoisted to components
  * based on our static attribute maps.
@@ -993,7 +997,7 @@ type GetAttributeTypeForIndex<K extends string, T extends readonly ElementCompon
  * // with types from the first element that accepts each attribute
  * ```
  */
-type MergedHoistedElementAttributes<T extends readonly ElementComponentPair[]> = Partial<{ [K in T[number] extends readonly [infer E, unknown] ? E extends keyof AttributeMap ? (typeof ELEMENT_ATTRIBUTE_MAP)[E & keyof AttributeMap][number] : never : never]: K extends (typeof COMMON_ATTRIBUTES)[number] ? K extends keyof react__default.JSX.IntrinsicElements[T[0][0]] ? react__default.JSX.IntrinsicElements[T[0][0]][K] : never : GetAttributeTypeForIndex<K & string, T>; } & { [K in (typeof COMMON_ATTRIBUTES)[number]]: K extends keyof react__default.JSX.IntrinsicElements[T[0][0]] ? react__default.JSX.IntrinsicElements[T[0][0]][K] : never; } & {
+type MergedHoistedElementAttributes<T extends readonly ElementComponentPair[]> = Partial<{ [K in T[number] extends readonly [infer E, unknown] ? E extends keyof AttributeMap ? (typeof ELEMENT_ATTRIBUTE_MAP)[E & keyof AttributeMap][number] : never : never]: K extends (typeof COMMON_ATTRIBUTES)[number] ? K extends keyof JSX$1.IntrinsicElements[T[0][0]] ? JSX$1.IntrinsicElements[T[0][0]][K] : never : GetAttributeTypeForIndex<K & string, T>; } & { [K in (typeof COMMON_ATTRIBUTES)[number]]: K extends keyof JSX$1.IntrinsicElements[T[0][0]] ? JSX$1.IntrinsicElements[T[0][0]][K] : never; } & {
   [key: `data-${string}`]: string | number | boolean;
   [key: `aria-${string}`]: string | number | boolean;
 }>;
@@ -1008,7 +1012,7 @@ declare const primitiveStyles: (props?: ({
   paddingLeft?: "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "10" | "11" | "12" | "14" | "16" | "18" | "20" | "24" | "28" | "32" | "36" | "40" | "44" | "48" | "52" | "56" | "60" | "64" | "72" | "80" | "96" | "250" | "px" | "0.25" | "0.5" | "0.75" | "1.5" | "2.5" | "3.5" | "density-xxs" | "density-xs" | "density-sm" | "density-md" | "density-lg" | "density-xl" | "density-2xl" | "density-3xl" | "density-4xl" | "density-5xl" | "inherit" | null | undefined;
 } & ClassProp) | undefined) => string;
 type PrimitiveVariantProps = VariantProps<typeof primitiveStyles>;
-type PrimitiveProps<E extends react__default.ElementType> = PrimitivePropsWithRef$1<E>;
+type PrimitiveProps<E extends ElementType> = PrimitivePropsWithRef$1<E>;
 interface WithAsChild {
   /** Render-as-child slot (from Radix Primitive) */
   asChild?: boolean;
@@ -1047,8 +1051,8 @@ interface PrimitiveComponentProps extends WithAsChild {
    */
   paddingLeft?: PrimitiveVariantProps["paddingLeft"];
 }
-type PrimitivePropsWithRef<E extends react__default.ElementType> = react__default.ComponentPropsWithRef<E> & WithAsChild;
-type SlottablePropsWithRef<E extends react__default.ElementType> = PrimitivePropsWithRef<E>;
+type PrimitivePropsWithRef<E extends ElementType> = ComponentPropsWithRef<E> & WithAsChild;
+type SlottablePropsWithRef<E extends ElementType> = PrimitivePropsWithRef<E>;
 /**
  * Density variants for our density aware components.
  *
@@ -1191,7 +1195,7 @@ type SafeHrefProp<T extends {
   href: string;
 };
 //#endregion
-//#region ../../node_modules/.pnpm/@nvidia+foundations-react-core@1.21.0_@types+react-dom@19.2.3_@types+react@19.2.14__@ty_e143e0c6b544f39812942ec6b511f7a3/node_modules/@nvidia/foundations-react-core/dist/index.d.ts
+//#region ../../node_modules/.pnpm/@nvidia+foundations-react-core@1.24.0_@types+react-dom@19.2.3_@types+react@19.2.14__@ty_040bddb4e17ed61660c5529f25531073/node_modules/@nvidia/foundations-react-core/dist/index.d.ts
 declare const text$1: (props?: ({
   fontFamily?: "sans" | "mono" | null | undefined;
   fontWeight?: "light" | "regular" | "semibold" | "bold" | null | undefined;
@@ -1234,6 +1238,14 @@ interface TextProps extends PrimitivePropsWithRef<"span"> {
  * @llm When in doubt, map context to kind: page heading → `title/lg`; section heading → `title/md`; sub-section heading → `title/sm`; paragraph → `body/regular/md`; card title → `body/bold/xl`; card description → `body/regular/sm`; metadata → `label/regular/sm` with `text-secondary`; form label → `label/regular/sm`; hero headline → `display/lg`; code → `mono/sm` or `mono/md`.
  * @llm Do NOT render text in uppercase because all-caps reduces reading speed 10-15%
  * @llm `display/*` kinds are reserved for hero and marketing surfaces; use `title/*` for standard in-app headings.
+ * @since 1.0.0
+ *
+ * @example
+ * ```tsx
+ * <Text asChild kind="body/regular/md">
+ * 	<p>Training completed on eight GPUs.</p>
+ * </Text>
+ * ```
  *
  * @example
  * Pick a `kind` from one of the five families: `display/*` for the largest hero text, `title/*` for headings, `body/*` for prose, `label/*` for short UI labels, and `mono/*` for code or technical identifiers. Each family offers multiple sizes and weights — see the `kind` type for the full set.
@@ -1274,7 +1286,13 @@ interface TextProps extends PrimitivePropsWithRef<"span"> {
  * @example
  * Use kind="inherit" when Text is nested inside an element that already defines the type style (e.g. inside another Text or a styled heading) and you only need the Text primitive's other props.
  * ```tsx
- * <Text kind="inherit">Inherits parent typography</Text>
+ * <Text asChild kind="title/lg">
+ * 	<h2>
+ * 		<Text kind="inherit" underline>
+ * 			Inherits parent typography
+ * 		</Text>
+ * 	</h2>
+ * </Text>
  * ```
  *
  * @example
@@ -1290,7 +1308,7 @@ interface TextProps extends PrimitivePropsWithRef<"span"> {
  * <span class="nv-text nv-text--label-regular-md">Text content</span>
  * ```
  */
-declare const Text: React$1.ForwardRefExoticComponent<Omit<TextProps, "ref"> & React$1.RefAttributes<HTMLSpanElement>>;
+declare const Text: React$2.ForwardRefExoticComponent<Omit<TextProps, "ref"> & React$2.RefAttributes<HTMLSpanElement>>;
 declare const anchor: (props?: ({
   kind?: "inline" | "standalone" | null | undefined;
   disabled?: boolean | null | undefined;
@@ -1310,10 +1328,13 @@ interface AnchorProps extends PrimitivePropsWithRef<"a">, Pick<TextProps, "fontW
    */
   textKind?: TextProps["kind"];
   /**
-   * Renders the anchor as a non-interactive `<span>` so it no longer navigates.
+   * Drops the anchor's destination so it does not navigate.
+   * With `asChild`, the child keeps its `href`, and navigation is suppressed only after hydration.
+   * - `true` - Removes the anchor from the tab order, like a disabled `Button`. A `<button>` child gets the native `disabled` attribute.
+   * - `"focusable"` - Keeps the anchor in the tab order and announces it as an unavailable link. A `<button>` child reports `aria-disabled` instead of the native attribute, and its activation is suppressed only after hydration.
    * @defaultValue false
    */
-  disabled?: AnchorVariantProps["disabled"];
+  disabled?: boolean | "focusable";
   /**
    * Opens the link in a new tab, secures it with `rel`, and appends an external-link
    * icon and a screen-reader-only "(opens in a new tab)" suffix. An explicit `target`
@@ -1333,10 +1354,11 @@ interface AnchorProps extends PrimitivePropsWithRef<"a">, Pick<TextProps, "fontW
  * @llm To open a link in a new tab, use `external` rather than setting `target="_blank"` and `rel` by hand — it also adds the external-link icon and the accessible suffix.
  * @see {@link Button}
  * @see {@link Breadcrumbs}
+ * @since 1.0.0
  *
  * @example
  * ```tsx
- * <Flex gap="2">
+ * <Flex gap="density-md">
  * 	<Anchor href="/" kind="inline">
  * 		Inline
  * 	</Anchor>
@@ -1344,6 +1366,14 @@ interface AnchorProps extends PrimitivePropsWithRef<"a">, Pick<TextProps, "fontW
  * 		Standalone
  * 	</Anchor>
  * </Flex>
+ * ```
+ *
+ * @example
+ * Use the standalone treatment for navigation and calls to action outside prose.
+ * ```tsx
+ * <Anchor href="/docs" kind="standalone">
+ * 	View documentation
+ * </Anchor>
  * ```
  *
  * @example
@@ -1363,7 +1393,7 @@ interface AnchorProps extends PrimitivePropsWithRef<"a">, Pick<TextProps, "fontW
  * ```
  *
  * @example
- * A disabled anchor will render as a span instead of an anchor tag
+ * A disabled anchor drops its destination and leaves the tab order.
  * ```tsx
  * <Anchor disabled href="/">
  * 	Disabled Link
@@ -1390,7 +1420,7 @@ interface AnchorProps extends PrimitivePropsWithRef<"a">, Pick<TextProps, "fontW
  * </a>
  * ```
  */
-declare const Anchor: React$1.ForwardRefExoticComponent<Omit<AnchorProps, "ref"> & React$1.RefAttributes<HTMLAnchorElement>>;
+declare const Anchor: React$2.ForwardRefExoticComponent<Omit<AnchorProps, "ref"> & React$2.RefAttributes<HTMLAnchorElement>>;
 declare const button: (props?: ({
   size?: "small" | "tiny" | "medium" | "large" | null | undefined;
   kind?: "primary" | "secondary" | "tertiary" | null | undefined;
@@ -1398,7 +1428,7 @@ declare const button: (props?: ({
   loading?: boolean | null | undefined;
 } & ClassProp) | undefined) => string;
 type ButtonVariantProps = VariantProps<typeof button>;
-interface ButtonProps extends Omit<PrimitivePropsWithRef<"button">, "color"> {
+interface ButtonProps extends Omit<PrimitivePropsWithRef<"button">, "color" | "disabled"> {
   /**
    * The color variant of the button.
    * - "brand" - Prominent calls-to-action such as page-level CTAs and modal primary actions.
@@ -1409,8 +1439,13 @@ interface ButtonProps extends Omit<PrimitivePropsWithRef<"button">, "color"> {
   color?: ButtonVariantProps["color"];
   /**
    * Disables the button.
+   * - `true` - Sets the native attribute, which also removes the button from the tab order.
+   * - `"focusable"` - Reports `aria-disabled` so the button stays focusable, and suppresses activation events after hydration. Nothing is blocked before hydration, so guard native navigation, form submission, and custom child handlers in your application.
+   *
+   * With `loading`, the button keeps the loading look, and `true` still sets the native attribute.
+   * @defaultValue false
    */
-  disabled?: boolean;
+  disabled?: boolean | "focusable";
   /**
    * The kind of button.
    * - "primary" - The most important call-to-action on the page. Only one per context.
@@ -1422,6 +1457,7 @@ interface ButtonProps extends Omit<PrimitivePropsWithRef<"button">, "color"> {
   /**
    * Shows a loading indicator alongside children and applies the pressed
    * treatment while retaining focus and reporting `aria-busy` and `aria-disabled`.
+   * `disabled={true}` still sets the native attribute, which removes the button from the tab order.
    * Suppresses activation events after hydration; guard native navigation,
    * form submission, and custom child handlers in your application.
    * @defaultValue false
@@ -1432,7 +1468,7 @@ interface ButtonProps extends Omit<PrimitivePropsWithRef<"button">, "color"> {
    * Keep loading text in children. With `asChild`, render children directly inside the child's root element.
    * Void elements such as `<input>` cannot contain a custom indicator, so `slotLoading` is ignored for them.
    */
-  slotLoading?: react__default.ReactNode;
+  slotLoading?: ReactNode;
   /**
    * The size of the button.
    * - "large" - The main call-to-action for a page or section.
@@ -1457,6 +1493,8 @@ interface ButtonProps extends Omit<PrimitivePropsWithRef<"button">, "color"> {
  * @llm Stack order is context-dependent: commitment contexts (dialogs, form footers, page-level action bars) use `[tertiary] [secondary] [primary]` with primary trailing; CTA contexts (hero stacks, empty states, onboarding) use `[primary] [secondary] [tertiary]` with primary leading.
  * @llm For single action → Button; 2-4 related actions → ButtonGroup; navigation to URL → `Button asChild` wrapping `<a>`; inline prose navigation → Anchor.
  * @llm Use specific verb + noun labels ("Create cluster", "Delete workspace"); avoid generic verbs and keep to 2-3 words. If the action requires more than 3 words to describe, the surrounding UI should provide that context instead.
+ * @llm Prefer `disabled="focusable"` so keyboard and screen reader users can reach the button and learn why it is unavailable; point `aria-describedby` at visible text that gives the reason. Use `disabled` (`true`) only on pages that must work without JavaScript.
+ * @llm `disabled="focusable"` does not replace validation: other submit buttons and programmatic submissions bypass it, and it blocks nothing before hydration, so validate in the submit handler and on the server.
  * @llm Use `loading` for an action the user just triggered (submitting, saving).
  * @llm Guard repeated submissions in the form's submit handler; loading only blocks this button's activation after hydration.
  * @llm Native link destinations, submit types, and popover targets remain unchanged; guard those actions in your application, including before hydration.
@@ -1469,31 +1507,32 @@ interface ButtonProps extends Omit<PrimitivePropsWithRef<"button">, "color"> {
  * @llm Tertiary buttons need an affordance so they read as interactive. Options: trailing arrow/right caret for navigation-style actions, leading icon for utility verbs ("Edit", "Configure"), a color shift, or uppercase + letterspacing for dev-tool UIs. The default for hero contexts is the trailing arrow. A tertiary button with no icon, no color shift, and no label styling reads as a caption rather than an action.
  * @see {@link ButtonGroup}
  * @see {@link Anchor}
+ * @since 1.0.0
  *
  * @example
  * ```tsx
- * <Flex direction="col" gap="2">
+ * <Stack gap="density-md">
  * 	<Button kind="primary" color="brand">
- * 		Button
+ * 		Create cluster
  * 	</Button>
  * 	<Button kind="secondary" color="neutral">
- * 		Button
+ * 		Cancel
  * 	</Button>
- * 	<Button color="danger">Button</Button>
- * </Flex>
+ * 	<Button kind="tertiary">View logs</Button>
+ * </Stack>
  * ```
  *
  * @example
  * ```tsx
  * <Button>
  * 	<Document />
- * 	Add Document
+ * 	Add document
  * </Button>
  * ```
  *
  * @example
  * ```tsx
- * <Button aria-label="Add document">
+ * <Button aria-label="Add document" kind="tertiary" size="small">
  * 	<Document />
  * </Button>
  * ```
@@ -1501,7 +1540,9 @@ interface ButtonProps extends Omit<PrimitivePropsWithRef<"button">, "color"> {
  * @example
  * Preferred default for primary actions: primary & brand. Use the primary action button for the most important action in a context. It should be used sparingly and only for the most important actions(submit, create, deploy, save, etc)
  * ```tsx
- * <Button color="brand">Create cluster</Button>
+ * <Button color="brand" type="submit">
+ * 	Create cluster
+ * </Button>
  * ```
  *
  * @example
@@ -1524,40 +1565,40 @@ interface ButtonProps extends Omit<PrimitivePropsWithRef<"button">, "color"> {
  *
  * @example
  * ```tsx
- * <Button asChild>
- * 	<a href="https://example.com">Link</a>
+ * <Button asChild kind="secondary">
+ * 	<a href="/docs">View documentation</a>
  * </Button>
  * ```
  *
  * @example
  * Loading buttons with an unchanged label, a changing label, an icon-only action, no indicator, and a custom arrow spinner.
  * ```tsx
- * <Flex direction="col" align="start" gap="4">
- * 	<Flex direction="col" align="start" gap="2">
+ * <Stack align="start" gap="density-xl">
+ * 	<Stack align="start" gap="density-md">
  * 		<span>Same text, default spinner</span>
  * 		<Button loading>Send</Button>
- * 	</Flex>
- * 	<Flex direction="col" align="start" gap="2">
+ * 	</Stack>
+ * 	<Stack align="start" gap="density-md">
  * 		<span>Changing text, default spinner</span>
  * 		<Button loading>Sending...</Button>
- * 	</Flex>
- * 	<Flex direction="col" align="start" gap="2">
+ * 	</Stack>
+ * 	<Stack align="start" gap="density-md">
  * 		<span>Icon only</span>
  * 		<Button loading aria-label="Send message" />
- * 	</Flex>
- * 	<Flex direction="col" align="start" gap="2">
+ * 	</Stack>
+ * 	<Stack align="start" gap="density-md">
  * 		<span>Changing text, no spinner</span>
  * 		<Button loading slotLoading={null}>
  * 			Sending...
  * 		</Button>
- * 	</Flex>
- * 	<Flex direction="col" align="start" gap="2">
+ * 	</Stack>
+ * 	<Stack align="start" gap="density-md">
  * 		<span>Same text, no spinner</span>
  * 		<Button loading slotLoading={null}>
  * 			Send
  * 		</Button>
- * 	</Flex>
- * 	<Flex direction="col" align="start" gap="2">
+ * 	</Stack>
+ * 	<Stack align="start" gap="density-md">
  * 		<span>Custom arrow spinner</span>
  * 		<Button
  * 			loading
@@ -1572,8 +1613,8 @@ interface ButtonProps extends Omit<PrimitivePropsWithRef<"button">, "color"> {
  * 		>
  * 			Sending...
  * 		</Button>
- * 	</Flex>
- * </Flex>
+ * 	</Stack>
+ * </Stack>
  * ```
  *
  * @example
@@ -1585,8 +1626,90 @@ interface ButtonProps extends Omit<PrimitivePropsWithRef<"button">, "color"> {
  * ```
  *
  * @example
+ * Use loading while the action is in progress.
+ * ```tsx
+ * <Button loading>Save changes</Button>
+ * ```
+ *
+ * @example
+ * Supply a custom loading indicator with slotLoading.
+ * ```tsx
+ * <Button
+ * 	loading
+ * 	slotLoading={
+ * 		<Spinner
+ * 			kind="default"
+ * 			size="small"
+ * 			className="[--spacing:2px]"
+ * 			aria-label="Sending"
+ * 		/>
+ * 	}
+ * >
+ * 	Sending...
+ * </Button>
+ * ```
+ *
+ * @example
+ * Pass null to slotLoading to omit the spinner.
+ * ```tsx
+ * <Flex gap="density-xl">
+ * 	<Button loading slotLoading={null}>
+ * 		Sending...
+ * 	</Button>
+ * 	<Button loading slotLoading={null}>
+ * 		Send
+ * 	</Button>
+ * </Flex>
+ * ```
+ *
+ * @example
+ * Keep the accessible name when the loading indicator replaces the icon.
+ * ```tsx
+ * <Flex gap="density-xl">
+ * 	<Button aria-label="Send message">
+ * 		<Icon name="paperplane" />
+ * 	</Button>
+ * 	<Button aria-label="Send message" loading />
+ * </Flex>
+ * ```
+ *
+ * @example
+ * Keep the label unchanged or replace it with specific progress text.
+ * ```tsx
+ * <Flex gap="density-xl">
+ * 	<Button>Send</Button>
+ * 	<Button loading>Send</Button>
+ * 	<Button loading>Sending...</Button>
+ * </Flex>
+ * ```
+ *
+ * @example
+ * Disable the button when the action is unavailable.
+ * ```tsx
+ * <Button color="brand" type="submit" disabled>
+ * 	Deploy
+ * </Button>
+ * ```
+ *
+ * @example
+ * Use disabled="focusable" and point aria-describedby at the visible reason. The button stays in the tab order and blocks activation after hydration.
+ * ```tsx
+ * () => {
+ * 	const reasonId = useId();
+ * 	return (
+ * 		<Flex align="start" direction="col" gap="2">
+ * 			<Button aria-describedby={reasonId} disabled="focusable" type="button">
+ * 				Download weights
+ * 			</Button>
+ * 			<p id={reasonId}>Accept the model license to download.</p>
+ * 		</Flex>
+ * 	);
+ * }
+ * ```
+ *
+ * @example
  * ```html
- * <div style="display: flex; gap: 8px;">
+ * <div class="nv-flex nv-primitive--gap-density-md">
  *   <button
  *     type="button"
  *     class="nv-button nv-button--kind-primary nv-button--color-brand"
@@ -1605,7 +1728,7 @@ interface ButtonProps extends Omit<PrimitivePropsWithRef<"button">, "color"> {
  * @example
  * Note: we apply `:active` styles when the button element has `data-state="open"`. This is to handle cases such as Dropdown components where the button is used as a trigger. You can add `data-state="open"` to the button to force active styles when necessary. In situations where you don't want this you can apply `data-active-state="disabled"` to the button to prevent the active styles from being applied.
  * ```html
- * <div style="display: flex; gap: var(--spacing-density-md);">
+ * <div class="nv-flex nv-primitive--gap-density-md">
  *   <button
  *     type="button"
  *     class="nv-button nv-button--kind-primary nv-button--color-brand"
@@ -1624,7 +1747,7 @@ interface ButtonProps extends Omit<PrimitivePropsWithRef<"button">, "color"> {
  * </div>
  * ```
  */
-declare const Button: react__default.ForwardRefExoticComponent<Omit<ButtonProps, "ref"> & react__default.RefAttributes<HTMLButtonElement>>;
+declare const Button: React$2.ForwardRefExoticComponent<Omit<ButtonProps, "ref"> & React$2.RefAttributes<HTMLButtonElement>>;
 declare const inputShell: (props?: ({
   kind?: "flat" | "floating" | null | undefined;
   layout?: "horizontal" | "vertical" | null | undefined;
@@ -1672,7 +1795,7 @@ interface WithInputShellStatus {
  * A clear-the-value button rendered inside dismissible inputs.
  * @param props - {@link ButtonProps}
  */
-declare const InputDismissButton: React$1.ForwardRefExoticComponent<Omit<ButtonProps, "ref"> & React$1.RefAttributes<HTMLButtonElement>>;
+declare const InputDismissButton: React$2.ForwardRefExoticComponent<Omit<ButtonProps, "ref"> & React$2.RefAttributes<HTMLButtonElement>>;
 /** Checked state of a checkbox, including the tri-state `"indeterminate"` value. */
 type CheckedState = boolean | "indeterminate";
 interface CheckboxInputProps extends Omit<ComponentPropsWithRef<"input">, "defaultChecked" | "checked" | "type"> {
@@ -1714,13 +1837,18 @@ interface CheckboxInputProps extends Omit<ComponentPropsWithRef<"input">, "defau
  * The `<input type="checkbox">` element of a composed checkbox, including indeterminate-state handling and form integration.
  * @param props - {@link CheckboxInputProps}
  */
-declare const CheckboxInput: react__default.ForwardRefExoticComponent<Omit<CheckboxInputProps, "ref"> & react__default.RefAttributes<HTMLInputElement>>;
+declare const CheckboxInput: React$2.ForwardRefExoticComponent<Omit<CheckboxInputProps, "ref"> & React$2.RefAttributes<HTMLInputElement>>;
 declare const dividerElement: (props?: ({
   orientation?: "horizontal" | "vertical" | null | undefined;
   width?: "small" | "medium" | "large" | null | undefined;
 } & ClassProp) | undefined) => string;
 type DividerElementVariantProps = VariantProps<typeof dividerElement>;
 interface DividerElementProps extends PrimitivePropsWithRef<"div"> {
+  /**
+   * Hides the divider from assistive technology between regions that already have headings or labels, avoiding redundant separator announcements.
+   * @defaultValue false
+   */
+  decorative?: boolean;
   /**
    * Axis the separator runs along.
    * @defaultValue "horizontal"
@@ -1736,13 +1864,13 @@ interface DividerElementProps extends PrimitivePropsWithRef<"div"> {
  * A horizontal or vertical separator line with configurable thickness.
  * @param props - {@link DividerElementProps}
  */
-declare const DividerElement: React$1.ForwardRefExoticComponent<Omit<DividerElementProps, "ref"> & React$1.RefAttributes<HTMLDivElement>>;
+declare const DividerElement: React$2.ForwardRefExoticComponent<Omit<DividerElementProps, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
 interface DividerRootProps extends PrimitivePropsWithRef<"div">, Pick<PrimitiveComponentProps, "padding" | "paddingX" | "paddingY" | "paddingTop" | "paddingRight" | "paddingBottom" | "paddingLeft"> {}
 /**
  * The outermost element of a composed divider. Applies padding tokens around the separator line.
  * @param props - {@link DividerRootProps}
  */
-declare const DividerRoot: React$1.ForwardRefExoticComponent<Omit<DividerRootProps, "ref"> & React$1.RefAttributes<HTMLDivElement>>;
+declare const DividerRoot: React$2.ForwardRefExoticComponent<Omit<DividerRootProps, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
 interface DividerProps extends DividerElementProps, Pick<PrimitiveComponentProps, "asChild" | "padding" | "paddingX" | "paddingY" | "paddingTop" | "paddingRight" | "paddingBottom" | "paddingLeft"> {
   /** Native HTML attributes forwarded to the internal composed components. */
   attributes?: {
@@ -1759,14 +1887,15 @@ interface DividerProps extends DividerElementProps, Pick<PrimitiveComponentProps
  * @llm Default to `width="small"`; reserve `"medium"` for more visual weight when separating major page sections.
  *
  * @see {@link Stack}
+ * @since 1.0.0
  *
  * @example
  * ```tsx
- * <Flex className="w-full" direction="col" gap="3">
+ * <Stack className="w-full" gap="density-lg">
  * 	<Divider />
  * 	<Divider width="medium" />
  * 	<Divider width="large" />
- * </Flex>
+ * </Stack>
  * ```
  *
  * @example
@@ -1784,8 +1913,22 @@ interface DividerProps extends DividerElementProps, Pick<PrimitiveComponentProps
  * ```
  *
  * @example
+ * Use a horizontal divider to reinforce the boundary between adjacent sections when headings alone are not enough.
  * ```tsx
- * <DividerRoot paddingY="2">
+ * <Stack gap="density-lg">
+ * 	<section>
+ * 		<h2>Overview</h2>
+ * 	</section>
+ * 	<Divider paddingY="density-md" />
+ * 	<section>
+ * 		<h2>Configuration</h2>
+ * 	</section>
+ * </Stack>
+ * ```
+ *
+ * @example
+ * ```tsx
+ * <DividerRoot paddingY="density-md">
  * 	<DividerElement orientation="horizontal" width="medium" />
  * </DividerRoot>
  * ```
@@ -1801,8 +1944,8 @@ interface DividerProps extends DividerElementProps, Pick<PrimitiveComponentProps
  * </div>
  * ```
  */
-declare const Divider: React$1.ForwardRefExoticComponent<Omit<DividerProps, "ref"> & React$1.RefAttributes<HTMLDivElement>>;
-interface RadioGroupInputProps extends Omit<react__default.ComponentPropsWithRef<"input">, "type" | "value"> {
+declare const Divider: React$2.ForwardRefExoticComponent<Omit<DividerProps, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
+interface RadioGroupInputProps extends Omit<ComponentPropsWithRef<"input">, "type" | "value"> {
   /** Value submitted with the form when this option is selected. */
   value: string;
   /** Marks this individual option as destructive. Pair with destructive copy on the label. */
@@ -1821,7 +1964,7 @@ interface RadioGroupInputProps extends Omit<react__default.ComponentPropsWithRef
  * A native `<input type="radio">` styled with KUI tokens. Inherits the group's `name`, `value`, and shared attributes from its surrounding root.
  * @param props - {@link RadioGroupInputProps}
  */
-declare const RadioGroupInput: react__default.ForwardRefExoticComponent<Omit<RadioGroupInputProps, "ref"> & react__default.RefAttributes<HTMLInputElement>>;
+declare const RadioGroupInput: React$2.ForwardRefExoticComponent<Omit<RadioGroupInputProps, "ref"> & React$2.RefAttributes<HTMLInputElement>>;
 interface RadioGroupItemProps extends Omit<PrimitivePropsWithRef<"label">, "children" | "value" | "defaultValue"> {
   /** Label for the radio input. */
   children: ReactNode;
@@ -1830,7 +1973,7 @@ interface RadioGroupItemProps extends Omit<PrimitivePropsWithRef<"label">, "chil
  * A `<label>` that wraps a radio input and its visible content so clicking anywhere on the item toggles the input.
  * @param props - {@link RadioGroupItemProps}
  */
-declare const RadioGroupItem: React$1.ForwardRefExoticComponent<Omit<RadioGroupItemProps, "ref"> & React$1.RefAttributes<HTMLLabelElement>>;
+declare const RadioGroupItem: React$2.ForwardRefExoticComponent<Omit<RadioGroupItemProps, "ref"> & React$2.RefAttributes<HTMLLabelElement>>;
 declare const radioGroupRoot: (props?: ({
   error?: boolean | null | undefined;
   kind?: "default" | "tile" | null | undefined;
@@ -1863,7 +2006,7 @@ interface RadioGroupRootProps extends PrimitivePropsWithRef<"div"> {
    */
   orientation?: "horizontal" | "vertical";
 }
-interface MenuCheckboxItemProps extends Omit<react__default.LabelHTMLAttributes<HTMLLabelElement>, "checked" | "defaultChecked" | "onSelect"> {
+interface MenuCheckboxItemProps extends Omit<LabelHTMLAttributes<HTMLLabelElement>, "checked" | "defaultChecked" | "onSelect"> {
   /** Controlled checked state. Pair with `onCheckedChange`. */
   checked?: CheckedState;
   /** Called with the new checked state when the item is toggled. */
@@ -1904,19 +2047,19 @@ interface MenuCheckboxItemProps extends Omit<react__default.LabelHTMLAttributes<
    * is the preferable event for handling selection logic.
    * @param event - The React mouse event.
    */
-  onClick?: react__default.MouseEventHandler<HTMLLabelElement>;
+  onClick?: MouseEventHandler<HTMLLabelElement>;
 }
 /**
  * A menu item with a checkbox that turns an option on or off independently of the other items. Use for settings and filters where several options can be active at once.
  * @param props - {@link MenuCheckboxItemProps}
  */
-declare const MenuCheckboxItem: react__default.ForwardRefExoticComponent<MenuCheckboxItemProps & react__default.RefAttributes<HTMLLabelElement>>;
+declare const MenuCheckboxItem: React$2.ForwardRefExoticComponent<MenuCheckboxItemProps & React$2.RefAttributes<HTMLLabelElement>>;
 interface MenuHeadingProps extends PrimitivePropsWithRef<"div"> {}
 /**
  * A non-interactive heading that labels a group of items inside a menu.
  * @param props - {@link MenuHeadingProps}
  */
-declare const MenuHeading: React$1.ForwardRefExoticComponent<Omit<MenuHeadingProps, "ref"> & React$1.RefAttributes<HTMLDivElement>>;
+declare const MenuHeading: React$2.ForwardRefExoticComponent<Omit<MenuHeadingProps, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
 interface MenuItemProps extends Omit<SlottablePropsWithRef<"button">, "onSelect" | "defaultChecked"> {
   /** Applies the destructive visual treatment for actions such as delete or revoke. */
   danger?: boolean;
@@ -1946,7 +2089,7 @@ interface MenuItemProps extends Omit<SlottablePropsWithRef<"button">, "onSelect"
  * A single selectable item inside a menu. Use for actions, navigation targets, and form submissions.
  * @param props - {@link MenuItemProps}
  */
-declare const MenuItem: React$1.ForwardRefExoticComponent<Omit<MenuItemProps, "ref"> & React$1.RefAttributes<HTMLButtonElement>>;
+declare const MenuItem: React$2.ForwardRefExoticComponent<Omit<MenuItemProps, "ref"> & React$2.RefAttributes<HTMLButtonElement>>;
 interface MenuRadioGroupProps extends PrimitivePropsWithRef<"fieldset"> {
   /** Shared form `name` for the radios in this group. Used as the fallback accessible name when no heading is provided. */
   name: string;
@@ -1976,7 +2119,7 @@ interface MenuRadioGroupProps extends PrimitivePropsWithRef<"fieldset"> {
  * A set of mutually exclusive options rendered inside a menu, of which one can be selected at a time.
  * @param props - {@link MenuRadioGroupProps}
  */
-declare const MenuRadioGroup: React$1.ForwardRefExoticComponent<Omit<MenuRadioGroupProps, "ref"> & React$1.RefAttributes<HTMLFieldSetElement>>;
+declare const MenuRadioGroup: React$2.ForwardRefExoticComponent<Omit<MenuRadioGroupProps, "ref"> & React$2.RefAttributes<HTMLFieldSetElement>>;
 interface MenuRadioGroupItemProps {
   /** Unique value submitted with the form and used to track selection. Avoid using an empty string. */
   value: string;
@@ -2005,7 +2148,7 @@ interface MenuRadioGroupItemProps {
  * A radio option inside a menu radio group. Selecting it updates the group's value to this item's `value`.
  * @param props - {@link MenuRadioGroupItemProps}
  */
-declare const MenuRadioGroupItem: React$1.ForwardRefExoticComponent<MenuRadioGroupItemProps & React$1.RefAttributes<HTMLInputElement>>;
+declare const MenuRadioGroupItem: React$2.ForwardRefExoticComponent<MenuRadioGroupItemProps & React$2.RefAttributes<HTMLInputElement>>;
 interface MenuRootProps extends PrimitivePropsWithRef<"menu">, DensityVariantProps {
   /**
    * CSS selector used by the menu's roving focus to locate focusable items.
@@ -2072,13 +2215,13 @@ interface TextInputProps extends PropsFromRoot$4, PropsFromInput$3 {
  * @see {@link FormField}
  * @see {@link TextArea}
  * @see {@link InputShell}
+ * @since 1.0.0
  *
  * @example
  * ```tsx
- * <Flex direction="col" gap="density-md">
- * 	<TextInput aria-label="Greeting" defaultValue="Hello, world!" />
- * 	<TextInput aria-label="Time" type="time" />
- * </Flex>
+ * <FormField name="email" slotLabel="Email">
+ * 	<TextInput type="email" autoComplete="email" />
+ * </FormField>
  * ```
  *
  * @example
@@ -2100,7 +2243,7 @@ interface TextInputProps extends PropsFromRoot$4, PropsFromInput$3 {
  * 	aria-label="Search"
  * 	placeholder="Search..."
  * 	dismissible
- * 	slotStart={<SearchIcon />}
+ * 	slotStart={<Icon name="magnifying-glass" />}
  * />
  * ```
  *
@@ -2130,9 +2273,9 @@ interface TextInputProps extends PropsFromRoot$4, PropsFromInput$3 {
  * Match the input size to surrounding controls — small for dense tables/toolbars, large for hero search bars or onboarding forms.
  * ```tsx
  * <Stack gap="density-md">
- * 	<TextInput size="small" placeholder="Small" />
- * 	<TextInput size="medium" placeholder="Medium" />
- * 	<TextInput size="large" placeholder="Large" />
+ * 	<TextInput aria-label="Small" size="small" placeholder="Small" />
+ * 	<TextInput aria-label="Medium" size="medium" placeholder="Medium" />
+ * 	<TextInput aria-label="Large" size="large" placeholder="Large" />
  * </Stack>
  * ```
  *
@@ -2142,6 +2285,7 @@ interface TextInputProps extends PropsFromRoot$4, PropsFromInput$3 {
  * <Stack gap="density-md">
  * 	<TextInput
  * 		aria-label="Invalid email"
+ * 		aria-invalid="true"
  * 		status="error"
  * 		defaultValue="invalid-email"
  * 	/>
@@ -2157,6 +2301,7 @@ interface TextInputProps extends PropsFromRoot$4, PropsFromInput$3 {
  * Use withValidation to drive success/error styling automatically from native HTML constraints (`required`, `pattern`, `type="email"`, etc.) via `:user-valid` and `:user-invalid` — no controlled state needed.
  * ```tsx
  * <TextInput
+ * 	aria-label="Email address"
  * 	withValidation
  * 	required
  * 	type="email"
@@ -2177,6 +2322,18 @@ interface TextInputProps extends PropsFromRoot$4, PropsFromInput$3 {
  * Use for time selection with a native picker button. Set step={60} to hide seconds.
  * ```tsx
  * <TextInput aria-label="Time" type="time" step={60} />
+ * ```
+ *
+ * @example
+ * Use a number input for quantities. Set min, max, and step to let the browser validate the value.
+ * ```tsx
+ * <FormField
+ * 	name="quantity"
+ * 	slotLabel="Quantity"
+ * 	slotHelp="Enter a value between 0 and 10."
+ * >
+ * 	<TextInput type="number" min={0} max={10} step={1} required />
+ * </FormField>
  * ```
  *
  * @example
@@ -2241,13 +2398,13 @@ interface TextInputProps extends PropsFromRoot$4, PropsFromInput$3 {
  * </label>
  * ```
  */
-declare const TextInput: React$1.ForwardRefExoticComponent<TextInputProps & React$1.RefAttributes<HTMLInputElement>>;
+declare const TextInput: React$2.ForwardRefExoticComponent<TextInputProps & React$2.RefAttributes<HTMLInputElement>>;
 interface MenuSearchProps extends TextInputProps {}
 /**
  * A search input rendered at the top of a filterable menu, wired up to the surrounding filter context.
  * @param props - {@link MenuSearchProps}
  */
-declare const MenuSearch: React$1.ForwardRefExoticComponent<MenuSearchProps & React$1.RefAttributes<HTMLInputElement>>;
+declare const MenuSearch: React$2.ForwardRefExoticComponent<MenuSearchProps & React$2.RefAttributes<HTMLInputElement>>;
 /**
  * The value for the menu search context.
  */
@@ -2257,7 +2414,7 @@ interface MenuSearchValueContextStore {
 }
 interface MenuSearchProviderProps {
   /** Menu content placed under the search context. */
-  children: react__default.ReactNode;
+  children: ReactNode;
   /** Initial search value when the provider is uncontrolled. */
   defaultValue?: string;
   /** Custom matcher used to decide whether an item is visible for the current search value. Defaults to a case- and diacritic-insensitive substring match. */
@@ -2279,7 +2436,7 @@ interface MenuSectionProps extends PrimitivePropsWithRef<"div"> {
  * A labelled group of items inside a menu, used to cluster related actions or options under a shared heading.
  * @param props - {@link MenuSectionProps}
  */
-declare const MenuSection: React$1.ForwardRefExoticComponent<Omit<MenuSectionProps, "ref"> & React$1.RefAttributes<HTMLDivElement>>;
+declare const MenuSection: React$2.ForwardRefExoticComponent<Omit<MenuSectionProps, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
 interface BaseMenuItem extends Pick<MenuItemProps, "children" | "filterValue" | "disabled" | "onSelect" | "slotStart" | "slotEnd" | "danger"> {
   /**
    * Stable identity for the entry, used as its React key instead of its position. Set it when entries can be added, removed, or reordered, or when the label or `value` can change while it stays the same item. Not rendered as a DOM `id`.
@@ -2409,7 +2566,7 @@ interface CardContentProps extends ComponentPropsWithRef<"div"> {}
  * The body region of a composed card. Holds text, tags, and other primary content beneath any media.
  * @param props - {@link CardContentProps}
  */
-declare const CardContent: react__default.ForwardRefExoticComponent<Omit<CardContentProps, "ref"> & react__default.RefAttributes<HTMLDivElement>>;
+declare const CardContent: React$2.ForwardRefExoticComponent<Omit<CardContentProps, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
 declare const cardMedia: (props?: ({
   mediaTheme?: "light" | "dark" | null | undefined;
 } & ClassProp) | undefined) => string;
@@ -2421,18 +2578,18 @@ interface CardMediaProps extends SlottablePropsWithRef<"div"> {
    */
   mediaTheme?: VariantProps<typeof cardMedia>["mediaTheme"];
   /** Overlays content (typically the card title and actions) on top of the media. */
-  slotHeader?: react__default.ReactNode;
+  slotHeader?: ReactNode;
 }
 /**
  * The media region of a composed card. Typically holds an image or video rendered above the content, with an optional overlaid header.
  * @param props - {@link CardMediaProps}
  */
-declare const CardMedia: react__default.ForwardRefExoticComponent<Omit<CardMediaProps, "ref"> & react__default.RefAttributes<HTMLDivElement>>;
+declare const CardMedia: React$2.ForwardRefExoticComponent<Omit<CardMediaProps, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
 declare const cardRoot: (props?: ({
   density?: "compact" | "standard" | "spacious" | null | undefined;
   interactive?: boolean | null | undefined;
   kind?: "solid" | "gradient" | "float" | null | undefined;
-  layout?: "horizontal" | "vertical" | null | undefined;
+  layout?: "horizontal" | "vertical" | "horizontal-responsive" | null | undefined;
   selected?: boolean | null | undefined;
 } & ClassProp) | undefined) => string;
 interface CardRootProps extends PrimitivePropsWithRef<"div">, DensityVariantProps {
@@ -2453,20 +2610,21 @@ interface CardRootProps extends PrimitivePropsWithRef<"div">, DensityVariantProp
    * Orientation of the media and content.
    * - "vertical" - Media stacks above the content. Use when the media is the focal point and cards display in a grid.
    * - "horizontal" - Media sits to the left of the content. Use when the content outweighs the media and cards stack in a list.
+   * - "horizontal-responsive" - "horizontal" while the card is at least 28rem wide, "vertical" below that. Use when the same card must fit both wide and narrow spaces. Place it in a parent that sets its width, such as a Grid cell or Stack, not one that sizes to its content.
    * @defaultValue "vertical"
    */
   layout?: VariantProps<typeof cardRoot>["layout"];
   /**
-   * Applies the selected visual state, e.g. when the card represents the current choice in a list.
+   * Applies the selected visual state for state the card does not own, such as the current page or the active item in a list-detail view. Set the matching ARIA state, such as `aria-current` or `aria-selected`, on the interactive element; when users choose the card, use a native checkbox or radio instead.
    * @defaultValue false
    */
   selected?: boolean;
 }
 interface CardProps extends CardRootProps, Pick<CardMediaProps, "mediaTheme"> {
   /** Header content rendered above the body. When paired with `slotMedia`, it overlays the media instead. */
-  slotHeader?: react__default.ReactNode;
+  slotHeader?: ReactNode;
   /** Media content rendered above the body, typically an image or video. Pair with `mediaTheme` when also using `slotHeader` so overlaid content remains readable. */
-  slotMedia?: react__default.ReactNode;
+  slotMedia?: ReactNode;
   /** Native HTML attributes forwarded to the internal composed components. */
   attributes?: {
     CardContent?: NativeElementAttributes<"div", typeof CardContent>;
@@ -2481,21 +2639,27 @@ interface CardProps extends CardRootProps, Pick<CardMediaProps, "mediaTheme"> {
  * @llm Card is for single-subject entity display (one cluster, one user, one model). Do not use Card as a general container on dashboards — use Panel instead. Card's interaction states and internal structure add unintended visual layering when used as a generic wrapper.
  * @llm Cards are fluid and grow to fill their container — do not set fixed widths. Control sizing through the parent layout (e.g. a responsive Grid). Apply `className="h-fit"` when a card should shrink to its content height.
  * @llm Identity test for Card vs Panel: if the container represents "a thing" with its own name and attributes, use Card; if it represents "a region of content", use Panel.
- * @llm Pair `selected` with a visible affordance for what selection means — a bulk-action toolbar, a selection-count indicator, or a primary action — so users understand the consequence of selecting a card.
- * @llm A Card is EITHER a single click target (set `interactive` and render via `asChild` as a link, button or label with containing hidden input) OR carries inline action buttons on its surface — never both. Combining them creates competing click targets and ambiguous focus order.
+ * @llm When users choose cards (a plan, options, items for a bulk action), render each card as a `<label>` with a `CardControl`; do not toggle `selected` from a click handler.
+ * @llm Use `selected` only for state the card does not own: the current page on a link card (with `aria-current="page"`), the active item in a list-detail view (with `aria-selected`), or read-only status such as "Current plan". Never add a hidden input just to get the selected look.
+ * @llm Pair multi-select cards with a visible consequence — a bulk-action toolbar, a selection-count indicator, or a primary action — so users understand what choosing a card does.
+ * @llm A Card is EITHER a single click target (set `interactive` and render via `asChild` as a link or button, or render via `asChild` as a `<label>` that holds a `CardControl`) OR carries inline action buttons on its surface — never both. Combining them creates competing click targets and ambiguous focus order.
+ * @llm A `CardControl` makes the card interactive and selectable on its own, so do not also set `interactive` or `selected`. The input is the source of truth, and a stale `selected` leaves the visual state, the screen reader state, and the submitted form value disagreeing.
  * @llm When a Card is `interactive`, do not place other interactive elements (Button, Anchor, Menu, etc.) inside it. Nested click targets break the "whole card is one click" affordance.
  *
  * @see {@link Panel}
  * @see {@link Grid}
+ * @since 1.0.0
  *
  * @example
  * ```tsx
  * <Card className="h-fit">
  * 	<Badge kind="solid" color="gray">
- * 		Badge
+ * 		Training complete
  * 	</Badge>
- * 	<Text kind="body/bold/2xl">Header</Text>
- * 	<Text kind="body/regular/md">Lorem ipsum dolor sit amet</Text>
+ * 	<Text kind="title/sm">Model ready</Text>
+ * 	<Text kind="body/regular/md" className="text-secondary">
+ * 		Your model is ready for evaluation.
+ * 	</Text>
  * </Card>
  * ```
  *
@@ -2527,19 +2691,95 @@ interface CardProps extends CardRootProps, Pick<CardMediaProps, "mediaTheme"> {
  * ```
  *
  * @example
- * Canonical browse-collection card anatomy for a single entity (model catalog, dataset gallery, template library, related-item strip). Slot order: header `Badge` (resource type) → publisher → title → description → topic `Tag` row (`outline` / `gray`) → footer stats (`text-placeholder`, left-aligned, never `justify="between"`). Every card in the collection must share this same slot structure — see the entity-cards pattern guide.
+ * Use a horizontal compact card for dense lists where media and content should share a row.
  * ```tsx
- * <Card slotHeader={<Badge kind="solid">Model</Badge>}>
- * 	<Flex direction="col" gap="density-sm">
- * 		<Text className="text-secondary" kind="label/regular/sm">
- * 			NVIDIA
+ * <Card
+ * 	layout="horizontal"
+ * 	density="compact"
+ * 	slotMedia={
+ * 		<div
+ * 			aria-hidden="true"
+ * 			style={{
+ * 				background: "linear-gradient(135deg, #1b2636, #42617a)",
+ * 				minHeight: 100,
+ * 			}}
+ * 		/>
+ * 	}
+ * >
+ * 	<Text asChild kind="title/sm">
+ * 		<h3>GPU instance</h3>
+ * 	</Text>
+ * 	<p>Ready to deploy</p>
+ * </Card>
+ * ```
+ *
+ * @example
+ * Keep selection state on the native control and reflect it on the card for visual treatment.
+ * ```tsx
+ * () => {
+ * 	const [selected, setSelected] = useState(true);
+ * 	return (
+ * 		<Card selected={selected} slotHeader={<h3>H100 GPU</h3>}>
+ * 			<label>
+ * 				<input
+ * 					type="checkbox"
+ * 					checked={selected}
+ * 					onChange={(event) => setSelected(event.currentTarget.checked)}
+ * 				/>{" "}
+ * 				Selected
+ * 			</label>
+ * 		</Card>
+ * 	);
+ * }
+ * ```
+ *
+ * @example
+ * Choose a media theme that keeps overlaid labels legible against the background.
+ * ```tsx
+ * <Flex gap="density-sm">
+ * 	<Card
+ * 		className="flex-1"
+ * 		mediaTheme="dark"
+ * 		slotMedia={<div className="absolute inset-0 bg-gray-900" />}
+ * 		slotHeader={
+ * 			<Stack align="start" gap="density-sm">
+ * 				<Badge kind="solid">Components adjust too</Badge>
+ * 				<Text className="text-primary">Readable text</Text>
+ * 			</Stack>
+ * 		}
+ * 	>
+ * 		<span className="font-semibold">DeepSeek</span>
+ * 	</Card>
+ * 	<Card
+ * 		className="flex-1"
+ * 		mediaTheme="light"
+ * 		slotMedia={<div className="absolute inset-0 bg-gray-100" />}
+ * 		slotHeader={
+ * 			<Stack align="start" gap="density-sm">
+ * 				<Badge kind="solid">Components adjust too</Badge>
+ * 				<Text className="text-primary">Readable text</Text>
+ * 			</Stack>
+ * 		}
+ * 	>
+ * 		<span className="font-semibold">OpenAI</span>
+ * 	</Card>
+ * </Flex>
+ * ```
+ *
+ * @example
+ * Canonical browse-collection card anatomy for a single entity (model catalog, dataset gallery, template library, related-item strip). Slot order: eyebrow with the publisher, then the resource type when the collection mixes types (`label/bold/md`, `text-secondary`) → title (`title/sm`) → description (`body/regular/md`, `text-secondary`) → topic `Tag` row (`outline` / `gray`) → footer metadata (`text-placeholder`, `align="center"`, `justify="between"`: it is information, not an action row). Every card in the collection must share this same slot structure — see the entity-cards pattern guide.
+ * ```tsx
+ * <Card>
+ * 	<Stack gap="density-sm">
+ * 		<Text className="text-secondary" kind="label/bold/md">
+ * 			NVIDIA · Model
  * 		</Text>
- * 		<Text kind="body/bold/xl">Nemotron 3 Super 120B</Text>
- * 		<Text kind="body/regular/md">
+ * 		<Text kind="title/sm">Nemotron 3 Super 120B</Text>
+ * 		<Text kind="body/regular/md" className="text-secondary">
  * 			120B-parameter reasoning model optimized for enterprise RAG.
  * 		</Text>
- * 	</Flex>
- * 	<Flex gap="2" wrap="wrap">
+ * 	</Stack>
+ * 	<Flex gap="density-md" wrap="wrap">
  * 		<Tag kind="outline" color="gray" readOnly>
  * 			Reasoning
  * 		</Tag>
@@ -2550,9 +2790,14 @@ interface CardProps extends CardRootProps, Pick<CardMediaProps, "mediaTheme"> {
  * 			RAG
  * 		</Tag>
  * 	</Flex>
- * 	<Text className="text-placeholder" kind="label/regular/sm">
- * 		Updated 3d · 12.4k · 120B
- * 	</Text>
+ * 	<Flex gap="density-lg" align="center" justify="between">
+ * 		<Text className="text-placeholder" kind="label/regular/sm">
+ * 			12.4k · 120B
+ * 		</Text>
+ * 		<Text className="text-placeholder" kind="label/regular/sm">
+ * 			Updated 3d
+ * 		</Text>
+ * 	</Flex>
  * </Card>
  * ```
  *
@@ -2561,18 +2806,57 @@ interface CardProps extends CardRootProps, Pick<CardMediaProps, "mediaTheme"> {
  * ```tsx
  * <Card asChild interactive>
  * 	<button type="button" onClick={handleClick}>
- * 		<Flex direction="col" gap="1">
- * 			<Text className="text-secondary" kind="label/bold/sm">
- * 				DeepSeek
- * 			</Text>
- * 			<Text kind="label/bold/md">DeepSeek-V3.1</Text>
- * 			<Text kind="body/regular/sm">
- * 				DeepSeek V3.1 Instruct is a hybrid AI model with fast reasoning, 128K
- * 				context, and strong tool use.
- * 			</Text>
- * 		</Flex>
+ * 		<Stack asChild gap="density-xs">
+ * 			<span>
+ * 				<Text className="text-secondary" kind="label/bold/md">
+ * 					DeepSeek
+ * 				</Text>
+ * 				<Text kind="title/sm">DeepSeek-V3.1</Text>
+ * 				<Text kind="body/regular/md" className="text-secondary">
+ * 					DeepSeek V3.1 Instruct is a hybrid AI model with fast reasoning,
+ * 					128K context, and strong tool use.
+ * 				</Text>
+ * 			</span>
+ * 		</Stack>
  * 	</button>
  * </Card>
+ * ```
+ *
+ * @example
+ * Use radio inputs when selecting one card from a group, or checkbox inputs when selecting multiple cards. Render the card as a `<label>` and put a `CardControl` inside it; the card picks up the interactive treatment and mirrors the input's checked, focus, and disabled states.
+ * ```tsx
+ * <fieldset>
+ * 	<legend>Plan</legend>
+ * 	<Grid colMinWidth="200px" gap="2">
+ * 		<Card asChild>
+ * 			<label>
+ * 				<CardControl name="plan" type="radio" value="starter" />
+ * 				<Text kind="title/sm">Starter</Text>
+ * 				<Text className="text-secondary" kind="body/regular/md">
+ * 					For one person
+ * 				</Text>
+ * 			</label>
+ * 		</Card>
+ * 		<Card asChild>
+ * 			<label>
+ * 				<CardControl defaultChecked name="plan" type="radio" value="team" />
+ * 				<Text kind="title/sm">Team</Text>
+ * 				<Text className="text-secondary" kind="body/regular/md">
+ * 					Up to 20 people
+ * 				</Text>
+ * 			</label>
+ * 		</Card>
+ * 		<Card asChild>
+ * 			<label>
+ * 				<CardControl name="plan" type="radio" value="enterprise" />
+ * 				<Text kind="title/sm">Enterprise</Text>
+ * 				<Text className="text-secondary" kind="body/regular/md">
+ * 					Unlimited people
+ * 				</Text>
+ * 			</label>
+ * 		</Card>
+ * 	</Grid>
+ * </fieldset>
  * ```
  *
  * @example
@@ -2580,12 +2864,12 @@ interface CardProps extends CardRootProps, Pick<CardMediaProps, "mediaTheme"> {
  * ```tsx
  * <Card>
  * 	Card content... Right aligned actions:
- * 	<Flex gap="2" justify="end" wrap="wrap">
+ * 	<Flex gap="density-md" justify="end" wrap="wrap">
  * 		<Button kind="tertiary">Export</Button>
  * 		<Button kind="secondary">Share</Button>
  * 	</Flex>
  * 	Or you can have actions stretch across the card:
- * 	<Flex gap="2" justify="end" wrap="wrap">
+ * 	<Flex gap="density-md" justify="end" wrap="wrap">
  * 		<Button kind="tertiary" style={{ flex: 1 }}>
  * 			Export
  * 		</Button>
@@ -2603,7 +2887,7 @@ interface CardProps extends CardRootProps, Pick<CardMediaProps, "mediaTheme"> {
  * @example
  * It's common to use cards in a responsive grid. Using the grid component, set a minimum column width and let the cards automatically resize to fill the available space.
  * ```tsx
- * <Grid colMinWidth="250px" gap="2">
+ * <Grid colMinWidth="250px" gap="density-md">
  * 	<Card>Card 1</Card>
  * 	<Card>Card 2</Card>
  * 	<Card>Card 3</Card>
@@ -2612,7 +2896,7 @@ interface CardProps extends CardRootProps, Pick<CardMediaProps, "mediaTheme"> {
  *
  * @example
  * ```tsx
- * <Flex direction="col" gap="1">
+ * <Stack gap="density-xs">
  * 	<CardRoot interactive={false} kind="solid">
  * 		<CardMedia mediaTheme="light" slotHeader={<Badge>Featured</Badge>}>
  * 			<MediaImg />
@@ -2627,7 +2911,7 @@ interface CardProps extends CardRootProps, Pick<CardMediaProps, "mediaTheme"> {
  * 			Composed card without media
  * 		</CardContent>
  * 	</CardRoot>
- * </Flex>
+ * </Stack>
  * ```
  *
  * @example
@@ -2640,13 +2924,13 @@ interface CardProps extends CardRootProps, Pick<CardMediaProps, "mediaTheme"> {
  *     </div>
  *   </div>
  *   <div class="nv-card-content">
- *     <h3 class="nv-text nv-text--body-bold-xl">New York City</h3>
- *     <p class="nv-text nv-text--body-regular-md">The City that Never Sleeps</p>
+ *     <h3 class="nv-text nv-text--title-sm">New York City</h3>
+ *     <p class="nv-text nv-text--body-regular-md" style="color: var(--text-color-secondary);">The City that Never Sleeps</p>
  *   </div>
  * </div>
  * ```
  */
-declare const Card$1: react__default.ForwardRefExoticComponent<Omit<CardProps, "ref"> & react__default.RefAttributes<HTMLDivElement>>;
+declare const Card$1: React$2.ForwardRefExoticComponent<Omit<CardProps, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
 declare const label$1: (props?: ({
   disabled?: boolean | null | undefined;
   required?: boolean | null | undefined;
@@ -2666,93 +2950,65 @@ interface LabelProps extends PrimitivePropsWithRef<"label"> {
   size?: VariantProps<typeof label$1>["size"];
 }
 /**
- * A text label for a form control. Prefer FormField for end-user forms; this primitive is intended for composing custom field layouts.
- * @param props - {@link LabelProps}
+ * A text label that names a form control.
  *
- * @llm The required indicator belongs on the label that names the field, and only once. Inside a `FormField`, set `required` there instead — it already renders the indicator on the field label.
- * @llm `required` on Label is presentational. Assistive tech hears required state from the control, so set `required` (or `aria-required`) there too.
+ * Props: {@link LabelProps}
+ *
+ * ### When to use
+ *
+ * Reach for {@link FormField} first. It renders a Label for you and wires up the helper text, validation message, and ARIA. Use Label directly when you compose a custom field layout that FormField does not cover.
+ *
+ * ### Usage guidelines
+ *
+ * The required indicator belongs on the label that names the field, and only once. It is presentational: assistive technology hears required state from the control, so set `required` (or `aria-required`) on the control as well.
+ *
+ * - Inside a {@link FormField}, set `required` on the field instead. The label will automatically show the required indicator.
+ * - {@link Checkbox} and {@link Switch} already render a Label from their `slotLabel`.
+ * - A label names one control. Name a group of checkboxes or radios with a `<fieldset>` and its `<legend>`, and give each option its own label.
+ * - `disabled` only dims the label. Use it alongside a control that is itself disabled, so the two do not disagree.
+ * - Match the label size to the control it names.
+ * - Keep a help trigger such as a Tooltip out of the label: a label may contain only the control it names. Use FormField's `slotInfo` for help beside the label.
  *
  * @example
- * Use when labeling a form input to provide accessible context for the control.
  * ```tsx
- * <Label htmlFor="email">Email Address</Label>
+ * <Stack gap="density-md">
+ * 	<Label htmlFor="label-email">Email address</Label>
+ * 	<TextInput id="label-email" name="email" type="email" />
+ * </Stack>
  * ```
  *
  * @example
- * Use when the associated input is disabled to visually communicate the inactive state.
  * ```tsx
- * <Label htmlFor="email" disabled aria-disabled="true">
- * 	Email Address
- * </Label>
- * ```
- *
- * @example
- * Renders the required indicator after the label text. It is presentational, so set `required` on the control as well — that is what assistive tech announces.
- * ```tsx
- * <Flex direction="col" gap="2">
- * 	<Label htmlFor="required-email" required>
- * 		Email Address
+ * <Stack gap="density-md">
+ * 	<Label htmlFor="label-required-email" required>
+ * 		Email address
  * 	</Label>
  * 	<TextInput
- * 		id="required-email"
+ * 		id="label-required-email"
  * 		name="email"
  * 		placeholder="name@example.com"
  * 		required
  * 		type="email"
  * 	/>
- * </Flex>
+ * </Stack>
  * ```
  *
  * @example
- * Use in compact layouts or alongside small-sized inputs where space is limited.
  * ```tsx
- * <Label htmlFor="email" size="small">
- * 	Email Address
- * </Label>
- * ```
- *
- * @example
- * Use when the label needs an inline help affordance. Label accepts arbitrary children so an icon or tooltip can sit alongside the text.
- * ```tsx
- * <Label htmlFor="email">
- * 	Email Address
- * 	<Tooltip slotContent="We use this to send account confirmations.">
- * 		<InfoCircle />
- * 	</Tooltip>
- * </Label>
- * ```
- *
- * @example
- * ```html
- * <label for="email" class="nv-label">
- *   Email Address
- * </label>
- * <div class="nv-input-shell">
- *   <input
- *     type="email"
- *     id="email"
- *     placeholder="name@example.com"
- *   />
- * </div>
- * ```
- *
- * @example
- * Add `nv-label--required` for the required indicator, and keep `required` on the control it names.
- * ```html
- * <label for="required-email" class="nv-label nv-label--required">
- *   Email Address
- * </label>
- * <div class="nv-input-shell">
- *   <input
- *     type="email"
- *     id="required-email"
- *     placeholder="name@example.com"
- *     required
- *   />
- * </div>
+ * <Stack gap="density-md">
+ * 	<Label disabled htmlFor="label-disabled-organization">
+ * 		Organization
+ * 	</Label>
+ * 	<TextInput
+ * 		defaultValue="NVIDIA"
+ * 		disabled
+ * 		id="label-disabled-organization"
+ * 		name="organization"
+ * 	/>
+ * </Stack>
  * ```
  */
-declare const Label: react__default.ForwardRefExoticComponent<Omit<LabelProps, "ref"> & react__default.RefAttributes<HTMLLabelElement>>;
+declare const Label: React$2.ForwardRefExoticComponent<Omit<LabelProps, "ref"> & React$2.RefAttributes<HTMLLabelElement>>;
 declare const checkboxRoot: (props?: ({
   labelSide?: "left" | "right" | null | undefined;
 } & ClassProp) | undefined) => string;
@@ -2769,7 +3025,7 @@ interface CheckboxProps extends PropsFromRoot$3, PropsFromInput$2 {
   /**
    * Label rendered next to the checkbox and automatically associated with it for clicks and assistive tech.
    */
-  slotLabel?: react__default.ReactNode;
+  slotLabel?: ReactNode;
   /**
    * Native HTML attributes forwarded to the internal composed components.
    */
@@ -2778,6 +3034,54 @@ interface CheckboxProps extends PropsFromRoot$3, PropsFromInput$2 {
     Label?: NativeElementAttributes<"label", typeof Label>;
   };
 }
+interface DropdownItemProps extends Omit<MenuItemProps, "onSelect"> {
+  /** Called when the user selects the item. Call `event.preventDefault()` to keep the dropdown open after selection. */
+  onSelect?: (event: Event) => void;
+}
+/**
+ * A selectable item inside a composed dropdown. Activates the associated action and closes the menu by default.
+ * @param props - {@link DropdownItemProps}
+ */
+declare const DropdownItem: React$2.ForwardRefExoticComponent<Omit<DropdownItemProps, "ref"> & React$2.RefAttributes<HTMLButtonElement>>;
+interface DropdownSubProps extends PropsWithChildren {
+  /**
+   * Initial open state of the submenu when uncontrolled.
+   * @defaultValue false
+   */
+  defaultOpen?: boolean;
+  /** Controlled open state of the submenu. Pair with `onOpenChange`. */
+  open?: boolean;
+  /** Called when the submenu's open state changes. */
+  onOpenChange?: (open: boolean) => void;
+}
+interface DropdownSubContentProps extends MenuRootProps, Pick<PortalProps, "portal" | "portalContainer"> {
+  /** Distance in pixels from the trigger's side edge. */
+  sideOffset?: number;
+  /** Distance in pixels from the trigger's aligned edge. */
+  alignOffset?: number;
+}
+/**
+ * The popover surface of a submenu inside a composed dropdown. Anchors to the submenu trigger and hosts its items.
+ * @param props - {@link DropdownSubContentProps}
+ */
+declare const DropdownSubContent: React$2.ForwardRefExoticComponent<Omit<DropdownSubContentProps, "ref"> & React$2.RefAttributes<HTMLMenuElement>>;
+interface DropdownSubTriggerProps extends Omit<ComponentPropsWithRef<"button">, "ref"> {
+  /** Disables interaction with the submenu trigger. */
+  disabled?: boolean;
+  /** Renders the trigger with destructive styling. */
+  danger?: boolean;
+  /** Value matched against the dropdown's search filter. Pass `null` to opt out of filtering. */
+  filterValue?: string | null;
+  /** Content rendered before the trigger label. */
+  slotStart?: ReactNode;
+  /** Content rendered after the trigger label. Defaults to a right-chevron icon. */
+  slotEnd?: ReactNode;
+}
+/**
+ * The interactive row that opens a submenu inside a composed dropdown.
+ * @param props - {@link DropdownSubTriggerProps}
+ */
+declare const DropdownSubTrigger: React$2.ForwardRefExoticComponent<DropdownSubTriggerProps & React$2.RefAttributes<HTMLButtonElement>>;
 interface DropdownContentProps extends MenuRootProps, Pick<PortalProps, "portal" | "portalContainer"> {
   /** Called when focus moves back to the trigger after closing. Call `event.preventDefault()` to suppress the focus shift. */
   onCloseAutoFocus?: (event: Event) => void;
@@ -2806,16 +3110,7 @@ interface DropdownContentProps extends MenuRootProps, Pick<PortalProps, "portal"
  * The popover surface of a composed dropdown. Anchors to the trigger and hosts the menu items.
  * @param props - {@link DropdownContentProps}
  */
-declare const DropdownContent: React$1.ForwardRefExoticComponent<Omit<DropdownContentProps, "ref"> & React$1.RefAttributes<HTMLMenuElement>>;
-interface DropdownItemProps extends Omit<MenuItemProps, "onSelect"> {
-  /** Called when the user selects the item. Call `event.preventDefault()` to keep the dropdown open after selection. */
-  onSelect?: (event: Event) => void;
-}
-/**
- * A selectable item inside a composed dropdown. Activates the associated action and closes the menu by default.
- * @param props - {@link DropdownItemProps}
- */
-declare const DropdownItem: React$1.ForwardRefExoticComponent<Omit<DropdownItemProps, "ref"> & React$1.RefAttributes<HTMLButtonElement>>;
+declare const DropdownContent: React$2.ForwardRefExoticComponent<Omit<DropdownContentProps, "ref"> & React$2.RefAttributes<HTMLMenuElement>>;
 interface DropdownRootProps extends PropsWithChildren {
   /** Stable identifier used to derive the popover id and CSS anchor name. Provide one to keep generated ids consistent across server and client renders. */
   id?: string;
@@ -2846,48 +3141,9 @@ interface DropdownRootProps extends PropsWithChildren {
    */
   size?: "tiny" | "small" | "medium" | "large";
 }
-interface DropdownSubProps extends PropsWithChildren {
-  /**
-   * Initial open state of the submenu when uncontrolled.
-   * @defaultValue false
-   */
-  defaultOpen?: boolean;
-  /** Controlled open state of the submenu. Pair with `onOpenChange`. */
-  open?: boolean;
-  /** Called when the submenu's open state changes. */
-  onOpenChange?: (open: boolean) => void;
-}
-interface DropdownSubContentProps extends MenuRootProps, Pick<PortalProps, "portal" | "portalContainer"> {
-  /** Distance in pixels from the trigger's side edge. */
-  sideOffset?: number;
-  /** Distance in pixels from the trigger's aligned edge. */
-  alignOffset?: number;
-}
-/**
- * The popover surface of a submenu inside a composed dropdown. Anchors to the submenu trigger and hosts its items.
- * @param props - {@link DropdownSubContentProps}
- */
-declare const DropdownSubContent: React$1.ForwardRefExoticComponent<Omit<DropdownSubContentProps, "ref"> & React$1.RefAttributes<HTMLMenuElement>>;
-interface DropdownSubTriggerProps extends Omit<ComponentPropsWithRef<"button">, "ref"> {
-  /** Disables interaction with the submenu trigger. */
-  disabled?: boolean;
-  /** Renders the trigger with destructive styling. */
-  danger?: boolean;
-  /** Value matched against the dropdown's search filter. Pass `null` to opt out of filtering. */
-  filterValue?: string | null;
-  /** Content rendered before the trigger label. */
-  slotStart?: ReactNode;
-  /** Content rendered after the trigger label. Defaults to a right-chevron icon. */
-  slotEnd?: ReactNode;
-}
-/**
- * The interactive row that opens a submenu inside a composed dropdown.
- * @param props - {@link DropdownSubTriggerProps}
- */
-declare const DropdownSubTrigger: React$1.ForwardRefExoticComponent<DropdownSubTriggerProps & React$1.RefAttributes<HTMLButtonElement>>;
 interface DropdownTriggerProps extends ButtonProps {
   /**
-   * Sets `aria-busy` and `aria-disabled` and prevents menu activation after hydration while retaining focus.
+   * Sets `aria-busy` and `aria-disabled` and prevents menu activation while retaining focus. An uncontrolled trigger also drops its native `popovertarget`, so the menu cannot open before hydration.
    * With `asChild`, the child owns its loading indicator and custom handlers.
    * @defaultValue false
    */
@@ -2904,7 +3160,7 @@ interface DropdownTriggerProps extends ButtonProps {
  * The button that opens a composed dropdown. The dropdown content anchors to it by default.
  * @param props - {@link DropdownTriggerProps}
  */
-declare const DropdownTrigger: react__default.ForwardRefExoticComponent<Omit<DropdownTriggerProps, "ref"> & react__default.RefAttributes<HTMLButtonElement>>;
+declare const DropdownTrigger: React$2.ForwardRefExoticComponent<Omit<DropdownTriggerProps, "ref"> & React$2.RefAttributes<HTMLButtonElement>>;
 interface BaseDropdownItem extends BaseMenuItem {}
 interface DropdownDefaultItemEntry extends Omit<MenuDefaultItemEntry, "attributes"> {
   /** URL to navigate to when the item is activated. Renders the item as an `<a>` by default; use `renderLink` to swap in a framework-specific link component. */
@@ -2989,8 +3245,13 @@ type DropdownProps = PropsWithChildren<Pick<DropdownRootProps, "id" | "open" | "
   filterMatchFn?: MenuSearchProviderProps["matchFn"];
   /** Called when the search value changes. */
   onFilterChange?: (value: string) => void;
-  /** Disables interaction with the dropdown. */
-  disabled?: boolean;
+  /**
+   * Disables the trigger.
+   * - `true` - Sets the native attribute, which also removes the trigger from the tab order.
+   * - `"focusable"` - Reports `aria-disabled` so the trigger stays focusable, and keeps the menu from opening.
+   * @defaultValue false
+   */
+  disabled?: DropdownTriggerProps["disabled"];
   /** Entries rendered inside the dropdown. */
   items: DropdownEntry[];
   /** Called when a checkbox item's checked state changes. */
@@ -3066,12 +3327,12 @@ interface PopoverTriggerProps extends PrimitivePropsWithRef<"button"> {
  * Button that toggles the popover. Uses the native `popovertarget` attribute so the popover still toggles when JavaScript is unavailable.
  * @param props - {@link PopoverTriggerProps}
  */
-declare const PopoverTrigger: React$1.ForwardRefExoticComponent<Omit<PopoverTriggerProps, "ref"> & React$1.RefAttributes<HTMLButtonElement>>;
+declare const PopoverTrigger: React$2.ForwardRefExoticComponent<Omit<PopoverTriggerProps, "ref"> & React$2.RefAttributes<HTMLButtonElement>>;
 interface PopoverProps extends PopoverContentProps, Pick<PopoverRootProps, "id" | "open" | "defaultOpen" | "onOpenChange" | "modal">, Pick<PopoverTriggerProps, "disabled"> {
   /** Trigger element that opens the popover. */
-  children?: react__default.ReactNode;
+  children?: ReactNode;
   /** Content rendered inside the popover panel. */
-  slotContent: react__default.ReactNode;
+  slotContent: ReactNode;
   /** Renders the popover panel into the element passed as `slotContent` instead of a `<div>`. */
   asChild?: boolean;
   /** Native HTML attributes forwarded to the internal composed components. */
@@ -3084,7 +3345,8 @@ interface PopoverProps extends PopoverContentProps, Pick<PopoverRootProps, "id" 
  * @param props - {@link PopoverProps}
  *
  * @llm For single-string hints, use Tooltip — click-to-reveal for simple text adds an unnecessary interaction step.
- * @llm The interaction test: Tooltip = hover + text-only, Popover = click + rich content, Dropdown = click + item selection, Modal = click + blocking. Use Popover only when the surface is click-triggered and the content is richer than plain text.
+ * @llm The interaction test: Tooltip = hover + text-only, HoverCard = hover + rich preview, Popover = click + rich content, Dropdown = click + item selection, Modal = click + blocking. Use Popover only when the surface is click-triggered and the content is richer than plain text.
+ * @llm Never make a Popover open on hover by wiring pointer events to `open`. It still announces as a dialog and toggles on click, which misleads assistive technology. Use HoverCard for rich content revealed on hover or focus.
  * @llm Do not use Popover as a filter panel or to host complex multi-step forms — reach for Dropdown for action menus, or SidePanel for complex interactive content.
  * @llm Render the trigger as a Button or other clearly interactive element so users recognize the surface is clickable. Plain text triggers offer no affordance.
  * @llm Do not nest Popovers — flatten the information hierarchy instead.
@@ -3093,8 +3355,10 @@ interface PopoverProps extends PopoverContentProps, Pick<PopoverRootProps, "id" 
  * @llm Set `modal={true}` only when the content needs focus trapping (e.g. an inline form inside the popover).
  * @llm When the popover must work from server-rendered HTML or open before hydration, leave `open` unset so `PopoverTrigger` keeps its native `popovertarget`; `onOpenChange` can still observe state changes.
  * @llm To control an uncontrolled popover programmatically without losing native trigger behavior, attach a ref to `PopoverContent` and call `showPopover()` or `hidePopover()` on the content element.
- * @llm Top-level props are split by element kind: recognized `<button>` attributes go to `PopoverTrigger`; every other top-level prop (`className`, `onPointerEnter`, `data-*`, …) is spread onto `PopoverContent`. Use `attributes.PopoverTrigger` when something must target the trigger.
- * @llm Popover content must be self-contained — users should be able to understand and act on it without navigating elsewhere. Escalate to SidePanel or Modal if the content needs significant scrolling or multi-step interaction.
+ * @llm `id`, `open`, `defaultOpen`, `onOpenChange`, and `modal` configure `PopoverRoot`, and `disabled` goes to `PopoverTrigger`. Every other top-level prop (`className`, `aria-label`, `onPointerEnter`, `data-*`, …) is spread onto `PopoverContent`, so `aria-label` names the panel. Put the trigger's own attributes on the child element, or pass them through `attributes.PopoverTrigger`.
+ * @llm Popover content must be self-contained — users should be able to understand and act on it without navigating elsewhere. Escalate to SidePanel or Modal if the content needs significant scrolling or multi-step interaction. A notification center is the exception: its short list of recent notifications, each opening in place, stays in a Popover (see Blocks › Notification center).
+ * @see {@link HoverCard}
+ * @since 1.0.0
  *
  * @example
  * Use when you need to show supplementary information triggered by a button click without navigating away.
@@ -3134,7 +3398,7 @@ interface PopoverProps extends PopoverContentProps, Pick<PopoverRootProps, "id" 
  * 	side="right"
  * 	align="start"
  * 	slotContent={
- * 		<Stack gap="density-md" className="w-[260px] p-4">
+ * 		<Stack gap="density-md" className="w-[260px]" padding="density-xl">
  * 			<Stack direction="row" gap="density-md" align="center">
  * 				<Avatar fallback="JD" size="large" />
  * 				<Stack gap="density-sm">
@@ -3234,7 +3498,7 @@ interface PopoverProps extends PopoverContentProps, Pick<PopoverRootProps, "id" 
  * </div>
  * ```
  */
-declare const Popover: react__default.ForwardRefExoticComponent<Omit<PopoverProps, "ref"> & react__default.RefAttributes<HTMLDivElement>>;
+declare const Popover: React$2.ForwardRefExoticComponent<Omit<PopoverProps, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
 declare const flex: (props?: ({
   align?: "center" | "baseline" | "start" | "end" | "stretch" | null | undefined;
   direction?: "col" | "row" | "row-reverse" | "col-reverse" | "column" | "column-reverse" | null | undefined;
@@ -3242,7 +3506,7 @@ declare const flex: (props?: ({
   wrap?: "wrap" | "nowrap" | "wrap-reverse" | null | undefined;
 } & ClassProp) | undefined) => string;
 type FlexVariantProps = VariantProps<typeof flex>;
-interface FlexProps extends react__default.ComponentPropsWithRef<"div">, PrimitiveComponentProps {
+interface FlexProps extends ComponentPropsWithRef<"div">, PrimitiveComponentProps {
   /**
    * Alignment of items along the cross axis. Maps to CSS `align-items`.
    * @defaultValue "stretch"
@@ -3273,13 +3537,13 @@ interface FormFieldContentGroupProps extends PrimitivePropsWithRef<"div"> {}
  * Wraps the input controls and helper text within a form field.
  * @param props - {@link FormFieldContentGroupProps}
  */
-declare const FormFieldContentGroup: React$1.ForwardRefExoticComponent<Omit<FormFieldContentGroupProps, "ref"> & React$1.RefAttributes<HTMLDivElement>>;
+declare const FormFieldContentGroup: React$2.ForwardRefExoticComponent<Omit<FormFieldContentGroupProps, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
 interface FormFieldControlGroupProps extends PrimitivePropsWithRef<"div"> {}
 /**
  * Wraps the input control(s) within a form field, grouping them for layout alongside affixes and helper text.
  * @param props - {@link FormFieldControlGroupProps}
  */
-declare const FormFieldControlGroup: React$1.ForwardRefExoticComponent<Omit<FormFieldControlGroupProps, "ref"> & React$1.RefAttributes<HTMLDivElement>>;
+declare const FormFieldControlGroup: React$2.ForwardRefExoticComponent<Omit<FormFieldControlGroupProps, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
 declare const formFieldHelper: (props?: ({
   kind?: "error" | "success" | "info" | null | undefined;
 } & ClassProp) | undefined) => string;
@@ -3292,7 +3556,7 @@ interface FormFieldHelperProps extends PrimitivePropsWithRef<"div"> {
  * Helper text rendered below a form field, used for instructions, error messages, or success confirmations.
  * @param props - {@link FormFieldHelperProps}
  */
-declare const FormFieldHelper: React$1.ForwardRefExoticComponent<Omit<FormFieldHelperProps, "ref"> & React$1.RefAttributes<HTMLDivElement>>;
+declare const FormFieldHelper: React$2.ForwardRefExoticComponent<Omit<FormFieldHelperProps, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
 interface FormFieldInfoProps {
   /** Supplementary content shown inside the info popover and mirrored off-screen so the control's `aria-details` resolves to it. */
   children: ReactNode;
@@ -3312,7 +3576,7 @@ interface FormFieldLabelGroupProps extends PrimitivePropsWithRef<"div"> {}
  * Wraps the label and any adjacent affordances such as the info icon within a form field.
  * @param props - {@link FormFieldLabelGroupProps}
  */
-declare const FormFieldLabelGroup: React$1.ForwardRefExoticComponent<Omit<FormFieldLabelGroupProps, "ref"> & React$1.RefAttributes<HTMLDivElement>>;
+declare const FormFieldLabelGroup: React$2.ForwardRefExoticComponent<Omit<FormFieldLabelGroupProps, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
 declare const formFieldRoot: (props?: ({
   labelPosition?: "top" | "left" | null | undefined;
   required?: boolean | null | undefined;
@@ -3415,7 +3679,7 @@ interface TabsContentProps extends PrimitivePropsWithRef<"div">, TabsContentVari
  * A panel of content displayed when its paired tab is active.
  * @param props - {@link TabsContentProps}
  */
-declare const TabsContent: react__default.ForwardRefExoticComponent<Omit<TabsContentProps, "ref"> & react__default.RefAttributes<HTMLDivElement>>;
+declare const TabsContent: React$2.ForwardRefExoticComponent<Omit<TabsContentProps, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
 interface TabsListProps extends SlottablePropsWithRef<"div"> {
   /**
    * The visual hierarchy of the tabs.
@@ -3439,7 +3703,7 @@ interface TabsListProps extends SlottablePropsWithRef<"div"> {
  * The `role="tablist"` container that groups tab triggers and manages keyboard navigation between them.
  * @param props - {@link TabsListProps}
  */
-declare const TabsList: react__default.ForwardRefExoticComponent<Omit<TabsListProps, "ref"> & react__default.RefAttributes<HTMLDivElement>>;
+declare const TabsList: React$2.ForwardRefExoticComponent<Omit<TabsListProps, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
 type TabsActivationMode = "automatic" | "manual";
 interface TabsRootProps extends PrimitivePropsWithRef<"div"> {
   /**
@@ -3464,7 +3728,7 @@ interface TabsRootProps extends PrimitivePropsWithRef<"div"> {
  * The outermost element of composed tabs. Establishes the active tab state and shares it with the list, triggers, and panels.
  * @param props - {@link TabsRootProps}
  */
-declare const TabsRoot: react__default.ForwardRefExoticComponent<Omit<TabsRootProps, "ref"> & react__default.RefAttributes<HTMLDivElement>>;
+declare const TabsRoot: React$2.ForwardRefExoticComponent<Omit<TabsRootProps, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
 interface TabsTriggerProps extends SlottablePropsWithRef<"button"> {
   /**
    * Renders a hidden duplicate of the label sized to the bold weight so the trigger does not shift width when activated.
@@ -3480,14 +3744,14 @@ interface TabsTriggerProps extends SlottablePropsWithRef<"button"> {
  * A `role="tab"` control that activates its paired panel when selected.
  * @param props - {@link TabsTriggerProps}
  */
-declare const TabsTrigger: react__default.ForwardRefExoticComponent<Omit<TabsTriggerProps, "ref"> & react__default.RefAttributes<HTMLButtonElement>>;
+declare const TabsTrigger: React$2.ForwardRefExoticComponent<Omit<TabsTriggerProps, "ref"> & React$2.RefAttributes<HTMLButtonElement>>;
 interface TabItem {
   /** Renders the trigger into the element passed as `children` instead of a `<button>` wrapper. */
   asChild?: boolean;
   /** Label rendered inside the tab trigger. */
-  children: react__default.ReactNode;
+  children: ReactNode;
   /** Content rendered when the tab is active. Omit when rendering tab content yourself. */
-  slotContent?: react__default.ReactNode;
+  slotContent?: ReactNode;
   /** Unique value identifying this tab and its panel. */
   value: string;
   /** Disables the tab so it cannot be activated or focused. */
@@ -3507,11 +3771,11 @@ interface TabsPropsBase extends Pick<TabsRootProps, "value" | "defaultValue" | "
   /**
    * Renders a custom link element for each tab with an `href`. When items have `href`, the root element becomes a `<nav>` landmark.
    */
-  renderLink?: (item: TabRenderLinkItem) => react__default.ReactNode;
+  renderLink?: (item: TabRenderLinkItem) => ReactNode;
   /** Content rendered before the tab triggers inside the list. */
-  slotStart?: react__default.ReactNode;
+  slotStart?: ReactNode;
   /** Content rendered after the tab triggers inside the list. */
-  slotEnd?: react__default.ReactNode;
+  slotEnd?: ReactNode;
   /**
    * Padding applied to generated tab panels.
    * @defaultValue "default"
@@ -3587,6 +3851,15 @@ interface PaginationContextType {
   pageSizeOptions: number[];
   action?: "form";
 }
+interface SelectActionProps extends Omit<MenuItemProps, "aria-checked" | "aria-selected" | "filterValue" | "formAction" | "formMethod" | "onSelect" | "role" | "slotControl" | "value"> {
+  /** Called when the row is activated by click, Enter, or Space. The list closes afterwards unless the handler calls `event.preventDefault()`. */
+  onSelect?: (event: Event) => void;
+}
+/**
+ * A row in the Select list that runs an action, such as opening a create flow, instead of selecting a value.
+ * @param props - {@link SelectActionProps}
+ */
+declare const SelectAction: React$2.ForwardRefExoticComponent<Omit<SelectActionProps, "ref"> & React$2.RefAttributes<HTMLButtonElement>>;
 type InternalSelectItemProps = "aria-checked" | "aria-selected" | "role" | "slotControl";
 interface PropsFromMenuItem extends Omit<MenuItemProps, InternalSelectItemProps> {}
 interface PropsFromMenuCheckboxItem extends Omit<MenuCheckboxItemProps, InternalSelectItemProps | keyof PropsFromMenuItem> {}
@@ -3598,7 +3871,17 @@ interface SelectItemProps extends PropsFromMenuItem, PropsFromMenuCheckboxItem {
  * A selectable option rendered inside the Select listbox. Renders as a checkbox option when the Select is in multi-select mode.
  * @param props - {@link SelectItemProps}
  */
-declare const SelectItem: react__default.ForwardRefExoticComponent<Omit<SelectItemProps, "ref"> & react__default.RefAttributes<HTMLElement>>;
+declare const SelectItem: React$2.ForwardRefExoticComponent<Omit<SelectItemProps, "ref"> & React$2.RefAttributes<HTMLElement>>;
+interface SelectActionEntry extends Pick<SelectActionProps, "danger" | "disabled" | "slotEnd" | "slotStart"> {
+  /** Label of the action row. */
+  children: ReactNode;
+  /** Called when the action row is activated. The list closes afterwards unless the handler calls `event.preventDefault()`. */
+  onSelect: (event: Event) => void;
+  /** Native HTML attributes forwarded to the internal composed components. */
+  attributes?: {
+    SelectAction?: NativeElementAttributes<"button", typeof SelectAction>;
+  };
+}
 interface SelectDefaultItem extends Pick<SelectItemProps, "children" | "value" | "filterValue" | "danger" | "disabled" | "onSelect" | "slotStart" | "slotEnd"> {
   /**
    * The native HTML attributes to apply to the internal composed components.
@@ -3639,7 +3922,11 @@ interface SingleSelectProps {
    * By default the select will render the children of the selected item for a single value select.
    * For a multiple value select, the select renders the count of selected items.
    */
-  renderValue?: (value: string, setValue: (value: string | ((prev: string) => string)) => void) => react__default.ReactNode;
+  renderValue?: (value: string, setValue: (value: string | ((prev: string) => string)) => void) => ReactNode;
+  /** Only available with `multiple`. */
+  showSelectAll?: never;
+  /** Only available with `multiple`. */
+  slotSelectAll?: never;
   /**
    * The controlled value of the select. Must be used in conjunction with `onValueChange`.
    */
@@ -3653,10 +3940,20 @@ type SelectSingleAndMultipleProps = SingleSelectProps | {
   defaultValue?: string[];
   multiple: true;
   onValueChange?: (value: string[]) => void;
-  renderValue?: (value: string[], setValue: (value: string[] | ((prev: string[]) => string[])) => void) => react__default.ReactNode;
+  renderValue?: (value: string[], setValue: (value: string[] | ((prev: string[]) => string[])) => void) => ReactNode;
+  /**
+   * Adds a row above the options that selects every enabled option, or clears them once they are all selected.
+   * @defaultValue false
+   */
+  showSelectAll?: boolean;
+  /**
+   * Label of the select-all row.
+   * @defaultValue "Select all"
+   */
+  slotSelectAll?: ReactNode;
   value?: string[];
 };
-interface SelectContentProps extends Omit<react__default.ComponentPropsWithoutRef<"div">, "role">, Pick<PortalProps, "portal" | "portalContainer"> {
+interface SelectContentProps extends Omit<ComponentPropsWithoutRef<"div">, "role">, Pick<PortalProps, "portal" | "portalContainer"> {
   /**
    * Whether focus returns to the trigger when the listbox closes.
    * @defaultValue true
@@ -3672,14 +3969,14 @@ interface SelectContentProps extends Omit<react__default.ComponentPropsWithoutRe
  * The popover surface that holds the listbox when the Select is open. Anchored to the trigger via the native popover top layer, so it renders correctly inside modals and overflow containers.
  * @param props - {@link SelectContentProps}
  */
-declare const SelectContent: react__default.ForwardRefExoticComponent<SelectContentProps & react__default.RefAttributes<HTMLDivElement>>;
+declare const SelectContent: React$2.ForwardRefExoticComponent<SelectContentProps & React$2.RefAttributes<HTMLDivElement>>;
 interface SelectListboxProps extends Omit<MenuRootProps, "asChild"> {}
 /**
  * The list of selectable options inside the Select popover.
  * @param props - {@link SelectListboxProps}
  */
-declare const SelectListbox: React$1.ForwardRefExoticComponent<Omit<SelectListboxProps, "ref"> & React$1.RefAttributes<HTMLMenuElement>>;
-interface SelectRootProps extends react__default.PropsWithChildren, Pick<SelectSingleAndMultipleProps, "multiple" | "defaultValue" | "onValueChange" | "value"> {
+declare const SelectListbox: React$2.ForwardRefExoticComponent<Omit<SelectListboxProps, "ref"> & React$2.RefAttributes<HTMLMenuElement>>;
+interface SelectRootProps extends PropsWithChildren, Pick<SelectSingleAndMultipleProps, "multiple" | "defaultValue" | "onValueChange" | "value"> {
   /**
    * In multi-select mode, allows pressing `Backspace` on the focused trigger to remove the last selected value. Opt in only when the visible selection (e.g. via `renderValue`) makes the target value obvious to the user.
    * @defaultValue false
@@ -3723,9 +4020,12 @@ interface PropsFromSelect extends Pick<ComponentPropsWithoutRef<"select">, Selec
 interface SelectTriggerProps extends PropsFromInputShell, PropsFromSelect {
   /**
    * Displays multi-select values as tags or the existing text display. A custom `renderValue` takes precedence.
+   * - "tags" - Renders each selection as a removable tag; tags wrap onto further lines, and the trigger grows with them.
+   * - "tags-collapse" - Renders tags on one line; those that do not fit are replaced by a "+N" count that opens the menu.
+   * - "count" - Renders the existing text display.
    * @defaultValue "count"
    */
-  multipleMode?: "tags" | "count";
+  multipleMode?: "tags" | "tags-collapse" | "count";
   /**
    * Renders a clear button on the trigger that resets the selection.
    */
@@ -3733,42 +4033,49 @@ interface SelectTriggerProps extends PropsFromInputShell, PropsFromSelect {
   /**
    * Keyboard event handler invoked on the trigger before the Select's built-in shortcuts run. Call `event.preventDefault()` to cancel the default ArrowDown/ArrowUp open and (when enabled) Backspace removal behavior.
    */
-  onKeyDown?: react__default.KeyboardEventHandler<HTMLButtonElement>;
+  onKeyDown?: KeyboardEventHandler<HTMLButtonElement>;
   /** Override for the display rendered inside the trigger. Receives the current value and a setter; defaults to the matching item's label (or `"N item(s) selected"` for multi-select). */
-  renderValue?: (value: string | string[] | undefined, setValue: ((nextValue: string | string[]) => void) | ((nextValueFunc: (prevValue: string | string[]) => string | string[]) => void)) => react__default.ReactNode;
+  renderValue?: (value: string | string[] | undefined, setValue: ((nextValue: string | string[]) => void) | ((nextValueFunc: (prevValue: string | string[]) => string | string[]) => void)) => ReactNode;
   /** Name applied to the hidden native `<select>` so the value participates in form submission. */
   name?: string;
   /** Text shown when no value is selected. */
-  placeholder?: react__default.ReactNode;
+  placeholder?: ReactNode;
   /** Marks the Select as required for form validation. */
   required?: boolean;
   /** Forwarded ref to the hidden native `<select>` used for form integration. Populated only when `name` is set. */
-  selectRef?: react__default.Ref<HTMLSelectElement>;
+  selectRef?: Ref<HTMLSelectElement>;
   /** Content rendered before the value, typically an icon. */
-  slotStart?: react__default.ReactNode;
+  slotStart?: ReactNode;
   /** Content rendered after the value, before the dismiss/chevron controls. */
-  slotEnd?: react__default.ReactNode;
+  slotEnd?: ReactNode;
 }
 /**
  * The button surface that displays the current Select value and opens the listbox. Includes a native `<select>` fallback that remains usable without JavaScript and participates in form submission when named.
  * @param props - {@link SelectTriggerProps}
  */
-declare const SelectTrigger: react__default.ForwardRefExoticComponent<SelectTriggerProps & react__default.RefAttributes<HTMLButtonElement>>;
+declare const SelectTrigger: React$2.ForwardRefExoticComponent<SelectTriggerProps & React$2.RefAttributes<HTMLButtonElement>>;
 interface BaseSelectProps extends Pick<SelectContentProps, "autoFocusOnHide" | "hideOnEscape" | "portal" | "portalContainer">, Pick<SelectListboxProps, "density" | "onScrollToBottom">, Pick<SelectRootProps, "defaultOpen" | "defaultValue" | "disabled" | "readOnly" | "onOpenChange" | "open" | "side" | "size" | "tabBehavior" | "value">, Pick<SelectTriggerProps, "name" | "form" | "dismissible" | "placeholder" | "required" | "selectRef" | "slotStart" | "slotEnd" | "status">, Omit<MergedHoistedElementAttributes<[["div", typeof SelectTrigger], ["div", typeof SelectContent]]>, "defaultValue" | "onKeyDown" | "value"> {
   /**
-   * In multi-select mode, allows pressing `Backspace` on the focused trigger to remove the last selected value. On by default when `multipleMode="tags"` shows the selections as tags; otherwise opt in only when the visible selection (e.g. via `renderValue`) makes the target value obvious to the user.
-   * @defaultValue `true` with `multipleMode="tags"`, otherwise `false`
+   * Rows that run an action, such as opening a create flow, instead of selecting a value. They sit above the options, never become part of the value, and close the list when chosen.
+   */
+  actions?: SelectActionEntry[];
+  /**
+   * In multi-select mode, allows pressing `Backspace` on the focused trigger to remove the last selected value. On by default when `multipleMode` shows the selections as tags; otherwise opt in only when the visible selection (e.g. via `renderValue`) makes the target value obvious to the user.
+   * @defaultValue `true` with `multipleMode="tags"` or `"tags-collapse"`, otherwise `false`
    */
   allowBackspaceRemoval?: boolean;
   /**
-   * Displays multi-select values as removable tags or a compact count summary. Prefer `"tags"`; the default will change to `"tags"` in the next major release.
+   * Displays multi-select values as removable tags or a compact count summary. Prefer a tags mode; the default will change to `"tags"` in the next major release.
+   * - "tags" - Renders each selection as a removable tag; tags wrap onto further lines, and the trigger grows with them.
+   * - "tags-collapse" - Renders tags on one line; those that do not fit are replaced by a "+N" count that opens the menu.
+   * - "count" - Renders a compact summary of how many values are selected.
    * @defaultValue "count"
    */
-  multipleMode?: "tags" | "count";
+  multipleMode?: SelectTriggerProps["multipleMode"];
   /**
    * Keyboard event handler invoked on the trigger before the Select's built-in shortcuts run. Call `event.preventDefault()` to cancel the default ArrowDown/ArrowUp open and (when enabled) Backspace removal behavior.
    */
-  onKeyDown?: react__default.KeyboardEventHandler<HTMLButtonElement>;
+  onKeyDown?: KeyboardEventHandler<HTMLButtonElement>;
   /**
    * Visual treatment of the trigger. Use `"floating"` to drop the background and border for placement on busy surfaces.
    * @defaultValue "flat"
@@ -3790,24 +4097,26 @@ type SelectProps = BaseSelectProps & SelectSingleAndMultipleProps;
  *
  * @llm Use Select for bounded, predefined option lists. Below five options, showing everything inline (RadioGroup or Checkbox group) reduces cognitive load because the user doesn't need to remember what's hidden behind the dropdown.
  * @llm Reach for Combobox when the list is long enough that filtering helps, or when the option count is unknown or could grow at runtime. The Select/Combobox boundary isn't a hard count — favor Combobox for many options, Select for a small bounded set.
- * @llm Select is for picking values, not triggering actions — use Dropdown for action menus.
+ * @llm Select is for picking values; put a menu of commands in Dropdown. A command that acts on the option list, such as a "New workspace" row that opens a create flow, goes in `actions`. Never fake it as an item with a placeholder `value` intercepted in `onValueChange`, which leaves it in the hidden native `<select>` and makes it the value of an uncontrolled Select.
  * @llm Write descriptive placeholders ("Select a region", "Choose a GPU type") instead of generic "Select..." text.
  * @llm Pre-select a default only when one option is clearly the common choice; an arbitrary default implies a recommendation that doesn't exist. For required fields with a clearly common choice, pre-selecting removes one interaction step for the common case.
  * @llm Group items only when there are 10+ options with natural categories; keep groups to 3–5. Alphabetical ordering optimizes for lookup, not selection — order groups by usage frequency when selection is the primary task.
  * @llm Enable `dismissible` on optional fields and leave it off on required fields (a required field must always have a value).
  * @llm Single-select closes the listbox on selection; multi-select keeps it open and accumulates picks.
- * @llm For multi-select, set `multipleMode="tags"` so each selection shows as a removable tag; the default `"count"` shows a compact summary and becomes `"tags"` in the next major release. Use `renderValue` for a custom display.
+ * @llm On a multi-select where people often want most or all options, such as a filter or a bulk assignment, set `showSelectAll`. Never fake select-all as an item or an action.
+ * @llm For multi-select, set `multipleMode="tags"` so each selection shows as a removable tag; the default `"count"` shows a compact summary and becomes `"tags"` in the next major release. Use `renderValue` for a custom display. Use `multipleMode="tags-collapse"` to keep the tags on one line with a "+N" count.
  * @llm Top-level props are split by element kind: recognized `<button>` attributes go to `SelectToggle`; every other top-level prop (`className`, `onPointerEnter`, `data-*`, …) is spread onto `SelectTrigger`'s `InputShell` (the field chrome). Use `attributes.SelectContent` when something must target the popover.
  * @llm Default to `size="medium"` to match NVIDIA's uniform control-height rule. Use `size="small"` only when an explicit dense-layout requirement calls for it.
  * @see {@link Combobox}
  * @see {@link RadioGroup}
  * @see {@link Dropdown}
  * @see {@link FormField}
+ * @since 1.0.0
  *
  * @example
  * Use object items for more control over the displayed label and value. String items are convenient for simple cases.
  * ```tsx
- * <Flex direction="col" gap="density-md">
+ * <Stack gap="density-md">
  * 	<Select
  * 		items={["Apple", "Banana", "Cherry"]}
  * 		defaultValue="Banana"
@@ -3819,13 +4128,14 @@ type SelectProps = BaseSelectProps & SelectSingleAndMultipleProps;
  * 		multiple
  * 		placeholder="Choose multiple fruits"
  * 	/>
- * </Flex>
+ * </Stack>
  * ```
  *
  * @example
  * Pass `slotStart` / `slotEnd` on an item for leading or trailing icons, or use `children` directly for richer multi-line content. Set `filterValue` whenever `children` is non-string so type-ahead still works. Use slotStart and slotEnd on the Select itself to add leading/trailing icons.
  * ```tsx
  * <Select
+ * 	aria-label="File type"
  * 	items={[
  * 		{
  * 			value: "document",
@@ -3841,13 +4151,13 @@ type SelectProps = BaseSelectProps & SelectSingleAndMultipleProps;
  * 			value: "report-q1",
  * 			filterValue: "Q1 Report.pdf",
  * 			children: (
- * 				<Flex direction="col">
- * 					<Flex gap="1" align="center">
+ * 				<Stack>
+ * 					<Flex gap="density-xs" align="center">
  * 						<DocumentLine />
  * 						Q1 Report.pdf
  * 					</Flex>
  * 					<Text kind="label/regular/sm">Updated 2 days ago</Text>
- * 				</Flex>
+ * 				</Stack>
  * 			),
  * 		},
  * 	]}
@@ -3894,6 +4204,26 @@ type SelectProps = BaseSelectProps & SelectSingleAndMultipleProps;
  * ```
  *
  * @example
+ * Set multipleMode="tags-collapse" when the trigger must keep a single-line height, such as in a toolbar or table filter row. Tags that do not fit are replaced by a "+N" count, and clicking it opens the menu.
+ * ```tsx
+ * <Select
+ * 	multiple
+ * 	multipleMode="tags-collapse"
+ * 	aria-label="GPU models"
+ * 	defaultValue={[
+ * 		"H100",
+ * 		"A100",
+ * 		"L40S",
+ * 		"RTX 6000 Ada",
+ * 		"RTX 5090",
+ * 		"Jetson Thor",
+ * 	]}
+ * 	items={["H100", "A100", "L40S", "RTX 6000 Ada", "RTX 5090", "Jetson Thor"]}
+ * 	style={{ maxWidth: 320 }}
+ * />
+ * ```
+ *
+ * @example
  * Use triggerKind='floating' when the Select sits on top of dense content (e.g. a toolbar) and should not render the default input border or background.
  * ```tsx
  * <Select
@@ -3906,11 +4236,11 @@ type SelectProps = BaseSelectProps & SelectSingleAndMultipleProps;
  * @example
  * Default to `medium` to match NVIDIA's uniform control-height rule. Use `size="small"` only when an explicit dense-layout requirement calls for it. The menu density derives from size by default; override it with the density prop when needed.
  * ```tsx
- * <Flex direction="col" gap="2">
+ * <Stack gap="density-md">
  * 	<Select size="small" items={["Apple", "Banana"]} placeholder="Small" />
  * 	<Select size="medium" items={["Apple", "Banana"]} placeholder="Medium" />
  * 	<Select size="large" items={["Apple", "Banana"]} placeholder="Large" />
- * </Flex>
+ * </Stack>
  * ```
  *
  * @example
@@ -3926,7 +4256,15 @@ type SelectProps = BaseSelectProps & SelectSingleAndMultipleProps;
  * 	slotLabel="Contact Method"
  * 	slotHelp="How would you like us to reach you?"
  * >
- * 	<Select items={["Phone", "Email", "Both"]} placeholder="Select" />
+ * 	<Select
+ * 		name="contact-method"
+ * 		items={[
+ * 			{ value: "phone", children: "Phone" },
+ * 			{ value: "email", children: "Email" },
+ * 			{ value: "both", children: "Both" },
+ * 		]}
+ * 		placeholder="Select"
+ * 	/>
  * </FormField>
  * ```
  *
@@ -3934,14 +4272,14 @@ type SelectProps = BaseSelectProps & SelectSingleAndMultipleProps;
  * Pass a name prop so the Select renders a hidden native <select> that participates in standard form submission — works without JavaScript.
  * ```tsx
  * <form>
- * 	<Flex direction="col" gap="density-md">
+ * 	<Stack gap="density-md">
  * 		<Select
  * 			name="fruit"
  * 			items={["Apple", "Banana", "Cherry"]}
  * 			placeholder="Pick a fruit"
  * 		/>
  * 		<Button type="submit">Submit</Button>
- * 	</Flex>
+ * 	</Stack>
  * </form>
  * ```
  *
@@ -3949,15 +4287,154 @@ type SelectProps = BaseSelectProps & SelectSingleAndMultipleProps;
  * Use controlled mode when the selection state lives outside the Select — for example, when syncing with form libraries, URL state, or another component.
  * ```tsx
  * () => {
- * 	const [value, setValue] = useState("Apple");
+ * 	const [value, setValue] = useReactState("Apple");
  * 	return (
- * 		<Select
- * 			items={["Apple", "Banana", "Cherry"]}
- * 			value={value}
- * 			onValueChange={setValue}
- * 		/>
+ * 		<Stack gap="density-md">
+ * 			<Select
+ * 				aria-label="Fruit"
+ * 				items={["Apple", "Banana", "Cherry"]}
+ * 				value={value}
+ * 				onValueChange={setValue}
+ * 			/>
+ * 			<output>Selected fruit: {value}</output>
+ * 		</Stack>
  * 	);
  * }
+ * ```
+ *
+ * @example
+ * Use FormField to show a validation error when a required selection is missing.
+ * ```tsx
+ * <FormField
+ * 	name="region"
+ * 	slotLabel="Region"
+ * 	status="error"
+ * 	slotError="Select a region to continue."
+ * >
+ * 	<Select
+ * 		items={[{ value: "us-east", children: "US East" }]}
+ * 		placeholder="Select a region"
+ * 		required
+ * 	/>
+ * </FormField>
+ * ```
+ *
+ * @example
+ * ```tsx
+ * <Select
+ * 	aria-label="Filter by region"
+ * 	items={[
+ * 		{ value: "us", children: "United States" },
+ * 		{ value: "de", children: "Germany" },
+ * 	]}
+ * 	placeholder="All regions"
+ * 	slotStart={<Filter />}
+ * />
+ * ```
+ *
+ * @example
+ * Make optional selections dismissible so users can clear the current choice.
+ * ```tsx
+ * <Select
+ * 	aria-label="Optional region"
+ * 	items={[{ value: "us-east", children: "US East" }]}
+ * 	placeholder="Any region"
+ * 	defaultValue="us-east"
+ * 	dismissible
+ * />
+ * ```
+ *
+ * @example
+ * Show multiple selections as separately removable tags.
+ * ```tsx
+ * <Select
+ * 	aria-label="Deployment regions"
+ * 	items={[
+ * 		{ value: "us-east", children: "US East" },
+ * 		{ value: "eu-west", children: "EU West" },
+ * 		{ value: "ap-south", children: "AP South" },
+ * 	]}
+ * 	defaultValue={["us-east", "eu-west"]}
+ * 	multiple
+ * 	multipleMode="tags"
+ * />
+ * ```
+ *
+ * @example
+ * Use `actions` for a command that acts on the option list, such as opening a dialog to create a workspace. Action rows never become the value, so once the dialog creates the item, add it to `items` and select it.
+ * ```tsx
+ * () => {
+ * 	const [workspaces, setWorkspaces] = useState(["Research", "Production"]);
+ * 	const [value, setValue] = useState("Research");
+ * 	const [creating, setCreating] = useState(false);
+ * 	const [name, setName] = useState("");
+ * 	const newWorkspace = name.trim();
+ * 	return (
+ * 		<>
+ * 			<Select
+ * 				aria-label="Workspace"
+ * 				actions={[
+ * 					{
+ * 						children: "New workspace",
+ * 						slotStart: <Icon name="add" />,
+ * 						onSelect: () => {
+ * 							setName("");
+ * 							setCreating(true);
+ * 						},
+ * 					},
+ * 				]}
+ * 				items={workspaces}
+ * 				onValueChange={setValue}
+ * 				value={value}
+ * 			/>
+ * 			<Modal
+ * 				open={creating}
+ * 				onOpenChange={setCreating}
+ * 				slotHeading="New workspace"
+ * 				slotFooter={
+ * 					<Button
+ * 						color="brand"
+ * 						disabled={
+ * 							newWorkspace === "" || workspaces.includes(newWorkspace)
+ * 						}
+ * 						onClick={() => {
+ * 							setWorkspaces([...workspaces, newWorkspace]);
+ * 							setValue(newWorkspace);
+ * 							setCreating(false);
+ * 						}}
+ * 					>
+ * 						Create
+ * 					</Button>
+ * 				}
+ * 			>
+ * 				<TextInput
+ * 					aria-label="Workspace name"
+ * 					onValueChange={setName}
+ * 					value={name}
+ * 				/>
+ * 			</Modal>
+ * 		</>
+ * 	);
+ * }
+ * ```
+ *
+ * @example
+ * Set `showSelectAll` on a multi-select when people often want most or all options, such as a filter or a bulk assignment. The row selects every enabled option, shows a partial check while only some are selected, and clears them once all are.
+ * ```tsx
+ * <Select
+ * 	aria-label="Regions"
+ * 	defaultValue={["us-east"]}
+ * 	items={[
+ * 		{ value: "us-east", children: "US East" },
+ * 		{ value: "us-west", children: "US West" },
+ * 		{ value: "eu-central", children: "EU Central" },
+ * 		{ value: "ap-south", children: "AP South" },
+ * 	]}
+ * 	multiple
+ * 	multipleMode="tags"
+ * 	placeholder="Select regions"
+ * 	showSelectAll
+ * />
  * ```
  *
  * @example
@@ -3977,7 +4454,7 @@ type SelectProps = BaseSelectProps & SelectSingleAndMultipleProps;
  *
  * @example
  * ```html
- * <div style="display: flex; flex-direction: column; gap: 6px;">
+ * <div class="nv-flex nv-flex--direction-col nv-primitive--gap-density-sm">
  *   <label class="nv-label" for="car-select">Choose a car:</label>
  *   <div class="nv-input-shell">
  *     <select name="car" id="car-select">
@@ -3991,7 +4468,7 @@ type SelectProps = BaseSelectProps & SelectSingleAndMultipleProps;
  * </div>
  * ```
  */
-declare const Select: react__default.ForwardRefExoticComponent<SelectProps & react__default.RefAttributes<HTMLButtonElement>>;
+declare const Select: React$2.ForwardRefExoticComponent<SelectProps & React$2.RefAttributes<HTMLButtonElement>>;
 interface PaginationRootProps extends PrimitivePropsWithRef<"div"> {
   /** Builds URLs for arrows, numbered pages, and page-size options. Page-size destinations use page 1. */
   getHref?: PaginationContextType["getHref"];
@@ -4061,7 +4538,7 @@ interface SliderInputProps extends Omit<ComponentPropsWithoutRef<"input">, "type
  * The native `<input type="range">` that owns the slider's value, focus, and keyboard interaction.
  * @param props - {@link SliderInputProps}
  */
-declare const SliderInput: React$1.ForwardRefExoticComponent<SliderInputProps & React$1.RefAttributes<HTMLInputElement>>;
+declare const SliderInput: React$2.ForwardRefExoticComponent<SliderInputProps & React$2.RefAttributes<HTMLInputElement>>;
 interface SliderRootProps extends PrimitivePropsWithRef<"span"> {
   /**
    * Whether the track runs horizontally or vertically.
@@ -4101,7 +4578,7 @@ interface SliderStepsProps extends Omit<ComponentPropsWithRef<"span">, "children
  * Tick marks and labels rendered alongside the slider track to communicate the available range.
  * @param props - {@link SliderStepsProps}
  */
-declare const SliderSteps: React$1.ForwardRefExoticComponent<Omit<SliderStepsProps, "ref"> & React$1.RefAttributes<HTMLSpanElement>>;
+declare const SliderSteps: React$2.ForwardRefExoticComponent<Omit<SliderStepsProps, "ref"> & React$2.RefAttributes<HTMLSpanElement>>;
 type InputAttributes$1 = Exclude<AttributesFor<"input">, "type">;
 interface PropsFromRoot$2 extends Omit<SliderRootProps, InputAttributes$1> {}
 interface PropsFromInput$1 extends Pick<SliderInputProps, InputAttributes$1> {}
@@ -4133,6 +4610,11 @@ interface SliderProps$1 extends PropsFromRoot$2, PropsFromInput$1, PropsFromStep
   onValueChange?: (value: number) => void;
   /** Fires once when the user releases the thumb. Useful for committing the final value to a backend. */
   onValueCommit?: (value: number) => void;
+  /**
+   * Shows the current value and submits it with the form, but blocks pointer and keyboard changes and hides the thumb. Unlike `disabled`, a read-only slider's value is still included in form submission. The lock is enforced once the component hydrates; before that, the browser ignores `readonly` on a native range input.
+   * @defaultValue false
+   */
+  readOnly?: boolean;
   /** Native HTML attributes forwarded to the internal composed components. */
   attributes?: {
     SliderInput?: NativeElementAttributes<"input", typeof SliderInput>;
@@ -4150,11 +4632,35 @@ interface SliderProps$1 extends PropsFromRoot$2, PropsFromInput$1, PropsFromStep
  * @llm Show step marks (`stepPosition`) when the range has a small number of discrete valid values or when the step size is non-obvious. Hide them for continuous ranges or many fine-grained steps.
  * @llm Always render the slider's min and max values near the track so users understand the boundaries of the range.
  * @llm Set `step` to match the smallest meaningful increment so the thumb cannot land between valid values.
+ * @llm Use `readOnly` when the value should still show and submit with the form but not be changeable; use `disabled` when the control itself should be inert and excluded from submission. A read-only slider stays in the tab order so its value can still be reached and announced.
  * @see {@link RangeSlider}
+ * @since 1.0.0
  *
  * @example
  * ```tsx
  * <Slider defaultValue={50} aria-label="Volume" />
+ * ```
+ *
+ * @example
+ * Compose Slider with FormField when the control needs a native label and supporting description.
+ * ```tsx
+ * <FormField
+ * 	slotLabel="Alert threshold"
+ * 	slotHelp="Utilization percentage that raises an alert."
+ * 	attributes={{ Label: { htmlFor: "threshold-slider" } }}
+ * >
+ * 	{({ helperId }) => (
+ * 		<Slider
+ * 			id="threshold-slider"
+ * 			name="threshold"
+ * 			aria-describedby={helperId ?? undefined}
+ * 			min={0}
+ * 			max={100}
+ * 			step={5}
+ * 			defaultValue={60}
+ * 		/>
+ * 	)}
+ * </FormField>
  * ```
  *
  * @example
@@ -4185,6 +4691,12 @@ interface SliderProps$1 extends PropsFromRoot$2, PropsFromInput$1, PropsFromStep
  * Use when the slider value is locked and cannot be changed.
  * ```tsx
  * <Slider defaultValue={30} disabled aria-label="Locked" />
+ * ```
+ *
+ * @example
+ * Use readOnly when the value should still be shown and submitted with the form but cannot be changed. Unlike disabled, a read-only slider's value is included in form submission.
+ * ```tsx
+ * <Slider defaultValue={30} readOnly aria-label="Locked" />
  * ```
  *
  * @example
@@ -4281,9 +4793,10 @@ interface SliderProps$1 extends PropsFromRoot$2, PropsFromInput$1, PropsFromStep
  * 				}}
  * 				onBlur={() => {
  * 					const parsed = Number(inputValue);
- * 					const clamped = Number.isNaN(parsed)
- * 						? value
- * 						: Math.min(max, Math.max(min, parsed));
+ * 					const clamped =
+ * 						inputValue.trim() === "" || Number.isNaN(parsed)
+ * 							? value
+ * 							: Math.min(max, Math.max(min, parsed));
  * 					setValue(clamped);
  * 					setInputValue(String(clamped));
  * 				}}
@@ -4335,31 +4848,31 @@ interface SliderProps$1 extends PropsFromRoot$2, PropsFromInput$1, PropsFromStep
  * </span>
  * ```
  */
-declare const Slider: React$1.ForwardRefExoticComponent<Omit<SliderProps$1, "ref"> & React$1.RefAttributes<HTMLInputElement>>;
+declare const Slider: React$2.ForwardRefExoticComponent<Omit<SliderProps$1, "ref"> & React$2.RefAttributes<HTMLInputElement>>;
 interface StatusMessageFooterProps extends PrimitivePropsWithRef<"div"> {}
 /**
  * The action area of a status message. Aligns and spaces call-to-action buttons that help the user recover from or act on the state.
  * @param props - {@link StatusMessageFooterProps}
  */
-declare const StatusMessageFooter: React$1.ForwardRefExoticComponent<Omit<StatusMessageFooterProps, "ref"> & React$1.RefAttributes<HTMLDivElement>>;
+declare const StatusMessageFooter: React$2.ForwardRefExoticComponent<Omit<StatusMessageFooterProps, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
 interface StatusMessageHeaderProps extends PrimitivePropsWithRef<"div"> {}
 /**
  * Wraps the heading and subheading in a status message and controls the spacing between them.
  * @param props - {@link StatusMessageHeaderProps}
  */
-declare const StatusMessageHeader: React$1.ForwardRefExoticComponent<Omit<StatusMessageHeaderProps, "ref"> & React$1.RefAttributes<HTMLDivElement>>;
+declare const StatusMessageHeader: React$2.ForwardRefExoticComponent<Omit<StatusMessageHeaderProps, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
 interface StatusMessageHeadingProps extends PrimitivePropsWithRef<"div"> {}
 /**
  * The primary line of text in a status message that names the state being communicated.
  * @param props - {@link StatusMessageHeadingProps}
  */
-declare const StatusMessageHeading: React$1.ForwardRefExoticComponent<Omit<StatusMessageHeadingProps, "ref"> & React$1.RefAttributes<HTMLDivElement>>;
+declare const StatusMessageHeading: React$2.ForwardRefExoticComponent<Omit<StatusMessageHeadingProps, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
 interface StatusMessageMediaProps extends PrimitivePropsWithRef<"div"> {}
 /**
  * The icon or illustration rendered above a status message's heading. Handles SVG sizing and color automatically.
  * @param props - {@link StatusMessageMediaProps}
  */
-declare const StatusMessageMedia: React$1.ForwardRefExoticComponent<Omit<StatusMessageMediaProps, "ref"> & React$1.RefAttributes<HTMLDivElement>>;
+declare const StatusMessageMedia: React$2.ForwardRefExoticComponent<Omit<StatusMessageMediaProps, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
 declare const statusMessageRoot: (props?: ({
   size?: "small" | "medium" | null | undefined;
 } & ClassProp) | undefined) => string;
@@ -4378,7 +4891,7 @@ interface StatusMessageSubheadingProps extends PrimitivePropsWithRef<"div"> {}
  * The supporting description rendered below the heading. Use it to explain the state and hint at next steps.
  * @param props - {@link StatusMessageSubheadingProps}
  */
-declare const StatusMessageSubheading: React$1.ForwardRefExoticComponent<Omit<StatusMessageSubheadingProps, "ref"> & React$1.RefAttributes<HTMLDivElement>>;
+declare const StatusMessageSubheading: React$2.ForwardRefExoticComponent<Omit<StatusMessageSubheadingProps, "ref"> & React$2.RefAttributes<HTMLDivElement>>;
 interface StatusMessageProps extends StatusMessageRootProps {
   /** Action area rendered below the message, typically containing call-to-action buttons. */
   slotFooter?: ReactNode;
@@ -4402,6 +4915,8 @@ declare const tableRoot: (props?: ({
   layout?: "auto" | "fixed" | null | undefined;
   align?: "center" | "left" | "right" | null | undefined;
   hoverableRows?: boolean | null | undefined;
+  fullWidth?: boolean | null | undefined;
+  background?: "base" | "raised" | "none" | null | undefined;
   cellHeight?: "dense" | "default" | null | undefined;
 } & ClassProp) | undefined) => string;
 type TableRootVariantProps = VariantProps<typeof tableRoot>;
@@ -4429,8 +4944,23 @@ interface TableRootProps extends Omit<ComponentPropsWithRef<"table">, "align">, 
    * @defaultValue "default"
    */
   cellHeight?: TableRootVariantProps["cellHeight"];
+  /**
+   * Stretches the table to the full width of its container. Set it on every table: the default becomes `true` in the next major version.
+   * @defaultValue false
+   */
+  fullWidth?: TableRootVariantProps["fullWidth"];
+  /**
+   * Background color of the table.
+   * - "base" - The base surface color.
+   * - "raised" - The raised surface color.
+   * - "none" - Transparent, so the surface behind the table shows through.
+   *
+   * Prefer `"none"`: it becomes the default in the next major version.
+   * @defaultValue "base"
+   */
+  background?: TableRootVariantProps["background"];
 }
-interface TableToolbarProps extends react__default.ComponentPropsWithoutRef<"section"> {
+interface TableToolbarProps extends ComponentPropsWithoutRef<"section"> {
   /** Renders the toolbar into the child element passed via `children` instead of a `<section>` wrapper. */
   asChild?: boolean;
   /**
@@ -4439,7 +4969,7 @@ interface TableToolbarProps extends react__default.ComponentPropsWithoutRef<"sec
    */
   showBulkActionsToolbar?: boolean;
   /** Content rendered inside the bulk actions toolbar when `showBulkActionsToolbar` is true. */
-  slotBulkActions?: react__default.ReactNode;
+  slotBulkActions?: ReactNode;
 }
 declare const textAreaElement: (props?: ({
   resizeable?: "auto" | "manual" | null | undefined;
@@ -4479,13 +5009,13 @@ interface TextAreaProps extends PropsFromRoot, PropsFromTextArea {
  * @llm Placeholder text is not a label substitute. Wrap in FormField with `slotLabel` or set `aria-label` for standalone fields.
  * @see {@link TextInput}
  * @see {@link FormField}
+ * @since 1.0.0
  *
  * @example
  * ```tsx
- * <TextArea
- * 	aria-label="Description"
- * 	defaultValue="Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua."
- * />
+ * <FormField name="description" slotLabel="Description">
+ * 	<TextArea rows={4} />
+ * </FormField>
  * ```
  *
  * @example
@@ -4506,37 +5036,44 @@ interface TextAreaProps extends PropsFromRoot, PropsFromTextArea {
  * @example
  * Use placeholder to hint at the expected format. Do not use it as a substitute for a label or required helper text.
  * ```tsx
- * <TextArea placeholder="Enter a description..." />
+ * <TextArea aria-label="Description" placeholder="Enter a description..." />
  * ```
  *
  * @example
  * Use when the textarea should grow with content up to a max height, avoiding scrollbars for short entries. Override `--max-auto-height` (default 400px) to change the cap.
  * ```tsx
- * <TextArea resizeable="auto" placeholder="Start typing..." />
+ * <FormField name="incident-summary" slotLabel="Incident summary">
+ * 	<TextArea resizeable="auto" placeholder="Start typing..." />
+ * </FormField>
  * ```
  *
  * @example
  * Use when the user should control the textarea height manually via a drag handle in the bottom-right corner.
  * ```tsx
- * <TextArea resizeable="manual" placeholder="Drag to resize" />
+ * <TextArea
+ * 	aria-label="Description"
+ * 	resizeable="manual"
+ * 	placeholder="Drag to resize"
+ * />
  * ```
  *
  * @example
  * Default to `medium`. Reserve `small` for dense-table or toolbar contexts where vertical space is constrained — avoid it in regular forms. Use `large` only when surrounding controls already step up to a larger scale.
  * ```tsx
- * <Flex direction="col" gap="density-md">
- * 	<TextArea size="small" placeholder="Small" />
- * 	<TextArea size="medium" placeholder="Medium" />
- * 	<TextArea size="large" placeholder="Large" />
- * </Flex>
+ * <Stack gap="density-md">
+ * 	<TextArea aria-label="Small" size="small" placeholder="Small" />
+ * 	<TextArea aria-label="Medium" size="medium" placeholder="Medium" />
+ * 	<TextArea aria-label="Large" size="large" placeholder="Large" />
+ * </Stack>
  * ```
  *
  * @example
  * Set `status` to drive validation styling manually — `error` for failed validation (pair with helper text on the wrapping FormField) or `success` to confirm a passing value. Reach for `withValidation` when native HTML constraints can drive the state automatically.
  * ```tsx
- * <Flex direction="col" gap="density-md">
+ * <Stack gap="density-md">
  * 	<TextArea
  * 		aria-label="Invalid description"
+ * 		aria-invalid="true"
  * 		status="error"
  * 		defaultValue="Invalid content"
  * 	/>
@@ -4545,13 +5082,14 @@ interface TextAreaProps extends PropsFromRoot, PropsFromTextArea {
  * 		status="success"
  * 		defaultValue="Looks good"
  * 	/>
- * </Flex>
+ * </Stack>
  * ```
  *
  * @example
  * Set `withValidation` to drive status styling from the browser's native `:user-valid` / `:user-invalid` pseudo-classes — no JS state required. Combine with `required`, `minLength`, `maxLength`, etc.
  * ```tsx
  * <TextArea
+ * 	aria-label="Summary"
  * 	withValidation
  * 	required
  * 	placeholder="Will turn red on blur if empty"
@@ -4582,6 +5120,7 @@ interface TextAreaProps extends PropsFromRoot, PropsFromTextArea {
  * Use `slotStart` / `slotEnd` to attach affordances like icons or action buttons. Use `mb-auto` / `mt-auto` utilities to anchor slot content to the top or bottom of a multi-line field.
  * ```tsx
  * <TextArea
+ * 	aria-label="Comment"
  * 	placeholder="Add a comment..."
  * 	slotStart={<Document className="mb-auto" />}
  * 	slotEnd={
@@ -4596,6 +5135,7 @@ interface TextAreaProps extends PropsFromRoot, PropsFromTextArea {
  * Use `layout="vertical"` to stack slot content above and below the textarea — ideal for chat composers, comment boxes, or toolbars that need full-width controls.
  * ```tsx
  * <TextArea
+ * 	aria-label="Message"
  * 	layout="vertical"
  * 	placeholder="Compose your message..."
  * 	slotStart={
@@ -4604,7 +5144,7 @@ interface TextAreaProps extends PropsFromRoot, PropsFromTextArea {
  * 		</Badge>
  * 	}
  * 	slotEnd={
- * 		<Flex gap="2" className="w-full">
+ * 		<Flex gap="density-md" className="w-full">
  * 			<Button kind="tertiary" size="small" aria-label="Attach">
  * 				<Document />
  * 			</Button>
@@ -4656,7 +5196,7 @@ interface TextAreaProps extends PropsFromRoot, PropsFromTextArea {
  * </div>
  * ```
  */
-declare const TextArea: React$1.ForwardRefExoticComponent<TextAreaProps & React$1.RefAttributes<HTMLTextAreaElement>>;
+declare const TextArea: React$2.ForwardRefExoticComponent<TextAreaProps & React$2.RefAttributes<HTMLTextAreaElement>>;
 declare module "react" {
   interface CSSProperties {
     [key: `--${string}`]: string | number;
@@ -4720,6 +5260,19 @@ type NotifyType = 'success' | 'error' | 'info' | 'warning';
  * without sharing a ToastContext module instance.
  */
 type NotifyFn = (message: string, type?: NotifyType, options?: MessageFnOptions) => void;
+//#endregion
+//#region src/components/CancelConfirmationModal/index.d.ts
+interface CancelConfirmationModalProps extends Pick<FormModalProps, 'open' | 'onClose'> {
+  entity: string;
+  id: string;
+  description: string;
+  onCancel: () => Promise<void>;
+  onNotify?: NotifyFn;
+}
+export declare const CancelConfirmationModal: FC<CancelConfirmationModalProps>;
+//#endregion
+//#region src/components/CancelConfirmationModal/constants.d.ts
+export declare const CANCEL_JOB_DESCRIPTION = "Cancelling stops this job and can't be undone. A cancelled job can't be resumed or rerun, but it can still be deleted. It may show as Cancelling briefly before it stops.";
 //#endregion
 //#region src/components/ConfirmationModal/index.d.ts
 type SubmitButtonColor = NonNullable<ComponentProps<typeof LoadingButton>['color']>;
@@ -6192,6 +6745,8 @@ interface CreateSecretModalProps extends Pick<FormModalProps, 'open' | 'onClose'
   instruction?: FormModalProps['instruction'];
   initialValues?: Partial<CreateSecretFormData>;
   valueHelp?: ReactNode;
+  /** Takes the value in an unmasked textarea, for secrets such as SSH private keys whose line breaks matter. */
+  multilineValue?: boolean;
 }
 export declare const CreateSecretModal: FC<CreateSecretModalProps>;
 //#endregion
@@ -6199,14 +6754,11 @@ export declare const CreateSecretModal: FC<CreateSecretModalProps>;
 type DeleteVerb = 'delete' | 'remove';
 interface DeleteModalProps extends Pick<FormModalProps, 'open' | 'onClose'> {
   onDelete: () => boolean | Promise<boolean>;
-  title?: string;
-  entity?: string;
+  entity: string;
   entityPlural?: string;
-  ids?: readonly string[];
+  ids: readonly string[];
   verb?: DeleteVerb;
-  description?: string;
-  confirmationText?: string;
-  simpleConfirm?: boolean;
+  description: string;
   successText?: string;
   errorText?: string;
   suppressResultToasts?: boolean;
@@ -6281,7 +6833,7 @@ interface FileRejection {
   file: FileWithPath;
   errors: readonly FileError[];
 }
-type DropzoneOptions = Pick<React$1.HTMLProps<HTMLElement>, PropTypes> & {
+type DropzoneOptions = Pick<React$2.HTMLProps<HTMLElement>, PropTypes> & {
   accept?: Accept;
   minSize?: number;
   maxSize?: number;
@@ -6303,7 +6855,7 @@ type DropzoneOptions = Pick<React$1.HTMLProps<HTMLElement>, PropTypes> & {
   useFsAccessApi?: boolean;
   autoFocus?: boolean;
 };
-type DropEvent = React$1.DragEvent<HTMLElement> | React$1.ChangeEvent<HTMLInputElement> | DragEvent | Event | Array<FileSystemFileHandle>;
+type DropEvent = React$2.DragEvent<HTMLElement> | React$2.ChangeEvent<HTMLInputElement> | DragEvent | Event | Array<FileSystemFileHandle>;
 type PropTypes = "multiple" | "onDragEnter" | "onDragOver" | "onDragLeave";
 interface Accept {
   [key: string]: readonly string[];
@@ -6321,6 +6873,7 @@ interface FileUploadProps extends DropzoneOptions {
   onRemoveFile: (file: File) => void;
   renderFileTag?: RenderFileTagFn;
   status?: FileTagStatus;
+  filesClassName?: string;
 }
 /**
  * A generic file upload that allows drag and drop
@@ -6352,6 +6905,13 @@ interface ActionMenuItem {
   danger?: boolean;
   divider?: Omit<DropdownDividerItemEntry, 'kind'>;
 }
+type CancelActionLabel = 'Cancel' | `Cancel ${string}`;
+interface CancelAction {
+  onSelect: () => void;
+  label?: CancelActionLabel;
+  disabled?: boolean;
+  disabledReason?: string;
+}
 type DeleteActionLabel = 'Delete' | 'Remove' | `Delete ${string}` | `Remove ${string}`;
 interface DeleteAction {
   onSelect: () => void;
@@ -6364,6 +6924,7 @@ interface DeleteAction {
 type QuickActionItem = ActionMenuItem;
 interface QuickActionsMenuProps {
   actions: QuickActionItem[];
+  cancelAction?: CancelAction;
   deleteAction?: DeleteAction;
   ariaLabel?: string;
   disabled?: boolean;
@@ -9041,11 +9602,11 @@ declare function getSortedRowModel<TData extends RowData>(): (table: Table<TData
 declare namespace index_d_exports$1 {
   export { AccessorColumnDef, AccessorFn, AccessorFnColumnDef, AccessorFnColumnDefBase, AccessorKeyColumnDef, AccessorKeyColumnDefBase, AggregationFn, AggregationFnOption, AggregationFns, AnyRender, BuiltInAggregationFn, BuiltInFilterFn, BuiltInSortingFn, Cell, CellContext, Column, ColumnDef, ColumnDefBase, ColumnDefResolved, ColumnDefTemplate, ColumnDefaultOptions, ColumnFaceting, ColumnFilter, ColumnFilterAutoRemoveTestFn, ColumnFiltering, ColumnFiltersColumn, ColumnFiltersColumnDef, ColumnFiltersInstance, ColumnFiltersOptions, ColumnFiltersRow, ColumnFiltersState, ColumnFiltersTableState, ColumnGrouping, ColumnHelper, ColumnMeta, ColumnOrderColumn, ColumnOrderDefaultOptions, ColumnOrderInstance, ColumnOrderOptions, ColumnOrderState, ColumnOrderTableState, ColumnOrdering, ColumnPinning, ColumnPinningColumn, ColumnPinningColumnDef, ColumnPinningDefaultOptions, ColumnPinningInstance, ColumnPinningOptions, ColumnPinningPosition, ColumnPinningRow, ColumnPinningState, ColumnPinningTableState, ColumnResizeDirection, ColumnResizeMode, ColumnSizing, ColumnSizingColumn, ColumnSizingColumnDef, ColumnSizingDefaultOptions, ColumnSizingHeader, ColumnSizingInfoState, ColumnSizingInstance, ColumnSizingOptions, ColumnSizingState, ColumnSizingTableState, ColumnSort, ColumnVisibility, CoreCell, CoreColumn, CoreHeader, CoreHeaderGroup, CoreInstance, CoreOptions, CoreRow, CoreTableState, CustomAggregationFns, CustomFilterFns, CustomSortingFns, DeepKeys, DeepValue, DisplayColumnDef, ExpandedInstance, ExpandedOptions, ExpandedRow, ExpandedState, ExpandedStateList, ExpandedTableState, FacetedColumn, FacetedOptions, FilterFn, FilterFnOption, FilterFns, FilterMeta, Getter, GlobalFaceting, GlobalFacetingInstance, GlobalFilterColumn, GlobalFilterColumnDef, GlobalFilterInstance, GlobalFilterOptions, GlobalFilterTableState, GlobalFiltering, GroupColumnDef, GroupingCell, GroupingColumn, GroupingColumnDef, GroupingColumnMode, GroupingInstance, GroupingOptions, GroupingRow, GroupingState, GroupingTableState, Header, HeaderContext, HeaderGroup, Headers, HeadersInstance, IdIdentifier, IdentifiedColumnDef, InitialTableState, IsAny$1 as IsAny, IsKnown, NoInfer, OnChangeFn, Overwrite, PaginationDefaultOptions, PaginationInitialTableState, PaginationInstance, PaginationOptions, PaginationState, PaginationTableState, PartialKeys, Renderable, RequiredKeys, ResolvedColumnFilter, Row, RowData, RowExpanding, RowModel, RowPagination, RowPinning, RowPinningDefaultOptions, RowPinningInstance, RowPinningOptions, RowPinningPosition, RowPinningRow, RowPinningState, RowPinningTableState, RowSelection, RowSelectionInstance, RowSelectionOptions, RowSelectionRow, RowSelectionState, RowSelectionTableState, RowSorting, SortDirection, SortingColumn, SortingColumnDef, SortingFn, SortingFnOption, SortingFns, SortingInstance, SortingOptions, SortingState, SortingTableState, StringHeaderIdentifier, StringOrTemplateHeader, Table, TableFeature, TableMeta, TableOptions, TableOptionsResolved, TableState, TransformFilterValueFn, UnionToIntersection, Updater, VisibilityColumn, VisibilityColumnDef, VisibilityDefaultOptions, VisibilityInstance, VisibilityOptions, VisibilityRow, VisibilityState, VisibilityTableState, _getVisibleLeafColumns, aggregationFns, buildHeaderGroups, createCell, createColumn, createColumnHelper, createRow, createTable, defaultColumnSizing, expandRows, filterFns, flattenBy, flexRender, functionalUpdate, getCoreRowModel, getExpandedRowModel, getFacetedMinMaxValues, getFacetedRowModel, getFacetedUniqueValues, getFilteredRowModel, getGroupedRowModel, getMemoOptions, getPaginationRowModel, getSortedRowModel, isFunction, isNumberArray, isRowSelected, isSubRowSelected, makeStateUpdater, memo, noop, orderColumns, passiveEventSupported, reSplitAlphaNumeric, selectRowsFn, shouldAutoRemoveFilter, sortingFns, useReactTable };
 }
-type Renderable<TProps> = React$1.ReactNode | React$1.ComponentType<TProps>;
+type Renderable<TProps> = React$2.ReactNode | React$2.ComponentType<TProps>;
 /**
  * If rendering headers, cells, or footers with custom markup, use flexRender instead of `cell.getValue()` or `cell.renderValue()`.
  */
-declare function flexRender<TProps extends object>(Comp: Renderable<TProps>, props: TProps): React$1.ReactNode | JSX.Element;
+declare function flexRender<TProps extends object>(Comp: Renderable<TProps>, props: TProps): React$2.ReactNode | JSX.Element;
 declare function useReactTable<TData extends RowData>(options: TableOptions<TData>): Table<TData>;
 //#endregion
 //#region src/components/DataView/internal/types.d.ts
@@ -10738,8 +11299,8 @@ type InternalNameSet = Set<InternalFieldName>;
 type ValidationMode = typeof VALIDATION_MODE;
 type Mode = keyof ValidationMode;
 type CriteriaMode = 'firstError' | 'all';
-type SubmitHandler<T> = (data: T, event?: react__default.BaseSyntheticEvent) => unknown | Promise<unknown>;
-type SubmitErrorHandler<TFieldValues extends FieldValues> = (errors: FieldErrors<TFieldValues>, event?: react__default.BaseSyntheticEvent) => unknown | Promise<unknown>;
+type SubmitHandler<T> = (data: T, event?: React$1.BaseSyntheticEvent) => unknown | Promise<unknown>;
+type SubmitErrorHandler<TFieldValues extends FieldValues> = (errors: FieldErrors<TFieldValues>, event?: React$1.BaseSyntheticEvent) => unknown | Promise<unknown>;
 type SetValueConfig = Partial<{
   shouldValidate: boolean;
   shouldDirty: boolean;
@@ -11229,7 +11790,7 @@ type UseFormUnregister<TFieldValues extends FieldValues> = (name?: FieldPath<TFi
  * <form onSubmit={handleSubmit(onSubmit, onError)} />
  * ```
  */
-type UseFormHandleSubmit<TFieldValues extends FieldValues, TTransformedValues = TFieldValues> = (onValid: SubmitHandler<TTransformedValues>, onInvalid?: SubmitErrorHandler<TFieldValues>) => (e?: react__default.BaseSyntheticEvent) => Promise<void>;
+type UseFormHandleSubmit<TFieldValues extends FieldValues, TTransformedValues = TFieldValues> = (onValid: SubmitHandler<TTransformedValues>, onInvalid?: SubmitErrorHandler<TFieldValues>) => (e?: React$1.BaseSyntheticEvent) => Promise<void>;
 /**
  * Reset a field state and reference.
  *
@@ -11448,10 +12009,10 @@ type CustomElement<TFieldValues extends FieldValues> = Partial<HTMLElement> & {
 };
 type FieldValues = Record<string, any>;
 type FieldElement<TFieldValues extends FieldValues = FieldValues> = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | CustomElement<TFieldValues>;
-type Ref = FieldElement;
+type Ref$1 = FieldElement;
 type Field = {
   _f: {
-    ref: Ref;
+    ref: Ref$1;
     name: InternalFieldName;
     refs?: HTMLInputElement[];
     mount?: boolean;
@@ -11469,7 +12030,7 @@ type MultipleFieldErrors = { [K in keyof RegisterOptions]?: ValidateResult; } & 
 type FieldError = {
   type: LiteralUnion<keyof RegisterOptions, string>;
   root?: FieldError;
-  ref?: Ref;
+  ref?: Ref$1;
   types?: MultipleFieldErrors;
   message?: Message;
 };
@@ -11552,7 +12113,7 @@ interface Props$2<T extends 'single' | 'multiple' = 'single'> extends Omit<Compo
   kind?: T;
   renderValue?: SelectRenderValue<T>;
 }
-export declare const ControlledSelect: <T extends 'single' | 'multiple' = 'single'>({ kind, loading, hideError, onChange, renderValue, formFieldProps, useControllerProps, ...selectProps }: Props$2<T>) => import("react/jsx-runtime").JSX.Element;
+export declare const ControlledSelect: <T extends 'single' | 'multiple' = 'single'>({ kind, loading, hideError, onChange, renderValue, showSelectAll, slotSelectAll, formFieldProps, useControllerProps, ...selectProps }: Props$2<T>) => import("react/jsx-runtime").JSX.Element;
 //#endregion
 //#region src/components/form/ControlledTextArea/index.d.ts
 interface Props$1 extends Omit<ComponentProps<typeof TextArea>, 'onChange'>, UseControllerComponentProps {
@@ -11680,7 +12241,7 @@ interface PaginatedResponse<T> {
   data?: T[];
   pagination?: {
     total_pages?: number;
-  };
+  } | null;
 }
 interface FetchAllPagesOptions {
   pageSize?: number;
@@ -11793,4 +12354,4 @@ export declare const CJobLaunchableStatuses: HelixJobStatus$1[];
 export declare const CJobTerminalStatuses: HelixJobStatus$1[];
 export declare const HelixJobTerminalStatuses: HelixJobStatus$1[];
 //#endregion
-export { type AccordionSectionProps, type AgentSelectProps, type ApiFilter, type AssistantChatMessageContentProps, type AssistantChatProps, type BadgeStatus, type CreateSecretFormData, type CreateSecretModalProps, type CsvOptions, type CsvRow, index_d_exports as DataView, type DeleteAction, type DeleteActionLabel, type DownloadFormat, type FetchAllPagesOptions, type FileTagProps, type FileTagStatus, type FileUploadProps, FilesetFilePickerCore as FilesetFilePicker, type FilesetFilePickerCoreProps as FilesetFilePickerProps, type FilesetFileSelection, type FilesetFileValue, FilesetPickerCore as FilesetPicker, type FilesetPickerNoun, type FilesetPickerCoreProps as FilesetPickerProps, type FilesetPickerPurpose, type FilterOperators, type FormModalProps, type ListFilesetFiles, type ListFilesets, type ListModels, type ListProviders, type LogStatus, type ModelSearchFilter, type ModelSearchProps, type ModelSelectProps, type ModelSelection, type ModelType, type ModelWorkspaceGroup, type MultiAgentSelectProps, type NotifyFn, type NotifyType, type PaginatedResponse, type QuickActionItem, type RadioCardProps, type RenderFileTagFn, type RetrieveFileset, type SingleAgentSelectProps, type StatusConfigEntry, type StudioDataViewState, type StudioDataViewToolbarProps, type UploadFilesetFile, type UseFilesetSearchCoreOptions as UseFilesetSearchOptions, type UseFilesetSearchResult, type UseModelSearchCoreOptions as UseModelSearchOptions, type UseModelSearchResult, type UseStudioDataViewStateOptions, type WithFilterOperators, WorkspaceModelSelectCore as WorkspaceModelSelect, type WorkspaceModelSelectCoreProps as WorkspaceModelSelectProps, useFilesetSearchCore as useFilesetSearch, useModelSearchCore as useModelSearch };
+export { type AccordionSectionProps, type AgentSelectProps, type ApiFilter, type AssistantChatMessageContentProps, type AssistantChatProps, type BadgeStatus, type CancelAction, type CancelActionLabel, type CreateSecretFormData, type CreateSecretModalProps, type CsvOptions, type CsvRow, index_d_exports as DataView, type DeleteAction, type DeleteActionLabel, type DownloadFormat, type FetchAllPagesOptions, type FileTagProps, type FileTagStatus, type FileUploadProps, FilesetFilePickerCore as FilesetFilePicker, type FilesetFilePickerCoreProps as FilesetFilePickerProps, type FilesetFileSelection, type FilesetFileValue, FilesetPickerCore as FilesetPicker, type FilesetPickerNoun, type FilesetPickerCoreProps as FilesetPickerProps, type FilesetPickerPurpose, type FilterOperators, type FormModalProps, type ListFilesetFiles, type ListFilesets, type ListModels, type ListProviders, type LogStatus, type ModelSearchFilter, type ModelSearchProps, type ModelSelectProps, type ModelSelection, type ModelType, type ModelWorkspaceGroup, type MultiAgentSelectProps, type NotifyFn, type NotifyType, type PaginatedResponse, type QuickActionItem, type RadioCardProps, type RenderFileTagFn, type RetrieveFileset, type SingleAgentSelectProps, type StatusConfigEntry, type StudioDataViewState, type StudioDataViewToolbarProps, type UploadFilesetFile, type UseFilesetSearchCoreOptions as UseFilesetSearchOptions, type UseFilesetSearchResult, type UseModelSearchCoreOptions as UseModelSearchOptions, type UseModelSearchResult, type UseStudioDataViewStateOptions, type WithFilterOperators, WorkspaceModelSelectCore as WorkspaceModelSelect, type WorkspaceModelSelectCoreProps as WorkspaceModelSelectProps, useFilesetSearchCore as useFilesetSearch, useModelSearchCore as useModelSearch };

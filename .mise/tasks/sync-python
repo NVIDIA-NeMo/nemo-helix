@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+#MISE description="Synchronize this worktree's Python environment when needed"
+#MISE quiet=true
+
+set -euo pipefail
+if [ ! -x .venv/bin/python ] || ! script/uv sync --frozen --all-packages --inexact --check --quiet 2>/dev/null; then
+  echo "Synchronizing the Python environment with uv.lock..."
+  script/uv sync --frozen --all-packages --inexact
+fi

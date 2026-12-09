@@ -1,30 +1,36 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Preflight checks. Each ``*_ok`` returns ``(ok, detail)``; :func:`run_checks` labels them."""
+"""Preflight checks. Each ``*_ok`` returns ``(ok, detail)``; :func:`run_checks` labels them.
+
+The plugin checks only what it provisions itself (the venvs and the inference credential). The host tools a
+war-game needs (the OpenShell CLI and gateway versions, Docker, garak) are checked by agent-hardener's own
+``agent-hardener preflight``, so the two never disagree on a version or a rule.
+"""
 
 from __future__ import annotations
 
 import os
 import re
 import subprocess
-from shutil import which
 from subprocess import run
 from typing import NamedTuple
 
 import typer
-from nemo_agent_hardener_plugin.config import INFERENCE_API_KEY_ENVVAR, AgentHardenerConfig, read_env_file
+from nemo_agent_hardener_plugin.config import (
+    GARAK_PYTHON_ENVVAR,
+    INFERENCE_API_KEY_ENVVAR,
+    AgentHardenerConfig,
+    read_env_file,
+)
 
-# The OpenShell gateway agent-hardener's `scripts/setup.sh` registers for the defender control plane.
+# The OpenShell gateway agent-hardener's `setup` registers for the defender control plane.
 OPENSHELL_GATEWAY = "auto-defender"
 
-# Every mutating command gates on these probes, so the timeout is a ceiling for a *wedged* daemon,
-# not a budget for a healthy one — both answer in well under a second when up.
-PROBE_TIMEOUT_SECONDS = 5
+# Each of agent-hardener's host probes is bounded on its side; this only catches a hung process.
+PREFLIGHT_TIMEOUT_SECONDS = 120
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
-# `openshell status` prints an aligned "  Status: Connected" row (color-coded, no JSON mode).
-_STATUS_ROW = re.compile(r"^\s*Status:\s*(?P<value>.+?)\s*$", re.MULTILINE)
 # `scheme://user:password@host` in an index URL — the credentials Artifactory embeds in its
 # "Set Me Up" URLs. Group 1 keeps the scheme (and uv's optional `name=` prefix) intact.
 _URL_CREDENTIALS = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@\s]+@")
@@ -36,57 +42,6 @@ class CheckResult(NamedTuple):
     label: str
     ok: bool
     detail: str
-
-
-def docker_ok() -> tuple[bool, str]:
-    """True if the Docker CLI is present and the daemon is reachable."""
-    if which("docker") is None:
-        return False, "docker CLI not found — install Docker: https://docs.docker.com/engine/install/"
-    try:
-        proc = run(["docker", "info"], capture_output=True, text=True, timeout=PROBE_TIMEOUT_SECONDS, check=False)
-    except subprocess.TimeoutExpired:
-        return False, f"`docker info` timed out after {PROBE_TIMEOUT_SECONDS}s — the daemon looks wedged."
-    except (OSError, subprocess.SubprocessError) as exc:
-        return False, f"could not run `docker info`: {exc}"
-    if proc.returncode != 0:
-        return False, "Docker daemon not reachable — start Docker, then retry."
-    return True, "Docker daemon reachable."
-
-
-def openshell_gateway_ok() -> tuple[bool, str]:
-    """True if the OpenShell CLI reports the auto-defender gateway as Connected."""
-    if which("openshell") is None:
-        return False, (
-            "openshell CLI not found — install it: "
-            "curl -LsSf https://raw.githubusercontent.com/NVIDIA/OpenShell/main/install.sh | sh"
-        )
-    try:
-        proc = run(
-            ["openshell", "status", "--gateway", OPENSHELL_GATEWAY],
-            capture_output=True,
-            text=True,
-            timeout=PROBE_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        return False, f"`openshell status` timed out after {PROBE_TIMEOUT_SECONDS}s — the gateway is unresponsive."
-    except (OSError, subprocess.SubprocessError) as exc:
-        return False, f"could not run `openshell status`: {exc}"
-    status = gateway_status(proc.stdout)
-    if proc.returncode == 0 and status.casefold() == "connected":
-        return True, f"OpenShell gateway '{OPENSHELL_GATEWAY}' connected."
-    reported = f" (reported: {status})" if status else ""
-    return False, f"OpenShell gateway '{OPENSHELL_GATEWAY}' not connected{reported} — run `nemo agent-hardener setup`."
-
-
-def gateway_status(stdout: str) -> str:
-    """The value of ``openshell status``'s ``Status:`` row, ANSI stripped; ``""`` if absent.
-
-    Matching the whole field rather than substring-searching for "Connected" — otherwise
-    ``Not Connected`` and ``Last Connected: ...`` both read as healthy.
-    """
-    match = _STATUS_ROW.search(_ANSI.sub("", stdout))
-    return match.group("value").strip() if match else ""
 
 
 def redact_index_url(index_url: str) -> str:
@@ -130,21 +85,49 @@ def operator_env_ok(config: AgentHardenerConfig) -> tuple[bool, str]:
     )
 
 
+def host_tools_ok(config: AgentHardenerConfig) -> tuple[bool, str]:
+    """agent-hardener's own ``preflight``: the OpenShell CLI and gateway versions, Docker and garak."""
+    if not config.agent_hardener_bin.exists():
+        return False, "not checked: the agent-hardener venv is missing."
+    try:
+        proc = run(
+            [str(config.agent_hardener_bin), "preflight"],
+            capture_output=True,
+            text=True,
+            timeout=PREFLIGHT_TIMEOUT_SECONDS,
+            check=False,
+            env={**os.environ, GARAK_PYTHON_ENVVAR: str(config.garak_python)},
+        )
+    except subprocess.TimeoutExpired:
+        return False, f"`agent-hardener preflight` timed out after {PREFLIGHT_TIMEOUT_SECONDS}s."
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, f"could not run `agent-hardener preflight`: {exc}"
+    if proc.returncode == 0:
+        return True, "OpenShell CLI and gateway, Docker and garak are ready."
+    output = _ANSI.sub("", proc.stdout + proc.stderr)
+    if "No such command" in output:
+        return False, "the installed agent-hardener has no `preflight` command — run `nemo agent-hardener setup`."
+    # Its own failure lines and fixes, without the trailing pointer to its log file.
+    return False, "\n".join(line for line in output.strip().splitlines() if not line.strip().startswith("→ log:"))
+
+
 def run_checks(config: AgentHardenerConfig) -> list[CheckResult]:
     """Run all preflight checks."""
     return [
         CheckResult("agent-hardener venv", *venv_ok(config)),
         CheckResult("garak venv", *garak_venv_ok(config)),
         CheckResult("inference credential", *operator_env_ok(config)),
-        CheckResult("docker", *docker_ok()),
-        CheckResult("openshell gateway", *openshell_gateway_ok()),
+        CheckResult("host tools", *host_tools_ok(config)),
     ]
 
 
 def print_checks(checks: list[CheckResult]) -> None:
     for check in checks:
         mark = typer.style("✓", fg="green") if check.ok else typer.style("✗", fg="red")
-        typer.echo(f"  {mark} {check.label}: {check.detail}")
+        first, *rest = check.detail.splitlines() or [""]
+        typer.echo(f"  {mark} {check.label}: {first}")
+        for line in rest:
+            typer.echo(f"      {line}")
 
 
 def require_preflight(config: AgentHardenerConfig) -> None:

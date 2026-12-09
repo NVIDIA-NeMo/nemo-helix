@@ -76,14 +76,9 @@ const evalRoutes = [
   ROUTES.workspace.evaluationResultDetails,
 ];
 
-const intakeRoutes = [
-  ROUTES.workspace.intake,
-  ROUTES.workspace.intakeTraces,
-  ROUTES.workspace.intakeSpans,
-  ROUTES.workspace.intakeSession,
-];
+const intakeRoutes = [ROUTES.workspace.intakeSession];
 
-const optimizerRoutes = [ROUTES.workspace.optimizer, ROUTES.workspace.optimizerInsight];
+const optimizerRoutes = [ROUTES.workspace.optimizerInsight];
 
 describe('Routes', () => {
   afterEach(() => {

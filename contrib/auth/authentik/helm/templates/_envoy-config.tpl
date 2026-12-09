@@ -141,9 +141,49 @@ static_resources:
                                 value: https
                               append_action: OVERWRITE_IF_EXISTS_OR_ADD
                         - match:
+                            path: "/apis/plugins"
+                            headers:
+                              - name: ":method"
+                                string_match:
+                                  exact: GET
+                          route:
+                            cluster: nemo
+                          typed_per_filter_config:
+                            envoy.filters.http.ext_authz:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
+                              disabled: true
+                          request_headers_to_add:
+                            - header:
+                                key: x-forwarded-proto
+                                value: https
+                              append_action: OVERWRITE_IF_EXISTS_OR_ADD
+                        - match:
+                            prefix: "/apis/"
+                            headers:
+                              - name: ":method"
+                                string_match:
+                                  exact: OPTIONS
+                              - name: origin
+                                present_match: true
+                              - name: access-control-request-method
+                                present_match: true
+                          route:
+                            cluster: nemo
+                          typed_per_filter_config:
+                            envoy.filters.http.ext_authz:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute
+                              disabled: true
+                          request_headers_to_add:
+                            - header:
+                                key: x-forwarded-proto
+                                value: https
+                              append_action: OVERWRITE_IF_EXISTS_OR_ADD
+                        - match:
                             prefix: "/apis/"
                           route:
                             cluster: nemo
+                            # Same as the chart's own route: Envoy's 15 s default would cut long and streamed requests.
+                            timeout: {{ .Values.envoyProxy.timeouts.route | quote }}
                           request_headers_to_add:
                             - header:
                                 key: x-forwarded-proto
@@ -276,6 +316,7 @@ static_resources:
                             patterns:
                               - exact: cookie
                               - exact: x-source
+                              - exact: origin
                               - exact: x-api-key
                         authorization_response:
                           allowed_upstream_headers:

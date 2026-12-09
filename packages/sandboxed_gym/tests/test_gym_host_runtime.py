@@ -31,6 +31,7 @@ from sandboxed_gym.environment_package import (
     NativeV1Package,
     WheelsV1Manifest,
     WheelsV1Package,
+    load_environment_package,
 )
 from sandboxed_gym.runtime import gym_host_runtime as runtime
 from sandboxed_gym.runtime.agent_bundle import AGENT_BUNDLE_FEATURE
@@ -825,6 +826,32 @@ def test_packaged_server_is_staged_onto_the_gym_checkout_and_searched_first(tmp_
     roots = runtime.os.environ[runtime.NEMO_GYM_EXTRA_ROOTS_ENV_KEY].split(os.pathsep)
     assert roots[0] == str(image.resolve())
     assert roots[1] == str(loaded.root)
+
+
+def test_environment_server_stages_without_a_packaged_agent_or_resources_server(tmp_path, monkeypatch):
+    package = tmp_path / "package"
+    _write_manifest(package, format="native-v1", config_paths=["responses_api_agents/default/configs/task.yaml"])
+    server = Path("environment_servers/default")
+    (package / server).mkdir(parents=True)
+    (package / server / "app.py").write_text("# packaged environment server\n")
+    (package / server / "requirements.txt").write_text("nemo-gym @ ../../\n")
+    checkout = tmp_path / "Gym"
+    (checkout / server).mkdir(parents=True)
+    (checkout / server / "pyproject.toml").touch()
+    builtin = checkout / "environment_servers/other/app.py"
+    builtin.parent.mkdir()
+    builtin.write_text("# image server\n")
+    unmarked = package / "environment_servers/other/app.py"
+    unmarked.parent.mkdir()
+    unmarked.write_text("# missing install marker\n")
+    monkeypatch.setenv(runtime.IMAGE_GYM_SRC_ENV_KEY, str(checkout))
+
+    loaded = load_environment_package(package)
+    assert runtime._stage_packaged_servers_into_gym_checkout(loaded)
+    assert (checkout / server / "app.py").read_text() == "# packaged environment server\n"
+    assert (checkout / server / "requirements.txt").read_text() == "nemo-gym @ ../../\n"
+    assert not (checkout / server / "pyproject.toml").exists()
+    assert builtin.read_text() == "# image server\n"
 
 
 def test_a_reference_only_server_does_not_replace_the_image_checkout(tmp_path, monkeypatch):
@@ -2578,17 +2605,16 @@ def test_wheels_v1_servers_get_the_containers_gym_install_as_their_venv(tmp_path
     Gym skips a component's venv build when the venv path already holds bin/python and
     bin/activate, so each package server's venv path is pointed at the container venv.
     """
-    package = _wheels_package_with_servers(
-        tmp_path, monkeypatch, servers=("resources_servers/custom", "responses_api_agents/custom_agent")
-    )
+    servers = ("resources_servers/custom", "responses_api_agents/custom_agent", "environment_servers/custom_env")
+    package = _wheels_package_with_servers(tmp_path, monkeypatch, servers=servers)
     container_venv = _fake_container_venv(tmp_path, monkeypatch)
     venv_root = tmp_path / "gym_venvs"
     config = {runtime.SKIP_VENV_IF_PRESENT_KEY: True, runtime.UV_VENV_DIR_KEY: str(venv_root)}
 
     runtime._link_wheels_v1_component_venvs(package, config, str(tmp_path / "work"))
 
-    for kind, name in (("resources_servers", "custom"), ("responses_api_agents", "custom_agent")):
-        venv_path = venv_root / kind / name / runtime.COMPONENT_VENV_DIRNAME
+    for server in servers:
+        venv_path = venv_root / server / runtime.COMPONENT_VENV_DIRNAME
         assert venv_path.is_symlink()
         assert venv_path.resolve() == container_venv.resolve()
         # What Gym's skip check looks for.
@@ -2684,6 +2710,67 @@ def test_a_read_only_venv_root_is_mirrored_into_the_work_mount(tmp_path, monkeyp
     # ...beside the package server's link to the container venv.
     linked = mirrored_root / "resources_servers" / "custom" / runtime.COMPONENT_VENV_DIRNAME
     assert linked.is_symlink() and linked.resolve() == container_venv.resolve()
+
+
+def test_read_only_uv_dirs_move_under_work_for_every_package_format(tmp_path, monkeypatch):
+    """A non-root sandbox cannot write the image's root-owned venv root or uv cache, native-v1 included."""
+    image_root = tmp_path / "opt-gym_venvs"
+    baked = image_root / "resources_servers" / "mcqa"
+    baked.mkdir(parents=True)
+    image_cache = tmp_path / "uv-cache"
+    image_cache.mkdir()
+    read_only = {str(image_root), str(image_cache)}
+    real_access = runtime.os.access
+    monkeypatch.setattr(
+        runtime, "access", lambda path, mode: False if str(path) in read_only else real_access(path, mode)
+    )
+    work = tmp_path / "work"
+    local_tmp = tmp_path / "local-tmp"
+    local_tmp.mkdir()
+    monkeypatch.setattr(runtime.tempfile, "tempdir", str(local_tmp))
+    config = {runtime.UV_VENV_DIR_KEY: str(image_root), runtime.UV_CACHE_DIR_KEY: str(image_cache)}
+    monkeypatch.setenv("UV_CACHE_DIR", str(image_cache))
+
+    runtime._ensure_writable_uv_dirs(config, str(work))
+
+    mirrored_root = work / runtime.COMPONENT_VENV_ROOT_SUBDIR
+    assert config[runtime.UV_VENV_DIR_KEY] == str(mirrored_root)
+    assert (mirrored_root / "resources_servers" / "mcqa").resolve() == baked.resolve()
+    # A fresh directory in local temp, not the work mount: that may be NFS, where uv's source
+    # builds can't clean up, and a fixed name could already belong to another uid.
+    fallback_cache = Path(config[runtime.UV_CACHE_DIR_KEY])
+    assert fallback_cache.parent == local_tmp and fallback_cache.name.startswith(runtime.UV_CACHE_FALLBACK_PREFIX)
+    assert fallback_cache.is_dir()
+    # The wheels-v1 install runs uv directly, so the environment must move too.
+    assert runtime.os.environ["UV_CACHE_DIR"] == str(fallback_cache)
+
+    # A cache named only by the image's environment is redirected as well.
+    env_only: dict[str, str] = {}
+    monkeypatch.setenv("UV_CACHE_DIR", str(image_cache))
+    runtime._ensure_writable_uv_dirs(env_only, str(work))
+    assert Path(env_only[runtime.UV_CACHE_DIR_KEY]).parent == local_tmp
+    assert runtime.os.environ["UV_CACHE_DIR"] == env_only[runtime.UV_CACHE_DIR_KEY]
+
+    # A writable configured cache is kept, and the read-only environment cache follows it.
+    writable_cache = tmp_path / "configured-cache"
+    mixed = {runtime.UV_CACHE_DIR_KEY: str(writable_cache)}
+    monkeypatch.setenv("UV_CACHE_DIR", str(image_cache))
+    runtime._ensure_writable_uv_dirs(mixed, str(work))
+    assert mixed == {runtime.UV_CACHE_DIR_KEY: str(writable_cache)}
+    assert runtime.os.environ["UV_CACHE_DIR"] == str(writable_cache)
+
+    # Writable locations, as on a root-run host, are left alone.
+    read_only.clear()
+    monkeypatch.setenv("UV_CACHE_DIR", str(image_cache))
+    writable = {runtime.UV_VENV_DIR_KEY: str(image_root), runtime.UV_CACHE_DIR_KEY: str(image_cache)}
+    runtime._ensure_writable_uv_dirs(writable, str(work))
+    assert writable == {runtime.UV_VENV_DIR_KEY: str(image_root), runtime.UV_CACHE_DIR_KEY: str(image_cache)}
+    assert runtime.os.environ["UV_CACHE_DIR"] == str(image_cache)
+    # Unset keys stay unset, so Gym keeps its own defaults.
+    monkeypatch.delenv("UV_CACHE_DIR")
+    unset: dict[str, str] = {}
+    runtime._ensure_writable_uv_dirs(unset, str(work))
+    assert unset == {}
 
 
 def _extras_only_wheels_package(tmp_path, monkeypatch):

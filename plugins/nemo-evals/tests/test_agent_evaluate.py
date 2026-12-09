@@ -1403,7 +1403,7 @@ def _capture_evaluator_headers(mocker: MockerFixture) -> dict[str, Any]:
         captured["progress"] = progress
         return _FakeEvaluator()
 
-    mocker.patch("nemo_evals.jobs.agent_evaluate.AgentEvaluator", _factory)
+    mocker.patch("nhx_evals_sdk.agent_eval.evaluator.AgentEvaluator", _factory)
     return captured
 
 
@@ -3390,7 +3390,7 @@ def test_bundle_failure_attempts_summary_and_preserves_the_original_error(
 def test_summary_failure_preserves_the_run_outcome_publication_and_cleanup(
     tmp_path: Path, mocker: MockerFixture, caplog: pytest.LogCaptureFixture, failed: bool
 ) -> None:
-    """Keep summary-copy failure nonfatal and complete publication and snapshot cleanup once."""
+    """Keep summary-copy failure nonfatal and complete publication, and snapshot cleanup once the run succeeds."""
     ctx = _job_context(tmp_path)
     evaluator = _FakeEvaluator(failed=failed)
     run = mocker.spy(evaluator, "run_sync")
@@ -3433,7 +3433,11 @@ def test_summary_failure_preserves_the_run_outcome_publication_and_cleanup(
     run.assert_called_once()
     persist.assert_called_once()
     publish.assert_called_once()
-    discard.assert_called_once_with(spec.target, client)
+    if failed:
+        # The job ends in error, and a rerun stages the agent's files from the snapshot again.
+        discard.assert_not_called()
+    else:
+        discard.assert_called_once_with(spec.target, client)
 
 
 @pytest.mark.parametrize("failed_step", ["publish", "client"])
@@ -3492,3 +3496,107 @@ def test_result_upload_does_not_swallow_cancellation(
         AgentEvalJob().run(spec.model_dump(), ctx=ctx, client=_sync_sdk_with_identity())
     assert save.call_count == (1 if interrupted_result == DEFAULT_RESULT_NAME else 2)
     publish.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("deployment_default", "overrides", "profile", "sandboxed"),
+    [
+        (False, {"sandbox": True}, "sandbox", True),
+        (False, {"sandbox": True}, "default", False),
+        (True, {"colocated": False}, "colocated", False),
+        (True, {"colocated": False}, "default", True),
+        (False, {"default": True}, None, True),
+        (True, {"default": False}, None, False),
+        (False, {}, None, False),
+        (True, {}, None, True),
+    ],
+)
+@pytest.mark.parametrize("staged", [False, True])
+@pytest.mark.parametrize("subprocess", [False, True])
+async def test_compile_gym_sandbox_selection_follows_execution_profile(
+    mocker: MockerFixture,
+    deployment_default: bool,
+    overrides: dict[str, bool],
+    profile: str | None,
+    sandboxed: bool,
+    staged: bool,
+    subprocess: bool,
+) -> None:
+    settings = EvaluatorConfig(
+        sandboxed_gym_default=deployment_default,
+        sandboxed_gym_profiles=overrides,
+        sandbox_cluster_capable=True,
+        sandbox_host_provider="docker",
+        sandbox_job_storage_pvc_claim="job-storage",
+        sandbox_runtime_image="registry.example.com/gym-host:test",
+        sandbox_policy_base_urls=("https://integrate.api.nvidia.com/v1",),
+    )
+    mocker.patch("nemo_evals.jobs.agent_compiler.config", settings)
+    mocker.patch("nemo_evals.jobs.agent_evaluate.get_config", return_value=settings)
+    mocker.patch("nemo_evals.jobs.agent_compiler.get_qualified_image", return_value="registry.example.com/tasks:test")
+    profiles: list[BaseExecutionProfile] = (
+        [SubprocessJobExecutionProfile(profile=profile or "default")] if subprocess else []
+    )
+    _patch_execution_profiles(mocker, profiles)
+    target = (
+        _gym_environment_target()
+        if staged
+        else GymRunnerTarget(
+            source=GymAgentSource(component="simple_agent", config="configs/simple_agent.yaml"),
+            resources_server="mcqa",
+        )
+    )
+    spec = AgentEvalSpec(tasks=[_task_spec()], target=target)
+    if staged and not sandboxed:
+        with pytest.raises(HelixJobCompilationError, match="require sandboxed execution"):
+            await AgentEvalJob.compile(
+                workspace="default",
+                spec=spec,
+                entity_client=object(),
+                job_name=None,
+                async_sdk=_async_sdk(),
+                profile=profile,
+            )
+        return
+
+    compiled = await AgentEvalJob.compile(
+        workspace="default",
+        spec=spec,
+        entity_client=object(),
+        job_name=None,
+        async_sdk=_async_sdk(),
+        profile=profile,
+    )
+    env = {item.name: item.value for item in compiled.steps[-1].environment or []}
+    if sandboxed:
+        serialized = env[GYM_SANDBOX_PLAN_ENVVAR]
+        assert serialized is not None
+        plan = SandboxPlan.model_validate_json(serialized)
+        assert plan.host_provider == "docker"
+        assert plan.runtime_image == "registry.example.com/gym-host:test"
+        assert len(compiled.steps) == (2 if staged else 1)
+    else:
+        assert GYM_SANDBOX_PLAN_ENVVAR not in env
+    assert settings.sandboxed_gym_default is deployment_default
+
+
+async def test_profile_sandbox_opt_in_does_not_bypass_capability_gate(mocker: MockerFixture) -> None:
+    settings = EvaluatorConfig(sandboxed_gym_profiles={"sandbox": True}, sandbox_cluster_capable=False)
+    mocker.patch("nemo_evals.jobs.agent_compiler.config", settings)
+    _patch_execution_profiles(mocker, [])
+    spec = AgentEvalSpec(
+        tasks=[_task_spec()],
+        target=GymRunnerTarget(
+            source=GymAgentSource(component="simple_agent", config="configs/simple_agent.yaml"),
+            resources_server="mcqa",
+        ),
+    )
+    with pytest.raises(SandboxUnavailableError, match="not marked sandbox-capable"):
+        await AgentEvalJob.compile(
+            workspace="default",
+            spec=spec,
+            entity_client=object(),
+            job_name=None,
+            async_sdk=_async_sdk(),
+            profile="sandbox",
+        )

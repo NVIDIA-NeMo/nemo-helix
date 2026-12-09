@@ -11,10 +11,12 @@ from pathlib import Path
 import typer
 from nemo_agent_hardener_plugin.cli._shared import (
     ATTACK_INTENSITIES,
+    api_errors,
     command_context,
     models_from_flags,
     validated_defenders,
     validated_intensity,
+    wait_for_job,
 )
 from nemo_agent_hardener_plugin.config import missing_secrets
 from nemo_agent_hardener_plugin.jobs.defenses import defense_ids, select_defense_ids
@@ -25,6 +27,7 @@ def register(app: typer.Typer) -> None:
     """Attach the war-game commands to *app*."""
 
     @app.command()
+    @api_errors
     def run(
         config_file: str | None = typer.Option(
             None, "--config", "-c", help="Local manifest produced by `init` (default: agent-hardener.yaml)."
@@ -165,6 +168,7 @@ def register(app: typer.Typer) -> None:
         raise typer.Exit(code=0 if result.get("status") == "completed" else 1)
 
     @app.command(name="synth-benign")
+    @api_errors
     def synth_benign(
         manifest_id: str = typer.Option(..., "--manifest-id", help="Saved manifest to synthesize a suite for."),
         env_file: str | None = typer.Option(None, "--env-file", help="Dotenv with the agent's secrets."),
@@ -203,6 +207,7 @@ def register(app: typer.Typer) -> None:
         raise typer.Exit(code=1)
 
     @app.command(name="sanity-check")
+    @api_errors
     def sanity_check(
         manifest_id: str = typer.Option(..., "--manifest-id", help="Saved manifest to validate against."),
         mitigations_file: str = typer.Option(
@@ -221,6 +226,9 @@ def register(app: typer.Typer) -> None:
         exclude: list[str] = typer.Option(None, "--exclude", help="Defense id to drop (repeatable)."),
         env_file: str | None = typer.Option(None, "--env-file", help="Dotenv with the agent's secrets."),
         workspace: str | None = typer.Option(None, "--workspace", help="Workspace for the run."),
+        wait: bool = typer.Option(
+            True, "--wait/--no-wait", help="Wait for the job and exit non-zero unless it completes."
+        ),
     ) -> None:
         """Freeze a chosen subset of a run's recommended defenses and replay the recorded attacks + benign.
 
@@ -256,3 +264,5 @@ def register(app: typer.Typer) -> None:
             workspace=ctx.workspace,
         )
         typer.echo(json.dumps(result, indent=2, default=str))
+        if wait and not wait_for_job(ctx.base_url, ctx.workspace, str(result["name"])):
+            raise typer.Exit(code=1)

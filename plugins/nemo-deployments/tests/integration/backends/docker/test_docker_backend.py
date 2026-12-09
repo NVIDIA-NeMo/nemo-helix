@@ -15,7 +15,7 @@ from docker_availability import skip_without_docker
 from integration_helpers import force_remove_container
 from nemo_deployments_plugin.backends.docker.backend import DockerDeploymentBackend
 from nemo_deployments_plugin.backends.labels import container_name
-from nemo_deployments_plugin.backends.registry import BACKEND_CLASSES
+from nemo_deployments_plugin.backends.registry import BACKEND_LOADERS
 from nemo_deployments_plugin.constants import MANAGED_BY_LABEL
 from nemo_deployments_plugin.entities import (
     Container,
@@ -27,7 +27,7 @@ from nemo_deployments_plugin.entities import (
 import docker
 
 pytestmark = [
-    pytest.mark.skipif("docker" not in BACKEND_CLASSES, reason="Docker backend not registered"),
+    pytest.mark.skipif("docker" not in BACKEND_LOADERS, reason="Docker backend not registered"),
     skip_without_docker,
 ]
 

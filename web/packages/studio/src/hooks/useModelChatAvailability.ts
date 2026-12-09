@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { getPartsFromReference } from '@nemo/common/src/namedEntity';
-import { isServedByBaseModel } from '@nemo/common/src/utils/models';
+import { getProviderChatStatus, isServedByBaseModel } from '@nemo/common/src/utils/models';
 import { useModelsGetModel } from '@nemo/sdk/generated/platform/models';
 import type { Adapter, ModelEntity } from '@nemo/sdk/generated/platform/schema';
 import { useModelDeploymentStatus } from '@studio/hooks/useModelDeploymentStatus';
@@ -47,6 +47,7 @@ export function useModelChatAvailability(
   // base deployment that has not loaded the adapter serves the base and nothing else.
   const {
     isServed,
+    provider,
     isLoading: isServedLoading,
     isError: isServedError,
   } = useModelIsServed(modelForStatus, adapter);
@@ -66,8 +67,12 @@ export function useModelChatAvailability(
   // If the grace/deployment check says enabled but no provider actually serves
   // the model, override to disabled. This catches stale model_providers refs
   // where the model was removed from the provider's served_models.
-  const modelChatStatus =
+  const servedStatus =
     graceStatus === 'enabled' && !isServedLoading && !isServed ? 'disabled' : graceStatus;
+  const providerChat =
+    servedStatus === 'enabled' && provider ? getProviderChatStatus(provider) : undefined;
+  const modelChatStatus = providerChat?.status ?? servedStatus;
+  const unavailableReason = providerChat?.reason;
 
   const isChatAvailable = modelChatStatus === 'enabled';
 
@@ -85,5 +90,5 @@ export function useModelChatAvailability(
    */
   const isAdapterUnserved = Boolean(adapter) && !isLoading && !isServedError && !isServed;
 
-  return { modelChatStatus, isChatAvailable, isLoading, isAdapterUnserved };
+  return { modelChatStatus, unavailableReason, isChatAvailable, isLoading, isAdapterUnserved };
 }

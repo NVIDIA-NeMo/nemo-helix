@@ -468,3 +468,127 @@ def test_write_subsampled_keeps_everything_without_caps(tmp_path: Path) -> None:
     # Still unique-keyed: the duplicate q0/d0 judgment is dropped.
     assert len((dst / "eval_beir" / "qrels" / "test.tsv").read_text().splitlines()) == 1 + 5
     assert len((dst / "eval_beir" / "queries.jsonl").read_text().splitlines()) == 5
+
+
+@pytest.fixture
+def source_pod():
+    from kubernetes import client as k8s
+
+    return k8s.V1Pod(
+        metadata=k8s.V1ObjectMeta(namespace="nemo-helix", name="dep-ws-x-server-abc", uid="pod-uid"),
+        status=k8s.V1PodStatus(message="HF_TOKEN=hunter2"),
+        spec=k8s.V1PodSpec(
+            node_name="node-a",
+            tolerations=[k8s.V1Toleration(key="gpu", operator="Exists")],
+            init_containers=[k8s.V1Container(name="puller")],
+            containers=[
+                k8s.V1Container(
+                    name="server", volume_mounts=[k8s.V1VolumeMount(name="weights", mount_path="/model-store")]
+                )
+            ],
+            volumes=[
+                k8s.V1Volume(
+                    name="weights",
+                    persistent_volume_claim=k8s.V1PersistentVolumeClaimVolumeSource(claim_name="dep-vol-weights"),
+                )
+            ],
+        ),
+    )
+
+
+def test_collect_substrate_k8s_logs_writes_describe_current_and_previous_logs(tmp_path: Path, source_pod) -> None:
+    api = MagicMock()
+    api.list_pod_for_all_namespaces.return_value.items = [source_pod]
+    api.read_namespaced_pod_status.return_value.status.phase = "Succeeded"
+    api.read_namespaced_pod_log.side_effect = lambda *a, **kw: (
+        "total 0" if "container" not in kw else "crashed attempt log" if kw["previous"] else "current log"
+    )
+    with patch("kubernetes.config.new_client_from_config"), patch("kubernetes.client.CoreV1Api", return_value=api):
+        assert customizer_jobs._collect_substrate_k8s_logs("ws", "x-server", tmp_path) is True
+
+    selector = api.list_pod_for_all_namespaces.call_args.kwargs["label_selector"]
+    assert "nemo.nvidia.com/deployment-name=x-server" in selector
+    assert (tmp_path / "k8s-logs-dep-ws-x-server-abc-server-previous.txt").read_text() == "crashed attempt log"
+    assert (tmp_path / "k8s-logs-dep-ws-x-server-abc-server.txt").read_text() == "current log"
+    assert (tmp_path / "k8s-logs-dep-ws-x-server-abc-puller.txt").exists()
+    describe = (tmp_path / "k8s-describe-dep-ws-x-server-abc.txt").read_text()
+    assert "hunter2" not in describe
+    assert "HF_TOKEN=<redacted>" in describe
+
+    namespace, manifest = api.create_namespaced_pod.call_args.args
+    assert namespace == source_pod.metadata.namespace
+    assert manifest["spec"]["nodeName"] == "node-a"
+    assert manifest["spec"]["tolerations"] == source_pod.spec.tolerations
+    assert api.delete_namespaced_pod.call_args.args == (manifest["metadata"]["name"], namespace)
+    assert manifest["spec"]["volumes"][0]["persistentVolumeClaim"] == {
+        "claimName": "dep-vol-weights",
+        "readOnly": True,
+    }
+    listing = (tmp_path / "k8s-model-store-dep-ws-x-server-abc.txt").read_text()
+    assert listing == "PVC dep-vol-weights mounted at /model-store:\ntotal 0"
+
+
+def test_model_store_claim_name_is_none_without_a_model_store_mount(source_pod) -> None:
+    source_pod.spec.containers[0].volume_mounts = None
+    assert customizer_jobs._model_store_claim_name(source_pod) is None
+
+
+def test_inspection_pod_cleanup_after_timeout(tmp_path: Path, source_pod) -> None:
+    api = MagicMock()
+    source_pod.spec.node_name = None
+    api.create_namespaced_pod.side_effect = TimeoutError("create timed out")
+    api.delete_namespaced_pod.side_effect = OSError("delete failed")
+    path = tmp_path / "listing.txt"
+    customizer_jobs._write_model_store_listing(api, source_pod, path)
+    namespace, manifest = api.create_namespaced_pod.call_args.args
+    assert "nodeName" not in manifest["spec"]
+    assert api.delete_namespaced_pod.call_args.args == (manifest["metadata"]["name"], namespace)
+    assert "create timed out" in path.read_text() and "delete failed" in path.read_text()
+
+
+@pytest.mark.parametrize("auto", [False, True])
+def test_log_write_failure_preserves_readiness_error_and_teardown(auto: bool) -> None:
+    client = MagicMock()
+    error = RuntimeError("not ready")
+    with (
+        patch.object(customizer_jobs, "_save_substrate_logs", side_effect=OSError("disk full")),
+        patch.object(customizer_jobs, "wait_until_routable", side_effect=error),
+        patch.object(customizer_jobs, "_find_model_deployment", return_value=("dep", "cfg")),
+        patch.object(customizer_jobs, "_wait_for_deployment_ready", side_effect=error),
+        patch.object(customizer_jobs.ModelsClient, "from_client"),
+        patch.object(customizer_jobs, "delete_deployment") as delete,
+        pytest.raises(RuntimeError) as caught,
+    ):
+        if auto:
+            customizer_jobs.wait_for_auto_deployment(client, "ws", "model")
+        else:
+            customizer_jobs._deploy_and_wait(client, "ws", "dep", "cfg", ready_timeout=1, gateway_timeout=1)
+    assert caught.value is error
+    delete.assert_called_once_with(client, "ws", "dep", "cfg", wait_seconds=0)
+
+
+def test_collect_substrate_k8s_logs_reports_no_pods_without_kubeconfig(tmp_path: Path) -> None:
+    with patch("kubernetes.config.new_client_from_config", side_effect=OSError("no config")):
+        assert customizer_jobs._collect_substrate_k8s_logs("ws", "x-server", tmp_path) is False
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_collect_substrate_logs_falls_back_to_kubernetes_when_docker_is_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JOB_LOGS_DIR", str(tmp_path))
+    seen: list[str] = []
+
+    def fake_k8s(workspace: str, substrate_name: str, log_dir: Path) -> bool:
+        seen.append(substrate_name)
+        return substrate_name.endswith("-server")
+
+    with (
+        patch.dict("sys.modules", {"docker": None}),
+        patch.object(customizer_jobs, "_collect_substrate_k8s_logs", side_effect=fake_k8s),
+    ):
+        customizer_jobs._collect_substrate_logs("ws", "dep")
+
+    assert sorted(seen) == ["dep-puller", "dep-server"]
+    assert not (tmp_path / "containers-dep-server.txt").exists()
+    assert "No Docker containers or Kubernetes pods" in (tmp_path / "containers-dep-puller.txt").read_text()

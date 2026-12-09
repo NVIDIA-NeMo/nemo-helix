@@ -5,6 +5,7 @@ import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfi
 import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { triggerDownload } from '@nemo/common/src/utils/file';
+import { getRuntimeConfig } from '@nemo/runtime-config';
 import { useDatasetFileDelete } from '@studio/api/datasets/useDatasetFileDelete';
 import { CreateFileSplitsModal } from '@studio/components/FilesTable/CreateFileSplitsModal';
 import { RenameFileModal } from '@studio/components/FilesTable/RenameFileModal';
@@ -67,6 +68,7 @@ export const FileActions: FC<Props> = ({
       dataset: filesetName,
       path: file.path,
       accessToken: bearerToken,
+      runtimeConfig: getRuntimeConfig(),
     });
   };
 

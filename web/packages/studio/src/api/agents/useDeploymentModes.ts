@@ -24,22 +24,25 @@ export type DeploymentModes =
   | { status: 'unknown' }
   | { status: 'ready'; enabled: DeploymentMode[]; withoutImage: DeploymentMode[] };
 
+export const toDeploymentModes = (
+  data: DeploymentModeList | undefined,
+  isError: boolean
+): DeploymentModes => {
+  if (!data) return isError ? { status: 'unknown' } : { status: 'loading' };
+  const enabled = data.data.filter((mode) => mode.enabled);
+  return {
+    status: 'ready',
+    enabled: enabled.map((mode) => mode.mode),
+    withoutImage: enabled.filter((mode) => !mode.requires_image).map((mode) => mode.mode),
+  };
+};
+
 export const useDeploymentModes = (
   workspace: string,
   queryOptions?: Partial<UseQueryOptions<DeploymentModeList>>
 ): DeploymentModes => {
   const { data, isError } = useAgentsListDeploymentModes(workspace, { query: queryOptions });
-  return useMemo<DeploymentModes>(() => {
-    if (data) {
-      const enabled = data.data.filter((mode) => mode.enabled);
-      return {
-        status: 'ready',
-        enabled: enabled.map((mode) => mode.mode),
-        withoutImage: enabled.filter((mode) => !mode.requires_image).map((mode) => mode.mode),
-      };
-    }
-    return isError ? { status: 'unknown' } : { status: 'loading' };
-  }, [data, isError]);
+  return useMemo(() => toDeploymentModes(data, isError), [data, isError]);
 };
 
 export const enabledImageModes = (modes: DeploymentModes): readonly DeploymentMode[] =>

@@ -63,7 +63,9 @@ class Case:
     identity: str
     expected: set[int] | Literal["not-403"]  # exact acceptable codes, or the NOT_403 sentinel
     scopes: list[str] = field(default_factory=list)
-    token_defect: str | None = None  # expired|wrong-issuer|wrong-audience|unknown-key|unsigned|garbage
+    token_defect: str | None = (
+        None  # expired|wrong-issuer|wrong-audience|unknown-key|unsigned|garbage|email-unverified|email-verified-absent
+    )
     body: Mapping[str, object] | None = None
     phase: str = "default"
     notes: str = ""
@@ -109,6 +111,26 @@ MATRIX: list[Case] = [
         token_defect="unsigned",
     ),
     Case("A8", "authn", "Garbage bearer string", "GET", TARGETS, "alice", {401}, token_defect="garbage"),
+    Case(
+        "A9",
+        "authn",
+        "email_verified=false: email-bound role does not apply",
+        "GET",
+        TARGETS,
+        "alice",
+        {403},
+        token_defect="email-unverified",
+    ),
+    Case(
+        "A10",
+        "authn",
+        "email_verified absent: email-bound role does not apply",
+        "GET",
+        TARGETS,
+        "alice",
+        {403},
+        token_defect="email-verified-absent",
+    ),
     # ------------------------------------------------------------------ #
     # B. Role bindings & workspace isolation (authorization basics).      #
     # ------------------------------------------------------------------ #

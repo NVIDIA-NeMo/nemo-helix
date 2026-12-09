@@ -10,21 +10,26 @@
  * its affiliates is strictly prohibited.
  */
 
-import { resolveBrowserBaseUrl } from '@nemo/sdk/src/utils/url';
+import { readBaseUrl, readEnv } from '@nemo/runtime-config';
+import { resolveBrowserBaseUrl, trimTrailingSlashes } from '@nemo/sdk/src/utils/url';
 import { featureFlags } from '@studio/constants/featureFlags';
 
 /**
- * Use this function to get environment variables.
- * We use import.meta.env to get the environment variables, but replace at runtime to support dynamic k8s environment variables.
- * @param envVarKey - The key of the environment variable to get.
- * @returns The value of the environment variable, or undefined if the environment variable is not set.
+ * A setting's value: the deployment's runtime config when it sets one, else
+ * the build env (see @nemo/runtime-config).
+ * @param envVarKey - The setting's name, e.g. VITE_PLATFORM_BASE_URL.
  */
-const getEnvVar = (envVarKey: string) => import.meta.env[envVarKey] as string;
+const getEnvVar = (envVarKey: string) => readEnv(envVarKey) as string;
 
-export const BASE_URL = import.meta.env.BASE_URL as string;
+export const BASE_URL = readBaseUrl();
 
 // Platform base URL — single endpoint for all microservices
 export const PLATFORM_BASE_URL = resolveBrowserBaseUrl(getEnvVar('VITE_PLATFORM_BASE_URL'));
+
+export const isSelfManagedRuntime = (runtime: string | undefined): boolean =>
+  runtime?.toLowerCase() !== 'kubernetes';
+
+export const IS_SELF_MANAGED_PLATFORM = isSelfManagedRuntime(getEnvVar('VITE_PLATFORM_RUNTIME'));
 
 // Vars to indicate whether certain microservices should be turned off, to
 // distinguish that logic from code that calls the URL itself
@@ -33,6 +38,7 @@ export const AGENT_CONTAINER_DEPLOYMENTS_ENABLED =
 export const AGENT_OPTIMIZATIONS_ENABLED = featureFlags.agentOptimizationsEnabled !== false;
 export const AGENT_OPTIMIZATION_FORM_ENABLED = featureFlags.agentOptimizationFormEnabled !== false;
 export const ANONYMIZER_ENABLED = featureFlags.anonymizerEnabled !== false;
+export const COMMAND_PALETTE_ENABLED = featureFlags.commandPaletteEnabled === true;
 export const ASSISTANT_STUDIO_ENABLED = featureFlags.assistantStudioEnabled !== false;
 export const CUSTOMIZER_ENABLED = featureFlags.customizerEnabled !== false;
 export const DASHBOARD_SANDBOX_ENABLED = featureFlags.dashboardSandboxEnabled !== false;
@@ -59,7 +65,7 @@ export const DEFAULT_MODEL = getEnvVar('VITE_DEFAULT_MODEL') ?? '';
 
 // Vars used by OpenTelemetry
 export const TELEMETRY_ENABLED = getEnvVar('VITE_TELEMETRY_ENABLED')?.toLowerCase() === 'true';
-const normalizedBaseUrl = BASE_URL.replace(/\/+$/, '');
+const normalizedBaseUrl = trimTrailingSlashes(BASE_URL);
 export const OTEL_PROXY_URL = `${normalizedBaseUrl}/telemetry`;
 export const OTEL_SERVICE_NAME = getEnvVar('VITE_OTEL_SERVICE_NAME');
 

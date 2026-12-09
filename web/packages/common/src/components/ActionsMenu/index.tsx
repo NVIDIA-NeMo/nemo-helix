@@ -29,6 +29,15 @@ export interface ActionMenuItem {
   divider?: Omit<DropdownDividerItemEntry, 'kind'>;
 }
 
+export type CancelActionLabel = 'Cancel' | `Cancel ${string}`;
+
+export interface CancelAction {
+  onSelect: () => void;
+  label?: CancelActionLabel;
+  disabled?: boolean;
+  disabledReason?: string;
+}
+
 export type DeleteActionLabel = 'Delete' | 'Remove' | `Delete ${string}` | `Remove ${string}`;
 
 export interface DeleteAction {
@@ -40,6 +49,7 @@ export interface DeleteAction {
 
 interface ActionsMenuProps {
   actions: ActionMenuItem[];
+  cancelAction?: CancelAction;
   deleteAction?: DeleteAction;
   /** Trigger label. Omit for an icon-only trigger. */
   label?: ReactNode;
@@ -58,6 +68,7 @@ interface ActionsMenuProps {
  */
 export const ActionsMenu: FC<ActionsMenuProps> = ({
   actions,
+  cancelAction,
   deleteAction,
   label,
   icon,
@@ -68,6 +79,13 @@ export const ActionsMenu: FC<ActionsMenuProps> = ({
 }) => {
   const triggerIcon = icon ?? (label ? <Sparkle /> : undefined);
   const hasDescriptions = actions.some((action) => action.description);
+  const cancelItem: ActionMenuItem | undefined = cancelAction && {
+    label: cancelAction.label ?? 'Cancel',
+    onSelect: cancelAction.onSelect,
+    disabled: cancelAction.disabled,
+    disabledReason: cancelAction.disabledReason,
+    danger: true,
+  };
   const deleteItem: ActionMenuItem | undefined = deleteAction && {
     label: deleteAction.label ?? 'Delete',
     onSelect: deleteAction.onSelect,
@@ -75,8 +93,11 @@ export const ActionsMenu: FC<ActionsMenuProps> = ({
     disabledReason: deleteAction.disabledReason,
     danger: true,
   };
-  const items = deleteItem ? [...actions, deleteItem] : actions;
-  const showDeleteDivider = actions.length > 0 && !actions.at(-1)?.divider;
+  const dangerItems = [cancelItem, deleteItem].filter(
+    (item): item is ActionMenuItem => item !== undefined
+  );
+  const items = [...actions, ...dangerItems];
+  const showDangerDivider = actions.length > 0 && !actions.at(-1)?.divider;
 
   return (
     <DropdownRoot>
@@ -128,7 +149,7 @@ export const ActionsMenu: FC<ActionsMenuProps> = ({
 
           return (
             <React.Fragment key={`action-${key}`}>
-              {action === deleteItem && showDeleteDivider && <Divider />}
+              {action === dangerItems[0] && showDangerDivider && <Divider />}
               {disabledReason ? (
                 <Tooltip
                   slotContent={disabledReason}

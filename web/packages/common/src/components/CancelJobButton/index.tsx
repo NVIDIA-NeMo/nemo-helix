@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { CancelJobModal } from '@nemo/common/src/components/CancelJobModal';
+import { CancelConfirmationModal } from '@nemo/common/src/components/CancelConfirmationModal';
+import { CANCEL_JOB_DESCRIPTION } from '@nemo/common/src/components/CancelConfirmationModal/constants';
 import { CJobCancellableStatuses } from '@nemo/common/src/constants/query';
 import { useAnnounceCancellation } from '@nemo/common/src/hooks/useAnnounceCancellation';
 import { Close } from '@nemo/icons/icons';
@@ -82,11 +83,13 @@ export const CancelJobButton: FC<CancelJobButtonProps> = ({
           {isPending || isCancelling ? 'Cancelling...' : 'Cancel Job'}
         </Button>
       )}
-      <CancelJobModal
+      <CancelConfirmationModal
         open={isModalOpen}
-        jobName={jobName}
+        entity="job"
+        id={jobName}
+        description={CANCEL_JOB_DESCRIPTION}
         onClose={() => setIsModalOpen(false)}
-        onConfirm={async () => {
+        onCancel={async () => {
           await mutateAsync({ workspace, name: jobName });
         }}
       />

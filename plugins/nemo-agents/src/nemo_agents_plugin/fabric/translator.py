@@ -18,6 +18,7 @@ from nemo_agents_plugin.fabric.adapters import (
     adapter_accepts_models,
     resolve_adapter_id,
 )
+from nemo_agents_plugin.fabric.environment import PI_RUNTIME_ARTIFACTS
 from nemo_agents_plugin.fabric.gateway_credentials import (
     bind_platform_gateway_model_credential,
     platform_gateway_credential_env,
@@ -358,7 +359,7 @@ def _default_relay_runtime_artifacts(
         return
     if _adapter_id_for_harness(harness) != HARNESS_ADAPTER_IDS["pi"]:
         return
-    runtime_payload.setdefault("artifacts", "./artifacts/pi")
+    runtime_payload.setdefault("artifacts", PI_RUNTIME_ARTIFACTS)
 
 
 def _default_relay_extension_path(fabric_config: Any) -> None:

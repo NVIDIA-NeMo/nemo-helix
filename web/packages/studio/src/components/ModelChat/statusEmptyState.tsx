@@ -9,13 +9,17 @@ import { DeployModelCta } from '@studio/components/ModelChat/DeployModelCta';
 export function statusEmptyState(
   status: Exclude<ModelChatStatus, 'enabled'>,
   deployModelRef?: ResourceRef,
-  deployModelLabel?: string
+  deployModelLabel?: string,
+  reason?: string
 ): NonNullable<AssistantChatProps['emptyState']> {
   if (status === 'pending') {
     return {
       slotHeading: 'Model Deployment in Progress',
       slotSubheading: 'Check back in a few minutes to chat with this model.',
     };
+  }
+  if (reason) {
+    return { slotHeading: 'Chat Unavailable', slotSubheading: reason };
   }
   return {
     slotHeading: 'Chat Unavailable',

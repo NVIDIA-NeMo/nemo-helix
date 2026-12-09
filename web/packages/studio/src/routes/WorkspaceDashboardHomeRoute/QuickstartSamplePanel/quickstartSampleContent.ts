@@ -139,7 +139,12 @@ export const buildQuickstartSampleSteps = ({
             studio: {
               title: 'Inspect a trace',
               description: 'Inspect sample traces including misclassifications',
-              actions: [{ label: 'View Traces', href: getIntakeTracesRoute(workspace) }],
+              actions: [
+                {
+                  label: 'View Traces',
+                  href: getIntakeTracesRoute(workspace, { agentName: agent.name }),
+                },
+              ],
             },
             cli: {
               title: 'Inspect a trace',

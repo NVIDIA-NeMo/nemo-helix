@@ -15,3 +15,5 @@ networkPolicies:
       enabled: false
     modelPullers:
       enabled: true
+    modelAdapters:
+      enabled: false

@@ -307,8 +307,17 @@ nemo workspaces list
 Remove `platformConfig.auth.oidc.workload.kubernetes_token_review_enabled` from
 retained values, or `auth.oidc.workload.kubernetes_token_review_enabled` from
 standalone platform YAML. Both boolean values are temporarily accepted as
-deprecated input and ignored. TokenReview and its Helm RBAC follow the workload
-profile automatically; `false` no longer disables TokenReview.
+deprecated input and ignored.
+
+Helm grants the API ServiceAccount permission to read individual pods when the
+API and auth are enabled and Helm's rendered configuration contains a workload
+profile. The grant covers the release namespace and, when enabled, the builder
+namespace.
+
+Before upgrading, set up pod access in each workload namespace where you manage
+Kubernetes permissions outside the chart. In that namespace, create a `Role`
+that grants `get` on `pods` and a `RoleBinding` that grants the role to the API
+ServiceAccount in the release namespace. See the [example in Deployment Secrets](/documentation/access-control/deployment/deployment-secrets#kubernetes-workload-pod-access).
 
 Remove `platformConfig.models.huggingface_model_puller` from existing values
 before upgrading. The `models.huggingface_model_puller` configuration key was
@@ -339,6 +348,17 @@ helm upgrade "$NHX_HELM_RELEASE" "$NHX_HELM_CHART_REF" \
   --wait \
   --timeout 20m
 ```
+
+### Files volume ownership after upgrading
+
+Earlier chart versions ran the API as root. The chart now runs it as UID/GID 1000, and `fsGroup` does not re-own existing files on local-path or hostPath volumes, such as the default storage in kind. Files written by the old UID then stay unwritable and the Files API returns HTTP 500. If you see this after an upgrade, add the following to your values once, upgrade, and then remove it:
+
+```yaml
+api:
+  fixVolumeOwnership: true
+```
+
+This adds a root init container that runs `chown -R` on the files volume to the API pod's `runAsUser:runAsGroup`, using `core.storage.volumePermissionsImage`. It does not apply to S3 file storage.
 
 ## Uninstall the platform
 

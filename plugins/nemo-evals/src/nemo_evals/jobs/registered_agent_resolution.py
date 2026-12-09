@@ -48,6 +48,7 @@ from nemo_evals.jobs.agent_spec import (
     HarborRunnerTarget,
     RegisteredAgentSource,
     Target,
+    agent_files_source,
     registered_agent_config,
     registered_agent_config_needs_files,
     registered_agent_source,
@@ -315,8 +316,11 @@ async def resolve_registered_agent(
 
 
 def has_pending_files_snapshot(target: Target | None) -> bool:
-    """Whether resolution named a files snapshot for ``target`` and left taking it for later."""
-    source = registered_agent_source(target)
+    """Whether resolution named a files snapshot for ``target`` and left taking it for later.
+
+    A registered agent's Ethos files, or a built-in Harbor agent's skills.
+    """
+    source = agent_files_source(target)
     return source is not None and source.files is not None and source.fileset_id is None
 
 

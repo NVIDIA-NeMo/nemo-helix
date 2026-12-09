@@ -467,11 +467,15 @@ def _make_mock_client(*, provider_exists: bool = False, secret_exists: bool = Fa
     asserting on ``create_provider``/``upsert_provider``,
     ``get_secret``/``create_secret``/``update_secret`` and ``openai_post``.
     """
-    return SetupClients(
+    client = SetupClients(
         models=_make_mock_models_client(provider_exists=provider_exists),
         secrets=_make_mock_secrets_client(secret_exists=secret_exists),
         gateway=MagicMock(spec=InferenceGatewayClient),
     )
+    # Selection probes each candidate with a tool round trip, so the shared probe
+    # client answers both of its requests by default. Tests that care override the side effect.
+    _probe_post(client).return_value = _tool_probe_response()
+    return client
 
 
 def _create_body(client: Any) -> CreateModelProviderRequest:
@@ -2679,6 +2683,20 @@ class TestPickDefaultChatEntity:
 _PROBE_URL = "http://localhost:8080/apis/inference-gateway/v2/workspaces/default/openai/v1/chat/completions"
 
 
+class _ToolProbePayload:
+    """Gateway response that satisfies both tool-probe requests: a tool call, and the code in the reply."""
+
+    def data(self) -> object:
+        return {
+            "choices": [{"message": {"content": setup_commands._TOOL_PROBE_CODE, "tool_calls": [{"id": "call-1"}]}}]
+        }
+
+
+def _tool_probe_response() -> _ToolProbePayload:
+    """Return the response a model gives at either step of the tool round trip."""
+    return _ToolProbePayload()
+
+
 def _probe_error(status_code: int, text: str = "", body: object | None = None) -> NemoHTTPError:
     """Build the typed-client error the gateway raises for a non-2xx probe response."""
     return _http_error(status_code, text=text, body=body, url=_PROBE_URL)
@@ -2708,6 +2726,8 @@ def _client_answering(outcomes: dict[str, object]) -> Any:
     client = _make_mock_client()
 
     def post(*, trailing_uri: str, workspace: str, body: JsonBody) -> object:
+        if "tools" in body.root:
+            return _tool_probe_response()
         outcome = outcomes[str(body.root["model"])]
         if isinstance(outcome, Exception):
             raise outcome
@@ -2911,6 +2931,8 @@ class TestUsableModelPairSelection:
         _probe_post(client).side_effect = [
             _probe_error(404),
             MagicMock(),
+            _tool_probe_response(),
+            _tool_probe_response(),
         ]
 
         assert _select_usable_model_pair(client, "default", entity_ids) == ModelPair(
@@ -2926,6 +2948,8 @@ class TestUsableModelPairSelection:
         clock = {"now": 0.0}
 
         def post(*, trailing_uri: str, workspace: str, body: JsonBody) -> object:
+            if "tools" in body.root:
+                return _tool_probe_response()
             entity_id = str(body.root["model"])
             attempts[entity_id] += 1
             if entity_id == large:
@@ -3027,7 +3051,7 @@ class TestAutoModelPairSelection:
         ):
             _run_auto_mode(
                 cli_context,
-                MagicMock(),
+                _make_mock_client(),
                 "default",
                 "http://localhost:8080",
                 install_skills=False,
@@ -3037,7 +3061,7 @@ class TestAutoModelPairSelection:
 
     def test_discovered_default_is_scoped_to_auto_configured_provider(self):
         cli_context = MagicMock()
-        client = MagicMock()
+        client = _make_mock_client()
         with (
             patch.dict("os.environ", {}, clear=True),
             patch(f"{SETUP_MOD}._auto_setup", return_value="anthropic"),
@@ -3081,7 +3105,7 @@ class TestAutoModelPairSelection:
         ):
             _run_auto_mode(
                 cli_context,
-                MagicMock(),
+                _make_mock_client(),
                 "default",
                 "http://localhost:8080",
                 install_skills=False,
@@ -3111,7 +3135,7 @@ class TestAutoModelPairSelection:
         ):
             _run_auto_mode(
                 cli_context,
-                MagicMock(),
+                _make_mock_client(),
                 "default",
                 "http://localhost:8080",
                 install_skills=False,
@@ -3144,7 +3168,7 @@ class TestAutoModelPairSelection:
         ):
             _run_auto_mode(
                 cli_context,
-                MagicMock(),
+                _make_mock_client(),
                 "default",
                 "http://localhost:8080",
                 install_skills=False,
@@ -3167,7 +3191,7 @@ class TestAutoModelPairSelection:
         ):
             _run_auto_mode(
                 cli_context,
-                MagicMock(),
+                _make_mock_client(),
                 "default",
                 "http://localhost:8080",
                 install_skills=False,
@@ -3192,7 +3216,7 @@ class TestAutoModelPairSelection:
         ):
             _run_auto_mode(
                 cli_context,
-                MagicMock(),
+                _make_mock_client(),
                 "default",
                 "http://localhost:8080",
                 install_skills=False,
@@ -3245,7 +3269,7 @@ class TestAutoModelPairSelection:
         ):
             _run_auto_mode(
                 cli_context,
-                MagicMock(),
+                _make_mock_client(),
                 "default",
                 "http://localhost:8080",
                 install_skills=False,
@@ -3268,7 +3292,7 @@ class TestAutoModelPairSelection:
         ):
             _run_auto_mode(
                 cli_context,
-                MagicMock(),
+                _make_mock_client(),
                 "default",
                 "http://localhost:8080",
                 install_skills=False,

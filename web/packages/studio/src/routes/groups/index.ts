@@ -41,14 +41,14 @@ export {
   inferenceProviderRoutes,
   getInferenceProviderSideNavItems,
 } from '@studio/routes/groups/inferenceProviderRoutes';
-export { intakeRoutes, getIntakeSideNavItems } from '@studio/routes/groups/intakeRoutes';
+export { intakeRoutes } from '@studio/routes/groups/intakeRoutes';
 export { jobRoutes, getJobSideNavItems } from '@studio/routes/groups/jobRoutes';
 export { memberRoutes } from '@studio/routes/groups/memberRoutes';
 export {
   modelCompareRoutes,
   getModelCompareSideNavItems,
 } from '@studio/routes/groups/modelCompareRoutes';
-export { optimizerRoutes, getOptimizerSideNavItems } from '@studio/routes/groups/optimizerRoutes';
+export { optimizerRoutes } from '@studio/routes/groups/optimizerRoutes';
 export {
   safeSynthesizerRoutes,
   getSafeSynthesizerSideNavItems,

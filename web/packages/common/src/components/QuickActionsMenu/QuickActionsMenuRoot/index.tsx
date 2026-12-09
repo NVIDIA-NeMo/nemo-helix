@@ -4,6 +4,7 @@
 import {
   ActionsMenu,
   type ActionMenuItem,
+  type CancelAction,
   type DeleteAction,
 } from '@nemo/common/src/components/ActionsMenu';
 import { MoreVert } from '@nemo/icons/icons';
@@ -13,6 +14,7 @@ export type QuickActionItem = ActionMenuItem;
 
 interface QuickActionsMenuProps {
   actions: QuickActionItem[];
+  cancelAction?: CancelAction;
   deleteAction?: DeleteAction;
   ariaLabel?: string;
   disabled?: boolean;
@@ -23,12 +25,14 @@ interface QuickActionsMenuProps {
  */
 export const QuickActionsMenuRoot: FC<QuickActionsMenuProps> = ({
   actions,
+  cancelAction,
   deleteAction,
   ariaLabel = 'Open quick actions menu',
   disabled,
 }) => (
   <ActionsMenu
     actions={actions}
+    cancelAction={cancelAction}
     deleteAction={deleteAction}
     icon={<MoreVert />}
     ariaLabel={ariaLabel}

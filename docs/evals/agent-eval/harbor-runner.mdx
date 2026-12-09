@@ -636,6 +636,8 @@ completed
   (matching `KEY`, `SECRET`, `TOKEN` but not `TOKENS`, `PASSWORD`, `CREDENTIAL` or `AUTH`,
   case-insensitively, such as `TOKENIZERS_PARALLELISM`), since Harbor would mask them in `config.json` and scrub their values from every
   trial file.
+- **`mcp_servers`** and **`skills`** — MCP servers and agent skills the agent gets in every trial; see
+  [Give an agent MCP servers and skills](#give-an-agent-mcp-servers-and-skills).
 
 <Warning>
 
@@ -655,7 +657,9 @@ HarborRuntimeConfig  (on the platform, HarborRunnerTarget.source fills the three
         ├─ agent_import_path   → Harbor AgentConfig.import_path   (source.import_path; overrides agent_name)
         ├─ agent_model_name    → Harbor AgentConfig.model_name    (source.model; source.model_name for an imported agent)
         ├─ agent_kwargs        → Harbor AgentConfig.kwargs
-        └─ env_secrets/env_vars → Harbor AgentConfig.env ({NAME: "${<source var>}"} + literals)
+        ├─ env_secrets/env_vars → Harbor AgentConfig.env ({NAME: "${<source var>}"} + literals)
+        ├─ mcp_servers         → Harbor AgentConfig.mcp_servers   (source.mcp_servers)
+        └─ skills              → Harbor AgentConfig.skills        (the staged copy of source.skills)
                                        │
                                        ▼
                      Harbor AgentFactory constructs
@@ -735,6 +739,84 @@ above is an explicit reproducibility pin, not a platform-wide default.
 
 For a complete runnable example, see the
 [Harbor taskset evaluation notebook](https://github.com/NVIDIA-NeMo/nemo-helix/blob/main/plugins/nemo-evals/examples/harbor_taskset/harbor_taskset_e2e.ipynb).
+
+### Give an agent MCP servers and skills
+
+A task can declare MCP servers and a skills directory in its `task.toml`. A run can also give its
+agent both, for every task, without changing the tasks and without registering an agent:
+
+```python
+from nemo_evals.jobs.agent_spec import HarborBuiltinAgentSource, HarborModelName, HarborRunnerTarget
+
+target = HarborRunnerTarget(
+    source=HarborBuiltinAgentSource(
+        name="codex",
+        model=HarborModelName(name="gpt-5.6-luna"),
+        mcp_servers=[
+            {"name": "docs", "transport": "streamable-http", "url": "https://mcp.example.com/mcp"},
+            {"name": "files", "transport": "stdio", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/app"]},
+        ],
+        skills=[
+            {"skill": "my-workspace/code-review"},
+            {"skill": "my-workspace/triage"},
+        ],
+    ),
+)
+```
+
+As JSON, the same `source` is
+`{"name": "codex", "model": {"name": ...}, "mcp_servers": [...], "skills": [...]}`.
+Both fields belong to a built-in agent's `source`. A registered agent lists its MCP servers and skills
+in its own configuration, and an imported agent takes neither.
+
+- **`mcp_servers`** has the fields of a task's `[[environment.mcp_servers]]`: a `name`, a `transport`
+  (`sse`, the default, `streamable-http` or `stdio`), and a `url`, or for `stdio` a `command` with
+  `args`. The agent gets them on top of the servers its task declares; a server named like a task's
+  replaces it.
+  - A `stdio` server's command runs in the task container, so the task's image must have it.
+  - Harbor gives an MCP server no environment variables and no headers, so these servers carry no
+    secrets. An MCP server that needs a secret belongs to a registered agent.
+  - Don't put a secret in a `url` or in `args`: Harbor writes both to the job directory as they are.
+    Submit refuses only what it can recognize, a user and password in a URL and a value shaped like
+    an issued token (`nvapi-`, `sk-`, `hf_`, ...). Anything else passes, including a key in a query
+    parameter or after a flag.
+  - The agent reaches a `url` server from the task's container, so the server's host must be one the
+    container can reach. A task that restricts network access must allow the host itself. On
+    Kubernetes, the run's sandbox profile must allow it too; see
+    [how they combine](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles#network).
+  - Two agents take fewer servers than Harbor says, and submit refuses what they fail on. `vibe`
+    can't use `sse`, the default transport, so give its servers `streamable-http` or `stdio`.
+    `openhands` can't take a `name`, `url`, `command` or argument that holds a double quote, a
+    backslash or a control character.
+- **`skills`** lists the skills, each as `{"skill": "workspace/name"}`: a registered Skill. A Skill is
+  a named pointer to where a skill's files live, which for now is a folder of a FileSet that holds a
+  `SKILL.md`. A run names Skills only, never the files themselves.
+  - Create the FileSet with `nemo files filesets create review-skills`, then upload a local folder of
+    skills to it with `nemo files upload ./skills/ review-skills`.
+  - Register each skill with
+    `nemo agents skills create code-review --fileset review-skills --path code-review`. Without
+    `--path`, the skill is the whole FileSet. From Python, the same call is
+    `AgentsClient.from_client(client).create_skill(workspace=..., body=CreateSkillRequest(...))`.
+    `nemo agents skills list`, `get` and `delete` manage the Skills you have registered.
+  - A Skill can be registered before its files exist: registering one doesn't read its source.
+    Submit does, and refuses a run whose Skill points to a FileSet or a `SKILL.md` that isn't there
+    yet.
+  - The agent sees each skill under its Skill's name, so Skill names must be unique within a run.
+  - You need read access to each Skill and to the FileSet it points to.
+  - Submit copies each skill into an `agent-files-<id>` FileSet in the run's workspace, so changing a
+    Skill or its files later doesn't change a run that is queued or running. The run records, for each
+    skill, the `source` its Skill pointed to and a `digest`, a SHA-256 of the copied files.
+  - An evaluation job deletes its copy once it succeeds; a Kubernetes taskset run keeps it.
+  - Harbor copies the skills into each trial's container, where the agent finds them.
+  - A task that sets a relative `environment.skills_dir` can't take a run's skills, and submit
+    refuses the run. Make the path absolute or leave it unset.
+- The agent must support what it is given. Some agents support neither, for example `oracle`, `nop`
+  and `aider`, and some support MCP servers but not skills, for example `openhands`. Submit refuses
+  a run whose agent doesn't.
+
+In a standalone SDK run, set them on the config: `HarborRuntimeConfig(mcp_servers=[...], skills=[Path("./skills")])`.
+There `skills` is a list of local directories, each one skill or a folder of skills, and applies to
+whichever agent the config selects.
 
 ### Run a closed-book evaluation
 
@@ -989,6 +1071,8 @@ A Kubernetes run reuses installs the same way, through Builder:
 
 A task whose `[environment]` network is `no-network` or an allowlist gets no layer, and its trials install the agent during setup. A layer's install runs in a Builder build, which can reach more of the network than that task's setup can.
 
+A layer is built for its task image's platform. A prebuilt image published for one platform only gets a layer for that platform: an amd64-only image on Apple-silicon nodes gets an amd64 layer, which runs under emulation as the image's trials do.
+
 A layer expires after the `timeout_seconds` of the run that started it. A later run then builds a new one, from a Builder build no older than its own `timeout_seconds`.
 
 To turn Kubernetes layers off, set `evals.runs.harbor.agent_layers: false`.
@@ -1035,6 +1119,9 @@ The SDK stores the cache stamp in `jobs_dir/<job_name>/.nemo-eval-harbor-cache.j
 - **`options`** — SHA-256 of result-affecting `HarborRuntimeConfig` fields, including `agent_kwargs`;
   must match exactly.
 - **`agent`** — digest of `agent_dir` contents, or `"<none>"` when unset; must match exactly.
+- **`mcp_servers`** and **`skills`** — digest of the MCP servers as given, and of the `skills`
+  directories' contents, or `"<none>"` when unset; each must match exactly. A stamp written before
+  these fields existed matches a run that sets neither.
 - **`tasks`** — every requested task digest must match; extra cached tasks are ignored. Cached A, B, C
   can serve A, but cached A cannot serve A and B.
 - **Scoring and scheduling settings** — `reward_key`, selected metrics, `quiet`, and

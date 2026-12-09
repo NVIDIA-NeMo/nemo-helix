@@ -97,8 +97,8 @@ ENV PATH="/app/.venv/bin:$PATH" \
 
 # A missing dependency fails the build rather than a job.
 FROM runtime AS smoke-test
-RUN nhx-build --help 2>&1 | grep -q 'fetch|supervise|push' \
-    && python -c 'import nemo_builder_plugin.run.fetch, nemo_builder_plugin.run.supervise, nemo_builder_plugin.run.push' \
+RUN nhx-build --help 2>&1 | grep -q 'fetch|supervise|push|remote-gke' \
+    && python -c 'import nemo_builder_plugin.run.fetch, nemo_builder_plugin.run.supervise, nemo_builder_plugin.run.push, nemo_builder_plugin.run.gke' \
     && crane version
 
 FROM runtime

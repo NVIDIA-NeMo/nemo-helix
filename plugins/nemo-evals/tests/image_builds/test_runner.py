@@ -25,14 +25,14 @@ from nemo_evals.image_builds.models import (
     BuildImage,
     ImageBuildRequest,
     TaskImageBuildEntity,
-    build_entity_name,
     build_job_name,
 )
 from nemo_evals.image_builds.runner import TaskImageBuildSpec, read_task_archive, run_task_image_build
+from nemo_evals.image_builds.runtime import RuntimeBuildRecords
 from nemo_evals.image_builds.service import BuildJob, ImageBuildService
 from nemo_evals.jobs.task_image_build import is_job_for, task_image_build_job_request
 from nemo_evals.revisions import apply_tag, get_revision, publish_revision
-from nemo_helix_plugin.client.errors import PermissionDeniedError
+from nemo_helix_plugin.client.errors import ConflictError, PermissionDeniedError
 from nemo_helix_plugin.jobs.types import CreateHelixJobRequest
 
 Outcome = Literal["ready", "failed"]
@@ -74,11 +74,14 @@ def _submitted(name: str, revision: int) -> SubmitBuildResponse:
 
 
 class _Jobs:
-    async def create(self, request: CreateHelixJobRequest) -> None:
-        pass
+    async def create(self, request: CreateHelixJobRequest) -> str:
+        return f"id-{request.name}"
 
     async def get(self, name: str) -> BuildJob | None:
         return None
+
+    async def cancel(self, job_id: str) -> None:
+        pass
 
 
 class _Builder:
@@ -184,12 +187,6 @@ async def _start(
     return TaskImageBuildSpec(workspace="default", task="sort-task", revision_digest=digest, attempt=1)
 
 
-async def _stored_build(entity_store, spec: TaskImageBuildSpec) -> TaskImageBuildEntity:
-    head = await entity_store.get(TaskEntity, name="sort-task", workspace="default")
-    name = build_entity_name(spec.revision_digest, 1)
-    return await entity_store.get(TaskImageBuildEntity, name=name, workspace="default", parent=head.id)
-
-
 async def _stored_task_definition(entity_store, spec: TaskImageBuildSpec) -> HarborTaskDefinition:
     head = await entity_store.get(TaskEntity, name="sort-task", workspace="default")
     revision = await get_revision(entity_store, TaskRevisionEntity, head, spec.revision_digest)
@@ -197,17 +194,140 @@ async def _stored_task_definition(entity_store, spec: TaskImageBuildSpec) -> Har
     return revision.spec
 
 
-async def _run(entity_store, spec: TaskImageBuildSpec, builder: _Builder, **kwargs) -> TaskImageBuildEntity:
+async def _run(
+    job_runtime, spec: TaskImageBuildSpec, builder: _Builder, *, sleep=_no_sleep, **kwargs
+) -> TaskImageBuildEntity:
+    """Run the build as its Job does: its record read and written through the job-runtime routes."""
     return await run_task_image_build(
-        spec, entities=entity_store, files=Mock(), builder=builder, sleep=_no_sleep, **kwargs
+        RuntimeBuildRecords(job_runtime.client, spec), files=Mock(), builder=builder, sleep=sleep, **kwargs
     )
 
 
-async def test_main_and_verifier_built_makes_the_build_ready(entity_store, store_task, archive) -> None:
+@pytest.mark.parametrize("binding", ["ready", "delayed", "missing", "replacement"])
+async def test_worker_requires_its_trusted_job_binding(job_runtime, entity_store, store_task, stored, binding) -> None:
+    spec = await _start(entity_store, store_task, config={})
+    build = await stored(spec)
+    job_uid = build.job_id
+    assert job_uid
+    if binding in {"delayed", "missing"}:
+        build.job_id = None
+        await entity_store.update(build)
+    builder = _Builder({})
+    elapsed = 0
+
+    async def sleep(seconds: float) -> None:
+        nonlocal elapsed
+        elapsed += seconds
+        if binding == "delayed":
+            current = await stored(spec)
+            current.job_id = job_uid
+            await entity_store.update(current)
+
+    async def run() -> TaskImageBuildEntity:
+        return await _run(
+            job_runtime,
+            spec,
+            builder,
+            job_uid="replacement-id" if binding == "replacement" else job_uid,
+            sleep=sleep,
+            clock=lambda: elapsed,
+        )
+
+    if binding in {"missing", "replacement"}:
+        with pytest.raises(TimeoutError if binding == "missing" else PermissionError):
+            await run()
+        assert builder.submits == []
+        assert (await stored(spec)).status == "pending"
+    else:
+        await run()
+        assert elapsed == (1 if binding == "delayed" else 0)
+
+
+class _RefusingRecords:
+    """Records whose loads raise what ``refuse`` returns for the load's number, else read through."""
+
+    def __init__(self, records: RuntimeBuildRecords, refuse) -> None:
+        self._records = records
+        self._refuse = refuse
+        self.loads = 0
+
+    @property
+    def acknowledged(self) -> TaskImageBuildEntity:
+        return self._records.acknowledged
+
+    async def load(self):
+        self.loads += 1
+        if (error := self._refuse(self.loads)) is not None:
+            raise error
+        return await self._records.load()
+
+    async def save(self, build: TaskImageBuildEntity) -> TaskImageBuildEntity:
+        return await self._records.save(build)
+
+    async def resend_unconfirmed(self) -> None:
+        await self._records.resend_unconfirmed()
+
+
+@pytest.mark.parametrize("response", ["pending-then-bound", "pending-timeout", "unrelated-conflict", "forbidden"])
+async def test_worker_retries_only_binding_pending_reads(
+    job_runtime, entity_store, store_task, archive, stored, response
+) -> None:
+    spec = await _start(entity_store, store_task, config={})
+    bound = await stored(spec)
+    assert bound.job_id is not None
+    elapsed = 0
+    builder = _Builder({"sort-task/environment": "ready"})
+
+    def refuse(load: int) -> Exception | None:
+        if response == "forbidden":
+            return PermissionDeniedError(httpx.Response(403))
+        if response != "pending-then-bound" or load == 1:
+            code = "other_conflict" if response == "unrelated-conflict" else "task_image_build_binding_pending"
+            return ConflictError(httpx.Response(409, json={"detail": {"code": code}}))
+        return None
+
+    async def sleep(seconds: float) -> None:
+        nonlocal elapsed
+        elapsed += seconds
+
+    records = _RefusingRecords(RuntimeBuildRecords(job_runtime.client, spec), refuse)
+
+    async def run() -> TaskImageBuildEntity:
+        return await run_task_image_build(
+            records,
+            files=Mock(),
+            builder=builder,
+            job_uid=bound.job_id,
+            sleep=sleep,
+            clock=lambda: elapsed,
+            poll_interval=0,
+        )
+
+    if response == "pending-then-bound":
+        result = await run()
+        assert result.status == "ready"
+        assert records.loads == 2 and elapsed == 1
+    else:
+        expected = {
+            "pending-timeout": TimeoutError,
+            "unrelated-conflict": ConflictError,
+            "forbidden": PermissionDeniedError,
+        }
+        with pytest.raises(expected[response]):
+            await run()
+        assert builder.submits == []
+        assert (await stored(spec)).status == "pending"
+        if response != "pending-timeout":
+            assert records.loads == 1 and elapsed == 0
+
+
+async def test_main_and_verifier_built_makes_the_build_ready(
+    job_runtime, entity_store, store_task, archive, stored
+) -> None:
     spec = await _start(entity_store, store_task, config=_SEPARATE_VERIFIER)
     builder = _Builder({"sort-task/environment": "ready", "sort-task/tests": "ready"})
 
-    build = await _run(entity_store, spec, builder)
+    build = await _run(job_runtime, spec, builder)
 
     assert build.status == "ready"
     assert build.error is None
@@ -215,25 +335,25 @@ async def test_main_and_verifier_built_makes_the_build_ready(entity_store, store
     assert all(image.image_ref and image.builder_image and image.build_job for image in build.images)
     # How each image starts comes with it, so the task Job can restore its ENTRYPOINT.
     assert all(image.runtime_config == RUNTIME_CONFIG for image in build.images)
-    assert await _stored_build(entity_store, spec) == build
+    assert await stored(spec) == build
 
 
-async def test_one_failed_image_fails_the_build_with_its_reason(entity_store, store_task, archive) -> None:
+async def test_one_failed_image_fails_the_build_with_its_reason(job_runtime, entity_store, store_task, archive) -> None:
     spec = await _start(entity_store, store_task, config=_SEPARATE_VERIFIER)
     builder = _Builder({"sort-task/environment": "ready", "sort-task/tests": "failed"})
 
-    build = await _run(entity_store, spec, builder)
+    build = await _run(job_runtime, spec, builder)
 
     assert build.status == "failed"
     assert build.error == "verifier: kaniko exited 1"
 
 
-async def test_a_prebuilt_image_is_copied_alongside_built_ones(entity_store, store_task, archive) -> None:
+async def test_a_prebuilt_image_is_copied_alongside_built_ones(job_runtime, entity_store, store_task, archive) -> None:
     config = {"environment": {"docker_image": "ghcr.io/org/sort:1"}, "verifier": {"environment": {"cpus": 1}}}
     spec = await _start(entity_store, store_task, config=config)
     builder = _Builder({"ghcr.io/org/sort:1": "ready", "sort-task/tests": "ready"})
 
-    build = await _run(entity_store, spec, builder)
+    build = await _run(job_runtime, spec, builder)
 
     assert build.status == "ready"
     assert builder.submits[0] == ImageSource(image="ghcr.io/org/sort:1")
@@ -242,17 +362,21 @@ async def test_a_prebuilt_image_is_copied_alongside_built_ones(entity_store, sto
     assert main.builder_image is not None and main.builder_image.startswith("harbor-img-")
 
 
-async def test_a_copy_is_submitted_by_its_fully_qualified_reference(entity_store, store_task, archive) -> None:
+async def test_a_copy_is_submitted_by_its_fully_qualified_reference(
+    job_runtime, entity_store, store_task, archive
+) -> None:
     """Two spellings of one image share a Builder name, so they must send the same request."""
     spec = await _start(entity_store, store_task, config={"environment": {"docker_image": "ubuntu:24.04"}})
     builder = _Builder({"docker.io/library/ubuntu:24.04": "ready"})
 
-    await _run(entity_store, spec, builder)
+    await _run(job_runtime, spec, builder)
 
     assert builder.submits == [ImageSource(image="docker.io/library/ubuntu:24.04")]
 
 
-async def test_an_image_whose_builder_job_ended_without_it_fails(entity_store, store_task, archive) -> None:
+async def test_an_image_whose_builder_job_ended_without_it_fails(
+    job_runtime, entity_store, store_task, archive
+) -> None:
     """Builder leaves a failed build's image pending, so its ended job is what says it won't finish."""
     spec = await _start(entity_store, store_task, config={})
 
@@ -261,34 +385,36 @@ async def test_an_image_whose_builder_job_ended_without_it_fails(entity_store, s
             return None if name not in self.images else _container_image(name)
 
     ticks = iter(range(0, 10_000, 100))
-    build = await _run(entity_store, spec, _Abandoned({}, job="error"), timeout=250, clock=lambda: next(ticks))
+    build = await _run(job_runtime, spec, _Abandoned({}, job="error"), timeout=250, clock=lambda: next(ticks))
 
     assert build.status == "failed"
     assert build.error is not None and build.error.startswith("main: Builder job builder-harbor-env-")
     assert build.error.endswith("ended (error) without the image")
 
 
-async def test_an_unbuildable_task_fails_with_the_plan_error(entity_store, store_task, monkeypatch) -> None:
+async def test_an_unbuildable_task_fails_with_the_plan_error(
+    job_runtime, entity_store, store_task, monkeypatch
+) -> None:
     _serve_archive(monkeypatch, {"environment/Dockerfile": b"FROM python:3.12\n"})
     spec = await _start(entity_store, store_task, config=_SEPARATE_VERIFIER)
 
-    build = await _run(entity_store, spec, _Builder({}))
+    build = await _run(job_runtime, spec, _Builder({}))
 
     assert build.status == "failed"
     assert build.error is not None and build.error.startswith("verifier_dockerfile_missing")
 
 
-async def test_builder_refusing_a_build_fails_the_image(entity_store, store_task, archive) -> None:
+async def test_builder_refusing_a_build_fails_the_image(job_runtime, entity_store, store_task, archive) -> None:
     spec = await _start(entity_store, store_task, config={})
 
-    build = await _run(entity_store, spec, _Builder({}, refuse=True))
+    build = await _run(job_runtime, spec, _Builder({}, refuse=True))
 
     assert build.status == "failed"
     assert build.error is not None and "not allowed to build" in build.error
 
 
 async def test_an_unexpected_error_fails_the_build_instead_of_leaving_it_running(
-    entity_store, store_task, monkeypatch
+    job_runtime, entity_store, store_task, monkeypatch, stored
 ) -> None:
     spec = await _start(entity_store, store_task, config={})
 
@@ -297,14 +423,14 @@ async def test_an_unexpected_error_fails_the_build_instead_of_leaving_it_running
 
     monkeypatch.setattr("nemo_evals.image_builds.runner.download_verified_async", corrupt)
 
-    build = await _run(entity_store, spec, _Builder({}))
+    build = await _run(job_runtime, spec, _Builder({}))
 
     assert build.status == "failed"
     assert build.error == "task-builder error: Downloaded object checksum mismatch"
-    assert (await _stored_build(entity_store, spec)).status == "failed"
+    assert (await stored(spec)).status == "failed"
 
 
-async def test_a_build_that_never_finishes_times_out(entity_store, store_task, archive) -> None:
+async def test_a_build_that_never_finishes_times_out(job_runtime, entity_store, store_task, archive) -> None:
     spec = await _start(entity_store, store_task, config={})
 
     class _Stuck(_Builder):
@@ -312,18 +438,18 @@ async def test_a_build_that_never_finishes_times_out(entity_store, store_task, a
             return None if name not in self.images else _container_image(name)
 
     ticks = iter(range(0, 10_000, 100))
-    build = await _run(entity_store, spec, _Stuck({}), timeout=250, clock=lambda: next(ticks))
+    build = await _run(job_runtime, spec, _Stuck({}), timeout=250, clock=lambda: next(ticks))
 
     assert build.status == "failed"
     assert build.error == "main: no result from Builder within 250 seconds"
 
 
-async def test_a_finished_build_is_left_alone(entity_store, store_task, archive) -> None:
+async def test_a_finished_build_is_left_alone(job_runtime, entity_store, store_task, archive) -> None:
     spec = await _start(entity_store, store_task, config={})
-    first = await _run(entity_store, spec, _Builder({"sort-task/environment": "ready"}))
+    first = await _run(job_runtime, spec, _Builder({"sort-task/environment": "ready"}))
     builder = _Builder({"sort-task/environment": "failed"})
 
-    again = await _run(entity_store, spec, builder)
+    again = await _run(job_runtime, spec, builder)
 
     assert again == first
     assert builder.submits == []
@@ -333,12 +459,17 @@ class _RecordingJobs(_Jobs):
     def __init__(self) -> None:
         self.created: list[CreateHelixJobRequest] = []
 
-    async def create(self, request: CreateHelixJobRequest) -> None:
+    async def create(self, request: CreateHelixJobRequest) -> str:
         self.created.append(request)
+        return f"id-{request.name}"
 
     async def get(self, name: str) -> BuildJob | None:
         return next(
-            (BuildJob(status="active", custom_fields=job.custom_fields) for job in self.created if job.name == name),
+            (
+                BuildJob(id=f"id-{name}", status="active", custom_fields=job.custom_fields)
+                for job in self.created
+                if job.name == name
+            ),
             None,
         )
 
@@ -351,7 +482,7 @@ async def _republish(entity_store, harbor_digest: str) -> None:
     await publish_revision(entity_store, entity_store, head, TaskRevisionEntity)
 
 
-async def test_revisions_with_the_same_contents_share_one_build(entity_store, store_task, archive) -> None:
+async def test_revisions_with_the_same_contents_share_one_build(job_runtime, entity_store, store_task, archive) -> None:
     """Publishing A, B, then A again makes revisions 1, 2 and 3; 1 and 3 hold the same contents, so the same images."""
     digest = await store_task(config={})
     head = await entity_store.get(TaskEntity, name="sort-task", workspace="default")
@@ -369,7 +500,7 @@ async def test_revisions_with_the_same_contents_share_one_build(entity_store, st
     job = jobs.created[0]
 
     build = await _run(
-        entity_store, TaskImageBuildSpec.model_validate(job.spec), _Builder({"sort-task/environment": "ready"})
+        job_runtime, TaskImageBuildSpec.model_validate(job.spec), _Builder({"sort-task/environment": "ready"})
     )
 
     assert build.status == "ready"
@@ -386,7 +517,7 @@ def test_job_fails_when_the_build_fails(monkeypatch, status: str, job_status: st
     from nemo_evals.jobs.task_image_build import TaskImageBuildJob
     from nemo_helix_plugin.client.client import AsyncNemoClient
 
-    async def run(spec, **clients):
+    async def run(records, **clients):
         return Mock(status=status)
 
     monkeypatch.setattr("nemo_evals.jobs.task_image_build.run_task_image_build", run)
@@ -410,7 +541,7 @@ def test_a_job_left_by_a_build_kept_under_its_revision_is_never_adopted() -> Non
 
     assert build_job_name("default/sort-task", digest, 1) != old_name
     assert not is_job_for({"task_image_build": f"default/sort-task#{digest}/1"}, spec)
-    assert is_job_for(task_image_build_job_request(spec, name="any").custom_fields, spec)
+    assert is_job_for(task_image_build_job_request(spec, name="any", record_id="build-1").custom_fields, spec)
 
 
 @pytest.fixture
@@ -425,45 +556,47 @@ def pinned_archive(monkeypatch) -> None:
     )
 
 
-async def test_the_requested_platform_builds_every_image(entity_store, store_task, archive) -> None:
+async def test_the_requested_platform_builds_every_image(job_runtime, entity_store, store_task, archive) -> None:
     spec = await _start(entity_store, store_task, config=_SEPARATE_VERIFIER, platform="linux/arm64")
     builder = _Builder({"sort-task/environment": "ready", "sort-task/tests": "ready"})
 
-    build = await _run(entity_store, spec, builder)
+    build = await _run(job_runtime, spec, builder)
 
     assert build.status == "ready"
     assert [image.platform for image in build.images] == ["linux/arm64", "linux/arm64"]
     assert list(builder.platforms.values()) == ["linux/arm64", "linux/arm64"]
 
 
-async def test_without_a_platform_builder_builds_for_its_default(entity_store, store_task, archive) -> None:
+async def test_without_a_platform_builder_builds_for_its_default(
+    job_runtime, entity_store, store_task, archive
+) -> None:
     """A build for the deployment's default platform is named by its context's contents and Dockerfile alone."""
     spec = await _start(entity_store, store_task, config=_SEPARATE_VERIFIER)
     builder = _Builder({"sort-task/environment": "ready", "sort-task/tests": "ready"})
 
-    build = await _run(entity_store, spec, builder)
+    build = await _run(job_runtime, spec, builder)
 
     assert builder.platforms == {
         builder_name(context_digest=image.context_digest or "", dockerfile="Dockerfile"): None for image in build.images
     }
 
 
-async def test_a_dockerfile_pinned_platform_is_built_for(entity_store, store_task, pinned_archive) -> None:
+async def test_a_dockerfile_pinned_platform_is_built_for(job_runtime, entity_store, store_task, pinned_archive) -> None:
     spec = await _start(entity_store, store_task, config=_SEPARATE_VERIFIER)
     builder = _Builder({"sort-task/environment": "ready", "sort-task/tests": "ready"})
 
-    build = await _run(entity_store, spec, builder)
+    build = await _run(job_runtime, spec, builder)
 
     assert [(image.type, image.platform) for image in build.images] == [("main", "linux/amd64"), ("verifier", None)]
 
 
 async def test_a_request_for_another_platform_than_the_task_pins_fails(
-    entity_store, store_task, pinned_archive
+    job_runtime, entity_store, store_task, pinned_archive
 ) -> None:
     spec = await _start(entity_store, store_task, config=_SEPARATE_VERIFIER, platform="linux/arm64")
     builder = _Builder({"sort-task/environment": "ready", "sort-task/tests": "ready"})
 
-    build = await _run(entity_store, spec, builder)
+    build = await _run(job_runtime, spec, builder)
 
     assert build.status == "failed"
     assert build.error is not None and build.error.startswith("platform_conflict: main is pinned to linux/amd64")
@@ -525,25 +658,27 @@ async def test_a_rebuild_takes_each_role_to_its_own_build_of_one_context() -> No
     assert builder.helpers == {f"{name}-2"}
 
 
-async def test_a_prebuilt_image_published_for_one_platform_is_copied_for_it(entity_store, store_task, archive) -> None:
+async def test_a_prebuilt_image_published_for_one_platform_is_copied_for_it(
+    job_runtime, entity_store, store_task, archive
+) -> None:
     spec = await _start(entity_store, store_task, config={"environment": {"docker_image": "ubuntu:24.04"}})
     reference = "docker.io/library/ubuntu:24.04"
     builder = _Builder({reference: "ready"}, published={reference: ["linux/arm64", "unknown/unknown"]})
 
-    build = await _run(entity_store, spec, builder)
+    build = await _run(job_runtime, spec, builder)
 
     assert build.images[0].platform == "linux/arm64"
     assert builder.platforms == {copy_builder_name(reference, "linux/arm64"): "linux/arm64"}
 
 
 async def test_a_prebuilt_image_published_for_several_platforms_follows_the_default(
-    entity_store, store_task, archive
+    job_runtime, entity_store, store_task, archive
 ) -> None:
     spec = await _start(entity_store, store_task, config={"environment": {"docker_image": "ubuntu:24.04"}})
     reference = "docker.io/library/ubuntu:24.04"
     builder = _Builder({reference: "ready"}, published={reference: ["linux/amd64", "linux/arm64"]})
 
-    await _run(entity_store, spec, builder)
+    await _run(job_runtime, spec, builder)
 
     assert builder.platforms == {copy_builder_name(reference): None}
 
@@ -567,12 +702,12 @@ def test_build_recorded_with_role_still_loads() -> None:
     assert "role" not in image.model_dump()
 
 
-async def _build_named(entity_store, store_task, name: str, builder: _Builder) -> TaskImageBuildEntity:
+async def _build_named(job_runtime, entity_store, store_task, name: str, builder: _Builder) -> TaskImageBuildEntity:
     """Store task ``name`` and run its first image build over the archive being served."""
     digest = await store_task(name)
     await ImageBuildService(entity_store, _Jobs(), _allow).request_build("default", name, digest, ImageBuildRequest())
     spec = TaskImageBuildSpec(workspace="default", task=name, revision_digest=digest, attempt=1)
-    return await _run(entity_store, spec, builder)
+    return await _run(job_runtime, spec, builder)
 
 
 def _two_tasks_archive(instruction: bytes, dockerfile: bytes = b"FROM python:3.12\n") -> dict[str, bytes]:
@@ -580,15 +715,15 @@ def _two_tasks_archive(instruction: bytes, dockerfile: bytes = b"FROM python:3.1
 
 
 async def test_a_task_whose_context_holds_the_same_files_uses_the_existing_build(
-    entity_store, store_task, monkeypatch
+    job_runtime, entity_store, store_task, monkeypatch
 ) -> None:
     """Tasks that differ only outside their build context share one Builder build."""
     builder = _Builder({"sort-task/environment": "ready"})
     _serve_archive(monkeypatch, _two_tasks_archive(b"Sort the list.\n"))
-    first = await _build_named(entity_store, store_task, "sort-a", builder)
+    first = await _build_named(job_runtime, entity_store, store_task, "sort-a", builder)
 
     _serve_archive(monkeypatch, _two_tasks_archive(b"Sort the list in reverse.\n"))
-    second = await _build_named(entity_store, store_task, "sort-b", builder)
+    second = await _build_named(job_runtime, entity_store, store_task, "sort-b", builder)
 
     assert len(builder.submits) == 1
     assert first.status == second.status == "ready"
@@ -596,39 +731,134 @@ async def test_a_task_whose_context_holds_the_same_files_uses_the_existing_build
     assert first.images[0].builder_image == second.images[0].builder_image
 
 
-async def test_a_rebuild_takes_a_ready_build_to_builder_again(entity_store, store_task, archive) -> None:
+async def test_a_rebuild_takes_a_ready_build_to_builder_again(job_runtime, entity_store, store_task, archive) -> None:
     """A ready build may be for the default platform before it changed; only Builder knows the default now."""
     spec = await _start(entity_store, store_task, config=_SEPARATE_VERIFIER)
     builder = _Builder({"sort-task/environment": "ready", "sort-task/tests": "ready"})
-    await _run(entity_store, spec, builder)
+    await _run(job_runtime, spec, builder)
     service = ImageBuildService(entity_store, _Jobs(), _allow)
     await service.request_build("default", "sort-task", spec.revision_digest, ImageBuildRequest(rebuild=True))
 
-    rebuilt = await _run(entity_store, spec.model_copy(update={"attempt": 2}), builder)
+    rebuilt = await _run(job_runtime, spec.model_copy(update={"attempt": 2}), builder)
 
     assert rebuilt.status == "ready" and len(builder.submits) == 4
 
 
-async def test_a_context_with_different_files_gets_its_own_build(entity_store, store_task, monkeypatch) -> None:
+async def test_a_context_with_different_files_gets_its_own_build(
+    job_runtime, entity_store, store_task, monkeypatch
+) -> None:
     builder = _Builder({"sort-task/environment": "ready"})
     _serve_archive(monkeypatch, _two_tasks_archive(b"Sort.\n"))
-    first = await _build_named(entity_store, store_task, "sort-a", builder)
+    first = await _build_named(job_runtime, entity_store, store_task, "sort-a", builder)
 
     _serve_archive(monkeypatch, _two_tasks_archive(b"Sort.\n", dockerfile=b"FROM python:3.13\n"))
-    second = await _build_named(entity_store, store_task, "sort-b", builder)
+    second = await _build_named(job_runtime, entity_store, store_task, "sort-b", builder)
 
     assert len(builder.submits) == 2
     assert first.images[0].context_digest != second.images[0].context_digest
 
 
-async def test_main_and_verifier_with_identical_contexts_share_one_build(entity_store, store_task, monkeypatch) -> None:
+async def test_main_and_verifier_with_identical_contexts_share_one_build(
+    job_runtime, entity_store, store_task, monkeypatch
+) -> None:
     _serve_archive(
         monkeypatch, {"environment/Dockerfile": b"FROM python:3.12\n", "tests/Dockerfile": b"FROM python:3.12\n"}
     )
     builder = _Builder({"sort-task/environment": "ready", "sort-task/tests": "ready"})
 
-    build = await _run(entity_store, await _start(entity_store, store_task, config=_SEPARATE_VERIFIER), builder)
+    build = await _run(job_runtime, await _start(entity_store, store_task, config=_SEPARATE_VERIFIER), builder)
 
     assert build.status == "ready"
     assert len(builder.submits) == 1
     assert build.images[0].image_ref == build.images[1].image_ref
+
+
+# --- another writer: write-safety rules --------------------------------------------------------------------------
+
+
+async def test_a_build_ended_by_another_writer_keeps_that_ending(
+    job_runtime, entity_store, store_task, archive, stored, another_writer
+):
+    """Evals fails an abandoned build while its Job still runs: the Job's ready write is refused, and it stops."""
+    spec = await _start(entity_store, store_task, config={})
+    ending = another_writer(spec, status="failed", error="task-builder job ended without a result")
+
+    build = await _run(job_runtime, spec, _Builder({"sort-task/environment": "ready"}), sleep=ending)
+
+    # The last state the server stored for the Job: never `ready`, so the Job doesn't report `completed`.
+    assert build.status == "running"
+    record = await stored(spec)
+    assert (record.status, record.error) == ("failed", "task-builder job ended without a result")
+    assert job_runtime.puts == 2  # running, then the refused ready write; no failure write after it
+
+
+async def test_a_late_write_cannot_undo_a_newer_one(
+    job_runtime, entity_store, store_task, archive, stored, another_writer
+) -> None:
+    spec = await _start(entity_store, store_task, config={})
+    newer = another_writer(spec, error="newer")
+
+    build = await _run(job_runtime, spec, _Builder({"sort-task/environment": "ready"}), sleep=newer)
+
+    assert build.status == "running"
+    record = await stored(spec)
+    assert (record.status, record.error) == ("running", "newer")
+
+
+async def test_a_worker_that_loses_the_race_stops_without_failing_the_build(
+    job_runtime, entity_store, store_task, archive, stored, another_writer
+) -> None:
+    """An error after another writer changed the record: the failure write is refused too, and nothing follows it."""
+    spec = await _start(entity_store, store_task, config={})
+    newer = another_writer(spec, then_raise=ValueError("Builder answered nonsense"), error="newer")
+
+    build = await _run(job_runtime, spec, _Builder({"sort-task/environment": "ready"}), sleep=newer)
+
+    assert build.status == "running"
+    record = await stored(spec)
+    assert (record.status, record.error) == ("running", "newer")
+    assert job_runtime.puts == 2  # running, then the refused failure write
+
+
+async def test_a_ready_write_whose_response_was_lost_keeps_the_build_ready(
+    job_runtime, entity_store, store_task, archive, stored
+) -> None:
+    """The ready write commits but its response is lost: the Job sends it again and reports the stored ending."""
+    spec = await _start(entity_store, store_task, config={})
+    job_runtime.lost_responses = {3}
+
+    build = await _run(job_runtime, spec, _Builder({"sort-task/environment": "ready"}))
+
+    assert build.status == "ready"
+    assert (await stored(spec)).status == "ready"
+    # running, the images' progress, the ready write whose response was lost, then the same write again
+    assert job_runtime.puts == 4
+
+
+async def test_a_progress_write_whose_response_was_lost_is_settled_before_the_failure(
+    job_runtime, entity_store, store_task, archive, stored
+) -> None:
+    """The running write commits but its response is lost: the failure is written after it, not refused by it."""
+    spec = await _start(entity_store, store_task, config={})
+    job_runtime.lost_responses = {1}
+
+    build = await _run(job_runtime, spec, _Builder({"sort-task/environment": "ready"}))
+
+    assert build.status == "failed"
+    assert (build.error or "").startswith("task-builder error: ")
+    assert (await stored(spec)).status == "failed"
+    assert job_runtime.puts == 3  # the running write, the same write again, then the failure
+
+
+async def test_an_error_while_polling_fails_the_build_the_worker_still_owns(
+    job_runtime, entity_store, store_task, archive, stored
+) -> None:
+    spec = await _start(entity_store, store_task, config={})
+
+    async def broken(seconds: float) -> None:
+        raise ValueError("boom")
+
+    build = await _run(job_runtime, spec, _Builder({"sort-task/environment": "ready"}), sleep=broken)
+
+    assert (build.status, build.error) == ("failed", "task-builder error: boom")
+    assert (await stored(spec)).status == "failed"

@@ -42,9 +42,7 @@ const rejectDeepSharedImports = (): Plugin => ({
   },
 });
 
-// Prepended to the built bundle so the emitted artifact keeps an SPDX header —
-// minification strips source comments, and CI's copyright-header check
-// (script/copyright_fixer.py) requires the header literally in the file.
+// Minification strips source comments, so the shipped bundle needs its SPDX header re-added.
 const LICENSE_BANNER =
   "// SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.\n" +
   "// SPDX-License-Identifier: Apache-2.0";

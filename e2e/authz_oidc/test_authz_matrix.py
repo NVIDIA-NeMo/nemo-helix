@@ -23,6 +23,8 @@ _DEFECT_OVERRIDES: dict[str, dict] = {
     "wrong-audience": {"audience": "some-other-audience"},
     "unknown-key": {"kid": KID_ROGUE},
     "unsigned": {"unsigned": True},
+    "email-unverified": {"email_verified": False},
+    "email-verified-absent": {"email_verified": None},
 }
 
 

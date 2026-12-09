@@ -30,7 +30,7 @@ from nhx.automodel.api.v2.jobs.schemas import (
 )
 from nhx.automodel.app.jobs.compiler import _build_file_download_config
 from nhx.automodel.compile import platform_job_config_compiler
-from nhx.automodel.entities.values import CheckpointSelection, OutputNameType
+from nhx.automodel.entities.values import CheckpointSelection, FusedAdamOptions, OutputNameType
 from nhx.automodel.images import get_tasks_image, get_training_image
 from nhx.common.entities.utils import get_random_id
 from nhx.common.jobs.exceptions import HelixJobCompilationError
@@ -135,7 +135,8 @@ def test_compile_training_step_carries_pass2_fields() -> None:
             peft=LoRAParams(rank=8, alpha=32, merge=False, exclude_modules=["*.out_proj"], use_triton=False),
             learning_rate=1e-4,
             adam_eps=1e-6,
-            optimizer="AdamW",
+            optimizer="FusedAdam",
+            fused_adam=FusedAdamOptions(master_weights=True, store_param_remainders=True),
             lr_decay_style="linear",
             attn_implementation="flash_attention_2",
             batch_size=4,
@@ -157,7 +158,12 @@ def test_compile_training_step_carries_pass2_fields() -> None:
     assert cfg["training"]["freeze_modules"] == [{"path": None, "glob": "*.layers.0.*"}]
     assert cfg["training"]["unfreeze_modules"] is None
     assert cfg["model"]["tokenizer_backend"] is None
-    assert cfg["optimizer"]["optimizer_name"] == "AdamW"
+    assert cfg["optimizer"]["optimizer_name"] == "FusedAdam"
+    assert cfg["optimizer"]["fused_adam"] == {
+        "master_weights": True,
+        "store_param_remainders": True,
+        "adam_w_mode": True,
+    }
     assert cfg["optimizer"]["lr_decay_style"] == "linear"
     assert cfg["optimizer"]["eps"] == 1e-6
     assert cfg["model"]["attn_implementation"] == "flash_attention_2"

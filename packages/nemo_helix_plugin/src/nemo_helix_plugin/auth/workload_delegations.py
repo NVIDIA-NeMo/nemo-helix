@@ -104,6 +104,7 @@ class WorkloadDelegationEntity(NemoEntity, entity_type=WORKLOAD_DELEGATION_ENTIT
     workload_claim_id: str | None = None
     workload_generation: str | None = None
     job_id: str | None = None
+    job_uid: str | None = Field(default=None, description="Immutable platform Job entity ID, distinct from its name.")
     attempt_id: str | None = None
     step_id: str | None = None
     auth_context: AuthContext

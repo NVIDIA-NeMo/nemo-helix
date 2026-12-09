@@ -11,29 +11,9 @@ import {
   getAssistantPartsFromAssistantEvent,
   getAssistantTextFromAssistantEvent,
   parseJsonObject,
-  parseSseChunk,
 } from '@studio/routes/agents/AssistantChatRoute/stream';
 
 describe('Assistant stream utilities', () => {
-  it('parses SSE events and preserves incomplete trailing data', () => {
-    const parsed = parseSseChunk(
-      [
-        'data: {"type":"assistant"}',
-        '',
-        'event: custom_event',
-        'data: {"request_id":"req-1"}',
-        '',
-        'event: don',
-      ].join('\n')
-    );
-
-    expect(parsed.events).toEqual([
-      { event: undefined, data: '{"type":"assistant"}' },
-      { event: 'custom_event', data: '{"request_id":"req-1"}' },
-    ]);
-    expect(parsed.rest).toBe('event: don');
-  });
-
   it('extracts assistant text and tool-call parts from Assistant events', () => {
     const event = {
       type: 'assistant',
@@ -292,5 +272,15 @@ describe('Assistant stream utilities', () => {
     });
 
     expect(parts).toEqual([]);
+  });
+
+  it('ignores array events and array content parts', () => {
+    expect(getAssistantPartsFromAssistantEvent([])).toEqual([]);
+    expect(
+      getAssistantPartsFromAssistantEvent({
+        type: 'assistant',
+        message: { id: 'msg-array', content: [['text'], { type: 'text', text: 'kept' }] },
+      })
+    ).toEqual([{ type: 'text', text: 'kept' }]);
   });
 });

@@ -1,10 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import {
-  datasetFileContentQueryOptions,
-  EDITOR_MAX_BYTES,
-} from '@studio/api/datasets/useDatasetFileContent';
+import { EDITOR_MAX_BYTES } from '@nemo/common/src/utils/fileContent';
+import { datasetFileContentQueryOptions } from '@studio/api/datasets/useDatasetFileContent';
 
 const mocks = vi.hoisted(() => ({
   platformFetch: vi.fn(),
@@ -145,5 +143,21 @@ describe('useDatasetFileContent gate', () => {
     await expect((queryFn as () => Promise<string>)()).resolves.toBe(
       '{"id":"9007199254740993","label":"large-int"}\n'
     );
+  });
+
+  it('decodes an uppercase .PARQUET file as parquet, downloading its original path', async () => {
+    const { filesDownloadFile } = await import('@nemo/sdk/generated/platform/files');
+    vi.mocked(filesDownloadFile).mockClear();
+    vi.mocked(filesDownloadFile).mockResolvedValueOnce(new Blob(['parquet-bytes']));
+
+    const { queryFn } = datasetFileContentQueryOptions({
+      ...baseParams,
+      path: 'data/SAMPLE.PARQUET',
+    });
+
+    await expect((queryFn as () => Promise<string>)()).resolves.toBe(
+      '{"id":"9007199254740993","label":"large-int"}\n'
+    );
+    expect(filesDownloadFile).toHaveBeenCalledWith('ws', 'ds', 'data/SAMPLE.PARQUET');
   });
 });

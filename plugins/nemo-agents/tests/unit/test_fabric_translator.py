@@ -179,7 +179,10 @@ class TestTranslateAgentConfig:
         assert deepagents_harness.adapter_id == "nvidia.fabric.langchain.deepagents"
         assert deepagents_harness.settings["deepagents"] == {}
         assert hermes_harness.adapter_id == "nvidia.fabric.hermes"
-        assert hermes_harness.settings["max_tokens"] == 512
+        # The example must leave a reasoning model enough budget to think and answer,
+        # and must not inherit the adapter's "none" reasoning default.
+        assert hermes_harness.settings["max_tokens"] == 1024
+        assert hermes_harness.settings["reasoning_config"] == {"effort": "medium"}
 
     def test_translates_default_harness(self) -> None:
         config = AgentConfig.model_validate(_example_yaml_config())

@@ -202,7 +202,7 @@ def infer_model_cfg_from_hf(
     # Detect architecture-specific features. MoE walks the root so thinker/language
     # configs are visible; the rest describe the language stack.
     moe_config = detect_moe_config_from_cfg(root_cfg)
-    mamba_config = detect_mamba_config_from_cfg(cfg, n_layers, is_trusted)
+    mamba_config = detect_mamba_config_from_cfg(cfg, basic_config["family"], n_layers, is_trusted)
     gated_mlp = detect_gated_mlp_from_cfg(cfg)
     sliding_window_config = detect_sliding_window_from_cfg(cfg)
     precision = detect_precision_from_cfg(cfg)

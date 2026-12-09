@@ -500,7 +500,11 @@ def _row_result() -> EvaluationResult:
                 item={"question": "capital of France?", "qid": "q-1"},
                 sample={"output_text": "Paris", "response": {}},
                 metrics={"exact_match": [MetricOutput(name="score", value=1.0)]},
-                requests=[],
+                requests=[
+                    {"request": {"messages": [{"role": "user", "content": "capital of France?"}]}, "response": {}}
+                ],
+                generation_request_count=1,
+                runtime_sec=1.0,
             )
         ],
         aggregate_scores=AggregatedMetricResult(scores=[]),
@@ -541,6 +545,7 @@ async def test_row_result_publishes_and_is_idempotent(intake: AsyncIntakeClient)
     assert len(traces) == 1, "re-publish duplicated the row instead of replacing it"
     assert traces[0].evaluation_context is not None
     assert traces[0].evaluation_context.test_case_id == "q-1"
+    assert traces[0].input == "capital of France?"
 
     rows = await intake.spans.evaluator_results.list(second.published_trials[0].span_id, workspace=WORKSPACE)
     assert [row.name for row in rows] == ["exact_match.score"]

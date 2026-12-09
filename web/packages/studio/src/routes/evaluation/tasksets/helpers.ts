@@ -1,12 +1,14 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { isPlainObject } from '@nemo/common/src/utils/isPlainObject';
 import type { TasksetTags } from '@nemo/sdk/generated/evals/schema';
 import type {
   FilesRefParts,
   TaskFilters,
   TasksetTaskRow,
 } from '@studio/routes/evaluation/tasksets/types';
+import type { QueryClient } from '@tanstack/react-query';
 
 export const parseFilesRef = (ref: string): FilesRefParts => {
   const [path, file] = ref.split('#');
@@ -23,13 +25,10 @@ export const tagNames = (tags: TasksetTags | undefined): string[] =>
 export const formatValue = (value: unknown): string =>
   typeof value === 'string' ? value : JSON.stringify(value);
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
 /** A `task.toml` section (e.g. `environment`, `verifier`) from a Harbor task's config. */
 export const configSection = (config: unknown, key: string): Record<string, unknown> => {
-  const section = isRecord(config) ? config[key] : undefined;
-  return isRecord(section) ? section : {};
+  const section = isPlainObject(config) ? config[key] : undefined;
+  return isPlainObject(section) ? section : {};
 };
 
 const includesText = (text: string, query: string) =>
@@ -48,4 +47,12 @@ export const matchesTaskFilters = (
     if (!pairs.some((pair) => includesText(pair, metadata))) return false;
   }
   return true;
+};
+
+/** Refetches every taskset query in the workspace: lists, records, and revisions. */
+export const invalidateTasksets = (queryClient: QueryClient, workspace: string) => {
+  const prefix = `/apis/evals/v2/workspaces/${workspace}/tasksets`;
+  return queryClient.invalidateQueries({
+    predicate: ({ queryKey: [url] }) => typeof url === 'string' && url.startsWith(prefix),
+  });
 };

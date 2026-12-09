@@ -28,6 +28,7 @@ Runtime contract: `../../../web/packages/studio/src/plugins/types.ts`.
 | Routing | Studio's shared router — `Routes`/`Route`/`NavLink`/`Navigate`/`Outlet`/`useNavigate`. Route `path`s are relative; every `to` / `href` must be **absolute** (see below) | `BrowserRouter`, `history.pushState` patching, hardcoded `basename`, relative `to` |
 | Components | KUI from `@nvidia/foundations-react-core` — `Text`, `Stack`, `Flex`, `Button` | hand-rolled styled `<div>`s or native `<button>` |
 | Tables, forms, status | Studio's shared UI from `@nemo/common` — `StudioDataView`, `useStudioDataViewState`, `ControlledTextInput`, `StatusBadge`, … | re-implement a table/empty state/relative timestamp, or deep-import `@nemo/common/src/...` |
+| Delete / Remove actions | `QuickActionsMenuRoot` with `deleteAction={{ onSelect }}` (for table rows, render it from the `rowActionsColumn` `cell`), confirmed with `DeleteConfirmationModal` passing `entity`, `ids`, `description` and `onNotify`. For a Remove, also pass `label: 'Remove'` and `verb="remove"` (both default to Delete) | a Delete/Remove entry in `actions` or `rowActions`, `danger: true`, or a delete confirm built from `ConfirmationModal`/`Modal` with its own title |
 | Styling | Studio's theme-aware tokens: `bg-surface-base/raised/sunken/hover`, `text-subtle/muted/primary`, `border-subtle` | hardcoded Tailwind palette (`bg-gray-100`, `text-blue-700`) — not compiled for the plugin, not theme-aware |
 | Auth | `host.auth.getAccessToken()` **per request** → `Authorization: Bearer …` | `react-oidc-context` / `useAuth` (refresh token must not cross the boundary) |
 | Deps | externalize the shared set in `vite.config.ts`; bundle the rest | bundle react / react-dom / react-router / foundations |
@@ -72,8 +73,9 @@ generated client wired this way.
 
 Studio's own table, form, and status components are shared the same way KUI is.
 Studio builds the curated surface in
-`../../../web/packages/common/src/plugin.ts` into `public/vendor/common.js` and
-maps the bare specifier to it, so a plugin's `StudioDataView` **is** the module
+`../../../web/packages/common/src/plugin.ts` into a content-hashed
+`public/vendor/common-<hash>.js` and maps the bare specifier to it through the
+import map, so a plugin's `StudioDataView` **is** the module
 instance Studio renders — same behavior, same styles, no second copy in the
 bundle. See `src/SharedUiPage.tsx`.
 
@@ -90,10 +92,9 @@ import { AssistantChat, StudioDataView, useStudioDataViewState } from '@nemo/com
 - **`plugin.ts` is the API.** Need something Studio has but the barrel doesn't
   export? Add it there — additions are cheap, removals are breaking.
 - **Nothing in the barrel may call the API.** The vendor build resolves
-  `@nemo/sdk` to source rather than externalizing it, and defines only
-  `process.env.NODE_ENV` — so a bundled fetcher would read an undefined
-  `import.meta.env` for its base URL and OIDC keys. Type-only SDK imports are
-  fine (they erase). A shared component that needs data takes it as a prop or
+  `@nemo/sdk` to source rather than externalizing it, so a bundled fetcher is a
+  second SDK copy that bypasses the client Studio hands plugins as `host.sdk`.
+  Type-only SDK imports are fine (they erase). A shared component that needs data takes it as a prop or
   callback and the caller supplies it from `host.sdk`; `CreateSecretModal`'s
   `onCreate` and `fetchAllPages`' page fetcher are the pattern.
 - **Model pickers take their fetcher.** `WorkspaceModelSelect` and
@@ -106,7 +107,8 @@ import { AssistantChat, StudioDataView, useStudioDataViewState } from '@nemo/com
   prompts, endpoint, and citation behavior specific to its feature.
 - **Types come from source**, via `paths` in `tsconfig.json`; `@nemo/common` is
   unpublished, so there is nothing to install. `src/env.d.ts` declares the `*.css`
-  side-effect imports those sources carry.
+  side-effect imports and the `*.svg?react` icon modules those sources carry;
+  without the svg declaration, typecheck fails on `@nemo/common`'s model icons.
 - **Out-of-tree plugins vendor a generated `.d.ts` instead.** A plugin living in
   its own repository can't use `paths` into these sources — resolving them needs
   this workspace's `node_modules`, including the unpublished `@nemo/sdk`. The
@@ -213,12 +215,19 @@ writes a competing `package-lock.json` that resolves different versions.
 
 ```bash
 pnpm install         # first time — pulls @nvidia/foundations-react-core etc.
-pnpm build           # emits ../src/<pkg>/web/dist/index.js (shipped in the wheel)
+pnpm build           # emits ../src/<pkg>/web/dist/index.js (gitignored, not committed)
 pnpm typecheck       # tsc --noEmit, incl. the shared-UI types from @nemo/common
 
 # shared deps must stay external (bare specifiers, not bundled):
 grep -oE 'from *"[^"]*"' ../src/<pkg>/web/dist/index.js | sort -u
 ```
+
+`dist/` is built, never committed. `make build-plugin-web` (also run by `make bootstrap`)
+builds every `plugins/*/web`. The API image builds them in the `plugin-artifacts` stage of
+`docker/base/Dockerfile.nhx-studio-ui`. CI's "Plugin web UIs" job runs `typecheck`, `lint`,
+`test:ci` and `build` for each plugin whose `web/` changed, or for all of them when
+`web/packages/common` or `web/packages/sdk` changes. Define those scripts in a new plugin's
+`package.json` and CI picks them up.
 
 The bundle is registered via the plugin's `nemo.studio` entry point
 (`studio.py` → `StudioSpec`), served at `/plugin-ui/<name>/index.js`, and the

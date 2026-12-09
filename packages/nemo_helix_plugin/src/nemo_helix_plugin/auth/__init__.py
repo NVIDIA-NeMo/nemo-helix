@@ -17,12 +17,18 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Protocol, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from starlette.requests import Request
 
 logger = logging.getLogger(__name__)
 
 _SERVICE_PRINCIPAL_PREFIX = "service:"
+
+#: Attributes platform services set on what they create, by service name: ``{service: {name: value}}``.
+ServiceAttributes = dict[str, dict[str, JsonValue]]
+#: Token claim carrying ``ServiceAttributes``, in Scoped Access Keys and workload access tokens alike; each
+#: credential type issues and verifies it under its own rules.
+SERVICE_ATTRIBUTES_CLAIM = "nhx_service_attributes"
 _SERVICE_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
 
 
@@ -82,6 +88,11 @@ class RuntimeAuthPrincipal(Protocol):
     @property
     def is_delegated(self) -> bool: ...
 
+    @property
+    def effective_caller_kind(self) -> str:
+        """``caller_kind`` of the principal the request acts for: the delegated principal, else the caller."""
+        ...
+
 
 class RuntimeAuthClient(Protocol):
     @property
@@ -89,6 +100,37 @@ class RuntimeAuthClient(Protocol):
 
     @property
     def principal(self) -> RuntimeAuthPrincipal: ...
+
+    @property
+    def trusted_header_identity(self) -> bool:
+        """Whether auth is on, token exchange is off, and trusted headers, not a bearer token, set the caller."""
+        ...
+
+    @property
+    def caller_service_name(self) -> str | None:
+        """The platform service making this request, whether or not it acts for a principal; ``None`` with auth off."""
+        ...
+
+    @property
+    def workload_job_uid(self) -> str | None:
+        """The immutable ID of the Job a verified delegated workload access token was exchanged for.
+
+        ``None`` for any other credential, and for a token that doesn't name its Job, such as a subprocess Job's.
+        """
+        ...
+
+    def workload_service_attributes(self, service: str) -> dict[str, JsonValue] | None:
+        """The attributes ``service`` set on the Job a verified delegated workload access token was issued to.
+
+        ``None`` for any other credential, when ``service`` set none or the value isn't a mapping, and for
+        the reserved ``auth`` and ``jobs`` namespaces.
+
+        Trust boundary: a grant shows that ``service:<service>`` created the Job for the token's subject,
+        because no Job workload holds a service identity that could rewrite a Job's stored auth context.
+        A grant also doesn't prove immediate revocation, one attempt at a time, or the subject's current
+        access, so a route that admits one needs its own write rules.
+        """
+        ...
 
 
 def current_auth_client(request: Request) -> RuntimeAuthClient:
@@ -128,6 +170,13 @@ class AuthContext(BaseModel):
     principal_on_behalf_of_authz_aliases: list[str] = Field(
         default_factory=list,
         description="Alternate trusted identifiers for the on-behalf-of principal",
+    )
+    service_attributes: ServiceAttributes = Field(
+        default_factory=dict,
+        description=(
+            "Attributes the creating platform service set, by service name. Signed into the workload access "
+            "tokens of the Job it created, in the nhx_service_attributes claim"
+        ),
     )
 
     def __eq__(self, other: object) -> bool:

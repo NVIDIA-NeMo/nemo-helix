@@ -8,9 +8,8 @@ description: "Configure Client Secret Basic so NeMo Helix holds the OAuth client
 
 Use this page when your identity provider requires a confidential OAuth client with Client Secret Basic. NeMo Helix's auth service is that client, so the CLI never sees the client secret.
 
-<Warning>
-  Studio login does not use the confidential broker yet. Keep the platform client public when users need Studio access. Confidential Studio sessions will be added separately.
-</Warning>
+Studio uses a Helix session cookie with a confidential client. The CLI uses a
+Helix-issued access token and an opaque refresh handle.
 
 ```mermaid
 sequenceDiagram
@@ -22,7 +21,7 @@ sequenceDiagram
     IdP-->>NeMo: authorization code
     NeMo->>IdP: token request, Basic client_id:secret, PKCE verifier
     IdP-->>NeMo: user access token and refresh token
-    NeMo-->>User: user access token and opaque refresh handle
+    NeMo-->>User: Helix access token and opaque refresh handle
     User->>NeMo: Authorization Bearer
 ```
 
@@ -35,7 +34,9 @@ sequenceDiagram
 
 ## Configure NeMo Helix
 
-Store the client secret and broker encryption key in the process environment. The config file stores only the variable names.
+Expose the IdP client secret and the session encryption key as environment
+variables. Mount an unencrypted PEM RSA private key that the auth service can
+read at startup. Helix uses this key to sign the access tokens it issues.
 
 ```yaml
 platform:
@@ -46,6 +47,8 @@ platform:
 
 auth:
   enabled: true
+  token_signing:
+    private_key_file: "/etc/nhx/token-signing/private-key.pem"
   oidc:
     enabled: true
     issuer: "https://idp.example.com"
@@ -56,18 +59,20 @@ auth:
       client_id: "<confidential-client-id>"
       client_secret_env_var: NHX_OIDC_CLIENT_SECRET
       authorization_endpoint: "https://idp.example.com/oauth2/authorize"
-      # This endpoint is called by the auth service and may be internal.
-      token_endpoint: "http://idp.identity.svc/oauth2/token"
+      token_endpoint: "https://idp.example.com/oauth2/token"
       login_redirect_uri: "https://nemo.example.com/apis/auth/v2/login/callback"
       default_scopes: "openid profile email offline_access"
 ```
 
-Create these values as deployment secrets and expose them to the API/auth
-service process as environment variables. In Helm deployments, use a Kubernetes
-Secret managed by your normal secret tooling, such as External Secrets, Vault,
-Sealed Secrets, or a manually created Secret. Inject it with the chart's
-top-level `envFromSecret` value when the Secret contains the full API
-environment, or with `api.env` when you want explicit `secretKeyRef` entries:
+The token endpoint must use HTTPS. For an internal endpoint, configure the API
+pods to trust the certificate authority that issued its TLS certificate.
+
+Create a Kubernetes Secret named `nemo-oidc-client` with keys `client-secret`
+and `session-encryption-key`. Store the RSA signing key as `private-key.pem` in
+a Secret named `nemo-token-signing`. In the Helm values below, `api.env` exposes
+the environment variables and `api.extraVolumeMounts` mounts the signing key.
+If your Secret contains the full API environment, you can use the chart's
+top-level `envFromSecret` for those variables.
 
 ```yaml
 api:
@@ -82,21 +87,34 @@ api:
         secretKeyRef:
           name: nemo-oidc-client
           key: session-encryption-key
+  extraVolumes:
+    - name: token-signing
+      secret:
+        secretName: nemo-token-signing
+        defaultMode: 0440
+        items:
+          - key: private-key.pem
+            path: private-key.pem
+  extraVolumeMounts:
+    - name: token-signing
+      mountPath: /etc/nhx/token-signing
+      readOnly: true
 ```
 
-Generate both values and confirm they are present on the API pods before you
-add `confidential_client`. A confidential client requires the session key.
+Before you enable `confidential_client`, check that the API pods have both
+environment variables and can read the mounted signing key.
 Public-client web sessions are separate: set
 `public_client.server_side_sessions` only when you want them. Both use the same
 `server_sessions` key. See
-[Deployment Secrets](/documentation/access-control/deployment/deployment-secrets).
-Do not put either secret value in `platformConfig`, Helm values that render to a
-ConfigMap, the Studio bundle, discovery output, or CLI configuration. Provider
+[Deployment Secrets](/documentation/access-control/deployment/deployment-secrets#token-signing-key)
+for signing key generation.
+Keep all three secrets out of `platformConfig`, ConfigMaps, the Studio bundle,
+discovery output, and CLI configuration. Provider
 refresh tokens used by the CLI stay encrypted on the server.
 
 `public_client` and `confidential_client` are independent profiles. A
 confidential-only deployment advertises the confidential profile as the default
-CLI login. When both profiles are configured, the public profile remains the
+for Studio and CLI login. When both profiles are configured, the public profile remains the
 default and supports Studio and device flow. Each profile has its own client ID,
 endpoints, scopes, and bearer-token policy. The shared `server_sessions` block
 configures encryption for broker-managed provider tokens. Confidential clients
@@ -108,7 +126,7 @@ discovery and browser redirects. It defaults to `base_url`. Set it explicitly
 when the connection address is internal, uses a Unix socket, or differs from
 the gateway origin seen by users.
 
-`nemo auth login` stores the user access token and sends `Authorization: Bearer` on later API calls. Refresh for that login goes back through NeMo, which still holds the client secret.
+`nemo auth login` stores the Helix-issued access token and sends `Authorization: Bearer` on later API calls. Refresh for that login goes back through NeMo, which still holds the client secret.
 
 Password grant is not available for this client. Run `nemo auth login` and complete the browser prompt.
 

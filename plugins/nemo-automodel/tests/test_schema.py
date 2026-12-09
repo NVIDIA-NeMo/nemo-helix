@@ -15,6 +15,7 @@ from nemo_automodel_plugin.schema import (
     DeploymentParams,
     ExportSpec,
     ModuleSelector,
+    OptimizerSpec,
 )
 from nhx.customization_common.schema import LEARNING_RATE_DEFAULTS_KEY
 from pydantic import ValidationError
@@ -134,6 +135,23 @@ def test_distillation_auto_rejects_resolved_encoder_recipe() -> None:
         spec.with_resolved_recipe("cross_encoder")
     resolved = spec.with_resolved_recipe("causal_lm")
     assert resolved.training.recipe == "auto"
+
+
+def test_an_encoder_recipe_rejects_unfreeze_modules_with_lora() -> None:
+    spec = AutomodelJobInput.model_validate(
+        {
+            "model": "embed",
+            "dataset": {"training": "default/train"},
+            "training": {
+                "training_type": "partial_sft",
+                "finetuning_type": "lora_merged",
+                "unfreeze_modules": [{"glob": "*pooler*"}],
+            },
+        }
+    )
+    with pytest.raises(ValueError, match="not supported for the bi_encoder recipe"):
+        spec.with_resolved_recipe("embedding")
+    assert spec.with_resolved_recipe("causal_lm").training.recipe == "auto"
 
 
 def test_encoder_recipes_apply_nemotron_job_defaults() -> None:
@@ -482,7 +500,18 @@ def test_backend_rope_fusion_defaults_off_and_accepts_a_stored_null() -> None:
             None,
         ),
         ({"training_type": "partial_sft", "freeze_modules": [{"glob": "*.layers.0.*"}]}, None),
-        ({"training_type": "partial_sft", "unfreeze_modules": [{"path": "lm_head"}]}, None),
+        (
+            {
+                "training_type": "partial_sft",
+                "finetuning_type": "lora_merged",
+                "unfreeze_modules": [{"path": "lm_head"}],
+            },
+            None,
+        ),
+        (
+            {"training_type": "partial_sft", "unfreeze_modules": [{"path": "lm_head"}]},
+            "unfreeze_modules with LoRA needs finetuning_type lora_merged",
+        ),
         (
             {
                 "training_type": "partial_distillation",
@@ -509,7 +538,8 @@ def test_backend_rope_fusion_defaults_off_and_accepts_a_stored_null() -> None:
     ids=[
         "partial-full-weights-both",
         "partial-lora-freeze",
-        "partial-lora-unfreeze",
+        "partial-lora-merged-unfreeze",
+        "partial-unmerged-lora-unfreeze",
         "partial-distillation-lora-merged",
         "partial-without-selectors",
         "partial-distillation-without-teacher",
@@ -656,3 +686,16 @@ def test_a_stored_job_with_a_removed_field_still_renders(dataset: dict[str, Any]
     if export is not None:
         assert job.training.retrieval is not None and job.training.retrieval.export is not None
         assert job.training.retrieval.export.primary == "hf"
+
+
+def test_fused_adam_options_are_typed_and_need_the_fused_adam_optimizer() -> None:
+    options = {"master_weights": True, "store_param_remainders": True}
+    spec = OptimizerSpec(optimizer="FusedAdam", fused_adam=options)
+    assert spec.fused_adam is not None and spec.fused_adam.store_param_remainders is True
+    assert OptimizerSpec().fused_adam is None
+    with pytest.raises(ValidationError, match="require optimizer 'FusedAdam'"):
+        OptimizerSpec(optimizer="AdamW", fused_adam=options)
+    with pytest.raises(ValidationError, match="store_param_remainders requires master_weights"):
+        OptimizerSpec(optimizer="FusedAdam", fused_adam={"store_param_remainders": True})
+    with pytest.raises(ValidationError):
+        OptimizerSpec(optimizer="FusedAdam", fused_adam={"_target_": "os.system"})

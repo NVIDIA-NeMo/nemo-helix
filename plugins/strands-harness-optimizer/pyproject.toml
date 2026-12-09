@@ -9,7 +9,6 @@ requires-python = ">=3.12,<3.15"
 dependencies = [
   "nemo-agent-optimization-plugin",
   "nemo-agents-plugin",
-  "nemo-helix",
   "nemo-helix-plugin",
   "pydantic>=2.12.0",
   "pyyaml>=6.0.2",
@@ -35,7 +34,6 @@ packages = ["src/strands_harness_optimizer_plugin"]
 [tool.uv.sources]
 nemo-agent-optimization-plugin = { path = "../nemo-agent-optimization", editable = true }
 nemo-agents-plugin = { path = "../nemo-agents", editable = true }
-nemo-helix = { path = "../../packages/nemo_helix", editable = true }
 nemo-helix-plugin = { path = "../../packages/nemo_helix_plugin", editable = true }
 
 [tool.pytest.ini_options]

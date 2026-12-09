@@ -14,6 +14,22 @@ const notify = (key: string) => {
   window.dispatchEvent(new CustomEvent(LOCAL_STORAGE_EVENT, { detail: key }));
 };
 
+// Raw JSON per key, used only while `localStorage` writes are failing. Module-level so every hook
+// instance and remount of the same key agrees.
+const memoryFallback = new Map<string, string>();
+
+// Another tab's write supersedes our failed local one. This runs even with no hook mounted, and
+// registers at import so it fires before any hook's listener re-reads the snapshot.
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e: StorageEvent) => {
+    if (e.key === null) {
+      memoryFallback.clear();
+    } else {
+      memoryFallback.delete(e.key);
+    }
+  });
+}
+
 const subscribe = (key: string, callback: () => void) => {
   const onStorage = (e: StorageEvent) => {
     // `e.key` is null when storage is cleared, in which case every key may have changed.
@@ -47,11 +63,14 @@ export const useLocalStorage = <T>(key: string, defaultValue?: T) => {
   });
 
   const getSnapshot = useCallback((): T | undefined => {
-    let raw: string | null;
-    try {
-      raw = window.localStorage.getItem(key);
-    } catch {
-      return defaultValueRef.current;
+    // The fallback only exists after a failed write in this tab, so it can't mask another tab's save.
+    let raw: string | null = memoryFallback.get(key) ?? null;
+    if (raw === null) {
+      try {
+        raw = window.localStorage.getItem(key);
+      } catch {
+        return defaultValueRef.current;
+      }
     }
     if (raw === null) {
       return defaultValueRef.current;
@@ -78,27 +97,37 @@ export const useLocalStorage = <T>(key: string, defaultValue?: T) => {
 
   const setValue = useCallback(
     (value: T) => {
-      try {
-        if (typeof window !== 'undefined') {
-          window.localStorage.setItem(key, JSON.stringify(value));
-          notify(key);
-        }
-      } catch {
-        // do nothing
+      if (typeof window === 'undefined') {
+        return;
       }
+      let serialized: string;
+      try {
+        serialized = JSON.stringify(value);
+      } catch {
+        return;
+      }
+      try {
+        window.localStorage.setItem(key, serialized);
+        memoryFallback.delete(key);
+      } catch {
+        memoryFallback.set(key, serialized);
+      }
+      notify(key);
     },
     [key]
   );
 
   const deleteValue = useCallback(() => {
-    try {
-      if (typeof window !== 'undefined') {
-        window.localStorage.removeItem(key);
-        notify(key);
-      }
-    } catch {
-      // do nothing
+    if (typeof window === 'undefined') {
+      return;
     }
+    memoryFallback.delete(key);
+    try {
+      window.localStorage.removeItem(key);
+    } catch {
+      // Storage is unavailable; the in-memory value is already cleared.
+    }
+    notify(key);
   }, [key]);
 
   return [storedValue, setValue, deleteValue] as const;
