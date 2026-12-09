@@ -346,6 +346,7 @@ class TestFabricBuilderValidationHook:
             skip_validation=True,
             platforms=["linux/amd64"],
             push=True,
+            cache_scope="team-a",
         )
 
         assert result == "fabric-agent:test"
@@ -364,6 +365,7 @@ class TestFabricBuilderValidationHook:
             metadata=image_metadata,
             wheel_filename="",
             contract_version=mock.ANY,
+            cache_scope="team-a",
         )
         docker_build.assert_called_once_with(
             context_dir=tmp_path.resolve(),

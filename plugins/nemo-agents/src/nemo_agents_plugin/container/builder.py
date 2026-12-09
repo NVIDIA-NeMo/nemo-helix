@@ -372,6 +372,7 @@ def build_fabric_agent_image(
     on_progress: ProgressCallback | None = None,
     wheel: Path | None = None,
     contract_version: str | None = None,
+    cache_scope: str | None = None,
 ) -> str:
     """Build a Fabric-backed NeMo agent image.
 
@@ -388,6 +389,9 @@ def build_fabric_agent_image(
 
     *tag_namespace* prefixes the final reference, supplied or derived, so callers
     that do not own the daemon cannot repoint a reference somebody else owns.
+
+    *cache_scope* gives the rendered Dockerfile its own uv cache mount, so builds
+    sharing a daemon cannot read or poison each other's cached packages.
     """
     if pyproject is not None and pyproject.exists():
         context_dir = pyproject.resolve().parent
@@ -547,6 +551,7 @@ def build_fabric_agent_image(
             metadata=meta,
             wheel_filename=staged_wheel.name if staged_wheel else "",
             contract_version=contract_version,
+            cache_scope=cache_scope,
         )
     except BaseException:
         if wheel_was_staged and staged_wheel is not None:

@@ -458,6 +458,19 @@ class TestRenderFabricDockerfile:
         assert "NAT_VERSION" not in result
         assert "ghcr.io/astral-sh/uv:0.13.4" in result
 
+    @pytest.mark.parametrize(("scope", "cache_id"), [(None, "uv_cache"), ("team-a", "uv_cache_team-a")])
+    def test_cache_mounts_use_the_scoped_id(self, fabric_agent_config: Path, scope: str | None, cache_id: str) -> None:
+        result = render_fabric_dockerfile(fabric_agent_config, cache_scope=scope)
+
+        mounts = [line for line in result.splitlines() if "--mount=type=cache" in line]
+        assert mounts
+        assert all(f"id={cache_id}," in line for line in mounts)
+
+    @pytest.mark.parametrize("scope", ["Team", "a,b", "a\nRUN echo pwned", "../x"])
+    def test_unsafe_cache_scope_is_rejected(self, fabric_agent_config: Path, scope: str) -> None:
+        with pytest.raises(ValueError, match="cache scope"):
+            render_fabric_dockerfile(fabric_agent_config, cache_scope=scope)
+
     def test_non_string_default_harness_uses_base_plugin(self, tmp_path: Path) -> None:
         from nemo_agents_plugin.container.template import get_contract_version, render_fabric_dockerfile
 

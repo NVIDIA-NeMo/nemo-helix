@@ -438,6 +438,7 @@ class TestRun:
 
         def _build(agent_config_path: Path, **kwargs: Any) -> str:
             captured["namespace"] = kwargs["tag_namespace"]
+            captured["cache_scope"] = kwargs["cache_scope"]
             captured["tag"] = kwargs["tag"]
             resolved = kwargs["tag"] or "derived:1.0"
             return f"{kwargs['tag_namespace']}/{resolved}"
@@ -453,6 +454,7 @@ class TestRun:
             )
 
         assert captured["namespace"] == "nemo-agents/default"
+        assert captured["cache_scope"] == "default"
         assert result["image"] == expected
 
     def test_build_failure_propagates(self) -> None:
