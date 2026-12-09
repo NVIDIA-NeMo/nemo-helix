@@ -34,7 +34,12 @@ export const PANEL_COPY: Record<PanelPurpose, PanelCopy> = {
     pickerNoun: { one: 'dataset', many: 'datasets' },
     heading: 'New Dataset',
     submit: 'Create Dataset',
-    urlPlaceholders: {},
+    urlPlaceholders: {
+      huggingface: 'https://huggingface.co/datasets/tatsu-lab/alpaca',
+      ngc: 'https://catalog.ngc.nvidia.com/orgs/nvidia/teams/nemotron-personas/resources/nemotron-personas-dataset-en_us',
+      github: 'https://github.com/tatsu-lab/stanford_alpaca',
+      s3: 's3://my-bucket/path/to/data',
+    },
     getDetailRoute: getDatasetDetailRoute,
   },
   [FilesetPurpose.model]: {
@@ -97,7 +102,6 @@ export interface AdvancedField {
 
 export interface SourceTabConfig {
   urlLabel: string;
-  urlPlaceholder: string;
   /** Shown for an empty input, or a recognized URL missing required parts (spec 4.2). */
   urlError: string;
   /** Source-specific fields shown between Name and Description. */
@@ -109,15 +113,12 @@ export interface SourceTabConfig {
 export const SOURCE_TABS: Record<SourceTab, SourceTabConfig> = {
   huggingface: {
     urlLabel: 'HuggingFace URL',
-    urlPlaceholder: 'https://huggingface.co/datasets/tatsu-lab/alpaca',
     urlError: 'Enter a full HuggingFace repository URL',
     basic: [{ kind: 'secret', key: 'token', label: 'Token secret' }],
     advanced: [{ key: 'endpoint', label: 'Endpoint', placeholder: 'https://huggingface.co' }],
   },
   ngc: {
     urlLabel: 'NGC Catalog URL',
-    urlPlaceholder:
-      'https://catalog.ngc.nvidia.com/orgs/nvidia/teams/nemotron-personas/resources/nemotron-personas-dataset-en_us',
     urlError: 'Enter an NGC catalog URL with an organization, team, and asset',
     basic: [
       {
@@ -131,14 +132,12 @@ export const SOURCE_TABS: Record<SourceTab, SourceTabConfig> = {
   },
   github: {
     urlLabel: 'GitHub URL',
-    urlPlaceholder: 'https://github.com/tatsu-lab/stanford_alpaca',
     urlError: 'Enter a full GitHub repository URL',
     basic: [{ kind: 'secret', key: 'token', label: 'Token secret' }],
     advanced: [{ key: 'apiBaseUrl', label: 'API base URL', placeholder: 'https://api.github.com' }],
   },
   s3: {
     urlLabel: 'Location',
-    urlPlaceholder: 's3://my-bucket/path/to/data',
     urlError: 'Enter an s3:// URI or an S3 console URL',
     basic: [
       { kind: 'text', key: 'region', label: 'Region' },
