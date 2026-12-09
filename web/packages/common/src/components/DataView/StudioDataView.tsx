@@ -30,6 +30,13 @@ import { type ComponentProps, type ReactNode, type RefObject, useMemo, useState 
 
 const PREBUILT_COLUMN_IDS = new Set(['row-selection', 'row-actions', 'row-expansion']);
 
+/**
+ * Upper bound on skeleton rows while loading. Each KUI `Skeleton` forces a style recalc on mount and
+ * again on its `animationstart`, so a full page of skeletons in a wide table blocks the main thread
+ * for seconds. A short skeleton reads the same as a full one.
+ */
+const MAX_LOADING_ROWS = 10;
+
 export const ROW_SELECTION_COLUMN_SIZE = 50;
 export const ROW_ACTIONS_COLUMN_SIZE = 50;
 
@@ -173,7 +180,7 @@ export const StudioDataView = <DataType,>({
       state={dataViewState}
       data={data}
       makeColumns={effectiveMakeColumns}
-      loadingRows={dataViewState.pagination.state.pageSize}
+      loadingRows={Math.min(dataViewState.pagination.state.pageSize, MAX_LOADING_ROWS)}
       {...attributes?.DataViewRoot}
       className={`studio-data-view-root ${attributes?.DataViewRoot?.className ?? ''}`}
     >
