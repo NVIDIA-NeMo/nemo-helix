@@ -359,7 +359,8 @@ async def test_a_host_that_exits_reports_its_output_with_the_jobs_secrets_masked
     """The fake host prints its secret as it crashes; the tail leaves the sandbox, the secret mustn't."""
     provider = _provider(tmp_path)
     spec = _spec(tmp_path)
-    spec = spec.model_copy(update={"bootstrap_env": {**spec.bootstrap_env, "FAKE_HOST_MODE": "crash"}})
+    crash = {"FAKE_HOST_MODE": "crash", "FAKE_CRASH_OUTPUT": f"fake host: bootstrap exploded with key {SECRET}"}
+    spec = spec.model_copy(update={"bootstrap_env": {**spec.bootstrap_env, **crash}})
 
     async with _running_host(provider, spec) as handle:
         with pytest.raises(GymHostBootstrapFailed) as failed:
