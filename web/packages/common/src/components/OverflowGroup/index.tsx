@@ -48,7 +48,7 @@ export interface OverflowGroupProps extends ComponentPropsWithoutRef<'div'> {
   renderPopoverContent?: (children: ReactNode[]) => ReactNode;
 }
 
-export const OverflowGroupDefaults = {
+const OverflowGroupDefaults = {
   kind: 'expand',
   gap: 8,
   lines: 1,

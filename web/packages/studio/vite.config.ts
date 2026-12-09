@@ -190,7 +190,7 @@ async function buildVendorBundles(
   projectRoot: string,
   dev: boolean,
   env: Readonly<Record<string, unknown>>
-): Promise<void> {
+): Promise<Record<string, string>> {
   // Load React modules from studio's node_modules and enumerate their real
   // runtime exports so we can generate explicit named re-exports.
   const requireFromStudio = createRequire(path.resolve(projectRoot, 'package.json'));
@@ -278,10 +278,14 @@ async function buildVendorBundles(
 
   fs.rmSync(outdir, { recursive: true, force: true });
   fs.mkdirSync(outdir, { recursive: true });
-  await Promise.all(
-    entries.map(({ entry, outfile, external, banner, plugins = [] }) =>
-      rolldownBuild({
-        input: entry,
+  // Production bundles get content-hashed names so they can be cached
+  // indefinitely; the import map (see vendorPlugin) points at whatever name
+  // was written. Dev keeps plain names for the dev-server resolveId rewrite.
+  const entryFileNames = dev ? '[name].js' : '[name]-[hash].js';
+  const built = await Promise.all(
+    entries.map(async ({ entry, outfile, external, banner, plugins = [] }) => {
+      const result = await rolldownBuild({
+        input: { [outfile.replace(/\.js$/, '')]: entry },
         cwd: projectRoot,
         platform: 'browser',
         // Dev needs React's development build: Fast Refresh's scheduleRefresh
@@ -298,22 +302,31 @@ async function buildVendorBundles(
         external,
         plugins: [virtualShimPlugin(shims), ...plugins],
         output: {
-          file: path.resolve(outdir, outfile),
+          dir: outdir,
+          entryFileNames,
           format: 'esm',
           // Single-file output per vendor bundle so each maps to one import-map
           // entry. Required for foundations, whose internal dynamic imports
-          // would otherwise split into multiple chunks (rejected by output.file).
+          // would otherwise split into multiple chunks.
           codeSplitting: false,
           minify: !dev,
           sourcemap: true,
           banner,
         },
-      })
-    )
+      });
+      const chunk = result.output.find((item) => item.type === 'chunk' && item.isEntry);
+      if (!chunk) {
+        throw new Error(`Vendor build for ${outfile} produced no entry chunk`);
+      }
+      return [outfile, chunk.fileName] as const;
+    })
   );
+  return Object.fromEntries(built);
 }
 
-// Generates public/vendor/*.js and injects an inline
+// Generates public/vendor/*.js (content-hashed in production builds, so they
+// can be cached indefinitely; never reference them by name, only through the
+// import map) and injects an inline
 // <script type="importmap"> into index.html. Inline (not external) because
 // external import maps aren't universally supported, and inline resolves
 // before any module script — no race window where a dynamically-loaded
@@ -326,12 +339,17 @@ function vendorPlugin(): Plugin {
   let isPreview = false;
   let viteEnv: Readonly<Record<string, unknown>> = {};
   let pending: Promise<void> | null = null;
+  // Logical bundle name (VENDOR_IMPORT_MAP value) -> filename actually written,
+  // e.g. 'react.js' -> 'react-DbJmvMS7.js' in production builds.
+  let builtFiles: Record<string, string> = {};
 
   // buildVendorBundles wipes outdir and rebuilds on every vite process start,
   // so dev and build never serve bundles left over from the other mode.
   const ensureBuilt = () => {
     if (!pending) {
-      pending = buildVendorBundles(outdir, projectRoot, isServe, viteEnv);
+      pending = buildVendorBundles(outdir, projectRoot, isServe, viteEnv).then((files) => {
+        builtFiles = files;
+      });
     }
     return pending;
   };
@@ -340,8 +358,16 @@ function vendorPlugin(): Plugin {
   // the document base URL, which on SPA-fallback deep links can be anywhere
   // inside the app, so relative './vendor/…' paths would break. Absolute
   // paths prefixed with Vite's `base` resolve identically from any route.
-  const vendorUrl = (bundle: string) =>
-    isServe ? `${base}${DEV_VENDOR_DIR}/${bundle}` : `${base}vendor/${bundle}`;
+  const vendorUrl = (bundle: string) => {
+    if (isServe) {
+      return `${base}${DEV_VENDOR_DIR}/${bundle}`;
+    }
+    const fileName = builtFiles[bundle];
+    if (!fileName) {
+      throw new Error(`No vendor bundle was built for ${bundle}; the import map would 404`);
+    }
+    return `${base}vendor/${fileName}`;
+  };
 
   const importMapJson = () =>
     JSON.stringify({

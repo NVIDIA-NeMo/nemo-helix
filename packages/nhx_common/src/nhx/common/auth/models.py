@@ -12,6 +12,7 @@ import re
 from typing import Dict, List, Literal, Optional, Self
 from urllib.parse import quote
 
+from nemo_helix_plugin.auth import ServiceAttributes
 from pydantic import BaseModel, Field, ValidationError
 
 from .exceptions import InvalidPrincipalHeader
@@ -501,6 +502,13 @@ class AuthContext(BaseModel):
     principal_on_behalf_of_authz_aliases: List[str] = Field(
         default_factory=list,
         description="Alternate trusted identifiers for the on-behalf-of principal",
+    )
+    service_attributes: ServiceAttributes = Field(
+        default_factory=dict,
+        description=(
+            "Attributes the creating platform service set, by service name. Signed into the workload access "
+            "tokens of the Job it created, in the nhx_service_attributes claim"
+        ),
     )
 
     @classmethod

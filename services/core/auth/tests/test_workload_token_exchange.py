@@ -953,6 +953,34 @@ def test_opaque_docker_proof_token_mints_delegated_access_token(
     }
 
 
+def test_the_exchange_signs_the_jobs_grant_beside_its_own_delegation_id(
+    client: TestClient,
+    exchange_config: AuthConfig,
+    exchange_service: exchange.WorkloadTokenExchangeService,
+    entity_client: _FakeEntityClient,
+) -> None:
+    grant = {"task_image_build": {"task": "quick", "attempt": 1, "record_id": "build-1"}}
+    auth_context = PluginAuthContext(
+        principal_id="service:evals",
+        principal_on_behalf_of="creator@example.com",
+        # A stored grant can't supply Auth's namespace or the reserved jobs one.
+        service_attributes={"evals": grant, "jobs": {"build": "forged"}, "auth": {"delegation_id": "forged"}},
+    )
+    subject_token, token_hash = create_opaque_docker_proof_token(_docker_delegation_name())
+    delegation = _delegation_entity(opaque_subject_token_hash=token_hash, auth_context=auth_context)
+    entity_client.entities[delegation.name] = delegation
+
+    response = client.post(
+        "/token",
+        data=_exchange_form(subject_token, subject_token_type=DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE),
+    )
+
+    assert response.status_code == 200
+    claims = _decode_access_token(response.json()["access_token"], exchange_config, exchange_service)
+    assert claims["sub"] == "creator@example.com"
+    assert claims["nhx_service_attributes"] == {"evals": grant, "auth": {"delegation_id": delegation.id}}
+
+
 def test_opaque_docker_proof_token_mints_delegated_access_token_for_deployment_row(
     client: TestClient,
     exchange_config: AuthConfig,
@@ -973,6 +1001,30 @@ def test_opaque_docker_proof_token_mints_delegated_access_token_for_deployment_r
     assert claims["nhx_service_attributes"] == {"auth": {"delegation_id": delegation.id}}
     assert claims["sub"] == "creator@example.com"
     assert claims["act"] == {"sub": delegation.name}
+
+
+def test_a_deployment_token_carries_no_grant_its_record_holds(
+    client: TestClient,
+    exchange_config: AuthConfig,
+    exchange_service: exchange.WorkloadTokenExchangeService,
+    entity_client: _FakeEntityClient,
+) -> None:
+    auth_context = PluginAuthContext(
+        principal_id="creator@example.com",
+        service_attributes={"evals": {"task_image_build": {"record_id": "build-1"}}},
+    )
+    subject_token, token_hash = create_opaque_docker_proof_token(_deployment_docker_delegation_name())
+    delegation = _deployment_delegation_entity(opaque_subject_token_hash=token_hash, auth_context=auth_context)
+    entity_client.entities[delegation.name] = delegation
+
+    response = client.post(
+        "/token",
+        data=_exchange_form(subject_token, subject_token_type=DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE),
+    )
+
+    assert response.status_code == 200
+    claims = _decode_access_token(response.json()["access_token"], exchange_config, exchange_service)
+    assert claims["nhx_service_attributes"] == {"auth": {"delegation_id": delegation.id}}
 
 
 def test_retry_jwt_references_new_grant_and_old_proof_is_rejected(

@@ -29,9 +29,11 @@ from nemo_agent_hardener_plugin.entities import AGENT_HARDENER_MANIFEST_TYPE
 from nemo_agent_hardener_plugin.filesets import delete_fileset_by_id, download_and_extract_project, upload_project_dir
 from nemo_agent_hardener_plugin.jobs import _common
 from nemo_agent_hardener_plugin.jobs.errors import CATEGORY_FILESET, CATEGORY_MANIFEST, AgentHardenerRunError
+from nemo_helix_plugin.agent_hardener.client import AgentHardenerClient
+from nemo_helix_plugin.agent_hardener.types import AgentHardenerManifest
 from nemo_helix_plugin.client.adapter import client_from_platform
 from nemo_helix_plugin.client.client import NemoClient
-from nemo_helix_plugin.client.errors import ConflictError, NotFoundError
+from nemo_helix_plugin.client.errors import ConflictError, NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.entities.client import EntitiesClient
 from nemo_helix_plugin.entities.types import Entity, EntityUpdate
@@ -240,6 +242,10 @@ def _apply_victim_image(manifest: dict[str, Any], data: dict[str, Any]) -> None:
         manifest.setdefault("overrides", {}).setdefault("victim_control", {}).setdefault("config", {})["image"] = image
 
 
+def _read_saved_manifest(sdk: NemoClient, manifest_id: str, workspace: str) -> AgentHardenerManifest:
+    return AgentHardenerClient.from_client(sdk).get_manifest(name=manifest_id, workspace=workspace).data()
+
+
 def _materialize_manifest(
     sdk: Any, manifest_id: str, ctx: JobContext, config_overrides: dict[str, Any] | None = None
 ) -> str:
@@ -247,7 +253,7 @@ def _materialize_manifest(
 
     Both sources store their victim project as a fileset, so materializing is one path: download the
     bundle, load the stored manifest, repoint the paths that only exist on this host. An agent-source
-    manifest predating that (no ``agent_fileset``) re-resolves once and stores a bundle as it goes.
+    manifest predating that (no ``agent_fileset``) re-resolves and stores a bundle when the caller can update it.
 
     ``config_overrides`` (per-run port/defenders/attack_intensity from the launch dialog) is overlaid
     onto the stored config so the run can deviate from the manifest without persisting the change.
@@ -256,12 +262,8 @@ def _materialize_manifest(
         raise AgentHardenerRunError(
             CATEGORY_MANIFEST, "running a saved manifest requires the platform SDK (submit the job, don't run locally)."
         )
-    record = (
-        client_from_platform(sdk, EntitiesClient)
-        .get_entity_by_name(name=manifest_id, entity_type=AGENT_HARDENER_MANIFEST_TYPE, workspace=ctx.workspace)
-        .data()
-    )
-    stored_data = dict(getattr(record, "data", {}) or {})
+    record = _read_saved_manifest(sdk, manifest_id, ctx.workspace)
+    stored_data = record.model_dump(mode="json", exclude_unset=True)
     data = {**stored_data, **(config_overrides or {})}
     # Legacy records used zero for an underived port. Explicit run-level zero remains invalid.
     if stored_data.get("port") == 0 and not (config_overrides and "port" in config_overrides):
@@ -286,12 +288,8 @@ def _materialize_manifest(
 
 def _manifest_secret_values(sdk: Any, manifest_id: str, ctx: JobContext) -> dict[str, str]:
     """Read the manifest's Secrets-store refs (deployment's, then the operator's explicit ones) into values."""
-    record = (
-        client_from_platform(sdk, EntitiesClient)
-        .get_entity_by_name(name=manifest_id, entity_type=AGENT_HARDENER_MANIFEST_TYPE, workspace=ctx.workspace)
-        .data()
-    )
-    data = getattr(record, "data", {}) or {}
+    record = _read_saved_manifest(sdk, manifest_id, ctx.workspace)
+    data = record.model_dump(mode="json", exclude_unset=True)
     refs = {**(data.get("deployed_secret_refs") or {}), **(data.get("secret_refs") or {})}
     return _common.resolve_secret_refs(sdk, refs, ctx.workspace)
 
@@ -304,12 +302,8 @@ def _agent_staleness_warning(sdk: Any, manifest_id: str, ctx: JobContext) -> str
     a run, and a manifest saved before the timestamp was recorded has nothing to compare against.
     """
     try:
-        record = (
-            client_from_platform(sdk, EntitiesClient)
-            .get_entity_by_name(name=manifest_id, entity_type=AGENT_HARDENER_MANIFEST_TYPE, workspace=ctx.workspace)
-            .data()
-        )
-        data = getattr(record, "data", {}) or {}
+        record = _read_saved_manifest(sdk, manifest_id, ctx.workspace)
+        data = record.model_dump(mode="json", exclude_unset=True)
         stored, agent_ref = data.get("agent_updated_at"), data.get("agent")
         if (data.get("source_type") or "agent") != "agent" or not (stored and agent_ref and data.get("agent_fileset")):
             return None
@@ -390,13 +384,14 @@ def _materialize_from_bundle(
 
 
 def _materialize_legacy_agent_manifest(
-    sdk: Any, manifest_id: str, data: dict[str, Any], ctx: JobContext, manifest_dir: Path, record: Any
+    sdk: NemoClient,
+    manifest_id: str,
+    data: dict[str, Any],
+    ctx: JobContext,
+    manifest_dir: Path,
+    record: AgentHardenerManifest,
 ) -> dict[str, Any]:
-    """Re-resolve a manifest saved before targets were frozen, then freeze it so this runs once.
-
-    Upgrading here rather than in a migration keeps existing manifests working with no user action:
-    the first run after the upgrade behaves exactly as before, and every run after it is frozen.
-    """
+    """Resolve an older agent manifest and save its bundle when the caller can update it."""
     agent_ref = data.get("agent")
     if not agent_ref:
         raise AgentHardenerRunError(
@@ -413,7 +408,22 @@ def _materialize_legacy_agent_manifest(
         secrets=data.get("secrets") or None,
         env=data.get("env") or None,
     )
-    _persist_upgraded_bundle(sdk, manifest_id, ctx, record, resolved)
+    if record.id is not None and record.db_version is not None:
+        try:
+            # The optional upgrade replaces the full stored record, including fields the read API may omit.
+            stored = (
+                client_from_platform(sdk, EntitiesClient)
+                .get_entity_by_name(name=manifest_id, entity_type=AGENT_HARDENER_MANIFEST_TYPE, workspace=ctx.workspace)
+                .data()
+            )
+        except PermissionDeniedError:
+            # Workload callers can materialize a legacy manifest without upgrading the stored record.
+            logger.debug("Skipping legacy manifest upgrade without Entity Store access")
+        except Exception:
+            logger.warning("could not read the original manifest to freeze %s", manifest_id, exc_info=True)
+        else:
+            if (stored.id, stored.db_version) == (record.id, record.db_version):
+                _persist_upgraded_bundle(sdk, manifest_id, ctx, stored, resolved)
     _apply_manifest_overrides(resolved.manifest, data)
     for warning in resolved.warnings:
         logger.warning("manifest %s: %s", manifest_id, warning)

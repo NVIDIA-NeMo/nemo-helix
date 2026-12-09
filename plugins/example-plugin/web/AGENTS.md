@@ -73,8 +73,9 @@ generated client wired this way.
 
 Studio's own table, form, and status components are shared the same way KUI is.
 Studio builds the curated surface in
-`../../../web/packages/common/src/plugin.ts` into `public/vendor/common.js` and
-maps the bare specifier to it, so a plugin's `StudioDataView` **is** the module
+`../../../web/packages/common/src/plugin.ts` into a content-hashed
+`public/vendor/common-<hash>.js` and maps the bare specifier to it through the
+import map, so a plugin's `StudioDataView` **is** the module
 instance Studio renders — same behavior, same styles, no second copy in the
 bundle. See `src/SharedUiPage.tsx`.
 

@@ -12,23 +12,22 @@ import { Text } from '@nvidia/foundations-react-core';
 import { childrenToText } from '@nvidia/foundations-react-core/lib';
 import { Children, isValidElement, type ReactElement, type ReactNode } from 'react';
 
-export const isElementWithChildren = (
-  node: ReactNode
-): node is ReactElement<ElementWithChildrenProps> => isValidElement<ElementWithChildrenProps>(node);
+const isElementWithChildren = (node: ReactNode): node is ReactElement<ElementWithChildrenProps> =>
+  isValidElement<ElementWithChildrenProps>(node);
 
-export const isElementNamed = (
+const isElementNamed = (
   node: ReactNode,
   elementName: 'thead' | 'tbody' | 'tr' | 'th' | 'td' | 'p'
 ): node is ReactElement<ElementWithChildrenProps> =>
   isElementWithChildren(node) && node.type === elementName;
 
-export const getChildNodes = (node: ReactElement<ElementWithChildrenProps>): ReactNode[] =>
+const getChildNodes = (node: ReactElement<ElementWithChildrenProps>): ReactNode[] =>
   Children.toArray(node.props.children);
 
-export const isWhitespaceTextNode = (node: ReactNode): node is string =>
+const isWhitespaceTextNode = (node: ReactNode): node is string =>
   typeof node === 'string' && node.trim().length === 0;
 
-export const isMarkdownParagraphElement = (
+const isMarkdownParagraphElement = (
   node: ReactNode
 ): node is ReactElement<ElementWithChildrenProps> =>
   isElementWithChildren(node) && (node.type === MarkdownParagraph || isElementNamed(node, 'p'));
@@ -50,12 +49,12 @@ export const renderListItemChildren = (children: ReactNode): ReactNode => {
   ];
 };
 
-export const getRowCells = (row: ReactElement<ElementWithChildrenProps>): readonly ReactNode[] =>
+const getRowCells = (row: ReactElement<ElementWithChildrenProps>): readonly ReactNode[] =>
   getChildNodes(row)
     .filter((cell) => isElementNamed(cell, 'th') || isElementNamed(cell, 'td'))
     .map((cell) => cell.props.children ?? '');
 
-export const getSectionRows = (
+const getSectionRows = (
   section: ReactElement<ElementWithChildrenProps> | undefined
 ): readonly (readonly ReactNode[])[] => {
   if (!section) {
