@@ -20,12 +20,14 @@ runs:
         node-version-file: .nvmrc
         cache: pnpm
         cache-dependency-path: web/pnpm-lock.yaml
-    # postinstall's `gen:all` skips generation when generated/.input-hash matches its inputs,
-    # so a restored tree is only used if it was built from the same specs and generator.
+    # postinstall's `gen:all` keeps a hash per service and regenerates only the services whose
+    # spec or generator changed. On an exact-key miss (a PR that changes one spec, a release or
+    # stacked branch), the newest tree with the prefix is still a good starting point.
     - name: Restore generated SDK
       uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
       with:
         path: web/packages/sdk/generated
+        restore-keys: web-sdk-${{ runner.os }}-
         key: web-sdk-${{ runner.os }}-${{ hashFiles('.nvmrc', 'web/pnpm-lock.yaml', 'openapi/openapi.yaml', 'plugins/*/openapi/openapi.yaml', 'web/packages/sdk/orval.config.ts', 'web/packages/sdk/generateAll.ts', 'web/packages/sdk/package.json','web/packages/sdk/orval/**','web/packages/sdk/src/utils/streamFetch.ts') }}
     - name: Install dependencies
       shell: bash

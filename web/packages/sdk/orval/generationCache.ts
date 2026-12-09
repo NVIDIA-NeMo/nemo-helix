@@ -1,0 +1,74 @@
+// SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+/**
+ * Per-service freshness for the generated SDK tree.
+ *
+ * Each service's output (`generated/<path>/` and `generated/fetchers/<path>.ts`) carries its own
+ * input hash, so a tree restored from an older cache only regenerates the services whose spec or
+ * generator changed.
+ */
+
+import fs from 'fs';
+import path from 'path';
+
+export const SENTINEL = '.input-hash';
+
+export interface GenerationPlan {
+  /** Service paths whose output is missing or was built from different inputs. */
+  stale: string[];
+  /** Generated service directories that no configured service owns any more. */
+  orphaned: string[];
+}
+
+const fetcherFile = (generatedDir: string, servicePath: string): string =>
+  path.join(generatedDir, 'fetchers', `${servicePath}.ts`);
+
+const readSentinel = (dir: string): string | undefined => {
+  const file = path.join(dir, SENTINEL);
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim() : undefined;
+};
+
+const isFresh = (generatedDir: string, servicePath: string, hash: string): boolean => {
+  const dir = path.join(generatedDir, servicePath);
+  if (readSentinel(dir) !== hash) {
+    return false;
+  }
+  const outputs = fs.readdirSync(dir).filter((name) => name !== SENTINEL);
+  return outputs.length > 0 && fs.existsSync(fetcherFile(generatedDir, servicePath));
+};
+
+/** Decide which services to regenerate, given each configured service path's expected hash. */
+export const planGeneration = (
+  generatedDir: string,
+  expected: Record<string, string>,
+  force = false
+): GenerationPlan => {
+  const stale = Object.entries(expected)
+    .filter(([servicePath, hash]) => force || !isFresh(generatedDir, servicePath, hash))
+    .map(([servicePath]) => servicePath);
+
+  // Only directories with a sentinel are service output; capabilities, fetchers and
+  // schema-extensions are shared and rebuilt by their own steps.
+  const orphaned = fs.existsSync(generatedDir)
+    ? fs
+        .readdirSync(generatedDir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && !(entry.name in expected))
+        .filter((entry) => fs.existsSync(path.join(generatedDir, entry.name, SENTINEL)))
+        .map((entry) => entry.name)
+    : [];
+
+  return { stale, orphaned };
+};
+
+/** Delete a service's output so regeneration cannot leave files from older inputs behind. */
+export const clearServiceOutput = (generatedDir: string, servicePath: string): void => {
+  fs.rmSync(path.join(generatedDir, servicePath), { recursive: true, force: true });
+  fs.rmSync(fetcherFile(generatedDir, servicePath), { force: true });
+};
+
+export const markServiceFresh = (generatedDir: string, servicePath: string, hash: string): void => {
+  const dir = path.join(generatedDir, servicePath);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, SENTINEL), hash);
+};
