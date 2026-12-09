@@ -45,6 +45,9 @@ merged, a user's jobs.executors would drop them. A user's profile with the same 
 */}}
 {{- define "nemo-helix.calculatedConfig" -}}
 {{- $config := mergeOverwrite (include "nemo-helix.unstructuredConfig" . | fromYaml) (include "nemo-helix.builder.platformConfig" . | fromYaml) (deepCopy .Values.platformConfig) -}}
+{{- if and (kindIs "map" $config.models) (hasKey $config.models "huggingface_model_puller") -}}
+{{- fail "models.huggingface_model_puller was removed. Delete it to use the platform's nhx-api image." -}}
+{{- end -}}
 {{- $chartExecutors := include "nemo-helix.chartExecutors" . | fromYamlArray -}}
 {{- if $chartExecutors }}
 {{- $jobs := default (dict) $config.jobs -}}
