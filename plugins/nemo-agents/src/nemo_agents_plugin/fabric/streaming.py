@@ -46,6 +46,7 @@ _REASONING_PART_TYPES = frozenset({"reasoning", "thinking"})
 _REASONING_FIELDS = ("reasoning_content", "reasoning")
 _ASSISTANT_MESSAGE_KEYS = ("__nemo_relay_integrations_langchain_model_response", "message", "data", "payload")
 EXECUTED_TOOL_SSE_FIELD = "executed_tool"
+_INTERRUPT_EXCEPTION_TYPES = frozenset({"GraphInterrupt", "NodeInterrupt"})
 _TEXT_EVENT_TYPES = frozenset(
     {
         "agentMessage",
@@ -292,23 +293,23 @@ class _ExecutedTools:
             return None
         if record.get("scope_category") != "end" or not isinstance(name, str) or uuid not in self._arguments:
             return None
+        arguments = self._arguments.pop(uuid)
+        metadata = record.get("metadata")
+        metadata = metadata if isinstance(metadata, Mapping) else {}
+        if metadata.get("exception.type") in _INTERRUPT_EXCEPTION_TYPES:
+            return None
+        data = record.get("data")
+        failed = metadata.get("otel.status_code") == "ERROR" or (
+            isinstance(data, Mapping) and data.get("is_error") is True
+        )
         profile = record.get("category_profile")
         call_id = profile.get("tool_call_id") if isinstance(profile, Mapping) else None
         return ExecutedToolStep(
             id=call_id if isinstance(call_id, str) and call_id else uuid,
             name=name,
-            arguments=self._arguments.pop(uuid),
-            status="failed" if _tool_failed(record) else "succeeded",
+            arguments=arguments,
+            status="failed" if failed else "succeeded",
         )
-
-
-def _tool_failed(record: Mapping[str, Any]) -> bool:
-    metadata = record.get("metadata")
-    data = record.get("data")
-    return (
-        isinstance(metadata, Mapping)
-        and (metadata.get("otel.status_code") == "ERROR" or metadata.get("nv.tool.success") is False)
-    ) or (isinstance(data, Mapping) and data.get("status") == "error")
 
 
 def _separate_from_previous_step(
