@@ -380,12 +380,14 @@ wildcard_get_allowed(principal_id, method, principals) := result.allowed if {
         with data.authz.principals as principals
 }
 
-test_wildcard_get_denied_for_user_without_list_permission_in_system if {
-    wildcard_get_allowed("viewer@test.com", "GET", wildcard_enforcement_principals) == false
+# Rego has no parameterized tests; this helper runs one case for both methods.
+wildcard_methods_allowed(principal_id, principals) := {method |
+    some method in ["GET", "HEAD"]
+    wildcard_get_allowed(principal_id, method, principals) == true
 }
 
-test_wildcard_head_denied_for_user_without_list_permission_in_system if {
-    wildcard_get_allowed("viewer@test.com", "HEAD", wildcard_enforcement_principals) == false
+test_wildcard_get_and_head_denied_for_user_without_list_permission_in_system if {
+    wildcard_methods_allowed("viewer@test.com", wildcard_enforcement_principals) == set()
 }
 
 test_wildcard_get_denied_for_user_with_system_role_lacking_list_permission if {
@@ -400,12 +402,8 @@ test_wildcard_get_allowed_for_role_less_user_when_wildcard_viewer_seeded if {
     wildcard_get_allowed("no-access@test.com", "GET", wildcard_workspace_test_data.principals) == true
 }
 
-test_wildcard_get_denied_for_service_principal_lacking_list_permission if {
-    wildcard_get_allowed("service:no-list", "GET", wildcard_enforcement_principals) == false
-}
-
-test_wildcard_head_denied_for_service_principal_lacking_list_permission if {
-    wildcard_get_allowed("service:no-list", "HEAD", wildcard_enforcement_principals) == false
+test_wildcard_get_and_head_denied_for_service_principal_lacking_list_permission if {
+    wildcard_methods_allowed("service:no-list", wildcard_enforcement_principals) == set()
 }
 
 test_wildcard_get_allowed_for_service_principal_with_list_permission if {
