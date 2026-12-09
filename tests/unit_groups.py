@@ -18,20 +18,23 @@ import pytest
 
 UNIT_GROUPS = ("core", "core-services", "plugins", "misc")
 
-# Test directories assigned by more than their top-level prefix, so the legs finish together. Median
-# JUnit sums on py3.14 (the slowest leg: coverage on) over five main runs: services/core 1002 s,
-# misc 641 s, plugins 356 s, across 4 workers per leg. jobs (359 s) and files (216 s) each hold one
+# Test directories assigned by more than their top-level prefix, so the legs finish together. JUnit sums
+# on py3.14 (the slowest leg: coverage on) over Dec 8-9 main runs, before nhx_evals_sdk and nemo_helix_ext
+# moved, across 4 workers per leg: core 448 s, core-services 366 s, plugins 609 s, misc 581 s. Plugins and
+# misc also spend 60-70 s per worker on collection, against about 15 s for core, so they shed the two
+# packages even though core then holds more test time. jobs (284 s) and files (164 s) each hold one
 # module of about 150-175 s that loadscope pins to a single worker, so they stay together in core.
 _ASSIGNED = {
-    ("services", "core", "auth"): "core-services",  # 284 s
+    ("services", "core", "auth"): "core-services",  # 222 s
     ("services", "core", "entities"): "core-services",  # 54 s
-    ("services", "core", "inference-gateway"): "core-services",  # 31 s
-    ("services", "core", "secrets"): "core-services",  # 30 s
-    ("services", "core", "models"): "core-services",  # 28 s
+    ("services", "core", "inference-gateway"): "core-services",  # 37 s
+    ("services", "core", "secrets"): "core-services",  # 26 s
+    ("services", "core", "models"): "core-services",  # 26 s
     ("services", "core", "mcp"): "core-services",  # 1 s
+    ("packages", "nhx_evals_sdk"): "core-services",  # 111 s, from plugins
     ("services", "core"): "core",
+    ("packages", "nemo_helix_ext"): "core",  # 110 s, from misc
     ("plugins",): "plugins",
-    ("packages", "nhx_evals_sdk"): "plugins",  # 115 s, next to plugins/nemo-evals
 }
 
 
