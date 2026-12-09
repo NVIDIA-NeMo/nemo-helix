@@ -5,15 +5,19 @@
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import signal
+import socket
 import threading
 from pathlib import Path
 from typing import Literal
 
+from fastapi import FastAPI
+from uvicorn import Config, Server
 from uvicorn import run as run_uvicorn
 
-from sandboxed_gym.netutil import get_node_ip
+from sandboxed_gym.netutil import get_node_ip, url_host
 from sandboxed_gym.orchestrator import SandboxedGymOrchestrator, SandboxedGymSession
 from sandboxed_gym.proxy_app import build_proxy_app
 from sandboxed_gym.serve_config import SandboxedGymServeConfig
@@ -47,13 +51,32 @@ def _advertise_host(bind_host: str) -> str:
     address another pod can route to. Resolution runs after the broker and Gym host are up, so a
     node with no routable address degrades to loopback rather than taking the run down.
     """
-    if bind_host not in ("", "0.0.0.0", "::"):
+    try:
+        address = ipaddress.ip_address(bind_host or "0.0.0.0")
+    except ValueError:  # A hostname, not a wildcard.
+        return bind_host
+    if not address.is_unspecified:
         return bind_host
     try:
-        return get_node_ip()
+        # _run_proxy enables mapped IPv4 on the IPv6 wildcard; either route works there.
+        return get_node_ip(socket.AF_UNSPEC if address.version == 6 else socket.AF_INET)
     except OSError:
         LOGGER.warning("Could not resolve a node address for bind %r; advertising loopback", bind_host)
-        return "127.0.0.1"
+        return "::1" if address.version == 6 else "127.0.0.1"
+
+
+def _run_proxy(app: FastAPI, *, host: str, port: int) -> None:
+    """Use an explicit socket for IPv6; asyncio's default is IPv6-only."""
+    if ":" not in host:
+        run_uvicorn(app, host=host, port=port, log_level="info")
+        return
+    with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        v6_only = not ipaddress.IPv6Address(host).is_unspecified
+        listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, int(v6_only))
+        listener.bind((host, port))
+        config = Config(app, host=host, port=port, log_level="info")
+        Server(config).run(sockets=[listener])
 
 
 def serve(
@@ -86,12 +109,13 @@ def serve(
 
     try:
         if mode == "orchestrator":
-            host, _, port_s = bind.partition(":")
-            if not port_s:
+            host, separator, port_s = bind.rpartition(":")
+            if not separator or not port_s:
                 raise ValueError(f"bind must be host:port, got {bind!r}")
+            host = host.removeprefix("[").removesuffix("]")
             port = int(port_s)
             session.orchestrator_url = (
-                advertise_url.rstrip("/") if advertise_url else f"http://{_advertise_host(host)}:{port}"
+                advertise_url.rstrip("/") if advertise_url else f"http://{url_host(_advertise_host(host))}:{port}"
             )
             if session_file is not None:
                 write_session_file(session_file, session, mode=mode)
@@ -101,7 +125,7 @@ def serve(
             )
             app = build_proxy_app(session)
             LOGGER.info("Orchestrator proxy listening on %s", bind)
-            run_uvicorn(app, host=host, port=port, log_level="info")
+            _run_proxy(app, host=host, port=port)
         elif mode == "host-urls":
             if session_file is not None:
                 write_session_file(session_file, session, mode=mode)

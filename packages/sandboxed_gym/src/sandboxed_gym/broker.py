@@ -22,6 +22,7 @@ from sandboxed_gym.netutil import (
     DEFAULT_BROKER_PORT_RANGE_LOW,
     bind_socket_in_range,
     get_node_ip,
+    url_host,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -48,20 +49,29 @@ class EpisodeBrokerServer:
         self._socket: socket.socket | None = None
 
     def _reserve_socket(self) -> tuple[socket.socket, int]:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        if self._config.port is not None:
-            sock.bind(("", self._config.port))
-            port = self._config.port
-        else:
-            port = bind_socket_in_range(
-                sock,
-                self._config.port_range_low or DEFAULT_BROKER_PORT_RANGE_LOW,
-                self._config.port_range_high or DEFAULT_BROKER_PORT_RANGE_HIGH,
-            )
-        sock.listen(128)
-        sock.setblocking(False)
-        return sock, port
+        dual_stack = socket.has_dualstack_ipv6()
+        sock = socket.socket(socket.AF_INET6 if dual_stack else socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            bind_host = "::" if dual_stack else "0.0.0.0"
+            if dual_stack:
+                sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+            if self._config.port is not None:
+                sock.bind((bind_host, self._config.port))
+                port = self._config.port
+            else:
+                port = bind_socket_in_range(
+                    sock,
+                    self._config.port_range_low or DEFAULT_BROKER_PORT_RANGE_LOW,
+                    self._config.port_range_high or DEFAULT_BROKER_PORT_RANGE_HIGH,
+                    bind_host=bind_host,
+                )
+            sock.listen(128)
+            sock.setblocking(False)
+            return sock, port
+        except BaseException:
+            sock.close()
+            raise
 
     def _resolve_advertise(self, bind_port: int) -> tuple[str, str, int]:
         """Return ``(url, host, port)`` published to the Gym host.
@@ -76,11 +86,11 @@ class EpisodeBrokerServer:
             host = parsed.hostname
             url = self._config.advertise_url.rstrip("/")
             if parsed.port is None:
-                url = f"{parsed.scheme}://{host}:{port}{parsed.path.rstrip('/')}"
+                url = parsed._replace(netloc=f"{url_host(host)}:{port}", path=parsed.path.rstrip("/")).geturl()
             return url, host, port
 
         host = self._config.host or get_node_ip()
-        return f"http://{host}:{bind_port}", host, bind_port
+        return f"http://{url_host(host)}:{bind_port}", host, bind_port
 
     def start(self) -> BrokerEndpoint:
         if self._endpoint is not None:

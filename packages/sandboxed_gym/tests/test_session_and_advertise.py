@@ -79,6 +79,22 @@ def test_advertise_url_keeps_its_path_when_the_port_is_implied():
     assert (host, port) == ("ingress.svc", 8741)
 
 
+@pytest.mark.parametrize(
+    "options, expected_url",
+    [
+        ({"host": "2001:db8::1"}, "http://[2001:db8::1]:8741"),
+        ({"advertise_url": "http://[2001:db8::1]/broker"}, "http://[2001:db8::1]:8741/broker"),
+        ({"advertise_url": "http://[2001:db8::1]:9000/broker"}, "http://[2001:db8::1]:9000/broker"),
+    ],
+)
+def test_broker_advertises_bracketed_ipv6(options, expected_url):
+    cfg = EpisodeBrokerConfig(job_id="job-1", backend="memory", allow_insecure_memory_backend=True, **options)
+    url, host, port = EpisodeBrokerServer(cfg)._resolve_advertise(8741)
+    assert url == expected_url
+    assert host == "2001:db8::1"
+    assert port == (9000 if ":9000" in expected_url else 8741)
+
+
 def test_session_descriptor_orchestrator_mode():
     cfg = SandboxedGymServeConfig.model_validate(
         {

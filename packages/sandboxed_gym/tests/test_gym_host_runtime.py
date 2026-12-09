@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.request
 import zipfile
 from email.message import Message
 from http.server import HTTPServer, ThreadingHTTPServer
@@ -35,6 +36,52 @@ from sandboxed_gym.environment_package import (
 )
 from sandboxed_gym.runtime import gym_host_runtime as runtime
 from sandboxed_gym.runtime.agent_bundle import AGENT_BUNDLE_FEATURE
+
+
+@pytest.mark.parametrize("dual_stack", [False, True])
+def test_runtime_http_listener_serves_expected_address_families(monkeypatch, dual_stack):
+    if dual_stack and not socket.has_dualstack_ipv6():
+        pytest.skip("Dual-stack IPv6 sockets are unavailable on this host")
+    monkeypatch.setattr(runtime, "_READY", True)
+    monkeypatch.setattr(runtime, "_BOOTSTRAP_ERROR", None)
+    monkeypatch.setattr(runtime, "_HEAD_SERVER_CONFIG", object())
+    monkeypatch.setattr(runtime, "_ROLLOUT_HELPER", object())
+    bind_host = "::" if dual_stack else "0.0.0.0"
+    with runtime._Server((bind_host, 0), runtime.Handler) as server:
+        if dual_stack:
+            assert server.socket.getsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY) == 0
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        try:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            authorities = ("127.0.0.1", "[::1]") if dual_stack else ("127.0.0.1",)
+            for authority in authorities:
+                with opener.open(f"http://{authority}:{server.server_address[1]}/health", timeout=2) as response:
+                    assert response.status == 200
+        finally:
+            server.shutdown()
+            thread.join(timeout=2)
+            assert not thread.is_alive()
+
+
+@pytest.mark.parametrize("bind_host, expected", [(None, "0.0.0.0"), ("::", "::")])
+def test_main_requires_opt_in_for_ipv6_listener(monkeypatch, bind_host, expected):
+    for name in ("_RUN_HELPER", "_HEAD_SERVER_CONFIG", "_ROLLOUT_HELPER", "_BOOTSTRAP_ERROR"):
+        monkeypatch.setattr(runtime, name, None)
+    monkeypatch.setattr(runtime, "_READY", False)
+    monkeypatch.setattr(runtime, "_install_output_tail", lambda: None)
+    monkeypatch.setattr(runtime, "_ensure_event_loop", lambda: None)
+    monkeypatch.setattr(runtime, "bootstrap_gym_host", lambda: (object(), object(), object()))
+    if bind_host is None:
+        monkeypatch.delenv("NHX_RUNTIME_HTTP_HOST", raising=False)
+    else:
+        monkeypatch.setenv("NHX_RUNTIME_HTTP_HOST", bind_host)
+    monkeypatch.setenv("NHX_RUNTIME_HTTP_PORT", "0")
+    create_server = MagicMock()
+    monkeypatch.setattr(runtime, "_Server", create_server)
+    runtime.main()
+    create_server.assert_called_once_with((expected, 0), runtime.Handler)
+    create_server.return_value.serve_forever.assert_called_once_with()
 
 
 class _FakeRolloutHelper:
