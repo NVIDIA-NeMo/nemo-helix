@@ -1494,8 +1494,8 @@ class KubernetesAuthIdpRuntime:
             ).items()
         }
         project_id = state["project_id"]
-        self._introspection_client_id = state["nemo_client_id"]
-        self._introspection_client_secret = state["nemo_client_secret"]
+        self._introspection_client_id = state["introspection_client_id"]
+        self._introspection_client_secret = state["introspection_client_secret"]
         self._zitadel_login_client_pat = state["login_client_pat"].strip()
 
         def seeded_grant(grant: dict[str, str] | None, client_key: str, secret_key: str) -> dict[str, str] | None:
@@ -1507,6 +1507,9 @@ class KubernetesAuthIdpRuntime:
             resolved.pop("client_secret_env_var", None)
             if "scope" in resolved:
                 resolved["scope"] = resolved["scope"].replace("__ZITADEL_PROJECT_ID__", project_id)
+                resolved["scope"] = resolved["scope"].replace(
+                    "__ZITADEL_INTROSPECTION_PROJECT_ID__", state["introspection_project_id"]
+                )
             resolved["expected_audience"] = project_id
             return resolved
 

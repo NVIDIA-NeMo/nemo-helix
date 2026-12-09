@@ -3,6 +3,7 @@
 
 package authz
 
+import future.keywords.every
 import future.keywords.if
 
 # Scope families that `data.authz.scope_families` holds in production. Tests that mock `data.authz.endpoints`
@@ -650,6 +651,43 @@ test_platform_admin_without_platform_scope_claims_keeps_full_bypass if {
     with data.authz.principals as {"admin1": {"workspaces": {"system": ["HelixAdmin"]}}}
 
     result.allowed == true
+}
+
+direct_access_request := {
+    "principal_id": "admin1",
+    "method": "GET",
+    "path": "/apis/entities/v2/workspaces/ns1",
+    "require_api_scope": true,
+}
+
+test_direct_oidc_access_requires_an_api_scope_even_for_admins if {
+    every request in [
+        direct_access_request,
+        object.union(direct_access_request, {"scopes": []}),
+        object.union(direct_access_request, {"scopes": ["openid", "profile", "external:read"]}),
+        object.union(direct_access_request, {"scopes": ["platform:write"]}),
+    ] {
+        result := data.authz.allow with input as request
+            with data.authz.principals as {"admin1": {"workspaces": {"system": ["HelixAdmin"]}}}
+            with data.authz.scope_families as scope_families_fixture
+
+        result.allowed == false
+    }
+}
+
+test_direct_oidc_access_with_read_scope_allows_read_and_denies_write if {
+    request := object.union(direct_access_request, {"scopes": ["platform:read", "openid"]})
+    admin := {"admin1": {"workspaces": {"system": ["HelixAdmin"]}}}
+
+    read := data.authz.allow with input as request
+        with data.authz.principals as admin
+        with data.authz.scope_families as scope_families_fixture
+    read.allowed == true
+
+    write := data.authz.allow with input as object.union(request, {"method": "DELETE"})
+        with data.authz.principals as admin
+        with data.authz.scope_families as scope_families_fixture
+    write.allowed == false
 }
 
 # Test configured_scope_family (O(1) lookup in data.authz.scope_families)
