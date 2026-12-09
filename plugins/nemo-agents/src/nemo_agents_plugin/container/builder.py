@@ -14,9 +14,11 @@ for Docker operations so callers never need to shell out manually.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import re
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
@@ -105,6 +107,34 @@ def docker_build(
 
     emit_progress(on_progress, f"Successfully built {tag}")
     return tag
+
+
+def pin_base_image(url: str, tag: str) -> str:
+    """Return *tag* pinned to the registry digest of ``url:tag``, rejecting ONBUILD triggers.
+
+    BuildKit runs a base image's ONBUILD triggers in the child build, and a
+    trigger can mount any cache id on the shared daemon. Reading the registry,
+    not the local store, keeps a daemon-local tag from standing in for the base,
+    and the digest keeps the tag from being swapped after the check.
+    """
+    ref = f"{url}:{tag}"
+    try:
+        result = subprocess.run(
+            ["docker", "buildx", "imagetools", "inspect", ref, "--format", "{{json .}}"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=120,
+        )
+        payload = json.loads(result.stdout)
+        digest = payload["manifest"]["digest"]
+        images = payload["image"]
+        configs = [images] if "config" in images else list(images.values())
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise ImageBuildError(f"could not inspect base image {ref}: {exc}") from exc
+    if any((image.get("config") or {}).get("OnBuild") for image in configs):
+        raise ValueError(f"base image {ref} declares ONBUILD triggers, which builds on a shared daemon don't allow")
+    return f"{tag}@{digest}"
 
 
 def resolve_image_id(tag: str) -> str:
@@ -390,8 +420,9 @@ def build_fabric_agent_image(
     *tag_namespace* prefixes the final reference, supplied or derived, so callers
     that do not own the daemon cannot repoint a reference somebody else owns.
 
-    *cache_scope* gives the rendered Dockerfile its own uv cache mount, so builds
-    sharing a daemon cannot read or poison each other's cached packages.
+    *cache_scope* gives the rendered Dockerfile its own uv cache mount and pins a
+    base image free of ONBUILD triggers (see :func:`pin_base_image`), so builds
+    sharing a daemon cannot reach each other's cached packages.
     """
     if pyproject is not None and pyproject.exists():
         context_dir = pyproject.resolve().parent
@@ -519,9 +550,10 @@ def build_fabric_agent_image(
         if tag_namespace:
             tag = f"{tag_namespace}/{tag}"
 
+        build_base_tag = pin_base_image(resolved_base_url, resolved_base_tag) if cache_scope else resolved_base_tag
         build_args = {
             "BASE_IMAGE_URL": resolved_base_url,
-            "BASE_IMAGE_TAG": resolved_base_tag,
+            "BASE_IMAGE_TAG": build_base_tag,
             "PYTHON_VERSION": resolved_python,
         }
 
@@ -540,7 +572,7 @@ def build_fabric_agent_image(
             agent_config,
             pyproject,
             base_image_url=resolved_base_url,
-            base_image_tag=resolved_base_tag,
+            base_image_tag=build_base_tag,
             python_version=resolved_python,
             uv_version=resolved_uv,
             allow_root=allow_root,

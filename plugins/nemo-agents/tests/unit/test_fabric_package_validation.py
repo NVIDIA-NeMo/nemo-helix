@@ -329,6 +329,7 @@ class TestFabricBuilderValidationHook:
         monkeypatch.setattr(metadata, "extract_agent_metadata", lambda *args, **kwargs: image_metadata)
         monkeypatch.setattr(template, "render_fabric_dockerfile", render)
         monkeypatch.setattr(builder, "docker_build", docker_build)
+        monkeypatch.setattr(builder, "pin_base_image", lambda url, tag: f"{tag}@sha256:abc")
 
         result = build_fabric_agent_image(
             agent_config_path,
@@ -354,7 +355,7 @@ class TestFabricBuilderValidationHook:
             agent_config_path,
             pyproject,
             base_image_url="registry.example/base",
-            base_image_tag="release",
+            base_image_tag="release@sha256:abc",
             python_version="3.13",
             uv_version="0.8.15",
             allow_root=True,
@@ -373,7 +374,7 @@ class TestFabricBuilderValidationHook:
             tag="fabric-agent:test",
             build_args={
                 "BASE_IMAGE_URL": "registry.example/base",
-                "BASE_IMAGE_TAG": "release",
+                "BASE_IMAGE_TAG": "release@sha256:abc",
                 "PYTHON_VERSION": "3.13",
             },
             platforms=["linux/amd64"],

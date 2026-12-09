@@ -200,7 +200,7 @@ WHEEL_LATEST = "LATEST"
 _IMAGE_WORKDIR = "/workspace"
 
 UV_CACHE_ID = "uv_cache"
-_CACHE_SCOPE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+_CACHE_SCOPE = re.compile(r"[a-z0-9][a-z0-9._-]*")
 
 
 def uv_cache_id(scope: str | None = None) -> str:
@@ -211,7 +211,7 @@ def uv_cache_id(scope: str | None = None) -> str:
     """
     if not scope:
         return UV_CACHE_ID
-    if not _CACHE_SCOPE.match(scope):
+    if not _CACHE_SCOPE.fullmatch(scope):
         raise ValueError(f"cache scope {scope!r} is not a Docker-safe path component")
     return f"{UV_CACHE_ID}_{scope}"
 

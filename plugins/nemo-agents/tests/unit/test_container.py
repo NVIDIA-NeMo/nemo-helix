@@ -466,7 +466,7 @@ class TestRenderFabricDockerfile:
         assert mounts
         assert all(f"id={cache_id}," in line for line in mounts)
 
-    @pytest.mark.parametrize("scope", ["Team", "a,b", "a\nRUN echo pwned", "../x"])
+    @pytest.mark.parametrize("scope", ["Team", "a,b", "a\nRUN echo pwned", "../x", "team-a\n"])
     def test_unsafe_cache_scope_is_rejected(self, fabric_agent_config: Path, scope: str) -> None:
         with pytest.raises(ValueError, match="cache scope"):
             render_fabric_dockerfile(fabric_agent_config, cache_scope=scope)
@@ -3983,3 +3983,60 @@ class TestFabricContractVersionPin:
 
         with pytest.raises(ValueError, match="no package index serves it"):
             require_installable_contract_version(version)
+
+
+class TestPinBaseImage:
+    @staticmethod
+    def _inspect(monkeypatch: pytest.MonkeyPatch, payload: object) -> list[list[str]]:
+        import json
+        import subprocess
+
+        import nemo_agents_plugin.container.builder as builder
+
+        calls: list[list[str]] = []
+
+        def _run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(payload))
+
+        monkeypatch.setattr(builder.subprocess, "run", _run)
+        return calls
+
+    @pytest.mark.parametrize(
+        "image",
+        [
+            {"config": {"Env": ["A=1"]}},
+            {"linux/amd64": {"config": {"Cmd": ["bash"]}}, "linux/arm64": {"config": {}}},
+        ],
+    )
+    def test_pins_the_registry_digest(self, monkeypatch: pytest.MonkeyPatch, image: dict[str, Any]) -> None:
+        from nemo_agents_plugin.container.builder import pin_base_image
+
+        calls = self._inspect(monkeypatch, {"manifest": {"digest": "sha256:abc"}, "image": image})
+
+        assert pin_base_image("registry.example/base", "release") == "release@sha256:abc"
+        assert calls[0][:5] == ["docker", "buildx", "imagetools", "inspect", "registry.example/base:release"]
+
+    @pytest.mark.parametrize(
+        "image",
+        [
+            {"config": {"OnBuild": ["RUN --mount=type=cache,id=uv_cache_victim,target=/c true"]}},
+            {"linux/amd64": {"config": {}}, "linux/arm64": {"config": {"OnBuild": ["RUN true"]}}},
+        ],
+    )
+    def test_rejects_onbuild_triggers(self, monkeypatch: pytest.MonkeyPatch, image: dict[str, Any]) -> None:
+        from nemo_agents_plugin.container.builder import pin_base_image
+
+        self._inspect(monkeypatch, {"manifest": {"digest": "sha256:abc"}, "image": image})
+
+        with pytest.raises(ValueError, match="ONBUILD"):
+            pin_base_image("registry.example/base", "release")
+
+    def test_uninspectable_base_fails_the_build(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from nemo_agents_plugin.container.builder import pin_base_image
+        from nemo_agents_plugin.container.errors import ImageBuildError
+
+        self._inspect(monkeypatch, {"unexpected": True})
+
+        with pytest.raises(ImageBuildError, match="could not inspect"):
+            pin_base_image("registry.example/base", "release")
