@@ -10128,10 +10128,12 @@ reach: a no-network task is allowed the profile's agent channel hosts instead, a
 task its own hosts plus the agent channel. The JSON and YAML outputs list the agent channel.
 A task's own network policy can narrow a profile's rules, never widen them.
 
-EGRESS CHECK is how those rules are checked on each sandbox. strict: a trial fails if its
-sandbox's policy differs. default_action: a trial fails only if the policy doesn't deny by
-default; differing host rules are only logged. off: nothing is checked and nothing may enforce
-the rules, so a sandbox reaches whatever the cluster's network lets it.
+EGRESS CHECK is how those rules are checked on each sandbox. strict and default_action read
+the sandbox's policy back, and a trial fails if it can't be read or doesn't deny by default.
+strict also fails a trial if a requested rule is missing or the sandbox allows a host that
+wasn't requested; extra deny rules are accepted. default_action only logs those. off: nothing
+is checked and nothing may enforce the rules, so a sandbox reaches whatever the cluster's
+network lets it.
 
 MAX STORAGE is the most a run may request with `--storage-mb`. A ceiling shown as - is not set.
 

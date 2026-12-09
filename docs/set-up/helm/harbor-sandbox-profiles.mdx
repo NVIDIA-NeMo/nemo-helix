@@ -166,7 +166,7 @@ harbor-web                  strict        nemo-helix-api.nemo-helix.svc.cluster.
 ```
 
 - The list is the same in every workspace: profiles belong to the deployment.
-- **EGRESS CHECK** is the profile's `egress_verification`, as you set it: `strict`, `default_action` or `off`. Users see before they pick a profile whether a mismatch in its host rules fails a trial (`strict` only) and whether anything enforces its rules at all (not with `off`). See [Clusters without an egress sidecar](#clusters-without-an-egress-sidecar).
+- **EGRESS CHECK** is the profile's `egress_verification`, as you set it: `strict`, `default_action` or `off`. Users see before they pick a profile whether a missing rule or an unrequested allowed host fails a trial (`strict` only) and whether anything enforces its rules at all (not with `off`). See [Clusters without an egress sidecar](#clusters-without-an-egress-sidecar).
 - **NETWORK** is the profile's configured `egress_allow`, every host by name: the rule for `public` tasks. Without `--no-truncate` the table clips a long list.
   - `agent_channel` isn't in the table. `--output-format json` prints both lists, so a user can see what `no-network` and `allowlist` tasks reach.
 - **MAX CPUS** and **MAX MEMORY** are `max_cpus` and `max_memory_mb`. `-` means none is set (`null` in JSON).

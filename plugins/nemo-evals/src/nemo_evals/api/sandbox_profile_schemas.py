@@ -40,12 +40,13 @@ class SandboxProfile(BaseModel):
     )
     egress_verification: Literal["strict", "default_action", "off"] = Field(
         description=(
-            "How egress_allow and agent_channel are checked on each sandbox after it is created. strict: the "
-            "sandbox's egress policy is read back, and the trial fails if a host rule is missing, an "
-            "unexpected one is present, or the default isn't deny. default_action: only a default that "
-            "isn't deny fails the trial; a difference in the host rules is logged, not failed. off: nothing "
-            "is read back, for a cluster whose sandboxes can't enforce the policy; the hosts are then not "
-            "enforced, and a sandbox reaches whatever the cluster's network lets it."
+            "How egress_allow and agent_channel are checked on each sandbox after it is created. With strict "
+            "and default_action the sandbox's egress policy is read back, and the trial fails if it can't be "
+            "read or its default isn't deny. strict also fails the trial if a requested rule is missing or "
+            "the sandbox allows a host that wasn't requested; an extra deny rule is accepted. default_action "
+            "only logs those two differences. off: nothing is read back, for a cluster whose sandboxes can't "
+            "enforce the policy; the hosts are then not enforced, and a sandbox reaches whatever the "
+            "cluster's network lets it."
         )
     )
     max_cpus: Annotated[int | None, NullInSpec()] = Field(

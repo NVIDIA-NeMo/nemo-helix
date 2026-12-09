@@ -13,8 +13,8 @@ commands with `uv run`.
   shows each profile's name, configured network rules and resource ceilings; a task's own network policy can
   narrow those rules further. NETWORK is the rule for `public` tasks only: `no-network` and `allowlist`
   tasks reach the agent channel, listed as `agent_channel` in `-f json`. EGRESS CHECK `off` means nothing
-  enforces the profile's rules, and `default_action` means a host-rule mismatch doesn't fail a trial: tell
-  the user before using such a profile. An empty list means Kubernetes runs aren't configured.
+  enforces the profile's rules, and `default_action` means a missing rule or an unrequested allowed host is
+  logged without failing the trial: tell the user before using such a profile. An empty list means Kubernetes runs aren't configured.
   Admins define profiles:
   https://docs.nvidia.com/nemo-helix/latest/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles
 
