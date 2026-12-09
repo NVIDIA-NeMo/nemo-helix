@@ -10,6 +10,7 @@ import socket
 from collections.abc import Generator
 from contextlib import closing, contextmanager
 from platform import system as platform_system
+from socket import has_dualstack_ipv6
 from socket import socket as new_socket
 from types import ModuleType
 
@@ -83,14 +84,23 @@ def tcp_listener_sockets(
     """Bind the primary and Docker-facing listeners to one port and own cleanup."""
     sockets: list[socket.socket] = []
     try:
+        if host == "::" and os.environ.get("NHX_PREFER_DUAL_STACK") == "true" and not has_dualstack_ipv6():
+            logger.info("Dual-stack sockets unavailable; using IPv4 for the preferred dual-stack listener")
+            host = "0.0.0.0"
         hosts = [host]
         if docker_host is not None and _loopback(host) and docker_host not in hosts:
             hosts.append(docker_host)
         for address in hosts:
             family = socket.AF_INET6 if ":" in address else socket.AF_INET
-            listener = socket.socket(family, socket.SOCK_STREAM)
+            listener = new_socket(family, socket.SOCK_STREAM)
             sockets.append(listener)
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if family == socket.AF_INET6:
+                # asyncio's implicit IPv6 listener is v6-only. Explicitly enable
+                # mapped IPv4 connections on the wildcard listener so a single
+                # service port accepts both families regardless of OS defaults.
+                v6_only = not ipaddress.IPv6Address(address).is_unspecified
+                listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, int(v6_only))
             listener.bind((address, port))
             listener.set_inheritable(True)
             if port == 0:

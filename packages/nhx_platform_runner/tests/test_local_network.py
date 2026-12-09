@@ -91,6 +91,24 @@ def test_tcp_listener_cleanup_on_partial_bind_failure():
             replacement.bind(("::1", port))
 
 
+@pytest.mark.parametrize("host, v6_only", [("::", 0), ("0:0:0:0:0:0:0:0", 0), ("::1", 1)])
+def test_ipv6_listener_sets_v6_only_explicitly(monkeypatch, host, v6_only):
+    listener = MagicMock()
+    monkeypatch.setattr(local_network, "new_socket", MagicMock(return_value=listener))
+    with local_network.tcp_listener_sockets(host, 8080):
+        listener.setsockopt.assert_any_call(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, v6_only)
+        listener.bind.assert_called_once_with((host, 8080))
+    listener.close.assert_called_once()
+
+
+def test_preferred_dual_stack_falls_back_to_ipv4(monkeypatch):
+    monkeypatch.setenv("NHX_PREFER_DUAL_STACK", "true")
+    monkeypatch.setattr(local_network, "has_dualstack_ipv6", lambda: False)
+    with local_network.tcp_listener_sockets("::", 0) as listeners:
+        assert listeners[0].family == socket.AF_INET
+        assert listeners[0].getsockname()[0] == "0.0.0.0"
+
+
 def test_tcp_listener_cleanup_after_shutdown():
     with local_network.tcp_listener_sockets("127.0.0.1", 0) as listeners:
         assert len(listeners) == 1
