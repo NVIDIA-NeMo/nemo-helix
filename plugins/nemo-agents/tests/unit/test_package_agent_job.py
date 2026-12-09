@@ -680,41 +680,6 @@ class TestTagNamespace:
     def test_plain_names_are_accepted(self, tag: str) -> None:
         assert PackageAgentInput(agent="my-agent", tag=tag).tag == tag
 
-    @staticmethod
-    async def _compile_with_base_image(base_image_url: str) -> Any:
-        with _patch_profiles([_subprocess_profile()]):
-            return await PackageAgentJob.compile(
-                workspace="default",
-                spec=PackageAgentSpec(
-                    agent="my-agent", workspace="default", agent_config=FABRIC_CONFIG, base_image_url=base_image_url
-                ),
-                entity_client=None,
-                job_name=None,
-                async_sdk=MagicMock(),
-            )
-
-    @pytest.mark.parametrize(
-        "base_image_url",
-        [
-            "nemo-agents/other/base",
-            "docker.io/nemo-agents/other/base",
-            "index.docker.io/nemo-agents/other/base",
-            "nemo-agents/default",
-        ],
-    )
-    async def test_base_image_from_another_workspace_is_rejected(self, base_image_url: str) -> None:
-        with pytest.raises(HelixJobCompilationError, match="belongs to another workspace"):
-            await self._compile_with_base_image(base_image_url)
-
-    @pytest.mark.parametrize(
-        "base_image_url",
-        ["nemo-agents/default/base", "docker.io/nemo-agents/default/base", "nvcr.io/nemo-agents/other/base", "ubuntu"],
-    )
-    async def test_own_or_registry_base_image_is_accepted(self, base_image_url: str) -> None:
-        platform_spec = await self._compile_with_base_image(base_image_url)
-
-        assert next(iter(platform_spec["steps"]))["config"]["base_image_url"] == base_image_url
-
     async def test_workspace_outside_the_docker_grammar_is_rejected(self) -> None:
         with _patch_profiles([_subprocess_profile()]):
             with pytest.raises(HelixJobCompilationError, match="cannot be used as an image namespace"):
@@ -902,3 +867,55 @@ class TestPushTagWorkspaceScoping:
         )
 
         assert spec.push_tag == "nvcr.io/my-org/renamed:2.0"
+
+
+class TestBaseImageWorkspaceScoping:
+    @pytest.mark.parametrize(
+        "base_image_url",
+        [
+            "nemo-agents/other/base",
+            "nemo-agents/default",
+            "docker.io/nemo-agents/other/base",
+            "index.docker.io/nemo-agents/other/base",
+            "nvcr.io/nemo-agents/other/base",
+            "registry.example.com/org/nemo-agents/other/base",
+            "localhost:5000/nemo-agents/other/base",
+            "registry.example.com/org/nemo-agents",
+        ],
+    )
+    def test_base_image_under_another_workspace_is_rejected(self, base_image_url: str) -> None:
+        with pytest.raises(ValidationError, match="under another workspace's 'nemo-agents/' namespace"):
+            PackageAgentSpec(
+                agent="my-agent", workspace="default", agent_config=FABRIC_CONFIG, base_image_url=base_image_url
+            )
+
+    @pytest.mark.parametrize(
+        "base_image_url",
+        [
+            "nemo-agents/default/base",
+            "docker.io/nemo-agents/default/base",
+            "registry.example.com/org/nemo-agents/default/base",
+            "nvcr.io/nvidia/base/ubuntu",
+            "ubuntu",
+        ],
+    )
+    def test_own_or_external_base_image_is_accepted(self, base_image_url: str) -> None:
+        spec = PackageAgentSpec(
+            agent="my-agent", workspace="default", agent_config=FABRIC_CONFIG, base_image_url=base_image_url
+        )
+
+        assert spec.base_image_url == base_image_url
+
+    def test_stored_spec_with_foreign_base_image_does_not_build(self) -> None:
+        stored = {
+            **PackageAgentSpec(agent="my-agent", workspace="default", agent_config=FABRIC_CONFIG).model_dump(
+                mode="json"
+            ),
+            "base_image_url": "registry.example.com/org/nemo-agents/other/base",
+        }
+
+        with patch("nemo_agents_plugin.container.builder.build_fabric_agent_image") as build:
+            with pytest.raises(ValidationError, match="under another workspace's 'nemo-agents/' namespace"):
+                PackageAgentJob().run(stored)
+
+        build.assert_not_called()
