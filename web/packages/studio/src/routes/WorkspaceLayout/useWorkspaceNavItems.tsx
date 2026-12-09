@@ -154,12 +154,17 @@ export const useWorkspaceNavItems = (workspace: string): NavInputItem[] => {
         }
       }),
       ...(failedPlugins.length
-        ? [{ group: 'FAILED PLUGINS', items: failedPlugins.map(({ name, issues }) => ({
-            id: `failed:${name}`,
-            slotIcon: <LazyPluginNavIcon iconName="warning" className={iconColorClass} />,
-            slotLabel: `${name} [${issues[0].code}]`,
-            href: generatePath(ROUTES.workspace.plugin, { workspace, pluginName: name }),
-          })) }]
+        ? [
+            {
+              group: 'FAILED PLUGINS',
+              items: failedPlugins.map(({ name, issues }) => ({
+                id: `failed:${name}`,
+                slotIcon: <LazyPluginNavIcon iconName="warning" className={iconColorClass} />,
+                slotLabel: `${name} [${issues[0].code}]`,
+                href: generatePath(ROUTES.workspace.plugin, { workspace, pluginName: name }),
+              })),
+            },
+          ]
         : []),
     ],
     [plugins, failedPlugins, workspace]

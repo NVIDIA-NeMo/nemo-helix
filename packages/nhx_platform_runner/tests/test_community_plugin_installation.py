@@ -312,7 +312,7 @@ def test_local_admin_is_explicit_loopback_and_same_origin(rig: Rig, monkeypatch:
         assert rig.client.post(f"{BASE}/preview", json=SOURCE, headers=headers).status_code == 403
 
 
-def test_demo_lifecycle_against_real_loopback_http_provider(rig: Rig) -> None:
+def test_demo_lifecycle_against_real_loopback_http_provider(rig: Rig, tmp_path: Path) -> None:
     # Actual bounded HTTP downloads and proxy calls, not MockTransport. The only
     # fixture boundary left is platform secret access (no real provider key).
     rig.credentials["alpha"] = "demo-tavily-key"
@@ -320,7 +320,11 @@ def test_demo_lifecycle_against_real_loopback_http_provider(rig: Rig) -> None:
     assert rig.service.http_client is not None
     rig.client.portal.call(rig.service.http_client.aclose)
     rig.service.http_client = httpx.AsyncClient(trust_env=False, timeout=10)
-    with create_server(0) as server:
+    (tmp_path / "index.js").write_bytes(BUNDLE)
+    (tmp_path / "plugin.manifest.json").write_text(
+        json.dumps({"contractVersion": "1.0.0", "specifiers": [], "builtAgainst": {}})
+    )
+    with create_server(0, bundle_dir=tmp_path) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -347,8 +351,7 @@ def test_demo_lifecycle_against_real_loopback_http_provider(rig: Rig) -> None:
             )
             assert response.status_code == 200, response.text
             assert "LOCAL STUB" in response.json()["result"]["content"][0]["text"]
-            # The shipped example is a real built ESM bundle with its real
-            # compatibility sidecar; exercise downloading and serving it too.
+            # Exercise a real HTTP download without requiring a Studio build.
             source = {"url": f"http://127.0.0.1:{server.server_port}/example.yaml"}
             reviewed = rig.client.post(f"{BASE}/preview", json=source)
             assert reviewed.status_code == 200, reviewed.text
@@ -362,6 +365,7 @@ def test_demo_lifecycle_against_real_loopback_http_provider(rig: Rig) -> None:
             )
             assert installed.status_code == 201, installed.text
             bundle = rig.client.get(installed.json()["bundleUrl"])
+            assert bundle.content == BUNDLE
             expected = reviewed.json()["manifest"]["plugin"]["bundle"]["sha256"]
             assert hashlib.sha256(bundle.content).hexdigest() == expected
         finally:
