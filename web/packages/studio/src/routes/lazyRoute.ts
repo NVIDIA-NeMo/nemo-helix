@@ -2,7 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { logger } from '@nemo/common/src/utils/logger';
-import { lazy, type LazyExoticComponent } from 'react';
+import {
+  type ComponentProps,
+  type ComponentType,
+  createElement,
+  type FC,
+  lazy,
+  useState,
+} from 'react';
 
 // Whatever component `React.lazy` itself accepts, taken from its signature so it stays in step.
 type LazyPage = Parameters<typeof lazy>[0] extends () => Promise<{ default: infer C }> ? C : never;
@@ -11,8 +18,8 @@ interface PageModule<T> {
   default: T;
 }
 
-/** A `React.lazy` page whose code can be fetched before the router renders it. */
-export type PreloadableLazy<T extends LazyPage> = LazyExoticComponent<T> & {
+/** A lazily loaded page whose code can be fetched before the router renders it. */
+export type PreloadableLazy<T extends LazyPage> = FC<ComponentProps<T>> & {
   /**
    * Starts loading the page's code, or joins the load already under way. Resolves once the code
    * is in. Never rejects, so callers can fire and forget.
@@ -21,24 +28,47 @@ export type PreloadableLazy<T extends LazyPage> = LazyExoticComponent<T> & {
 };
 
 /**
- * `React.lazy` for a route's page, plus `preload()`. The router's render and every preload share
- * one in-flight import, so a prefetch warms exactly the module the router will render. A failed
- * import is forgotten, so the next attempt (another hover, or the router's own render) retries it.
+ * A route's page, loaded on first render like `React.lazy`, plus `preload()`. The router's render
+ * and every preload share one in-flight import, so a prefetch warms exactly the module the router
+ * will render. A failed import is forgotten, so the next attempt (another hover, or the router's
+ * own render) retries it.
+ *
+ * Once the code is in, the page renders directly instead of through `React.lazy`. `React.lazy`
+ * only learns that its import resolved by suspending on its first render, even when the import
+ * finished long before. The router's Suspense boundary is new for each route, so it has nothing to
+ * keep on screen and shows the page-wide loading state. Without this, a prefetch would save the
+ * download but still flash that state on the first visit to the page; only later visits would
+ * render straight away.
  */
 export const lazyRoute = <T extends LazyPage>(
   load: () => Promise<PageModule<T>>
 ): PreloadableLazy<T> => {
+  type Props = ComponentProps<T>;
+
   let pending: Promise<PageModule<T>> | undefined;
+  let loaded: ComponentType<Props> | undefined;
 
   const loadOnce = (): Promise<PageModule<T>> => {
-    pending ??= load().catch((error: unknown) => {
-      pending = undefined;
-      throw error;
-    });
+    pending ??= load().then(
+      (module) => {
+        loaded = module.default as ComponentType<Props>;
+        return module;
+      },
+      (error: unknown) => {
+        pending = undefined;
+        throw error;
+      }
+    );
     return pending;
   };
 
-  const component = lazy(loadOnce);
+  const LazyComponent = lazy(loadOnce) as unknown as ComponentType<Props>;
+
+  const Page: FC<Props> = (props) => {
+    // Chosen once per mount: swapping `LazyComponent` for the loaded page in place remounts it.
+    const [Component] = useState(() => loaded ?? LazyComponent);
+    return createElement(Component, props);
+  };
 
   const preload = (): Promise<void> =>
     loadOnce().then(
@@ -48,5 +78,5 @@ export const lazyRoute = <T extends LazyPage>(
       }
     );
 
-  return Object.assign(component, { preload });
+  return Object.assign(Page, { preload });
 };
