@@ -8,6 +8,7 @@ import math
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 from nhx_evals_sdk.inference import requests_log_var
 from nhx_evals_sdk.metrics.llm_judge import LLMJudgeMetric
@@ -25,6 +26,7 @@ from nhx_evals_sdk.metrics.template_rendering import (
     render_template_or_raise,
     template_metric_repr,
 )
+from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
 from nhx_evals_sdk.resolver_protocols import ModelResolver, SecretResolver
 from nhx_evals_sdk.values.common import SecretRef
 from nhx_evals_sdk.values.metrics import (
@@ -34,7 +36,7 @@ from nhx_evals_sdk.values.metrics import (
     DecisionNoulQuestion,
     DecisionScoreQuestion,
 )
-from nhx_evals_sdk.values.models import Model, ModelRef
+from nhx_evals_sdk.values.models import Model, ModelRef, filter_auth_headers
 from nhx_evals_sdk.values.params import RunConfig
 from nhx_evals_sdk.values.scores import RubricScore
 from pydantic import Field, PrivateAttr, SecretStr
@@ -52,7 +54,7 @@ _LEVEL_TOLERANCE = 1e-6
 DecisionFn = Callable[..., Awaitable[dict[str, Any]]]
 """Sends one System One request.
 
-Called with `url`, `payload`, `api_key`, `timeout`, `max_retries` and `extra_headers`.
+Called with `url`, `payload`, `api_key`, `timeout`, `max_retries`, `extra_headers` and `model_id`.
 """
 
 _Question = DecisionChoiceQuestion | DecisionScoreQuestion | DecisionNoulQuestion
@@ -254,13 +256,18 @@ class DecisionJudgeMetric(DecisionJudge):
 
         try:
             response = await self.decision_fn(
-                url=f"{model.url.rstrip('/')}/{SYSTEMONE_PATH}",
+                url=_systemone_url(model.url),
                 payload=payload,
                 api_key=self._resolved_api_key(model),
                 timeout=self.timeout_seconds,
                 max_retries=self.max_retries,
-                extra_headers=model.default_headers,
+                # Credentials travel as `api_key` only; a default header must not stand in for one.
+                extra_headers=filter_auth_headers(model.default_headers),
+                model_id=model.name,
             )
+        except ResilienceCancelledError:
+            # The run is shutting down. That is not a failed request, so it is never a NaN row.
+            raise
         except Exception as error:
             return self._handle_failure(error, "Decision judge request failed, marking as NaN")
         requests_log_var.get([]).append({"request": payload, "response": response})
@@ -333,6 +340,12 @@ def _adopt_fallback_score(question: _Question, value: object, label: object) -> 
         )
         return unusable
     return number, None
+
+
+def _systemone_url(model_url: str) -> str:
+    """Return the System One URL for a model's `/v1` URL, keeping any query string it carries."""
+    parts = urlsplit(model_url)
+    return parts._replace(path=f"{parts.path.rstrip('/')}/{SYSTEMONE_PATH}").geturl()
 
 
 def _question_payload(question: _Question) -> dict[str, Any]:

@@ -40,10 +40,12 @@ async def _post_to_remote_endpoint(
     max_retries: int = 0,
     log: logging.Logger = _logger,
     extra_headers: dict[str, str] | None = None,
+    model_id: str = "remote-metric",
 ) -> dict[str, Any]:
     """Make a POST request to the remote endpoint.
 
-    ``extra_headers`` are non-auth headers to add; they cannot replace the content type or the key.
+    ``extra_headers`` are non-auth headers to add; they cannot replace the content type or ``api_key``.
+    ``model_id`` separates the retry and rate-limit state of models that share one URL.
     """
     # Header names are case-insensitive, so a plain dict would send `content-type` twice.
     headers = Headers(extra_headers)
@@ -53,7 +55,7 @@ async def _post_to_remote_endpoint(
 
     log.debug("Calling remote metric url: %r", url)
 
-    endpoint_key = endpoint_identity(url, model_id="remote-metric", auth_identity=api_key)
+    endpoint_key = endpoint_identity(url, model_id=model_id, auth_identity=api_key)
     max_attempts = max(1, max_retries + 1)
 
     async with AsyncClient(timeout=Timeout(timeout)) as client:
