@@ -215,7 +215,7 @@ Bind address for in-cluster platform runner pods.
 */}}
 {{- define "nemo-helix.bindHost" -}}
 {{- $config := include "nemo-helix.calculatedConfig" . | fromYaml -}}
-{{- dig "service" "host" "0.0.0.0" $config -}}
+{{- dig "service" "host" "" $config | default (include "nemo-helix.networkBindHost" .) -}}
 {{- end -}}
 
 {{/*
@@ -514,6 +514,9 @@ ClickHouse HTTP URL used by Intake.
 {{- printf "http://%s:%d" (include "nemo-common.clickhouse.fullname" .) (.Values.clickhouse.service.httpPort | int) -}}
 {{- else -}}
 {{- $host := required "externalClickhouse.host is required when clickhouse.enabled=false" .Values.externalClickhouse.host -}}
+{{- if and (contains ":" $host) (not (hasPrefix "[" $host)) -}}
+{{- $host = printf "[%s]" $host -}}
+{{- end -}}
 {{- $scheme := ternary "https" "http" .Values.externalClickhouse.secure -}}
 {{- printf "%s://%s:%d" $scheme $host (.Values.externalClickhouse.port | int) -}}
 {{- end -}}

@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+global:
+  ipFamilyPolicy: SingleStack
+  ipFamilies: [IPv4]
+platformConfig:
+  auth:
+    enabled: true
+builder:
+  enabled: true
+  devRegistry:
+    enabled: true
+    password: ci-only
+networkPolicies:
+  enabled: true

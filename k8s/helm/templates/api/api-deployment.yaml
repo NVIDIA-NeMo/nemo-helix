@@ -96,6 +96,7 @@ spec:
                 name: {{ include "nemo-helix.apiEnvSecretName" . }}
           {{- end }}
           env:
+            {{- include "nemo-helix.preferDualStackEnv" . | nindent 12 }}
             # garak creates its config, data and cache dirs on import. Keep them on an
             # emptyDir, which fsGroup makes writable for any runAsUser, instead of the
             # image's home directory.
