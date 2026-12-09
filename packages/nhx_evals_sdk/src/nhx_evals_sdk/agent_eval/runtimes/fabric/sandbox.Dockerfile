@@ -17,9 +17,12 @@ RUN python -c "from nemo_fabric import Fabric, FabricConfig"
 # Run agent-generated code as a non-root user: this sandbox runs untrusted, agent-produced content, so
 # dropping root narrows the blast radius of a container escape. Pre-create and own the fixed /in
 # (seeded inputs) and /out (workspace + results) trees, since a non-root process cannot mkdir under /
-# at exec time and the runtime creates /out/{workspace,relay,artifacts,logs} then.
+# at exec time. Keep task scratch files in the retrieved /out tree; the compatibility link
+# lives outside that tree, so collecting evidence does not need to follow symlinks.
 RUN useradd --create-home --uid 1000 sandbox \
- && mkdir -p /in /out \
+ && mkdir -p /in /out/artifacts/scratch /workspace \
+ && ln -s /out/artifacts/scratch /workspace/scratch \
  && chown -R sandbox:sandbox /in /out
 WORKDIR /out
 USER sandbox
+RUN test -w /workspace/scratch && test /workspace/scratch -ef /out/artifacts/scratch
