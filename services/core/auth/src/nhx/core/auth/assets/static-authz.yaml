@@ -1125,16 +1125,20 @@ authz:
         scopes:
         - files:write
         - platform:write
+    # A delegated workload (an exchanged Job token) appends logs with its subject's fileset
+    # access, as a file PUT on the same fileset does; only a direct caller needs JobRunner.
     /apis/files/v2/workspaces/{workspace}/filesets/{name}/otlp/v1/logs:
       post:
         direct:
           actor_perms:
           - jobs.logs.create
         delegated:
-          actor_perms:
-          - jobs.logs.create
-          subject_perms: []
-        scopes: []
+          actor_perms: []
+          subject_perms:
+          - filesets.update
+        scopes:
+        - files:write
+        - platform:write
     /apis/files/v2/workspaces/{workspace}/filesets/{name}/otlp/v1/logs/query:
       post:
         direct:

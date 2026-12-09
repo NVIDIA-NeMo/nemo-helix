@@ -858,16 +858,48 @@ class TestWithStaticAuthzData:
 
         assert result["allowed"] is True
 
-    def test_job_runner_otlp_logs_endpoint_is_not_file_scope_gated(self, static_authz_data):
-        post_config = static_authz_data["authz"]["endpoints"][
-            "/apis/files/v2/workspaces/{workspace}/filesets/{name}/otlp/v1/logs"
-        ]["post"]
+    @pytest.mark.parametrize(
+        ("scopes", "allowed"),
+        [
+            (["openid", "email", "groups"], True),
+            (["jobs:write"], False),
+            (["files:read", "platform:read"], False),
+            (["files:write"], True),
+            (["platform:write"], True),
+        ],
+    )
+    def test_job_runner_otlp_logs_need_a_write_scope_once_platform_scopes_are_present(
+        self, static_authz_data, scopes, allowed
+    ):
+        static_authz_data["authz"]["principals"] = {
+            "nemo-workloads": {"workspaces": {"my-ws": ["JobRunner"]}},
+        }
+        set_policy_data(static_authz_data)
+
+        result = evaluate(
+            "allow",
+            {
+                "principal_id": "nemo-workloads",
+                "method": "POST",
+                "path": "/apis/files/v2/workspaces/my-ws/filesets/job-fileset-test/otlp/v1/logs",
+                "scopes": scopes,
+            },
+        )
+
+        assert result["allowed"] is allowed
+
+    def test_otlp_logs_endpoint_matches_file_put_for_delegated_callers(self, static_authz_data):
+        endpoints = static_authz_data["authz"]["endpoints"]
+        post_config = endpoints["/apis/files/v2/workspaces/{workspace}/filesets/{name}/otlp/v1/logs"]["post"]
+        file_put = endpoints["/apis/files/v2/workspaces/{workspace}/filesets/{name}/-/{path}"]["put"]
 
         assert post_config == {
             "direct": {"actor_perms": ["jobs.logs.create"]},
-            "delegated": {"actor_perms": ["jobs.logs.create"], "subject_perms": []},
-            "scopes": [],
+            "delegated": {"actor_perms": [], "subject_perms": ["filesets.update"]},
+            "scopes": ["files:write", "platform:write"],
         }
+        assert post_config["delegated"] == file_put["delegated"]
+        assert post_config["scopes"] == file_put["scopes"]
 
 
 class TestIntakeAuthorization:
