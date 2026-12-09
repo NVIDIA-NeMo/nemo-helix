@@ -81,8 +81,8 @@ data:
             - name: harbor-installed-agent
               emptyDir:
                 sizeLimit: 2Gi
-          # OpenSandbox v0.2.1 copies only volumeMounts from the container named
-          # "sandbox" onto the task container; other container fields here are
+          # OpenSandbox copies only volumeMounts and securityContext from the container
+          # named "sandbox" onto the task container; other container fields here are
           # ignored.
           containers:
             - name: sandbox

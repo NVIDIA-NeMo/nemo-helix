@@ -41,7 +41,7 @@ K8S_IMAGE_PULL_SECRET="${NHX_ZITADEL_K8S_IMAGE_PULL_SECRET:-}"
 ZITADEL_WORKSPACE="${NHX_ZITADEL_WORKSPACE:-zitadel-demo}"
 K8S_CLUSTER_DOMAIN="${NHX_ZITADEL_K8S_CLUSTER_DOMAIN:-cluster.local}"
 ZITADEL_PROVIDER_IMAGES=(
-    "ghcr.io/zitadel/zitadel:v4.15.3"
+    "ghcr.io/zitadel/zitadel:v4.19.2"
     "docker.io/alpine/k8s:1.32.2"
 )
 
