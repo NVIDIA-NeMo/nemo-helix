@@ -1808,7 +1808,8 @@ jobs:
           if [ "${SHARD}" = "other packages" ]; then
             pnpm "${filters[@]}" --filter='!nemo-studio-ui' run --parallel --if-present test:ci
           else
-            pnpm --filter nemo-studio-ui run test:ci --shard="${SHARD#studio }"
+            # Vitest defaults to one worker fewer than the CPUs (three on these runners).
+            pnpm --filter nemo-studio-ui run test:ci --shard="${SHARD#studio }" --maxWorkers=4
           fi
 
   web-static:
