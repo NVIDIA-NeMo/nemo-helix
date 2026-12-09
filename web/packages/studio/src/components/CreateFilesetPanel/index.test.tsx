@@ -812,22 +812,35 @@ describe('CreateFilesetPanel', () => {
   });
 
   describe('HuggingFace card description', () => {
-    const cards: Record<string, string> = {
-      'datasets/tatsu-lab/alpaca': 'Instruction-following data from text-davinci-003.',
+    // Keyed by resource/owner/repo@revision.
+    const cards: Record<string, { description: string; gated?: string }> = {
+      'datasets/tatsu-lab/alpaca@main': {
+        description: 'Instruction-following data from text-davinci-003.',
+      },
+      'datasets/tatsu-lab/alpaca@dev': { description: 'The dev branch card.' },
+      'models/meta-llama/gated-model@main': { description: 'Gated card.', gated: 'manual' },
     };
+    const alpacaCard = cards['datasets/tatsu-lab/alpaca@main'].description;
 
     let cardRequests: string[] = [];
 
     beforeEach(() => {
       cardRequests = [];
       server.use(
-        http.get('https://huggingface.co/api/:resource/:owner/:repo', ({ params }) => {
-          cardRequests.push(`${params.owner}/${params.repo}`);
-          const description = cards[`${params.resource}/${params.owner}/${params.repo}`];
-          return description
-            ? HttpResponse.json({ cardData: { description } })
-            : new HttpResponse(null, { status: 404 });
-        })
+        http.get(
+          'https://huggingface.co/api/:resource/:owner/:repo/revision/:revision',
+          ({ params }) => {
+            cardRequests.push(`${params.owner}/${params.repo}@${params.revision}`);
+            const card =
+              cards[`${params.resource}/${params.owner}/${params.repo}@${params.revision}`];
+            return card
+              ? HttpResponse.json({
+                  cardData: { description: card.description },
+                  gated: card.gated ?? false,
+                })
+              : new HttpResponse(null, { status: 404 });
+          }
+        )
       );
     });
 
@@ -836,12 +849,10 @@ describe('CreateFilesetPanel', () => {
       const { user, onCreated } = setup();
       await paste(user, 'HuggingFace URL', HF_URL);
 
-      await waitFor(() =>
-        expect(field('Description')).toHaveValue(cards['datasets/tatsu-lab/alpaca'])
-      );
+      await waitFor(() => expect(field('Description')).toHaveValue(alpacaCard));
       await user.click(createButton());
       await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
-      expect(posts[0]).toMatchObject({ description: cards['datasets/tatsu-lab/alpaca'] });
+      expect(posts[0]).toMatchObject({ description: alpacaCard });
     });
 
     it('keeps a description the user typed', async () => {
@@ -849,7 +860,7 @@ describe('CreateFilesetPanel', () => {
       await user.type(field('Description'), 'my words');
       await paste(user, 'HuggingFace URL', HF_URL);
 
-      await waitFor(() => expect(cardRequests).toEqual(['tatsu-lab/alpaca']));
+      await waitFor(() => expect(cardRequests).toEqual(['tatsu-lab/alpaca@main']));
       await waitFor(() => expect(field('Name')).toHaveValue('alpaca'));
       expect(field('Description')).toHaveValue('my words');
     });
@@ -857,13 +868,28 @@ describe('CreateFilesetPanel', () => {
     it('clears a filled-in description when the URL moves to a repo without one', async () => {
       const { user } = setup();
       await paste(user, 'HuggingFace URL', HF_URL);
-      await waitFor(() =>
-        expect(field('Description')).toHaveValue(cards['datasets/tatsu-lab/alpaca'])
-      );
+      await waitFor(() => expect(field('Description')).toHaveValue(alpacaCard));
 
       await paste(user, 'HuggingFace URL', 'https://huggingface.co/datasets/private/repo');
 
       await waitFor(() => expect(field('Name')).toHaveValue('repo'));
+      expect(field('Description')).toHaveValue('');
+    });
+
+    it('reads the card of the revision in the URL', async () => {
+      const { user } = setup();
+      await paste(user, 'HuggingFace URL', `${HF_URL}/tree/dev`);
+
+      await waitFor(() => expect(field('Description')).toHaveValue('The dev branch card.'));
+      expect(cardRequests).toEqual(['tatsu-lab/alpaca@dev']);
+    });
+
+    it('leaves the description empty for a gated repo', async () => {
+      const { user } = setup();
+      await paste(user, 'HuggingFace URL', 'https://huggingface.co/meta-llama/gated-model');
+
+      await waitFor(() => expect(cardRequests).toEqual(['meta-llama/gated-model@main']));
+      await waitFor(() => expect(field('Name')).toHaveValue('gated-model'));
       expect(field('Description')).toHaveValue('');
     });
   });
