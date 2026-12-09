@@ -253,7 +253,8 @@ async def test_a_host_not_listening_yet_is_a_transport_failure(backend: FlakyBac
 
 
 async def test_a_host_that_exited_is_an_environment_failure(backend: FlakyBackend, tmp_path: Path) -> None:
-    async with _running_host(backend, tmp_path, FAKE_HOST_MODE="crash") as host:
+    crash_output = f"fake host: bootstrap exploded with key {SECRET}"
+    async with _running_host(backend, tmp_path, FAKE_HOST_MODE="crash", FAKE_CRASH_OUTPUT=crash_output) as host:
         # The mailbox notices the exit on a round; until then a request finds nothing listening.
         for _ in range(100):
             try:
