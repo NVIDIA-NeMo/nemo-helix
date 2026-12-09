@@ -4,7 +4,9 @@
 import math
 from typing import Any
 
+import httpx
 import pytest
+import respx
 from metrics.helpers import compute_scores, output_names
 from nhx_evals_sdk.execution.evaluator import Evaluator
 from nhx_evals_sdk.metrics.aggregation import rubric_definitions_from_metric
@@ -136,6 +138,11 @@ class TestDecisionJudgeConfig:
         with pytest.raises(ValidationError, match="must be set together"):
             _quality(minimum=1)
 
+    @pytest.mark.parametrize("bounds", [(float("-inf"), 1), (0, float("inf")), (0, float("nan")), (0, 10**400)])
+    def test_score_rejects_non_finite_bounds(self, bounds: tuple[float, float]):
+        with pytest.raises(ValidationError):
+            _quality(minimum=bounds[0], maximum=bounds[1])
+
     def test_score_rejects_inverted_range(self):
         with pytest.raises(ValidationError, match="minimum must be less than maximum"):
             _quality(minimum=5, maximum=1)
@@ -230,6 +237,60 @@ class TestDecisionJudgeRequest:
             "grounded": {"type": "noul", "instructions": "Grounded?"}
         }
 
+    async def test_choice_without_a_description_is_described_by_its_label(self, mocker: MockerFixture):
+        question = DecisionChoiceQuestion(
+            name="safety",
+            instructions="Safe?",
+            criteria=[Rubric(label="safe", value=1), Rubric(label="unsafe", description="Harmful", value=0)],
+        )
+        metric = _metric(question)
+        decision_fn = mocker.AsyncMock(return_value=_response())
+        metric.set_decision_fn(decision_fn)
+
+        await compute_scores(metric, ITEM, SAMPLE)
+
+        assert decision_fn.await_args.kwargs["payload"]["questions"]["safety"]["criteria"] == {
+            "safe": "safe",
+            "unsafe": "Harmful",
+        }
+
+    async def test_instructions_that_render_to_a_non_string_raise(self, mocker: MockerFixture):
+        metric = _metric(DecisionNoulQuestion(name="grounded", instructions="{{item.count}}"))
+        decision_fn = mocker.AsyncMock(return_value=_response())
+        metric.set_decision_fn(decision_fn)
+
+        with pytest.raises(ValueError, match="instructions must be a string"):
+            await compute_scores(metric, {**ITEM, "count": 3}, SAMPLE)
+        decision_fn.assert_not_awaited()
+
+    async def test_state_that_renders_to_a_scalar_raises(self, mocker: MockerFixture):
+        metric = _metric(_grounded(), state_template="{{item.count}}")
+        decision_fn = mocker.AsyncMock(return_value=_response())
+        metric.set_decision_fn(decision_fn)
+
+        with pytest.raises(ValueError, match="state must be a string, an object or a list"):
+            await compute_scores(metric, {**ITEM, "count": 3}, SAMPLE)
+        decision_fn.assert_not_awaited()
+
+    @respx.mock
+    async def test_http_call_sends_the_key_and_the_model_default_headers(self, mocker: MockerFixture):
+        route = respx.post("https://decide.example.test/v1/systemone").mock(
+            return_value=httpx.Response(200, json=_response())
+        )
+        model = _model(api_key_secret="decision-key").with_default_headers({"X-Request-ID": "run-42"})
+        metric = _metric(_grounded(), model=model)
+        resolver = mocker.Mock()
+        resolver.resolve_secret = mocker.AsyncMock(return_value="resolved-key")
+        await metric.resolve_secrets(resolver)
+
+        result = await compute_scores(metric, ITEM, SAMPLE)
+
+        assert _values(result)["grounded"] == 0.2
+        request = route.calls.last.request
+        assert request.headers["X-Request-ID"] == "run-42"
+        assert request.headers["Authorization"] == "Bearer resolved-key"
+        assert request.headers["Content-Type"] == "application/json"
+
     async def test_missing_template_field_raises(self, mocker: MockerFixture):
         metric = _metric()
         metric.set_decision_fn(mocker.AsyncMock(return_value=_response()))
@@ -281,6 +342,25 @@ class TestDecisionJudgeScores:
         result = await compute_scores(metric, ITEM, SAMPLE)
 
         assert _values(result)["quality"] == pytest.approx(1 + (1.7 / 2) * 4)
+
+    async def test_rescaled_score_stays_finite_for_huge_bounds(self, mocker: MockerFixture):
+        metric = _metric(_quality(minimum=-1e308, maximum=1e308))
+        metric.set_decision_fn(
+            mocker.AsyncMock(
+                return_value=_response(
+                    quality={
+                        "type": "score",
+                        "score": 1.0,
+                        "confidence": 0.6,
+                        "probabilities": {"0": 0.25, "1": 0.5, "2": 0.25},
+                    }
+                )
+            )
+        )
+
+        result = await compute_scores(metric, ITEM, SAMPLE)
+
+        assert _values(result)["quality"] == 0.0
 
     async def test_diagnostics_carry_probabilities_usage_and_model(self, mocker: MockerFixture):
         metric = _metric(_safety(), _grounded())
@@ -346,6 +426,29 @@ class TestDecisionJudgeScores:
                 },
             ),
             ("missing probabilities", {"safety": {"type": "choice", "choice": "safe", "confidence": 0.9}}),
+            (
+                "probabilities omit the chosen label",
+                {
+                    "safety": {
+                        "type": "choice",
+                        "choice": "unsafe",
+                        "confidence": 0.9,
+                        "probabilities": {"safe": 1.0},
+                    }
+                },
+            ),
+            (
+                "probabilities omit a level",
+                {
+                    "quality": {
+                        "type": "score",
+                        "score": 1.0,
+                        "confidence": 0.6,
+                        "probabilities": {"0": 0.5, "2": 0.5},
+                    }
+                },
+            ),
+            ("integer too large for a float", {"grounded": {"type": "noul", "noul": 10**400}}),
             (
                 "score outside the levels",
                 {
