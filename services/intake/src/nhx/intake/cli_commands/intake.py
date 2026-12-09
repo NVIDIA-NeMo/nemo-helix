@@ -1310,14 +1310,13 @@ def delete_session(
 ) -> None:
     """Delete one session's current telemetry (workspace Admin required).
 
-    Any evaluation association blocks deletion. If intake is active in the
-    workspace, retry after it completes. Evaluation records are never changed.
-    Annotations and evaluator results are retained. Later uploads may recreate
-    telemetry. Use --yes for explicit confirmation in scripts.
+    An evaluation association found before the deletion writes blocks the request.
+    Concurrent uploads may be included, and later uploads may recreate telemetry.
+    Evaluations, annotations, and evaluator results are retained. Use --yes for
+    explicit confirmation in scripts.
 
-    After a storage failure, an administrator may need to recover an interrupted
-    write before retrying. Repeat the command with the same workspace and session
-    ID, even if sessions get returns 404, to repair unfinished index deletion.
+    After a storage failure, repeat the command with the same workspace and
+    session ID to repair incomplete deletion, even if sessions get returns 404.
 
     Example: nemo intake sessions delete session-1 --workspace team-a --yes
     """
@@ -1329,7 +1328,8 @@ def delete_session(
         return
     confirm_destructive(
         f"Delete ALL current traces and spans in session '{id}' in workspace '{resolved_workspace}'? "
-        "Annotations and evaluator results are retained. Later ingestion can recreate telemetry.",
+        "Concurrent uploads may be deleted. Later uploads can recreate telemetry. "
+        "Annotations and evaluator results are retained.",
         yes=yes,
     )
     try:
@@ -1338,10 +1338,8 @@ def delete_session(
         guidance = {
             403: "Requires intake.sessions.delete, workspace access, and write scope (workspace Admin by default).",
             404: "Session is missing or already removed.",
-            409: "Deletion is blocked by an evaluation association, active intake, or conflicting ownership. "
-            "Retry after intake completes. Sessions associated with evaluations cannot be deleted.",
-            503: "Cleanup may be incomplete. Retry later; an administrator may need to recover an interrupted write. "
-            "Use this command with the same workspace and session, "
+            409: "Deletion is blocked by an evaluation association or conflicting trace-index ownership.",
+            503: "Cleanup may be incomplete. Retry with the same workspace and session, "
             "even if sessions get returns 404.",
         }.get(error.status_code)
         if guidance:

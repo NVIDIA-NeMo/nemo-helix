@@ -12486,14 +12486,13 @@ nemo intake sessions get [OPTIONS] ID
 
 Delete one session's current telemetry (workspace Admin required).
 
-Any evaluation association blocks deletion. If intake is active in the
-workspace, retry after it completes. Evaluation records are never changed.
-Annotations and evaluator results are retained. Later uploads may recreate
-telemetry. Use `--yes` for explicit confirmation in scripts.
+An evaluation association found before the deletion writes blocks the request.
+Concurrent uploads may be included, and later uploads may recreate telemetry.
+Evaluations, annotations, and evaluator results are retained. Use `--yes` for
+explicit confirmation in scripts.
 
-After a storage failure, an administrator may need to recover an interrupted
-write before retrying. Repeat the command with the same workspace and session
-ID, even if sessions get returns 404, to repair unfinished index deletion.
+After a storage failure, repeat the command with the same workspace and
+session ID to repair incomplete deletion, even if sessions get returns 404.
 
 Example: nemo intake sessions delete session-1 `--workspace` team-a `--yes`
 
