@@ -49,8 +49,13 @@ export const InferenceProviderDetailsSidePanel: FC<InferenceProviderDetailsSideP
   const statusMessage = provider?.status_message?.trim();
 
   const statusMessageContent = isStatusMessageError(provider.status) ? (
-    <Banner className="w-full " kind="inline" status="error">
-      <Text className="whitespace-pre-wrap" kind="body/regular/sm">
+    <Banner
+      attributes={{ BannerHeader: { className: 'min-w-0' } }}
+      className="w-full"
+      kind="inline"
+      status="error"
+    >
+      <Text className="whitespace-pre-wrap break-words" kind="body/regular/sm">
         {statusMessage}
       </Text>
     </Banner>
@@ -115,7 +120,7 @@ export const InferenceProviderDetailsSidePanel: FC<InferenceProviderDetailsSideP
           ) : null}
           <KVPair label="Status" value={<StatusBadge status={provider.status} />} />
           <KVPair
-            attributes={{ value: { className: 'whitespace-pre-wrap' } }}
+            attributes={{ value: { className: 'min-w-0 flex-1 whitespace-pre-wrap break-words' } }}
             label="Status message"
             value={statusMessageContent}
           />

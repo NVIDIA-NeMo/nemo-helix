@@ -96,7 +96,7 @@ const collectImageParts = (parts: readonly unknown[]): ImageMessagePart[] =>
  * (a data URL) in each attachment's content on send, so the two sources are
  * unified here.
  */
-export const getMessageImageParts = (message: {
+const getMessageImageParts = (message: {
   content: ThreadMessageLike['content'];
   attachments?: readonly { readonly content: readonly unknown[] }[];
 }): ImageMessagePart[] => {

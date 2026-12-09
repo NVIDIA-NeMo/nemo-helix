@@ -12,7 +12,7 @@ import {
 } from '@nemo/sdk/generated/platform/files';
 import { platformFetch } from '@nemo/sdk/src/utils/platformRequest';
 
-export const FILE_PREVIEW_MAX_BYTES = 512 * 1024;
+const FILE_PREVIEW_MAX_BYTES = 512 * 1024;
 
 export const EDITOR_MAX_BYTES = 8 * 1024 * 1024;
 

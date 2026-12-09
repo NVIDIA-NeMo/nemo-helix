@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from starlette.responses import Response
-from starlette.staticfiles import StaticFiles
+from starlette.staticfiles import PathLike, StaticFiles
 from starlette.types import Scope
 
 logger = logging.getLogger(__name__)
@@ -40,6 +40,21 @@ _INLINE_IMPORTMAP_PATTERN = re.compile(
     r'<script\s+type=["\']importmap["\']\s*>(.*?)</script>',
     re.DOTALL,
 )
+
+HASHED_BUILD_DIRS = ("assets/", "vendor/")
+IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable"
+REVALIDATE_CACHE_CONTROL = "no-cache"
+
+
+def cache_control_for(rel_path: str) -> str:
+    """Cache-Control for the build output file at *rel_path* (relative, / separators).
+
+    Only the content-hashed assets/ and vendor/ output is immutable. HTML never
+    is, because the build never fingerprints it, and nothing else is either.
+    """
+    if rel_path.startswith(HASHED_BUILD_DIRS) and not rel_path.endswith(".html"):
+        return IMMUTABLE_CACHE_CONTROL
+    return REVALIDATE_CACHE_CONTROL
 
 
 def _origin(url: str) -> str | None:
@@ -182,6 +197,8 @@ class SPAStaticFiles(StaticFiles):
     - Handles .html extension stripping for clean URLs
     - Writes the UI's runtime config into its index.html (once, at startup)
     - Attaches Content-Security-Policy header to HTML responses
+    - Sets Cache-Control per file: a year (immutable) for content-hashed
+      assets/ and vendor/, no-cache (revalidate) for HTML and everything else
     """
 
     def __init__(
@@ -266,6 +283,27 @@ class SPAStaticFiles(StaticFiles):
             response.headers["Content-Security-Policy"] = csp
         return response
 
+    def file_response(
+        self,
+        full_path: PathLike,
+        stat_result: os.stat_result,
+        scope: Scope,
+        status_code: int = 200,
+    ) -> Response:
+        """Serve a file from disk with the Cache-Control its build path calls for.
+
+        StaticFiles routes every on-disk file through here and may return a
+        304 Not Modified instead, so revalidations carry the header too.
+        """
+        response = super().file_response(full_path, stat_result, scope, status_code)
+        response.headers["Cache-Control"] = cache_control_for(self._build_path(full_path))
+        return response
+
+    def _build_path(self, full_path: PathLike) -> str:
+        """*full_path* relative to the build output directory, with / separators."""
+        root = os.path.realpath(str(self.directory))
+        return Path(os.path.relpath(os.path.realpath(full_path), root)).as_posix()
+
     @staticmethod
     def _accepts_html(scope: Scope) -> bool:
         """True for browser navigations (Accept includes text/html); asset fetches send */*."""
@@ -296,6 +334,7 @@ class SPAStaticFiles(StaticFiles):
                             Response(
                                 content=self._processed_cache[rel_path],
                                 media_type="text/html",
+                                headers={"Cache-Control": REVALIDATE_CACHE_CONTROL},
                             ),
                             rel_path,
                         )
@@ -309,6 +348,7 @@ class SPAStaticFiles(StaticFiles):
                             Response(
                                 content=self._processed_cache["index.html"],
                                 media_type="text/html",
+                                headers={"Cache-Control": REVALIDATE_CACHE_CONTROL},
                             ),
                             "index.html",
                         )
@@ -354,6 +394,7 @@ class SPAStaticFiles(StaticFiles):
             # Otherwise read from disk (no runtime config configured)
             content = file_path.read_text(encoding="utf-8")
             response = Response(content=content, media_type=media_type)
+        response.headers["Cache-Control"] = cache_control_for(rel_path)
 
         if media_type == "text/html":
             return self._with_csp(response, rel_path)

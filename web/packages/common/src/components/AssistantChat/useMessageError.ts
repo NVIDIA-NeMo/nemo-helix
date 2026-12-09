@@ -13,7 +13,7 @@ const isFailedReply = (
   status?.type === 'incomplete' && status.reason === 'error';
 
 /** The model stopped short on its own (token limit, content filter, dropped stream, no answer). */
-export const isStoppedEarlyReply = (status: MessageStatus | undefined): boolean =>
+const isStoppedEarlyReply = (status: MessageStatus | undefined): boolean =>
   status?.type === 'incomplete' && status.reason !== 'error' && status.reason !== 'cancelled';
 
 export const useStoppedEarlyNotice = (): string | undefined =>

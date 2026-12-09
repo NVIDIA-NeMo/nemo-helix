@@ -25,13 +25,14 @@ from nhx.common.observability import create_observable_gauge, start_span_with_ct
 from nhx.core.jobs.app.ctx import JobBackendContext, JobContext
 from nhx.core.jobs.controllers.admission import AdmissionController, AlwaysAdmit
 from nhx.core.jobs.controllers.backends import JobUpdate, extract_provider_profile
+from nhx.core.jobs.controllers.backends.base import STOPPED_STEP_STATUSES
 from nhx.core.jobs.controllers.backends.exceptions import (
     AdmissionDeferred,
     ResourceAllocationError,
     SchedulingDeferred,
 )
 from nhx.core.jobs.controllers.backends.registry import BackendRegistry
-from nhx.core.jobs.controllers.concurrency_admission import IN_FLIGHT_STATUSES, principal_of, round_robin_by_user
+from nhx.core.jobs.controllers.concurrency_admission import IN_FLIGHT_STATUSES, quota_key, round_robin_by_user
 from nhx.core.jobs.controllers.diagnostics import log_job_diagnostics_if_debug
 from opentelemetry import metrics, trace
 from opentelemetry.metrics import CallbackOptions, Observation
@@ -52,7 +53,7 @@ def _count_by_workspace_and_user(steps: Iterable[HelixJobStepWithContext]) -> St
     """Count steps per (workspace, user); steps without a principal count under ``unknown``."""
     counts: Counter[tuple[str, str]] = Counter()
     for step in steps:
-        counts[(step.workspace, principal_of(step) or UNKNOWN_USER)] += 1
+        counts[(step.workspace, quota_key(step) or UNKNOWN_USER)] += 1
     return dict(counts)
 
 
@@ -441,4 +442,12 @@ class JobScheduler(HeartbeatMixin, Controller):
         ).data()
         original_status = HelixJobStatus(step.status)
         current_status = HelixJobStatus(current_step.status)
+        if current_status in STOPPED_STEP_STATUSES:
+            # The step was cancelled, paused or failed while the backend was starting it.
+            # Nothing syncs a stopped step again, so stop the workload the way the reconciler
+            # stops a cancelling one. The stopped status stands; the PENDING write is dropped.
+            provider, profile = extract_provider_profile(step)
+            backend = self._backend_registry.get_backend(profile=profile, provider=provider)
+            backend.stop_after_placement_conflict(step, update)
+            return True
         return current_status != original_status and original_status.can_transition_to(current_status)
