@@ -1,7 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{env, net::SocketAddr, path::PathBuf};
+use std::{
+    env,
+    net::{IpAddr, SocketAddr},
+    path::PathBuf,
+};
 
 use is_it_christmas::{router, Config, Override};
 
@@ -25,8 +29,12 @@ async fn main() {
             std::process::exit(2);
         });
 
-    // Loopback only: Helix reaches this adapter from the same machine in the demo.
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    // Local external demos stay on loopback. The workload image opts into a pod/container listener.
+    let host: IpAddr = env::var("LISTEN_HOST")
+        .unwrap_or_else(|_| "127.0.0.1".into())
+        .parse()
+        .expect("LISTEN_HOST must be an IP address");
+    let addr = SocketAddr::new(host, port);
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .expect("bind listener");

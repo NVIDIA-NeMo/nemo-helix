@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+**
+!backend/
+!backend/Cargo.toml
+!backend/Cargo.lock
+!backend/assets/
+!backend/assets/**
+!backend/src/
+!backend/src/**
+!dist/
+!dist/index.js
+!dist/plugin.manifest.json

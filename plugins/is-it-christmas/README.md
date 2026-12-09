@@ -96,6 +96,25 @@ curl "http://127.0.0.1:6010/v1/workspaces/default/is-it-christmas?date=2026-12-2
 curl "http://127.0.0.1:8080/apis/plugins/is-it-christmas/v2/workspaces/default/is-it-christmas"
 ```
 
+## Build a deployment image locally
+
+From the repository root, build the UI with the repository's pinned Node and
+pnpm, then package it with the Rust API:
+
+```bash
+(cd plugins/is-it-christmas/web && pnpm install --frozen-lockfile && pnpm build)
+docker build -t helix-local/is-it-christmas:dev plugins/is-it-christmas
+docker image inspect --format '{{json .RepoDigests}}' helix-local/is-it-christmas:dev
+```
+
+Use the **repository digest**, not the tag or image config ID, in a deployable
+manifest. If your Docker image store does not report a repository digest, push
+to a registry accessible to your executor and use the digest returned by the
+push. The image runs as a non-root user, serves `/health` and `/index.js` on
+port 6010, and defaults to listening on all container interfaces. Running the
+Rust binary outside the container still binds to loopback by default. The
+bundled JS must match the manifest's SHA-256; rebuilding the UI can change it.
+
 ## Test
 
 ```bash
