@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import tarfile
@@ -770,6 +771,28 @@ async def test_a_layer_whose_revision_read_keeps_failing_is_failed_so_no_run_wai
     layer = await _run(job_runtime, spec, _Builder(), _Files(), tmp_path)
 
     assert (layer.status, layer.error) == ("failed", "agent-layer error: Entity Store timed out")
+    assert (await stored(spec)).status == "failed"
+    assert job_runtime.puts == 1
+
+
+async def test_a_layer_whose_revision_read_hangs_is_failed_so_no_run_waits_for_it(
+    job_runtime, entity_store, store_task, tmp_path, stored, monkeypatch
+) -> None:
+    """Before, the Job's request timed out first, it never had the layer to fail, and the layer stayed pending."""
+    spec, _ = await _requested(entity_store, store_task)
+
+    async def hangs(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(job_runtime_routes, "get_revision", hangs)
+    monkeypatch.setattr(job_runtime_routes, "REVISION_READ_SECONDS", 0.05)
+
+    layer = await _run(job_runtime, spec, _Builder(), _Files(), tmp_path)
+
+    assert (layer.status, layer.error) == (
+        "failed",
+        "agent-layer error: reading the task revision took longer than 0.05 s",
+    )
     assert (await stored(spec)).status == "failed"
     assert job_runtime.puts == 1
 

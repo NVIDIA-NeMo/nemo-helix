@@ -8,6 +8,7 @@ Over the real routes and an in-memory store, for task-image builds and agent lay
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -190,6 +191,25 @@ async def test_an_outage_reading_a_layers_revision_is_returned_for_the_job_to_fa
 
     assert response.status_code == 200
     assert response.json()["revision"] == "Entity Store timed out"
+
+
+async def test_a_layers_revision_read_that_hangs_is_returned_before_the_job_gives_up(
+    job_runtime, entity_store, store_task, monkeypatch
+) -> None:
+    """A read that never answers must not outlast the Job's own request: the Job gets the layer and why."""
+    digest = await store_task(config={})
+    await _create(entity_store, _LAYER, digest)
+
+    async def hangs(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(job_runtime_routes, "get_revision", hangs)
+    monkeypatch.setattr(job_runtime_routes, "REVISION_READ_SECONDS", 0.05)
+
+    response = await job_runtime.http.get(_LAYER.path(digest, 1))
+
+    assert response.status_code == 200
+    assert response.json()["revision"] == "reading the task revision took longer than 0.05 s"
 
 
 @_KINDS

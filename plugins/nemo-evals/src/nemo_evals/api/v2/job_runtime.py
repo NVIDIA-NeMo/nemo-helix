@@ -11,6 +11,7 @@ record may use these routes, and only for that record (:func:`nemo_evals.job_gra
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager
 from functools import partial
@@ -74,6 +75,10 @@ _CALLERS = [CallerKind.PRINCIPAL, CallerKind.SERVICE_PRINCIPAL]
 # A refused write stays refused: the Job's client must not resend it.
 _NO_RETRY = {"x-should-retry": "false"}
 
+#: How long a layer's revision read may take, retries included. Below the Job client's 60 s read timeout, so a read
+#: that hangs still answers the Job, with the layer to fail, before the Job gives up on the request.
+REVISION_READ_SECONDS = 30.0
+
 
 @router.get(JOB_BUILD_PATH, include_in_schema=False)
 @scope.read
@@ -120,7 +125,11 @@ async def load_job_agent_layer(
         head = await _head(entities, spec)
         layer = await _layer(entities, head, spec, record_id)
         try:
-            revision = await get_revision(entities, TaskRevisionEntity, head, spec.revision_digest)
+            async with asyncio.timeout(REVISION_READ_SECONDS):
+                revision = await get_revision(entities, TaskRevisionEntity, head, spec.revision_digest)
+        except TimeoutError:
+            reason = f"reading the task revision took longer than {REVISION_READ_SECONDS:g} s"
+            return AgentLayerState(layer=layer, revision=reason)
         except Exception as e:
             # Missing, modified, refused, or an outage that outlasted the Entity Store client's own retries. The Job
             # fails the layer with this, so runs waiting for it run on the plain task image now, not at their deadline.
