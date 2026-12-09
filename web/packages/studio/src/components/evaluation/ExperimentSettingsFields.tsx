@@ -103,7 +103,7 @@ export const ExperimentSettingsFields = <T extends FieldValues>({
           render={({ field }) => (
             <FormField
               slotLabel="Type"
-              slotHelp="What this experiment's evaluations are of. Used for labels and filtering; it does not restrict what you can add."
+              slotHelp="Whether this experiment is for models or agents. Used for labels and filtering only; you can still add either kind."
             >
               <RadioGroup
                 orientation="horizontal"
