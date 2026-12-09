@@ -39,9 +39,13 @@ async def _post_to_remote_endpoint(
     timeout: float = 30.0,
     max_retries: int = 0,
     log: logging.Logger = _logger,
+    extra_headers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Make a POST request to the remote endpoint."""
-    headers = {"Content-Type": "application/json"}
+    """Make a POST request to the remote endpoint.
+
+    ``extra_headers`` are non-auth headers to add; they cannot replace the content type or the key.
+    """
+    headers = {**(extra_headers or {}), "Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 

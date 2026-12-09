@@ -50,7 +50,10 @@ _PROBABILITY_SUM_TOLERANCE = 0.02
 _LEVEL_TOLERANCE = 1e-6
 
 DecisionFn = Callable[..., Awaitable[dict[str, Any]]]
-"""Sends one System One request. Called with `url`, `payload`, `api_key`, `timeout` and `max_retries`."""
+"""Sends one System One request.
+
+Called with `url`, `payload`, `api_key`, `timeout`, `max_retries` and `extra_headers`.
+"""
 
 _Question = DecisionChoiceQuestion | DecisionScoreQuestion | DecisionNoulQuestion
 
@@ -220,11 +223,24 @@ class DecisionJudgeMetric(DecisionJudge):
                 metric_repr=metric_repr,
             )
 
+        # A template that is one expression keeps the value's own type, so `{{item.count}}` renders a
+        # number. The System One request takes text instructions and a text, object or list state.
         state = render("state_template", self.state_template)
+        if not isinstance(state, (str, dict, list)):
+            raise ValueError(
+                f"{metric_repr} rendered its 'state_template' to {type(state).__name__}; "
+                "the state must be a string, an object or a list."
+            )
         questions: dict[str, dict[str, Any]] = {}
         for question in self.questions:
+            instructions = render(f"questions.{question.name}.instructions", question.instructions)
+            if not isinstance(instructions, str):
+                raise ValueError(
+                    f"{metric_repr} rendered the instructions of question '{question.name}' to "
+                    f"{type(instructions).__name__}; instructions must be a string."
+                )
             payload = _question_payload(question)
-            payload["instructions"] = render(f"questions.{question.name}.instructions", question.instructions)
+            payload["instructions"] = instructions
             questions[question.name] = payload
 
         return {"model": model.name, "state": state, "questions": questions}
@@ -241,6 +257,7 @@ class DecisionJudgeMetric(DecisionJudge):
                 api_key=self._resolved_api_key(model),
                 timeout=self.timeout_seconds,
                 max_retries=self.max_retries,
+                extra_headers=model.default_headers,
             )
         except Exception as error:
             return self._handle_failure(error, "Decision judge request failed, marking as NaN")
@@ -287,7 +304,11 @@ class DecisionJudgeMetric(DecisionJudge):
 def _question_payload(question: _Question) -> dict[str, Any]:
     """Return the System One question for one configured question, without its instructions."""
     if isinstance(question, DecisionChoiceQuestion):
-        return {"type": "choice", "criteria": {rubric.label: rubric.description for rubric in question.criteria}}
+        # The request takes a text description for every option, so a bare label describes itself.
+        return {
+            "type": "choice",
+            "criteria": {rubric.label: rubric.description or rubric.label for rubric in question.criteria},
+        }
     if isinstance(question, DecisionScoreQuestion):
         return {"type": "score", "criteria": list(question.levels)}
     payload: dict[str, Any] = {"type": "noul"}
@@ -353,7 +374,8 @@ def _score_verdict(question: DecisionScoreQuestion, answer: Mapping[str, Any]) -
         )
     minimum, maximum = question.value_range()
     return _Verdict(
-        value=minimum + (level / top_level) * (maximum - minimum),
+        # Weighted this way, the result stays finite when `maximum - minimum` would overflow.
+        value=minimum * (1.0 - level / top_level) + maximum * (level / top_level),
         confidence=_unit_interval(answer.get("confidence"), question.name, "confidence"),
         probabilities=_probabilities(
             answer.get("probabilities"), {str(index) for index in range(len(question.levels))}, question.name
@@ -372,9 +394,16 @@ def _noul_verdict(question: DecisionNoulQuestion, answer: Mapping[str, Any]) -> 
 
 
 def _finite(value: object, question_name: str, field: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"Decision judge returned invalid {field} {value!r} for question '{question_name}'.")
-    return float(value)
+    try:
+        number = float(value)
+    except OverflowError:
+        # JSON allows integers too large for a float.
+        number = math.inf
+    if not math.isfinite(number):
+        raise ValueError(f"Decision judge returned non-finite {field} for question '{question_name}'.")
+    return number
 
 
 def _unit_interval(value: object, question_name: str, field: str) -> float:
@@ -387,11 +416,19 @@ def _unit_interval(value: object, question_name: str, field: str) -> float:
 def _probabilities(value: object, known_labels: set[str], question_name: str) -> dict[str, float]:
     if not isinstance(value, Mapping) or not value:
         raise ValueError(f"Decision judge returned no probabilities for question '{question_name}'.")
-    probabilities: dict[str, float] = {}
-    for label, probability in value.items():
-        if label not in known_labels:
-            raise ValueError(f"Decision judge returned unknown label {label!r} for question '{question_name}'.")
-        probabilities[label] = _unit_interval(probability, question_name, f"probability of {label!r}")
+    # Every configured label needs a probability: a map that leaves one out can sum to 1 and still
+    # say nothing about the label the model chose.
+    if set(value) != known_labels:
+        unknown = sorted(str(label) for label in set(value) - known_labels)
+        missing = sorted(known_labels - set(value))
+        raise ValueError(
+            f"Decision judge probabilities for question '{question_name}' do not match its labels: "
+            f"unknown {unknown}, missing {missing}."
+        )
+    probabilities = {
+        label: _unit_interval(probability, question_name, f"probability of {label!r}")
+        for label, probability in value.items()
+    }
     if abs(sum(probabilities.values()) - 1.0) > _PROBABILITY_SUM_TOLERANCE:
         raise ValueError(f"Decision judge probabilities for question '{question_name}' do not sum to 1.")
     return probabilities

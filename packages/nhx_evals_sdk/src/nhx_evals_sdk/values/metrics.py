@@ -10,6 +10,7 @@ directly for inline metric definitions in API requests.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable
 from typing import Annotated, Any, ClassVar, Literal
 
@@ -347,6 +348,14 @@ DECISION_JUDGE_ESCALATED_OUTPUT = "escalated"
 """Output name reserved for the per-row escalation flag, so no question may take it."""
 
 
+def _is_finite_number(value: float | int) -> bool:
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        # An integer too large for a float is not a usable score bound either.
+        return False
+
+
 class _DecisionQuestionBase(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -372,7 +381,7 @@ class DecisionChoiceQuestion(_DecisionQuestionBase):
         min_length=2,
         max_length=255,
         description="The options to choose from. Each label and description is sent to the decision model; "
-        "the chosen label's value becomes the score.",
+        "an option with no description is described by its label. The chosen label's value becomes the score.",
     )
 
     @model_validator(mode="after")
@@ -406,6 +415,9 @@ class DecisionScoreQuestion(_DecisionQuestionBase):
         """Require `minimum` and `maximum` together, in order."""
         if (self.minimum is None) != (self.maximum is None):
             raise ValueError(f"minimum and maximum must be set together for question {self.name}")
+        for bound in (self.minimum, self.maximum):
+            if bound is not None and not _is_finite_number(bound):
+                raise ValueError(f"minimum and maximum must be finite for question {self.name}")
         if self.minimum is not None and self.maximum is not None and self.minimum >= self.maximum:
             raise ValueError(f"minimum must be less than maximum: {self.minimum} < {self.maximum}")
         return self
