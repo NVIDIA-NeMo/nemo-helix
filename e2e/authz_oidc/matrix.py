@@ -28,7 +28,7 @@ session's provisioned workspace names.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Literal
 
 NOT_403 = "not-403"
@@ -62,7 +62,7 @@ class Case:
     path: str
     identity: str
     expected: set[int] | Literal["not-403"]  # exact acceptable codes, or the NOT_403 sentinel
-    scopes: list[str] = field(default_factory=list)
+    scopes: list[str] | None = None  # None: the default API scopes; [] or explicit scopes are minted as given
     token_defect: str | None = (
         None  # expired|wrong-issuer|wrong-audience|unknown-key|unsigned|garbage|email-unverified|email-verified-absent
     )
@@ -238,14 +238,14 @@ MATRIX: list[Case] = [
     Case(
         "D4",
         "scopes",
-        "OIDC-only scopes (no area:verb) = full power, documented",
+        "OIDC-only scopes (no area:verb) are denied on direct OIDC access",
         "POST",
         TARGETS,
         "alice",
-        {201},
+        {403},
         scopes=["openid", "profile", "email"],
         body=TARGET_BODY,
-        notes="scopes.rego: tokens with no colon-scopes skip the scope gate by design",
+        notes="scopes.rego: direct OIDC access needs a granted API scope, so a token without one gets no access",
     ),
     Case(
         "D5",
