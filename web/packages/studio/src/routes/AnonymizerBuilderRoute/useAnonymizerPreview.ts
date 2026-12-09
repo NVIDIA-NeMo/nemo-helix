@@ -3,6 +3,7 @@
 
 import { isAbortError } from '@nemo/common/src/components/AssistantChat/completionUtils';
 import type { PreviewRequest } from '@nemo/sdk/generated/anonymizer/schema';
+import { ProgressFrameEvent } from '@nemo/sdk/generated/anonymizer/schema/ProgressFrameEvent';
 import {
   streamAnonymizerPreview,
   type PreviewFrame,
@@ -39,6 +40,12 @@ export interface UseAnonymizerPreview {
   /** Human-readable detail for the downloading state, when known. */
   readonly downloadMessage: string | undefined;
   readonly error: string | undefined;
+  /** When the running preview started; undefined while idle. */
+  readonly startedAt: Date | undefined;
+  /** When the running preview last logged a line or finished a model call. */
+  readonly lastActivityAt: Date | undefined;
+  readonly stage: string | undefined;
+  readonly progressMessage: string | undefined;
   readonly hasRun: boolean;
   readonly wasStopped: boolean;
   readonly runPreview: () => Promise<void>;
@@ -57,6 +64,10 @@ export const useAnonymizerPreview = ({
   const [isDownloadingModel, setIsDownloadingModel] = useState(false);
   const [downloadMessage, setDownloadMessage] = useState<string | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
+  const [startedAt, setStartedAt] = useState<Date | undefined>(undefined);
+  const [lastActivityAt, setLastActivityAt] = useState<Date | undefined>(undefined);
+  const [stage, setStage] = useState<string | undefined>(undefined);
+  const [progressMessage, setProgressMessage] = useState<string | undefined>(undefined);
   const [hasRun, setHasRun] = useState(false);
   const [wasStopped, setWasStopped] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
@@ -88,11 +99,29 @@ export const useAnonymizerPreview = ({
               return;
             }
             setLogs((prev) => [...prev, frame.message]);
+            setLastActivityAt(new Date());
+          });
+          break;
+        case 'progress':
+          startTransition(() => {
+            if (!isCurrent()) {
+              return;
+            }
+            if (frame.stage) {
+              setStage(frame.stage);
+            }
+            setProgressMessage(
+              frame.event === ProgressFrameEvent.stage_changed ? undefined : frame.message
+            );
+            if (frame.event === ProgressFrameEvent.model_call_finished) {
+              setLastActivityAt(new Date());
+            }
           });
           break;
         case 'model_download':
           setIsDownloadingModel(frame.status === 'started');
           setDownloadMessage(frame.status === 'started' ? frame.message : undefined);
+          setLastActivityAt(new Date());
           break;
         case 'trace_dataset':
           setResult((prev) => ({
@@ -126,6 +155,11 @@ export const useAnonymizerPreview = ({
       setIsDownloadingModel(false);
       setDownloadMessage(undefined);
       setError(undefined);
+      const now = new Date();
+      setStartedAt(now);
+      setLastActivityAt(now);
+      setStage(undefined);
+      setProgressMessage(undefined);
       setHasRun(true);
       setWasStopped(false);
       setIsPreviewing(true);
@@ -140,6 +174,8 @@ export const useAnonymizerPreview = ({
       if (isCurrent()) {
         setIsPreviewing(false);
         setIsDownloadingModel(false);
+        setStartedAt(undefined);
+        setLastActivityAt(undefined);
       }
     }
   }, [workspace, accessToken, getRequest]);
@@ -151,6 +187,10 @@ export const useAnonymizerPreview = ({
     isDownloadingModel,
     downloadMessage,
     error,
+    startedAt,
+    lastActivityAt,
+    stage,
+    progressMessage,
     hasRun,
     wasStopped,
     runPreview,

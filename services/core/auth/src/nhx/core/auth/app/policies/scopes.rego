@@ -26,21 +26,8 @@ import data.common.req_method_lower
 # dotted scopes, provider URNs, multi-colon provider values, or unconfigured
 # one-colon values such as external:read) are ignored for authorization.
 #
-# IMPORTANT: Optional Scope Mechanism
-# ------------------------------------
-# The scope checking mechanism is designed to be OPTIONAL to simplify setup for customers
-# who don't want to use scopes to limit API access. This allows the platform to work with:
-# - Tokens that don't have any scopes
-# - Tokens that only have OIDC scopes (openid, profile, email, offline_access)
-# - Simple authentication setups where only permissions matter
-#
-# Behavior:
-# - If no scopes are provided in the token → scope check passes (relies only on permissions)
-# - If only external scopes are provided → scope check passes (external scopes are ignored)
-# - If configured NeMo API scope values are provided → they are validated against endpoint requirements
-#
-# This can be made configurable if customers want to enforce strict scope checking by
-# rejecting tokens without platform scopes.
+# Direct OIDC access grants must authorize the endpoint. Other credentials
+# can rely on role permissions when they carry no NeMo API scopes.
 
 scope_family(scope) := family if {
 	parts := split(scope, ":")
@@ -61,30 +48,18 @@ configured_scope_family(family) if {
 	data.authz.scope_families[family]
 }
 
-# Check if scopes are valid for the request (variant 1: no scopes provided)
-# If no scopes provided at all, skip check to allow tokens without scopes (optional scope mechanism)
+request_platform_scopes := [scope |
+	scope := extract_scopes[_]
+	is_platform_scope(scope)
+]
 
-# TODO(v2): make this behavior configurable from the platform config, i.e., ignore scopes
 scope_check_passed if {
-	not extract_scopes
+	req_has_required_scopes(request_platform_scopes)
 }
 
-# Check if scopes are valid for the request (variant 2: no platform scopes)
-# Handles both empty scope arrays and arrays with only OIDC scopes
-# If no platform scopes are found, skip check to allow tokens without platform scopes (optional scope mechanism)
 scope_check_passed if {
-	scopes := extract_scopes
-	platform_scopes := [s | s := scopes[_]; is_platform_scope(s)]
-	count(platform_scopes) == 0
-}
-
-# Check if scopes are valid for the request (variant 3: platform scopes validation)
-# Extract platform scopes and validate them against endpoint requirements
-scope_check_passed if {
-	scopes := extract_scopes
-	platform_scopes := [s | s := scopes[_]; is_platform_scope(s)]
-	count(platform_scopes) > 0
-	req_has_required_scopes(platform_scopes)
+	object.get(input, "require_api_scope", false) == false
+	count(request_platform_scopes) == 0
 }
 
 # Get required scopes for an endpoint/method combination

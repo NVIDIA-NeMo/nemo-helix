@@ -24,11 +24,9 @@ export const useCommandRegistryState = (): CommandRegistryState => {
 export const useRegisterCommands = (commands: readonly StudioCommand[]) => {
   const actions = useContext(ActionsContext);
   const sourceId = useId();
+  // Updated in place, so a source keeps its position when its commands change.
   useEffect(() => {
-    if (!actions) {
-      return;
-    }
-    actions.register(sourceId, commands);
-    return () => actions.unregister(sourceId);
+    actions?.register(sourceId, commands);
   }, [actions, sourceId, commands]);
+  useEffect(() => () => actions?.unregister(sourceId), [actions, sourceId]);
 };

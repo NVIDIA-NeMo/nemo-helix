@@ -32,7 +32,14 @@ def test_authentik_discovery_exposes_gateway_reachable_device_flow(authentik_sta
     assert confidential_client.client_authentication == "client_secret_basic"
     assert public_client.token_endpoint == f"{authentik_stack.gateway_base_url}/application/o/token/"
     assert public_client.device_authorization_endpoint == f"{authentik_stack.gateway_base_url}/application/o/device/"
-    assert public_client.default_scopes == "openid email offline_access groups"
+    assert set(public_client.default_scopes.split()) == {
+        "openid",
+        "email",
+        "offline_access",
+        "groups",
+        "platform:read",
+        "platform:write",
+    }
 
     assert public_client.device_authorization_endpoint is not None
     response = httpx.post(

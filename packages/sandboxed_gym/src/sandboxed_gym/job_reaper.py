@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import logging
-from collections.abc import Callable, Coroutine, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Generator, Mapping
 from typing import Any, TypeVar
 
 from sandboxed_gym.host.provider import get_host_provider
@@ -23,8 +24,78 @@ from sandboxed_gym.run_sync import run_coro_sync
 LOGGER = logging.getLogger(__name__)
 
 DEFAULT_REAP_TIMEOUT_S = 30.0
+SETTLE_POLL_S = 0.5
 
 T = TypeVar("T")
+
+Rollback = Callable[[], Awaitable[tuple[str, ...]]]
+
+# No lock: a signal handler on the main thread reads these while the thread it interrupted may hold one.
+_CREATES_IN_FLIGHT: dict[str, tuple[str | None, Rollback]] = {}
+_REFUSED_JOBS: set[str] = set()
+
+
+def refuse_creates(job_id: str) -> None:
+    """Make every later create for ``job_id`` fail before it sends its request. For a job that is being torn down."""
+    _REFUSED_JOBS.add(job_id)
+
+
+@contextlib.contextmanager
+def create_in_flight(job_id: str | None, attempt_id: str, rollback: Rollback) -> Generator[None]:
+    """Let a reap of ``job_id`` destroy what this create makes, even if the server makes it after the reap.
+
+    ``rollback`` destroys the sandboxes of this one create attempt and returns their ids, or none
+    while the server has not made them yet. It runs on the reaper's own event loop.
+    """
+    _CREATES_IN_FLIGHT[attempt_id] = (job_id, rollback)
+    # After registering, so a create is either seen by a reap that refused its job or refused here.
+    if job_id in _REFUSED_JOBS:
+        _CREATES_IN_FLIGHT.pop(attempt_id, None)
+        raise RuntimeError(f"job {job_id} is being torn down; not creating another sandbox for it")
+    try:
+        yield
+    except BaseException:
+        if job_id not in _REFUSED_JOBS:
+            _CREATES_IN_FLIGHT.pop(attempt_id, None)
+        raise
+    _CREATES_IN_FLIGHT.pop(attempt_id, None)
+
+
+async def _roll_back(job_id: str, attempt_id: str, rollback: Rollback, timeout_s: float) -> tuple[str, ...]:
+    """Run one attempt's rollback, treating a failure or timeout as nothing destroyed yet."""
+    try:
+        return await asyncio.wait_for(rollback(), timeout=timeout_s)
+    except Exception:
+        LOGGER.warning("failed to roll back sandbox create %s for job %s", attempt_id, job_id, exc_info=True)
+        return ()
+
+
+async def _poll_rollback(job_id: str, attempt_id: str, rollback: Rollback, deadline: float) -> tuple[str, ...]:
+    """Roll back one open create until it has destroyed something, the create returned, or ``deadline`` passed."""
+    loop = asyncio.get_running_loop()
+    while attempt_id in _CREATES_IN_FLIGHT:
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            LOGGER.warning(
+                "sandbox create %s for job %s still in flight when the reap gave up; the server may yet make it",
+                attempt_id,
+                job_id,
+            )
+            return ()
+        if destroyed := await _roll_back(job_id, attempt_id, rollback, remaining):
+            return destroyed
+        await asyncio.sleep(max(0.0, min(SETTLE_POLL_S, deadline - loop.time())))
+    return ()
+
+
+async def _destroy_creates_in_flight(job_id: str, timeout_s: float) -> list[str]:
+    """Roll back each of the job's open creates, each polled on its own so a slow one holds up no other."""
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    attempts = [(attempt, rollback) for attempt, (job, rollback) in dict(_CREATES_IN_FLIGHT).items() if job == job_id]
+    results = await asyncio.gather(
+        *(_poll_rollback(job_id, attempt_id, rollback, deadline) for attempt_id, rollback in attempts)
+    )
+    return [sandbox_id for destroyed in results for sandbox_id in destroyed]
 
 
 class _InlineExecutor(concurrent.futures.ThreadPoolExecutor):
@@ -90,9 +161,13 @@ def reap_job_sandboxes(
     options = dict(host_provider_options or {})
 
     async def _destroy() -> tuple[str, ...]:
-        """Destroy the job's sandboxes through the host provider."""
+        """Destroy the job's sandboxes through the host provider, starting with any still being created."""
         provider = get_host_provider(host_provider, options)
-        return await asyncio.wait_for(provider.destroy_job_sandboxes(job_id), timeout=timeout_s)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_s
+        in_flight = await _destroy_creates_in_flight(job_id, timeout_s / 2)
+        swept = await asyncio.wait_for(provider.destroy_job_sandboxes(job_id), timeout=deadline - loop.time())
+        return tuple(dict.fromkeys((*in_flight, *swept)))
 
     try:
         # The inline path is only for shutdown: elsewhere a lookup must stay on a pool so the

@@ -15,6 +15,7 @@ from urllib.parse import quote
 from fastapi import HTTPException, status
 from nemo_evals.api.task_definitions.harbor import HarborTaskDefinition
 from nemo_evals.entities import TaskEntity, TaskRevisionEntity
+from nemo_evals.gateway.tokens import EVALS_SERVICE
 from nemo_evals.image_builds.models import (
     ImageBuild,
     ImageBuildRequest,
@@ -29,6 +30,7 @@ from nemo_evals.image_builds.runner import JOB_BINDING_TIMEOUT_SECONDS, TaskImag
 from nemo_evals.jobs.task_image_build import task_image_build_job_request
 from nemo_evals.revisions import RevisionNotFoundError, get_revision
 from nemo_evals.task_identity import UnsupportedTaskKindError
+from nemo_helix_plugin.auth import current_auth_context, platform_auth_enabled
 from nemo_helix_plugin.client.errors import (
     ConflictError,
     InternalServerError,
@@ -37,6 +39,7 @@ from nemo_helix_plugin.client.errors import (
     NotFoundError,
     PermissionDeniedError,
 )
+from nemo_helix_plugin.client_provider import get_async_nemo_client
 from nemo_helix_plugin.dependencies import RequestAuthorizer
 from nemo_helix_plugin.entities import EntityClient, ListResponse, PaginationInfo
 from nemo_helix_plugin.entity_client import NemoEntityConflictError, NemoEntityNotFoundError
@@ -64,6 +67,19 @@ class ImageBuildForbiddenError(Exception):
 AuthorizeBuilds = Callable[[str], Awaitable[None]]
 
 
+async def _require(authorize: RequestAuthorizer, path: str, denied: str) -> None:
+    """``POST path`` with the caller's own credentials, or :class:`ImageBuildForbiddenError` with ``denied`` on 403.
+
+    Any other error, a PDP failure included, propagates as it is.
+    """
+    try:
+        await authorize("POST", path)
+    except HTTPException as e:
+        if e.status_code != status.HTTP_403_FORBIDDEN:
+            raise
+        raise ImageBuildForbiddenError(denied) from e
+
+
 def builder_authorizer(authorize: RequestAuthorizer) -> AuthorizeBuilds:
     """Check the caller may submit Builder builds in a workspace.
 
@@ -71,14 +87,11 @@ def builder_authorizer(authorize: RequestAuthorizer) -> AuthorizeBuilds:
     """
 
     async def authorize_builds(build_workspace: str) -> None:
-        try:
-            await authorize("POST", f"/apis/builder/v2/workspaces/{quote(build_workspace, safe='')}/builds")
-        except HTTPException as e:
-            if e.status_code != status.HTTP_403_FORBIDDEN:
-                raise
-            raise ImageBuildForbiddenError(
-                f"You may not submit container image builds in workspace {build_workspace}"
-            ) from e
+        await _require(
+            authorize,
+            f"/apis/builder/v2/workspaces/{quote(build_workspace, safe='')}/builds",
+            f"You may not submit container image builds in workspace {build_workspace}",
+        )
 
     return authorize_builds
 
@@ -143,6 +156,36 @@ class JobsServiceBuildJobs:
             await self._jobs.cancel_job(workspace=self._workspace, name=job_id)
         except NotFoundError:
             pass
+
+
+class CallerScopedBuildJobs(JobsServiceBuildJobs):
+    """Standalone image builds: check the caller's Jobs scopes, then create as ``service:evals`` for the caller.
+
+    Only a service acting for a user may attach a grant to a Job, so with auth on the build Job is created by
+    ``service:evals`` for the caller's full principal (a member only through a group can still create). Jobs then checks
+    the caller's ``jobs.create`` permission but not the scopes of the caller's token, so this checks them first, with the
+    request's authorizer. With auth off, or with no request principal, the caller creates the Job, as before: Jobs
+    ignores a grant then. ``get`` stays the caller's.
+    """
+
+    def __init__(self, jobs: AsyncJobsClient, *, workspace: str, authorize: RequestAuthorizer) -> None:
+        super().__init__(jobs, workspace=workspace)
+        self._authorize = authorize
+
+    async def create(self, request: CreateHelixJobRequest) -> str:
+        caller = current_auth_context()
+        if not platform_auth_enabled() or caller is None:
+            return await super().create(request)
+        await _require(
+            self._authorize,
+            f"/apis/jobs/v2/workspaces/{quote(self._workspace, safe='')}/jobs",
+            f"You may not create Jobs in workspace {self._workspace}",
+        )
+        async with get_async_nemo_client(
+            as_service=EVALS_SERVICE, internal=True, on_behalf_of=caller.to_principal()
+        ) as client:
+            response = await AsyncJobsClient.from_client(client).create_job(workspace=self._workspace, body=request)
+            return response.data().id
 
 
 class ImageBuildService:
@@ -364,7 +407,7 @@ class ImageBuildService:
             workspace=workspace, task=task, revision_digest=build.revision_digest, attempt=build.attempt
         )
         try:
-            job_id = await self.jobs.create(task_image_build_job_request(spec, name=build.job))
+            job_id = await self.jobs.create(task_image_build_job_request(spec, name=build.job, record_id=build.id))
         except ConflictError:
             # A concurrent request may have completed the trusted binding.
             current = await self.entity_client.get(

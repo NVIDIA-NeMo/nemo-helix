@@ -109,6 +109,14 @@ class AuthClient(BaseModel):
         return self.config.enabled
 
     @property
+    def trusted_header_identity(self) -> bool:
+        """Whether auth is on, workload token exchange is off, and trusted headers, not a bearer token, set the caller.
+
+        Middleware already refuses trusted headers under exchange; the exchange check keeps this false there anyway.
+        """
+        return self.config.enabled and self.config.oidc.workload is None and self.resolved_bearer_token is None
+
+    @property
     def caller_service_name(self) -> Optional[str]:
         """The platform service making this request, whether or not it acts for a principal.
 
@@ -133,6 +141,14 @@ class AuthClient(BaseModel):
         ):
             return resolved
         return None
+
+    @property
+    def workload_job_uid(self) -> Optional[str]:
+        """Implements ``RuntimeAuthClient.workload_job_uid``: the ``nhx_workload_job_uid`` claim of a verified
+        delegated workload access token, else ``None``."""
+        resolved = self._verified_workload_delegation_token()
+        job_uid = resolved.claims.raw_claims.get("nhx_workload_job_uid") if resolved is not None else None
+        return job_uid if isinstance(job_uid, str) and job_uid else None
 
     def workload_service_attributes(self, service: str) -> Optional[dict[str, JsonValue]]:
         """The attributes ``service`` set on the Job this request's workload access token was issued to.
@@ -261,7 +277,11 @@ class AuthClient(BaseModel):
             auth_input["principal_groups"] = self.principal.effective_groups
         if self.principal.on_behalf_of:
             auth_input["on_behalf_of_principal_id"] = self.principal.on_behalf_of
-        if scopes:
+        resolved = self.resolved_bearer_token
+        if resolved is not None and resolved.require_api_scope:
+            auth_input["require_api_scope"] = True
+            auth_input["scopes"] = resolved.scopes
+        elif scopes:
             auth_input["scopes"] = scopes
         self._add_principal_context(auth_input, principal=self.principal, include_identity_resolution=True)
 

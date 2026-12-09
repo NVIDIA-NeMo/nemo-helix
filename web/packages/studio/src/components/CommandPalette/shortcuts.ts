@@ -6,7 +6,9 @@ import { KBD_MAC_KEYS, KBD_PC_KEYS } from '@nvidia/foundations-react-core';
 /** Steps pressed in order, e.g. `['Mod+K']` or `['g', 'd']`. `Mod` is ⌘ on Apple, Ctrl elsewhere. */
 export type Shortcut = readonly string[];
 
+export const OPEN_PALETTE_COMMAND_ID = 'palette.toggle';
 export const OPEN_PALETTE_SHORTCUT: Shortcut = ['Mod+K'];
+export const SHOW_SHORTCUTS_COMMAND_ID = 'help.shortcuts';
 export const SHOW_SHORTCUTS_SHORTCUT: Shortcut = ['?'];
 export const TOGGLE_SIDEBAR_SHORTCUT: Shortcut = ['['];
 
@@ -41,10 +43,11 @@ const canonical = (modifiers: ReadonlySet<Modifier>, key: string): string => {
 };
 
 const parseStep = (step: string, mac: boolean): { modifiers: Set<Modifier>; key: string } => {
-  const parts = step.split('+');
-  const key = parts.pop() ?? '';
+  // The key follows the last separator, and may be `+` itself (`+`, `Control++`).
+  const split = step.length > 1 ? step.lastIndexOf('+', step.length - 2) : -1;
+  const key = step.slice(split + 1);
   const modifiers = new Set<Modifier>();
-  for (const part of parts) {
+  for (const part of split < 0 ? [] : step.slice(0, split).split('+')) {
     if (part === 'Mod') {
       modifiers.add(mac ? 'Meta' : 'Control');
     } else if ((MODIFIER_ORDER as readonly string[]).includes(part)) {
@@ -85,6 +88,15 @@ export const isSingleKeyShortcut = (shortcut: Shortcut): boolean =>
     const { modifiers } = parseStep(step, false);
     return !(modifiers.has('Control') || modifiers.has('Alt') || modifiers.has('Meta'));
   });
+
+/** One shortcut is the other or begins it: with `g` bound, `g d` could never fire. */
+export const shortcutsConflict = (a: Shortcut, b: Shortcut, mac: boolean): boolean => {
+  const left = a.map((step) => normalizeStep(step, mac));
+  const right = b.map((step) => normalizeStep(step, mac));
+  const shorter = left.length <= right.length ? left : right;
+  const longer = shorter === left ? right : left;
+  return shorter.length > 0 && shorter.every((step, i) => longer[i] === step);
+};
 
 export const isShortcutActive = (shortcut: Shortcut, singleKeyShortcutsEnabled: boolean): boolean =>
   singleKeyShortcutsEnabled || !isSingleKeyShortcut(shortcut);
@@ -164,5 +176,7 @@ export const ariaKeyShortcut = (shortcut: Shortcut, mac: boolean): string | unde
   const ordered = MODIFIER_ORDER.filter(
     (m) => modifiers.has(m) && (m !== 'Shift' || shiftIsSignificant(key))
   );
-  return [...ordered, key.length === 1 ? key.toUpperCase() : key].join('+');
+  // `+` separates keys here, so ARIA names the plus key "Plus".
+  const name = key === '+' ? 'Plus' : key.length === 1 ? key.toUpperCase() : key;
+  return [...ordered, name].join('+');
 };

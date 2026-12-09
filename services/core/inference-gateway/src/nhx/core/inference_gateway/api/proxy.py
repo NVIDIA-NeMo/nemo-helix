@@ -33,6 +33,7 @@ from nemo_helix_plugin.inference_middleware_models import VirtualModel
 from nemo_helix_plugin.refs import ENTITY_REF_PATTERN
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 from nhx.common.entities.utils import format_adapter_composite, parse_adapters_suffix, parse_model_entity_ref
+from nhx.core.inference_gateway.api.adapter_warmup import wait_for_adapter_warmup
 from nhx.core.inference_gateway.api.authz import enforce_model_ref_access
 from nhx.core.inference_gateway.api.backend_format import resolve_backend_format
 from nhx.core.inference_gateway.api.caller_context import context_headers, gateway_seal, refuse_router_keys
@@ -1185,6 +1186,7 @@ async def virtual_model_proxy(
     # Inline fileset image references before any middleware runs, so plugins (e.g.
     # guardrails) and the original_request snapshot see the actual image.
     await resolve_fileset_images(json_body, workspace=workspace, request_nemo_client=request_nemo_client)
+    await wait_for_adapter_warmup()
 
     # Build per-request context.  original_request captures the state after model
     # seeding but before any plugin runs; plugins receive a separate InferenceRequest

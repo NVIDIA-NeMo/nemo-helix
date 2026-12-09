@@ -12,6 +12,7 @@ export const SELECTED_WORKSPACE_KEY = 'selected-workspace';
 export const TOUR_SEEN_KEY = 'tour-seen';
 export const NAV_ACCORDION_STATE_KEY = 'nav-accordion-state';
 export const SINGLE_KEY_SHORTCUTS_KEY = 'single-key-shortcuts-enabled';
+export const SHORTCUT_OVERRIDES_KEY = 'shortcut-overrides';
 export const DASHBOARD_QUICKSTART_DISMISSED_KEY_PREFIX = 'dashboard-quickstart-dismissed';
 // Feature-flag override layer, written by the in-app override panel. Clearing
 // this key by hand is the recovery path if an override breaks the app's render.

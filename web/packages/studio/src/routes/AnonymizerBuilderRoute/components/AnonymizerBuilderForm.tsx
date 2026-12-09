@@ -25,6 +25,7 @@ import { EntitiesSection } from '@studio/routes/AnonymizerBuilderRoute/component
 import { GenerationSection } from '@studio/routes/AnonymizerBuilderRoute/components/GenerationSection';
 import { ModelSettingsSection } from '@studio/routes/AnonymizerBuilderRoute/components/ModelSettingsSection';
 import { PreviewPanel } from '@studio/routes/AnonymizerBuilderRoute/components/PreviewPanel';
+import { PreviewStallWarning } from '@studio/routes/AnonymizerBuilderRoute/components/PreviewStallWarning';
 import {
   PANEL_TABS,
   TAB_MODEL_SETTINGS,
@@ -166,6 +167,10 @@ export const AnonymizerBuilderForm: FC = () => {
                 </Button>
               )}
             </Flex>
+
+            {preview.isPreviewing && !preview.isDownloadingModel ? (
+              <PreviewStallWarning lastActivityAt={preview.lastActivityAt} />
+            ) : null}
 
             {submitError ? (
               <Banner kind="inline" status="error">

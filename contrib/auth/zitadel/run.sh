@@ -1540,13 +1540,14 @@ with open(source, encoding="utf-8") as file:
 mapping = {
     "ZITADEL_INTERACTIVE_USER_PASSWORD": "interactive_user_password",
     "ZITADEL_PROJECT_ID": "project_id",
+    "ZITADEL_INTROSPECTION_PROJECT_ID": "introspection_project_id",
     "ZITADEL_E2E_SETUP_CLIENT_ID": "setup_client_id",
     "ZITADEL_E2E_SETUP_CLIENT_SECRET": "setup_client_secret",
     "ZITADEL_WORKLOAD_CLIENT_ID": "workload_client_id",
     "ZITADEL_WORKLOAD_CLIENT_SECRET": "workload_client_secret",
     "ZITADEL_LOGIN_CLIENT_PAT": "login_client_pat",
-    "ZITADEL_INTROSPECTION_CLIENT_ID": "nemo_client_id",
-    "ZITADEL_INTROSPECTION_CLIENT_SECRET": "nemo_client_secret",
+    "ZITADEL_INTROSPECTION_CLIENT_ID": "introspection_client_id",
+    "ZITADEL_INTROSPECTION_CLIENT_SECRET": "introspection_client_secret",
 }
 with open(output, "w", encoding="utf-8") as file:
     for env_name, key in mapping.items():
