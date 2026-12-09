@@ -93,7 +93,6 @@ CYCLE_RECORD_FIELDS = (
     "interval_seconds",
     "behind",
     "more_behind_since",
-    "behind_workspaces",
 )
 """What a controller writes to the platform's cycle record, and so what putting one back restores."""
 #: Runs whose members the removed read path listed at once (``MAX_CONCURRENT_PROGRESS_READS``).

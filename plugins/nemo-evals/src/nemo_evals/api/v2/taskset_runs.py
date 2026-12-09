@@ -44,7 +44,7 @@ from nemo_evals.taskset_runs.store import (
 from nemo_evals.taskset_runs.submission import TimeoutAboveMaximumError
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.authz import CallerKind, PermissionSet, path_rule, perm
-from nemo_helix_plugin.client.errors import AuthenticationError, NotFoundError, PermissionDeniedError
+from nemo_helix_plugin.client.errors import AuthenticationError, PermissionDeniedError
 from nemo_helix_plugin.dependencies import get_effective_principal_id
 from nemo_helix_plugin.log_utils import sanitize_for_log
 from nemo_helix_plugin.schema import Page
@@ -375,8 +375,8 @@ async def get_taskset_run_controller(
 
     A run's ``progress`` is rewritten only when one of its counts changes, so it can't show a controller that
     stopped, or one that can no longer store that run's snapshot. Poll this beside the run list: an open run's
-    progress may be behind its tasks when ``stale`` is true or the run is in ``stale_runs``. One record read,
-    and a workspace read when the record names any run; it lists no run and no task.
+    progress may be behind its tasks when ``stale`` is true or the run is in ``stale_runs``. One record read;
+    it lists no run and no task.
 
     Args:
         workspace: A workspace whose runs the caller may list. The cycle fields and ``stale`` are the same for
@@ -396,15 +396,7 @@ async def get_taskset_run_controller(
         raise HTTPException(status_code=403, detail="Forbidden")
     try:
         record = await store.find_controller()
-        # The record keeps runs by workspace ID. Only when it names any is the ID of the workspace now called
-        # ``workspace`` read: a second read, and none in the usual case.
-        workspace_id = None
-        if record is not None and record.behind:
-            try:
-                workspace_id = await store.workspace_id(workspace)
-            except NotFoundError:
-                pass  # gone, or going: it has no runs to name; the rest of the answer does not depend on it
-        return to_controller_status(record, workspace_id=workspace_id, now=utc_now())
+        return to_controller_status(record, workspace=workspace, now=utc_now())
     except Exception:
         logger.exception("Failed to read the taskset run controller's status for %s", sanitize_for_log(workspace))
         raise HTTPException(status_code=500, detail="Internal server error") from None

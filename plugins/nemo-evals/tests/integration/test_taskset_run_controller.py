@@ -350,10 +350,9 @@ async def _check_cycle_record(base_url: str, workspace: str, headers: dict[str, 
 
         # A run the cycles keep leaving behind stays named from the first of them, through the real store's
         # JSON: the time comes back equal, so it is carried on, and the map empties when the run is current.
-        # Kept by the workspace's ID as the platform gives it, which the route looks up again by name.
-        workspace_id = await store.workspace_id(workspace)
+        # Kept by the workspace's name, which is what the route is asked for.
         since = finished - timedelta(seconds=61)
-        behind = {(workspace_id, "run-behind"): since, ("another-workspace-id", "run-elsewhere"): since}
+        behind = {(workspace, "run-behind"): since, ("another-workspace", "run-elsewhere"): since}
         named = await store.record_cycle(
             found, started_at=since, finished_at=since, interval_seconds=20.0, behind=behind
         )
@@ -362,7 +361,7 @@ async def _check_cycle_record(base_url: str, workspace: str, headers: dict[str, 
         )
         reread = await store.find_controller()
         assert reread is not None and reread.more_behind_since is None
-        assert reread.behind == {workspace_id: {"run-behind": since}, "another-workspace-id": {"run-elsewhere": since}}
+        assert reread.behind == {workspace: {"run-behind": since}, "another-workspace": {"run-elsewhere": since}}
 
     path = f"/apis/evals/v2/workspaces/{workspace}/agent-evaluate/run-controller"
     async with httpx.AsyncClient(base_url=base_url, headers=headers, timeout=30) as http:

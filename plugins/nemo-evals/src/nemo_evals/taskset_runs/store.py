@@ -39,7 +39,6 @@ from nemo_helix_plugin.entity_client import NemoEntityConflictError, NemoEntityN
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.filter_ops import ComparisonOperation, FilterOperation, FilterOperator, LogicalOperation
 from nemo_helix_plugin.schema import Page, PaginationData
-from nemo_helix_plugin.workspaces.client import AsyncWorkspacesClient
 
 
 # The platform default retries 409. For a named create, 409 means "this name is taken": a final
@@ -161,15 +160,15 @@ def _named_behind(
 ) -> tuple[dict[str, dict[str, datetime]], datetime | None]:
     """``behind`` as the record keeps it: the longest behind named, and since when the earliest of the rest.
 
-    ``behind`` maps (workspace ID, run name) to when the controller first failed to bring that run's stored
+    ``behind`` maps (workspace, run name) to when the controller first failed to bring that run's stored
     snapshot up to date, as the controller itself observed it. Up to ``MAX_BEHIND_LISTED`` are named, by
-    workspace ID then run name. The time kept for the rest is theirs alone: it says some unnamed run has been
+    workspace then run name. The time kept for the rest is theirs alone: it says some unnamed run has been
     behind since then, and is never lent to a run named later.
     """
-    since = sorted((_utc(when), workspace_id, name) for (workspace_id, name), when in behind.items())
+    since = sorted((_utc(when), workspace, name) for (workspace, name), when in behind.items())
     named: dict[str, dict[str, datetime]] = {}
-    for when, workspace_id, name in since[:MAX_BEHIND_LISTED]:
-        named.setdefault(workspace_id, {})[name] = when
+    for when, workspace, name in since[:MAX_BEHIND_LISTED]:
+        named.setdefault(workspace, {})[name] = when
     return named, since[MAX_BEHIND_LISTED][0] if len(since) > MAX_BEHIND_LISTED else None
 
 
@@ -589,15 +588,6 @@ class TasksetRunStore:
             return run
         return await self._update_run(run.model_copy(update={"progress": progress}))
 
-    async def workspace_id(self, name: str) -> str:
-        """The immutable ID of the workspace now called ``name``.
-
-        A workspace can be deleted and another created under its name. What the cycle record keeps about a
-        workspace's runs is keyed by this ID, so the new workspace's readers never get the old one's runs.
-        """
-        response = await AsyncWorkspacesClient.from_client(self.files_client).get_workspace(name=name)
-        return response.data().id
-
     async def find_controller(self) -> TasksetRunControllerEntity | None:
         """The run controller's cycle record; None until a controller has finished a cycle on this platform.
 
@@ -617,14 +607,12 @@ class TasksetRunStore:
         finished_at: datetime,
         interval_seconds: float,
         behind: Mapping[tuple[str, str], datetime] | None = None,
-        workspaces: Mapping[str, str] | None = None,
-        unnamed_since: datetime | None = None,
     ) -> TasksetRunControllerEntity:
         """Record that a controller cycle finished: one versioned write of the cycle record, whatever ran in it.
 
         ``known`` is the record as this controller last wrote it; with None it is read first, and created when
         the platform has none. ``behind`` is every open run whose stored snapshot the controller has not been
-        able to bring up to date, as (workspace ID, run name), with when that began; the record is rebuilt from
+        able to bring up to date, as (workspace, run name), with when that began; the record is rebuilt from
         it, so a run that is current again drops out (``_named_behind``). Returns the record at its new version, to pass back next cycle.
 
         Raises:
@@ -633,11 +621,6 @@ class TasksetRunStore:
         """
         known = known or await self.find_controller()
         named, more_behind_since = _named_behind(behind or {})
-        # ``unnamed_since``: a time the caller still holds for runs it can't name; the earlier of the two stands.
-        if unnamed_since is not None:
-            more_behind_since = min(more_behind_since or _utc(unnamed_since), _utc(unnamed_since))
-        # ``workspaces``: the name of each workspace ID in ``behind``, kept for the IDs the record names.
-        names = {workspace_id: name for workspace_id, name in (workspaces or {}).items() if workspace_id in named}
         if known is None:
             record = TasksetRunControllerEntity(
                 name=CONTROLLER_RECORD,
@@ -647,7 +630,6 @@ class TasksetRunStore:
                 interval_seconds=interval_seconds,
                 behind=named,
                 more_behind_since=more_behind_since,
-                behind_workspaces=names,
             )
             return await cast(EntityClientProtocol[TasksetRunControllerEntity], self.entity_client).create(record)
         fields = {
@@ -656,7 +638,6 @@ class TasksetRunStore:
             "interval_seconds": interval_seconds,
             "behind": named,
             "more_behind_since": more_behind_since,
-            "behind_workspaces": names,
         }
         client = cast(EntityUpdateClientProtocol[TasksetRunControllerEntity], self.entity_client)
         return await client.update(known.model_copy(update=fields))

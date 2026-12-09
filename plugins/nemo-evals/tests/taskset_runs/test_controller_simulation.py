@@ -645,7 +645,6 @@ class Sim:
         self._orig_update_member = self.store.update_member
         monkeypatch.setattr(self.store, "update_member", self._update_member)
         monkeypatch.setattr(self.store, "load_plan", self._load_plan)
-        monkeypatch.setattr(self.store, "workspace_id", self._workspace_id)
         monkeypatch.setattr(self.store, "list_all_members", self._list_all_members)
         monkeypatch.setattr(controller_module, "allocate", self._allocate)
         self.reconciler = self._new_reconciler()
@@ -897,9 +896,6 @@ class Sim:
             await self._orig_entity_update(entity, original_name=original_name)
             raise SimCrash(f"controller died after writing {entity.name}")
         return await self._orig_entity_update(entity, original_name=original_name)
-
-    async def _workspace_id(self, name: str) -> str:
-        return f"id-{name}"
 
     async def _load_plan(self, run: TasksetRunEntity) -> TasksetRunPlan:
         sim_run = self.by_id[run.id]

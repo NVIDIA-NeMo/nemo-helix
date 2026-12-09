@@ -414,13 +414,11 @@ def _as_utc(value: datetime) -> datetime:
 
 
 def to_controller_status(
-    record: TasksetRunControllerEntity | None, *, workspace_id: str | None, now: datetime
+    record: TasksetRunControllerEntity | None, *, workspace: str, now: datetime
 ) -> TasksetRunControllerStatus:
     """Project the controller's cycle record for one workspace, judged at ``now``; a platform with no record is stale.
 
-    The record names runs of every workspace, by workspace ID; only those under ``workspace_id`` are returned.
-    The ID, not the name: a workspace created under a deleted one's name must not be given that one's runs.
-    None returns no run.
+    The record names runs of every workspace; only those of ``workspace`` are returned.
     """
     if record is None:
         return TasksetRunControllerStatus(as_of=now, stale=True)
@@ -441,7 +439,7 @@ def to_controller_status(
         # cycle alone left behind is retried by the next, however long this one took.
         stale_runs=sorted(
             name
-            for name, since in record.behind.get(workspace_id or "", {}).items()
+            for name, since in record.behind.get(workspace, {}).items()
             if too_long(since) and _as_utc(since) < started
         ),
     )
