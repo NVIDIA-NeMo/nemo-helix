@@ -6195,7 +6195,7 @@ paths:
         explode: true
         schema:
           $ref: '#/components/schemas/ExperimentFilter'
-        description: Filter experiments by name, insight_id, is_favorite, show_evaluations_over_time,
+        description: Filter experiments by name, insight_id, type, is_favorite, show_evaluations_over_time,
           baseline_evaluation_name, is_deleted, or a metadata key/value (filter[metadata.<key>]=<value>).
           Pass is_deleted=true to return only soft-deleted experiments; omit to see
           only live ones.
@@ -16195,6 +16195,13 @@ components:
           description: Filter experiments by the id of the insight that seeded them.
           title: Insight Id
           type: string
+        type:
+          description: 'Filter experiments by what they group: ''model'' or ''agent''.'
+          title: Type
+          enum:
+          - model
+          - agent
+          type: string
         is_favorite:
           description: Filter experiments by favorite status.
           title: Is Favorite
@@ -16257,6 +16264,18 @@ components:
           title: Summary
           description: Human- or agent-authored summary of the experiment's findings.
           type: string
+        type:
+          type:
+          - string
+          - 'null'
+          enum:
+          - model
+          - agent
+          - null
+          title: Type
+          description: Whether this Experiment groups evaluations of models or of
+            agents. Display and filter hint only. Omit on update to preserve the existing
+            value; set null to clear it.
         metadata:
           title: Metadata
           description: Free-form producer metadata for the experiment.
@@ -16326,6 +16345,17 @@ components:
         summary:
           title: Summary
           type: string
+        type:
+          type:
+          - string
+          - 'null'
+          enum:
+          - model
+          - agent
+          - null
+          title: Type
+          description: Whether this Experiment groups evaluations of models or of
+            agents; null when not set.
         metadata:
           title: Metadata
           additionalProperties:
@@ -16428,6 +16458,18 @@ components:
           title: Summary
           description: Human- or agent-authored summary of the experiment's findings.
           type: string
+        type:
+          type:
+          - string
+          - 'null'
+          enum:
+          - model
+          - agent
+          - null
+          title: Type
+          description: Whether this Experiment groups evaluations of models or of
+            agents. Display and filter hint only. Omit on update to preserve the existing
+            value; set null to clear it.
         metadata:
           title: Metadata
           description: Free-form producer metadata for the experiment.

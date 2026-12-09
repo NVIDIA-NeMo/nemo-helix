@@ -291,6 +291,7 @@ class ExperimentCreateRequest(BaseModel):
     description: str | None = None
     insight_id: str | None = None
     summary: str | None = None
+    type: Literal["model", "agent"] | None = None
     metadata: dict[str, str] | None = None
     default_sort: str = "-created_at"
     pareto: dict[str, Any] | None = None
@@ -314,6 +315,7 @@ class ExperimentResponse(BaseModel):
     description: str | None = None
     insight_id: str | None = None
     summary: str | None = None
+    type: Literal["model", "agent"] | None = None
     metadata: dict[str, str] | None = None
     default_sort: str
     pareto: dict[str, Any] | None = None
@@ -717,6 +719,7 @@ class DirectSpansIngestRequest(BaseModel):
 class ExperimentFilterParam(TypedDict, total=False):
     name: str
     insight_id: str
+    type: Literal["model", "agent"]
     is_favorite: bool
     show_evaluations_over_time: bool
     baseline_evaluation_name: str
