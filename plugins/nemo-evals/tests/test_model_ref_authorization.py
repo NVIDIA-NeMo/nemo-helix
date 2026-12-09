@@ -162,6 +162,10 @@ class _RecordingJobs:
         self.created: list[dict[str, Any]] = []
         self.updated: list[dict[str, Any]] = []
 
+    def with_retry(self, policy: object) -> _RecordingJobs:
+        del policy
+        return self
+
     async def create_job(self, *, workspace: str, body: Any) -> MagicMock:
         del workspace
         self.created.append(body.spec)

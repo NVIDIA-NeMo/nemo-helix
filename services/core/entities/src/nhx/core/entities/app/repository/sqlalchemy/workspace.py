@@ -11,10 +11,11 @@ from typing import AsyncIterator, List, Optional
 from nhx.common.api.filter import FilterOperation
 from nhx.core.entities.app.repository.sqlalchemy.filter import SQLAlchemyFilterRepository
 from nhx.core.entities.app.repository.sqlalchemy.models import DBWorkspace, _utcnow
+from nhx.core.entities.app.repository.sqlalchemy.pagination import execute_page
 from nhx.core.entities.app.repository.workspace import WorkspaceRepositoryInterface
 from nhx.core.entities.entities import Workspace, WorkspaceDeletionStage, WorkspaceLimits
 from nhx.core.entities.utils.identifiers import generate_entity_id
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 logger = logging.getLogger(__name__)
@@ -86,7 +87,8 @@ class SQLAlchemyWorkspaceRepository(WorkspaceRepositoryInterface):
     ) -> Optional[Workspace]:
         """Get a workspace by name."""
         async with self._get_session(session) as sess:
-            result = await sess.execute(select(DBWorkspace).where(DBWorkspace.name == name))
+            query = select(DBWorkspace).where(DBWorkspace.name == name)
+            result = await sess.execute(query)
             db_workspace = result.scalar_one_or_none()
 
             if db_workspace is None:
@@ -111,10 +113,6 @@ class SQLAlchemyWorkspaceRepository(WorkspaceRepositoryInterface):
                 filter_repo = SQLAlchemyFilterRepository(DBWorkspace)
                 query = query.where(filter_op.apply(filter_repo))
 
-            count_query = select(func.count()).select_from(query.subquery())
-            total_result = await sess.execute(count_query)
-            total = total_result.scalar() or 0
-
             if sort is not None:
                 reverse = sort.startswith("-")
                 sort_key = sort.lstrip("-")
@@ -124,10 +122,7 @@ class SQLAlchemyWorkspaceRepository(WorkspaceRepositoryInterface):
             else:
                 query = query.order_by(DBWorkspace.created_at.desc())
 
-            query = query.offset((page - 1) * page_size).limit(page_size)
-
-            result = await sess.execute(query)
-            db_workspaces = result.scalars().all()
+            db_workspaces, total = await execute_page(sess, query, model=DBWorkspace, page=page, page_size=page_size)
             workspaces = [ws.to_pydantic() for ws in db_workspaces]
 
             return workspaces, total

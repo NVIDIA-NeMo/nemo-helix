@@ -21,6 +21,7 @@ from nemo_helix_plugin.client.errors import NemoClientError
 from nemo_helix_plugin.client.errors import NotFoundError as ClientNotFoundError
 from nemo_helix_plugin.jobs import execution_profiles as _execution_profiles
 from nemo_helix_plugin.jobs.client import JobsClient
+from nemo_helix_plugin.jobs.constants import NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
 from nemo_helix_plugin.jobs.types import HelixJobStepResponse, HelixJobStepWithContext
 from nemo_helix_plugin.refs import parse_entity_ref
@@ -105,6 +106,10 @@ RESERVED_MANAGED_JOB_AUTH_ENVIRONMENT_VARIABLE_NAMES: frozenset[str] = frozenset
     }
 )
 
+RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_NAMES = RESERVED_MANAGED_JOB_AUTH_ENVIRONMENT_VARIABLE_NAMES | {
+    NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
+}
+
 RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_PREFIXES: tuple[str, ...] = (
     "NEMO_WORKLOAD_",
     "NHX_WORKLOAD_",
@@ -145,7 +150,7 @@ RESERVED_JOB_ENVIRONMENT_VARIABLE_NAMES: frozenset[str] = (
             "NHX_SECRETS_URL",
         }
     )
-    | RESERVED_MANAGED_JOB_AUTH_ENVIRONMENT_VARIABLE_NAMES
+    | RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_NAMES
 )
 
 
@@ -155,7 +160,7 @@ def find_reserved_managed_job_environment_variable_names(env_names: Iterable[str
         {
             name
             for name in env_names
-            if name in RESERVED_MANAGED_JOB_AUTH_ENVIRONMENT_VARIABLE_NAMES
+            if name in RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_NAMES
             or name.startswith(RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_PREFIXES)
         }
     )

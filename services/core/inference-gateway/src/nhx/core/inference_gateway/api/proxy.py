@@ -54,6 +54,7 @@ from nhx.core.inference_gateway.api.middleware_registry import (
 )
 from nhx.core.inference_gateway.api.mock_provider import handle_mock_request, is_mock_provider
 from nhx.core.inference_gateway.api.provider_request import render_auth_header
+from nhx.core.inference_gateway.api.request_metrics_middleware import TYPED_SSE_OBSERVATION, ParsedSSEBody
 from nhx.core.inference_gateway.api.typed_request import build_inference_request
 from pydantic import BaseModel
 
@@ -121,6 +122,8 @@ PROXY_OPENAPI_EXTRA: dict = {
 
 _NAMED_EVENT_STREAM_PATH = re.compile(r"(?:^|/)(?:messages|responses(?:/[^/]+)?)/?$")
 _SSE_EVENT_NAME = re.compile(r"[A-Za-z0-9_.-]+")
+# Small frames are cheaper to observe as bytes than to attach a parsed payload.
+_MIN_PARSED_SSE_FRAME_BYTES = 8 * 1024
 
 REQUEST_HEADERS_TO_DROP = frozenset(
     {
@@ -1023,6 +1026,7 @@ async def stream_response_result(
     headers: CIMultiDict[str] | dict,
     *,
     named_events: bool,
+    observe_parsed_events: bool = False,
 ) -> StreamingResponse:
     """Convert a response result or envelope back into a :class:`StreamingResponse`.
 
@@ -1033,6 +1037,9 @@ async def stream_response_result(
       ``mode="json"`` before serialization. With *named_events* (Anthropic Messages,
       OpenAI Responses), a chunk whose ``type`` is a plain event name is preceded by
       ``event: <type>``, and no ``[DONE]`` sentinel is sent.
+
+    Enable ``observe_parsed_events`` only when the Gateway owns the decoded
+    dictionaries and each frame has a fresh payload.
 
     Body-framing headers (``content-length``, ``content-encoding``,
     ``transfer-encoding``, ``content-type``) are stripped from *headers* and
@@ -1055,6 +1062,8 @@ async def stream_response_result(
             headers={**safe_headers, "content-type": "application/json"},
         )
     else:
+        observe_parsed_events = observe_parsed_events and 200 <= status_code < 300
+
         # AsyncIterator — re-encode as SSE
         async def _sse_gen():
             async for chunk in response_payload:
@@ -1065,7 +1074,11 @@ async def stream_response_result(
                     if isinstance(event_type, str) and _SSE_EVENT_NAME.fullmatch(event_type)
                     else ""
                 )
-                yield f"{event_line}data: {json.dumps(payload)}\n\n".encode()
+                frame = f"{event_line}data: {json.dumps(payload)}\n\n"
+                if observe_parsed_events and len(frame) >= _MIN_PARSED_SSE_FRAME_BYTES and type(payload) is dict:
+                    yield ParsedSSEBody(frame, payload)
+                else:
+                    yield frame.encode()
             if not named_events:
                 yield b"data: [DONE]\n\n"
 
@@ -1478,6 +1491,13 @@ async def virtual_model_proxy(
             response_status,
             response_with_annotations.headers,
             named_events=_uses_named_sse_events(trailing_uri),
+            # Only the built-in decoder owns fresh JSON dicts. Plugins can
+            # retain or mutate a payload while an ASGI relay is sending it.
+            observe_parsed_events=(
+                upstream_context is not None
+                and not response_middleware_calls
+                and request.get(TYPED_SSE_OBSERVATION) is True
+            ),
         )
     except Exception:
         record_upstream_request(metric_labels, response_status, 500)

@@ -15,7 +15,7 @@ from kubernetes.client.rest import ApiException
 from kubernetes.config import ConfigException, load_incluster_config, load_kube_config
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.jobs.client import JobsClient
-from nemo_helix_plugin.jobs.constants import PAUSE_EXIT_CODE
+from nemo_helix_plugin.jobs.constants import NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR, PAUSE_EXIT_CODE
 from nemo_helix_plugin.jobs.constants import job_storage_subpath as build_job_storage_subpath
 from nemo_helix_plugin.jobs.execution_profiles import (
     ImagePullSecret as ImagePullSecret,
@@ -1536,6 +1536,11 @@ def create_pod_template_spec(
                     step.workspace,
                     step.fileset,
                 ),
+            ),
+            # Always set the key to override any value baked into a user-provided image.
+            client.V1EnvVar(
+                name=NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
+                value=str(config.task_io_otlp_logs_endpoint) if config.task_io_otlp_logs_endpoint else "",
             ),
             client.V1EnvVar(name=NEMO_JOB_SECRETS_ENVVAR, value=secret_env_var_str),
         ]

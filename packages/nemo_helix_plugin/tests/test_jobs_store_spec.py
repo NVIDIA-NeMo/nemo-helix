@@ -153,7 +153,10 @@ def test_the_route_serializes_the_canonical_spec_only_when_its_type_stores_it_as
 def test_a_job_type_that_stores_its_spec_as_is_keeps_the_retries() -> None:
     _, jobs = _post(None)
 
-    jobs.with_retry.assert_not_called()
+    [(policy,), _] = jobs.with_retry.call_args
+    assert policy.retry_all_server_errors
+    assert policy.respect_retry_decision_headers
+    assert not policy.resend_after_body_sent
 
 
 def _create_retry_policy() -> Any:
@@ -250,3 +253,19 @@ def test_a_failing_undo_leaves_the_refusal_to_surface() -> None:
         _post(storer, create_error=_http_error(UnprocessableEntityError, 422), raise_server_exceptions=True)
 
     assert storer.discarded == 1
+
+
+@pytest.mark.parametrize("lost_reply", [False, True], ids=["stored then failed", "lost reply"])
+def test_a_job_with_a_stored_spec_keeps_its_files_and_tells_the_submitter_not_to_retry(lost_reply: bool) -> None:
+    storer = _Storer()
+    error = (
+        NemoTransportError(httpx.ReadTimeout("no reply", request=_JOBS_REQUEST))
+        if lost_reply
+        else InternalServerError(httpx.Response(500, headers={"x-should-retry": "false"}, request=_JOBS_REQUEST))
+    )
+
+    response, _ = _post(storer, create_error=error)
+
+    assert response.status_code == (502 if lost_reply else 500)
+    assert response.headers["x-should-retry"] == "false"
+    assert storer.discarded == 0

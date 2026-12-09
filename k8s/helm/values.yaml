@@ -1078,6 +1078,9 @@ api:
   annotations: {}
   # -- Annotations to add to the API service pod.
   podAnnotations: {}
+  otelSdkInjection:
+    # -- Add the API pod UID to its OpenTelemetry resource attributes using the Kubernetes Downward API.
+    enabled: false
   # -- Labels for the API service pod.
   podLabels: {}
   # -- Run a root init container that chowns the local files volume to the API container's `runAsUser:runAsGroup` (the pod's where the container sets none). Enable once when upgrading from a chart version that ran the API as root (before the UID 1000 default), because `fsGroup` does not re-own existing files on local-path or hostPath volumes. Uses `core.storage.volumePermissionsImage`; no effect when files use object storage.
