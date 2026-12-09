@@ -363,26 +363,20 @@ jobs:
 
 #### KAI Scheduler
 
-[KAI Scheduler](https://github.com/NVIDIA/KAI-Scheduler) is a Kubernetes scheduler for AI/ML workloads. You can direct Kubernetes Jobs to use KAI Scheduler by setting `scheduler_name` in the execution profile config, and by adding the required queue labels to the job and pod metadata.
+[KAI Scheduler](https://github.com/NVIDIA/KAI-Scheduler) is a Kubernetes scheduler for AI/ML workloads. It is an install-time alternative to Volcano for multi-node jobs. See [KAI Scheduler](/documentation/kubernetes-deployment/setup/helm/kai-scheduler) to install it and enable it with `scheduling.scheduler: kai` in the Helm chart. The chart then sets the options below for you.
+
+To configure it by hand, set `distributed_scheduler: kai` and the scheduler options in `executor_defaults.kubernetes_job`. Multi-node jobs (`gpu_distributed`) then run as an indexed Kubernetes Job. `queue` sets the queue label on the job and its pods. `ttl_seconds_waiting_for_capacity` lets a pending step wait longer than `ttl_seconds_before_active`, so the node autoscaler can add nodes. Custom execution profiles do not inherit these defaults, so set `scheduler_name` and `queue` in their `config`.
 
 ```yaml
 jobs:
-  executors:
-    - profile: default
-      backend: kubernetes_job
-      provider: gpu
-      config:
-        # Direct pods to the KAI scheduler.
-        scheduler_name: kai-scheduler
-        # Required labels for KAI Scheduler queue assignment.
-        job_metadata:
-          labels:
-            kai.scheduler/queue-name: default
-        pod_metadata:
-          labels:
-            kai.scheduler/queue-name: default
-        storage:
-          pvc_name: nemo-core-jobs-storage
+  distributed_scheduler: kai
+  executor_defaults:
+    kubernetes_job:
+      # Direct pods to the KAI scheduler. Required with distributed_scheduler: kai.
+      scheduler_name: kai-scheduler
+      # The KAI queue. Sets the kai.scheduler/queue label on the job and its pods.
+      queue: default-queue
+      ttl_seconds_waiting_for_capacity: 3600
 ```
 
 See the [KAI Scheduler documentation](https://github.com/kai-scheduler/KAI-Scheduler/tree/main/docs) for more information on how to configure jobs with KAI Scheduler.

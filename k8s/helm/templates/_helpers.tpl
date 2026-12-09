@@ -639,6 +639,33 @@ true
 {{- end -}}
 
 {{/*
+The scheduler for multi-node jobs: `volcano`, `kai` or `none`, from `scheduling.scheduler`. Every template reads
+it from here. The deprecated `rbac.volcanoEnabled` is mapped here only: false with `volcano` means `none`, and
+true contradicts `kai` and `none`.
+*/}}
+{{- define "nemo-helix.distributedScheduler" -}}
+{{- $scheduler := .Values.scheduling.scheduler -}}
+{{- if not (has $scheduler (list "volcano" "kai" "none")) -}}
+{{- fail (printf "scheduling.scheduler must be 'volcano', 'kai' or 'none', got '%v'" $scheduler) -}}
+{{- end -}}
+{{- $legacy := dig "volcanoEnabled" nil (.Values.rbac | default dict) -}}
+{{- if and (kindIs "bool" $legacy) (ne $scheduler "volcano") $legacy -}}
+{{- fail (printf "rbac.volcanoEnabled is deprecated and true contradicts scheduling.scheduler '%s'. Remove it." $scheduler) -}}
+{{- else if and (kindIs "bool" $legacy) (not $legacy) (eq $scheduler "volcano") -}}
+{{- $scheduler = "none" -}}
+{{- end -}}
+{{- if eq $scheduler "kai" -}}
+{{- if not .Values.scheduling.kai.queue -}}
+{{- fail "scheduling.kai.queue must be set when scheduling.scheduler is 'kai'" -}}
+{{- end -}}
+{{- if not .Values.scheduling.kai.schedulerName -}}
+{{- fail "scheduling.kai.schedulerName must be set when scheduling.scheduler is 'kai'" -}}
+{{- end -}}
+{{- end -}}
+{{- $scheduler -}}
+{{- end -}}
+
+{{/*
 Whether the chart's base platform config asks the jobs controller to create per-step ingress
 NetworkPolicies. The resolved flag, after platformConfig overrides, is stepNetworkPoliciesConfigured.
 */}}

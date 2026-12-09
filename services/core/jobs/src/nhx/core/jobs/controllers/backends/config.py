@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import logging
+from typing import Literal
 
 from nemo_helix_plugin.capabilities import probe_docker
 from nhx.common.config import Runtime
@@ -44,12 +45,19 @@ class DefaultExecutionProfileConfig(BaseModel):
     )
 
 
+DistributedScheduler = Literal["volcano", "kai"]
+
+
 def get_default_executor_profiles_for_runtime(
     runtime: Runtime,
     defaults: DefaultExecutionProfileConfig,
     enable_subprocess_executor: bool | None = None,
+    distributed_scheduler: DistributedScheduler = "volcano",
 ) -> list:
-    """Returns a list of default executor profiles based on the deployment runtime."""
+    """Returns a list of default executor profiles based on the deployment runtime.
+
+    ``distributed_scheduler`` picks the backend of the default ``gpu_distributed`` profile.
+    """
     if enable_subprocess_executor is None:
         enable_subprocess_executor = runtime != Runtime.KUBERNETES
 
@@ -101,11 +109,15 @@ def get_default_executor_profiles_for_runtime(
                     backend="kubernetes_job",
                     config=defaults.kubernetes_job,
                 ),
-                VolcanoJobExecutionProfile(
+                KubernetesJobExecutionProfile(
                     provider="gpu_distributed",
                     profile="default",
-                    backend="volcano_job",
-                    config=defaults.volcano_job,
+                    backend="kubernetes_job",
+                    config=defaults.kubernetes_job,
+                )
+                if distributed_scheduler == "kai"
+                else VolcanoJobExecutionProfile(
+                    provider="gpu_distributed", profile="default", backend="volcano_job", config=defaults.volcano_job
                 ),
             ]
         )

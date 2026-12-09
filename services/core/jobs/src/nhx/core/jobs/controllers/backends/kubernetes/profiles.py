@@ -80,6 +80,19 @@ class BaseKubernetesExecutionProfileConfig(PluginBaseKubernetesExecutionProfileC
 class KubernetesJobExecutionProfileConfig(BaseKubernetesExecutionProfileConfig):
     """Configuration for Kubernetes execution environment."""
 
+    queue: str | None = Field(default=None, description="KAI Scheduler queue, set as the `kai.scheduler/queue` label.")
+
+    ttl_seconds_waiting_for_capacity: int | None = Field(
+        default=None,
+        ge=1,
+        description="Seconds a step may stay pending once its pods exist, for example while a node autoscaler adds "
+        "nodes. Replaces `ttl_seconds_before_active` when longer. Unset keeps `ttl_seconds_before_active`.",
+    )
+
+    enable_multi_node_networking: bool = Field(
+        default=False, description="Set the annotations that trigger multi-node networking injection (Kyverno)."
+    )
+
 
 class KubernetesJobExecutionProfile(BaseExecutionProfile):
     """

@@ -19911,6 +19911,23 @@ components:
           allOf:
           - $ref: '#/components/schemas/KubernetesWorkloadIdentityConfig'
           description: Kubernetes workload identity configuration.
+        queue:
+          title: Queue
+          description: KAI Scheduler queue, set as the `kai.scheduler/queue` label.
+          type: string
+        ttl_seconds_waiting_for_capacity:
+          title: Ttl Seconds Waiting For Capacity
+          description: Seconds a step may stay pending once its pods exist, for example
+            while a node autoscaler adds nodes. Replaces `ttl_seconds_before_active`
+            when longer. Unset keeps `ttl_seconds_before_active`.
+          type: integer
+          minimum: 1.0
+        enable_multi_node_networking:
+          type: boolean
+          title: Enable Multi Node Networking
+          description: Set the annotations that trigger multi-node networking injection
+            (Kyverno).
+          default: false
       type: object
       title: KubernetesJobExecutionProfileConfig
       description: Configuration for Kubernetes execution environment.

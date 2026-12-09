@@ -54,7 +54,7 @@ rules:
 - apiGroups: ["batch.volcano.sh"]
   resources: ["jobs"]
   verbs: ["get"]
-{{- if .Values.rbac.volcanoEnabled }}
+{{- if eq (include "nemo-helix.distributedScheduler" .) "volcano" }}
 # Volcano
 - apiGroups: ["batch.volcano.sh"]
   resources: ["jobs", "jobs/status"]

@@ -17,7 +17,8 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-# Environment variables for distributed training injected by Volcano's pytorch plugin.
+# Environment variables for distributed training set on every pod by the jobs service (Volcano's pytorch plugin,
+# or the indexed Kubernetes Job built for KAI Scheduler, which gets RANK from the job completion index).
 # Do not confuse these with the same env vars injected by torchrun.
 # Here, WORLD_SIZE refers to number of nodes, while torchrun's WORLD_SIZE is the number of GPUs.
 # RANK refers to the rank of the node, while torchrun's RANK is the global rank of the GPU.

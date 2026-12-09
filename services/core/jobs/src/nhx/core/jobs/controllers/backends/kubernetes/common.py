@@ -58,6 +58,7 @@ from nhx.common.jobs.constants import (
 from nhx.common.jobs.schemas import HelixJobStatus
 from nhx.core.jobs.app.constants import (
     JOB_ATTEMPT_ID_LABEL,
+    JOB_COMPLETION_INDEX_KEY,
     JOB_EXECUTION_BACKEND_LABEL,
     JOB_EXECUTION_PROFILE_LABEL,
     JOB_ID_LABEL,
@@ -123,6 +124,10 @@ class PodStatus(BaseModel):
     active: set[str]
     waiting: dict[str, str]
     phase: str
+    # Completion index of a pod of an indexed Job (0 is the leader); None for any other pod.
+    index: int | None = None
+    # Message of the pod's PodScheduled=False, reason=Unschedulable condition, when it has one.
+    unschedulable_message: str | None = None
 
 
 _MIN_KUBERNETES_CONNECTION_POOL_MAXSIZE = 20
@@ -302,6 +307,23 @@ def map_pod_to_pod_status(pod: V1Pod) -> PodStatus:
         waiting={},
         phase=pod.status.phase,  # type: ignore
         task_id=f"task-{pod.metadata.uid}",  # type: ignore
+        # A label from Kubernetes 1.28, an annotation before that.
+        index=next(
+            (
+                int(source[JOB_COMPLETION_INDEX_KEY])
+                for source in (pod.metadata.labels, pod.metadata.annotations)
+                if source and JOB_COMPLETION_INDEX_KEY in source
+            ),
+            None,
+        ),
+        unschedulable_message=next(
+            (
+                c.message or "Unschedulable"
+                for c in pod.status.conditions or []
+                if c.type == "PodScheduled" and c.status == "False" and c.reason == "Unschedulable"
+            ),
+            None,
+        ),
     )
 
     for name, state in states:

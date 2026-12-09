@@ -712,6 +712,24 @@ def test_merge_executor_profiles_can_override_default_volcano_with_kubernetes_jo
     assert profile.config.namespace == "authentik"
 
 
+@pytest.mark.parametrize(("scheduler", "backend"), [("volcano", "volcano_job"), ("kai", "kubernetes_job")])
+def test_distributed_scheduler_picks_the_gpu_distributed_backend(scheduler, backend):
+    defaults = DefaultExecutionProfileConfig(
+        kubernetes_job=KubernetesJobExecutionProfileConfig(scheduler_name="kai-scheduler", queue="helix")
+    )
+
+    profiles = get_default_executor_profiles_for_runtime(Runtime.KUBERNETES, defaults, distributed_scheduler=scheduler)
+
+    assert next(p for p in profiles if p.provider == "gpu_distributed").backend == backend
+
+
+def test_kai_distributed_scheduler_requires_scheduler_name():
+    from nhx.core.jobs.config import JobsServiceConfig
+
+    with pytest.raises(ValueError, match="scheduler_name"):
+        JobsServiceConfig(distributed_scheduler="kai")
+
+
 def test_merge_executor_profiles_skips_container_backends_for_none_runtime(caplog):
     defaults = get_default_executor_profiles_for_runtime(Runtime.NONE, DefaultExecutionProfileConfig())
     custom = [

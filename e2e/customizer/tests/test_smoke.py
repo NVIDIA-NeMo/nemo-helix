@@ -120,6 +120,33 @@ def test_automodel_sft_smoke(
     _serve_on_model_free_nim(client, ws, base_entity=automodel_base_entity, output=output, lora=lora)
 
 
+@pytest.mark.platform("kubernetes")
+@pytest.mark.feature("gpu", "automodel", "smoke", "multi-node")
+def test_automodel_sft_multi_node_smoke(
+    client: NemoClient,
+    customizer_workspace: str,
+    squad_smoke_fileset: str,
+    automodel_base_entity: str,
+    vllm_lora_template: str,
+) -> None:
+    """Two nodes train a few steps and the output serves. Runs on whichever scheduler the platform installed."""
+    ws = customizer_workspace
+    output = unique_name("qwen3-smoke-multi-node")
+    spec = AutomodelJobInput.model_validate(
+        {
+            "model": f"{ws}/{automodel_base_entity}",
+            "dataset": {"training": f"{ws}/{squad_smoke_fileset}"},
+            "training": {"training_type": "sft", "finetuning_type": "lora", "max_seq_length": 1024},
+            "schedule": {"epochs": 1, "max_steps": MAX_STEPS},
+            "batch": {"global_batch_size": 16, "micro_batch_size": 1},
+            "parallelism": {"num_nodes": 2, "num_gpus_per_node": 1},
+            "output": {"name": output},
+            "deployment_config": f"{ws}/{vllm_lora_template}",
+        }
+    )
+    _train_and_serve(client, ws, "automodel", spec, base_entity=automodel_base_entity, output=output, lora=True)
+
+
 def _serve_on_model_free_nim(client: NemoClient, workspace: str, *, base_entity: str, output: str, lora: bool) -> None:
     """Serve the same trained output on the model-free NIM and check the settings NIM 2.x reads.
 

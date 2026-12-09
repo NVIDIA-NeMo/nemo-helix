@@ -130,10 +130,26 @@ opensandbox:
     # enabled, the rule also admits 18081-18099, where the extension moves the probe when a compose service takes 18080.
     probePort: 18080
 
-# -- RBAC configuration settings for optional dependencies
-rbac:
-  # -- Specifies whether to enable the core Controller to have RBAC permissions to Volcano for scheduling distributed jobs.
-  volcanoEnabled: true
+# The chart does not install the scheduler: see docs/set-up/helm/volcano.mdx or kai-scheduler.mdx.
+# The deprecated `rbac.volcanoEnabled: false` is still honored and means `scheduler: none`. Do not set both.
+scheduling:
+  # -- Scheduler for multi-node (`gpu_distributed`) jobs, and the scheduler RBAC the chart grants the core controller.
+  # `volcano` runs them as Volcano Jobs. `kai` runs them as indexed Kubernetes Jobs scheduled by KAI Scheduler
+  # (Kubernetes 1.28 or later). `none` removes the Volcano RBAC, so the default multi-node profiles fail. Use it
+  # only with a custom `gpu_distributed` profile that runs on `kubernetes_job`.
+  scheduler: volcano
+  # -- Applies only when `scheduler` is `kai`, to the built-in Kubernetes Job profiles. Custom execution profiles
+  # must set `scheduler_name` and `queue` themselves.
+  kai:
+    # -- Leaf queue the jobs of this deployment run in. The chart does not create it. Give each deployment in a
+    # cluster its own queue.
+    queue: default-queue
+    # -- Scheduler name set on job pods.
+    schedulerName: kai-scheduler
+    # -- Seconds a job step may stay pending once its pods exist, so a node autoscaler has time to add nodes (the
+    # profile's `ttl_seconds_waiting_for_capacity`). It only extends `ttl_seconds_before_active` (30 minutes by default),
+    # so a smaller value changes nothing. `null` keeps `ttl_seconds_before_active`.
+    waitForCapacitySeconds: 3600
 
 # -- OpenShell gateway, installed separately (see docs/set-up/helm/openshell.mdx). Naming it adds an `openshell`
 # deployment executor to `platformConfig.deployments.executors` after your values are merged, so platform values that
@@ -708,8 +724,22 @@ baseHelixConfig: |
     # -- executor_defaults is the default configuration applied to all executor profiles
     max_active_jobs_per_user: {{ .Values.core.jobs.maxActiveJobsPerUser }}
     max_active_jobs_per_workspace: {{ .Values.core.jobs.maxActiveJobsPerWorkspace }}
+    {{- if eq (include "nemo-helix.distributedScheduler" .) "kai" }}
+    distributed_scheduler: kai
+    {{- end }}
     executor_defaults:
       kubernetes_job:
+        {{- if eq (include "nemo-helix.distributedScheduler" .) "kai" }}
+        scheduler_name: {{ .Values.scheduling.kai.schedulerName | quote }}
+        queue: {{ .Values.scheduling.kai.queue | quote }}
+        {{- if .Values.scheduling.kai.waitForCapacitySeconds }}
+        ttl_seconds_waiting_for_capacity: {{ .Values.scheduling.kai.waitForCapacitySeconds | int }}
+        {{- end }}
+        {{- if include "nemo-helix.multinodeNetworkingEnabled" . }}
+        # Enable multi-node networking (triggers Kyverno policies for cloud-specific configuration)
+        enable_multi_node_networking: true
+        {{- end }}
+        {{- end }}
         max_active_jobs: {{ .Values.core.jobs.maxActiveJobs }}
         service_account_name: {{ include "nhx-core.jobsServiceAccountName" . | quote }}
         launcher_image: {{ include "nhx-core.image" . | quote }}

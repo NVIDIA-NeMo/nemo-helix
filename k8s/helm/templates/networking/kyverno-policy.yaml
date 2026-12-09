@@ -6,14 +6,14 @@ SPDX-License-Identifier: Apache-2.0
 {{- /*
 These Kyverno policies inject cloud-specific networking and NCCL configurations
 for multi-node GPU training jobs. They are triggered by the "nhx.nvidia.com/enable-multi-node-networking"
-annotation set by the Volcano backend when num_nodes > 1.
+annotation set by the Volcano backend and by the Kubernetes Job backend (KAI Scheduler) when num_nodes > 1.
 
 Requirements:
 - Kyverno must be installed in the cluster
 - Enable the appropriate cloud policy via values.yaml (multinodeNetworking.aws, azure, gcp, or oci)
 - Configure device counts per GPU for your cloud provider
 
-The policies watch for pods created by Volcano Jobs (batch.volcano.sh) and inject:
+The policies watch for pods created by Volcano Jobs (batch.volcano.sh) and Kubernetes Jobs (batch) and inject:
 - AWS: EFA devices, mounts, and configuration
 - Azure: RDMA devices, InfiniBand configuration, NCCL topology
 - GCP: TCP-X daemon, multi-network interfaces

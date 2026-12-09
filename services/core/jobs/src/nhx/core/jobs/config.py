@@ -15,6 +15,7 @@ from nhx.common.config import (
 from nhx.core.jobs.app.profiles import ExecutionProfileT
 from nhx.core.jobs.controllers.backends.config import (
     DefaultExecutionProfileConfig,
+    DistributedScheduler,
     get_default_executor_profiles_for_runtime,
     merge_executor_profiles,
 )
@@ -75,6 +76,13 @@ class JobsServiceConfig(create_service_config_class("jobs")):  # type: ignore
     executor_defaults: DefaultExecutionProfileConfig = Field(
         default_factory=DefaultExecutionProfileConfig, description="Default executor profile configurations"
     )
+    distributed_scheduler: DistributedScheduler = Field(
+        default="volcano",
+        description=(
+            "Scheduler for the default multi-node (gpu_distributed) profile: Volcano Jobs, or an indexed "
+            "Kubernetes Job scheduled by KAI Scheduler. 'kai' needs 'executor_defaults.kubernetes_job.scheduler_name'."
+        ),
+    )
     reconcile_interval_seconds: int = Field(default=2, description="Interval in seconds for the job reconciler to run")
     housekeeping_interval_seconds: int = Field(
         default=30,
@@ -127,6 +135,13 @@ class JobsServiceConfig(create_service_config_class("jobs")):  # type: ignore
         return get_platform_config().runtime != Runtime.KUBERNETES
 
     @model_validator(mode="after")
+    def validate_distributed_scheduler(self) -> Self:
+        """KAI gangs a Job's pods only when the Job names its scheduler."""
+        if self.distributed_scheduler == "kai" and not self.executor_defaults.kubernetes_job.scheduler_name:
+            raise ValueError("distributed_scheduler 'kai' requires executor_defaults.kubernetes_job.scheduler_name")
+        return self
+
+    @model_validator(mode="after")
     def validate_executors(self) -> Self:
         """
         Validates that executor profiles have unique (provider, profile) combinations.
@@ -156,6 +171,7 @@ profiles = merge_executor_profiles(
         runtime=platform_runtime,
         defaults=config.executor_defaults,
         enable_subprocess_executor=config.resolved_enable_subprocess_executor(),
+        distributed_scheduler=config.distributed_scheduler,
     ),
     runtime=platform_runtime,
 )
