@@ -128,6 +128,12 @@ spec:
             {{- end }}
             - name: OTEL_SERVICE_NAME
               value: {{ include "nhx-api.api-servicename" . }}
+            {{- if (dig "enabled" false (.Values.api.otelSdkInjection | default dict)) }}
+            - name: NHX_K8S_POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            {{- end }}
             {{- include "nemo-common.otel-env" (dict "root" $ "local" .Values) | indent 12 }}
             {{- if ( and .Values.externalDatabase.uriSecret.name .Values.externalDatabase.uriSecret.key ) }}
             - name: DATABASE_URL

@@ -1057,6 +1057,9 @@ api:
   annotations: {}
   # -- Annotations to add to the API service pod.
   podAnnotations: {}
+  otelSdkInjection:
+    # -- Add the API pod UID to its OpenTelemetry resource attributes using the Kubernetes Downward API.
+    enabled: false
   # -- Labels for the API service pod.
   podLabels: {}
   # -- Pod-level security context settings for the API service.
