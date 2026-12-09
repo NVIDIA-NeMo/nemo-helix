@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { useGetEvaluation } from '@nemo/sdk/generated/platform/evaluations';
 import { fetchExperimentsByIds } from '@studio/api/evaluation/experiments';
 import { getEvaluationDetailRoute } from '@studio/routes/utils';
 import { useQuery } from '@tanstack/react-query';
 import type { FC } from 'react';
-import { Link } from 'react-router';
 
 interface ResolutionEvaluationProps {
   workspace: string;
