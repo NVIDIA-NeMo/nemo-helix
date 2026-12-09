@@ -27,7 +27,6 @@ interface SourceTabFormProps {
   errors: DraftErrors;
   secrets: WorkspaceSecrets;
   dispatch: Dispatch<PanelAction>;
-  /** Overrides the tab's default (dataset) example URL. */
   urlPlaceholder?: string;
 }
 
@@ -77,7 +76,7 @@ export function SourceTabForm({
       <TextField
         label={config.urlLabel}
         value={draft.source}
-        placeholder={urlPlaceholder ?? config.urlPlaceholder}
+        placeholder={urlPlaceholder}
         error={renderSourceError(errors.source, dispatch)}
         onPaste={() => {
           pasted.current = true;
