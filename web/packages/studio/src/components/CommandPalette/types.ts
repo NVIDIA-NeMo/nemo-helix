@@ -4,7 +4,7 @@
 import type { Shortcut } from '@studio/components/CommandPalette/shortcuts';
 import type { ReactNode } from 'react';
 
-/** Palette sections, in display order. */
+/** Sections commands register into, in display order. The palette adds resource search after. */
 export const COMMAND_SECTIONS = ['Navigation', 'Actions', 'Workspaces', 'Help'] as const;
 export type CommandSection = (typeof COMMAND_SECTIONS)[number];
 
