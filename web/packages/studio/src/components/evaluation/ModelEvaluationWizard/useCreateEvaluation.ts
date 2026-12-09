@@ -34,6 +34,7 @@ import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { getEvaluationResultDetailsRoute } from '@studio/routes/utils';
 import { parseEvaluationModelValue } from '@studio/util/evaluations';
 import { toWorkspaceModelRef } from '@studio/util/models';
+import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 
 /** The dataset's name for the Intake Evaluation: its fileset, qualified by workspace only when that
@@ -72,6 +73,8 @@ export function useCreateEvaluation(selectedModel: string = '') {
   const navigate = useNavigate();
   const toast = useToast();
   const { mutateAsync: createEvaluateJob, isPending } = useEvalsCreateEvaluateJob();
+  const [submitting, setSubmitting] = useState(false);
+  const inFlight = useRef(false);
 
   const { modelUrn, adapterName } = parseEvaluationModelValue(selectedModel);
   const parentModel = useModelEntity(modelUrn, { enabled: Boolean(adapterName) });
@@ -173,6 +176,15 @@ export function useCreateEvaluation(selectedModel: string = '') {
       return;
     }
 
+    // One submit at a time. The job mutation's own pending flag only starts once the job request
+    // goes out, after the Evaluation and configuration have been written, so a second click before
+    // that would create a second Evaluation (or run).
+    if (inFlight.current) {
+      return;
+    }
+    inFlight.current = true;
+    setSubmitting(true);
+
     // Set once the run's Evaluation exists, so a failure after that point can remove it.
     let evaluationName: string | undefined;
     // Set just before the job request goes out: from then on the server may have created the job
@@ -262,8 +274,11 @@ export function useCreateEvaluation(selectedModel: string = '') {
       const message = getErrorMessage(error as Error, 'Failed to create evaluation');
       logger.error(`ModelEvaluationWizard: ${message}`);
       toast.error(message);
+    } finally {
+      inFlight.current = false;
+      setSubmitting(false);
     }
   };
 
-  return { createEvaluation, isPending };
+  return { createEvaluation, isPending: isPending || submitting };
 }

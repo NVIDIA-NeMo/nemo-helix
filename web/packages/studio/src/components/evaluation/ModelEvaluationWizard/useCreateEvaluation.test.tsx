@@ -13,7 +13,7 @@ import {
 } from '@studio/components/evaluation/ModelEvaluationWizard/useCreateEvaluation';
 import { server } from '@studio/mocks/node';
 import { renderRoute } from '@studio/tests/util/render';
-import { screen } from '@testing-library/react';
+import { fireEvent, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 
@@ -246,16 +246,19 @@ describe('model evaluation experiment publishing', () => {
     evaluation?: { name: string; experiment_ids: string[]; dataset_name: string };
     job?: { spec: { publication?: { intake?: Record<string, unknown> } } };
     deleted: string[];
+    evaluationCount: number;
+    jobCount: number;
   }
 
   /** Stubs the experiment lookup, evaluation create/delete, and the job; returns what they saw. */
   function stubBackend({ jobStatus = 201 }: { jobStatus?: number } = {}): Captured {
-    const captured: Captured = { deleted: [] };
+    const captured: Captured = { deleted: [], evaluationCount: 0, jobCount: 0 };
     server.use(
       http.get('*/apis/intake/v2/workspaces/:workspace/experiments/:name', () =>
         HttpResponse.json(EXPERIMENT)
       ),
       http.post('*/apis/intake/v2/workspaces/:workspace/evaluations', async ({ request }) => {
+        captured.evaluationCount += 1;
         captured.evaluation = (await request.json()) as Captured['evaluation'];
         return HttpResponse.json({ id: 'evaluation-id', ...captured.evaluation }, { status: 201 });
       }),
@@ -264,6 +267,7 @@ describe('model evaluation experiment publishing', () => {
         return new HttpResponse(null, { status: 204 });
       }),
       http.post('*/apis/evals/v2/workspaces/:workspace/evaluate/jobs', async ({ request }) => {
+        captured.jobCount += 1;
         captured.job = (await request.json()) as Captured['job'];
         return jobStatus === 201
           ? HttpResponse.json({ name: 'eval-job', workspace: DEFAULT_WORKSPACE }, { status: 201 })
@@ -335,6 +339,23 @@ describe('model evaluation experiment publishing', () => {
       intake: { evaluation_id: captured.evaluation?.name },
     });
     expect(captured.deleted).toEqual([]);
+  });
+
+  it('creates one evaluation and one job when submit is clicked twice in a row', async () => {
+    const captured = stubBackend();
+    renderSubmit('model-sweep');
+
+    // Two clicks in the same tick, before any request has had a chance to resolve.
+    const button = screen.getByRole('button', { name: 'Run Evaluation' });
+    fireEvent.click(button);
+    fireEvent.click(button);
+
+    // Waiting on the success toast also lets the submit finish inside the test's act scope.
+    expect(await screen.findByText('Evaluation job created')).toBeVisible();
+    // The job mutation is not pending while the evaluation is being written, so without a guard
+    // of its own the second click would write a second evaluation and start a second run.
+    expect(captured.evaluationCount).toBe(1);
+    expect(captured.jobCount).toBe(1);
   });
 
   it('publishes nowhere when no experiment is chosen', async () => {
