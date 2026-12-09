@@ -13,7 +13,7 @@ import {
   type AnonymizerFormData,
 } from '@studio/routes/AnonymizerBuilderRoute/schema';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { FC, ReactNode } from 'react';
 import { FormProvider, useForm, type UseFormReturn } from 'react-hook-form';
@@ -80,7 +80,7 @@ describe('ModelSettingsSection', () => {
     ).not.toBeInTheDocument();
   });
 
-  it('copies one role model and its params to every other LLM role, leaving the detector alone', async () => {
+  it('copies one role model and its params to every other LLM role after confirming, leaving the detector alone', async () => {
     const user = userEvent.setup();
     const lightning = {
       modelId: 'default/nemotron3-5-lightning',
@@ -114,16 +114,22 @@ describe('ModelSettingsSection', () => {
 
     expect(
       within(screen.getByTestId('role-settings-rewriter')).getByRole('button', {
-        name: 'Use for all roles',
+        name: 'Copy to all roles',
       })
     ).toBeDisabled();
 
     await user.click(
       within(screen.getByTestId('role-settings-entity_validator')).getByRole('button', {
-        name: 'Use for all roles',
+        name: 'Copy to all roles',
       })
     );
+    expect(form?.getValues('roleModels.rewriter')).not.toEqual(lightning);
 
+    await user.click(await screen.findByRole('button', { name: 'Copy' }));
+
+    await waitFor(() => {
+      expect(form?.getValues('roleModels.rewriter')).toEqual(lightning);
+    });
     const roleModels = form?.getValues('roleModels') ?? {};
     activeRolesForStrategy(STRATEGY_REWRITE)
       .filter((role) => role !== DETECTOR_ROLE)
@@ -140,12 +146,12 @@ describe('ModelSettingsSection', () => {
       </TestWrapper>
     );
 
-    expect(screen.getAllByRole('button', { name: 'Use for all roles' })).toHaveLength(
+    expect(screen.getAllByRole('button', { name: 'Copy to all roles' })).toHaveLength(
       activeRolesForStrategy(STRATEGY_SUBSTITUTE).length - 1
     );
     expect(
       within(screen.getByTestId(`role-settings-${DETECTOR_ROLE}`)).queryByRole('button', {
-        name: 'Use for all roles',
+        name: 'Copy to all roles',
       })
     ).not.toBeInTheDocument();
   });

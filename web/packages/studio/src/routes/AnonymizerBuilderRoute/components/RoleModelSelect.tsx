@@ -6,8 +6,9 @@ import { useModelSearch } from '@nemo/common/src/api/models/useModelSearch';
 import { ModelSelect } from '@nemo/common/src/components/ModelSelectV2/ModelSelect';
 import type { ModelSelection } from '@nemo/common/src/components/ModelSelectV2/types';
 import { ADAPTERS_INFIX, toInferenceModelEntityId } from '@nemo/common/src/utils/models';
+import { CopyGeneric } from '@nemo/icons/icons';
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
-import { FormField } from '@nvidia/foundations-react-core';
+import { Button, Flex, FormField, Tooltip } from '@nvidia/foundations-react-core';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import {
   ANONYMIZER_PARAM_METADATA,
@@ -51,6 +52,7 @@ interface RoleModelSelectProps {
   servedModelIds: ReadonlySet<string>;
   providersLoading: boolean;
   applyModel: (role: string, id: string, preferredProviders?: readonly string[]) => void;
+  onCopyToAllRoles?: () => void;
 }
 
 export const RoleModelSelect: FC<RoleModelSelectProps> = ({
@@ -58,6 +60,7 @@ export const RoleModelSelect: FC<RoleModelSelectProps> = ({
   servedModelIds,
   providersLoading,
   applyModel,
+  onCopyToAllRoles,
 }) => {
   const { control, setValue } = useFormContext<AnonymizerFormData>();
   const workspace = useWorkspaceFromPath();
@@ -93,27 +96,44 @@ export const RoleModelSelect: FC<RoleModelSelectProps> = ({
 
   return (
     <FormField slotLabel="Model" required slotError={error} status={error ? 'error' : undefined}>
-      <ModelSelect
-        value={value}
-        onValueChange={handleValueChange}
-        groups={groups}
-        loading={modelSearch.loading || providersLoading}
-        error={modelSearch.error}
-        onSearchChange={modelSearch.onSearchChange}
-        onLoadMore={modelSearch.onLoadMore}
-        hasMore={modelSearch.hasMore}
-        isLoadingMore={modelSearch.isLoadingMore}
-        modelFilters={modelSearch.modelFilters}
-        onOpenChange={setOpen}
-        placeholder="Select a model"
-        fullWidth
-        dropdownSide="bottom"
-        aria-label={ROLE_LABELS[role] ?? role}
-        showParams
-        paramsFieldMetadata={ANONYMIZER_PARAM_METADATA}
-        inferenceParams={params}
-        onInferenceParamsChange={(next) => setValue(`roleModels.${role}.params`, next)}
-      />
+      <Flex align="center" gap="density-sm">
+        <div className="min-w-0 flex-1">
+          <ModelSelect
+            value={value}
+            onValueChange={handleValueChange}
+            groups={groups}
+            loading={modelSearch.loading || providersLoading}
+            error={modelSearch.error}
+            onSearchChange={modelSearch.onSearchChange}
+            onLoadMore={modelSearch.onLoadMore}
+            hasMore={modelSearch.hasMore}
+            isLoadingMore={modelSearch.isLoadingMore}
+            modelFilters={modelSearch.modelFilters}
+            onOpenChange={setOpen}
+            placeholder="Select a model"
+            fullWidth
+            dropdownSide="bottom"
+            aria-label={ROLE_LABELS[role] ?? role}
+            showParams
+            paramsFieldMetadata={ANONYMIZER_PARAM_METADATA}
+            inferenceParams={params}
+            onInferenceParamsChange={(next) => setValue(`roleModels.${role}.params`, next)}
+          />
+        </div>
+        {onCopyToAllRoles ? (
+          <Tooltip slotContent="Copy to all roles">
+            <Button
+              kind="tertiary"
+              aria-label="Copy to all roles"
+              disabled={!field.value}
+              onClick={onCopyToAllRoles}
+              className="shrink-0"
+            >
+              <CopyGeneric size="16" />
+            </Button>
+          </Tooltip>
+        ) : null}
+      </Flex>
     </FormField>
   );
 };
