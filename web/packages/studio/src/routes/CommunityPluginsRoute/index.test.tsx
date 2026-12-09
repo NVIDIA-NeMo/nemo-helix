@@ -32,7 +32,7 @@ const phoenix: ExternalPlugin = {
   ],
 };
 
-const preview: PreviewResponse = {
+const preview = {
   manifest_sha256: SHA,
   warning: 'Registering this plugin lets Studio run code you did not write.',
   manifest: {
@@ -48,7 +48,7 @@ const preview: PreviewResponse = {
       navigation: [{ label: 'Traces', path: '/workspaces/{workspace}/plugin/phoenix' }],
     },
   },
-};
+} satisfies PreviewResponse;
 
 interface Backend {
   installed: ExternalPlugin[];
@@ -99,6 +99,42 @@ const mockRegistry = (
 describe('CommunityPluginsRoute', () => {
   beforeEach(() => {
     vi.mocked(useWorkspaceFromPath).mockReturnValue('default');
+  });
+
+  it('shows the v2 deployment contract before consent', async () => {
+    const user = userEvent.setup();
+    mockRegistry();
+    const image = `registry.example/calendar@sha256:${SHA}`;
+    server.use(
+      http.post(`${API}/-/preview`, () =>
+        HttpResponse.json({
+          manifest_sha256: SHA,
+          warning: 'Version 2 installation is not yet supported.',
+          manifest: {
+            schema_version: 2,
+            plugin: {
+              name: 'calendar',
+              title: 'Calendar',
+              permissions: ['intake.read'],
+              components: {
+                controller: { source: { image }, replicas: 1, env: [{ name: 'MODE' }] },
+              },
+            },
+          },
+        } satisfies PreviewResponse)
+      )
+    );
+    render(<CommunityPluginsRoute />);
+    await screen.findByText('No community plugins');
+    await user.click(screen.getAllByRole('button', { name: 'Add Plugin' })[0]);
+    const form = within(await screen.findByRole('dialog'));
+    await user.type(form.getByRole('textbox'), MANIFEST_URL);
+    await user.click(form.getByRole('button', { name: 'Preview' }));
+    await screen.findByText('Deployment manifest');
+    const dialog = await screen.findByRole('dialog');
+    for (const text of [image, 'intake.read', 'MODE', 'replicas', 'not yet supported']) {
+      expect(dialog).toHaveTextContent(text);
+    }
   });
 
   it('registers a plugin only after the previewed manifest is reviewed and consented to', async () => {
@@ -217,8 +253,8 @@ describe('CommunityPluginsRoute', () => {
 
     await choose('Remove');
     const confirm = await screen.findByRole('dialog');
-    expect(confirm).toHaveTextContent('Remove: Phoenix Traces');
-    await user.click(within(confirm).getByRole('button', { name: 'Delete' }));
+    expect(confirm).toHaveTextContent("Remove plugin 'phoenix'?");
+    await user.click(within(confirm).getByRole('button', { name: 'Remove Plugin' }));
 
     await screen.findByText('No community plugins');
     expect(backend.removed).toEqual(['phoenix']);

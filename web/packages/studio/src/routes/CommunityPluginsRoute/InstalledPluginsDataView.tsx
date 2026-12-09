@@ -165,8 +165,9 @@ export const InstalledPluginsDataView: FC<InstalledPluginsDataViewProps> = ({
       {pluginToRemove && (
         <DeleteConfirmationModal
           open
-          simpleConfirm
-          title={`Remove: ${pluginToRemove.title}`}
+          verb="remove"
+          entity="plugin"
+          ids={[pluginToRemove.name]}
           description="This removes the registration and its API routes. Workspace secrets are kept. Browsers that already loaded the plugin's UI keep running it until they reload."
           successText="Plugin removed"
           errorText="Failed to remove the plugin"
