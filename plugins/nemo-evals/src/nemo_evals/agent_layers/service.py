@@ -231,11 +231,16 @@ def _build_spec(layer: AgentLayerEntity) -> AgentLayerBuildSpec:
 
 
 async def _fail(entity_client: EntityClient, layer: AgentLayerEntity, error: str) -> AgentLayerEntity:
-    """``layer`` failed with ``error``, or as stored when it changed since it was read."""
-    layer.status = "failed"
-    layer.error = error
+    """``layer`` failed with ``error``, or as stored when it changed since it was read.
+
+    The write is made on a copy: when it raises, ``layer`` still says what was read, not a failure that may not be
+    stored.
+    """
+    failed = layer.model_copy(deep=True)
+    failed.status = "failed"
+    failed.error = error
     try:
-        return await entity_client.update(layer)
+        return await entity_client.update(failed)
     except NemoEntityConflictError:
         return await entity_client.get(
             AgentLayerEntity, name=layer.name, workspace=layer.workspace, parent=layer.parent

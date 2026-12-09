@@ -254,6 +254,7 @@ class Harness:
         self.layers: dict[tuple[str, str], AgentLayerEntity | Exception] = {}
         self.layer_reads: list[tuple[str, str, str]] = []
         self.layer_job_checks: list[bool] = []  # per read: whether its Job may be read
+        self.layer_job_check_times_out = False  # a Job check trips the breaker it's given, as a timeout does
         self.reconciler = TasksetRunReconciler(
             store, self.jobs_for, config, clock=self.clock, agent_layers=self.agent_layer
         )
@@ -274,6 +275,8 @@ class Harness:
     ) -> AgentLayerEntity | None:
         self.layer_reads.append((task, revision, key))
         self.layer_job_checks.append(breaker is not None)
+        if breaker is not None and self.layer_job_check_times_out:
+            breaker.trip()
         layer = self.layers.get((task, revision))
         if isinstance(layer, Exception):
             raise layer
@@ -1621,13 +1624,13 @@ async def test_settle_phase_settles_up_to_settle_concurrency_runs_at_once(make_h
     settle = harness.reconciler._settle
     running, most = 0, 0
 
-    async def counted(run, now, breaker):
+    async def counted(run, now, breaker, layer_breaker):
         nonlocal running, most
         running += 1
         most = max(most, running)
         await asyncio.sleep(0.001)  # every run's records take a moment, as over HTTP
         try:
-            return await settle(run, now, breaker)
+            return await settle(run, now, breaker, layer_breaker)
         finally:
             running -= 1
 
@@ -1656,9 +1659,9 @@ async def test_workers_take_runs_in_a_rotation_that_moves_by_one_each_cycle(make
     taken: list[list[str]] = []
     settle, refresh = harness.reconciler._settle, harness.reconciler._refresh_stuck
 
-    async def recorded(run, now, breaker):
+    async def recorded(run, now, breaker, layer_breaker):
         taken[-1].append(run.name)
-        return await settle(run, now, breaker)
+        return await settle(run, now, breaker, layer_breaker)
 
     async def recorded_refresh(breaker):
         taken[-1].append("stuck")
@@ -1683,13 +1686,13 @@ async def test_a_shutdown_while_the_first_runs_settle_starts_no_other_run(entity
     settle = harness.reconciler._settle
     started: list[str] = []
 
-    async def stopped_midway(run, now, breaker):
+    async def stopped_midway(run, now, breaker, layer_breaker):
         nonlocal stopping
         started.append(run.name)
         await asyncio.sleep(0)  # let the second worker take its run
         stopping = True  # the controller is told to stop while the first two runs settle
         await asyncio.sleep(0.001)
-        return await settle(run, now, breaker)
+        return await settle(run, now, breaker, layer_breaker)
 
     harness.reconciler._settle = stopped_midway  # ty: ignore[invalid-assignment]
     report = await harness.cycle()
@@ -2173,6 +2176,24 @@ async def test_a_layers_job_is_checked_only_until_the_wait_deadline(harness, har
     await harness.cycle()
     await harness.cycle(at=WAIT_UNTIL)
     assert harness.layer_job_checks == [True, False]
+
+
+async def test_a_layer_job_check_that_times_out_doesnt_stop_the_runs_task_job_reads(harness, harbor_plan, jobs):
+    """Layer checks are optional; a timed-out one trips only their own breaker, so the task Jobs are still read."""
+    plan = layered(harbor_plan)
+    harness.layers = {revision(plan, 0): agent_layer(plan, 0, "running"), revision(plan, 1): agent_layer(plan, 1)}
+    run = await harness.submit(plan, name="run-a")
+    await harness.cycle()
+    assert [r.name for r in jobs.created] == [task(run, 1)]
+    jobs.finish(task(run, 1), "completed")
+    harness.layer_job_check_times_out = True
+
+    report = await harness.cycle()
+
+    assert harness.layer_job_checks[-1] is True  # the check ran, and timed out
+    assert (await harness.phases(run))[0] == "image_preparing"
+    assert (await harness.phases(run))[1] != "registered"  # its Job was read and settled
+    assert report.jobs_reads > 0
 
 
 async def test_a_failed_layer_read_keeps_the_task_waiting_until_the_deadline(harness, harbor_plan, jobs):

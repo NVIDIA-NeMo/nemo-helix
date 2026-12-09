@@ -42,6 +42,8 @@ from nemo_evals.image_builds.planning import ImagePlanError
 from nemo_evals.image_builds.service import BuildJob
 from nemo_evals.jobs.agent_layer_build import INSTALLERS_DIR, agent_layer_build_job_request, is_job_for
 from nemo_evals.taskset_runs.controller import JobsBreaker, agent_layer_lookup
+from nemo_helix_plugin.entities import EntityClient
+from nemo_helix_plugin.entity_client import NemoEntityConflictError
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.jobs.constants import PERSISTENT_JOB_STORAGE_PATH_ENVVAR
 from nemo_helix_plugin.jobs.providers import CPUExecutionProvider
@@ -743,6 +745,53 @@ async def test_a_failed_job_read_returns_the_layer_as_read(entity_store, store_t
     assert first is not None and first.status == "pending"
     assert breaker.tripped is trips
     assert len(jobs.reads) == (1 if trips else 2)
+
+
+class _LostWrite:
+    """``entity_store``, except a layer's update conflicts (the Job wrote first) and its reread raises ``error``."""
+
+    def __init__(self, entity_store, error: Exception) -> None:
+        self._store = entity_store
+        self._error = error
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._store, name)
+
+    async def update(self, entity: Any) -> Any:
+        raise NemoEntityConflictError(f"stale update for {entity.name}")
+
+    async def get(self, entity_type: Any, **kwargs: Any) -> Any:
+        if entity_type is AgentLayerEntity:
+            raise self._error
+        return await self._store.get(entity_type, **kwargs)
+
+
+async def test_a_failure_write_whose_outcome_is_unknown_leaves_the_layer_as_read(entity_store, store_task) -> None:
+    """The Job may have stored ready: the read layer, not a failure that may not be stored, comes back."""
+    _, layer = await _requested_layer(entity_store, store_task)
+
+    with pytest.raises(TimeoutError):
+        await settle_abandoned(
+            cast(EntityClient, _LostWrite(entity_store, TimeoutError())), _JobsIn("error", layer), layer
+        )
+
+    assert layer.status == "pending" and layer.error is None
+
+
+async def test_the_run_controllers_layer_read_keeps_waiting_when_the_failure_write_is_lost(
+    entity_store, store_task
+) -> None:
+    """An Entity Store timeout isn't a Jobs timeout: the layer comes back as read, and the breaker stays closed."""
+    digest, layer = await _requested_layer(entity_store, store_task)
+    jobs = _JobsIn("error", layer)
+    breaker = JobsBreaker()
+
+    read = await agent_layer_lookup(
+        cast(EntityClient, _LostWrite(entity_store, TimeoutError())), lambda workspace: jobs
+    )("default/sort-task", digest, agent_layer_key(_CODEX), breaker)
+
+    assert read is not None and read.status == "pending"
+    assert not breaker.tripped
 
 
 async def _make_ready(entity_store, digest: str, attempt: int = 1) -> AgentLayerEntity:

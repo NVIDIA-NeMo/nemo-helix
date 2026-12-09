@@ -392,8 +392,10 @@ def agent_layer_lookup(entities: EntityClient, jobs_in: Callable[[str], BuildJob
     """Reads a revision's newest layer, failed once its Job has ended without a result, so no run waits for it;
     ``jobs_in(workspace)`` reads the workspace's Jobs.
 
-    The Job read is optional: it's skipped without a breaker or once the breaker has tripped, and a failed one leaves
-    the layer as read, tripping the breaker on a timeout, so a Jobs outage costs one timeout a cycle, not one a layer.
+    The Job check is optional: it's skipped without a breaker or once the breaker has tripped. A Jobs GET that times
+    out trips the breaker, so a Jobs outage costs one timeout a cycle, not one a layer; any check that fails leaves the
+    layer as read. The breaker is the cycle's layer breaker, never the one guarding task Jobs, so a layer check can't
+    stop a run's task Job reads, creates or cancels.
     """
 
     async def lookup(task: str, revision: str, key: str, breaker: JobsBreaker | None) -> AgentLayerEntity | None:
@@ -406,17 +408,18 @@ def agent_layer_lookup(entities: EntityClient, jobs_in: Callable[[str], BuildJob
             return layer
         try:
             return await settle_abandoned(entities, _GuardedBuildJobs(jobs_in(workspace), breaker), layer)
-        except (NemoTransportError, httpx.TransportError, TimeoutError):
-            breaker.trip()
-        except Exception as exc:
+        except Exception as exc:  # e.g. the failure write's outcome is unknown: wait, and read the layer again
             logger.warning("Checking agent layer %s's Job %s failed: %s", layer.name, layer.job, exc)
-        return layer
+            return layer
 
     return lookup
 
 
 class _GuardedBuildJobs:
-    """:class:`BuildJobs` whose reads ``breaker`` counts; creating a Job isn't a lookup's business."""
+    """:class:`BuildJobs` whose reads ``breaker`` counts and stops; creating a Job isn't a lookup's business.
+
+    A read that times out or can't connect trips the breaker and finds no Job, so the layer stays building.
+    """
 
     def __init__(self, inner: BuildJobs, breaker: JobsBreaker) -> None:
         self._inner = inner
@@ -426,8 +429,14 @@ class _GuardedBuildJobs:
         raise NotImplementedError("a layer lookup only reads Jobs")
 
     async def get(self, name: str) -> BuildJob | None:
+        if self._breaker.tripped:
+            return None
         self._breaker.reads += 1
-        return await self._inner.get(name)
+        try:
+            return await self._inner.get(name)
+        except (NemoTransportError, httpx.TransportError, TimeoutError):
+            self._breaker.trip()
+            return None
 
 
 def _task_revision(plan: TasksetRunPlan, index: int) -> tuple[str, str] | None:
@@ -606,6 +615,7 @@ class TasksetRunReconciler:
             return report
         now = self._clock()
         breaker = JobsBreaker()
+        layer_breaker = JobsBreaker()  # agent-layer Job checks only: they're optional, task Jobs aren't
         states: dict[str, _RunState] = {}
         listing_failed: list[str] = []
         # Workers take runs, and the stuck-Job reads, in a rotation that starts one later each cycle: the breaker
@@ -623,7 +633,7 @@ class TasksetRunReconciler:
                     await self._refresh_stuck(breaker)
                     continue
                 try:
-                    state = await self._settle(run, now, breaker)
+                    state = await self._settle(run, now, breaker, layer_breaker)
                 except Exception:
                     logger.exception(
                         "Run %s/%s: listing its members failed; no grants this cycle", run.workspace, run.name
@@ -691,12 +701,14 @@ class TasksetRunReconciler:
 
     # ---- settle phase -----------------------------------------------------------------------------------
 
-    async def _settle(self, run: TasksetRunEntity, now: datetime, breaker: JobsBreaker) -> _RunState:
+    async def _settle(
+        self, run: TasksetRunEntity, now: datetime, breaker: JobsBreaker, layer_breaker: JobsBreaker
+    ) -> _RunState:
         """Settle one run. Raises only when its members can't all be listed; every other exit reports a tally."""
         members = await self.store.list_all_members(run)
         state = _RunState(run=run, creator=run.created_by or DEVELOPMENT_CALLER, members=members, store=self.store)
         try:
-            await self._settle_run(state, now, breaker)
+            await self._settle_run(state, now, breaker, layer_breaker)
         except MemberListingIncompleteError:
             raise
         except NemoEntityConflictError:
@@ -707,7 +719,9 @@ class TasksetRunReconciler:
             state.no_grant, state.action = True, f"error: {type(exc).__name__}"
         return state
 
-    async def _settle_run(self, state: _RunState, now: datetime, breaker: JobsBreaker) -> None:
+    async def _settle_run(
+        self, state: _RunState, now: datetime, breaker: JobsBreaker, layer_breaker: JobsBreaker
+    ) -> None:
         run = state.run
         try:
             plan = await self.store.load_plan(run)
@@ -725,7 +739,7 @@ class TasksetRunReconciler:
         await self._ensure_members(state, plan)
         stop = stop_phase(run, now)
         if stop is None:
-            await self._await_layers(state, plan, now, breaker)
+            await self._await_layers(state, plan, now, layer_breaker)
         async with self._jobs_for(run.workspace, run) as inner:
             jobs = GuardedRunJobs(inner, breaker)
             await self._read_jobs(state, plan, jobs, breaker, now, stop)
@@ -763,7 +777,9 @@ class TasksetRunReconciler:
             state.members.append(created)
         state.members.sort(key=lambda m: m.task_index)
 
-    async def _await_layers(self, state: _RunState, plan: TasksetRunPlan, now: datetime, breaker: JobsBreaker) -> None:
+    async def _await_layers(
+        self, state: _RunState, plan: TasksetRunPlan, now: datetime, layer_breaker: JobsBreaker
+    ) -> None:
         """Queue each member waiting for its agent layer once the layer is ready, failed, gone or overdue.
 
         A ready, unexpired layer becomes the member's agent image; any other outcome queues the member on the plan's
@@ -775,7 +791,7 @@ class TasksetRunReconciler:
             return
         layers, lookup = plan.agent_layers, self._agent_layers
         overdue = layers is None or now >= _utc(layers.wait_until)
-        settle = None if overdue else breaker  # past the wait, members queue whatever the Job did: skip its read
+        settle = None if overdue else layer_breaker  # past the wait, members queue whatever the Job did: skip its read
         revisions = {m.task_index: _task_revision(plan, m.task_index) for m in waiting}
         read: dict[tuple[str, str], AgentLayerEntity | None | Exception] = {}
         if layers is not None and lookup is not None:
