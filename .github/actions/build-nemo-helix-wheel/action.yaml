@@ -52,6 +52,14 @@ inputs:
       Must match rc-timestamp. When omitted, resolve from source tags.
     required: false
     default: ""
+  stamp-image-defaults:
+    description: >
+      Whether the nemo-helix wheel ships the job image registry and tag that
+      match its version (see packages/nemo_helix/hatch_build.py). Keep it on
+      for published wheels. ci.yaml turns it off: its test wheel's sentinel
+      rc version has no published images.
+    required: false
+    default: "true"
   python-version:
     description: Python version for setup-uv. Must be within the wheel's supported range.
     required: false
@@ -189,6 +197,7 @@ runs:
         OUT_DIR: ${{ inputs.out-dir }}
         PACKAGE: ${{ inputs.package }}
         UV_DYNAMIC_VERSIONING_BYPASS: ${{ steps.stamp.outputs.wheel-version }}
+        NHX_WHEEL_STAMP_IMAGE_DEFAULTS: ${{ inputs.stamp-image-defaults }}
       run: |
         set -euo pipefail
         if [[ "${OUT_DIR}" != /* ]]; then

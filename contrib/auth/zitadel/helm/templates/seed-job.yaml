@@ -4,6 +4,8 @@ SPDX-License-Identifier: Apache-2.0
 */}}
 
 {{- if .Values.zitadelSeedJob.enabled }}
+{{- $nemoHelix := index .Subcharts "nemo-helix" }}
+{{- $apiName := include "nhx-api.api-servicename" $nemoHelix }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -80,6 +82,8 @@ data:
     STATE_SECRET_NAME = os.environ["STATE_SECRET_NAME"]
     PAT_SECRET_NAME = os.environ["PAT_SECRET_NAME"]
     PAT_SECRET_KEY = os.environ["PAT_SECRET_KEY"]
+    NEMO_API_NAME = os.environ["NEMO_API_NAME"]
+    NEMO_API_URL = os.environ["NEMO_API_URL"]
     NEMO_CONFIGMAP_NAME = os.environ["NEMO_CONFIGMAP_NAME"]
     NEMO_DEPLOYMENTS = [name for name in os.environ["NEMO_DEPLOYMENTS"].split(",") if name]
     GROUPS_CLAIM = os.environ["GROUPS_CLAIM"]
@@ -106,8 +110,9 @@ data:
     WAIT_TIMEOUT_SECONDS = int(os.environ.get("WAIT_TIMEOUT_SECONDS", "600"))
     REQUIRED_STATE_KEYS = {
         "project_id",
-        "nemo_client_id",
-        "nemo_client_secret",
+        "introspection_project_id",
+        "introspection_client_id",
+        "introspection_client_secret",
         "public_client_id",
         "user_login_client_id",
         "user_login_client_secret",
@@ -226,6 +231,12 @@ data:
     def _migrate_state(pat, state):
         migrated = dict(state)
         changed = False
+        if "introspection_project_id" not in migrated:
+            project_id = migrated["project_id"]
+            project = _first_matching(_search_projects(pat, PROJECT_NAME), "name", PROJECT_NAME)
+            if project is None or project["id"] != project_id:
+                raise RuntimeError("configured ZITADEL project differs from the existing seed state")
+            _disable_project_role_assertion(pat, project)
         if "public_client_id" not in migrated and "cli_client_id" in migrated:
             migrated["public_client_id"] = migrated["cli_client_id"]
             changed = True
@@ -238,6 +249,17 @@ data:
             migrated["user_login_client_id"] = user_app["clientId"]
             migrated["user_login_client_secret"] = user_app["clientSecret"]
             migrated["session_encryption_key"] = SESSION_ENCRYPTION_KEY
+            changed = True
+        if "introspection_project_id" not in migrated:
+            migrated.update(
+                _configure_api_scopes(
+                    pat, migrated["project_id"], (migrated["setup_user_id"], migrated["workload_user_id"], migrated["interactive_user_id"])
+                )
+            )
+            changed = True
+        elif "introspection_client_id" not in migrated:
+            migrated["introspection_client_id"] = migrated["nemo_client_id"]
+            migrated["introspection_client_secret"] = migrated["nemo_client_secret"]
             changed = True
         if changed:
             _upsert_secret(STATE_SECRET_NAME, migrated)
@@ -312,7 +334,7 @@ data:
         return None
 
 
-    def _search_projects(pat):
+    def _search_projects(pat, name):
         return _zitadel_request(
             "POST",
             "/management/v1/projects/_search",
@@ -320,21 +342,21 @@ data:
             {
                 "query": {"limit": 100},
                 "queries": [
-                    {"nameQuery": {"name": PROJECT_NAME, "method": "TEXT_QUERY_METHOD_EQUALS"}},
+                    {"nameQuery": {"name": name, "method": "TEXT_QUERY_METHOD_EQUALS"}},
                 ],
             },
         ).get("result", [])
 
 
-    def _ensure_project(pat):
+    def _ensure_project(pat, name):
         try:
             project = _zitadel_request(
                 "POST",
                 "/management/v1/projects",
                 pat,
                 {
-                    "name": PROJECT_NAME,
-                    "projectRoleAssertion": True,
+                    "name": name,
+                    "projectRoleAssertion": False,
                     "projectRoleCheck": False,
                     "hasProjectCheck": False,
                 },
@@ -343,19 +365,35 @@ data:
         except RequestFailed as exc:
             if exc.status != 409:
                 raise
-            project = _first_matching(_search_projects(pat), "name", PROJECT_NAME)
+            project = _first_matching(_search_projects(pat, name), "name", name)
             if project is None:
                 raise
+            _disable_project_role_assertion(pat, project)
             return project["id"]
 
 
-    def _ensure_project_role(pat, project_id):
+    def _disable_project_role_assertion(pat, project):
+        if project.get("projectRoleAssertion"):
+            _zitadel_request(
+                "PUT",
+                "/management/v1/projects/{}".format(project["id"]),
+                pat,
+                {
+                    "name": project["name"],
+                    "projectRoleAssertion": False,
+                    "projectRoleCheck": project.get("projectRoleCheck", False),
+                    "hasProjectCheck": project.get("hasProjectCheck", False),
+                },
+            )
+
+
+    def _ensure_project_role(pat, project_id, role_key, display_name):
         try:
             _zitadel_request(
                 "POST",
                 "/management/v1/projects/{}/roles".format(project_id),
                 pat,
-                {"roleKey": ROLE_KEY, "displayName": "NeMo workload access", "group": ROLE_KEY},
+                {"roleKey": role_key, "displayName": display_name, "group": role_key},
             )
         except RequestFailed as exc:
             if exc.status != 409:
@@ -630,10 +668,25 @@ data:
                 raise
 
 
+    def _configure_api_scopes(pat, project_id, group_members):
+        _ensure_project_role(pat, project_id, "/platform:read", "Read NeMo Helix APIs")
+        _ensure_project_role(pat, project_id, "/platform:write", "Write NeMo Helix APIs")
+        # A separate project keeps introspection's automatic PAT scopes outside the API project.
+        introspection_project_id = _ensure_project(pat, PROJECT_NAME + " Introspection")
+        _ensure_project_role(pat, introspection_project_id, ROLE_KEY, "NeMo workload access")
+        for user_id in group_members:
+            _add_user_grant(pat, user_id, introspection_project_id)
+        api_app = _ensure_api_app(pat, introspection_project_id)
+        return {
+            "introspection_project_id": introspection_project_id,
+            "introspection_client_id": api_app["clientId"],
+            "introspection_client_secret": api_app["clientSecret"],
+        }
+
+
     def _seed_zitadel(pat):
-        project_id = _ensure_project(pat)
-        _ensure_project_role(pat, project_id)
-        api_app = _ensure_api_app(pat, project_id)
+        project_id = _ensure_project(pat, PROJECT_NAME)
+        _ensure_project_role(pat, project_id, ROLE_KEY, "NeMo workload access")
         cli_app = _ensure_cli_app(pat, project_id)
         user_login_app = _ensure_user_login_app(pat, project_id)
         setup = _create_machine_user(pat, SETUP_USER_ID, SETUP_USER_NAME, "NeMo Helix setup test identity")
@@ -676,8 +729,7 @@ data:
             _set_trigger_action(pat, action_id, trigger)
         return {
             "project_id": project_id,
-            "nemo_client_id": api_app["clientId"],
-            "nemo_client_secret": api_app["clientSecret"],
+            **_configure_api_scopes(pat, project_id, (setup["user_id"], workload["user_id"], interactive_user_id)),
             "public_client_id": cli_app["clientId"],
             "user_login_client_id": user_login_app["clientId"],
             "user_login_client_secret": user_login_app["clientSecret"],
@@ -706,9 +758,9 @@ data:
         replacements = {
             "__ZITADEL_NEMO_CLIENT_ID__": json.dumps(state["public_client_id"]),
             "__ZITADEL_USER_LOGIN_CLIENT_ID__": json.dumps(state["user_login_client_id"]),
-            "__ZITADEL_INTROSPECTION_CLIENT_ID__": json.dumps(state["nemo_client_id"]),
             "__ZITADEL_PROJECT_ID_QUOTED__": json.dumps(state["project_id"]),
             "__ZITADEL_PROJECT_ID__": state["project_id"],
+            "__ZITADEL_INTROSPECTION_PROJECT_ID__": state["introspection_project_id"],
         }
         patched = config
         for placeholder, value in replacements.items():
@@ -743,6 +795,64 @@ data:
             )
 
 
+    def _wait_for_api_rollout():
+        def check_deployment():
+            deployment = _k8s_request("GET", _deployment_path(NEMO_API_NAME))
+            replicas = deployment["spec"].get("replicas", 1)
+            status = deployment.get("status", {})
+            if (
+                status.get("observedGeneration", 0) < deployment["metadata"]["generation"]
+                or status.get("replicas") != replicas
+                or status.get("updatedReplicas") != replicas
+                or status.get("availableReplicas") != replicas
+            ):
+                raise RuntimeError("waiting for the updated Helix API pods")
+
+        _retry("Helix API rollout", check_deployment)
+
+
+    def _verify_opaque_access_token(state):
+        credentials = "{}:{}".format(state["setup_client_id"], state["setup_client_secret"])
+        authorization = "Basic " + base64.b64encode(credentials.encode("utf-8")).decode("ascii")
+        scopes = [
+            "urn:zitadel:iam:org:project:id:{}:aud".format(state["project_id"]),
+            "urn:zitadel:iam:org:project:id:{}:aud".format(state["introspection_project_id"]),
+            "urn:zitadel:iam:org:project:role:/platform:read",
+        ]
+
+        def get_token():
+            request = urllib.request.Request(
+                ZITADEL_INTERNAL_URL + "/oauth/v2/token",
+                data=urllib.parse.urlencode({"grant_type": "client_credentials", "scope": " ".join(scopes)}).encode(),
+                headers={**ZITADEL_INTERNAL_HEADERS, "Authorization": authorization,
+                         "Content-Type": "application/x-www-form-urlencoded"},
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+                    token = json.load(response)["access_token"]
+            except urllib.error.HTTPError as exc:
+                raise RuntimeError("ZITADEL token endpoint returned HTTP {}".format(exc.code)) from None
+            if not token or token.count(".") == 2:
+                raise RuntimeError("ZITADEL did not issue an opaque access token")
+            return token
+
+        token = _retry("ZITADEL opaque access token", get_token)
+
+        def check_token():
+            try:
+                result = _json_request(
+                    "GET", NEMO_API_URL + "/apis/auth/authenticate",
+                    headers={"Authorization": "Bearer " + token},
+                )
+            except RequestFailed as exc:
+                raise RuntimeError("Helix authentication endpoint returned HTTP {}".format(exc.status)) from None
+            granted = set(result.get("scopes", []))
+            if result.get("token_kind") != "oidc_access_token" or "platform:read" not in granted or "platform:write" in granted:
+                raise RuntimeError("Helix did not authenticate the read-only ZITADEL access grant")
+
+        _retry("Helix opaque token introspection", check_token)
+
+
     def main():
         pat = _wait_for_pat()
         _wait_for_zitadel_discovery()
@@ -756,6 +866,8 @@ data:
             print("using existing ZITADEL seed state from {}".format(STATE_SECRET_NAME), flush=True)
         _patch_nemo_config(state)
         _restart_nemo_deployments()
+        _wait_for_api_rollout()
+        _verify_opaque_access_token(state)
 
 
     if __name__ == "__main__":
@@ -812,6 +924,10 @@ spec:
               value: {{ .Values.zitadelSeedJob.patSecretName | quote }}
             - name: PAT_SECRET_KEY
               value: {{ .Values.zitadelSeedJob.patSecretKey | quote }}
+            - name: NEMO_API_NAME
+              value: {{ $apiName | quote }}
+            - name: NEMO_API_URL
+              value: {{ include "nemo-helix-zitadel.serviceUrl" (dict "root" . "serviceName" $apiName "scheme" "http" "port" $nemoHelix.Values.api.service.port) | quote }}
             - name: NEMO_CONFIGMAP_NAME
               value: {{ .Values.zitadelSeedJob.nemoConfigMapName | quote }}
             - name: NEMO_DEPLOYMENTS

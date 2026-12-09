@@ -22,7 +22,9 @@ import type { z } from 'zod';
 // ============================================================================
 //
 // This file defines feature flags for the application. Flags are read from
-// environment variables at runtime and parsed into type-safe values.
+// the deployment's settings at runtime and parsed into type-safe values: in a
+// deployed Studio, the runtime config the Studio service writes into
+// index.html; in development, the Vite env files.
 //
 // During development, edit `.env.dev.local` and the dev server will restart.
 //
@@ -34,25 +36,21 @@ import type { z } from 'zod';
 // 2. Add the flag definition to `flagDefinitions` below:
 //    myNewFlag: booleanFlag('VITE_FF_MY_NEW_FLAG', false),
 //
-// 3. Add the marker line to `web/packages/studio/env/.env.fastapi`:
-//    VITE_FF_MY_NEW_FLAG=STUDIO_UI_VITE_FF_MY_NEW_FLAG
-//    Without this the build bakes in no marker, so step 4 has nothing to substitute
-//    and `studio.feature_flags.my_new_flag` is silently ignored in a deployed Studio.
+// 3. Add the flag to `services/studio/src/nhx/studio/env_mappings.py`, so
+//    `studio.feature_flags.my_new_flag` reaches a deployed Studio. Example:
+//    EnvMapping(key="VITE_FF_MY_NEW_FLAG", config_path="studio.feature_flags.my_new_flag", default="false"),
 //
-// 4. Add the flag to the `services/studio/src/nhx/studio/env_mappings.py`. Example:
-//    EnvMapping(marker="STUDIO_UI_VITE_FF_MY_NEW_FLAG", config_path="studio.feature_flags.my_new_flag", default="false"),
-//
-// 5. Use it in your code:
+// 4. Use it in your code:
 //    import { featureFlags } from '@studio/constants/featureFlags';
 //    if (featureFlags.myNewFlag) { ... }
 //
-// Steps 2-4 are enforced by `registryParity.test.ts`.
+// Steps 2-3 are enforced by `registryParity.test.ts`.
 //
 // ## Removing a flag:
 //
 // 1. Remove all usage from the codebase
 // 2. Remove from `flagDefinitions` below
-// 3. Remove from `.env.fastapi`, `env_mappings.py`, and the .env samples
+// 3. Remove from `env_mappings.py` and the .env samples
 //
 // ## Naming conventions:
 //
@@ -73,6 +71,7 @@ export const flagDefinitions = {
   agentOptimizationFormEnabled: booleanFlag('VITE_FF_AGENT_OPTIMIZATION_FORM_ENABLED', true),
   anonymizerEnabled: booleanFlag('VITE_FF_ANONYMIZER_ENABLED', true),
   assistantStudioEnabled: previewFlag('VITE_FF_ASSISTANT_STUDIO_ENABLED', false),
+  commandPaletteEnabled: booleanFlag('VITE_FF_COMMAND_PALETTE_ENABLED', false),
   customizerEnabled: previewFlag('VITE_FF_CUSTOMIZER_ENABLED', true),
   dashboardSandboxEnabled: previewFlag('VITE_FF_DASHBOARD_SANDBOX_ENABLED', true),
   evalsBenchmarksEnabled: previewFlag('VITE_FF_EVALS_BENCHMARKS_ENABLED', false),

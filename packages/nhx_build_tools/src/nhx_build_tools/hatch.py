@@ -7,7 +7,9 @@ import base64
 import csv
 import glob
 import hashlib
+import json
 import os
+import re
 import tempfile
 import tomllib
 import zipfile
@@ -135,6 +137,53 @@ def apply_bundle_force_include(root: str, build_data: dict[str, Any]) -> None:
 
 def apply_bundle_shared_data(root: str, build_data: dict[str, Any]) -> None:
     build_data["shared_data"] = {**build_data.get("shared_data", {}), **read_bundle_shared_data(root)}
+
+
+# Wheel versions of published releases and the images each pairs with. Keep in step with resolveRelease
+# in .github/scripts/release-smoke.cjs, which the release smoke check compares a published wheel against.
+_STABLE_VERSION = re.compile(r"\d+\.\d+\.\d+")
+_PRERELEASE_VERSION = re.compile(r"(?P<core>\d+\.\d+\.\d+)(?P<label>(?:a|b|rc)\d+)")
+_RC_VERSION = re.compile(r"\d+\.\d+\.\d+\.dev(?P<stamp>\d{14})")
+STABLE_IMAGE_REGISTRY = "nvcr.io/nvidia/nemo-helix"
+RC_IMAGE_REGISTRY = "ghcr.io/nvidia-nemo/nemo-helix"
+
+
+def image_defaults_for_version(version: str) -> dict[str, str] | None:
+    """Return the job image registry and tag that ship with a wheel version.
+
+    - Stable ``X.Y.Z`` pairs with ``nvcr.io/nvidia/nemo-helix`` at ``X.Y.Z``.
+    - Pre-release ``X.Y.Z(a|b|rc)N`` pairs with ``nvcr.io/nvidia/nemo-helix`` at the SemVer tag ``X.Y.Z-(a|b|rc)N``.
+    - Release candidate ``X.Y.Z.devYYYYMMDDHHMMSS`` pairs with ``ghcr.io/nvidia-nemo/nemo-helix`` at
+      ``rc-YYYYMMDDHHMMSS``.
+
+    Any other version (development and local builds, and the ``0.0.0`` fallback of a build without git tags)
+    returns ``None``: those have no published images.
+    """
+    if version == DEFAULT_DYNAMIC_VERSION:
+        return None
+    if _STABLE_VERSION.fullmatch(version):
+        return {"image_registry": STABLE_IMAGE_REGISTRY, "image_tag": version}
+    prerelease = _PRERELEASE_VERSION.fullmatch(version)
+    if prerelease:
+        return {
+            "image_registry": STABLE_IMAGE_REGISTRY,
+            "image_tag": f"{prerelease.group('core')}-{prerelease.group('label')}",
+        }
+    rc = _RC_VERSION.fullmatch(version)
+    if rc:
+        return {"image_registry": RC_IMAGE_REGISTRY, "image_tag": f"rc-{rc.group('stamp')}"}
+    return None
+
+
+def apply_image_defaults(version: str, build_data: dict[str, Any], target: str) -> bool:
+    """Ship the version's image defaults in the wheel at ``target``; return whether any were stamped."""
+    defaults = image_defaults_for_version(version)
+    if defaults is None:
+        return False
+    stamp_path = Path(tempfile.mkdtemp()) / Path(target).name
+    stamp_path.write_text(json.dumps(defaults, indent=2) + "\n")
+    build_data["force_include"] = {**build_data.get("force_include", {}), str(stamp_path): target}
+    return True
 
 
 def disable_bundle_force_include_for_editable(build_data: dict[str, Any]) -> None:

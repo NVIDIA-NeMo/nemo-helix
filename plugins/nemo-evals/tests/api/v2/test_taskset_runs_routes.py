@@ -427,6 +427,7 @@ async def test_get_task_returns_its_trials_and_omits_nulls(read_client, seed_run
         "job_status": "active",
         "trial_counts": {
             "total": 1,
+            "completed": 0,
             "phases": {"verifying": 1},
             "rewarded": 0,
             "errors": {},
@@ -464,6 +465,7 @@ async def test_run_lists_include_progress_only_when_asked(read_client, seed_run,
         "task_jobs": {},
         "trial_counts": {
             "total": 1,
+            "completed": 1,
             "phases": {"succeeded": 1},
             "rewarded": 1,
             "reward": 1.0,

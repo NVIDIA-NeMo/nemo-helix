@@ -37,9 +37,9 @@ The sidebar is a flat list of pages under task-named section headings. Select a 
 | _(no heading)_       | **Dashboard**          | Workspace summary, quickstart shortcuts, and recent jobs. Shown by default; see [Dashboard](#dashboard). |
 | _(no heading)_       | **Playground**         | Opens the model chat playground. Always shown. |
 | **Agent Development** | **Agents**            | Opens the agent list. Select an agent to access the Overview, Deployments, Logs, Chat, Evaluations, Optimizations, Insights, and Details tabs. Optimizations and Insights are enabled by default and can be hidden by their feature flags. |
-| **Agent Development** | **Monitor**           | Review inference runs and token usage across agents. Disabled by default; shown when `VITE_FF_MONITOR_ENABLED` is enabled. |
+| **Agent Development** | **Monitor**           | Review inference runs and token usage across agents. Disabled by default; shown when `studio.feature_flags.monitor_enabled` is `true`. |
 | **Agent Development** | **Experiments**       | Group evaluations for comparison, drill into results, and compare runs side by side; see [NeMo Studio Experiments](/documentation/studio/experiments). |
-| **Agent Development** | **Tasksets**          | Browse the read-only taskset library used by evaluations. Disabled by default; shown when `VITE_FF_TASKSETS_ENABLED` is enabled (and evaluations are enabled). |
+| **Agent Development** | **Tasksets**          | Browse the taskset library used by evaluations and create tasksets; see [Tasksets](#tasksets). Disabled by default; shown when `studio.feature_flags.tasksets_enabled` is `true` (and evaluations are enabled). |
 | **Agent Development** | **Tasks**             | Browse evaluation tasks and see which tasksets use them. Shown alongside **Tasksets**. |
 | **Agent Development** | **Insights**          | Review optimization insights generated from observed agent sessions. Shown when optimization is enabled; see [NeMo Studio Insights](/documentation/studio/insights). |
 | **Agent Development** | **Traces**            | Inspect ingested traces, spans, and session details; see [NeMo Studio Traces](/documentation/studio/traces). |
@@ -127,7 +127,27 @@ For the full workflow, see [Studio Virtual Models](/documentation/studio/virtual
 
 Select **Models > Model Catalog** to browse base-model entities available in the current workspace. **Model Catalog** is the base-model list. Base models include models registered in the workspace and default platform models.
 
-The Model Catalog page supports searching by model name, sorting alphabetically or by creation time, and showing only customizable models with the **Fine-tunable** checkbox. The **Filter** panel narrows the list by LoRA support (**Has adapters** or **Serving enabled**), model family, model provider, and creation or update date. Model family comes from the checkpoint configuration, so it's only set on models registered with a checkpoint fileset. Select a model card to open the model details side panel.
+The Model Catalog page supports searching by model name, sorting alphabetically or by creation time, and showing only customizable models with the **Fine-tunable** checkbox when fine-tuning is enabled. The **Filter** panel narrows the list by:
+
+| Filter | Narrows to |
+| ------ | ---------- |
+| **LoRA** | **Has adapters** (shown when fine-tuning is enabled) or **Serving enabled**. |
+| **Family** | Models whose family contains the text you enter. Family comes from the checkpoint configuration, so it's only set on models registered with a checkpoint fileset. |
+| **Model Provider** | Models served by one inference provider. |
+| **Capabilities** | Models with any selected capability: **Tool calling**, **Reasoning**, **Structured output**, **Embedding**, or **Reranking**. |
+| **Input modality** | Models that accept any selected input: **Text**, **Image**, **Audio**, **Video**, or **PDF**. |
+| **Min context length** | Models with a context window of at least 8K, 32K, 128K, or 1M tokens. |
+| **Size** | Models in any selected parameter-count range: **Under 3B**, **3B to 10B**, **10B to 50B**, or **50B and over**. |
+| **Created** and **Updated** | Models created or updated in a date range. |
+
+Capabilities, input modality, context length, and size come from the model's metadata, so a model without that metadata doesn't match the filter. Select a model card to open the model details side panel.
+
+Other model lists in Studio offer a different set of filters:
+
+| Where | Filters |
+| ----- | ------- |
+| Model selectors in forms, such as a judge, evaluation, or Insights model picker | Search by name, plus **Provider**, **Size**, and **Capabilities**. The **Capabilities** list has a **Features** group (the capabilities above) and an **Input** group (the input modalities above). |
+| **Models > Fine-tuning** | Search by name, plus **Base Model**, **Finetuning Type**, and created or updated date. |
 
 The model details side panel has **Model Details** and **Chat Playground** tabs. **Model Details** shows model metadata, parameters, and available actions, such as **Customize this Model** when fine-tuning is enabled. **Chat Playground** lets you chat with chat-capable models.
 
@@ -145,9 +165,32 @@ Keep models and data organized in dedicated workspaces.
 
 Select **Resources > Datasets** to open the Datasets list. It shows only filesets whose purpose is **Dataset**. **Workspace > Filesets** shows every fileset in the workspace, whatever its purpose.
 
-- **Create a dataset** — Select **Create Dataset**. The new fileset gets the Dataset purpose.
-- **Open a dataset** — Select a row, or choose **View** from its row actions. The detail page has two tabs: **Dataset Card**, which opens by default, and **Files**. Each tab has its own URL (`/workspaces/<workspace>/datasets/<name>/card` and `.../files`), so you can bookmark or share a tab directly. If you open a non-dataset fileset under a Datasets URL, Studio redirects you to the same page under **Filesets**.
+- **Create a dataset** — Select **Create Dataset**. The new fileset gets the Dataset purpose. See [Create a dataset](#create-a-dataset).
+- **Open a dataset** — Select a row, or choose **View** from its row actions. The detail page has two tabs: **Dataset Card**, which opens by default, and **Files**. The **Dataset Card** shows the dataset's details, a **Data sample** table of one of its files (see [File formats](#file-formats)), and its README when it has one. Each tab has its own URL (`/workspaces/<workspace>/datasets/<name>/card` and `.../files`), so you can bookmark or share a tab directly. If you open a non-dataset fileset under a Datasets URL, Studio redirects you to the same page under **Filesets**.
 - **Edit or delete** — Use **Edit** or **Delete** from the row actions.
+
+#### Create a dataset
+
+Select **Create Dataset** in the Datasets page header, or in the empty list. The panel has one tab per source: **HuggingFace**, **NGC**, **GitHub**, **S3**, and **Upload**. Each tab keeps its own entries, so you can switch tabs without losing them.
+
+1. Pick a source tab and enter its location, credentials, and other inputs from the table below. If you paste a URL that belongs to another source, Studio offers a link to switch to that tab.
+2. Check the **Name**. Studio fills it in from the URL or the uploaded files until you edit it. A name must be 2 to 63 characters, start with a lowercase letter, use only lowercase letters, digits, hyphens, and dots, not contain two hyphens in a row or end with a hyphen, and be unique among the workspace's filesets. The field shows which rule a name breaks.
+3. Optionally enter a **Description**.
+4. Select **Create Dataset**.
+
+| Tab | Location | Credentials and other inputs |
+| --- | -------- | ---------------------------- |
+| **HuggingFace** | **HuggingFace URL** of a dataset, model, or Space repository, such as `https://huggingface.co/datasets/tatsu-lab/alpaca`. | **Token secret**: optional; needed for a private or gated repository. **Advanced > Endpoint** overrides `https://huggingface.co`. |
+| **NGC** | **NGC Catalog URL** with an organization, team, and asset, such as `https://catalog.ngc.nvidia.com/orgs/nvidia/teams/<team>/resources/<asset>`. | **API key secret**: required, an NGC API key that can read the asset. **Advanced > API host** overrides `https://api.ngc.nvidia.com`. |
+| **GitHub** | **GitHub URL** of a repository, such as `https://github.com/tatsu-lab/stanford_alpaca`. | **Token secret**: optional; needed for a private repository. Use a personal access token that can read the repository's contents. **Advanced > API base URL** overrides `https://api.github.com`. |
+| **S3** | **Location** as an `s3://bucket/path` URI or an S3 console URL. | **Region**, plus required **Access key ID secret** and **Secret access key secret** for credentials that can list and read the location. **Advanced > Endpoint URL** and **Signature version** (default `s3v4`) support S3-compatible storage. |
+| **Upload** | Files from your computer. Drag and drop them, or use **Choose files** or **Choose folder**. | None. A folder upload keeps the folder as the files' top-level directory: picking `my-data` stores `my-data/train.jsonl`, not `train.jsonl`. |
+
+Credential fields don't take the credential itself. They list the workspace's secrets, and the dataset stores a reference to the secret you select. Create the secret first, from **Workspace > Settings > Manage Secrets** or with `nemo secrets create <name> --from-file <path>` (or `--value <value>`); see [manage-secrets](/documentation/get-started/core-concepts/manage-secrets). A required credential left empty blocks **Create Dataset** with an inline error.
+
+A HuggingFace, NGC, GitHub, or S3 dataset reads its files from the source rather than copying them. HuggingFace, NGC, and GitHub datasets are read-only; use [Copy to New Fileset](#copy-a-fileset-to-a-new-local-fileset) for an editable copy. An uploaded dataset uses the platform's default storage. If an upload fails, Studio tries to delete the partially created dataset so you can retry with the same name. If that cleanup also fails, Studio says the dataset may still exist; delete it from the Datasets list before retrying with the same name.
+
+After the dataset is created, Studio opens it: on the **Dataset Card** tab for an external source, or on the **Files** tab for an upload. If you close the panel while it's still creating, a notification links to the new dataset when it's ready.
 
 ### Filesets
 
@@ -180,7 +223,8 @@ Format support depends on what you're doing with the file:
 | Surface                       | What's supported                                                                                                                                                                                                                       |
 | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Upload and storage (Files)    | Any file type. The Files service stores files without checking their format.                                                                                                                                                         |
-| Studio file preview           | JSON and JSONL as formatted code, Markdown as rendered text, CSV as a table, images as images, and other text files as plain text. Binary files other than images, such as Parquet or PDF, have no preview; download them instead. |
+| Studio file preview (Files)   | JSON and JSONL as formatted code, Markdown as rendered text, CSV as a table, Parquet as its rows in JSON Lines, images as images, and other text files as plain text. Other binary files, such as PDFs, archives, and model weights, have no preview; download them instead. |
+| **Data sample** (Dataset Card) | CSV, JSON, JSONL, and Parquet files as a table of up to 25 rows, sampled from the head, the tail, or at random. Pick the file in the panel. Other files appear as text. |
 | Studio dataset schemas        | JSON (`.json`), JSONL (`.jsonl`), CSV (`.csv`), and Parquet (`.parquet`) files in a dataset. Other files, such as READMEs, licenses, and images, are skipped.                                                                       |
 | Consuming services            | Each service accepts its own input formats. See the table below and each service's documentation.                                                                                                                                     |
 
@@ -220,6 +264,22 @@ Use **Agent Development > Experiments** to run an evaluation against an agent fr
 
 For the full workflow, see [NeMo Studio Experiments](/documentation/studio/experiments). For concepts, the data model, and the CLI and SDK workflows, see [Experiments](/documentation/evaluate-models/experiments).
 
+### Tasksets
+
+A taskset is a versioned group of stored tasks that an agent evaluation runs against. **Agent Development > Tasksets** lists the tasksets in the workspace; search them by name, or filter by description or tag. Select a row to open the taskset's revisions and member tasks. **Agent Development > Tasks** lists the tasks themselves.
+
+Both pages are disabled by default. An administrator enables them by setting `studio.feature_flags.tasksets_enabled: true` in the platform configuration and restarting Studio; evaluations must also be enabled.
+
+To create a taskset:
+
+1. Select **Create Taskset** in the page header, or in the empty list.
+2. Enter a **Name**. Studio shows the entity name the taskset will be created as.
+3. Optionally enter a **Description**.
+4. Under **Tasks**, select one or more tasks from the workspace. Each task is pinned to its latest revision when the taskset is created.
+5. Select **Create**. Studio opens the new taskset's detail page.
+
+The **Tasks** list only offers tasks that already exist in the workspace; Studio doesn't create tasks. To publish tasks from a Harbor dataset, together with a taskset of them, use `nemo evals tasksets create`.
+
 ### Jobs
 
 Track and manage all platform jobs from a single view. The Jobs page aggregates jobs across enabled capabilities, such as Data Designer, so you can monitor progress, view logs, download artifacts, and cancel jobs in one place.
@@ -245,7 +305,7 @@ Navigate to **Jobs** in the workspace sidebar to see all jobs in the current wor
 
 **Service routing** — Clicking a job navigates to its service-specific detail view when one exists. Jobs from services that aren't enabled fall back to the generic job detail view.
 
-**Cancelling a job** — Active or pending jobs can be cancelled from the job list or the detail page. Cancelling a job permanently stops it and cannot be undone.
+**Cancelling a job** — Created, queued, pending, active, pausing, paused, or resuming jobs can be cancelled from the job list or the detail page after you confirm. Cancelling a job permanently stops it and cannot be undone. A job in the Created status that has no current attempt cannot be cancelled: the UI may still offer **Cancel**, but the service rejects the request with a 409 conflict, so confirming does not stop the job.
 
 ### Secrets
 

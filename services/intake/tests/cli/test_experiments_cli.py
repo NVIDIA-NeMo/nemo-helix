@@ -104,6 +104,32 @@ def test_create_sends_only_provided_fields(experiments_cli) -> None:
     assert json.loads(result.stdout)["name"] == "exp-1"
 
 
+def test_create_sends_type(experiments_cli) -> None:
+    result, recorder = experiments_cli.run(
+        ["create", "exp-1", "--type", "model"], [httpx.Response(201, json={**EXPERIMENT, "type": "model"})]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(recorder.last.content) == {"name": "exp-1", "type": "model"}
+    assert json.loads(result.stdout)["type"] == "model"
+
+
+def test_create_rejects_unknown_type(experiments_cli) -> None:
+    result, recorder = experiments_cli.run(["create", "exp-1", "--type", "pipeline"], [])
+
+    assert result.exit_code != 0
+    assert recorder.requests == []
+
+
+def test_list_filters_by_type(experiments_cli) -> None:
+    result, recorder = experiments_cli.run(
+        ["list", "--filter.type", "agent"], [experiments_cli.page([{**EXPERIMENT, "type": "agent"}], 1, 1)]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(dict(recorder.last.url.params)["filter"]) == {"type": "agent"}
+
+
 def test_create_from_input_data_with_flag_override(experiments_cli) -> None:
     result, recorder = experiments_cli.run(
         ["create", "--input-data", '{"name": "from-file", "summary": "s"}', "--description", "flag"],

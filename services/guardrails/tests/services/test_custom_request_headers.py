@@ -51,8 +51,8 @@ def create_mock_config():
 def mock_openai_clients():
     """Fixture to mock OpenAI sync and async clients."""
     with (
-        patch("nhx.guardrails.app.llms.chat.nim.OpenAI") as mock_openai_class,
-        patch("nhx.guardrails.app.llms.chat.nim.AsyncOpenAI") as mock_async_openai_class,
+        patch("nhx.guardrails.app.llms.chat.nim._openai_client") as mock_openai_class,
+        patch("nhx.guardrails.app.llms.chat.nim._async_openai_client") as mock_async_openai_class,
     ):
         # Sync client
         mock_openai_client = MagicMock()

@@ -21,6 +21,7 @@ from harbor.models.trial.config import AgentConfig, ResourceMode, TrialConfig
 from harbor.models.trial.config import EnvironmentConfig as TrialEnvironmentConfig
 from harbor.models.trial.paths import TrialPaths
 from nemo_builder_plugin.entities import ImageRuntimeConfig
+from nemo_evals.config import HarborSandboxProfileConfig
 from nemo_evals.filesets import FilesetRef
 from nemo_evals.harbor.agent_setup_egress import INNER_AGENT_KWARG, SETUP_EGRESS_AGENT, SETUP_HOSTS_KWARG
 from nemo_evals.harbor.compose.models import ComposeError
@@ -133,6 +134,7 @@ async def test_a_task_job_reports_its_trials_in_its_own_status_details(task_spec
     ]
     assert reported[-1][TRIAL_COUNTS_STATUS_KEY] == {
         "total": 1,
+        "completed": 0,
         "phases": {"cancelled": 1},
         "rewarded": 0,
         "reward": None,
@@ -380,6 +382,38 @@ def test_setup_hosts_reach_the_environment_and_wrap_a_builtin_agent(task_spec, t
         INNER_AGENT_KWARG: agent,
         SETUP_HOSTS_KWARG: ["registry.npmjs.org"],
     }
+
+
+@pytest.mark.parametrize("agent", ["claude-code", "oracle"])
+def test_a_profile_with_verification_off_runs_unchecked_and_says_so(task_spec, tmp_path, agent, caplog):
+    """Off reaches the environment, which then reads no policy back; no setup window opens, and the Job warns."""
+    policy = task_spec.sandbox_policy.model_copy(
+        update={"agent_setup_egress": ("registry.npmjs.org",), "egress_verification": "off"}
+    )
+    spec = task_spec.model_copy(update={"sandbox_policy": policy})
+    ctx = MagicMock(spec=JobContext)
+    ctx.job_id = "run-0123456789abcdef-task-1"
+
+    with caplog.at_level(logging.INFO):
+        configured = configure_runtime(HarborRuntimeConfig(jobs_dir=tmp_path, agent_name=agent), ctx, spec)
+
+    assert configured.environment is not None
+    assert configured.environment.kwargs["egress_verification"] == "off"
+    assert configured.environment.kwargs["agent_setup_hosts"] == []
+    assert configured.agent_import_path is None
+    assert configured.agent_name == agent
+    warnings = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+    assert any("egress_verification off" in message and policy.profile in message for message in warnings)
+
+
+def test_a_profile_checks_its_sandboxes_unless_it_turns_that_off():
+    assert HarborSandboxProfileConfig().egress_verification == "strict"
+    assert HarborSandboxProfileConfig(egress_verification="off").egress_verification == "off"
+    with pytest.raises(ValidationError):
+        HarborSandboxProfileConfig.model_validate({"egress_verification": "none"})
+    # YAML 1.1 reads a bare off as false: the error says to quote it, where the Literal's own would not.
+    with pytest.raises(ValidationError, match='write "off" in quotes'):
+        HarborSandboxProfileConfig.model_validate({"egress_verification": False})
 
 
 @pytest.mark.parametrize("agent", ["claude-code", "codex"])

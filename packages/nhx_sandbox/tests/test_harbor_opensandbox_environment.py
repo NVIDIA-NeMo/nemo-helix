@@ -13,6 +13,7 @@ import asyncio
 import hashlib
 import ipaddress
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -190,6 +191,7 @@ async def test_records_the_verified_policy_for_the_supervisor(tmp_path: Path, se
     assert record["network_mode"] == "public"
     assert record["policy"] == _policy_sent(server)
     assert record["policy_sha256"] == hashlib.sha256(canonical.encode()).hexdigest()
+    assert record["verification"] == "strict"
 
 
 async def test_a_slow_dns_lookup_does_not_block_the_event_loop(
@@ -454,6 +456,23 @@ async def test_kills_the_sandbox_when_the_policy_cannot_be_read_back(tmp_path: P
         await environment._create_sandbox()
 
     assert server.live() == set()
+
+
+async def test_verification_off_keeps_a_sandbox_that_cannot_report_its_policy(
+    tmp_path: Path, server: Server, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Off is for sandboxes with no egress sidecar: the policy is still asked for, never read back, and said so."""
+    server.readback = False
+    environment = _environment(tmp_path, server, NetworkMode.NO_NETWORK, egress_verification="off")
+
+    with caplog.at_level(logging.WARNING):
+        sandbox = await environment._create_sandbox()
+
+    assert server.live() == {sandbox.id}
+    assert _policy_sent(server)["defaultAction"] == "deny"
+    record = json.loads((tmp_path / TRIAL / applied_egress_filename(sandbox.id)).read_text())
+    assert record["verification"] == "off"
+    assert "egress verification off" in caplog.text
 
 
 async def test_strict_verification_rejects_a_dropped_rule(

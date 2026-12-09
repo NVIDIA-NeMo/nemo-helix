@@ -12,12 +12,8 @@ from nemo_helix_plugin.jobs.execution_profiles import (
 from nemo_helix_plugin.jobs.execution_profiles import (
     OpenShellJobExecutionProfileConfig as OpenShellJobExecutionProfileConfig,
 )
-from nhx.core.jobs.controllers.backends.openshell.backend import (
-    OpenShellJobBackend as OpenShellJobBackend,
-)
 
 __all__ = [
-    "OpenShellJobBackend",
     "OpenShellJobEgressConfig",
     "OpenShellJobExecutionProfile",
     "OpenShellJobExecutionProfileConfig",

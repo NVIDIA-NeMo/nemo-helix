@@ -535,6 +535,7 @@ async def test_get_counts_progress_from_every_member_page_without_jobs(
         "queued": 1,
         "task_jobs": {"active": 2, "pending": 1},
         "trial_counts": None,
+        "changed_at": None,  # only a snapshot the controller stored carries one
     }
 
 

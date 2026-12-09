@@ -35,9 +35,9 @@ platform:
   sandbox_api_key_secret:
   # Key inside sandbox_api_key_secret that stores the OpenSandbox API key. | default: 'api-key'
   sandbox_api_key_secret_key: api-key
-  # Docker registry for NeMo Helix images (e.g., 'nvcr.io/nvidia/nemo-helix'). | default: 'my-registry'
+  # Docker registry for NeMo Helix images (e.g., 'nvcr.io/nvidia/nemo-helix'). Published wheels default to their release's registry; source checkouts default to 'my-registry'. | default: 'my-registry'
   image_registry: my-registry
-  # Default tag for NeMo Helix images. | default: 'local'
+  # Default tag for NeMo Helix images. Published wheels default to their release's tag; source checkouts default to 'local'. | default: 'local'
   image_tag: local
   # Shared Docker configuration for services using Docker backends.
   docker:
@@ -523,6 +523,8 @@ jobs:
       graceful_shutdown_timeout_seconds: 10
   # Interval in seconds for the job reconciler to run | default: 2
   reconcile_interval_seconds: 2
+  # Minimum seconds between reconciler housekeeping scans (unstarted-rerun recovery and delegation grant sweep). Set to 0 to run on every reconcile tick. | default: 30
+  housekeeping_interval_seconds: 30
   # Interval in seconds for the job scheduler to run | default: 5
   schedule_interval_seconds: 5
   # Default maximum number of jobs a single user may have admitted concurrently. | default: 50

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import tarfile
@@ -13,6 +14,7 @@ from pathlib import Path
 from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
 from nemo_builder_plugin.entities import ContainerImage, ImageRuntimeConfig, Provenance
 from nemo_builder_plugin.schema import BuildMount, FileSetSource, ImageSource, SubmitBuildResponse
@@ -25,7 +27,9 @@ from nemo_evals.agent_layers.runner import (
     relative_link,
     run_agent_layer_build,
 )
+from nemo_evals.agent_layers.runtime import RuntimeLayerRecords
 from nemo_evals.agent_layers.service import AgentLayerService, AgentNotLayerableError, agent_layer_key, newest_layer
+from nemo_evals.api.v2 import job_runtime as job_runtime_routes
 from nemo_evals.entities import TaskEntity
 from nemo_evals.harbor.remote.images import PreparedImage
 from nemo_evals.image_builds.planning import ImagePlanError
@@ -228,31 +232,33 @@ async def _requested(entity_store, store_task, name: str = "sort-task") -> tuple
 
 
 async def _run(
-    entity_store,
+    job_runtime,
     spec: AgentLayerBuildSpec,
     builder: _Builder,
     files: _Files,
     tmp_path: Path,
     installers: tuple[str, ...] = ("linux/amd64", "linux/arm64"),
+    *,
+    sleep=None,
 ):
+    """Run the layer as its Job does: its record read and written through the job-runtime routes."""
     return await run_agent_layer_build(
-        spec,
-        entities=entity_store,
+        RuntimeLayerRecords(job_runtime.client, spec),
         files=cast(AsyncFilesClient, files),
         builder=builder,
         installers=_installers(tmp_path, installers),
-        sleep=AsyncMock(),
+        sleep=sleep or AsyncMock(),
     )
 
 
 async def test_the_layer_builds_the_environment_with_the_agent_installed(
-    entity_store, store_task, monkeypatch, tmp_path
+    job_runtime, entity_store, store_task, monkeypatch, tmp_path
 ) -> None:
     _serve_archive(monkeypatch, {**_ENV, "instruction.md": b"Sort.\n"})
     spec, _ = await _requested(entity_store, store_task)
     builder, files = _Builder(), _Files()
 
-    layer = await _run(entity_store, spec, builder, files, tmp_path)
+    layer = await _run(job_runtime, spec, builder, files, tmp_path)
 
     assert layer.status == "ready" and layer.image is not None
     assert layer.image.image_ref is not None and layer.image.image_ref.endswith("@sha256:" + "d" * 64)
@@ -283,7 +289,7 @@ async def test_the_layer_builds_the_environment_with_the_agent_installed(
 
 
 async def test_a_prebuilt_images_layer_starts_from_the_digest_the_run_prepared(
-    entity_store, store_task, monkeypatch, tmp_path
+    job_runtime, entity_store, store_task, monkeypatch, tmp_path
 ) -> None:
     """The task names a tag; the layer starts from the image the run's images copied, wherever the tag points now."""
     config = {"agent": {"user": "agent"}, "environment": {"docker_image": "python:3.12"}}
@@ -296,7 +302,7 @@ async def test_a_prebuilt_images_layer_starts_from_the_digest_the_run_prepared(
     )
     builder, files = _Builder(), _Files()
 
-    await _run(entity_store, spec, builder, files, tmp_path)
+    await _run(job_runtime, spec, builder, files, tmp_path)
 
     ((name, _, _),) = builder.submits
     mounted = _context(files.uploads[(name, "mounts.tar.gz")])
@@ -331,7 +337,7 @@ def _mounted_python(builder: _Builder, files: _Files) -> str:
 
 
 async def test_an_amd64_only_images_layer_is_built_for_amd64_on_an_arm64_node(
-    entity_store, store_task, monkeypatch, tmp_path
+    job_runtime, entity_store, store_task, monkeypatch, tmp_path
 ) -> None:
     """The run's images copied the image for its only platform: the layer, and the installer run in it, match it.
 
@@ -343,7 +349,7 @@ async def test_an_amd64_only_images_layer_is_built_for_amd64_on_an_arm64_node(
     # The registry lists no platforms, as when it can't be read.
     builder, files = _Builder(published=()), _Files()
 
-    layer = await _run(entity_store, spec, builder, files, tmp_path)
+    layer = await _run(job_runtime, spec, builder, files, tmp_path)
 
     assert layer.platform == "linux/amd64"
     assert layer.status == "ready" and layer.image is not None and layer.image.platform == "linux/amd64"
@@ -352,14 +358,14 @@ async def test_an_amd64_only_images_layer_is_built_for_amd64_on_an_arm64_node(
 
 
 async def test_a_layer_recorded_without_its_images_platform_reads_it_from_the_registry(
-    entity_store, store_task, monkeypatch, tmp_path
+    job_runtime, entity_store, store_task, monkeypatch, tmp_path
 ) -> None:
     """A layer an earlier version requested carries no platform: its image's only published platform stands in."""
     monkeypatch.setattr("nemo_evals.agent_layers.runner.machine", lambda: "aarch64")
     spec = await _prebuilt(entity_store, store_task, monkeypatch)
     builder, files = _Builder(published=("linux/amd64",)), _Files()
 
-    layer = await _run(entity_store, spec, builder, files, tmp_path)
+    layer = await _run(job_runtime, spec, builder, files, tmp_path)
 
     assert layer.platform is None
     assert layer.status == "ready" and layer.image is not None and layer.image.platform == "linux/amd64"
@@ -368,13 +374,13 @@ async def test_a_layer_recorded_without_its_images_platform_reads_it_from_the_re
 
 
 async def test_a_multi_platform_images_layer_is_built_for_the_default_with_the_nodes_installer(
-    entity_store, store_task, monkeypatch, tmp_path
+    job_runtime, entity_store, store_task, monkeypatch, tmp_path
 ) -> None:
     monkeypatch.setattr("nemo_evals.agent_layers.runner.machine", lambda: "aarch64")
     spec = await _prebuilt(entity_store, store_task, monkeypatch)
     builder, files = _Builder(published=("linux/amd64", "linux/arm64")), _Files()
 
-    layer = await _run(entity_store, spec, builder, files, tmp_path)
+    layer = await _run(job_runtime, spec, builder, files, tmp_path)
 
     assert layer.status == "ready" and layer.image is not None and layer.image.platform is None
     assert builder.platforms == [None]
@@ -382,25 +388,25 @@ async def test_a_multi_platform_images_layer_is_built_for_the_default_with_the_n
 
 
 async def test_a_layer_of_a_task_pinned_to_a_platform_installs_with_that_platforms_installer(
-    entity_store, store_task, monkeypatch, tmp_path
+    job_runtime, entity_store, store_task, monkeypatch, tmp_path
 ) -> None:
     _serve_archive(monkeypatch, {**_ENV, "environment/Dockerfile": b"FROM --platform=linux/arm64 ubuntu:24.04\n"})
     spec, _ = await _requested(entity_store, store_task)
     builder, files = _Builder(), _Files()
 
-    layer = await _run(entity_store, spec, builder, files, tmp_path)
+    layer = await _run(job_runtime, spec, builder, files, tmp_path)
 
     assert layer.status == "ready" and builder.platforms == ["linux/arm64"]
     assert "linux-aarch64-gnu" in _mounted_python(builder, files)
 
 
 async def test_a_layer_for_a_platform_without_an_installer_fails_before_it_builds(
-    entity_store, store_task, monkeypatch, tmp_path
+    job_runtime, entity_store, store_task, monkeypatch, tmp_path
 ) -> None:
     spec = await _prebuilt(entity_store, store_task, monkeypatch)
     builder, files = _Builder(published=("linux/arm64",)), _Files()
 
-    layer = await _run(entity_store, spec, builder, files, tmp_path, installers=("linux/amd64",))
+    layer = await _run(job_runtime, spec, builder, files, tmp_path, installers=("linux/amd64",))
 
     assert layer.status == "failed"
     assert layer.error == (
@@ -410,7 +416,7 @@ async def test_a_layer_for_a_platform_without_an_installer_fails_before_it_build
 
 
 async def test_a_task_without_an_agent_user_installs_as_its_images_user(
-    entity_store, store_task, monkeypatch, tmp_path
+    job_runtime, entity_store, store_task, monkeypatch, tmp_path
 ) -> None:
     """A prebuilt image that runs as `node`: the trial runs as node, so the install does, and the layer stays node."""
     config = {"environment": {"docker_image": "node:22"}}
@@ -424,7 +430,7 @@ async def test_a_task_without_an_agent_user_installs_as_its_images_user(
     )
     builder, files = _Builder(), _Files()
 
-    await _run(entity_store, spec, builder, files, tmp_path)
+    await _run(job_runtime, spec, builder, files, tmp_path)
 
     ((name, _, _),) = builder.submits
     mounted = _context(files.uploads[(name, "mounts.tar.gz")])
@@ -482,27 +488,27 @@ async def test_a_layer_on_another_environment_digest_isnt_reused(entity_store, s
 
 
 async def test_tasks_whose_environments_hold_the_same_files_share_one_build(
-    entity_store, store_task, monkeypatch, tmp_path
+    job_runtime, entity_store, store_task, monkeypatch, tmp_path
 ) -> None:
     builder, files = _Builder(), _Files()
     _serve_archive(monkeypatch, {**_ENV, "instruction.md": b"Sort.\n"})
     first, _ = await _requested(entity_store, store_task, "sort-a")
-    await _run(entity_store, first, builder, files, tmp_path)
+    await _run(job_runtime, first, builder, files, tmp_path)
     _serve_archive(monkeypatch, {**_ENV, "instruction.md": b"Reverse.\n"})
     second, _ = await _requested(entity_store, store_task, "sort-b")
 
-    layer = await _run(entity_store, second, builder, files, tmp_path)
+    layer = await _run(job_runtime, second, builder, files, tmp_path)
 
     assert layer.status == "ready"
     assert len(builder.submits) == 1
     assert files.upload_calls == 2  # the first task's context and mounts; the second task found the build
 
 
-async def test_a_compose_task_gets_no_layer(entity_store, store_task, monkeypatch, tmp_path) -> None:
+async def test_a_compose_task_gets_no_layer(job_runtime, entity_store, store_task, monkeypatch, tmp_path) -> None:
     _serve_archive(monkeypatch, {**_ENV, "environment/docker-compose.yaml": b"services:\n  main:\n    build: .\n"})
     spec, _ = await _requested(entity_store, store_task)
 
-    layer = await _run(entity_store, spec, _Builder(), _Files(), tmp_path)
+    layer = await _run(job_runtime, spec, _Builder(), _Files(), tmp_path)
 
     assert layer.status == "failed" and "compose" in (layer.error or "")
 
@@ -518,6 +524,30 @@ async def test_a_request_starts_the_layers_job_once(entity_store, store_task) ->
     assert first is not None and again is not None and first.id == again.id == "1"
     assert [request.name for request in jobs.created] == [first.job, first.job]  # the second confirms the same Job
     assert first.agent_key == agent_layer_key(_CODEX)
+
+
+async def test_the_layers_job_is_granted_its_record(entity_store, store_task) -> None:
+    """The grant names the record's immutable ID: a task deleted and stored again restarts at attempt 1."""
+    jobs = _Jobs()
+    digest = await store_task(config={})
+
+    layer = await _request(AgentLayerService(entity_store, jobs, _allow), "sort-task", digest)
+
+    assert layer is not None
+    head = await entity_store.get(TaskEntity, name="sort-task", workspace="default")
+    name = layer_entity_name(digest, layer.agent_key, 1)
+    stored = await entity_store.get(AgentLayerEntity, name=name, workspace="default", parent=head.id)
+    (request,) = jobs.created
+    assert request.service_attributes == {
+        "agent_layer_build": {
+            "workspace": "default",
+            "task": "sort-task",
+            "revision_digest": digest,
+            "agent_key": layer.agent_key,
+            "attempt": 1,
+            "record_id": stored.id,
+        }
+    }
 
 
 async def test_a_layer_whose_job_cant_be_started_is_failed_so_no_run_waits_for_it(entity_store, store_task) -> None:
@@ -584,18 +614,18 @@ async def test_a_layer_expires_after_its_runs_timeout_and_the_next_run_starts_an
 
 
 async def test_a_builder_build_older_than_the_layers_cutoff_is_rebuilt(
-    entity_store, store_task, monkeypatch, tmp_path
+    job_runtime, entity_store, store_task, monkeypatch, tmp_path
 ) -> None:
     _serve_archive(monkeypatch, {**_ENV, "instruction.md": b"Sort.\n"})
     spec, _ = await _requested(entity_store, store_task)
     builder, files = _Builder(), _Files()
-    await _run(entity_store, spec, builder, files, tmp_path)
+    await _run(job_runtime, spec, builder, files, tmp_path)
     ((name, _, _),) = builder.submits
     builder.rows[f"{name}-1"] = _ready(f"{name}-1", created_at=datetime.now(timezone.utc) - 2 * _TTL)
     await _make_ready(entity_store, spec.revision_digest)
     later, _ = await _requested_again(entity_store, spec, now=datetime.now(timezone.utc) + _TTL)
 
-    layer = await _run(entity_store, later, builder, files, tmp_path)
+    layer = await _run(job_runtime, later, builder, files, tmp_path)
 
     assert layer.status == "ready" and layer.image is not None and layer.image.builder_image == f"{name}-2"
     assert [submitted for submitted, _, _ in builder.submits] == [name, name]
@@ -620,7 +650,7 @@ async def test_an_agent_whose_setup_isnt_an_install_is_refused(entity_store, sto
 def test_the_job_fetches_the_installer_onto_storage_its_build_step_reads() -> None:
     spec = AgentLayerBuildSpec(workspace="default", task="t", revision_digest="e" * 64, agent_key="k", attempt=1)
 
-    request = agent_layer_build_job_request(spec, name="agent-layer-build-x-1")
+    request = agent_layer_build_job_request(spec, name="agent-layer-build-x-1", record_id="layer-1")
 
     assert request.platform_spec is not None
     fetch, build = request.platform_spec.steps
@@ -652,3 +682,132 @@ def test_the_layers_builder_name_covers_everything_the_layer_holds() -> None:
 def test_an_installer_link_outside_its_mount_is_refused() -> None:
     with pytest.raises(ValueError, match="links outside /opt/nhx-agent-installer"):
         relative_link("venv/bin/python", "/usr/bin/python3")
+
+
+# --- another writer: write-safety rules --------------------------------------------------------------------------
+
+
+class _PendingBuilder(_Builder):
+    """Builder whose builds are still pending when submitted, and ready on the next read."""
+
+    async def submit(self, **kwargs):
+        submitted = await super().submit(**kwargs)
+        pending = [image.model_copy(update={"status": "pending", "digest": None}) for image in submitted.images]
+        return SubmitBuildResponse(job=submitted.job, images=pending)
+
+
+async def test_a_layer_ended_by_another_writer_keeps_that_ending(
+    job_runtime, entity_store, store_task, monkeypatch, tmp_path, stored, another_writer
+) -> None:
+    _serve_archive(monkeypatch, {**_ENV, "instruction.md": b"Sort.\n"})
+    spec, _ = await _requested(entity_store, store_task)
+    ending = another_writer(spec, status="failed", error="agent-layer job ended without a result")
+
+    layer = await _run(job_runtime, spec, _PendingBuilder(), _Files(), tmp_path, sleep=ending)
+
+    # The last state the server stored for the Job: never `ready`, so the Job doesn't report `completed`.
+    assert layer.status == "running"
+    record = await stored(spec)
+    assert (record.status, record.error) == ("failed", "agent-layer job ended without a result")
+    assert job_runtime.puts == 2  # running, then the refused ready write; no failure write after it
+
+
+async def test_a_layer_worker_that_loses_the_race_stops_without_failing_the_layer(
+    job_runtime, entity_store, store_task, monkeypatch, tmp_path, stored, another_writer
+) -> None:
+    _serve_archive(monkeypatch, {**_ENV, "instruction.md": b"Sort.\n"})
+    spec, _ = await _requested(entity_store, store_task)
+    newer = another_writer(spec, then_raise=ValueError("Builder answered nonsense"), error="newer")
+
+    layer = await _run(job_runtime, spec, _PendingBuilder(), _Files(), tmp_path, sleep=newer)
+
+    assert layer.status == "running"
+    record = await stored(spec)
+    assert (record.status, record.error) == ("running", "newer")
+    assert job_runtime.puts == 2  # running, then the refused failure write
+
+
+async def test_a_layer_whose_revision_cant_be_read_is_failed_so_no_run_waits_for_it(
+    job_runtime, entity_store, store_task, tmp_path, stored, modify_revision
+) -> None:
+    spec, _ = await _requested(entity_store, store_task)
+    await modify_revision(spec.revision_digest)
+
+    layer = await _run(job_runtime, spec, _Builder(), _Files(), tmp_path)
+
+    assert layer.status == "failed"
+    assert (layer.error or "").startswith("agent-layer error: revision")
+    assert "does not match its recorded digest" in (layer.error or "")
+    assert (await stored(spec)).status == "failed"
+    assert job_runtime.puts == 1
+
+
+async def test_a_ready_write_whose_response_was_lost_keeps_the_layer_ready(
+    job_runtime, entity_store, store_task, monkeypatch, tmp_path, stored
+) -> None:
+    """The ready write commits but its response is lost: the Job sends it again and reports the stored ending."""
+    _serve_archive(monkeypatch, {**_ENV, "instruction.md": b"Sort.\n"})
+    spec, _ = await _requested(entity_store, store_task)
+    job_runtime.lost_responses = {2}
+
+    layer = await _run(job_runtime, spec, _Builder(), _Files(), tmp_path)
+
+    assert layer.status == "ready"
+    assert (await stored(spec)).status == "ready"
+    assert job_runtime.puts == 3  # running, the ready write whose response was lost, then the same write again
+
+
+async def test_a_layer_whose_revision_read_keeps_failing_is_failed_so_no_run_waits_for_it(
+    job_runtime, entity_store, store_task, tmp_path, stored, monkeypatch
+) -> None:
+    """Before, the Job exited on the route's 503 without writing, and the layer stayed pending for the runs' wait."""
+    spec, _ = await _requested(entity_store, store_task)
+
+    async def timed_out(*args, **kwargs):
+        raise httpx.ReadTimeout("Entity Store timed out")
+
+    monkeypatch.setattr(job_runtime_routes, "get_revision", timed_out)
+
+    layer = await _run(job_runtime, spec, _Builder(), _Files(), tmp_path)
+
+    assert (layer.status, layer.error) == ("failed", "agent-layer error: Entity Store timed out")
+    assert (await stored(spec)).status == "failed"
+    assert job_runtime.puts == 1
+
+
+async def test_a_layer_whose_revision_read_hangs_is_failed_so_no_run_waits_for_it(
+    job_runtime, entity_store, store_task, tmp_path, stored, monkeypatch
+) -> None:
+    """Before, the Job's request timed out first, it never had the layer to fail, and the layer stayed pending."""
+    spec, _ = await _requested(entity_store, store_task)
+
+    async def hangs(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(job_runtime_routes, "get_revision", hangs)
+    monkeypatch.setattr(job_runtime_routes, "LAYER_LOAD_SECONDS", 0.05)
+
+    layer = await _run(job_runtime, spec, _Builder(), _Files(), tmp_path)
+
+    assert (layer.status, layer.error) == (
+        "failed",
+        "agent-layer error: the task revision wasn't read within 0.05 s of the request",
+    )
+    assert (await stored(spec)).status == "failed"
+    assert job_runtime.puts == 1
+
+
+async def test_an_error_while_polling_fails_the_layer_the_worker_still_owns(
+    job_runtime, entity_store, store_task, monkeypatch, tmp_path, stored
+) -> None:
+    """Before, an error while polling left the layer running until the next run found its Job ended."""
+    _serve_archive(monkeypatch, {**_ENV, "instruction.md": b"Sort.\n"})
+    spec, _ = await _requested(entity_store, store_task)
+
+    async def broken(seconds: float) -> None:
+        raise ValueError("boom")
+
+    layer = await _run(job_runtime, spec, _PendingBuilder(), _Files(), tmp_path, sleep=broken)
+
+    assert (layer.status, layer.error) == ("failed", "agent-layer error: boom")
+    assert (await stored(spec)).status == "failed"

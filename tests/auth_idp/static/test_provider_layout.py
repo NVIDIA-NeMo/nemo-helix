@@ -137,7 +137,7 @@ def test_authentik_compose_requires_prepared_workload_identity_secret():
     assert blueprint_mount not in compose["services"]["authentik-server"]["volumes"]
     assert blueprint_mount not in compose["services"]["authentik-worker"]["volumes"]
     blueprint_init = compose["services"]["authentik-blueprint-init"]
-    assert blueprint_init["image"] == "ghcr.io/goauthentik/server:${AUTHENTIK_TAG:-2024.12}"
+    assert blueprint_init["image"] == "ghcr.io/goauthentik/server:${AUTHENTIK_TAG:-2026.5.4}"
     assert blueprint_init["environment"] == {
         **compose["x-authentik-env"],
         "NHX_OIDC_LOGIN_REDIRECT_URI": (

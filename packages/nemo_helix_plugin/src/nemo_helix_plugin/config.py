@@ -66,6 +66,7 @@ The Helm chart value ``platformConfig.my_plugin`` maps directly to this key.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -512,6 +513,34 @@ class Runtime(str, Enum):
         return cls.NONE
 
 
+PLACEHOLDER_IMAGE_REGISTRY = "my-registry"
+PLACEHOLDER_IMAGE_TAG = "local"
+IMAGE_DEFAULTS_FILE = Path(__file__).with_name("_image_defaults.json")
+
+
+def read_image_defaults(path: Path) -> dict[str, str]:
+    """Read the image registry and tag a released wheel was stamped with at build time.
+
+    The file is written into released wheels only, so source checkouts and development builds have none
+    and keep the placeholder defaults, which match the images built locally. An unreadable or malformed
+    file is logged and ignored, so it never blocks importing the config or setting the images explicitly.
+    """
+    try:
+        defaults = json.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        logger.warning("Ignoring unreadable image defaults at %s: %s", path, exc)
+        return {}
+    if not isinstance(defaults, dict) or not all(isinstance(value, str) for value in defaults.values()):
+        logger.warning("Ignoring malformed image defaults at %s: %r", path, defaults)
+        return {}
+    return defaults
+
+
+_IMAGE_DEFAULTS = read_image_defaults(IMAGE_DEFAULTS_FILE)
+
+
 class NemoHelixConfig(ServiceConfig):
     """Platform-wide configuration settings. It inherits from ServiceConfig and provides Platform-centric settings, which may
     be used by other microservices to interact with other Platform services.
@@ -663,12 +692,18 @@ class NemoHelixConfig(ServiceConfig):
         description="Key inside sandbox_api_key_secret that stores the OpenSandbox API key.",
     )
     image_registry: str = Field(
-        default="my-registry",
-        description="Docker registry for NeMo Helix images (e.g., 'nvcr.io/nvidia/nemo-helix').",
+        default=_IMAGE_DEFAULTS.get("image_registry", PLACEHOLDER_IMAGE_REGISTRY),
+        description=(
+            "Docker registry for NeMo Helix images (e.g., 'nvcr.io/nvidia/nemo-helix'). "
+            "Published wheels default to their release's registry; source checkouts default to 'my-registry'."
+        ),
     )
     image_tag: str = Field(
-        default="local",
-        description="Default tag for NeMo Helix images.",
+        default=_IMAGE_DEFAULTS.get("image_tag", PLACEHOLDER_IMAGE_TAG),
+        description=(
+            "Default tag for NeMo Helix images. Published wheels default to their release's tag; "
+            "source checkouts default to 'local'."
+        ),
     )
 
     docker: DockerConfig = Field(

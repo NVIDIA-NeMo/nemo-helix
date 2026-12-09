@@ -74,8 +74,8 @@ vi.mock('@studio/components/DatasetCreateModal', () => ({
   ),
 }));
 
-vi.mock('@studio/components/FilesetCreateModal', () => ({
-  FilesetCreateModal: vi.fn(({ open, purpose }: { open?: boolean; purpose?: string }) =>
+vi.mock('@studio/components/NewFilesetPanel', () => ({
+  NewFilesetPanel: vi.fn(({ open, purpose }: { open?: boolean; purpose?: string }) =>
     open ? (
       <div data-testid="fileset-create-modal">
         <span data-testid="fileset-modal-purpose">{purpose}</span>

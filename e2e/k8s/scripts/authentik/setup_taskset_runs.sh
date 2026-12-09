@@ -11,6 +11,7 @@
 #   2. with NHX_E2E_LOAD_IMAGES=1, load the step, builder and kaniko images from the local Docker into kind
 #   3. OpenSandbox, with sandboxes pulling task images from the builder's registry
 #   4. helm upgrade --reuse-values -f e2e/k8s/values/authentik-taskset-runs.yaml: evals, builder, controllers
+#   4b. the gateway's CA Secret in the build namespace, for the build steps' builder.stepConfig mount
 #   5. the node pulls from the in-cluster builder registry
 #   6. the gateway on https://127.0.0.1:18082, kept up
 #   7. nemo-setup becomes the platform admin and creates the builder's secrets in `system`; tokens last 3 h
@@ -85,6 +86,28 @@ log "helm upgrade with e2e/k8s/values/authentik-taskset-runs.yaml"
 helm -n "${NAMESPACE}" upgrade "${RELEASE}" contrib/auth/authentik/helm --reuse-values \
     -f e2e/k8s/values/authentik-taskset-runs.yaml \
     --set-file nemo-helix.builder.devRegistry.password="${password_file}" >/dev/null
+
+# 4b. The build steps trust the gateway's self-signed CA: step 4's values mount it (builder.stepConfig) from a copy of
+# the CA Secret in the build namespace, which this step makes. Then wait for the rollout the values started.
+log "copying the gateway CA into the build namespace"
+config="$(kubectl -n "${NAMESPACE}" get configmap nemo-helix-config -o jsonpath='{.data.config\.yaml}')"
+builds_namespace="$(uv run --frozen python -c '
+import sys, yaml
+profiles = [e for e in yaml.safe_load(sys.stdin)["jobs"]["executors"] if str(e.get("profile", "")).startswith("build-")]
+print(profiles[0]["config"]["namespace"] if profiles else "")
+' <<<"${config}")"
+[[ -n "${builds_namespace}" ]] || die "no build-* profiles in the platform config; is the builder enabled?"
+kubectl -n "${NAMESPACE}" get secret nemo-helix-envoy-tls -o json | python3 -c '
+import json, sys
+secret = json.load(sys.stdin)
+print(json.dumps({
+    "apiVersion": "v1",
+    "kind": "Secret",
+    "metadata": {"name": "nemo-helix-envoy-tls"},
+    "data": {key: secret["data"][key] for key in ("ca.crt", "ca-bundle.crt")},
+}))
+' | kubectl -n "${builds_namespace}" apply --server-side --force-conflicts --field-manager=authentik-e2e -f - >/dev/null
+# Server-side: client-side apply keeps a copy in an annotation, and the bundle's public roots overflow its 256 KiB.
 kubectl -n "${NAMESPACE}" rollout status deploy/nemo-helix-api --timeout=10m
 kubectl -n "${NAMESPACE}" rollout status deploy/nemo-helix-core-controller --timeout=5m
 

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { platformFetch } from '@nemo/sdk/src/utils/platformRequest';
+import { trimTrailingSlashes } from '@nemo/sdk/src/utils/url';
 import { BASE_URL, PLATFORM_BASE_URL } from '@studio/constants/environment';
 import {
   cleanAssistantArtifactText,
@@ -49,7 +50,7 @@ const assistantFetch = platformFetch;
 const getStudioBaseUrl = (): string | undefined => {
   if (typeof window === 'undefined') return undefined;
 
-  const normalizedBaseUrl = BASE_URL.replace(/\/+$/, '');
+  const normalizedBaseUrl = trimTrailingSlashes(BASE_URL);
   const basePath = normalizedBaseUrl && normalizedBaseUrl !== '/' ? normalizedBaseUrl : '';
   return `${window.location.origin}${basePath}`;
 };

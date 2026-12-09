@@ -19,9 +19,10 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 import pytest
+import sandboxed_gym.job_reaper as job_reaper
 import sandboxed_gym.orchestrator as orchestrator_module
 from sandboxed_gym.config import JOB_ID_METADATA_KEY
-from sandboxed_gym.job_reaper import reap_job_sandboxes
+from sandboxed_gym.job_reaper import create_in_flight, reap_job_sandboxes
 from sandboxed_gym.orchestrator import (
     _INSTALLED,
     _TERMINATION_SHUTDOWNS,
@@ -40,6 +41,8 @@ def restore_process_state(monkeypatch: pytest.MonkeyPatch):
     registered: list[Callable[..., object]] = []
     installed = set(_INSTALLED)
     prior_shutdowns = list(_TERMINATION_SHUTDOWNS)
+    refused = set(job_reaper._REFUSED_JOBS)
+    in_flight = dict(job_reaper._CREATES_IN_FLIGHT)
     _TERMINATION_SHUTDOWNS.clear()
 
     # Record the hooks instead of registering them, so the test process never runs them at exit.
@@ -53,6 +56,10 @@ def restore_process_state(monkeypatch: pytest.MonkeyPatch):
         _INSTALLED.update(installed)
         _TERMINATION_SHUTDOWNS.clear()
         _TERMINATION_SHUTDOWNS.extend(prior_shutdowns)
+        job_reaper._REFUSED_JOBS.clear()
+        job_reaper._REFUSED_JOBS.update(refused)
+        job_reaper._CREATES_IN_FLIGHT.clear()
+        job_reaper._CREATES_IN_FLIGHT.update(in_flight)
 
 
 class _Driver:
@@ -237,3 +244,189 @@ def test_exit_and_cancel_both_reap(monkeypatch: pytest.MonkeyPatch, restore_proc
     handler(signal.SIGTERM, None)
 
     assert calls == ["rl-1", "rl-1", "kill:15"]
+
+
+class _ServerStillCreating:
+    """A create whose sandbox the server makes only after the reap has started looking."""
+
+    def __init__(self, *, appears_on_call: int, sandbox_id: str = "gym-host-late") -> None:
+        self.calls = 0
+        self._appears_on_call = appears_on_call
+        self._sandbox_id = sandbox_id
+
+    async def __call__(self) -> tuple[str, ...]:
+        self.calls += 1
+        return (self._sandbox_id,) if self.calls == self._appears_on_call else ()
+
+
+@pytest.fixture
+def fake_job_sweep(monkeypatch: pytest.MonkeyPatch) -> _FakeHostProvider:
+    provider = _FakeHostProvider()
+    monkeypatch.setattr("sandboxed_gym.job_reaper.get_host_provider", lambda name, options=None: provider)
+    monkeypatch.setattr("sandboxed_gym.job_reaper.SETTLE_POLL_S", 0.01)
+    return provider
+
+
+def test_reap_destroys_a_sandbox_the_server_makes_after_the_sweep(fake_job_sweep: _FakeHostProvider) -> None:
+    """A cancel can land while the create request is open and before OpenSandbox has made the BatchSandbox.
+
+    The server makes it anyway, after the job's sweep found nothing, and it then runs until its TTL.
+    """
+    rollback = _ServerStillCreating(appears_on_call=3)
+
+    with create_in_flight("eval-1", "attempt-1", rollback):
+        removed = reap_job_sandboxes("eval-1", host_provider="opensandbox")
+
+    assert removed == ("gym-host-late", "gym-host-1")
+    assert rollback.calls == 3
+    assert fake_job_sweep.destroyed == ["eval-1"]
+
+
+def test_reap_leaves_another_jobs_create_alone(fake_job_sweep: _FakeHostProvider) -> None:
+    rollback = _ServerStillCreating(appears_on_call=1)
+
+    with create_in_flight("eval-2", "attempt-1", rollback), create_in_flight(None, "attempt-2", rollback):
+        reap_job_sandboxes("eval-1", host_provider="opensandbox")
+
+    assert rollback.calls == 0
+
+
+def test_reap_stops_waiting_for_a_create_that_returned(fake_job_sweep: _FakeHostProvider) -> None:
+    """A create that returned has a sandbox the job's sweep can name, so the reap stops polling for it."""
+    rollback = _ServerStillCreating(appears_on_call=0)
+
+    async def _returns_during_the_reap() -> tuple[str, ...]:
+        context.__exit__(None, None, None)
+        return await rollback()
+
+    context = create_in_flight("eval-1", "attempt-1", _returns_during_the_reap)
+    context.__enter__()
+
+    assert reap_job_sandboxes("eval-1", host_provider="opensandbox", timeout_s=5) == ("gym-host-1",)
+    assert rollback.calls == 1
+
+
+def test_reap_still_sweeps_the_job_when_a_create_never_materializes(
+    fake_job_sweep: _FakeHostProvider, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Waiting on a create must not use up the time the job's own sweep needs."""
+    rollback = _ServerStillCreating(appears_on_call=0)
+
+    with caplog.at_level("WARNING"), create_in_flight("eval-1", "attempt-1", rollback):
+        removed = reap_job_sandboxes("eval-1", host_provider="opensandbox", timeout_s=0.2)
+
+    assert removed == ("gym-host-1",)
+    assert rollback.calls > 1
+    assert "still in flight" in caplog.text
+
+
+def test_reap_keeps_polling_a_create_whose_rollback_failed(fake_job_sweep: _FakeHostProvider) -> None:
+    calls = 0
+
+    async def _flaky() -> tuple[str, ...]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("opensandbox hiccup")
+        return ("gym-host-late",)
+
+    with create_in_flight("eval-1", "attempt-1", _flaky):
+        removed = reap_job_sandboxes("eval-1", host_provider="opensandbox")
+
+    assert removed == ("gym-host-late", "gym-host-1")
+
+
+def test_a_terminating_job_refuses_new_creates(restore_process_state) -> None:
+    """A create that registered after the reap read the registry would send its request unseen and outlive the job."""
+    rollback = _ServerStillCreating(appears_on_call=1)
+    job_reaper.refuse_creates("eval-1")
+
+    with pytest.raises(RuntimeError, match="eval-1"), create_in_flight("eval-1", "attempt-1", rollback):
+        pass
+
+    assert job_reaper._CREATES_IN_FLIGHT == {}
+    with create_in_flight("eval-2", "attempt-2", rollback):
+        assert "attempt-2" in job_reaper._CREATES_IN_FLIGHT
+
+
+def test_the_termination_hook_refuses_creates_before_it_reaps(
+    monkeypatch: pytest.MonkeyPatch, restore_process_state
+) -> None:
+    refused_during_reap: list[bool] = []
+
+    def _reap(job_id: str, **kwargs: object) -> tuple[str, ...]:
+        refused_during_reap.append(job_id in job_reaper._REFUSED_JOBS)
+        return ()
+
+    monkeypatch.setattr("sandboxed_gym.job_reaper.reap_job_sandboxes", _reap)
+    install_job_sandbox_reaper("eval-1", host_provider="opensandbox")
+
+    for hook in restore_process_state:
+        hook()
+
+    assert refused_during_reap == [True]
+
+
+def test_a_create_that_fails_while_its_job_is_torn_down_is_still_reaped(fake_job_sweep: _FakeHostProvider) -> None:
+    """A client-side create failure, such as a request timeout, does not stop the server making the sandbox."""
+    rollback = _ServerStillCreating(appears_on_call=2)
+    context = create_in_flight("eval-1", "attempt-1", rollback)
+    context.__enter__()
+    job_reaper.refuse_creates("eval-1")
+    failure = TimeoutError("create request timed out")
+
+    assert context.__exit__(TimeoutError, failure, None) is False
+
+    assert reap_job_sandboxes("eval-1", host_provider="opensandbox") == ("gym-host-late", "gym-host-1")
+
+
+def test_a_failed_create_of_a_live_job_leaves_the_registry() -> None:
+    with pytest.raises(TimeoutError), create_in_flight("eval-1", "attempt-1", _ServerStillCreating(appears_on_call=1)):
+        raise TimeoutError("create request timed out")
+
+    assert job_reaper._CREATES_IN_FLIGHT == {}
+
+
+def test_a_short_budget_still_leaves_the_sweep_its_share(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Waiting between polls must not run past the in-flight deadline into the time the sweep needs."""
+
+    class _SlowSweep(_FakeHostProvider):
+        async def destroy_job_sandboxes(self, job_id: str) -> tuple[str, ...]:
+            await asyncio.sleep(0.1)
+            return await super().destroy_job_sandboxes(job_id)
+
+    provider = _SlowSweep()
+    monkeypatch.setattr("sandboxed_gym.job_reaper.get_host_provider", lambda name, options=None: provider)
+
+    with create_in_flight("eval-1", "attempt-1", _ServerStillCreating(appears_on_call=0)):
+        removed = reap_job_sandboxes("eval-1", host_provider="opensandbox", timeout_s=0.4)
+
+    assert removed == ("gym-host-1",)
+
+
+def test_a_hung_rollback_does_not_starve_another_create(fake_job_sweep: _FakeHostProvider) -> None:
+    async def _hangs() -> tuple[str, ...]:
+        await asyncio.sleep(60)
+        return ()
+
+    with (
+        create_in_flight("eval-1", "attempt-hung", _hangs),
+        create_in_flight("eval-1", "attempt-late", _ServerStillCreating(appears_on_call=1)),
+    ):
+        removed = reap_job_sandboxes("eval-1", host_provider="opensandbox", timeout_s=1)
+
+    assert removed == ("gym-host-late", "gym-host-1")
+
+
+def test_a_hung_rollback_does_not_stop_another_create_being_polled_again(fake_job_sweep: _FakeHostProvider) -> None:
+    async def _hangs() -> tuple[str, ...]:
+        await asyncio.sleep(60)
+        return ()
+
+    with (
+        create_in_flight("eval-1", "attempt-hung", _hangs),
+        create_in_flight("eval-1", "attempt-late", _ServerStillCreating(appears_on_call=3)),
+    ):
+        removed = reap_job_sandboxes("eval-1", host_provider="opensandbox", timeout_s=1)
+
+    assert removed == ("gym-host-late", "gym-host-1")

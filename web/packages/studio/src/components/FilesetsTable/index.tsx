@@ -10,11 +10,11 @@ import { FilesetPurpose } from '@nemo/sdk/generated/platform/schema/FilesetPurpo
 import { Button } from '@nvidia/foundations-react-core';
 import { DatasetCreateModal } from '@studio/components/DatasetCreateModal';
 import { DatasetCreateModalMode } from '@studio/components/DatasetCreateModal/constants';
-import { FilesetCreateModal } from '@studio/components/FilesetCreateModal';
 import { makeFilesetsTableColumns } from '@studio/components/FilesetsTable/columns';
 import type { FilesetsTableProps } from '@studio/components/FilesetsTable/types';
 import { useFilesetsTable } from '@studio/components/FilesetsTable/useFilesetsTable';
 import { Loading } from '@studio/components/Layouts/Loading';
+import { NewFilesetPanel } from '@studio/components/NewFilesetPanel';
 import { getDeleteFilesetsDescription } from '@studio/constants/filesets';
 import { DatasetBulkDeleteModal } from '@studio/routes/FilesetListRoute/DatasetBulkDeleteModal';
 import { useBoolean } from '@studio/util/hooks/useBoolean';
@@ -39,7 +39,6 @@ export const FilesetsTable: FC<FilesetsTableProps> = ({
   attributes,
 }) => {
   const {
-    workspace,
     hasSearchOrFilters,
     dataViewState,
     modalDataset,
@@ -180,14 +179,11 @@ export const FilesetsTable: FC<FilesetsTableProps> = ({
         />
       )}
 
-      {createModalOpen && (
-        <FilesetCreateModal
-          open={createModalOpen}
-          onClose={closeCreateModal}
-          workspace={workspace}
-          purpose={FilesetPurpose.model}
-        />
-      )}
+      <NewFilesetPanel
+        open={createModalOpen}
+        onClose={closeCreateModal}
+        purpose={FilesetPurpose.model}
+      />
     </>
   );
 

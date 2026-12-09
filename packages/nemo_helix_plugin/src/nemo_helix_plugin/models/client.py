@@ -34,10 +34,9 @@ import asyncio
 import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 import httpx
-import openai
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nemo_helix_plugin.client.errors import NemoHTTPError, NemoTransportError, NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.client.method import method
@@ -58,6 +57,10 @@ from nemo_helix_plugin.models.refs import (
 )
 from nemo_helix_plugin.models.types import ModelDeployment, ModelEntity, ModelProvider
 from nemo_helix_plugin.virtual_models.client import AsyncVirtualModelsClient, VirtualModelsClient
+
+if TYPE_CHECKING:
+    # openai costs ~0.4 s to import and most importers never build an OpenAI client.
+    import openai
 
 _INFERENCE_GATEWAY_PREFIX = "/apis/inference-gateway/v2/workspaces"
 
@@ -377,6 +380,8 @@ class ModelsClient(_ModelsMethods, _ModelsUrlMixin, NemoClient):
         token provider, resolved per request so refreshing tokens stay current.
         """
         auth = self._auth
+        import openai
+
         return openai.OpenAI(
             base_url=self.get_openai_route_base_url(workspace=workspace),
             api_key=auth.get_access_token if auth is not None else _UNUSED_OPENAI_API_KEY,
@@ -609,6 +614,8 @@ class AsyncModelsClient(_ModelsMethods, _ModelsUrlMixin, AsyncNemoClient):
 
             async def api_key() -> str:
                 return await token_provider.get_access_token_async()
+
+        import openai
 
         return openai.AsyncOpenAI(
             base_url=self.get_openai_route_base_url(workspace=workspace),

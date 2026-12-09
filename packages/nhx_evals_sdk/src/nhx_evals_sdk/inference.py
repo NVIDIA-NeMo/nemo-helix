@@ -27,6 +27,15 @@ from nhx_evals_sdk.values.params import InferenceParams
 # We use a context variable to store the requests log for the current request.
 requests_log_var = ContextVar("requests_log")
 
+#: Carries why a logged call failed. A failed call's entry has no response.
+REQUEST_ERROR_KEY = "error"
+
+
+def failed_request_log(request: object, error: BaseException) -> dict[str, Any]:
+    """The request-log entry for a call that failed: what was asked, and why it got no response."""
+    return {"request": request, "response": None, REQUEST_ERROR_KEY: f"{type(error).__name__}: {error}"}
+
+
 # We use a context variable for the name of the logger to use
 logger_var = ContextVar("logger_name")
 
@@ -373,18 +382,22 @@ async def make_inference_request(
         fn = inference_client.chat.completions.create if "messages" in request else inference_client.completions.create
         # ty cannot bind `fn`'s ParamSpec because `fn` is selected at runtime
         # (chat vs text completions), so the spread body cannot be validated here.
-        completion = await run_with_resilience(
-            endpoint_key,
-            fn,  # ty: ignore[invalid-argument-type]
-            max_attempts=max_attempts,
-            **request_body,  # ty: ignore[invalid-argument-type]
-        )
-        if not isinstance(completion, (ChatCompletion, Completion)):
-            # A request with ``stream`` set gets a stream back, which this function can't log or return.
-            await completion.close()
-            raise StreamingNotSupportedError(
-                f"streaming is not supported here; the server returned a {type(completion).__name__}"
+        try:
+            completion = await run_with_resilience(
+                endpoint_key,
+                fn,  # ty: ignore[invalid-argument-type]
+                max_attempts=max_attempts,
+                **request_body,  # ty: ignore[invalid-argument-type]
             )
+            if not isinstance(completion, (ChatCompletion, Completion)):
+                # A request with ``stream`` set gets a stream back, which this function can't log or return.
+                await completion.close()
+                raise StreamingNotSupportedError(
+                    f"streaming is not supported here; the server returned a {type(completion).__name__}"
+                )
+        except Exception as error:
+            requests_log.append(failed_request_log(redact_request_for_logging(request_body), error))
+            raise
         logged_request_body = redact_request_for_logging(request_body)
         requests_log.append({"request": logged_request_body, "response": completion.model_dump()})
         return completion.model_dump()

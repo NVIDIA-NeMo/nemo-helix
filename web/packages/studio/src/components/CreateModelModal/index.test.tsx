@@ -7,7 +7,7 @@ import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { server } from '@studio/mocks/node';
 import { getWorkspaceBaseModelsRoute } from '@studio/routes/utils';
 import { renderRoute, screen } from '@studio/tests/util/render';
-import { waitFor, within } from '@testing-library/react';
+import { waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 
@@ -120,8 +120,8 @@ describe('CreateModelModal', () => {
     ).toBeInTheDocument();
   });
 
-  it('creates a model fileset in place and selects it', async () => {
-    const created = { ...fileset, name: 'new-weights' };
+  it('creates a model fileset in the panel, then a model that uses it', async () => {
+    const created = { ...fileset, name: 'qwen2.5-0.5b-instruct' };
     let filesetBody: Record<string, unknown> | undefined;
     server.use(
       http.post(FILESETS_URL, async ({ request }) => {
@@ -131,22 +131,22 @@ describe('CreateModelModal', () => {
       http.get(`${FILESETS_URL}/:name`, () => HttpResponse.json(created))
     );
     const user = userEvent.setup();
-    renderModal('new-weights');
+    renderModal(created.name);
 
     await user.click(screen.getByRole('combobox', { name: 'Model fileset (optional)' }));
-    await user.click(await screen.findByRole('option', { name: /new model fileset/i }));
-    const filesetDialog = await screen.findByRole('dialog', { name: 'Create Model Fileset' });
-    await user.type(within(filesetDialog).getByRole('textbox', { name: /^name$/i }), 'new-weights');
-    await user.click(within(filesetDialog).getByRole('button', { name: 'Create Model Fileset' }));
+    await user.click(await screen.findByRole('option', { name: 'New model fileset' }));
+    await user.click(await screen.findByRole('textbox', { name: 'HuggingFace URL' }));
+    await user.paste('https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct');
+    await user.click(await screen.findByRole('button', { name: 'Create Model Fileset' }));
 
     await waitFor(() =>
-      expect(screen.getByRole('textbox', { name: 'Name' })).toHaveValue('new-weights')
+      expect(screen.getByRole('textbox', { name: 'Name' })).toHaveValue(created.name)
     );
-    expect(filesetBody).toMatchObject({ name: 'new-weights', purpose: 'model' });
+    expect(filesetBody).toMatchObject({ name: created.name, purpose: 'model' });
     await user.click(screen.getByRole('button', { name: 'Create Model' }));
 
     expect(await screen.findByText('model page')).toBeInTheDocument();
-    expect(createBodies).toEqual([{ name: 'new-weights', fileset: `${WS}/new-weights` }]);
+    expect(createBodies).toEqual([{ name: created.name, fileset: `${WS}/${created.name}` }]);
   });
 
   it('keeps a name the user typed when a fileset is picked', async () => {

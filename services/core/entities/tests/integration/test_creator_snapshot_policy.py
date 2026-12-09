@@ -3,21 +3,35 @@
 
 """Creator snapshot policy through Entity Store's request dependencies."""
 
+import asyncio
 import json
 from contextlib import AsyncExitStack
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from typing import AsyncIterator
 
 import pytest
 import pytest_asyncio
+import time_machine
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI, Request
-from httpx import ASGITransport, AsyncClient
+from httpx import ASGITransport, AsyncClient, MockTransport
+from httpx import Request as HttpRequest
+from httpx import Response as HttpResponse
+from nemo_helix_plugin.auth import ServiceAttributes
+from nemo_helix_plugin.client.auth import StaticToken
+from nemo_helix_plugin.client.client import AsyncNemoClient
+from nemo_helix_plugin.entities.client import AsyncEntitiesClient
+from nemo_helix_plugin.entities.types import EntityUpdate
 from nhx.common.auth.client import AuthClient
 from nhx.common.auth.dependencies import auth_client_context
 from nhx.common.auth.middleware import AuthorizationMiddleware
-from nhx.common.auth.models import Principal
+from nhx.common.auth.models import AuthContext, Principal
+from nhx.common.auth.workload_tokens import resolve_workload_access_token
 from nhx.common.config import AuthConfig
+from nhx.common.config.base import OIDCConfig, OIDCWorkloadConfig, TokenSigningConfig
 from nhx.core.entities.api.server import app
 from nhx.core.entities.app.repository import (
     SQLAlchemyEntityRepository,
@@ -25,6 +39,7 @@ from nhx.core.entities.app.repository import (
     get_async_session_maker,
 )
 from nhx.core.entities.service import EntitiesService
+from nhx.core.jobs.controllers.backends import subprocess_runtime
 from nhx.platform_runner import server
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.middleware.base import RequestResponseEndpoint
@@ -218,3 +233,80 @@ async def test_platform_auth_middleware_applies_entity_field_policy(
     assert user_read.status_code == direct_read.status_code == 200
     assert "_auth_context" not in user_read.json()["data"]
     assert direct_read.json()["data"]["_auth_context"] == {"groups": ["team-a"]}
+
+
+async def test_rotated_subprocess_token_preserves_stored_auth_context(
+    policy_store: SQLAlchemyEntityRepository, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    key_path = tmp_path / "workload-signing.pem"
+    key = await asyncio.to_thread(rsa.generate_private_key, public_exponent=65537, key_size=2048)
+    await asyncio.to_thread(
+        key_path.write_bytes,
+        key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()),
+    )
+    auth_config = AuthConfig(
+        enabled=True,
+        policy_decision_point_base_url="http://127.0.0.1",
+        oidc=OIDCConfig(enabled=True, audience="nemo-helix", workload=OIDCWorkloadConfig(client_id="tasks")),
+        token_signing=TokenSigningConfig(issuer="https://auth.example.test", private_key_file=str(key_path)),
+    )
+    monkeypatch.setattr(subprocess_runtime, "get_auth_config", lambda: auth_config)
+    monkeypatch.setattr("nhx.common.auth.middleware.get_auth_config", lambda: auth_config)
+
+    submitter = Principal(id="user@example.com")
+    grant: ServiceAttributes = {"evals": {"task_image_build": {"task": "quick", "attempt": 1, "record_id": "build-1"}}}
+    context = AuthContext.from_principal(Principal(id="service:evals", on_behalf_of=submitter.id))
+    context.service_attributes = grant
+    stored_context = context.model_dump(mode="json")
+    entity = await policy_store.create_entity(
+        workspace="policy-one",
+        entity_type="model",
+        name="protected",
+        data={"value": 1, "_auth_context": stored_context},
+    )
+
+    env = submitter.get_env_var()
+    token_path = tmp_path / "task-token"
+    with time_machine.travel(datetime.now(timezone.utc), tick=False) as clock:
+        assert clock is not None
+        await asyncio.to_thread(
+            subprocess_runtime.inject_subprocess_task_auth, env, token_path, grant, task_id="task-1"
+        )
+        initial_token = await asyncio.to_thread(token_path.read_text, encoding="utf-8")
+        clock.shift(timedelta(seconds=1))
+        assert await asyncio.to_thread(
+            subprocess_runtime.refresh_subprocess_task_auth, env, token_path, grant, task_id="task-1"
+        )
+        rotated_token = await asyncio.to_thread(token_path.read_text, encoding="utf-8")
+        assert rotated_token != initial_token
+        for token in (initial_token, rotated_token):
+            resolved = await resolve_workload_access_token(auth_config, token)
+            assert resolved is not None
+            assert resolved.principal.id == "nhx:jobs:runtime"
+            assert resolved.principal.on_behalf_of == submitter.id
+            assert resolved.claims.raw_claims["nhx_service_attributes"] == stored_context["service_attributes"]
+
+    def authorize_update(request: HttpRequest) -> HttpResponse:
+        request_input = json.loads(request.content)["input"]
+        assert request_input["principal_id"] == "nhx:jobs:runtime"
+        assert request_input["verified_workload_delegation"] is True
+        return HttpResponse(200, json={"result": {"allowed": True}})
+
+    async with AsyncClient(transport=MockTransport(authorize_update)) as pdp:
+        wrapper = FastAPI()
+        wrapper.add_middleware(AuthorizationMiddleware, service_name="entities", http_client=pdp)
+        wrapper.mount("/apis/entities", app)
+        base_url = "https://entities.example.test"
+        async with AsyncClient(transport=ASGITransport(app=wrapper), base_url=base_url) as http_client:
+            client = AsyncNemoClient(base_url=base_url, http_client=http_client, auth=StaticToken(rotated_token))
+            updated = await AsyncEntitiesClient.from_client(client).update_entity_by_name(
+                workspace=entity.workspace,
+                entity_type=entity.entity_type,
+                name=entity.name,
+                body=EntityUpdate(data={"value": 2, "_auth_context": {**stored_context, "service_attributes": {}}}),
+            )
+            assert updated.data().data == {"value": 2}
+
+    stored = await policy_store.get_entity_by_id(entity_id=entity.id)
+    assert stored is not None
+    assert stored.data == {"value": 2, "_auth_context": stored_context}

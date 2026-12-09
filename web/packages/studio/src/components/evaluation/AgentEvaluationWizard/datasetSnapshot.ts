@@ -5,6 +5,7 @@ import { isNotFoundError } from '@nemo/common/src/api/common/utils';
 import { parseFilesetLocation } from '@nemo/common/src/components/DatasetFileSelect/parseFilesetLocation';
 import { filesListFilesetFiles } from '@nemo/sdk/generated/platform/files';
 import type { EvaluationResponse } from '@nemo/sdk/generated/platform/schema';
+import { trimSlashes } from '@nemo/sdk/src/utils/url';
 
 export const DATASET_SNAPSHOT_KEY = 'dataset_snapshot';
 
@@ -39,7 +40,7 @@ const matchesGlob = (path: string[], pattern: string[]): boolean => {
   return path.length > 0 && segmentPattern(head).test(path[0]) && matchesGlob(path.slice(1), rest);
 };
 
-const pathParts = (path: string): string[] => path.replace(/^\/+|\/+$/g, '').split('/');
+const pathParts = (path: string): string[] => trimSlashes(path).split('/');
 
 const listDatasetFiles = async (
   workspace: string,

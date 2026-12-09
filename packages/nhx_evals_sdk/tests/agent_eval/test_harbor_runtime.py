@@ -587,6 +587,7 @@ async def test_errored_harbor_rewards_and_metric_owned_exclusions_are_independen
     _write_trial(job_dir, "t__b_runtime_reward", "t", reward=0.8, exception="RuntimeError")
     _write_trial(job_dir, "t__c_runtime_missing", "t", reward=None, exception="RuntimeError")
     _write_trial(job_dir, "t__d_timeout", "t", reward=0.6, exception="AgentTimeoutError")
+    _write_trial(job_dir, "t__e_timeout", "t", reward=None, exception="AgentTimeoutError")
     task = AgentEvalTask(
         id="t",
         intent="test",
@@ -608,7 +609,8 @@ async def test_errored_harbor_rewards_and_metric_owned_exclusions_are_independen
         ("t__a_success", AgentEvalTrialStatus.COMPLETED),
         ("t__b_runtime_reward", AgentEvalTrialStatus.PARTIAL),
         ("t__c_runtime_missing", AgentEvalTrialStatus.PARTIAL),
-        ("t__d_timeout", AgentEvalTrialStatus.PARTIAL),
+        ("t__d_timeout", AgentEvalTrialStatus.COMPLETED),
+        ("t__e_timeout", AgentEvalTrialStatus.COMPLETED),
     ]
     harbor_scores = [score for score in result.scores if score.metric_type == "harbor_reward"]
     assert [(score.trial_id, score.outputs[0].value) for score in harbor_scores] == [
@@ -616,21 +618,22 @@ async def test_errored_harbor_rewards_and_metric_owned_exclusions_are_independen
         ("t__b_runtime_reward", 0.8),
         ("t__c_runtime_missing", 0.0),
         ("t__d_timeout", 0.6),
+        ("t__e_timeout", 0.0),
     ]
     missing_reward_score = next(score for score in harbor_scores if score.trial_id == "t__c_runtime_missing")
     assert {"output": "reward", "reason": "absent"} in [
         diagnostic.details for diagnostic in missing_reward_score.diagnostics
     ]
-    assert result.summary.score("harbor_reward.reward").mean == pytest.approx(0.6)
+    assert result.summary.score("harbor_reward.reward").mean == pytest.approx(0.48)
     assert result.summary.metric_coverage["harbor_reward"]["format_ok"].model_dump() == {
-        "total": 4,
+        "total": 5,
         "scored": 1,
         "failed": 0,
-        "missing": 3,
+        "missing": 4,
     }
 
     quality_scores = [score for score in result.scores if score.metric_type == "error_aware_quality"]
-    assert [[output.value for output in score.outputs] for score in quality_scores] == [[1.0], [], [], [1.0]]
+    assert [[output.value for output in score.outputs] for score in quality_scores] == [[1.0], [], [], [1.0], [1.0]]
     assert [
         diagnostic.details
         for score in quality_scores
@@ -641,18 +644,18 @@ async def test_errored_harbor_rewards_and_metric_owned_exclusions_are_independen
         {"output": "quality", "reason": "excluded_error_type"},
     ]
     assert result.summary.metric_coverage["error_aware_quality"]["quality"].model_dump() == {
-        "total": 4,
-        "scored": 2,
+        "total": 5,
+        "scored": 3,
         "failed": 0,
         "missing": 2,
     }
     quality_view = result.summary.score("view.quality")
-    assert (quality_view.count, quality_view.nan_count, quality_view.mean) == (2, 2, 1.0)
+    assert (quality_view.count, quality_view.nan_count, quality_view.mean) == (3, 2, 1.0)
     assert result.summary.error_trial_ids == {
         "RuntimeError": ["t__b_runtime_reward", "t__c_runtime_missing"],
-        "AgentTimeoutError": ["t__d_timeout"],
+        "AgentTimeoutError": ["t__d_timeout", "t__e_timeout"],
     }
-    assert result.summary.trial_count == 4
+    assert result.summary.trial_count == 5
 
 
 def test_reward_with_no_matching_reward_key_is_partial_and_warns(tmp_path: Path, caplog) -> None:
@@ -2756,8 +2759,7 @@ def test_a_real_harbor_error_payload_reaches_the_summary_rollup(tmp_path: Path) 
     # exactly as written rather than inventing an offset.
     occurred_at = trial.error.occurred_at
     assert occurred_at is not None and occurred_at.tzinfo is None
-    # Errored, but still scored -- FAILED would exclude it from scoring entirely.
-    assert trial.status is AgentEvalTrialStatus.PARTIAL
+    assert trial.status is AgentEvalTrialStatus.COMPLETED
     assert trial.metadata["reward"] == 0.0
     assert "exception_info" not in trial.metadata
 

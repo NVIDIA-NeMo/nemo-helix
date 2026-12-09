@@ -194,34 +194,40 @@ describe('AgentDetailRoute', () => {
     await waitFor(() => expect(requests).toBe(2));
   });
 
-  it("offers this agent's built image to a deployment when asked for it", async () => {
+  it("offers this agent's last built image when deploying a container, without defaulting to it", async () => {
     mockPreviouslyPackagedAgent();
-    renderDetail();
-    const user = userEvent.setup();
-
-    await user.click(await screen.findByRole('tab', { name: 'Deployment' }));
-    // The tag lives in the packaging modal now; the trigger is what reports it is ready.
-    await screen.findByText('Image ready');
-    await user.click(screen.getByRole('button', { name: /Manage image/ }));
-    const dialog = await screen.findByRole('dialog');
-    await user.click(within(dialog).getByRole('button', { name: /^Deploy$/ }));
-
-    expect(await screen.findByRole('textbox', { name: 'Container Image' })).toHaveValue(
-      BUILT_IMAGE
+    let body: unknown;
+    server.use(
+      http.post('*/apis/agents/v2/workspaces/:workspace/deployments', async ({ request }) => {
+        body = await request.json();
+        return HttpResponse.json({ name: 'dep-1', workspace, status: 'pending' });
+      })
     );
-  });
-
-  it('does not make an image built earlier the silent default for a new deployment', async () => {
-    mockPreviouslyPackagedAgent();
     renderDetail();
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole('tab', { name: 'Deployment' }));
-    await screen.findByText('Image ready');
     await user.click(screen.getAllByRole('button', { name: /^Deploy$/ })[0]);
+    const dialog = await screen.findByRole('dialog', { name: 'Deploy Agent' });
+    await user.click(await within(dialog).findByRole('combobox', { name: 'Runtime' }));
+    await user.click(await screen.findByRole('option', { name: 'Docker' }));
 
-    await screen.findByRole('textbox', { name: /Deployment Name/ });
-    expect(screen.queryByRole('textbox', { name: 'Container Image' })).not.toBeInTheDocument();
+    const latest = await within(dialog).findByRole('radio', { name: /Use last built image/ });
+    expect(latest).not.toBeChecked();
+    expect(within(dialog).getByRole('radio', { name: /Build from this agent/ })).toBeChecked();
+    expect(within(dialog).getByText(new RegExp(BUILT_IMAGE))).toBeInTheDocument();
+
+    await user.click(latest);
+    await user.click(within(dialog).getByRole('button', { name: 'Deploy' }));
+
+    await waitFor(() =>
+      expect(body).toEqual({
+        agent: agentName,
+        name: expect.stringMatching(new RegExp(`^${agentName}-[0-9a-f]{8}$`)),
+        deployment_mode: 'docker',
+        image: BUILT_IMAGE,
+      })
+    );
   });
 
   it('opens the agent config as masked JSON from the settings button', async () => {

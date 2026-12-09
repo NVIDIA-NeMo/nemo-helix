@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { trimTrailingSlashes } from '@nemo/sdk/src/utils/url';
 import { BASE_URL } from '@studio/constants/environment';
 import {
   AssistantSessionNotFoundError,
@@ -23,7 +24,7 @@ vi.mock('@nemo/sdk/src/utils/platformRequest', () => ({
 }));
 
 const getExpectedStudioBaseUrl = (): string => {
-  const normalizedBaseUrl = BASE_URL.replace(/\/+$/, '');
+  const normalizedBaseUrl = trimTrailingSlashes(BASE_URL);
   const basePath = normalizedBaseUrl && normalizedBaseUrl !== '/' ? normalizedBaseUrl : '';
   return `${window.location.origin}${basePath}`;
 };

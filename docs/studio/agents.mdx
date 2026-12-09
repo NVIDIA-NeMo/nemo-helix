@@ -33,12 +33,23 @@ Select **Register Agent** to open **Register an agent with NeMo Helix**. The dia
 
 | Tab | What it does |
 | --- | ------------ |
-| Register with code upload | Choose or drop a folder containing `agent.yaml`, or select **Choose files instead** to pick individual files, then enter a **Name**. |
+| Register with code upload | Choose or drop a folder that contains the agent config, or select **Choose files instead** to pick individual files, including a single config file on its own. Then enter a **Name**. The config can have any filename ending in `.yaml` or `.yml`; see [Register from a single config file](#register-from-a-single-config-file). |
 | Register from Git | Enter a **Repository URL** and a **Name**. A GitHub repository (`github.com/owner/repo`, optionally with `@branch` and `#sub/directory`) takes an **Access token secret** when it is private. An SSH remote on another host (`git@host:org/repo.git` or `ssh://...`) takes an **SSH private key** secret; see [Register from an SSH remote](#register-from-an-ssh-remote). Studio reads the files on demand rather than copying them. |
 | Register from traces | Select an unregistered agent that appears in ingested traces, identified by the `agent.name` attribute. The agent is registered without a configuration, so it needs one before you can deploy or chat with it. |
 | Coding agent prompt | Shows a prompt to give a coding agent so it can connect your agent to NeMo Helix. |
 
 You can also start from the workspace **Dashboard**: in the **Quickstart** section's **Connect an Agent** panel, **Upload an Agent** opens this dialog on the code-upload tab and **Import from Git** opens it on the **Register from Git** tab.
+
+### Register from a single config file
+
+An agent whose configuration is self-contained, with no skills, prompts, or scripts beside it, can be registered from its config file alone:
+
+1. On the **Register with code upload** tab, select **Choose files instead**.
+2. Select the YAML config file. It can have any filename ending in `.yaml` or `.yml`, such as `support-agent.yaml`, as long as it sets `config_format: nemo-agents-spec-v1` and a `name`. Registration fails if the config has no `name`, even when you enter one in the form.
+3. Check the **Name**. Studio fills it in from the config's `name` field. If Studio shows a **Model** picker, check the model the agent will use; see [Default Model](/documentation/agents/register-agents#default-model).
+4. Select **Register**.
+
+When you upload a folder or several files, Studio uses `agent.yaml` as the config when one is at the top level; an `agent.yaml` in a subfolder doesn't count. If the top-level `agent.yaml` is invalid, Studio shows its error rather than falling back to another file. Without a top-level `agent.yaml`, Studio uses the one top-level YAML file that sets `config_format: nemo-agents-spec-v1`, and blocks registration if none of the top-level YAML files is an agent config, or if more than one is. Files upload under their own names. For the config format and how the other files are staged, see [Register Agents](/documentation/agents/register-agents).
 
 ### Register from a private GitHub repository
 
@@ -72,7 +83,7 @@ The agent details page has the following tabs:
 - **Chat** opens an interactive chat with a running deployment. Its side panel includes an **MCP Servers** section; see [Inspect MCP Servers](#inspect-mcp-servers).
 - **Evaluations** lists this agent's evaluations, including runs still in progress, and can group them by experiment. Start a new evaluation from this tab.
 - **Optimizations**, when enabled, lists optimization runs for the agent and lets you start a new one. See [Optimize an Agent](#optimize-an-agent).
-- **Insights**, when enabled, configures **Insights analysis** for this agent: whether to **Run periodic analysis**, and the **Default model** and **Fast model** the analysis uses. See [NeMo Studio Insights](/documentation/studio/insights).
+- **Insights**, when enabled, configures **Insights analysis** for this agent: whether to **Run periodic analysis**, and the **Default model** and **Fast model** the analysis uses. Select **Run analysis now** to analyze the agent's traces on demand. See [Run an Analysis from Studio](/documentation/studio/insights#run-an-analysis-from-studio).
 - **Details** shows a **Summary** of the agent (name, workspace, models, config format, and timestamps) and its stored configuration. Legacy NAT agents show their `workflow`, `llms`, and `functions` sections in **Workflow**, **Models**, and **Tools** panels. All other top-level fields, including every `nemo-agents-spec-v1` field such as the harness, models, instructions, skills, and MCP servers, are listed in a collapsed **Additional configuration** panel.
 
 ### Inspect MCP Servers

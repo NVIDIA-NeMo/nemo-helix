@@ -38,9 +38,8 @@ setting under `evals:` and verify it before accepting untrusted evaluation jobs.
 **Feature-flag overrides must be renamed, keeping their existing values.** Old names
 are no longer read. An old override disabling evaluations can therefore fall back
 to the new default, which enables evaluations. Update deployed platform and Helm
-configuration, environment files, and any custom Studio build or runtime markers.
-Restart Studio or rebuild custom assets as appropriate, then verify the intended
-evaluation routes are enabled or disabled.
+configuration and Studio environment files. Restart Studio, or rebuild it if you
+build your own, then verify the intended evaluation routes are enabled or disabled.
 </Warning>
 
 | Previous setting | New setting |
@@ -49,8 +48,6 @@ evaluation routes are enabled or disabled.
 | `studio.feature_flags.evaluator_benchmarks_enabled` | `studio.feature_flags.evals_benchmarks_enabled` |
 | `VITE_FF_EVALUATOR_ENABLED` | `VITE_FF_EVALS_ENABLED` |
 | `VITE_FF_EVALUATOR_BENCHMARKS_ENABLED` | `VITE_FF_EVALS_BENCHMARKS_ENABLED` |
-| `STUDIO_UI_VITE_FF_EVALUATOR_ENABLED` | `STUDIO_UI_VITE_FF_EVALS_ENABLED` |
-| `STUDIO_UI_VITE_FF_EVALUATOR_BENCHMARKS_ENABLED` | `STUDIO_UI_VITE_FF_EVALS_BENCHMARKS_ENABLED` |
 
 For example, these platform configuration overrides keep sandboxing enabled and
 the evaluation UI disabled:

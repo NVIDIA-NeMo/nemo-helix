@@ -280,6 +280,7 @@ runs:
           web-plugins-shared:
             - 'web/packages/common/**'
             - 'web/packages/sdk/**'
+            - 'web/packages/runtime-config/**'
             - 'web/package.json'
             - 'web/pnpm-lock.yaml'
             - 'web/pnpm-workspace.yaml'

@@ -3,7 +3,7 @@
 
 import logging
 from collections.abc import Callable
-from typing import Generic, Literal, TypeVar
+from typing import Generic, TypeVar
 
 from kubernetes import client
 from kubernetes.client import BatchV1Api, CoreV1Api, NetworkingV1Api
@@ -35,7 +35,6 @@ from nhx.core.jobs.app.providers import (
     ExecutionProviderT,
     GPUExecutionProvider,
 )
-from nhx.core.jobs.app.schemas import BaseExecutionProfile
 from nhx.core.jobs.controllers.backends.base import (
     JobBackend,
     JobUpdate,
@@ -46,7 +45,6 @@ from nhx.core.jobs.controllers.backends.base import (
 from nhx.core.jobs.controllers.backends.exceptions import SchedulingDeferred
 from nhx.core.jobs.controllers.backends.kubernetes.common import (
     UNSTARTED_PAUSE_MESSAGE,
-    BaseKubernetesExecutionProfileConfig,
     adopt_step_network_policy,
     aggregate_pod_statuses_for_job_step,
     build_event_field_selector,
@@ -73,6 +71,7 @@ from nhx.core.jobs.controllers.backends.kubernetes.common import (
     update_tasks_with_pause_outcome,
 )
 from nhx.core.jobs.controllers.backends.kubernetes.configmaps import StepConfigMapSweeper, adopt_step_configmap
+from nhx.core.jobs.controllers.backends.kubernetes.profiles import KubernetesJobExecutionProfileConfig
 from nhx.core.jobs.controllers.backends.kubernetes.workload_delegations import (
     KubernetesPodBoundWorkloadDelegationManager,
     KubernetesPodBoundWorkloadDelegationTarget,
@@ -80,35 +79,12 @@ from nhx.core.jobs.controllers.backends.kubernetes.workload_delegations import (
 from nhx.core.jobs.controllers.backends.workload_tokens import (
     create_authenticated_workload_delegation_store,
 )
-from pydantic import Field
 
 logger = logging.getLogger(__name__)
 
 ProviderT = TypeVar("ProviderT", bound=ExecutionProviderT)
 KubernetesEventDetails = dict[str, object]
 KubernetesStatusDetails = dict[str, object]
-
-
-class KubernetesJobExecutionProfileConfig(BaseKubernetesExecutionProfileConfig):
-    """Configuration for Kubernetes execution environment."""
-
-
-class KubernetesJobExecutionProfile(BaseExecutionProfile):
-    """
-    Execution configuration for a Kubernetes Job.
-    This is used to define the executor type, provider, profile, and any additional configuration
-    required for the executor to run the job on Kubernetes
-    """
-
-    backend: Literal["kubernetes_job"] = "kubernetes_job"
-    config: KubernetesJobExecutionProfileConfig = Field(
-        description="Additional configuration for the kubernetes executor",
-    )
-
-    @property
-    def supports_persistent_storage(self) -> bool:
-        """Indicates if the execution profile supports persistent storage."""
-        return self.config.storage is not None and self.config.storage.pvc_name != ""
 
 
 class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileConfig], Generic[ProviderT]):

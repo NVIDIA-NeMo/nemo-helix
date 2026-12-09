@@ -9,6 +9,7 @@ import {
 import { PLATFORM_BASE_URL } from '@nemo/common/src/constants/environment';
 import type { ChatCompletionRequestReturn } from '@nemo/common/src/types/chat';
 import { ADAPTERS_INFIX } from '@nemo/common/src/utils/models';
+import { readEnv } from '@nemo/runtime-config';
 import { getGatewayProxyGetQueryKey } from '@nemo/sdk/generated/platform/inference-gateway';
 import { selectOidcBearerToken } from '@nemo/sdk/src/utils/oidcBearerToken';
 import { platformFetch } from '@nemo/sdk/src/utils/platformRequest';
@@ -141,10 +142,7 @@ export const createChatCompletion = async (
  */
 export const useChatCompletion = (mutationOptions?: UseChatCompletionOptions) => {
   const auth = useAuth();
-  const bearerToken = selectOidcBearerToken(
-    auth?.user,
-    import.meta.env.VITE_AUTH_BEARER_TOKEN_SOURCE
-  );
+  const bearerToken = selectOidcBearerToken(auth?.user, readEnv('VITE_AUTH_BEARER_TOKEN_SOURCE'));
   return useMutation({
     ...mutationOptions,
     mutationFn: (params: UseChatCompletionParams) =>

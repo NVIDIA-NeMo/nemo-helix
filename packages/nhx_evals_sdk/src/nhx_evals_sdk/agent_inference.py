@@ -35,7 +35,7 @@ from nhx_evals_sdk.agent_stream_translation import (
     AgentStreamTranslationContext,
     AgentStreamTranslator,
 )
-from nhx_evals_sdk.inference import get_logger, requests_log_var
+from nhx_evals_sdk.inference import failed_request_log, get_logger, requests_log_var
 from nhx_evals_sdk.resilience.api import run_with_resilience
 from nhx_evals_sdk.resilience.classifier import endpoint_identity
 from nhx_evals_sdk.templates import render_template
@@ -356,12 +356,14 @@ async def _invoke_http_agent(
         log.info("Making agent request to %s", invocation.endpoint)
         try:
             result_data = await run_with_resilience(endpoint_key, _invoke_post, max_attempts=max_attempts)
-        except Exception:
+        except Exception as error:
             log.exception("Agent request to %s failed after %d attempts", invocation.endpoint, max_attempts)
+            requests_log_var.get([]).append(failed_request_log(invocation.payload, error))
             raise
         finally:
             if client is None:
                 await inference_client.aclose()
+        requests_log_var.get([]).append({"request": invocation.payload, "response": result_data})
 
         response_value = _extract_jsonpath(
             result_data,
@@ -384,7 +386,6 @@ async def _invoke_http_agent(
             )
             if trajectory is not None:
                 response["trajectory"] = trajectory
-        requests_log_var.get([]).append({"request": invocation.payload, "response": result_data})
         log.info("Agent request to %s completed", invocation.endpoint)
         return AgentInvocationResult(
             status=AgentInvocationStatus.COMPLETED,
@@ -468,6 +469,7 @@ async def _invoke_http_agent(
         # The legacy dict-returning path keeps capture disabled, so it still raises.
         http_error = _http_status_error(exc) if capture_evidence or stream_translator is not None else None
         if http_error is None:
+            requests_log_var.get([]).append(failed_request_log(invocation.payload, exc))
             raise
         capture = _StreamCapture(
             status_code=http_error.response.status_code,

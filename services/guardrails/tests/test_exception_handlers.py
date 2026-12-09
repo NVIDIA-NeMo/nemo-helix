@@ -17,11 +17,9 @@ from nhx.guardrails.app.exceptions.exception_handlers import (
     _format_field_path,
     _format_validation_message,
     _request_has_image_urls,
-    authentication_error_handler,
     custom_404_handler,
     custom_exception_handler,
     llm_call_exception_handler,
-    rate_limit_error_handler,
     validation_error_handler,
 )
 from openai import APIError, AuthenticationError, RateLimitError
@@ -135,39 +133,6 @@ async def test_custom_exception_handler():
     # Parse the JSON
     parsed_body = json.loads(body_str)
     assert parsed_body == {"message": "Forbidden"}
-
-
-@pytest.mark.asyncio
-async def test_authentication_error_handler():
-    request = Request(scope={"type": "http"})
-
-    mock_response = httpx.Response(status_code=401, request=httpx.Request("GET", "http://testserver"))
-
-    exc = AuthenticationError(message="Authentication Failed", response=mock_response, body=None)
-    exc.code = "401"
-    response = await authentication_error_handler(request, exc)
-    assert response.status_code == 401
-
-    body_str = bytes(response.body).decode("utf-8")
-    parsed_body = json.loads(body_str)
-
-    assert parsed_body == {"detail": "Authentication Failed"}
-
-
-@pytest.mark.asyncio
-async def test_rate_limit_error_handler():
-    request = Request(scope={"type": "http"})
-
-    mock_response = httpx.Response(status_code=429, request=httpx.Request("GET", "http://testserver"))
-
-    exc = RateLimitError(message="Rate Limit Exceeded", response=mock_response, body=None)
-    response = await rate_limit_error_handler(request, exc)
-    assert response.status_code == 429
-
-    body_str = bytes(response.body).decode("utf-8")
-    parsed_body = json.loads(body_str)
-
-    assert parsed_body == {"detail": "Rate Limit Exceeded"}
 
 
 @pytest.mark.asyncio

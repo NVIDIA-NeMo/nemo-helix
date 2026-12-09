@@ -167,6 +167,238 @@ async def test_an_agent_row_trial_publishes_its_runtime_as_the_trajectory_window
     assert invocation["end_timestamp"] - invocation["start_timestamp"] == 37.25
 
 
+@pytest.mark.parametrize(
+    ("request_body", "first_user_step"),
+    [
+        ({"input_message": "is this legit?"}, "is this legit?"),
+        (
+            {
+                "messages": [
+                    {"role": "user", "content": "first turn"},
+                    {"role": "assistant", "content": "ok"},
+                    {"role": "user", "content": "last turn"},
+                ]
+            },
+            "first turn",
+        ),
+    ],
+)
+async def test_the_published_first_user_step_is_the_rows_input(
+    request_body: dict[str, Any], first_user_step: str
+) -> None:
+    row = RowScore(
+        row_index=0,
+        item={"q": "a"},
+        sample={"output_text": "4", "response": {}},
+        metrics={},
+        requests=[{"request": request_body, "response": {}}],
+        generation_request_count=1,
+        runtime_sec=1.0,
+    )
+    result = row_result_to_agent_eval_result(
+        EvaluationResult(row_scores=[row], aggregate_scores=AggregatedMetricResult(scores=[])),
+        run_id="job-1",
+        started_at=STARTED_AT,
+    )
+    intake = InMemoryIntakeService()
+
+    await publish_to_intake(result, client=intake.client(), experiment_id="exp-1")
+
+    (body,) = intake.atif_requests
+    assert next(step["message"] for step in body["steps"] if step["source"] == "user") == first_user_step
+    assert result.trials[0].metadata["instruction"] == first_user_step
+
+
+async def test_an_agent_row_publishes_its_input_ahead_of_its_output_idempotently() -> None:
+    row = RowScore(
+        row_index=0,
+        item={"prompt": "2+2?"},
+        sample={"output_text": "4", "response": {"choices": []}},
+        metrics={},
+        requests=[
+            {
+                "request": {"messages": [{"role": "user", "content": "2+2?"}]},
+                "response": {},
+            }
+        ],
+        generation_request_count=1,
+        runtime_sec=1.0,
+    )
+    result = row_result_to_agent_eval_result(
+        EvaluationResult(row_scores=[row], aggregate_scores=AggregatedMetricResult(scores=[])),
+        run_id="job-1",
+        started_at=STARTED_AT,
+    )
+    intake = InMemoryIntakeService()
+    client = intake.client()
+
+    await publish_to_intake(result, client=client, experiment_id="exp-1")
+    await publish_to_intake(result, client=client, experiment_id="exp-1")
+
+    first, again = intake.atif_requests
+    assert [(step["source"], step["message"]) for step in first["steps"]] == [("user", "2+2?"), ("agent", "4")]
+    assert again == first
+
+
+async def test_a_row_trajectory_publishes_as_steps_intake_ingests_with_input_and_tool_span() -> None:
+    from nhx.intake.spans.domain import SpanKind
+    from nhx.intake.spans.ingest.atif import AtifIngestRequest
+    from nhx.intake.spans.ingest.atif_mapping import trajectory_to_spans
+
+    trajectory = {
+        "schema_version": "ATIF-v1.7",
+        "session_id": "agent-session",
+        "agent": {"name": "agent", "version": "1"},
+        "steps": [
+            {"step_id": 1, "source": "user", "message": "capital of France?"},
+            {
+                "step_id": 2,
+                "source": "agent",
+                "message": "",
+                "tool_calls": [{"tool_call_id": "c1", "function_name": "lookup", "arguments": {"q": "France"}}],
+                "observation": {"results": [{"source_call_id": "c1", "content": "Paris"}]},
+            },
+            {"step_id": 3, "source": "agent", "message": "Paris"},
+        ],
+    }
+    row = RowScore(
+        row_index=0,
+        item={"q": "France"},
+        sample={"output_text": "Paris", "response": {}, "trajectory": trajectory},
+        metrics={},
+        requests=[
+            {
+                "request": {"messages": [{"role": "user", "content": "capital of France?"}]},
+                "response": {},
+            }
+        ],
+        generation_request_count=1,
+        runtime_sec=1.0,
+    )
+    result = row_result_to_agent_eval_result(
+        EvaluationResult(row_scores=[row], aggregate_scores=AggregatedMetricResult(scores=[])),
+        run_id="job-1",
+        started_at=STARTED_AT,
+    )
+    intake = InMemoryIntakeService()
+
+    await publish_to_intake(result, client=intake.client(), experiment_id="exp-1")
+
+    (recorded,) = intake.atif_requests
+    body = {key: value for key, value in recorded.items() if key != "workspace"}
+    spans = trajectory_to_spans(
+        workspace="default",
+        trajectory=AtifIngestRequest.model_validate(body).to_trajectory(),
+        ingested_at=STARTED_AT,
+    )
+    (root,) = [span for span in spans if not span.external_parent_span_id]
+    assert root.session_id == f"job-1:{result.trials[0].id}"
+    assert root.input == "capital of France?"
+    assert root.output == "Paris"
+    assert [span.name for span in spans if span.kind == SpanKind.TOOL] == ["lookup"]
+
+
+async def test_generated_and_failed_rows_publish_their_input_and_offline_rows_do_not() -> None:
+    generated = RowScore(
+        row_index=0,
+        item={"q": "a"},
+        sample={"output_text": "4", "response": {}},
+        metrics={},
+        requests=[
+            {
+                "request": {"messages": [{"role": "user", "content": "2+2?"}]},
+                "response": {},
+            }
+        ],
+        generation_request_count=1,
+        runtime_sec=1.0,
+    )
+    failed = RowScore(
+        row_index=1,
+        item={"q": "b"},
+        sample={"output_text": None, "response": {}, "inference_error": "boom"},
+        metrics={},
+        requests=[
+            {
+                "request": {"prompt": "3+3?"},
+                "response": None,
+                "error": "RuntimeError: boom",
+            }
+        ],
+        generation_request_count=1,
+        runtime_sec=1.0,
+    )
+    offline = RowScore(row_index=2, item={"q": "c"}, sample={"output_text": "x"}, metrics={}, requests=[])
+    result = row_result_to_agent_eval_result(
+        EvaluationResult(row_scores=[generated, failed, offline], aggregate_scores=AggregatedMetricResult(scores=[])),
+        run_id="job-1",
+        started_at=STARTED_AT,
+    )
+    intake = InMemoryIntakeService()
+
+    report = await publish_to_intake(result, client=intake.client(), experiment_id="exp-1")
+
+    assert report.trial_count == 3
+    published = sorted([(step["source"], step["message"]) for step in body["steps"]] for body in intake.atif_requests)
+    assert published == [
+        [("agent", "x")],
+        [("user", "2+2?"), ("agent", "4")],
+        [("user", "3+3?")],
+    ]
+
+
+async def test_rows_sharing_a_test_case_publish_their_own_inputs() -> None:
+    def row(index: int, value: str, *, generated: bool = True) -> RowScore:
+        logged = {"request": {"prompt": value}, "response": {}}
+        return RowScore(
+            row_index=index,
+            item={"input": value},
+            sample={"output_text": value.upper(), "response": {}},
+            metrics={},
+            requests=[logged] if generated else [],
+            generation_request_count=1 if generated else 0,
+            runtime_sec=1.0 if generated else None,
+        )
+
+    result = row_result_to_agent_eval_result(
+        EvaluationResult(
+            row_scores=[row(0, "a"), row(1, "b"), row(2, "c", generated=False)],
+            aggregate_scores=AggregatedMetricResult(scores=[]),
+        ),
+        run_id="job-1",
+        started_at=STARTED_AT,
+    )
+    intake = InMemoryIntakeService()
+
+    await publish_to_intake(result, client=intake.client(), experiment_id="exp-1")
+
+    assert len({trial.task_id for trial in result.trials}) == 1
+    published = sorted([(step["source"], step["message"]) for step in body["steps"]] for body in intake.atif_requests)
+    assert published == [
+        [("agent", "C")],
+        [("user", "a"), ("agent", "A")],
+        [("user", "b"), ("agent", "B")],
+    ]
+
+
+async def test_a_rejected_trajectory_keeps_the_input_in_its_fallback(tmp_path: Path) -> None:
+    from nhx_evals_sdk.agent_eval.tasks import AgentEvalTask
+
+    intake = InMemoryIntakeService()
+    intake.atif_rejects = lambda body: body["steps"][0]["message"] == "q"
+    client = intake.client()
+    result = _result([_trial_with_atif_trace(tmp_path)], [])
+    result.tasks = [AgentEvalTask(id="task-1", intent="", inputs={"instruction": "real request"})]
+
+    await publish_to_intake(result, client=client, experiment_id="exp-1")
+
+    (fallback,) = intake.atif_requests
+    assert [(step["source"], step["message"]) for step in fallback["steps"]] == [
+        ("user", "real request"),
+        ("agent", "a"),
+    ]
+
+
 async def test_a_row_whose_generation_failed_publishes_an_errored_trajectory() -> None:
     row = RowScore(
         row_index=0,
@@ -1137,6 +1369,18 @@ async def test_recorded_task_instruction_beats_descendants_and_never_exposes_gra
     body = intake.otlp_requests[0]["body"]
     assert isinstance(body, bytes)
     assert b"private grader intent" not in body
+
+
+async def test_a_trials_own_instruction_beats_its_tasks() -> None:
+    from nhx_evals_sdk.agent_eval.tasks import AgentEvalTask
+
+    trial = _otlp_trial().model_copy(update={"metadata": {"instruction": "trial request"}})
+    result = _result([trial], [])
+    result.tasks = [AgentEvalTask(id="task-1", intent="grader", inputs={"instruction": "task request"})]
+    intake = InMemoryIntakeService()
+    await publish_to_intake(result, client=intake.client(), experiment_id="exp-1")
+    root = _attributes(_published_spans(intake)[0])
+    assert root["input.value"].string_value == "trial request"
 
 
 async def test_conflicting_descendant_boundaries_stay_unknown_with_diagnostic() -> None:

@@ -43,7 +43,7 @@ token_acquisition:
     client_secret_env_var: AUTHENTIK_SETUP_CLIENT_SECRET
     username: nemo-setup
     password_env_var: AUTHENTIK_SETUP_PASSWORD
-    scope: "openid email groups"
+    scope: "openid email groups platform:read platform:write"
   workload_provider_password_grant:
     grant_type: password
     client_id: nemo-helix-workload
@@ -96,4 +96,4 @@ test_runtimes:
       - managed_workload_deployment_obo
       - device_flow
       - confidential_oidc
-      - kubernetes_token_review
+      - kubernetes_managed_workload_exchange

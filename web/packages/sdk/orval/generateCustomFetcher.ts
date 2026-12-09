@@ -15,8 +15,8 @@ import path from 'path';
 const getTemplateBaseUrls = (envVarNames: string[]): string => {
   const checks = envVarNames
     .map((varName) => {
-      return `  // Check Vite environment variables first (import.meta.env)
-  const VITE_VALUE_${varName} = import.meta.env.${varName};
+      return `  // The deployment's runtime config first, then the build env (see @nemo/runtime-config)
+  const VITE_VALUE_${varName} = readEnv('${varName}');
   if (VITE_VALUE_${varName} && VITE_VALUE_${varName}.trim() !== '') {
     return resolveBrowserBaseUrl(VITE_VALUE_${varName});
   }

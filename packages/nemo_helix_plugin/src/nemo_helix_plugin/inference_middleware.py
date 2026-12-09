@@ -87,6 +87,10 @@ class BackendFormat(str, Enum):
     SYSTEMONE = "SYSTEMONE"
 
 
+SYSTEMONE_PATH = "v1/systemone"
+"""Backend-relative path of the System One decision API."""
+
+
 # ---------------------------------------------------------------------------
 # Public types
 # ---------------------------------------------------------------------------

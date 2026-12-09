@@ -18,6 +18,7 @@ so egress verification can still ask the sandbox what policy it actually applied
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import secrets
 from collections.abc import Mapping
@@ -25,7 +26,9 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from sandboxed_gym import job_reaper
 from sandboxed_gym.backends.base import EpisodeBackendError, UnsupportedEpisodeOperationError
+from sandboxed_gym.config import JOB_ID_METADATA_KEY
 from sandboxed_gym.execd import EXECD_ACCESS_TOKEN_ENV, EXECD_ACCESS_TOKEN_HEADER
 from sandboxed_gym.sandbox_types import (
     SandboxExecResult,
@@ -301,55 +304,62 @@ class OpenSandboxDriver:
         execd_access_token = secrets.token_urlsafe(32)
         create_request_timeout_s = self._create_request_timeout_s(spec)
         create_connection_config = self._sandbox_connection_config(execd_access_token, create_request_timeout_s)
-        try:
-            sandbox = await Sandbox.create(
-                spec.image,
-                timeout=timedelta(seconds=spec.ttl_s) if spec.ttl_s is not None else None,
-                ready_timeout=timedelta(seconds=spec.ready_timeout_s or 30.0),
-                env={**spec.env, EXECD_ACCESS_TOKEN_ENV: execd_access_token},
-                metadata=metadata,
-                resource=_resource_limits(self._create_options),
-                resource_requests=_resource_requests(spec) or None,
-                network_policy=_network_policy(self._create_options),
-                extensions=_extensions(self._create_options, spec),
-                entrypoint=list(spec.entrypoint) if spec.entrypoint else None,
-                volumes=_volumes(spec) or None,
-                # Large runtime images flake on the SDK's create-time probe, and the job host polls
-                # `/health` itself once routes resolve. The caller decides; the SDK default stands.
-                skip_health_check=bool(self._create_options.get("skip_health_check", False)),
-                connection_config=create_connection_config,
-            )
-            sandbox_id = getattr(sandbox, "id", None) or (await sandbox.get_info()).id
-            if create_request_timeout_s is not None:
-                sandbox = await self._reattach_under_base_connection(
-                    sandbox, sandbox_id, self._sandbox_connection_config(execd_access_token)
-                )
-            if spec.workdir:
-                self._workdirs[sandbox_id] = spec.workdir
-            return SandboxHandle(sandbox_id=sandbox_id, provider_name=self.name, raw=sandbox)
-        except BaseException as exc:
+        with job_reaper.create_in_flight(
+            spec.metadata.get(JOB_ID_METADATA_KEY),
+            create_attempt_id,
+            functools.partial(
+                self.destroy_sandboxes_matching, {_SANDBOX_CREATE_ATTEMPT_ID_METADATA_KEY: create_attempt_id}
+            ),
+        ):
             try:
-                removed = await asyncio.wait_for(
-                    self.destroy_sandboxes_matching({_SANDBOX_CREATE_ATTEMPT_ID_METADATA_KEY: create_attempt_id}),
-                    timeout=30,
+                sandbox = await Sandbox.create(
+                    spec.image,
+                    timeout=timedelta(seconds=spec.ttl_s) if spec.ttl_s is not None else None,
+                    ready_timeout=timedelta(seconds=spec.ready_timeout_s or 30.0),
+                    env={**spec.env, EXECD_ACCESS_TOKEN_ENV: execd_access_token},
+                    metadata=metadata,
+                    resource=_resource_limits(self._create_options),
+                    resource_requests=_resource_requests(spec) or None,
+                    network_policy=_network_policy(self._create_options),
+                    extensions=_extensions(self._create_options, spec),
+                    entrypoint=list(spec.entrypoint) if spec.entrypoint else None,
+                    volumes=_volumes(spec) or None,
+                    # Large runtime images flake on the SDK's create-time probe, and the job host polls
+                    # `/health` itself once routes resolve. The caller decides; the SDK default stands.
+                    skip_health_check=bool(self._create_options.get("skip_health_check", False)),
+                    connection_config=create_connection_config,
                 )
-                if removed:
-                    LOGGER.warning(
-                        "destroyed sandboxes after create attempt %s failed: %s",
-                        create_attempt_id,
-                        ", ".join(removed),
+                sandbox_id = getattr(sandbox, "id", None) or (await sandbox.get_info()).id
+                if create_request_timeout_s is not None:
+                    sandbox = await self._reattach_under_base_connection(
+                        sandbox, sandbox_id, self._sandbox_connection_config(execd_access_token)
                     )
-            except BaseException:
-                # Preserve the create failure: it is the actionable cause.
-                LOGGER.exception("failed to reconcile sandbox create attempt %s", create_attempt_id)
-            if isinstance(exc, SandboxTimeoutException):
-                request_timeout_s = create_connection_config.request_timeout.total_seconds()
-                raise EpisodeBackendError(
-                    f"OpenSandbox did not answer the create request within the SDK request timeout of "
-                    f"{request_timeout_s:g}s; the server may still have been creating the sandbox (image pull, VM "
-                    f"boot). Set connection.request_timeout_s to at least the server's sandbox_create_timeout_seconds."
-                ) from exc
-            raise
+                if spec.workdir:
+                    self._workdirs[sandbox_id] = spec.workdir
+                return SandboxHandle(sandbox_id=sandbox_id, provider_name=self.name, raw=sandbox)
+            except BaseException as exc:
+                try:
+                    removed = await asyncio.wait_for(
+                        self.destroy_sandboxes_matching({_SANDBOX_CREATE_ATTEMPT_ID_METADATA_KEY: create_attempt_id}),
+                        timeout=30,
+                    )
+                    if removed:
+                        LOGGER.warning(
+                            "destroyed sandboxes after create attempt %s failed: %s",
+                            create_attempt_id,
+                            ", ".join(removed),
+                        )
+                except BaseException:
+                    # Preserve the create failure: it is the actionable cause.
+                    LOGGER.exception("failed to reconcile sandbox create attempt %s", create_attempt_id)
+                if isinstance(exc, SandboxTimeoutException):
+                    request_timeout_s = create_connection_config.request_timeout.total_seconds()
+                    raise EpisodeBackendError(
+                        f"OpenSandbox did not answer the create request within the SDK request timeout of "
+                        f"{request_timeout_s:g}s; the server may still have been creating the sandbox (image pull, VM "
+                        f"boot). Set connection.request_timeout_s to at least the server's sandbox_create_timeout_seconds."
+                    ) from exc
+                raise
 
     async def _reattach_under_base_connection(
         self, created: Sandbox, sandbox_id: str, sandbox_connection: Any

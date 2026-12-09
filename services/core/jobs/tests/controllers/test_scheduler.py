@@ -265,6 +265,61 @@ def test_scheduler_does_not_ignore_pending_update_conflict_when_step_remains_res
     )
 
 
+@pytest.mark.parametrize("stopped_status", [HelixJobStatus.PAUSED, HelixJobStatus.CANCELLED])
+def test_scheduler_stops_workload_when_step_stops_while_it_is_scheduled(
+    job_scheduler: JobScheduler,
+    backend_registry: BackendRegistry,
+    mock_jobs_client,
+    test_step_created: HelixJobStepWithContext,
+    stopped_status: HelixJobStatus,
+):
+    # A pause or cancel lands between the scheduler listing the step and persisting PENDING.
+    # The backend has already started the workload, and neither controller syncs a stopped
+    # step again, so the scheduler must stop the workload itself.
+    mock_jobs_client.list_steps.return_value = paginated_response([test_step_created])
+    mock_jobs_client.update_job_step_status.side_effect = [
+        _conflict_error(f"Invalid status transition from {stopped_status} to HelixJobStatus.PENDING")
+    ]
+    mock_jobs_client.get_job_step.return_value.data.return_value = test_step_created.model_copy(
+        update={"status": stopped_status}
+    )
+    backend = backend_registry.get_backend(provider="cpu", profile="default")
+    assert isinstance(backend, MockDockerCPUJobBackend)
+
+    job_scheduler.step()
+
+    assert len(backend.mock.schedule_calls) == 1
+    assert [call["step"].status for call in backend.mock.sync_calls] == [HelixJobStatus.CANCELLING]
+    assert backend.mock.sync_calls[0]["step"].id == test_step_created.id
+    # The stopped status stands: no ERROR write follows the conflicting PENDING write.
+    mock_jobs_client.update_job_step_status.assert_called_once()
+    mock_jobs_client.get_job_step.assert_called_once()
+
+
+def test_scheduler_settles_resuming_step_cancelled_while_it_is_scheduled(
+    job_scheduler: JobScheduler,
+    backend_registry: BackendRegistry,
+    mock_jobs_client,
+    test_step_resuming: HelixJobStepWithContext,
+):
+    # resuming -> cancelling -> cancelled is not a direct edge from resuming, so the stopgap
+    # used to treat the conflict as fatal and write ERROR, which also conflicts. The second
+    # ConflictError escaped JobScheduler.step and the started workload kept running.
+    mock_jobs_client.list_steps.return_value = paginated_response([test_step_resuming])
+    conflict = _conflict_error("Invalid status transition from HelixJobStatus.CANCELLED to HelixJobStatus.PENDING")
+    mock_jobs_client.update_job_step_status.side_effect = [conflict, conflict]
+    mock_jobs_client.get_job_step.return_value.data.return_value = test_step_resuming.model_copy(
+        update={"status": HelixJobStatus.CANCELLED}
+    )
+    backend = backend_registry.get_backend(provider="cpu", profile="default")
+    assert isinstance(backend, MockDockerCPUJobBackend)
+
+    job_scheduler.step()
+
+    assert [call["step"].status for call in backend.mock.sync_calls] == [HelixJobStatus.CANCELLING]
+    mock_jobs_client.update_job_step_status.assert_called_once()
+
+
 def test_scheduler_marks_itself_unhealthy_after_transport_failure(
     job_scheduler: JobScheduler,
     mock_jobs_client,

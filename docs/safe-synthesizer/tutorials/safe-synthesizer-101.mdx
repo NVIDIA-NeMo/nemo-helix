@@ -129,7 +129,8 @@ import os
 # Use the pre-configured NVIDIA Build model provider
 # This provider is set up during platform deployment
 provider_name = os.environ.get("NSS_CLASSIFY_MODEL_PROVIDER", "default/nvidia-build")
-pii_model_id = "nvidia/nemotron-3-ultra-550b-a55b"
+# Set NVIDIA_MODEL to the exact model ID served by your provider.
+pii_model_id = os.environ.get("NVIDIA_MODEL", "nvidia/nemotron-3-ultra-550b-a55b")
 if "/" in provider_name:
     provider_workspace, provider_id = provider_name.split("/", 1)
     client.models.get_provider(name=provider_id, workspace=provider_workspace)

@@ -10,7 +10,6 @@ import {
   type ModelFilterOption,
 } from '@nemo/common/src/api/models/modelFilters';
 import { FilesetPicker } from '@nemo/common/src/components/FilesetPicker';
-import type { FilesetPickerNoun } from '@nemo/common/src/components/FilesetPicker/types';
 import { ControlledCombobox } from '@nemo/common/src/components/form/ControlledCombobox';
 import { ControlledTextArea } from '@nemo/common/src/components/form/ControlledTextArea';
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
@@ -32,6 +31,8 @@ import {
   Stack,
   Text,
 } from '@nvidia/foundations-react-core';
+import { CreateFilesetPanel } from '@studio/components/CreateFilesetPanel';
+import { PANEL_COPY } from '@studio/components/CreateFilesetPanel/constants';
 import {
   buildCreateModelRequest,
   CREATE_MODEL_DEFAULT_VALUES,
@@ -39,7 +40,6 @@ import {
   type CreateModelFormOutput,
   createModelFormSchema,
 } from '@studio/components/CreateModelModal/schema';
-import { FilesetCreateModal } from '@studio/components/FilesetCreateModal';
 import { nameTakenMessage } from '@studio/components/form/entityNameCheck';
 import { MODEL_DETAILS_ENABLED } from '@studio/constants/environment';
 import { getWorkspaceBaseModelsRoute } from '@studio/routes/utils';
@@ -56,8 +56,6 @@ const MODALITY_ITEMS = toComboboxItems(MODEL_INPUT_MODALITY_OPTIONS);
 
 const ADVANCED_SECTION = 'advanced';
 
-const MODEL_FILESET_NOUN: FilesetPickerNoun = { one: 'model fileset', many: 'model filesets' };
-
 export interface CreateModelModalProps {
   open: boolean;
   onClose: () => void;
@@ -71,7 +69,7 @@ export const CreateModelModal: FC<CreateModelModalProps> = ({ open, onClose, wor
   const [searchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [filesetModalOpen, setFilesetModalOpen] = useState(false);
+  const [filesetPanelOpen, setFilesetPanelOpen] = useState(false);
 
   const {
     control,
@@ -144,8 +142,8 @@ export const CreateModelModal: FC<CreateModelModalProps> = ({ open, onClose, wor
         <Stack gap="density-lg">
           <FilesetPicker
             purpose="model"
-            noun={MODEL_FILESET_NOUN}
-            onRequestNew={() => setFilesetModalOpen(true)}
+            noun={PANEL_COPY.model.pickerNoun}
+            onRequestNew={() => setFilesetPanelOpen(true)}
             workspace={workspace}
             label="Model fileset (optional)"
             slotHelp="Weights and config files for this model. The model's architecture is read from them after it is created."
@@ -246,15 +244,13 @@ export const CreateModelModal: FC<CreateModelModalProps> = ({ open, onClose, wor
           </AccordionRoot>
         </Stack>
       </FormModal>
-      {filesetModalOpen && (
-        <FilesetCreateModal
-          open
-          workspace={workspace}
-          purpose="model"
-          onClose={() => setFilesetModalOpen(false)}
-          onCreated={(fileset) => selectFileset(getEntityReference(fileset), fileset)}
-        />
-      )}
+      <CreateFilesetPanel
+        open={filesetPanelOpen}
+        workspace={workspace}
+        purpose="model"
+        onClose={() => setFilesetPanelOpen(false)}
+        onCreated={(fileset) => selectFileset(getEntityReference(fileset), fileset)}
+      />
     </>
   );
 };
