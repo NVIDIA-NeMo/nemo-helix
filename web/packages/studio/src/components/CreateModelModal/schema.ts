@@ -45,8 +45,6 @@ export const CREATE_MODEL_DEFAULT_VALUES: CreateModelFormInput = {
   maxOutputTokens: '',
 };
 
-/** Hand-set metadata, or undefined when nothing was filled in. `sources` stays empty, so the
- *  metadata controller never overwrites these values. */
 function buildMetadata(values: CreateModelFormOutput): ModelMetadata | undefined {
   const metadata: ModelMetadata = {
     ...(values.displayName.trim() && { display_name: values.displayName.trim() }),

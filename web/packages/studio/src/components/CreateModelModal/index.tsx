@@ -62,7 +62,6 @@ export interface CreateModelModalProps {
   workspace: string;
 }
 
-/** Registers a Model Entity, optionally backed by a model fileset that can be created in place. */
 export const CreateModelModal: FC<CreateModelModalProps> = ({ open, onClose, workspace }) => {
   const toast = useToast();
   const navigate = useNavigate();
