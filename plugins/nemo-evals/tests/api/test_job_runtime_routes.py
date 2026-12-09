@@ -204,12 +204,42 @@ async def test_a_layers_revision_read_that_hangs_is_returned_before_the_job_give
         await asyncio.Event().wait()
 
     monkeypatch.setattr(job_runtime_routes, "get_revision", hangs)
-    monkeypatch.setattr(job_runtime_routes, "REVISION_READ_SECONDS", 0.05)
+    monkeypatch.setattr(job_runtime_routes, "LAYER_LOAD_SECONDS", 0.05)
 
     response = await job_runtime.http.get(_LAYER.path(digest, 1))
 
     assert response.status_code == 200
-    assert response.json()["revision"] == "reading the task revision took longer than 0.05 s"
+    assert response.json()["revision"] == "the task revision wasn't read within 0.05 s of the request"
+
+
+async def test_slow_reads_before_a_revision_read_that_hangs_count_toward_the_layers_deadline(
+    job_runtime, entity_store, store_task, monkeypatch
+) -> None:
+    """Before, the revision read got its own full budget after the task and layer reads, so slow reads followed by a
+    hang answered after the Job had given up, and the layer stayed pending."""
+    digest = await store_task(config={})
+    await _create(entity_store, _LAYER, digest)
+    budget = 0.25
+    read_layer = job_runtime_routes._layer
+
+    async def slow_layer(*args, **kwargs):
+        await asyncio.sleep(budget)  # uses up the whole budget
+        return await read_layer(*args, **kwargs)
+
+    async def hangs(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(job_runtime_routes, "_layer", slow_layer)
+    monkeypatch.setattr(job_runtime_routes, "get_revision", hangs)
+    monkeypatch.setattr(job_runtime_routes, "LAYER_LOAD_SECONDS", budget)
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+
+    response = await job_runtime.http.get(_LAYER.path(digest, 1))
+
+    assert loop.time() - start < 2 * budget  # a fresh budget for the revision read would answer at 2 * budget or later
+    assert response.status_code == 200
+    assert response.json()["revision"] == f"the task revision wasn't read within {budget:g} s of the request"
 
 
 @_KINDS

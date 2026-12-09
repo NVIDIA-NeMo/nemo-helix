@@ -75,9 +75,10 @@ _CALLERS = [CallerKind.PRINCIPAL, CallerKind.SERVICE_PRINCIPAL]
 # A refused write stays refused: the Job's client must not resend it.
 _NO_RETRY = {"x-should-retry": "false"}
 
-#: How long a layer's revision read may take, retries included. Below the Job client's 60 s read timeout, so a read
-#: that hangs still answers the Job, with the layer to fail, before the Job gives up on the request.
-REVISION_READ_SECONDS = 30.0
+#: How long loading a layer may take, from the request's arrival to the revision read's end, retries included. Below the
+#: Job client's 60 s read timeout, so a revision read that hangs, even after slow task and layer reads, still answers
+#: the Job, with the layer to fail, before the Job gives up on the request.
+LAYER_LOAD_SECONDS = 45.0
 
 
 @router.get(JOB_BUILD_PATH, include_in_schema=False)
@@ -120,15 +121,16 @@ async def load_job_agent_layer(
     entities: NemoEntitiesClient = Depends(get_entity_client),
 ) -> AgentLayerState:
     """The Job's layer record and the task revision it builds on, or why that revision can't be read."""
+    deadline = asyncio.get_running_loop().time() + LAYER_LOAD_SECONDS
     record_id = admit(auth, AgentLayerBuildGrant, spec)
     with _http_errors():
         head = await _head(entities, spec)
         layer = await _layer(entities, head, spec, record_id)
         try:
-            async with asyncio.timeout(REVISION_READ_SECONDS):
+            async with asyncio.timeout_at(deadline):  # whatever the reads above took comes out of this one's time
                 revision = await get_revision(entities, TaskRevisionEntity, head, spec.revision_digest)
         except TimeoutError:
-            reason = f"reading the task revision took longer than {REVISION_READ_SECONDS:g} s"
+            reason = f"the task revision wasn't read within {LAYER_LOAD_SECONDS:g} s of the request"
             return AgentLayerState(layer=layer, revision=reason)
         except Exception as e:
             # Missing, modified, refused, or an outage that outlasted the Entity Store client's own retries. The Job
