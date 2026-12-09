@@ -4,6 +4,8 @@ SPDX-License-Identifier: Apache-2.0
 */}}
 
 {{- if and (include "nemo-helix.authEnabled" .) .Values.envoyProxy.enabled }}
+{{- $prefer := and (include "nemo-helix.preferDualStack" .) (not .Values.envoyProxy.configOverride) }}
+{{- $local := not (or .Values.envoyProxy.service.exposeAdminPort .Values.envoyProxy.configOverride) }}
 {{- $imagePullSecrets := include "nemo-common.imagepullsecrets" . }}
 apiVersion: apps/v1
 kind: Deployment
@@ -50,14 +52,32 @@ spec:
           image: {{ include "nhx-envoy.image" . | quote }}
           imagePullPolicy: {{ .Values.envoyProxy.image.pullPolicy }}
           args:
+            {{- if $prefer }}
+            - /bin/sh
+            - -ec
+            - |
+              case "${POD_IPS:?}" in
+                *:*) config=/etc/envoy/envoy.yaml ;;
+                *)   config=/etc/envoy/envoy-ipv4.yaml ;;
+              esac
+              exec envoy -c "$config" "$@"
+            - --
+            {{- else }}
             - -c
             - /etc/envoy/envoy.yaml
+            {{- end }}
             - -l
             - info
             {{- range .Values.envoyProxy.extraArgs }}
             - {{ . | quote }}
             {{- end }}
           env:
+            {{- if $prefer }}
+            - name: POD_IPS
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIPs
+            {{- end }}
             {{ include "nemo-helix.envoyProxy.env" . | nindent 12 | trim }}
           ports:
             - name: proxy
@@ -71,12 +91,12 @@ spec:
             {{- with .Values.envoyProxy.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
-          startupProbe:
-            {{- toYaml .Values.envoyProxy.startupProbe | nindent 12 }}
-          livenessProbe:
-            {{- toYaml .Values.envoyProxy.livenessProbe | nindent 12 }}
-          readinessProbe:
-            {{- toYaml .Values.envoyProxy.readinessProbe | nindent 12 }}
+          {{- range $name := list "startupProbe" "livenessProbe" "readinessProbe" }}
+          {{- with index $.Values.envoyProxy $name }}
+          {{ $name }}:
+            {{- include "nhx-envoy.adminProbe" (dict "probe" . "local" $local "port" $.Values.envoyProxy.adminPort) | nindent 12 }}
+          {{- end }}
+          {{- end }}
           resources:
             {{- toYaml .Values.envoyProxy.resources | nindent 12 }}
       volumes:

@@ -10,6 +10,25 @@ Create a named Envoy service name which can be included from parent chart
 {{- printf "%s-envoy" ( include "nemo-helix.fullname" . | trunc 57 ) }}
 {{- end }}
 
+{{/* Kubelet cannot HTTP GET a pod's loopback. Adapt only the stock handler,
+preserving probe timing and custom handlers, including on --reuse-values upgrades. */}}
+{{- define "nhx-envoy.adminProbe" -}}
+{{- $probe := deepCopy .probe -}}
+{{- $http := $probe.httpGet | default dict -}}
+{{- if and .local $http (empty $http.host) (has (toString $http.port) (list "admin" (toString .port))) -}}
+{{- if not (and (eq $http.path "/ready") (eq ($http.scheme | default "HTTP") "HTTP") (empty $http.httpHeaders)) -}}
+{{- fail "The stock Envoy admin listener is loopback-only. Replace the custom Pod-IP admin HTTP probe with a container-local exec probe (or use the stock /ready handler)." -}}
+{{- end -}}
+{{- $_ := unset $probe "httpGet" -}}
+{{- $check := `exec 3<>/dev/tcp/localhost/"$1"
+printf 'GET /ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3
+read -r proto code rest <&3
+test "$code" = 200` -}}
+{{- $_ := set $probe "exec" (dict "command" (list "/bin/bash" "-ec" $check "--" (toString .port))) -}}
+{{- end -}}
+{{- toYaml $probe -}}
+{{- end -}}
+
 {{/*
 Create the Envoy image reference.
 */}}

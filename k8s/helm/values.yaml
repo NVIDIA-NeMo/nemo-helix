@@ -5,6 +5,12 @@
 
 ## Helm global configuration settings
 
+global:
+  # -- Service IP family policy: empty (cluster default), SingleStack, PreferDualStack, or RequireDualStack. Empty preserves existing Service allocations on upgrade.
+  ipFamilyPolicy: ""
+  # -- Ordered Service IP families (IPv4 and/or IPv6). Empty uses the cluster default. Set explicitly for IPv6-only clusters; the first family is the primary family and cannot be changed on an existing Service.
+  ipFamilies: []
+
 # -- Overrides for name and fullname templates
 nameOverride: ""
 fullnameOverride: ""
@@ -377,6 +383,8 @@ networkPolicies:
             - 169.254.0.0/16
             - 172.16.0.0/12
             - 192.168.0.0/16
+      # -- Opt-in IPv6 destinations for managed jobs. Enabling an IPv6 Service family alone does not expand the external egress allowlist.
+      ipv6IPBlocks: []
       # -- Optional list of ports for external egress. Empty allows all ports to the configured ipBlocks.
       ports: []
     # -- Extra NetworkPolicy egress rules appended to the managed job policy, for cluster-specific dependencies or additional allowed CIDRs.
@@ -695,7 +703,7 @@ baseHelixConfig: |
 
   # -- service is the common configuration for service settings on the platform
   service:
-    host: "0.0.0.0"
+    host: ""
     port: {{ toString .Values.api.service.port }}
     log_format: json
 
@@ -1505,7 +1513,7 @@ envoyProxy:
     type: ClusterIP
     # -- The port number to expose for the service.
     port: 8080
-    # -- Expose the Envoy admin port through the Kubernetes Service. Enable only for controlled in-cluster scraping or debugging.
+    # -- Bind the stock Envoy admin listener to the pod network and expose it through the Service. By default it listens only on loopback and the stock /ready probes run inside the container. Enable only for controlled in-cluster scraping or debugging.
     exposeAdminPort: false
     # -- Annotations for the Envoy service.
     annotations: {}

@@ -60,6 +60,7 @@ spec:
             - {{ . | quote }}
             {{- end }}
           env:
+            {{- include "nemo-helix.preferDualStackEnv" . | nindent 12 }}
             - name: NHX_CONFIG_FILE_PATH
               value: /etc/nhx/config.yaml
             - name: NHX_BASE_URL

@@ -214,6 +214,23 @@ Example overlays: [k8s/helm/examples/opensandbox](https://github.com/NVIDIA-NeMo
 Shared-kernel (cluster default OCI runtime): https://docs.nvidia.com/nemo-helix/latest/documentation/kubernetes-deployment/setup/helm/open-sandbox
 Kata QEMU: https://docs.nvidia.com/nemo-helix/latest/documentation/kubernetes-deployment/setup/helm/opensandbox-kata
 
+## IP families
+
+For IPv6-only Services, set:
+
+```yaml
+global:
+  ipFamilyPolicy: SingleStack
+  ipFamilies: [IPv6]
+```
+
+For dual stack, use `[IPv4, IPv6]` with `RequireDualStack`, or `PreferDualStack` to allow single-stack fallback.
+Omitting both settings preserves existing Service allocations and IPv4 listener defaults. On upgrade, keep the existing primary family first and clear any legacy `platformConfig.service.host` override to use automatic listener selection.
+
+If you use the managed-job egress policy, enable both `networkPolicies.enabled` and `networkPolicies.jobs.enabled` with an enforcing CNI. Allow only the IPv6 destinations jobs need in `networkPolicies.jobs.externalEgress.ipv6IPBlocks` (empty by default). If allowing public IPv6, exclude internal pod, Service, node and VPC ranges.
+
+See the [chart tests](../../tests/unit/test_helm_ip_families.py) for rendered settings and the [kind E2E checks](../../.github/scripts/verify-ip-family-platform.sh) for live Service connectivity and job isolation.
+
 ## NetworkPolicies
 
 The chart can render NetworkPolicy resources for the Platform API, core
