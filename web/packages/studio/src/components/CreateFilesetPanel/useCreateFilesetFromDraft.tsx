@@ -5,7 +5,7 @@
 // staged files for the Upload tab, and surface failures without losing the user's input. A request
 // is never cancelled: if the panel closes while it runs, it finishes and reports by toast. An
 // upload that fails rolls the new fileset back (deletes it), so a failure leaves nothing behind
-// and a retry starts clean; if the rollback itself fails, the toast says the dataset may remain.
+// and a retry starts clean; if the rollback itself fails, the toast says the fileset may remain.
 
 import { getErrorMessage, isConflictError } from '@nemo/common/src/api/common/utils';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
@@ -101,7 +101,7 @@ export function useCreateFilesetFromDraft(
           try {
             await uploadFilesetEntries(workspace, fileset.name, uploads);
           } catch (err) {
-            // Roll back so the failed attempt leaves no half-filled dataset (and the name stays free).
+            // Roll back so the failed attempt leaves no half-filled fileset (and the name stays free).
             const rolledBack = await filesDeleteFileset(workspace, fileset.name).then(
               () => true,
               () => false

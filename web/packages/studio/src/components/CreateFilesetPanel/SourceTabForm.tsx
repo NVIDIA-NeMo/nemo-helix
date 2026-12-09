@@ -27,7 +27,7 @@ interface SourceTabFormProps {
   errors: DraftErrors;
   secrets: WorkspaceSecrets;
   dispatch: Dispatch<PanelAction>;
-  /** Overrides the tab's dataset example URL. */
+  /** Overrides the tab's default (dataset) example URL. */
   urlPlaceholder?: string;
 }
 

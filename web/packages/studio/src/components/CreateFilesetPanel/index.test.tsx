@@ -17,7 +17,7 @@ import { useState } from 'react';
 // "HuggingFace URL" | "NGC Catalog URL" | "GitHub URL" | "Location", "Name", "Description"; secret
 // comboboxes "Token secret" | "API key secret" | "Access key ID secret" | "Secret access key secret";
 // buttons "Create Dataset" ("Creating…" while pending), "Cancel", "Choose files", "Choose folder";
-// hidden <input type=file> test ids create-dataset-files-input / create-dataset-folder-input.
+// hidden <input type=file> test ids create-fileset-files-input / create-fileset-folder-input.
 
 const WS = 'default';
 const FILESETS_URL = `${PLATFORM_BASE_URL}/apis/files/v2/workspaces/:workspace/filesets`;
@@ -537,14 +537,14 @@ describe('CreateFilesetPanel', () => {
     expect(posts).toHaveLength(0);
 
     // A loose file with an invalid inferred name errors immediately (no blur), then a valid one infers
-    selectFiles('create-dataset-files-input', '1data.jsonl');
+    selectFiles('create-fileset-files-input', '1data.jsonl');
     expect(await screen.findByText('Names must start with a lowercase letter')).toBeInTheDocument();
-    selectFiles('create-dataset-files-input', 'data.final.jsonl');
+    selectFiles('create-fileset-files-input', 'data.final.jsonl');
     await waitFor(() => expect(field('Name')).toHaveValue('data.final'));
 
     // Folder selection: nested paths kept, folder name wins, and the pickers stay available
     selectFiles(
-      'create-dataset-folder-input',
+      'create-fileset-folder-input',
       'my-data/train/a.jsonl',
       'my-data/b.jsonl',
       'my-data/train/deep/c.jsonl'
@@ -556,13 +556,13 @@ describe('CreateFilesetPanel', () => {
     expect(screen.getByRole('button', { name: 'Choose folder' })).toBeEnabled();
 
     // Loose files picked after a folder are added beside it; the folder still names the dataset
-    selectFiles('create-dataset-files-input', 'notes.txt');
+    selectFiles('create-fileset-files-input', 'notes.txt');
     expect(await screen.findByRole('button', { name: 'Remove notes.txt' })).toBeInTheDocument();
     expect(screen.getByText(/my-data\/train\/a\.jsonl/)).toBeInTheDocument();
     expect(field('Name')).toHaveValue('my-data');
 
     // Picking the same folder again replaces that folder's earlier selection
-    selectFiles('create-dataset-folder-input', 'my-data/b.jsonl', 'my-data/train/z.jsonl');
+    selectFiles('create-fileset-folder-input', 'my-data/b.jsonl', 'my-data/train/z.jsonl');
     expect(await screen.findByText(/my-data\/train\/z\.jsonl/)).toBeInTheDocument();
     expect(screen.queryByText(/my-data\/train\/a\.jsonl/)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Remove notes.txt' })).toBeInTheDocument();
@@ -672,7 +672,7 @@ describe('CreateFilesetPanel', () => {
     const { posts, puts, deletes, state } = recordFilesetLifecycle({ uploadsFail: true });
     const { user, onCreated, onClose } = setup();
     await openTab(user, 'Upload');
-    selectFiles('create-dataset-folder-input', 'my-data/a.jsonl', 'my-data/b.jsonl');
+    selectFiles('create-fileset-folder-input', 'my-data/a.jsonl', 'my-data/b.jsonl');
     await waitFor(() => expect(field('Name')).toHaveValue('my-data'));
     await user.type(field('Description'), 'first');
 
@@ -706,7 +706,7 @@ describe('CreateFilesetPanel', () => {
     const { deletes } = recordFilesetLifecycle({ uploadsFail: true, deleteStatus: 500 });
     const { user, onCreated, onClose } = setup();
     await openTab(user, 'Upload');
-    selectFiles('create-dataset-folder-input', 'my-data/a.jsonl', 'my-data/b.jsonl');
+    selectFiles('create-fileset-folder-input', 'my-data/a.jsonl', 'my-data/b.jsonl');
     await waitFor(() => expect(field('Name')).toHaveValue('my-data'));
 
     await user.click(createButton());
@@ -734,7 +734,7 @@ describe('CreateFilesetPanel', () => {
     const { posts, deletes } = recordFilesetLifecycle({ uploadsFail: true, putGate: gate });
     const { user, onCreated } = setup();
     await openTab(user, 'Upload');
-    selectFiles('create-dataset-folder-input', 'my-data/a.jsonl', 'my-data/b.jsonl');
+    selectFiles('create-fileset-folder-input', 'my-data/a.jsonl', 'my-data/b.jsonl');
     await waitFor(() => expect(field('Name')).toHaveValue('my-data'));
 
     await user.click(createButton());
@@ -809,11 +809,68 @@ describe('CreateFilesetPanel', () => {
     expect(posts[0].storage).not.toHaveProperty('path');
   });
 
+  describe('HuggingFace card description', () => {
+    const cards: Record<string, string> = {
+      'datasets/tatsu-lab/alpaca': 'Instruction-following data from text-davinci-003.',
+    };
+
+    let cardRequests: string[] = [];
+
+    beforeEach(() => {
+      cardRequests = [];
+      server.use(
+        http.get('https://huggingface.co/api/:resource/:owner/:repo', ({ params }) => {
+          cardRequests.push(`${params.owner}/${params.repo}`);
+          const description = cards[`${params.resource}/${params.owner}/${params.repo}`];
+          return description
+            ? HttpResponse.json({ cardData: { description } })
+            : new HttpResponse(null, { status: 404 });
+        })
+      );
+    });
+
+    it('fills in the description from a public card and sends it', async () => {
+      const { posts } = recordRequests();
+      const { user, onCreated } = setup();
+      await paste(user, 'HuggingFace URL', HF_URL);
+
+      await waitFor(() =>
+        expect(field('Description')).toHaveValue(cards['datasets/tatsu-lab/alpaca'])
+      );
+      await user.click(createButton());
+      await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
+      expect(posts[0]).toMatchObject({ description: cards['datasets/tatsu-lab/alpaca'] });
+    });
+
+    it('keeps a description the user typed', async () => {
+      const { user } = setup();
+      await user.type(field('Description'), 'my words');
+      await paste(user, 'HuggingFace URL', HF_URL);
+
+      await waitFor(() => expect(cardRequests).toEqual(['tatsu-lab/alpaca']));
+      await waitFor(() => expect(field('Name')).toHaveValue('alpaca'));
+      expect(field('Description')).toHaveValue('my words');
+    });
+
+    it('clears a filled-in description when the URL moves to a repo without one', async () => {
+      const { user } = setup();
+      await paste(user, 'HuggingFace URL', HF_URL);
+      await waitFor(() =>
+        expect(field('Description')).toHaveValue(cards['datasets/tatsu-lab/alpaca'])
+      );
+
+      await paste(user, 'HuggingFace URL', 'https://huggingface.co/datasets/private/repo');
+
+      await waitFor(() => expect(field('Name')).toHaveValue('repo'));
+      expect(field('Description')).toHaveValue('');
+    });
+  });
+
   it('keeps the name after every file is removed and then requires a file', async () => {
     const { posts } = recordRequests();
     const { user } = setup();
     await openTab(user, 'Upload');
-    selectFiles('create-dataset-files-input', 'data.final.jsonl');
+    selectFiles('create-fileset-files-input', 'data.final.jsonl');
     await waitFor(() => expect(field('Name')).toHaveValue('data.final'));
 
     await user.click(screen.getByRole('button', { name: 'Remove data.final.jsonl' }));
@@ -908,8 +965,8 @@ describe('CreateFilesetPanel', () => {
     );
     const { user, onCreated } = setup();
     await openTab(user, 'Upload');
-    selectFiles('create-dataset-folder-input', 'my-data/a.jsonl', 'my-data/train/b.jsonl');
-    selectFiles('create-dataset-files-input', 'notes.txt');
+    selectFiles('create-fileset-folder-input', 'my-data/a.jsonl', 'my-data/train/b.jsonl');
+    selectFiles('create-fileset-files-input', 'notes.txt');
     await waitFor(() => expect(field('Name')).toHaveValue('my-data'));
 
     await user.click(createButton());
@@ -922,8 +979,8 @@ describe('CreateFilesetPanel', () => {
     expect(screen.getByRole('button', { name: 'Remove folder my-data' })).toBeDisabled();
 
     // ...and a change event that still reaches a picker must not alter the draft
-    selectFiles('create-dataset-folder-input', 'other/x.jsonl');
-    selectFiles('create-dataset-files-input', 'loose2.txt');
+    selectFiles('create-fileset-folder-input', 'other/x.jsonl');
+    selectFiles('create-fileset-files-input', 'loose2.txt');
     expect(screen.getByRole('button', { name: 'Remove notes.txt' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Remove loose2.txt' })).not.toBeInTheDocument();
     expect(screen.getByText(/my-data\/a\.jsonl/)).toBeInTheDocument();

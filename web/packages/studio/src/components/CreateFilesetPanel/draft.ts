@@ -22,6 +22,8 @@ export interface Draft {
   /** Whether the name error is on screen independent of a submit attempt (spec 11.1). */
   nameShown: boolean;
   description: string;
+  /** Set by the first manual edit; from then on a fetched card description never replaces it. */
+  descriptionTouched: boolean;
   /** The URL / location text as typed. Unused on the Upload tab. */
   source: string;
   /** Whether the URL error is on screen independent of a submit attempt (spec 11.1). */
@@ -50,6 +52,8 @@ export type PanelAction =
   | { type: 'name-changed'; value: string }
   | { type: 'name-blurred' }
   | { type: 'description-changed'; value: string }
+  /** A description fetched for `source` on `tab`; dropped if that draft has moved on since. */
+  | { type: 'description-inferred'; tab: TabId; source: string; value: string }
   | { type: 'value-changed'; key: FieldKey; value: string }
   | { type: 'files-picked'; entries: readonly FilesetEntry[] }
   | { type: 'folder-picked'; entries: readonly FilesetEntry[] }
@@ -64,6 +68,7 @@ const emptyDraft = (): Draft => ({
   nameTouched: false,
   nameShown: false,
   description: '',
+  descriptionTouched: false,
   source: '',
   sourceShown: false,
   values: {},
@@ -99,7 +104,13 @@ function reduceDraft(tab: TabId, draft: Draft, action: PanelAction): Draft {
     case 'source-changed': {
       if (tab === 'upload') return draft; // no source URL on Upload
       const parsed = parseSource(tab, action.value);
-      const next = { ...draft, source: action.value, sourceShown: action.pasted };
+      const next = {
+        ...draft,
+        source: action.value,
+        sourceShown: action.pasted,
+        // An untouched description belongs to the previous source, so it goes with it.
+        description: draft.descriptionTouched ? draft.description : '',
+      };
       if (draft.nameTouched) return next;
       // Every edit reparses the whole input, so a stale seed never survives (spec 4.3).
       const name = inferFilesetName(parsed.status === 'ok' ? parsed.nameSeed : '');
@@ -119,7 +130,7 @@ function reduceDraft(tab: TabId, draft: Draft, action: PanelAction): Draft {
     case 'name-blurred':
       return draft.nameTouched ? { ...draft, nameShown: true } : draft;
     case 'description-changed':
-      return { ...draft, description: action.value };
+      return { ...draft, description: action.value, descriptionTouched: true };
     case 'value-changed':
       return { ...draft, values: { ...draft.values, [action.key]: action.value } };
     case 'files-picked':
@@ -159,6 +170,17 @@ export function panelReducer(state: PanelState, action: PanelAction): PanelState
       return { ...state, submitErrors: true };
     case 'name-taken':
       return updateActive({ ...state, takenNames: [...state.takenNames, action.name] }, action);
+    case 'description-inferred': {
+      // Not an edit, so it leaves the submit flag alone, and it may land after a tab switch.
+      const target = state.drafts[action.tab];
+      if (target.descriptionTouched || target.source !== action.source) {
+        return state;
+      }
+      return {
+        ...state,
+        drafts: { ...state.drafts, [action.tab]: { ...target, description: action.value } },
+      };
+    }
     default: {
       // Blurs only reveal errors; every other action is a draft edit and clears the submit flag.
       const isEdit = action.type !== 'source-blurred' && action.type !== 'name-blurred';

@@ -28,9 +28,11 @@ import {
   panelReducer,
 } from '@studio/components/CreateFilesetPanel/draft';
 import { getFilesetNameError } from '@studio/components/CreateFilesetPanel/filesetName';
+import { parseSource } from '@studio/components/CreateFilesetPanel/parseSource';
 import { SourceTabForm } from '@studio/components/CreateFilesetPanel/SourceTabForm';
 import { UploadTabForm } from '@studio/components/CreateFilesetPanel/UploadTabForm';
 import { useCreateFilesetFromDraft } from '@studio/components/CreateFilesetPanel/useCreateFilesetFromDraft';
+import { useHuggingFaceDescription } from '@studio/components/CreateFilesetPanel/useHuggingFaceDescription';
 import { useWorkspaceSecrets } from '@studio/components/CreateFilesetPanel/useWorkspaceSecrets';
 import {
   buildRequestInput,
@@ -63,6 +65,22 @@ export function CreateFilesetPanel({
   const [state, dispatch] = useReducer(panelReducer, undefined, createInitialState);
   const { tab, submitErrors, takenNames } = state;
   const draft = state.drafts[tab];
+
+  const hfSource = state.drafts.huggingface.source;
+  const hfParsed = parseSource('huggingface', hfSource);
+  const { data: hfDescription } = useHuggingFaceDescription(
+    open && hfParsed.status === 'ok' && 'repo_id' in hfParsed.fields ? hfParsed.fields : undefined
+  );
+  useEffect(() => {
+    if (hfDescription) {
+      dispatch({
+        type: 'description-inferred',
+        tab: 'huggingface',
+        source: hfSource,
+        value: hfDescription,
+      });
+    }
+  }, [hfDescription, hfSource]);
 
   const secrets = useWorkspaceSecrets(workspace, open);
   const { submit, isPending } = useCreateFilesetFromDraft(workspace, open, purpose);

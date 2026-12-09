@@ -89,7 +89,7 @@ function parseHuggingFace(url: URL): ParseResult {
   if (!owner || !repo) return INCOMPLETE;
   // Only `/tree/{revision}` with exactly one revision segment can follow owner/repo. Anything else
   // (`blob`, `resolve`, a bare `tree`, a subdirectory, a revision containing slashes) names
-  // something the fields cannot keep, and dropping it would silently point the dataset at a
+  // something the fields cannot keep, and dropping it would silently point the fileset at a
   // different source than the URL entered (spec 13), so it is incomplete.
   const rest = segs.slice(2);
   if (rest.length > 0 && (rest[0] !== 'tree' || rest.length !== 2)) return INCOMPLETE;
@@ -136,7 +136,7 @@ function parseGithub(url: URL): ParseResult {
 
   // Only `/tree/{revision}[/path...]` can follow owner/repo: any other suffix (`blob/...`, a bare
   // `tree`) names something the fields cannot keep, and dropping it would silently point the
-  // dataset at a different source than the URL entered. Report it as incomplete instead.
+  // fileset at a different source than the URL entered. Report it as incomplete instead.
   const rest = segs.slice(2);
   if (rest.length > 0 && (rest[0] !== 'tree' || !rest[1])) return INCOMPLETE;
 

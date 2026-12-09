@@ -12,7 +12,7 @@ interface NameFieldProps {
   dispatch: Dispatch<PanelAction>;
 }
 
-/** The dataset name input; a manual edit stops name inference for the tab. */
+/** The fileset name input; a manual edit stops name inference for the tab. */
 export function NameField({ value, error, dispatch }: NameFieldProps) {
   return (
     <TextField

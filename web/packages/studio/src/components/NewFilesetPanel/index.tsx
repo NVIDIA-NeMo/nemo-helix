@@ -10,11 +10,12 @@ import { FilesetDetailTab } from '@studio/routes/FilesetDetailRoute/constants';
 import type { FC } from 'react';
 import { useNavigate } from 'react-router';
 
-// Not isRepositoryBackend: that only covers github/git, but HuggingFace and NGC filesets are external too.
+// Not isRepositoryBackend: that only covers github/git, but HuggingFace, NGC and S3 filesets are external too.
 const EXTERNAL_BACKENDS: ReadonlySet<StorageBackend | null | undefined> = new Set([
   'huggingface',
   'ngc',
   'github',
+  's3',
 ]);
 
 interface NewFilesetPanelProps {

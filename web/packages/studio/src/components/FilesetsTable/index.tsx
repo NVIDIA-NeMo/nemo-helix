@@ -68,7 +68,7 @@ export const FilesetsTable: FC<FilesetsTableProps> = ({
     purposeFilter,
   });
 
-  const [createModalOpen, openCreateModal, closeCreateModal] = useBoolean(false);
+  const [createPanelOpen, openCreatePanel, closeCreatePanel] = useBoolean(false);
   // The empty state's create action is labeled "Create Model Fileset", so only offer it when the table can show model filesets.
   const canCreate = purposeFilter === undefined || purposeFilter === FilesetPurpose.model;
 
@@ -84,22 +84,38 @@ export const FilesetsTable: FC<FilesetsTableProps> = ({
     handleDatasetDeleted,
   });
 
-  // Loading state
+  // Rendered second beside every list state, so it stays mounted when the list errors or reloads
+  // under it (an upload rollback refetches the list) and keeps its draft for a retry.
+  const panel = (
+    <NewFilesetPanel
+      open={createPanelOpen}
+      onClose={closeCreatePanel}
+      purpose={FilesetPurpose.model}
+    />
+  );
+
   if (isPending) {
-    return <Loading description="Loading filesets..." />;
+    return (
+      <>
+        <Loading description="Loading filesets..." />
+        {panel}
+      </>
+    );
   }
 
-  // Error state
   if (error) {
     return (
-      <ErrorMessage
-        message="Failed to fetch filesets"
-        slotFooter={
-          <Button type="button" kind="tertiary" onClick={() => refetch()}>
-            Retry
-          </Button>
-        }
-      />
+      <>
+        <ErrorMessage
+          message="Failed to fetch filesets"
+          slotFooter={
+            <Button type="button" kind="tertiary" onClick={() => refetch()}>
+              Retry
+            </Button>
+          }
+        />
+        {panel}
+      </>
     );
   }
 
@@ -152,7 +168,7 @@ export const FilesetsTable: FC<FilesetsTableProps> = ({
                 <EntityEmptyState
                   entity="filesets"
                   variant="first-use"
-                  onCreate={canCreate ? openCreateModal : undefined}
+                  onCreate={canCreate ? openCreatePanel : undefined}
                 />
               ),
           },
@@ -178,14 +194,13 @@ export const FilesetsTable: FC<FilesetsTableProps> = ({
           open={modalOpen === 'edit'}
         />
       )}
-
-      <NewFilesetPanel
-        open={createModalOpen}
-        onClose={closeCreateModal}
-        purpose={FilesetPurpose.model}
-      />
     </>
   );
 
-  return tableContent;
+  return (
+    <>
+      {tableContent}
+      {panel}
+    </>
+  );
 };
