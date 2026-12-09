@@ -884,6 +884,21 @@ describe('CreateFilesetPanel', () => {
       expect(cardRequests).toEqual(['tatsu-lab/alpaca@dev']);
     });
 
+    it('drops a filled-in description when the endpoint points away from the public hub', async () => {
+      const { user } = setup();
+      await paste(user, 'HuggingFace URL', HF_URL);
+      await waitFor(() => expect(field('Description')).toHaveValue(alpacaCard));
+
+      await user.click(screen.getByText('Advanced'));
+      await user.type(
+        await screen.findByRole('textbox', { name: 'Endpoint' }),
+        'https://hf-mirror.example.com'
+      );
+
+      expect(field('Description')).toHaveValue('');
+      expect(cardRequests).toEqual(['tatsu-lab/alpaca@main']);
+    });
+
     it('leaves the description empty for a gated repo', async () => {
       const { user } = setup();
       await paste(user, 'HuggingFace URL', 'https://huggingface.co/meta-llama/gated-model');
