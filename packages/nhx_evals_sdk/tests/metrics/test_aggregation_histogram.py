@@ -16,6 +16,9 @@ from nhx_evals_sdk.values.results import AggregateRangeScore
         ([0, 1, 9, 10], 10, 2),  # 9 is exactly the lower edge of the last bin.
         ([0.5], 1, 1),
         ([0.5, 0.5], 1, 2),
+        ([0.5, float("inf")], 1, 2),
+        ([float("-inf"), 0.5], 1, 2),
+        ([float("-inf"), 0.5, float("inf")], 1, 3),
     ],
 )
 def test_range_histogram_counts_every_score(values: list[float], num_bins: int, top_count: int) -> None:
@@ -29,5 +32,6 @@ def test_range_histogram_counts_every_score(values: list[float], num_bins: int, 
     bins = score.histogram.bins
     assert len(bins) == num_bins
     assert sum(bin_.count for bin_ in bins) == score.count == len(values)
+    assert bins[0].lower_bound == min(values)
     assert bins[-1].upper_bound == max(values)
     assert bins[-1].count == top_count
