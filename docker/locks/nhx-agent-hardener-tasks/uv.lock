@@ -98,6 +98,19 @@ wheels = [
 ]
 
 [[package]]
+name = "docker"
+version = "7.2.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "requests" },
+    { name = "urllib3" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/88/7f/731ff914b0255d3d065f45fd4e626d4b8c95dbcbaada049f337a6ac16410/docker-7.2.0.tar.gz", hash = "sha256:cebb93773d334f778e023a7ee352a8d6e13ab1bd3b863a4d4a59dec897df43ac", size = 118731, upload-time = "2026-07-09T14:53:46.39Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/75/23/529140fe1aab80fc6992f93a706deec709140a6397439139a054e1515c45/docker-7.2.0-py3-none-any.whl", hash = "sha256:a3f45fdeb9165e2d25d9a1d02ddf3bc70fb572cf5ebbf9b58558c22caf29b71f", size = 148775, upload-time = "2026-07-09T14:53:45.224Z" },
+]
+
+[[package]]
 name = "fastapi"
 version = "0.143.2"
 source = { registry = "https://pypi.org/simple" }
@@ -480,13 +493,14 @@ dependencies = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "nvidia-agent-hardener", specifier = "==0.0.18" }]
+requires-dist = [{ name = "nvidia-agent-hardener", specifier = "==0.0.19" }]
 
 [[package]]
 name = "nvidia-agent-hardener"
-version = "0.0.18"
+version = "0.0.19"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
+    { name = "docker" },
     { name = "fastapi" },
     { name = "httpx" },
     { name = "jinja2" },
@@ -508,7 +522,7 @@ dependencies = [
     { name = "uvicorn" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/2f/83/26fd032ba2a4c16486b4bd1e0ab81b81cd94dcf9043bcd02fdd4447c359e/nvidia_agent_hardener-0.0.18-py3-none-any.whl", hash = "sha256:7a8bc08f7181097a755a66b2d6cd6f403354623ef4efe423a8889acb7b95527a", size = 532739, upload-time = "2026-11-15T15:22:37.333Z" },
+    { url = "https://files.pythonhosted.org/packages/82/18/bb79a0b2345b3bc580d2f0c0f106f41fc1f11df605cd3ba3063e907bceb2/nvidia_agent_hardener-0.0.19-py3-none-any.whl", hash = "sha256:2ff9c72bb7642be1faac1fbd7c5dca62f2cda3b07b238a9d37496cebaad3fbf4", size = 683902, upload-time = "2026-12-09T14:13:14.344Z" },
 ]
 
 [[package]]
