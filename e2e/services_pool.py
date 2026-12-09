@@ -45,6 +45,10 @@ _DEFAULT_E2E_PLATFORM_CONFIG = _E2E_REPO_ROOT / "packages/nhx_platform/config/lo
 _DEFAULT_E2E_DISABLE_DEPLOYMENTS_ORPHAN_CLEANUP = _E2E_REPO_ROOT / "e2e/configs/disable-deployments-orphan-cleanup.yaml"
 _DEFAULT_E2E_FAST_CONTROLLER_INTERVALS = _E2E_REPO_ROOT / "e2e/configs/fast-controller-intervals.yaml"
 _E2E_COMPOSE_LIFECYCLE_ENV = "NHX_E2E_COMPOSE_LIFECYCLE"
+# With ``pytest -n``, each xdist worker of a Docker run starts its own platform. Set this to the
+# number of GPUs each one owns, so worker N's platform schedules jobs and deployments only on
+# GPUs N*count to N*count+count-1 and parallel workers never share a GPU.
+_E2E_GPUS_PER_WORKER_ENV = "NHX_E2E_GPUS_PER_WORKER"
 
 
 def admin_headers() -> dict[str, str]:
@@ -307,7 +311,12 @@ class E2EServicesPool:
             state.key.config_hash,
         )
         rendered_config = yaml.safe_dump(rendered_config_data, default_flow_style=False, sort_keys=True)
-        config_path = self._get_generated_config_dir(state.harness_config) / f"platform-{state.key.config_hash}.yaml"
+        # Workers that split the GPUs render different configs from one hash; keep their files apart.
+        gpus = _worker_gpu_device_ids() if _e2e_backend(state.harness_config) == "docker" else None
+        gpu_suffix = f"-gpus-{gpus.replace(',', '-')}" if gpus else ""
+        config_path = (
+            self._get_generated_config_dir(state.harness_config) / f"platform-{state.key.config_hash}{gpu_suffix}.yaml"
+        )
         if not config_path.exists():
             config_path.write_text(rendered_config)
             self._log_debug(
@@ -669,9 +678,30 @@ def _e2e_backend(harness_config: E2EHarnessConfig) -> Literal["subprocess", "doc
 def _render_e2e_config_for_backend(
     config_data: dict[str, Any], data_dir: Path, harness_config: E2EHarnessConfig, config_hash: str
 ) -> dict[str, Any]:
-    if _e2e_backend(harness_config) in {"docker", "docker_compose"}:
+    if _e2e_backend(harness_config) == "docker":
+        rendered = deepcopy(config_data)
+        if gpus := _worker_gpu_device_ids():
+            rendered.setdefault("platform", {}).setdefault("docker", {})["reserved_gpu_device_ids"] = gpus
+        return rendered
+    if _e2e_backend(harness_config) == "docker_compose":
         return deepcopy(config_data)
     return with_e2e_instance_paths(config_data, data_dir, resource_scope=f"e2e-{config_hash}")
+
+
+def _worker_gpu_device_ids() -> str | None:
+    """This xdist worker's GPUs as ``platform.docker.reserved_gpu_device_ids``, or ``None`` when not splitting.
+
+    ``NHX_E2E_GPUS_PER_WORKER`` GPUs per worker, in worker order: ``gw1`` with 2 per worker owns ``2,3``.
+    """
+    per_worker = os.environ.get(_E2E_GPUS_PER_WORKER_ENV)
+    worker = os.environ.get("PYTEST_XDIST_WORKER")
+    if not per_worker or not worker:
+        return None
+    count = int(per_worker)
+    if count < 1:
+        raise pytest.UsageError(f"{_E2E_GPUS_PER_WORKER_ENV} must be a positive integer, got {per_worker!r}")
+    first = int(worker.removeprefix("gw")) * count
+    return ",".join(str(gpu) for gpu in range(first, first + count))
 
 
 class DockerBackendOverrides(TypedDict, total=False):

@@ -68,7 +68,24 @@ def test_services_readiness_allows_slow_plugin_startup(monkeypatch) -> None:
     assert services_pool._wait_for_healthy("http://localhost:8080", proc)
 
 
-def test_render_e2e_config_for_docker_preserves_container_paths(tmp_path) -> None:
+@pytest.mark.parametrize(
+    ("worker", "gpus_per_worker", "expected_gpus"),
+    [
+        (None, None, None),
+        (None, "2", None),  # not an xdist worker
+        ("gw1", None, None),  # GPUs not split
+        ("gw0", "2", "0,1"),
+        ("gw3", "2", "6,7"),
+    ],
+)
+def test_render_e2e_config_for_docker_preserves_container_paths(
+    tmp_path, monkeypatch, worker, gpus_per_worker, expected_gpus
+) -> None:
+    for name, value in (("PYTEST_XDIST_WORKER", worker), ("NHX_E2E_GPUS_PER_WORKER", gpus_per_worker)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
     config = {
         "jobs": {
             "executors": [
@@ -85,6 +102,8 @@ def test_render_e2e_config_for_docker_preserves_container_paths(tmp_path) -> Non
 
     assert rendered["jobs"]["executors"][0]["config"]["working_directory"] == "/data/subprocess-jobs"
     assert rendered["files"]["default_storage_config"]["path"] == "/data/files"
+    assert rendered.get("platform", {}).get("docker", {}).get("reserved_gpu_device_ids") == expected_gpus
+    assert "platform" not in config
 
 
 def test_render_e2e_config_for_subprocess_rewrites_instance_paths(tmp_path) -> None:

@@ -153,6 +153,22 @@ uv run pytest e2e/customizer/tests/test_automodel_embedding.py --kubernetes --fe
 uv run pytest e2e/customizer/tests/ --kubernetes --feature gpu --feature automodel --feature h100 --feature uplift -v
 ```
 
+**Running tests in parallel.** Each test trains on one GPU, so CI runs 4 at once with
+`pytest -n 4 --dist load` on its 8-GPU runner. Each worker is its own pytest session with its
+own workspace, datasets and model entities, so parallel tests share nothing on the platform.
+Workers share the local S3 asset cache: one syncs a directory while the others wait. Each worker
+writes its own `--log-file`, named `<stem>-gw<N><suffix>` (for example `pytest-debug-gw0.log`).
+
+- **Kubernetes:** all workers use the one installed platform, which schedules the GPUs.
+- **Docker:** each worker starts its own platform. Set `NHX_E2E_GPUS_PER_WORKER` so each one owns
+  its own GPUs (`platform.docker.reserved_gpu_device_ids`); without it every platform would schedule
+  on all GPUs. With 2 per worker, a test that needs more than 2 GPUs cannot run.
+
+```bash
+NHX_E2E_GPUS_PER_WORKER=2 uv run pytest e2e/customizer/tests/ --docker --feature gpu --feature automodel \
+    --feature unsloth --feature smoke -n 4 --dist load -v
+```
+
 **CI schedule** (Platform-Deploy `.github/workflows/docker.yaml`, `Run Kubernetes/Docker Customizer GPU E2E tests`):
 
 | Trigger | Suite | Failure handling |
@@ -161,7 +177,9 @@ uv run pytest e2e/customizer/tests/ --kubernetes --feature gpu --feature automod
 | Weekly (`0 11 * * 6`), `workflow_dispatch` with `run-e2e` and `customizer-suite: uplift` | `uplift` | Fails the run |
 | Weekly (`0 11 * * 6`) in its own Docker job (`Run Docker Customizer embedding uplift E2E tests`), `workflow_dispatch` with `run-e2e` and `customizer-embedding` | `test_automodel_embedding.py` (three epochs over the full mined set, ~10 h on 4 GPUs) | Fails the run |
 
-Every selected test runs even after one fails, and the E2E summary lists each failed test.
+Every selected test runs even after one fails, and the E2E summary lists each failed test. The
+smoke and uplift jobs run 4 tests at once (`-n 4 --dist load`; Docker with
+`NHX_E2E_GPUS_PER_WORKER=2`); the embedding job runs its one test alone.
 
 A release also runs `test_smoke.py::test_automodel_sft_smoke[lora]` on a GPU runner in the CI
 repository (`release-smoke-gpu.yaml`), against a platform started from the published wheel with no
@@ -247,6 +265,7 @@ does not require GPUs or OpenSandbox.
 | `E2E_MIN_UPLIFT` | Minimum SFT uplift (F1 on SQuAD) that the Automodel and Unsloth SFT tests require; tuned must also beat base. Qwen3-0.6B gains 0.40-0.48, so 0.3 fails a model that did not learn without flaking on run-to-run noise (~0.01). The DPO, GRPO, and embedding tests always require their own uplift (embedding: nDCG@10 >= +0.05) | `0.3` |
 | `E2E_GSM8K_MIN_UPLIFT` | Minimum GSM8K answer-accuracy uplift the GSM8K SFT test requires; tuned must also beat base. No baseline run yet | `0.0` |
 | `E2E_MODEL_FREE_NIM_IMAGE` / `E2E_MODEL_FREE_NIM_TAG` | Model-free NIM that the Automodel smoke test serves its outputs on | `nvcr.io/nim/nvidia/vllm-model-free-nim` / `latest` |
+| `NHX_E2E_GPUS_PER_WORKER` | Docker with `pytest -n`: GPUs each worker's platform owns, in worker order (`gw1` with `2` owns GPUs 2 and 3). Unset, every worker's platform uses all GPUs | unset |
 | `E2E_GPU_TEST_TIMEOUT` | Per-test timeout in seconds (the embedding test sets its own 12-hour timeout) | `5400` |
 | `E2E_ASSETS_CACHE_DIR` | Local cache for assets synced from S3 | `e2e/customizer/.asset-cache` |
 | `E2E_ASSETS_REUSE_LOCAL` | Set to `1` to skip `aws s3 sync` for any asset whose cache dir is already populated (e.g. staged by hand). Off by default. | unset |

@@ -7,6 +7,7 @@ import ast
 import importlib.util
 import json
 import subprocess
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from typing import cast
@@ -14,6 +15,7 @@ from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
+from filelock import FileLock, Timeout
 from nhx_evals_sdk.metrics.number_check import _parse_number_answer
 
 from e2e.customizer import customizer_jobs, mine_embedding_data, stage_assets
@@ -355,6 +357,30 @@ def test_aws_sync_reuses_populated_cache_only_when_opted_in(tmp_path: Path, monk
     with patch.object(stage_assets.subprocess, "run") as run:
         stage_assets._aws_sync(s3_uri, staged)
     run.assert_not_called()
+
+
+def test_aws_sync_holds_the_cache_lock_while_syncing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Parallel workers share the cache, so a second sync of the same directory waits for the first."""
+    staged = tmp_path / "datasets" / "chat_format"
+    monkeypatch.delenv("E2E_ASSETS_REUSE_LOCAL", raising=False)
+    lock_path = tmp_path / "datasets" / ".chat_format.lock"
+    blocked: list[bool] = []
+
+    def run(*args: object, **kwargs: object) -> None:
+        def try_lock() -> None:
+            try:
+                FileLock(lock_path).acquire(timeout=0)
+                blocked.append(False)
+            except Timeout:
+                blocked.append(True)
+
+        other_worker = threading.Thread(target=try_lock)
+        other_worker.start()
+        other_worker.join()
+
+    with patch.object(stage_assets.subprocess, "run", side_effect=run):
+        stage_assets._aws_sync("s3://bucket/datasets/chat_format/", staged)
+    assert blocked == [True]
 
 
 def test_reuse_local_skips_only_a_complete_model_snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 from _pytest.skipping import evaluate_skip_marks
+from filelock import FileLock
 from filesets import transfer
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.files.client import FilesClient
@@ -64,7 +65,9 @@ def _aws_sync(s3_uri: str, local_dir: Path, *, reuse: bool | None = None) -> Non
     cmd.extend(["s3", "sync", s3_uri, str(local_dir), "--only-show-errors"])
     logger.info("Syncing %s -> %s", s3_uri, local_dir)
     try:
-        subprocess.run(cmd, check=True, stdin=subprocess.DEVNULL, timeout=_SYNC_TIMEOUT_S)
+        # Parallel pytest workers share this cache: one syncs while the rest wait, then find it current.
+        with FileLock(local_dir.parent / f".{local_dir.name}.lock"):
+            subprocess.run(cmd, check=True, stdin=subprocess.DEVNULL, timeout=_SYNC_TIMEOUT_S)
     except FileNotFoundError:
         pytest.fail("aws CLI is required to stage E2E assets from S3")
     except subprocess.TimeoutExpired:
