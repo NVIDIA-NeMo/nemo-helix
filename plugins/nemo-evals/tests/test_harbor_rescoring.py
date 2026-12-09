@@ -4,6 +4,7 @@
 """Offline stored Harbor jobs must score without native Harbor or archive access."""
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -236,6 +237,8 @@ def test_offline_scoring_imports_nothing_from_harbor_in_a_fresh_process():
             "addopts=",
         ],
         cwd=root,
+        # The child loads no xdist, so options such as -n in an exported PYTEST_ADDOPTS would fail it.
+        env={name: value for name, value in os.environ.items() if name != "PYTEST_ADDOPTS"},
         capture_output=True,
         text=True,
         check=False,

@@ -68,3 +68,34 @@ def test_setup_and_environment_reach_every_probe(interpreters: list[list[str]]) 
 
     assert all(outcome.ok for outcome in outcomes.values()), [outcome.report() for outcome in outcomes.values()]
     assert len(interpreters) == 1
+
+
+def test_output_without_a_trailing_newline_does_not_hide_a_result(interpreters: list[list[str]]) -> None:
+    probes = {"prints": "print('starting', end='', flush=True)", "after": "import json"}
+
+    outcomes = probe_imports(probes, GUARDED)
+
+    assert all(outcome.ok for outcome in outcomes.values()), [outcome.report() for outcome in outcomes.values()]
+    assert len(interpreters) == 1
+
+
+def test_environment_changes_do_not_reach_later_probes() -> None:
+    probes = {
+        "sets": "import os\nos.environ['IMPORT_PROBE_READY'] = '1'",
+        "reads": "import os\nif os.environ['IMPORT_PROBE_READY'] == '0':\n    import colorsys",
+    }
+
+    outcomes = probe_imports(probes, GUARDED, extra_env={"IMPORT_PROBE_READY": "0"})
+
+    assert outcomes["sets"].ok
+    assert outcomes["reads"].loaded == ("colorsys",)
+
+
+def test_a_failing_exit_status_fails_its_probe_after_it_reported() -> None:
+    probes = {"exits": "import atexit, os\natexit.register(os._exit, 3)", "after": "import json"}
+
+    outcomes = probe_imports(probes, GUARDED)
+
+    assert "exit status 3" in outcomes["exits"].report()
+    assert "every probe had finished" in outcomes["exits"].report()
+    assert outcomes["after"].ok

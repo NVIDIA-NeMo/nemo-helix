@@ -15,6 +15,12 @@ first probe that loads a guarded module, raises, or kills the interpreter, every
 what a fresh interpreter of its own would report. Probes from that point on are each run again in
 an interpreter of their own, and that result is the verdict, so a passing run costs one
 interpreter and a failing one still names exactly the probes that import the module themselves.
+
+After each probe the interpreter restores ``os.environ`` and the working directory, so a probe
+cannot steer a later one through them. Other process state (``sys.path``, module attributes,
+patches) is not restored: probes must not change it in ways that alter what a later probe imports.
+A nonzero exit status once every probe has reported is blamed on no probe in particular, so each
+is run again alone.
 """
 
 import json
@@ -29,7 +35,8 @@ _RESULT_PREFIX = "@@nhx-import-probe@@ "
 
 # Runs in the fresh interpreter. It imports only json, linecache, os, sys and traceback, which no
 # guard targets. Each result goes out as soon as its probe finishes, through a copy of the original
-# stdout, so a probe that redirects output or aborts the process cannot lose earlier results.
+# stdout, so a probe that redirects output or aborts the process cannot lose earlier results. Each
+# record starts on a fresh line, in case a probe's output did not end with one.
 _CHILD = f"""
 import json, linecache, os, sys, traceback
 
@@ -44,6 +51,8 @@ guarded = config["guarded"]
 out = os.dup(1)
 base = {{"__name__": "__import_probe__"}}
 run("setup", config["setup"], base)
+environ = dict(os.environ)
+cwd = os.getcwd()
 for probe in config["probes"]:
     error = None
     try:
@@ -51,8 +60,12 @@ for probe in config["probes"]:
     except BaseException:
         error = traceback.format_exc()
     loaded = [name for name in guarded if name in sys.modules]
+    if dict(os.environ) != environ:
+        os.environ.clear()
+        os.environ.update(environ)
+    os.chdir(cwd)
     result = {{"name": probe["name"], "loaded": loaded, "error": error}}
-    os.write(out, ({_RESULT_PREFIX!r} + json.dumps(result) + "\\n").encode())
+    os.write(out, ("\\n" + {_RESULT_PREFIX!r} + json.dumps(result) + "\\n").encode())
 """
 
 
@@ -118,25 +131,34 @@ def probe_imports(
         timeout: Seconds allowed for each interpreter.
     """
     env = {**os.environ, **(extra_env or {})}
-    shared = _run(probes, guarded, setup, env, timeout)
+    shared, ending = _run(probes, guarded, setup, env, timeout)
     names = list(probes)
     # Exact up to the first probe that imported a guarded module, raised or ended the interpreter;
     # see the module docstring. Every probe from there on is judged in an interpreter of its own.
-    first_bad = next((i for i, name in enumerate(names) if name not in shared or not shared[name].ok), len(names))
+    first_bad = next((i for i, name in enumerate(names) if name not in shared or not shared[name].ok), None)
+    if first_bad is not None:
+        culprit = names[first_bad]
+        found = _summary(shared.get(culprit), ending)
+        seen = {name: f"{culprit}, which ran before it, {found}" for name in names[first_bad + 1 :]}
+        seen[culprit] = f"this probe {found}"
+    elif ending is not None:
+        # Every probe reported, so the failing exit came after them all: judge each one alone.
+        first_bad = 0
+        seen = {name: f"the interpreter ended with {ending} after every probe had finished" for name in names}
+    else:
+        return shared
     outcomes = {name: shared[name] for name in names[:first_bad]}
     for name in names[first_bad:]:
-        culprit = names[first_bad]
-        seen = "this probe" if name == culprit else f"{culprit}, which ran before it,"
-        alone = _run({name: probes[name]}, guarded, setup, env, timeout)[name]
+        alone, _ = _run({name: probes[name]}, guarded, setup, env, timeout)
         outcomes[name] = ProbeOutcome(
-            name=name, loaded=alone.loaded, error=alone.error, shared_run=f"{seen} {_summary(shared.get(culprit))}"
+            name=name, loaded=alone[name].loaded, error=alone[name].error, shared_run=seen[name]
         )
     return outcomes
 
 
-def _summary(outcome: ProbeOutcome | None) -> str:
+def _summary(outcome: ProbeOutcome | None, ending: str | None) -> str:
     if outcome is None:
-        return "ended the interpreter"
+        return f"ended the interpreter ({ending or 'exit status 0'})"
     if outcome.loaded:
         return f"imported {', '.join(outcome.loaded)}"
     return "raised an error"
@@ -144,7 +166,11 @@ def _summary(outcome: ProbeOutcome | None) -> str:
 
 def _run(
     probes: Mapping[str, str], guarded: Sequence[str], setup: str, env: Mapping[str, str], timeout: float
-) -> dict[str, ProbeOutcome]:
+) -> tuple[dict[str, ProbeOutcome], str | None]:
+    """Run the probes in one interpreter; return their results and how it ended, if not cleanly.
+
+    A single probe always gets a result: a failing exit or a missing record becomes its error.
+    """
     config = json.dumps(
         {"guarded": list(guarded), "setup": setup, "probes": [{"name": n, "code": c} for n, c in probes.items()]}
     )
@@ -158,12 +184,12 @@ def _run(
             timeout=timeout,
             check=False,
         )
-        stdout, ending = result.stdout, f"exit status {result.returncode}"
-        stderr = result.stderr
+        stdout, stderr = result.stdout, result.stderr
+        ending = None if result.returncode == 0 else f"exit status {result.returncode}"
     except TimeoutExpired as expired:
         stdout = _text(expired.stdout)
         stderr = _text(expired.stderr)
-        ending = f"timed out after {timeout:g}s"
+        ending = f"a timeout after {timeout:g}s"
     outcomes: dict[str, ProbeOutcome] = {}
     for line in stdout.splitlines():
         if line.startswith(_RESULT_PREFIX):
@@ -171,15 +197,19 @@ def _run(
             outcomes[data["name"]] = ProbeOutcome(
                 name=data["name"], loaded=tuple(data["loaded"]), error=data["error"], shared_run=None
             )
-    unfinished = next((name for name in probes if name not in outcomes), None)
-    if unfinished is not None and len(probes) == 1:
-        outcomes[unfinished] = ProbeOutcome(
-            name=unfinished,
-            loaded=(),
-            error=f"The interpreter ended ({ending}) before the probe finished.\n{stderr[-4000:]}",
-            shared_run=None,
-        )
-    return outcomes
+    if len(probes) == 1:
+        [name] = probes
+        reported = outcomes.get(name)
+        if reported is None or ending is not None:
+            when = "before the probe finished" if reported is None else "after the probe finished"
+            failure = f"The interpreter ended ({ending or 'exit status 0'}) {when}.\n{stderr[-4000:]}"
+            outcomes[name] = ProbeOutcome(
+                name=name,
+                loaded=reported.loaded if reported else (),
+                error="\n".join(filter(None, [reported.error if reported else None, failure])),
+                shared_run=None,
+            )
+    return outcomes, ending
 
 
 def _text(output: str | bytes | None) -> str:
