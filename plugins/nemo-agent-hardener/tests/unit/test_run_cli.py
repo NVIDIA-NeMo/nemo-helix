@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from _doubles import make_async_sdk, make_sdk
 from nemo_agent_hardener_plugin.cli import _shared, war_game
+from nemo_helix_plugin.jobs.schemas import HelixJobStatus
 from typer.testing import CliRunner
 
 
@@ -398,6 +399,18 @@ def test_cli_run_local_flag_keeps_a_saved_manifest_in_process(monkeypatch: pytes
     assert "followed" not in captured
 
 
+def test_cli_run_rejects_env_file_for_a_submitted_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nemo_agent_hardener_plugin.cli import main as cli_main
+
+    captured: dict[str, Any] = {}
+    app = _patch_cli(cli_main, monkeypatch, captured)
+    result = CliRunner().invoke(app, ["run", "--manifest-id", "finance", "--env-file", "secrets.env"])
+
+    assert result.exit_code == 1
+    assert "--local" in result.output
+    assert "launched_via" not in captured
+
+
 def test_cli_run_local_config_runs_in_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The --config file exists only on this machine, so it never goes to the platform."""
     from nemo_agent_hardener_plugin.cli import main as cli_main
@@ -461,3 +474,15 @@ def test_follow_job_detaches_on_ctrl_c_and_leaves_the_job_running(
 
     assert _shared.follow_job("http://localhost:8080", "default", "job-x") is False
     assert "Job job-x keeps running" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("status", "detached"), [("active", True), ("error", False)])
+def test_follow_job_detaches_when_the_wait_deadline_passes_but_the_job_still_runs(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], status: str, detached: bool
+) -> None:
+    monkeypatch.setattr(_shared, "wait_for_job", lambda *_args: False)
+    response = SimpleNamespace(data=lambda: SimpleNamespace(status=HelixJobStatus(status)))
+    monkeypatch.setattr(_shared, "JobsClient", lambda **_kwargs: SimpleNamespace(get_job_status=lambda **_kw: response))
+
+    assert _shared.follow_job("http://localhost:8080", "default", "job-x") is False
+    assert ("Job job-x keeps running" in capsys.readouterr().out) is detached

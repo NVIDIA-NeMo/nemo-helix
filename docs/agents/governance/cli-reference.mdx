@@ -241,7 +241,7 @@ appear in Studio.
 | `--safety-model <name>` | Model the generated guardrail uses to screen traffic. Unset uses the analysis model |
 | `--safety-base-url <url>` | Custom OpenAI-compatible endpoint for the safety model. Unset uses the analysis endpoint |
 | `--safety-key-secret <name>` | Secrets-store name holding the safety endpoint's API key |
-| `--env-file <path>` | Dotenv supplying the agent's secrets. Its values are merged into the agent's `.env` and win over the operator environment |
+| `--env-file <path>` | Dotenv supplying the agent's secrets. Its values are merged into the agent's `.env` and win over the operator environment. With `--manifest-id`, requires `--local` |
 | `--workspace <name>` | Workspace for the run |
 
 A failed run keeps its hitlog, so you can replay it with `--replay-hitlog`.

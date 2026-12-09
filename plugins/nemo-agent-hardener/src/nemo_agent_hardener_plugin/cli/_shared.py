@@ -109,16 +109,26 @@ def wait_for_job(base_url: str, workspace: str, job_name: str) -> bool:
 
 
 def follow_job(base_url: str, workspace: str, job_name: str) -> bool:
-    """Wait for a submitted job like :func:`wait_for_job`, but let Ctrl-C detach and leave the job running."""
+    """Wait for a submitted job like :func:`wait_for_job`; Ctrl-C or the wait deadline detaches, leaving it running."""
     typer.echo(f"Running as job {job_name}: Studio's Jobs page shows it. Ctrl-C stops following, not the job.")
     try:
-        return wait_for_job(base_url, workspace, job_name)
+        if wait_for_job(base_url, workspace, job_name):
+            return True
     except KeyboardInterrupt:
-        typer.echo(
-            f"\nStopped following. Job {job_name} keeps running: `nemo jobs get {job_name} --workspace {workspace}` "
-            f"shows it, and `nemo agent-hardener status` lists the run."
-        )
+        typer.echo("")
+        _echo_detached(workspace, job_name)
         return False
+    # The waiter also gives up at its deadline, which says nothing about how the job is doing.
+    if not JobsClient(base_url=base_url).get_job_status(name=job_name, workspace=workspace).data().status.is_terminal():
+        _echo_detached(workspace, job_name)
+    return False
+
+
+def _echo_detached(workspace: str, job_name: str) -> None:
+    typer.echo(
+        f"Stopped following. Job {job_name} keeps running: `nemo jobs get {job_name} --workspace {workspace}` "
+        f"shows it, and `nemo agent-hardener status` lists the run."
+    )
 
 
 def api_errors(command: Callable[P, R]) -> Callable[P, R]:

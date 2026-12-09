@@ -148,6 +148,10 @@ def register(app: typer.Typer) -> None:
         # A saved manifest runs as a platform job, so Studio shows it and it outlives this terminal.
         # A local --config file exists only on this machine, so it always runs in-process.
         submitted = bool(manifest_id) and not local
+        # The job would read --env-file on its executor, not this machine, so a local-only file would be lost.
+        if submitted and env_file:
+            typer.secho("--env-file is read on this machine only: add --local to run in this process.", fg="red")
+            raise typer.Exit(code=1)
         launch = ctx.agent_hardener.submit if submitted else ctx.agent_hardener.run
 
         # Validate before launching: an unknown preset or defender key is silently absorbed
