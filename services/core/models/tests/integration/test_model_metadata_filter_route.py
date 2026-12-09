@@ -79,6 +79,16 @@ def _list(test_clients: ClientContext, models: dict[str, str], params: QueryPara
         ({"filter[capabilities][$in]": "reasoning,embedding"}, ["embedder", "vision"]),
         ({"filter": '{"capabilities": {"$in": ["reasoning", "embedding"]}}'}, ["embedder", "vision"]),
         ({"filter[capabilities][$nin]": "embedding"}, ["small", "vision"]),
+        ({"filter[capabilities][$nin]": "reasoning"}, ["embedder", "small"]),
+        ({"filter[capabilities][$in]": "tool_calling", "filter[capabilities][$nin]": "reasoning"}, ["small"]),
+        (
+            (
+                ("filter[capabilities][$in]", "tool_calling"),
+                ("filter[capabilities][$in]", "embedding"),
+                ("filter[capabilities][$nin]", "reasoning"),
+            ),
+            ["embedder", "small"],
+        ),
         ({"filter[output_modalities][$nin]": "text"}, ["embedder"]),
         ({"filter": '{"context_length": {"$gte": 8192.5}}'}, ["vision"]),
         ({"filter": '{"context_length": {"$lt": 8192.5}}'}, ["small"]),

@@ -5,6 +5,7 @@ import {
   toModelCapabilities,
   toModelModalities,
   toModelSizeBuckets,
+  withoutContradictoryCapabilities,
   type ModelFilterControls,
   type ModelFilterOption,
 } from '@nemo/common/src/api/models/modelFilters';
@@ -16,6 +17,7 @@ import { Flex } from '@nvidia/foundations-react-core';
 import type { FC } from 'react';
 
 const CAPABILITY_PREFIX = 'capability:';
+const EXCLUDED_CAPABILITY_PREFIX = 'excluded-capability:';
 const INPUT_PREFIX = 'input:';
 
 const withPrefix = (prefix: string, options: ModelFilterOption[]): ModelFilterOption[] =>
@@ -29,11 +31,14 @@ export const ModelDropdownFilters: FC<ModelFilterControls> = ({
   onChange,
   providerOptions,
   capabilityOptions,
+  excludedCapabilityOptions,
   inputModalityOptions,
   sizeOptions,
   providersLoading,
 }) => {
   const prefixedCapabilities = withPrefix(CAPABILITY_PREFIX, capabilityOptions);
+  const prefixedExclusions = withPrefix(EXCLUDED_CAPABILITY_PREFIX, excludedCapabilityOptions);
+  const prefixedFeatures = [...prefixedCapabilities, ...prefixedExclusions];
   const prefixedInputs = withPrefix(INPUT_PREFIX, inputModalityOptions);
 
   return (
@@ -65,19 +70,27 @@ export const ModelDropdownFilters: FC<ModelFilterControls> = ({
         listSelected
         values={[
           ...(values.capabilities ?? []).map((value) => `${CAPABILITY_PREFIX}${value}`),
+          ...(values.excludedCapabilities ?? []).map(
+            (value) => `${EXCLUDED_CAPABILITY_PREFIX}${value}`
+          ),
           ...(values.inputModalities ?? []).map((value) => `${INPUT_PREFIX}${value}`),
         ]}
-        options={[...prefixedCapabilities, ...prefixedInputs]}
+        options={[...prefixedFeatures, ...prefixedInputs]}
         items={[
-          { kind: 'section', slotHeading: 'Features', items: toItems(prefixedCapabilities) },
+          { kind: 'section', slotHeading: 'Features', items: toItems(prefixedFeatures) },
           { kind: 'section', slotHeading: 'Input', items: toItems(prefixedInputs) },
         ]}
         onChange={(next) =>
-          onChange({
-            ...values,
-            capabilities: toModelCapabilities(withoutPrefix(CAPABILITY_PREFIX, next)),
-            inputModalities: toModelModalities(withoutPrefix(INPUT_PREFIX, next)),
-          })
+          onChange(
+            withoutContradictoryCapabilities(values, {
+              ...values,
+              capabilities: toModelCapabilities(withoutPrefix(CAPABILITY_PREFIX, next)),
+              excludedCapabilities: toModelCapabilities(
+                withoutPrefix(EXCLUDED_CAPABILITY_PREFIX, next)
+              ),
+              inputModalities: toModelModalities(withoutPrefix(INPUT_PREFIX, next)),
+            })
+          )
         }
       />
     </Flex>

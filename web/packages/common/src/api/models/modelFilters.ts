@@ -30,6 +30,7 @@ const MODEL_SIZE_BUCKETS: readonly (ModelSizeBucketDefinition & {
 export interface ModelFilterValues {
   providers?: string[];
   capabilities?: ModelCapability[];
+  excludedCapabilities?: ModelCapability[];
   inputModalities?: ModelModality[];
   sizes?: ModelSizeBucket[];
 }
@@ -44,6 +45,7 @@ export interface ModelFilterControls {
   onChange: (values: ModelFilterValues) => void;
   providerOptions: ModelFilterOption[];
   capabilityOptions: ModelFilterOption[];
+  excludedCapabilityOptions: ModelFilterOption[];
   inputModalityOptions: ModelFilterOption[];
   sizeOptions: ModelFilterOption[];
   providersLoading: boolean;
@@ -75,6 +77,10 @@ export const MODEL_CAPABILITY_OPTIONS: ModelFilterOption[] = Object.values(Model
   (value) => ({ value, label: CAPABILITY_LABELS[value] })
 );
 
+export const MODEL_EXCLUDED_CAPABILITY_OPTIONS: ModelFilterOption[] = [
+  { value: ModelCapability.reasoning, label: 'No reasoning' },
+];
+
 export const MODEL_INPUT_MODALITY_OPTIONS: ModelFilterOption[] = Object.values(ModelModality).map(
   (value) => ({ value, label: MODALITY_LABELS[value] })
 );
@@ -95,9 +101,31 @@ export const toModelModalities = (values: readonly string[]): ModelModality[] =>
   knownValues(Object.values(ModelModality), values);
 
 export const hasActiveModelFilters = (filters: ModelFilterValues): boolean =>
-  [filters.providers, filters.capabilities, filters.inputModalities, filters.sizes].some(
-    (values) => !!values?.length
+  [
+    filters.providers,
+    filters.capabilities,
+    filters.excludedCapabilities,
+    filters.inputModalities,
+    filters.sizes,
+  ].some((values) => !!values?.length);
+
+/** Drops a capability that is both required and excluded, keeping whichever was just selected. */
+export const withoutContradictoryCapabilities = (
+  previous: ModelFilterValues,
+  next: ModelFilterValues
+): ModelFilterValues => {
+  const excluded = next.excludedCapabilities ?? [];
+  const newlyExcluded = excluded.filter(
+    (capability) => !previous.excludedCapabilities?.includes(capability)
   );
+  const capabilities = (next.capabilities ?? []).filter(
+    (capability) => !newlyExcluded.includes(capability)
+  );
+  const excludedCapabilities = excluded.filter(
+    (capability) => newlyExcluded.includes(capability) || !capabilities.includes(capability)
+  );
+  return { ...next, capabilities, excludedCapabilities };
+};
 
 const bucketRange = (bucket: ModelSizeBucketDefinition): NumberFilter => {
   if (bucket.maxParameters === undefined) {
@@ -122,21 +150,41 @@ export const modelSizeFilter = (
   return { $or: JSON.stringify(ranges) };
 };
 
+interface CapabilityFilter {
+  $in?: ModelCapability[];
+  $nin?: ModelCapability[];
+}
+
 export interface ModelMetadataFilter {
-  capabilities?: { $in: ModelCapability[] };
+  capabilities?: CapabilityFilter;
   input_modalities?: { $in: ModelModality[] };
   parameter_count?: ParameterCountFilter;
 }
 
-/** Models API filter for the capability, input modality, and size selections; each matches any selected value. */
+const capabilityFilter = (
+  capabilities: readonly ModelCapability[] = [],
+  excludedCapabilities: readonly ModelCapability[] = []
+): CapabilityFilter | undefined => {
+  if (capabilities.length === 0 && excludedCapabilities.length === 0) {
+    return undefined;
+  }
+  return {
+    ...(capabilities.length ? { $in: [...capabilities] } : {}),
+    ...(excludedCapabilities.length ? { $nin: [...excludedCapabilities] } : {}),
+  };
+};
+
+/** Models API filter for the capability, input modality, and size selections; each matches any selected value, exclusions match none. */
 export const modelMetadataFilter = ({
   capabilities,
+  excludedCapabilities,
   inputModalities,
   sizes,
 }: Omit<ModelFilterValues, 'providers'>): ModelMetadataFilter => {
   const parameterCount = sizes?.length ? modelSizeFilter(sizes) : undefined;
+  const capabilitiesFilter = capabilityFilter(capabilities, excludedCapabilities);
   return {
-    ...(capabilities?.length ? { capabilities: { $in: capabilities } } : {}),
+    ...(capabilitiesFilter ? { capabilities: capabilitiesFilter } : {}),
     ...(inputModalities?.length ? { input_modalities: { $in: inputModalities } } : {}),
     ...(parameterCount ? { parameter_count: parameterCount } : {}),
   };
