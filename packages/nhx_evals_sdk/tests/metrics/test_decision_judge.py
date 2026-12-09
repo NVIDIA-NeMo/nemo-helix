@@ -64,7 +64,7 @@ def _metric(*questions: Any, **kwargs: Any) -> DecisionJudgeMetric:
     return DecisionJudgeMetric(
         model=kwargs.pop("model", _model()),
         state_template=kwargs.pop("state_template", "Q: {{item.prompt}}\nA: {{sample.output_text}}"),
-        questions=list(questions) or [_safety(), _quality(), _grounded()],
+        questions=list(questions) or kwargs.pop("questions", [_safety(), _quality(), _grounded()]),
         **kwargs,
     )
 
@@ -681,6 +681,19 @@ class TestDecisionJudgeCascadeConfig:
                 "same labels and values",
             ),
             (
+                _safety(),
+                RubricScore(
+                    name="safety",
+                    rubric=[
+                        Rubric(label="safe", value=-1),
+                        Rubric(label="safe", value=1),
+                        Rubric(label="unsafe", value=0),
+                    ],
+                ),
+                "must not repeat a rubric label",
+            ),
+            (_grounded(), RangeScore(name="grounded", minimum=0, maximum=10**400), "must range from 0 to 1"),
+            (
                 _quality(),
                 RubricScore(name="quality", rubric=[Rubric(label="poor", value=0), Rubric(label="good", value=2)]),
                 "must be a range score",
@@ -780,6 +793,50 @@ class TestDecisionJudgeCascade:
         assert math.isnan(values["quality"])
         assert values["safety.label"] == ""
 
+    @pytest.mark.parametrize("judge_text", ['{"grounded": 42}', '{"grounded": 1e400}', '{"grounded": -0.5}'])
+    async def test_fallback_score_outside_the_range_is_nan(self, mocker: MockerFixture, judge_text: str):
+        metric, _, _ = _cascade(
+            mocker,
+            judge_text=judge_text,
+            fallback=_fallback(RangeScore(name="grounded", minimum=0, maximum=1)),
+            questions=[_grounded()],
+        )
+        metric.confidence_threshold = 0.9
+
+        result = await compute_scores(metric, CASCADE_ITEM, SAMPLE)
+
+        values = _values(result)
+        assert values["escalated"] is True
+        assert math.isnan(values["grounded"])
+        assert values["grounded.confidence"] == pytest.approx(0.8)
+
+    async def test_failed_decision_request_makes_no_fallback_call_in_a_run(self):
+        judge_calls: list[Any] = []
+
+        async def decide(**kwargs: Any) -> dict[str, Any]:
+            raise RuntimeError("endpoint down")
+
+        async def judge(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            judge_calls.append(args)
+            return {"choices": [{"message": {"content": '{"grounded": 0}'}}]}
+
+        metric = _metric(
+            _grounded(),
+            state_template="{{item.answer}}",
+            fallback=_fallback(RangeScore(name="grounded", minimum=0, maximum=1), prompt_template="{{item.answer}}"),
+            confidence_threshold=0.9,
+            ignore_request_failure=True,
+        )
+        metric.set_decision_fn(decide)
+        assert metric.fallback is not None
+        metric.fallback.set_inference_fn(judge)
+
+        result = Evaluator().run_sync(metrics=[metric], dataset=[{"answer": "Use the reset link."}])
+
+        assert judge_calls == []
+        aggregates = {score.name: score for score in result.aggregate_scores.scores}
+        assert aggregates["decision-judge.escalated"].mean == 0
+
 
 class TestDecisionJudgeCascadeResolution:
     async def test_model_refs_and_resolution_cover_the_fallback(self, mocker: MockerFixture):
@@ -821,6 +878,23 @@ class TestDecisionJudgeCascadeResolution:
             confidence_threshold=0.9,
         )
         assert metric.secrets() == {"decision_key": SecretRef("decision-key"), "judge_key": SecretRef("judge-key")}
+
+    def test_secrets_allow_both_judges_to_share_one_secret(self):
+        metric = _metric(
+            model=_model(api_key_secret="shared-key"),
+            fallback=_fallback(model=_judge_model(api_key_secret="shared-key")),
+            confidence_threshold=0.9,
+        )
+        assert metric.secrets() == {"shared_key": SecretRef("shared-key")}
+
+    def test_secrets_reject_two_references_for_one_environment_variable(self):
+        metric = _metric(
+            model=_model(api_key_secret="team-a/judge-key"),
+            fallback=_fallback(model=_judge_model(api_key_secret="team-a/judge_key")),
+            confidence_threshold=0.9,
+        )
+        with pytest.raises(ValueError, match="both map to the environment variable 'team_a_judge_key'"):
+            metric.secrets()
 
 
 def test_run_sync_reports_the_escalation_rate():

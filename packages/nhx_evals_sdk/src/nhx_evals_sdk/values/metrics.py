@@ -469,6 +469,9 @@ def _fallback_score_problem(
     if isinstance(question, DecisionChoiceQuestion):
         if not isinstance(score, RubricScore):
             return "must be a rubric score, because the question is a choice"
+        labels = [rubric.label for rubric in score.rubric]
+        if len(set(labels)) != len(labels):
+            return "must not repeat a rubric label"
         # Compared as given: 1 equals 1.0, and a fallback value too large for a float must not raise here.
         if {rubric.label: rubric.value for rubric in score.rubric} != {
             rubric.label: rubric.value for rubric in question.criteria
@@ -478,7 +481,8 @@ def _fallback_score_problem(
     if not isinstance(score, RangeScore):
         return f"must be a range score, because the question is a {question.type}"
     minimum, maximum = question.value_range() if isinstance(question, DecisionScoreQuestion) else (0.0, 1.0)
-    if (float(score.minimum), float(score.maximum)) != (minimum, maximum):
+    # Compared as given, for the same reason as the rubric values above.
+    if (score.minimum, score.maximum) != (minimum, maximum):
         return f"must range from {minimum:g} to {maximum:g}, like the question"
     return None
 

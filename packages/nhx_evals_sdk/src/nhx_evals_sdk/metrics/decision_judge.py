@@ -130,18 +130,20 @@ class DecisionJudgeMetric(DecisionJudge):
         if isinstance(self.model, Model) and self.model.api_key_secret and self.model.api_key_env:
             secrets[self.model.api_key_env] = self.model.api_key_secret
         if self.fallback is not None:
-            secrets.update(self.fallback.secrets())
+            for env_name, secret in self.fallback.secrets().items():
+                # Two references can normalize to one variable name, which can hold only one of them.
+                if secrets.get(env_name, secret) != secret:
+                    raise ValueError(
+                        f"Secrets '{secrets[env_name].root}' and '{secret.root}' both map to the environment "
+                        f"variable '{env_name}'. Rename one of them."
+                    )
+                secrets[env_name] = secret
         return secrets
 
     def apply_evaluation_job_params(self, params: RunConfig) -> None:
         """Pass the job's execution params on to the fallback judge."""
         if self.fallback is not None:
             self.fallback.apply_evaluation_job_params(params)
-
-    async def preflight(self) -> None:
-        """Run the fallback judge's one-time setup before rows are scored in parallel."""
-        if self.fallback is not None:
-            await self.fallback.preflight()
 
     async def resolve_secrets(self, secret_resolver: SecretResolver) -> None:
         """Resolve the API key secrets if configured. Must be called before using the metric."""
@@ -290,8 +292,9 @@ class DecisionJudgeMetric(DecisionJudge):
             verdict = verdicts[question.name]
             value, label = verdict.value, verdict.label
             if fallback_outputs is not None:
-                value = fallback_outputs.get(question.name, float("nan"))
-                label = fallback_outputs.get(f"{question.name}.label")
+                value, label = _adopt_fallback_score(
+                    question, fallback_outputs.get(question.name), fallback_outputs.get(f"{question.name}.label")
+                )
             outputs.extend(_question_outputs(question, value, verdict.confidence, label))
         if self.fallback is not None:
             outputs.append(MetricOutput(name=DECISION_JUDGE_ESCALATED_OUTPUT, value=fallback_outputs is not None))
@@ -299,6 +302,37 @@ class DecisionJudgeMetric(DecisionJudge):
             outputs=outputs,
             diagnostics=[MetricDiagnostic(message="Decision model answers", details=details), *fallback_diagnostics],
         )
+
+
+def _adopt_fallback_score(question: _Question, value: object, label: object) -> tuple[float, str | None]:
+    """Return the fallback judge's score for a question, or NaN when it is not one the question allows.
+
+    The fallback's configured range matches the question's, but its parser does not hold the judge's
+    answer to that range, so the range is enforced here, where the answer becomes the row's score.
+    """
+    unusable: tuple[float, str | None] = (float("nan"), None)
+    try:
+        number = _finite(value, question.name, "fallback score")
+    except ValueError:
+        # NaN is how the fallback reports an answer it could not parse.
+        return unusable
+    if isinstance(question, DecisionChoiceQuestion):
+        values = {rubric.label: float(rubric.value) for rubric in question.criteria}
+        if not isinstance(label, str) or values.get(label) != number:
+            _logger.warning("Fallback judge returned no valid label for question '%s', marking as NaN", question.name)
+            return unusable
+        return number, label
+    minimum, maximum = question.value_range() if isinstance(question, DecisionScoreQuestion) else (0.0, 1.0)
+    if not minimum <= number <= maximum:
+        _logger.warning(
+            "Fallback judge score %s for question '%s' is outside %s to %s, marking as NaN",
+            number,
+            question.name,
+            minimum,
+            maximum,
+        )
+        return unusable
+    return number, None
 
 
 def _question_payload(question: _Question) -> dict[str, Any]:
