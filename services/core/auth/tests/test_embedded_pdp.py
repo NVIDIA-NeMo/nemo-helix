@@ -6,9 +6,10 @@
 import hashlib
 import json
 import os
+import time
 from pathlib import Path
 from queue import Queue
-from threading import Thread
+from threading import Barrier, Thread
 from typing import Any, ClassVar
 from unittest.mock import MagicMock, patch
 
@@ -37,7 +38,7 @@ from nhx.core.auth.app.embedded_pdp import (
     validate_entrypoint,
 )
 from nhx.core.files.api.v2.hf.endpoints import router as hf_router
-from wasmtime import Engine, Module
+from wasmtime import Config, Engine, Module
 
 
 @pytest.fixture
@@ -1460,3 +1461,41 @@ class TestPolicyModuleCache:
         OPAPolicy(str(path))
 
         assert compiled == [hashlib.sha256(before).hexdigest(), hashlib.sha256(after).hexdigest()]
+
+    def test_concurrent_first_use_builds_one_engine(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, policy_wasm: bytes
+    ) -> None:
+        """Threads that build their first policies at once share one Engine, so no module meets a foreign Store."""
+        import nhx.core.auth.app.embedded_pdp.engine as pe
+
+        real_engine = pe.Engine
+        built: list[Engine] = []
+
+        def slow_engine(config: Config) -> Engine:
+            time.sleep(0.05)  # widen the window in which a second thread can also find no Engine
+            engine = real_engine(config)
+            built.append(engine)
+            return engine
+
+        monkeypatch.setattr(pe, "Engine", slow_engine)
+        monkeypatch.setattr(pe, "_engine", None)
+        path = tmp_path / "policy.wasm"
+        path.write_bytes(policy_wasm)
+        barrier = Barrier(2)
+        errors: Queue[BaseException] = Queue()
+
+        def build_policy() -> None:
+            barrier.wait()
+            try:
+                OPAPolicy(str(path))
+            except BaseException as exc:
+                errors.put(exc)
+
+        threads = [Thread(target=build_policy) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        assert errors.empty(), errors.get()
+        assert len(built) == 1
