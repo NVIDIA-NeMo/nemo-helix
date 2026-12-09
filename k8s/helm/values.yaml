@@ -147,8 +147,8 @@ scheduling:
     # -- Scheduler name set on job pods.
     schedulerName: kai-scheduler
     # -- Seconds a job step may stay pending once its pods exist, so a node autoscaler has time to add nodes (the
-    # profile's `ttl_seconds_waiting_for_capacity`). It only extends the 30-minute `ttl_seconds_before_active`, so a
-    # smaller value changes nothing. `null` keeps `ttl_seconds_before_active`.
+    # profile's `ttl_seconds_waiting_for_capacity`). It only extends `ttl_seconds_before_active` (30 minutes by default),
+    # so a smaller value changes nothing. `null` keeps `ttl_seconds_before_active`.
     waitForCapacitySeconds: 3600
 
 # -- OpenShell gateway, installed separately (see docs/set-up/helm/openshell.mdx). Naming it adds an `openshell`
