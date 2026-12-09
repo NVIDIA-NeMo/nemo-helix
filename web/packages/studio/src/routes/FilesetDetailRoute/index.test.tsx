@@ -9,7 +9,7 @@ import { DatasetDetailRoute } from '@studio/routes/DatasetDetailRoute';
 import { FilesetDetailRoute } from '@studio/routes/FilesetDetailRoute';
 import { FilesetDetailTabContent } from '@studio/routes/FilesetDetailRoute/FilesetDetailTabContent';
 import { TestProviders } from '@studio/tests/util/TestProviders';
-import { render as rtlRender, act, screen } from '@testing-library/react';
+import { render as rtlRender, act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 
@@ -68,10 +68,6 @@ vi.mock('@studio/providers/workers/useWorkers', () => ({
 
 vi.mock('@studio/hooks/useWorkspaceFromPath', () => ({
   useWorkspaceFromPath: () => 'default',
-}));
-
-vi.mock('@studio/util/hooks/useRequiredPathParams', () => ({
-  useRequiredPathParams: () => ({ filesetName: 'test-fileset' }),
 }));
 
 const detailUrl = (tab?: string) =>
@@ -247,6 +243,40 @@ describe('FilesetDetailRoute', () => {
       );
 
       expect(await screen.findByRole('dialog')).toHaveTextContent('Edit Dataset');
+    });
+
+    it("doesn't reopen the edit modal for the next fileset when the URL changes", async () => {
+      const router = openAtUrl(detailUrl('card'));
+      await screen.findByTestId('fileset-card');
+      act(() =>
+        pageActions()
+          .find((a) => a.id === 'fileset.edit')!
+          .perform()
+      );
+      expect(await screen.findByRole('dialog')).toBeInTheDocument();
+
+      // e.g. Back to another fileset while the modal is still open.
+      mockFileset = { ...makeFileset(FilesetPurpose.dataset), name: 'other-fileset' };
+      await act(() => router.navigate('/workspaces/default/filesets/other-fileset/card'));
+
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect(await screen.findByTestId('fileset-card')).toBeInTheDocument();
+    });
+
+    it('keeps the edit modal open when switching tabs', async () => {
+      const router = openAtUrl(detailUrl('card'));
+      await screen.findByTestId('fileset-card');
+      act(() =>
+        pageActions()
+          .find((a) => a.id === 'fileset.edit')!
+          .perform()
+      );
+      expect(await screen.findByRole('dialog')).toBeInTheDocument();
+
+      await act(() => router.navigate(detailUrl('files')));
+
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      await flushFilesTab();
     });
 
     it('names the edit command after the dataset section', async () => {

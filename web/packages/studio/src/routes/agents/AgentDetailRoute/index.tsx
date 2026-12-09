@@ -285,15 +285,15 @@ export const AgentDetailRoute: FC = () => {
       id: 'agent.optimize',
       title: 'Optimize agent',
       keywords: ['optimization', 'tune'],
-      // Same gate as the `?action=optimize` deep link, which also works from any tab.
-      enabled: AGENT_OPTIMIZATIONS_ENABLED && !!agent && !isCreatingOptimization,
+      // The deep link's gate plus the button's, so a traces-only agent is never offered it.
+      enabled: AGENT_OPTIMIZATIONS_ENABLED && canDeploy && !isCreatingOptimization,
       perform: openOptimize,
     },
     {
       id: 'agent.import-traces',
       title: 'Import traces',
       keywords: ['telemetry', 'upload'],
-      enabled: !!agentName,
+      enabled: INTAKE_ENABLED && !!agentName,
       perform: () => setImportTracesOpen(true),
     },
     {

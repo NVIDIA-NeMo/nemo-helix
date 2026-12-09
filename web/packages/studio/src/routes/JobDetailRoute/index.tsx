@@ -54,7 +54,7 @@ async function fetchAttemptLinks(
   return resolveJobBackendLinks(steps);
 }
 
-export const JobDetailRoute: FC = () => {
+const JobDetailPage: FC = () => {
   const workspace = useWorkspaceFromPath();
   const { jobName } = useRequiredPathParams([ROUTE_PARAMS.jobName]);
 
@@ -322,4 +322,14 @@ export const JobDetailRoute: FC = () => {
       </Stack>
     </AccessibleTitle>
   );
+};
+
+/**
+ * A fresh page for each job. The palette's Cancel command keeps its dialog state here, and React
+ * would otherwise keep it when the URL moves to another job, reopening the dialog for that one.
+ */
+export const JobDetailRoute: FC = () => {
+  const workspace = useWorkspaceFromPath();
+  const { jobName } = useRequiredPathParams([ROUTE_PARAMS.jobName]);
+  return <JobDetailPage key={`${workspace}/${jobName}`} />;
 };

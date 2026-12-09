@@ -8,7 +8,7 @@ import { ROUTE_PARAMS } from '@studio/constants/routes';
 import { JobDetailRoute } from '@studio/routes/JobDetailRoute';
 import { mockUseParams } from '@studio/tests/util/mockUseParams';
 import { TestProviders } from '@studio/tests/util/TestProviders';
-import { act, render, screen, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 
 vi.mock('@studio/components/CommandPalette/pageCommands', () => ({ usePageCommands: vi.fn() }));
 
@@ -67,6 +67,29 @@ describe('JobDetailRoute palette commands', () => {
     expect(
       within(await screen.findByRole('dialog')).getByText("Cancel job 'my-job'?")
     ).toBeInTheDocument();
+  });
+
+  it("doesn't reopen the confirmation for the next job when the URL changes", async () => {
+    mockJob.current = makeJob(HelixJobStatus.active);
+    const { rerender } = renderRoute();
+    act(() =>
+      pageActions()
+        .find((a) => a.id === 'job.cancel')!
+        .perform()
+    );
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+
+    // e.g. Back to another job while the dialog is still open.
+    mockUseParams({ [ROUTE_PARAMS.workspace]: 'default', [ROUTE_PARAMS.jobName]: 'other-job' });
+    mockJob.current = { ...makeJob(HelixJobStatus.active), id: 'job-2', name: 'other-job' };
+    rerender(
+      <TestProviders>
+        <JobDetailRoute />
+      </TestProviders>
+    );
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Cancel Job' })).toBeInTheDocument();
   });
 
   it('offers nothing once the job has finished, like the hidden button', () => {

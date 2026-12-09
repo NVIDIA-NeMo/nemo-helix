@@ -26,7 +26,14 @@ export const usePageCommands = (actions: readonly PageAction[]) => {
 
   const signature = actions
     .filter((action) => action.enabled !== false)
-    .map((action) => `${action.id}\u0000${action.title}\u0000${action.shortcut?.join(' ') ?? ''}`)
+    .map((action) =>
+      [
+        action.id,
+        action.title,
+        action.keywords?.join(' ') ?? '',
+        action.shortcut?.join(' ') ?? '',
+      ].join('\u0000')
+    )
     .join('\u0001');
 
   const commands = useMemo<StudioCommand[]>(
@@ -39,7 +46,13 @@ export const usePageCommands = (actions: readonly PageAction[]) => {
           section: 'Current page',
           keywords: action.keywords,
           shortcut: action.shortcut,
-          perform: () => latest.current.find((a) => a.id === action.id)?.perform(),
+          perform: () => {
+            // The palette can still list a command for a moment after the page disables it.
+            const current = latest.current.find((a) => a.id === action.id);
+            if (current && current.enabled !== false) {
+              current.perform();
+            }
+          },
         })),
     // `signature` captures everything the registered commands show.
     // eslint-disable-next-line react-hooks/exhaustive-deps

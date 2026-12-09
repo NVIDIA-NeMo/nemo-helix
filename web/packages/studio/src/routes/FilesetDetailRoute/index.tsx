@@ -34,7 +34,7 @@ interface FilesetDetailRouteProps {
   parent?: FilesetDetailParent;
 }
 
-export const FilesetDetailRoute: FC<FilesetDetailRouteProps> = ({ parent = FILESETS_PARENT }) => {
+const FilesetDetailPage: FC<FilesetDetailRouteProps> = ({ parent = FILESETS_PARENT }) => {
   const workspace = useWorkspaceFromPath();
   const navigate = useNavigate();
   const { filesetName } = useRequiredPathParams([ROUTE_PARAMS.filesetName]);
@@ -220,4 +220,15 @@ export const FilesetDetailRoute: FC<FilesetDetailRouteProps> = ({ parent = FILES
       </AccessibleTitle>
     </FilesetDetailParentContext.Provider>
   );
+};
+
+/**
+ * A fresh page for each fileset. The palette's Edit command keeps its dialog state here, and React
+ * would otherwise keep it when the URL moves to another fileset, reopening the dialog for that one.
+ * Tabs are a child route under the same fileset, so switching them doesn't remount the page.
+ */
+export const FilesetDetailRoute: FC<FilesetDetailRouteProps> = (props) => {
+  const workspace = useWorkspaceFromPath();
+  const { filesetName } = useRequiredPathParams([ROUTE_PARAMS.filesetName]);
+  return <FilesetDetailPage key={`${workspace}/${filesetName}`} {...props} />;
 };
