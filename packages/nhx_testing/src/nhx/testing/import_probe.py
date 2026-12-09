@@ -1,26 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Check which guarded modules each of several import probes loads, sharing one fresh interpreter.
+"""Run startup-import probes in one fresh interpreter and report which guarded modules each loads.
 
-A startup-import guard asks: does loading this entry point import a heavy package (openai, nltk,
-duckdb, ...)? It needs a fresh interpreter, because modules other tests loaded into the pytest
-worker would hide the import. One interpreter per probe is exact but slow; most of each run is
-importing the same plugin stack again.
-
-``probe_imports`` runs every probe in order in one ``python -I`` interpreter and records, after
-each, which guarded modules are loaded. Imports are cumulative: whatever an earlier probe loaded
-without pulling in a guarded module cannot pull one in for a later probe either. So until the
-first probe that loads a guarded module, raises, or kills the interpreter, every result equals
-what a fresh interpreter of its own would report. Probes from that point on are each run again in
-an interpreter of their own, and that result is the verdict, so a passing run costs one
-interpreter and a failing one still names exactly the probes that import the module themselves.
-
-After each probe the interpreter restores ``os.environ`` and the working directory, so a probe
-cannot steer a later one through them. Other process state (``sys.path``, module attributes,
-patches) is not restored: probes must not change it in ways that alter what a later probe imports.
-A nonzero exit status once every probe has reported is blamed on no probe in particular, so each
-is run again alone.
+Probes run in order in one ``python -I`` interpreter. From the first probe that imports a guarded
+module, raises or crashes, each probe runs again alone, so a failure names the probes that import
+the module themselves. ``os.environ`` and the working directory are restored after each probe;
+probes must not change other state that affects what a later probe imports.
 """
 
 import json
@@ -133,8 +119,9 @@ def probe_imports(
     env = {**os.environ, **(extra_env or {})}
     shared, ending = _run(probes, guarded, setup, env, timeout)
     names = list(probes)
-    # Exact up to the first probe that imported a guarded module, raised or ended the interpreter;
-    # see the module docstring. Every probe from there on is judged in an interpreter of its own.
+    # Imports only accumulate, so a probe can't pull a guarded module in through what an earlier,
+    # clean probe loaded: results are exact up to the first probe that imported one, raised or ended
+    # the interpreter. Every probe from there on is judged in an interpreter of its own.
     first_bad = next((i for i, name in enumerate(names) if name not in shared or not shared[name].ok), None)
     if first_bad is not None:
         culprit = names[first_bad]
