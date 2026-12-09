@@ -239,10 +239,12 @@ def _compute_histogram(values: list[float], num_bins: int = 10) -> Histogram:
     bins: list[HistogramBin] = []
     for i in range(num_bins):
         lower = min_val + i * bin_width
-        upper = min_val + (i + 1) * bin_width
         if i == num_bins - 1:
+            # Reconstructing the final edge from bin_width can round below the observed maximum.
+            upper = max_val
             count = sum(1 for v in values if lower <= v <= upper)
         else:
+            upper = min_val + (i + 1) * bin_width
             count = sum(1 for v in values if lower <= v < upper)
         bins.append(HistogramBin(lower_bound=lower, upper_bound=upper, count=count))
     return Histogram(bins=bins)
@@ -443,6 +445,7 @@ def aggregate_metrics(
             else:
                 percentiles = None
                 histogram = Histogram(bins=[])
+            assert sum(bin_.count for bin_ in histogram.bins) == base_count, f"Incomplete histogram for {score_name}"
 
             aggregated_scores.append(
                 AggregateRangeScore(
