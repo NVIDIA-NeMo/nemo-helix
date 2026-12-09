@@ -28,11 +28,9 @@ import {
   panelReducer,
 } from '@studio/components/CreateFilesetPanel/draft';
 import { getFilesetNameError } from '@studio/components/CreateFilesetPanel/filesetName';
-import { parseSource } from '@studio/components/CreateFilesetPanel/parseSource';
 import { SourceTabForm } from '@studio/components/CreateFilesetPanel/SourceTabForm';
 import { UploadTabForm } from '@studio/components/CreateFilesetPanel/UploadTabForm';
 import { useCreateFilesetFromDraft } from '@studio/components/CreateFilesetPanel/useCreateFilesetFromDraft';
-import { useHuggingFaceDescription } from '@studio/components/CreateFilesetPanel/useHuggingFaceDescription';
 import { useWorkspaceSecrets } from '@studio/components/CreateFilesetPanel/useWorkspaceSecrets';
 import {
   buildRequestInput,
@@ -41,7 +39,6 @@ import {
   visibleErrors,
 } from '@studio/components/CreateFilesetPanel/validateDraft';
 import { useFilesetNameStatus } from '@studio/components/filesets/hooks/useFilesetNameStatus';
-import { HF_DEFAULT_ENDPOINT } from '@studio/util/storageConfigFromUrl';
 import { useEffect, useReducer } from 'react';
 
 export interface CreateFilesetPanelProps {
@@ -65,27 +62,7 @@ export function CreateFilesetPanel({
   const copy = PANEL_COPY[purpose];
   const [state, dispatch] = useReducer(panelReducer, undefined, createInitialState);
   const { tab, submitErrors, takenNames } = state;
-
-  const hfDraft = state.drafts.huggingface;
-  const hfParsed = parseSource('huggingface', hfDraft.source);
-  // The card is read from the public hub, so it only describes a source on the default endpoint.
-  const hfEndpoint = hfDraft.values.endpoint?.trim().replace(/\/+$/, '');
-  const onDefaultHub = !hfEndpoint || hfEndpoint === HF_DEFAULT_ENDPOINT;
-  const { data: hfDescription } = useHuggingFaceDescription(
-    open &&
-      onDefaultHub &&
-      !hfDraft.descriptionTouched &&
-      hfParsed.status === 'ok' &&
-      'repo_id' in hfParsed.fields
-      ? hfParsed.fields
-      : undefined
-  );
-  // Until the user types a description, the card's is shown and submitted in its place.
-  const storedDraft = state.drafts[tab];
-  const draft =
-    tab === 'huggingface' && hfDescription && !storedDraft.descriptionTouched
-      ? { ...storedDraft, description: hfDescription }
-      : storedDraft;
+  const draft = state.drafts[tab];
 
   const secrets = useWorkspaceSecrets(workspace, open);
   const { submit, isPending } = useCreateFilesetFromDraft(workspace, open, purpose);

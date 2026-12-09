@@ -22,8 +22,6 @@ export interface Draft {
   /** Whether the name error is on screen independent of a submit attempt (spec 11.1). */
   nameShown: boolean;
   description: string;
-  /** Set by the first manual edit; until then the panel shows a fetched card description instead. */
-  descriptionTouched: boolean;
   /** The URL / location text as typed. Unused on the Upload tab. */
   source: string;
   /** Whether the URL error is on screen independent of a submit attempt (spec 11.1). */
@@ -66,7 +64,6 @@ const emptyDraft = (): Draft => ({
   nameTouched: false,
   nameShown: false,
   description: '',
-  descriptionTouched: false,
   source: '',
   sourceShown: false,
   values: {},
@@ -128,7 +125,7 @@ function reduceDraft(tab: TabId, draft: Draft, action: PanelAction): Draft {
     case 'name-blurred':
       return draft.nameTouched ? { ...draft, nameShown: true } : draft;
     case 'description-changed':
-      return { ...draft, description: action.value, descriptionTouched: true };
+      return { ...draft, description: action.value };
     case 'value-changed':
       return { ...draft, values: { ...draft.values, [action.key]: action.value } };
     case 'files-picked':
