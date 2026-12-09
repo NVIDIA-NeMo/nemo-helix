@@ -39,30 +39,28 @@ interface RowProps {
   onReset: () => void;
 }
 
-interface ActionSlotProps {
+interface ActionButtonProps {
   /** A single verb. */
   label: string;
   /** Read after "<label> shortcut", e.g. "for Collapse sidebar". */
   target: string;
   icon: ReactNode;
-  onClick?: () => void;
+  onClick: () => void;
 }
 
-const ActionSlot: FC<ActionSlotProps> = ({ label, target, icon, onClick }) => (
+const ActionButton: FC<ActionButtonProps> = ({ label, target, icon, onClick }) => (
   <span className="inline-flex w-8 justify-center">
-    {onClick ? (
-      // Portaled: WebKit offsets a tooltip anchored inside a modal.
-      <Tooltip slotContent={label} side="top" portal openDelayDuration={800}>
-        <Button
-          kind="tertiary"
-          size="small"
-          aria-label={`${label} shortcut ${target}`}
-          onClick={onClick}
-        >
-          {icon}
-        </Button>
-      </Tooltip>
-    ) : null}
+    {/* Portaled: WebKit offsets a tooltip anchored inside a modal. */}
+    <Tooltip slotContent={label} side="top" portal openDelayDuration={800}>
+      <Button
+        kind="tertiary"
+        size="small"
+        aria-label={`${label} shortcut ${target}`}
+        onClick={onClick}
+      >
+        {icon}
+      </Button>
+    </Tooltip>
   </span>
 );
 
@@ -116,43 +114,62 @@ const ShortcutRow: FC<RowProps> = ({
       justify="between"
       align="center"
       gap="density-md"
+      className="group"
       data-testid={`shortcut-${command.id}`}
       data-off={off || undefined}
     >
-      <Text kind="body/regular/md" color={off ? 'secondary' : undefined}>
-        {command.title}
-      </Text>
       <Flex align="center" gap="density-sm">
-        {renderKeys()}
-        {/* Fixed width with a slot per action, so keycaps line up and buttons never shift. */}
+        <Text kind="body/regular/md" color={off ? 'secondary' : undefined}>
+          {command.title}
+        </Text>
+        {/* Reset only shows on hover now, so this is what marks a changed shortcut. */}
+        {command.shortcutOverridden ? (
+          <Text kind="body/regular/xs" color="secondary">
+            Custom
+          </Text>
+        ) : null}
+      </Flex>
+      <Flex align="center" gap="density-sm">
+        {/* Fixed width and packed against the keys, so they sit beside whatever a row shows. */}
         <Flex align="center" justify="end" className="w-24 shrink-0">
           {recording ? (
             <Button kind="tertiary" size="small" onClick={onCancel}>
               Cancel
             </Button>
           ) : (
-            <>
-              <ActionSlot
+            // Revealed on hover, or when focus reaches a button, like VS Code's keybindings.
+            // Touch screens can't hover, so they always show. Modify sits on the end, as the
+            // one action every row has, so the others never float in a gap.
+            <Flex
+              align="center"
+              className="opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
+            >
+              {command.shortcutOverridden ? (
+                <ActionButton
+                  label="Reset"
+                  target={target}
+                  onClick={onReset}
+                  icon={<Reset size="14" aria-hidden />}
+                />
+              ) : null}
+              {command.shortcut ? (
+                <ActionButton
+                  label="Clear"
+                  target={target}
+                  onClick={onClear}
+                  icon={<Close size="14" aria-hidden />}
+                />
+              ) : null}
+              <ActionButton
                 label="Modify"
                 target={target}
                 onClick={onChange}
                 icon={<Pencil size="14" aria-hidden />}
               />
-              <ActionSlot
-                label="Clear"
-                target={target}
-                onClick={command.shortcut ? onClear : undefined}
-                icon={<Close size="14" aria-hidden />}
-              />
-              <ActionSlot
-                label="Reset"
-                target={target}
-                onClick={command.shortcutOverridden ? onReset : undefined}
-                icon={<Reset size="14" aria-hidden />}
-              />
-            </>
+            </Flex>
           )}
         </Flex>
+        {renderKeys()}
       </Flex>
     </Flex>
   );
