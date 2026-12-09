@@ -54,10 +54,13 @@ def submit_jobs_pool(
     on_before_submit: Callable[[str, str, float, str], None] | None = None,
     on_outcome: Callable[[SubmitOutcome], None] | None = None,
     reconcile_fn: Callable[[Sequence[tuple[str, str]]], set[str]] | None = None,
-    on_poll: Callable[[], None] | None = None,
+    on_poll: Callable[[], bool] | None = None,
     poll_interval_s: float | None = None,
 ) -> PoolSubmitResult:
-    """Submit jobs up to ``concurrency`` in flight, stopping new submits on the first failure."""
+    """Submit jobs up to ``concurrency`` in flight, stopping new submits on the first failure.
+
+    ``on_poll`` runs about every ``poll_interval_s``; returning ``True`` stops new submits.
+    """
     limit = max(concurrency, 1)
     outcomes: dict[str, SubmitOutcome] = {}
     accepted: list[tuple[str, str]] = []
@@ -115,14 +118,16 @@ def submit_jobs_pool(
         poll_interval_s if (on_poll is not None and poll_interval_s is not None and poll_interval_s > 0) else None
     )
 
-    def _maybe_poll() -> None:
+    def _maybe_poll() -> bool:
         nonlocal last_poll
         if on_poll is None or poll_cadence is None:
-            return
+            return False
         now = clock()
-        if now - last_poll >= poll_cadence:
-            on_poll()
-            last_poll = clock()
+        if now - last_poll < poll_cadence:
+            return False
+        stop = on_poll()
+        last_poll = clock()
+        return stop
 
     if limit == 1:
         for name, space in assignments:
@@ -135,7 +140,9 @@ def submit_jobs_pool(
             if outcome.status != "accepted":
                 aborted = True
                 break
-            _maybe_poll()
+            if _maybe_poll():
+                aborted = True
+                break
     else:
         pending_iter = iter(assignments)
         in_flight: dict[Future[SubmitOutcome], tuple[str, str]] = {}
@@ -160,7 +167,8 @@ def submit_jobs_pool(
                     _record_outcome(outcome)
                     if outcome.status != "accepted":
                         aborted = True
-                _maybe_poll()
+                if _maybe_poll():
+                    aborted = True
                 while not aborted and len(in_flight) < limit:
                     item = next(pending_iter, None)
                     if item is None:

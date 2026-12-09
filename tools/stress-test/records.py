@@ -115,7 +115,7 @@ def execution_inputs(
     if step.kind == "gym" and image is None and profile is None:
         return {}
     inputs: dict[str, str] = {
-        "image": image or "",
+        "image": "" if step.kind == "gym" else (image or ""),
         "worker_digest": worker_digest if step.kind in {"barrier", "hammer"} else "",
     }
     if step.kind in sweep.pods:

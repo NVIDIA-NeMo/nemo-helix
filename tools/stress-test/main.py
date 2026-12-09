@@ -289,7 +289,7 @@ def run(
                 workspace_clusters=opened,
                 internal_base_url=resolved_internal_url,
             )
-    except (ContextError, ClusterWriteError, MockModeError, NemoClientError, OSError) as exc:
+    except (ConfigError, ContextError, ClusterWriteError, MockModeError, NemoClientError, OSError) as exc:
         print(redact(str(exc)), file=sys.stderr)
         code = 1
     _finish_or_fail(

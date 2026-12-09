@@ -37,6 +37,7 @@ from nemo_helix_plugin.evals.types import SubmitAgentEvalJobRequest
 from nhx_evals_sdk.agent_eval.runtimes.gym import GymRewardMetric
 from pydantic import JsonValue
 from records import (
+    execution_inputs,
     gym_summary_path,
     gym_timeseries_path,
     gym_trials_path,
@@ -811,7 +812,6 @@ def test_cli_gym_rejects_image_and_missing_internal_base_url(tmp_path: Path, mon
     )
     assert res2.exit_code == 1
     assert "--internal-base-url" in res2.output
-    write_json(tmp_path / "ignore.json", {"ok": True})
 
 
 def test_gym_ambiguous_post_reconciles_and_cleans_up_landed_job(tmp_path: Path) -> None:
@@ -991,3 +991,171 @@ def test_gym_aborts_early_when_error_rate_exceeds_threshold(tmp_path: Path, monk
     assert not marker_path(run_dir, step.id).is_file()
     assert cluster.clock.monotonic() < 10.0
     assert any(call[0] == "cancel_gym_job" for call in cluster.call_log)
+
+
+def _gym_step(step_id: str, count: int, *, submit_concurrency: int = 4) -> Step:
+    return Step(
+        id=step_id,
+        kind="gym",
+        count=count,
+        duration_seconds=None,
+        service=None,
+        rate_per_second=None,
+        environment="mcqa",
+        environment_mode="colocated",
+        model_mode="igw_mock",
+        tasks_per_job=1,
+        num_repeats=1,
+        eval_concurrency=1,
+        startup_timeout_s=600,
+        collection_timeout_s=120,
+        submit_concurrency=submit_concurrency,
+        cleanup_concurrency=4,
+        poll_seconds=1.0,
+    )
+
+
+def _execute_gym(sweep: Sweep, run_dir: Path, cluster: _FakeGymCluster, *, ttl_before: int, ttl_active: int) -> int:
+    facts = ProfileFacts("default", "cpu", "kubernetes_job", None, ttl_before, ttl_active)
+    return execute_steps(
+        sweep,
+        run_dir,
+        selected_steps(sweep, run_dir, None, profile=facts),
+        cluster,
+        profile_name="default",
+        provider="cpu",
+        fileset="stressr-gym",
+        ttl_before=ttl_before,
+        ttl_active=ttl_active,
+        clock=cluster.clock.monotonic,
+        sleep=cluster.step_sleep,
+        poll_seconds=1.0,
+        profile=facts,
+        internal_base_url="http://nemo-helix-api:8080",
+    )
+
+
+def _created_names(cluster: _FakeGymCluster) -> list[str]:
+    return [name for kind, name in cluster.call_log if kind == "create_gym_job"]
+
+
+def test_gym_timeout_cancels_every_running_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    step = _gym_step("gym-stuck", 5, submit_concurrency=5)
+    sweep = Sweep("gym", 1024, {}, (step,))
+    cluster = _FakeGymCluster()
+    original_register = cluster._register_job
+
+    def _register_stuck(name: str, spec: dict[str, object], custom_fields: dict[str, JsonValue]) -> None:
+        original_register(name, spec, custom_fields)
+        cluster.job_phases[name] = ["active"] * 1000
+
+    monkeypatch.setattr(cluster, "_register_job", _register_stuck)
+
+    code = _execute_gym(sweep, tmp_path / "runs", cluster, ttl_before=5, ttl_active=5)
+
+    assert code == 1
+    cancelled = {name for kind, name in cluster.call_log if kind == "cancel_gym_job"}
+    assert cancelled == set(_created_names(cluster))
+    assert set(cluster.jobs_state.values()) == {"cancelled"}
+
+
+def test_gym_submit_phase_aborts_when_error_rate_exceeds_threshold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    step = _gym_step("gym-submit-abort", 40, submit_concurrency=1)
+    sweep = Sweep("gym", 1024, {}, (step,))
+    cluster = _FakeGymCluster()
+    original_register = cluster._register_job
+    original_create = cluster.create_gym_job
+
+    def _register_errored(name: str, spec: dict[str, object], custom_fields: dict[str, JsonValue]) -> None:
+        original_register(name, spec, custom_fields)
+        cluster.job_phases[name] = ["error"]
+
+    def _create_while_time_passes(
+        name: str,
+        spec: dict[str, object],
+        profile_name: str,
+        custom_fields: dict[str, JsonValue],
+    ) -> bool:
+        cluster.step_sleep(1.0)
+        return original_create(name, spec, profile_name, custom_fields)
+
+    monkeypatch.setattr(cluster, "_register_job", _register_errored)
+    monkeypatch.setattr(cluster, "create_gym_job", _create_while_time_passes)
+
+    code = _execute_gym(sweep, tmp_path / "runs", cluster, ttl_before=600, ttl_active=3600)
+
+    assert code == 1
+    assert len(_created_names(cluster)) < step.count
+    assert cluster.jobs_state == {}
+
+
+def test_restart_after_delete_without_finalized_does_not_replay_workload(tmp_path: Path) -> None:
+    step = _gym_step("gym-restart", 3)
+    sweep = Sweep("gym", 1024, {}, (step,))
+    cluster = _FakeGymCluster()
+    run_dir = tmp_path / "runs"
+    assert _execute_gym(sweep, run_dir, cluster, ttl_before=600, ttl_active=3600) == 0
+    assert cluster.jobs_state == {}
+
+    # Crash after deletion was recorded but before the disappearance check wrote `finalized`.
+    for name in cluster.specs:
+        path = record_path(run_dir, step.id, name)
+        record = read_json(path)
+        assert record.get("deleted_at") is not None
+        record.pop("finalized")
+        write_json(path, record)
+    marker_path(run_dir, step.id).unlink()
+
+    created_before = len(_created_names(cluster))
+    assert _execute_gym(sweep, run_dir, cluster, ttl_before=600, ttl_active=3600) == 0
+    assert len(_created_names(cluster)) == created_before
+
+
+def test_gym_config_rejects_sandboxed_environment_mode(tmp_path: Path) -> None:
+    bad = tmp_path / "bad.yaml"
+    bad.write_text(
+        "run_key: gym\nsteps:\n"
+        "  - {id: g1, kind: gym, count: 1, environment: mcqa, environment_mode: sandboxed, model_mode: igw_mock}\n"
+    )
+    with pytest.raises(ConfigError, match="not wired into this harness"):
+        load_sweep(bad)
+
+
+def test_gym_inputs_do_not_depend_on_the_image_flag() -> None:
+    step = _gym_step("gym-image", 1)
+    sweep = Sweep("gym", 1024, {}, (step,))
+    assert execution_inputs(sweep, step, "custom:latest", "", None)["image"] == ""
+
+
+def test_cli_run_reports_config_error_without_traceback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class _DummyCluster:
+        def verify_run_fileset(self, *, claim: bool) -> bool:
+            del claim
+            return True
+
+    def _raise_config_error(*_args: object, **_kwargs: object) -> None:
+        raise ConfigError("gateway model is missing for gym-01")
+
+    facts = ProfileFacts("default", "cpu", "kubernetes_job", None, 600, 3600)
+    monkeypatch.setattr("main._dirs", lambda _key: (tmp_path / "r", tmp_path / "o"))
+    monkeypatch.setattr("main._open_workspace", lambda *_args: (_DummyCluster(), facts, "http://127.0.0.1:8080", False))
+    monkeypatch.setattr("main.execute_steps", _raise_config_error)
+    res = CliRunner().invoke(
+        app,
+        [
+            "run",
+            "--context",
+            "local",
+            "--config",
+            str(SWEEP_GYM),
+            "--step",
+            "gym-01",
+            "--internal-base-url",
+            "http://nemo-helix-api:8080",
+        ],
+    )
+    assert res.exit_code == 1
+    assert "gateway model is missing for gym-01" in res.output
+    assert "Traceback" not in res.output

@@ -8,12 +8,13 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 
 from cluster import Cluster, ClusterWriteError, GymCluster, JobView
 from config import Step, Sweep
-from gym_results import verify_agent_eval_archive
+from gym_results import GymJobVerification, verify_agent_eval_archive
 from gym_workload import build_gym_spec
 from job_profile import ProfileFacts
 from names import job_name, matches_step, step_prefix
@@ -41,6 +42,7 @@ _DEFAULT_CONCURRENCY = 16
 _ABORT_ERROR_RATE = 0.05
 _ABORT_MIN_JOBS = 20
 _ABORT_DRAIN_SECONDS = 60.0
+_MISSING_RESULT_REASON = "missing agent-eval-results"
 log = logging.getLogger("stress")
 
 
@@ -99,6 +101,7 @@ def execute_gym_step(
     if existing:
         log.info("%s: finalizing %d gym job(s) left from an earlier run", step.id, len(existing))
         prior_step = measured_step(run_dir, step)
+        # Prior-run leftovers are drained and then discarded, so their error rate does not fail this step.
         if not _finalize_gym(
             run_dir,
             prior_step,
@@ -110,6 +113,7 @@ def execute_gym_step(
             budget,
             owners=reconcile,
             clock_id=clock_id,
+            abort_fails_step=False,
         ):
             return False
         if _gym_step_jobs(reconcile, prefix, clock):
@@ -214,8 +218,8 @@ def execute_gym_step(
         else:
             log.error("error %s: %s (%s)", outcome.name, outcome.status, outcome.error or "refused")
 
-    def _on_submit_poll() -> None:
-        _sample_gym_status(
+    def _on_submit_poll() -> bool:
+        _, error_count = _sample_gym_status(
             run_dir,
             step.id,
             prefix,
@@ -226,6 +230,16 @@ def execute_gym_step(
             step_started=step_started,
             phase="submit",
         )
+        submitted = len(submitted_names)
+        if submitted < _ABORT_MIN_JOBS or error_count / submitted <= _ABORT_ERROR_RATE:
+            return False
+        log.error(
+            "error %s: aborting submission, %d of %d submitted job(s) are in error",
+            step.id,
+            error_count,
+            submitted,
+        )
+        return True
 
     def _reconcile_ambiguous(ambiguous: Sequence[tuple[str, str]]) -> set[str]:
         target_spaces = {space for _name, space in ambiguous}
@@ -245,10 +259,12 @@ def execute_gym_step(
     )
     if not submit_result.all_accepted:
         if submit_result.accepted:
-            cancel_jobs_pool(
-                submit_result.accepted,
-                lambda name, space: owners[space].cancel_gym_job(name),
-                concurrency=cleanup_concurrency,
+            _log_cancel_errors(
+                cancel_jobs_pool(
+                    submit_result.accepted,
+                    lambda name, space: owners[space].cancel_gym_job(name),
+                    concurrency=cleanup_concurrency,
+                )
             )
             _finalize_gym(
                 run_dir,
@@ -307,7 +323,9 @@ def clean_gym_jobs(
             return True
         non_terminal = [(job.name, "") for job in live if job.status not in TERMINAL]
         if non_terminal:
-            cancel_jobs_pool(non_terminal, lambda name, _s: cluster.cancel_gym_job(name), concurrency=concurrency)
+            _log_cancel_errors(
+                cancel_jobs_pool(non_terminal, lambda name, _s: cluster.cancel_gym_job(name), concurrency=concurrency)
+            )
         live = [job for job in cluster.gym_jobs(prefix) if job.name.startswith(prefix)]
         if live and all(job.status in TERMINAL for job in live):
             result = delete_jobs_pool(
@@ -341,6 +359,7 @@ def _finalize_gym(
     owners: Mapping[str, GymCluster],
     clock_id: str,
     step_started: float | None = None,
+    abort_fails_step: bool = True,
 ) -> bool:
     origin = clock() if step_started is None else step_started
     waited_ok, abort_reason = _wait_gym(
@@ -358,10 +377,11 @@ def _finalize_gym(
     )
     if not waited_ok and abort_reason is None:
         return False
+    abort_ok = abort_reason is None or not abort_fails_step
     live = _gym_step_jobs(owners, prefix, clock)
     expected_trials = (step.tasks_per_job or 2) * (step.num_repeats or 1)
     require_perfect_reward = step.model_mode == "igw_mock"
-    delete_targets: list[tuple[str, str]] = []
+    collected: list[tuple[str, str, JobView, dict[str, object]]] = []
 
     for name in names:
         payload = _record(run_dir, step.id, name)
@@ -372,75 +392,42 @@ def _finalize_gym(
                 _save(run_dir, step.id, name, payload)
             continue
         workspace, job, _ = listed
-        owner = owners[workspace]
         payload["workspace"] = workspace
         is_terminal = job.status in TERMINAL
         payload["terminal"] = is_terminal
         if is_terminal:
             payload["finished_at"] = _terminal_seen_at(payload, clock())
             _stamp_phase_durations(payload)
+        collected.append((name, workspace, job, payload))
 
-        body = owner.read_gym_result(name) if is_terminal else None
-        payload["result_registered"] = body is not None
-        payload["download_succeeded"] = body is not None
-
-        if body is not None:
-            verification = verify_agent_eval_archive(
-                body,
+    cleanup_concurrency = step.cleanup_concurrency or _DEFAULT_CONCURRENCY
+    with ThreadPoolExecutor(max_workers=cleanup_concurrency) as pool:
+        futures = [
+            pool.submit(
+                _collect_gym_result,
+                run_dir,
+                step,
+                owners[workspace],
+                name,
+                job,
+                payload,
                 expected_trials=expected_trials,
                 require_perfect_reward=require_perfect_reward,
             )
-            payload["trial_count"] = verification.trial_count
-            payload["completed_trials"] = verification.completed_trials
-            payload["error_trials"] = verification.error_trials
-            payload["mean_reward"] = verification.mean_reward
-            payload["verification_error"] = verification.reason
-            if verification.trials_bytes is not None:
-                trials_out = gym_trials_path(run_dir, step.id, name)
-                trials_out.parent.mkdir(parents=True, exist_ok=True)
-                trials_out.write_bytes(verification.trials_bytes)
-                try:
-                    owner.write_file(f"steps/{step.id}/{name}.trials.jsonl", verification.trials_bytes)
-                    payload["fileset_copy_succeeded"] = True
-                except ClusterWriteError:
-                    payload["fileset_copy_succeeded"] = False
-            else:
-                payload["fileset_copy_succeeded"] = False
-            if verification.summary_bytes is not None:
-                summary_out = gym_summary_path(run_dir, step.id, name)
-                summary_out.parent.mkdir(parents=True, exist_ok=True)
-                summary_out.write_bytes(verification.summary_bytes)
-            passed = job.status == "completed" and verification.passed
-            payload["passed"] = passed
-            if passed:
-                reward_text = f"{verification.mean_reward:.3f}" if verification.mean_reward is not None else "n/a"
-                log.info(
-                    "stopped %s (trials=%d/%d, mean_reward=%s)",
-                    name,
-                    verification.completed_trials,
-                    expected_trials,
-                    reward_text,
-                )
-            else:
-                _explain(payload, owner.diagnose_gym_job(name), job.status, verification.reason)
-        else:
-            payload["fileset_copy_succeeded"] = False
-            payload["passed"] = False
-            payload["trial_count"] = 0
-            payload["completed_trials"] = 0
-            payload["error_trials"] = 0
-            payload["mean_reward"] = None
-            payload["verification_error"] = "missing agent-eval-results"
-            _explain(payload, owner.diagnose_gym_job(name), job.status, "missing agent-eval-results")
+            for name, workspace, job, payload in collected
+        ]
+        for future in futures:
+            future.result()
 
+    delete_targets: list[tuple[str, str]] = []
+    for name, workspace, job, payload in collected:
         _save(run_dir, step.id, name, payload)
-        if is_terminal:
+        if job.status in TERMINAL:
             delete_targets.append((name, workspace))
 
     if not delete_targets:
-        return abort_reason is None
+        return abort_ok
 
-    cleanup_concurrency = step.cleanup_concurrency or _DEFAULT_CONCURRENCY
     delete_result = delete_jobs_pool(
         delete_targets,
         lambda name, space: owners[space].delete_gym_job(name),
@@ -468,7 +455,87 @@ def _finalize_gym(
         poll_seconds=poll_seconds,
         budget=budget,
     )
-    return disappeared and abort_reason is None
+    return disappeared and abort_ok
+
+
+def _collect_gym_result(
+    run_dir: Path,
+    step: Step,
+    owner: GymCluster,
+    name: str,
+    job: JobView,
+    payload: dict[str, object],
+    *,
+    expected_trials: int,
+    require_perfect_reward: bool,
+) -> None:
+    body = owner.read_gym_result(name) if job.status in TERMINAL else None
+    payload["result_registered"] = body is not None
+    payload["download_succeeded"] = body is not None
+    if body is None:
+        _record_missing_result(payload, owner, name, job.status)
+        return
+    verification = verify_agent_eval_archive(
+        body,
+        expected_trials=expected_trials,
+        require_perfect_reward=require_perfect_reward,
+    )
+    _record_verification(run_dir, step, owner, name, job, payload, verification, expected_trials)
+
+
+def _record_missing_result(payload: dict[str, object], owner: GymCluster, name: str, status: str) -> None:
+    payload["fileset_copy_succeeded"] = False
+    payload["passed"] = False
+    payload["trial_count"] = 0
+    payload["completed_trials"] = 0
+    payload["error_trials"] = 0
+    payload["mean_reward"] = None
+    payload["verification_error"] = _MISSING_RESULT_REASON
+    _explain(payload, owner.diagnose_gym_job(name), status, _MISSING_RESULT_REASON)
+
+
+def _record_verification(
+    run_dir: Path,
+    step: Step,
+    owner: GymCluster,
+    name: str,
+    job: JobView,
+    payload: dict[str, object],
+    verification: GymJobVerification,
+    expected_trials: int,
+) -> None:
+    payload["trial_count"] = verification.trial_count
+    payload["completed_trials"] = verification.completed_trials
+    payload["error_trials"] = verification.error_trials
+    payload["mean_reward"] = verification.mean_reward
+    payload["verification_error"] = verification.reason
+    payload["fileset_copy_succeeded"] = False
+    if verification.trials_bytes is not None:
+        trials_out = gym_trials_path(run_dir, step.id, name)
+        trials_out.parent.mkdir(parents=True, exist_ok=True)
+        trials_out.write_bytes(verification.trials_bytes)
+        try:
+            owner.write_file(f"steps/{step.id}/{name}.trials.jsonl", verification.trials_bytes)
+            payload["fileset_copy_succeeded"] = True
+        except ClusterWriteError:
+            payload["fileset_copy_succeeded"] = False
+    if verification.summary_bytes is not None:
+        summary_out = gym_summary_path(run_dir, step.id, name)
+        summary_out.parent.mkdir(parents=True, exist_ok=True)
+        summary_out.write_bytes(verification.summary_bytes)
+    passed = job.status == "completed" and verification.passed
+    payload["passed"] = passed
+    if passed:
+        reward_text = f"{verification.mean_reward:.3f}" if verification.mean_reward is not None else "n/a"
+        log.info(
+            "stopped %s (trials=%d/%d, mean_reward=%s)",
+            name,
+            verification.completed_trials,
+            expected_trials,
+            reward_text,
+        )
+    else:
+        _explain(payload, owner.diagnose_gym_job(name), job.status, verification.reason)
 
 
 def _sample_gym_status(
@@ -581,33 +648,35 @@ def _wait_gym(
         timed_out_name: str | None = None
         timed_out_status: str | None = None
 
+        # Scan every job, not just up to the first timed-out one, so every still-running job gets cancelled.
         for name in names:
             payload = _record(run_dir, step.id, name)
+            submitted_at = _submitted_at(payload, started, clock_id=clock_id)
             listed = live.get(name)
             if listed is None:
                 seen_terminal = any(status in TERMINAL for status in _history(payload))
                 if not seen_terminal:
                     pending = True
-                    if now >= _submitted_at(payload, started, clock_id=clock_id) + budget:
+                    if timed_out_name is None and now >= submitted_at + budget:
                         timed_out_name = name
                         timed_out_status = "unlisted"
-                        break
                 continue
             workspace, job, _observed_at = listed
             if job.status not in TERMINAL:
                 pending = True
                 active_to_cancel.append((name, workspace))
-                if now >= _submitted_at(payload, started, clock_id=clock_id) + budget:
+                if timed_out_name is None and now >= submitted_at + budget:
                     timed_out_name = name
                     timed_out_status = job.status
-                    break
 
         if timed_out_name is not None:
             if active_to_cancel:
-                cancel_jobs_pool(
-                    active_to_cancel,
-                    lambda jname, space: owners[space].cancel_gym_job(jname),
-                    concurrency=step.cleanup_concurrency or _DEFAULT_CONCURRENCY,
+                _log_cancel_errors(
+                    cancel_jobs_pool(
+                        active_to_cancel,
+                        lambda jname, space: owners[space].cancel_gym_job(jname),
+                        concurrency=step.cleanup_concurrency or _DEFAULT_CONCURRENCY,
+                    )
                 )
             log.error("error %s: still %s after %.0fs", timed_out_name, timed_out_status, budget)
             return False, abort_reason
@@ -617,10 +686,12 @@ def _wait_gym(
             abort_reason = f"job error rate {rate_pct:.1f}% ({error_count}/{len(names)}) exceeds 5.0%"
             log.error("error %s: aborting step — %s", step.id, abort_reason)
             if active_to_cancel:
-                cancel_jobs_pool(
-                    active_to_cancel,
-                    lambda jname, space: owners[space].cancel_gym_job(jname),
-                    concurrency=step.cleanup_concurrency or _DEFAULT_CONCURRENCY,
+                _log_cancel_errors(
+                    cancel_jobs_pool(
+                        active_to_cancel,
+                        lambda jname, space: owners[space].cancel_gym_job(jname),
+                        concurrency=step.cleanup_concurrency or _DEFAULT_CONCURRENCY,
+                    )
                 )
             abort_deadline = now + min(_ABORT_DRAIN_SECONDS, budget)
             if not pending:
@@ -634,6 +705,11 @@ def _wait_gym(
         if not pending:
             return True, None
         sleep(poll_seconds)
+
+
+def _log_cancel_errors(errors: Mapping[str, str]) -> None:
+    for name, err in sorted(errors.items()):
+        log.error("error cancelling gym job %s: %s", name, err)
 
 
 def _wait_disappeared(
@@ -715,7 +791,11 @@ def _all_gym_finalized(run_dir: Path, sweep: Sweep, step: Step, workspaces: int)
         if not path.is_file():
             return False
         record = read_json(path)
-        if record.get("job_name") != name or record.get("submit") != "accepted" or record.get("finalized") is not True:
+        if record.get("job_name") != name or record.get("submit") != "accepted":
+            return False
+        # Deletion only happens after verification is saved, so a deleted job is done even if the process
+        # stopped before the disappearance check wrote `finalized`; re-running must not replay the workload.
+        if record.get("finalized") is not True and record.get("deleted_at") is None:
             return False
     return True
 

@@ -247,8 +247,10 @@ class HelixCluster:
     def cancel_gym_job(self, name: str) -> None:
         try:
             self._evals.cancel_agent_eval_job(workspace=self.workspace, name=name).data()
-        except NemoHTTPError:
-            return
+        except NemoHTTPError as exc:
+            # 404: job already gone. 409: status changed mid-request (usually reached terminal first).
+            if exc.status_code not in {404, 409}:
+                raise
 
     def delete_gym_job(self, name: str) -> None:
         try:

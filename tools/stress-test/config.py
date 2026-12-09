@@ -16,12 +16,12 @@ from names import NameError, check_token, job_name, resource_name
 Kind = Literal["exit", "idle", "hammer", "barrier", "gym"]
 Service = Literal["files", "secrets", "auth"]
 GymEnvironment = Literal["mcqa", "math_with_judge"]
-GymEnvironmentMode = Literal["colocated", "sandboxed"]
+GymEnvironmentMode = Literal["colocated"]
 GymModelMode = Literal["igw_mock", "gateway_model"]
 _KINDS = ("exit", "idle", "hammer", "barrier", "gym")
 _SERVICES = ("files", "secrets", "auth")
 _GYM_ENVIRONMENTS = ("mcqa", "math_with_judge")
-_GYM_ENV_MODES = ("colocated", "sandboxed")
+_GYM_ENV_MODES = ("colocated",)
 _GYM_MODEL_MODES = ("igw_mock", "gateway_model")
 _DEFAULT_PAYLOAD_BYTES = 1024
 _DEFAULT_MOCK_PREFIX = "igw-mock-"
@@ -194,9 +194,10 @@ def _gym_environment(value: object, step_id: str) -> GymEnvironment:
 def _gym_environment_mode(value: object, step_id: str) -> GymEnvironmentMode:
     if value == "colocated":
         return "colocated"
-    if value == "sandboxed":
-        return "sandboxed"
-    raise ConfigError(f"{step_id} environment_mode must be one of {', '.join(_GYM_ENV_MODES)}")
+    raise ConfigError(
+        f"{step_id} environment_mode must be one of {', '.join(_GYM_ENV_MODES)}; "
+        "sandboxed Gym execution is chosen by the deployment and is not wired into this harness yet"
+    )
 
 
 def _gym_model_mode(value: object, step_id: str) -> GymModelMode:
