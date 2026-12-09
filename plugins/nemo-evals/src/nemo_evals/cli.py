@@ -13,6 +13,7 @@ from typing import Annotated, Any, ClassVar, Union, get_args, get_origin
 
 import typer
 from nemo_evals.runs_cli import add_runs_commands
+from nemo_evals.sandbox_profiles_cli import add_sandbox_profiles_commands
 from nemo_evals.tasksets_cli import add_tasksets_commands
 from nemo_helix_plugin.cli import NemoCLI
 from nemo_helix_plugin.cli_state import shared_cli_client
@@ -136,4 +137,5 @@ class EvaluatorPluginCLI(NemoCLI):
 
         add_runs_commands(app, lambda: shared_cli_client(NemoClient))
         add_tasksets_commands(app, lambda: shared_cli_client(NemoClient))
+        add_sandbox_profiles_commands(app)
         return app

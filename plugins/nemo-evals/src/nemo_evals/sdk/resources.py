@@ -31,6 +31,10 @@ from nemo_evals.sdk.result_resources import (
     EvaluatorAgentEvalResultsResource,
     EvaluatorEvalResultsResource,
 )
+from nemo_evals.sdk.sandbox_profile_resources import (
+    AsyncEvaluatorSandboxProfilesResource,
+    EvaluatorSandboxProfilesResource,
+)
 from nemo_evals.sdk.task_resources import (
     AsyncEvaluatorTasksResource,
     EvaluatorTasksResource,
@@ -81,6 +85,7 @@ class Evaluator:
         self.tasks = EvaluatorTasksResource(self._client)
         self.tasksets = EvaluatorTasksetsResource(self._client)
         self.taskset_runs = EvaluatorTasksetRunsResource(self._client)
+        self.sandbox_profiles = EvaluatorSandboxProfilesResource(self._client)
 
     @classmethod
     def from_client(cls, client: NemoClient) -> Evaluator:
@@ -278,6 +283,7 @@ class AsyncEvaluator:
         self.tasks = AsyncEvaluatorTasksResource(self._client)
         self.tasksets = AsyncEvaluatorTasksetsResource(self._client)
         self.taskset_runs = AsyncEvaluatorTasksetRunsResource(self._client)
+        self.sandbox_profiles = AsyncEvaluatorSandboxProfilesResource(self._client)
 
     @classmethod
     def from_client(cls, async_client: AsyncNemoClient) -> AsyncEvaluator:

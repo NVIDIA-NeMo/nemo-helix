@@ -13,6 +13,7 @@ from nemo_evals.api.v2 import job_runtime as job_runtime_routes
 from nemo_evals.api.v2 import live as live_routes
 from nemo_evals.api.v2 import metrics as metrics_routes
 from nemo_evals.api.v2 import results as results_routes
+from nemo_evals.api.v2 import sandbox_profiles as sandbox_profile_routes
 from nemo_evals.api.v2 import tasks as tasks_routes
 from nemo_evals.api.v2 import taskset_runs as taskset_run_routes
 from nemo_evals.api.v2 import tasksets as tasksets_routes
@@ -180,6 +181,13 @@ class EvaluatorPluginService(NemoService):
                 router=taskset_run_routes.router,
                 tag="Evals Plugin Taskset Run Routes",
                 description="Submit stored Harbor tasksets as durable runs.",
+                prefix="/v2/workspaces/{workspace}",
+            ),
+            RouterSpec(
+                # GET /apis/evals/v2/workspaces/{workspace}/agent-evaluate/sandbox-profiles.
+                router=sandbox_profile_routes.router,
+                tag="Evals Plugin Sandbox Profile Routes",
+                description="The sandbox profiles a Harbor taskset run may name.",
                 prefix="/v2/workspaces/{workspace}",
             ),
         ]

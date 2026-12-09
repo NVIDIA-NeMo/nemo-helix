@@ -1181,6 +1181,47 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /apis/evals/v2/workspaces/{workspace}/agent-evaluate/sandbox-profiles:
+    get:
+      tags:
+      - Evals Plugin Sandbox Profile Routes
+      summary: List Sandbox Profiles
+      description: "List the sandbox profiles a taskset run may name as ``execution.sandbox.profile``,\
+        \ in name order.\n\nProfiles belong to the deployment, not to a workspace:\
+        \ every workspace gets the same list, and the\nworkspace only decides who\
+        \ may read it. Exactly one profile has ``is_default``: the one a run gets\
+        \ when\nit names none. A ceiling the operator left unset is ``null``.\n\n\
+        Each profile shows its rules, not what one task gets: a task's own network\
+        \ policy can narrow its\nsandbox's access further.\n\nWhen Kubernetes taskset\
+        \ runs aren't configured in this deployment, ``data`` is empty. A deployment\
+        \ that\nhas them on always offers at least one profile, so an empty list means\
+        \ submit would be refused.\n\nArgs:\n    workspace: Workspace the caller is\
+        \ authorized in.\n    config: The evals plugin configuration, holding ``runs.harbor``.\n\
+        \nReturns:\n    The public fields of every configured profile; operator internals\
+        \ such as setup egress and\n    client settings are left out."
+      operationId: list_sandbox_profiles_apis_evals_v2_workspaces__workspace__agent_evaluate_sandbox_profiles_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SandboxProfileList'
+        '403':
+          description: Caller lacks permission to list sandbox profiles in this workspace.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /apis/evals/v2/workspaces/{workspace}/eval-results:
     get:
       tags:
@@ -9282,6 +9323,76 @@ components:
       type: object
       title: RunConfigOnlineModel
       description: Job parameters for model online evaluation.
+    SandboxProfile:
+      properties:
+        name:
+          type: string
+          title: Name
+          description: The name to pass as execution.sandbox.profile (`--sandbox-profile`).
+        is_default:
+          type: boolean
+          title: Is Default
+          description: True for the one profile a run gets when it names none.
+        egress_allow:
+          items:
+            type: string
+          type: array
+          title: Egress Allow
+          description: Hostnames, IPs or CIDRs the sandbox of a public or allowlist
+            task may reach; everything else is denied. An allowlist task reaches only
+            those of its own hosts that these cover.
+        agent_channel:
+          items:
+            type: string
+          type: array
+          title: Agent Channel
+          description: Hosts the sandbox of a no-network or allowlist task may also
+            reach, so an agent in the sandbox can call its model. Empty keeps no-network
+            tasks fully closed.
+        max_cpus:
+          title: Max Cpus
+          description: Most CPUs a sandbox may ask for; null means no ceiling.
+          type: integer
+        max_memory_mb:
+          title: Max Memory Mb
+          description: Most memory, in MB, a sandbox may ask for; null means no ceiling.
+          type: integer
+        max_storage_mb:
+          title: Max Storage Mb
+          description: Most storage, in MB, a sandbox may ask for; null means no ceiling.
+          type: integer
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      - is_default
+      - egress_allow
+      - agent_channel
+      - max_cpus
+      - max_memory_mb
+      - max_storage_mb
+      title: SandboxProfile
+      description: 'One sandbox profile a taskset run may name as ``execution.sandbox.profile``.
+
+
+        It describes the profile''s rules. A task''s own network policy (``task.toml``)
+        can narrow what its
+
+        sandbox reaches further, never widen it.'
+    SandboxProfileList:
+      properties:
+        data:
+          items:
+            $ref: '#/components/schemas/SandboxProfile'
+          type: array
+          title: Data
+      additionalProperties: false
+      type: object
+      required:
+      - data
+      title: SandboxProfileList
+      description: Every sandbox profile the deployment offers, by name; empty when
+        Kubernetes taskset runs are off.
     SandboxSelection:
       properties:
         cpus:

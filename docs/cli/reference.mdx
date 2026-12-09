@@ -9780,6 +9780,7 @@ nemo evals [OPTIONS] COMMAND [ARGS]...
 * `metric-types`: Print available evaluator metric names or a metric JSON...
 * `runs`: Kubernetes taskset runs: one Job per Harbor task.
 * `tasksets`: Harbor tasksets for Kubernetes runs: publish, build images.
+* `sandbox-profiles`: Sandbox profiles for Harbor taskset runs on Kubernetes.
 
 *Jobs:*
 
@@ -10095,6 +10096,53 @@ nemo evals tasksets build-images [OPTIONS] REF
 **Help:**
 
 * `--help, -h`: Show this message and exit.
+
+#### nemo evals sandbox-profiles
+
+Sandbox profiles for Harbor taskset runs on Kubernetes.
+
+**Usage:**
+
+```shell
+nemo evals sandbox-profiles [OPTIONS] COMMAND [ARGS]...
+```
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Commands:**
+
+* `list`: List the deployment's sandbox profiles: their network...
+
+##### nemo evals sandbox-profiles list
+
+List the deployment's sandbox profiles: their network rules and resource ceilings.
+
+Pass a NAME to `nemo evals runs submit --sandbox-profile`; a run that names none gets the DEFAULT
+profile. NETWORK is what the sandbox of a task with public network access may reach, where API
+stands for the platform API hosts an agent calls its model through; everything else is denied.
+A task's own network policy can narrow that further. The JSON and YAML outputs carry every
+hostname. A ceiling shown as - is not set.
+
+**Usage:**
+
+```shell
+nemo evals sandbox-profiles list [OPTIONS]
+```
+
+**Options:**
+
+* `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for the list of results. [possible values: table, json, yaml, markdown, csv, raw, code]
+* `--no-truncate`: Don't truncate long values in table/markdown/csv output.
 
 #### nemo evals list-jobs
 

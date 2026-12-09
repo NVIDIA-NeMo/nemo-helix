@@ -20,7 +20,7 @@ About sandbox profiles:
 - Users pick a profile at submit: `nemo evals runs submit --sandbox-profile <name>`, or `"execution": {"sandbox": {"profile": "<name>"}}` in a `--spec-file` request ([example](/documentation/evaluate-models/agent-eval/harbor-kubernetes#run-with-a-model-calling-agent-openhands)). Without one, a run gets `default_sandbox_profile`.
 - Submit copies the profile into the run's plan. Editing a profile never changes a run that's already accepted.
 - A resubmit with the same idempotency key is checked against the current profiles before it returns the existing run. Keep a profile while its runs may be resubmitted.
-- Users can't list profile names. An unknown name returns a 422 that lists them, so tell your users which names exist.
+- Users list the profiles with `nemo evals sandbox-profiles list`: each profile's name, whether it is the default, its `egress_allow` and `agent_channel` hosts, and its `max_cpus`, `max_memory_mb` and `max_storage_mb`. Nothing else in a profile is shown. See [What users see](#what-users-see).
 
 ## Before you begin
 
@@ -150,6 +150,28 @@ A run is accepted with the mode and the task image it had at submit. One accepte
 | `connection.use_server_proxy` | `true` | Reach each sandbox through the OpenSandbox server. Leave it on: Job pods can't reach sandbox pod IPs |
 
 - The server address and API key aren't profile keys. They come from the `opensandbox` Helm values.
+
+## What users see
+
+Anyone who can read a workspace can list the deployment's profiles, so you don't have to share names:
+
+```bash
+nemo evals sandbox-profiles list
+```
+
+```console
+NAME              DEFAULT  NETWORK                 MAX CPUS  MAX MEMORY  MAX STORAGE
+harbor-standard   yes      API only                8         32768 MB    102400 MB
+harbor-web                 API, *.wikipedia.org    -         -           -
+```
+
+- The list is the same in every workspace: profiles belong to the deployment.
+- **NETWORK** is the profile's `egress_allow`. Hosts that are also in `agent_channel` are shown together as `API`. `--output-format json` prints the `egress_allow` and `agent_channel` hostnames.
+- **MAX CPUS**, **MAX MEMORY** and **MAX STORAGE** are the profile's ceilings. `-` means none is set (`null` in JSON).
+- The list shows each profile's rules. A task's own network policy can narrow what its sandbox reaches further, as in [Network](#network).
+- Hidden from users: `agent_setup_egress`, `egress_verification`, the `connection` settings, the lifetime, and the disk and GPU keys.
+- With taskset runs off (`platformConfig.evals.runs.harbor: null`), the list is empty.
+- The same list is at `GET /apis/evals/v2/workspaces/{workspace}/agent-evaluate/sandbox-profiles` and, in Python, `Evaluator.sandbox_profiles.list()`.
 
 ## Run limits and controller
 
@@ -355,14 +377,16 @@ Validate before you apply.
    TASKSET='default/hello-world-suite-…#…'  # the --taskset value in "Rerun these tasks: …"
    ```
 
-4. Check the profile is offered. The 422 lists every profile name:
+4. Check the profile is offered, with the network rules and ceilings you set:
 
    ```bash
-   nemo evals runs submit --workspace default --taskset "$TASKSET" --agent oracle --sandbox-profile does-not-exist
+   nemo evals sandbox-profiles list
    ```
 
    ```console
-   Error: submit failed (422): "unknown execution.sandbox.profile 'does-not-exist'; this deployment offers: harbor-standard, harbor-web"
+   NAME              DEFAULT  NETWORK                 MAX CPUS  MAX MEMORY  MAX STORAGE
+   harbor-standard   yes      API only                8         32768 MB    102400 MB
+   harbor-web                 API, *.wikipedia.org    -         -           -
    ```
 
 5. Run one task with a model-calling agent on the profile, as in [Run with a model-calling agent](/documentation/evaluate-models/agent-eval/harbor-kubernetes#run-with-a-model-calling-agent-openhands). `--spec-file` rejects `--sandbox-profile`, so set `"execution": {"sandbox": {"profile": "harbor-web"}}` in `openhands-run.json`. The trial has no install error and non-zero tokens. This checks `agent_setup_egress` and `agent_channel`; `oracle` installs nothing and calls no model.

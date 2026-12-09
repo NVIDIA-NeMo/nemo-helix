@@ -20,6 +20,7 @@ from click import Group
 from nemo_evals.api.taskset_run_schemas import TasksetRunDryRunResponse, TasksetRunInput
 from nemo_evals.jobs.agent_spec import HarborRunnerTarget
 from nemo_evals.runs_cli import add_runs_commands, run_request
+from nemo_evals.sandbox_profiles_cli import add_sandbox_profiles_commands
 from nemo_evals.tasksets_cli import add_tasksets_commands
 from typer.main import get_command
 
@@ -55,9 +56,9 @@ def _json_blocks(kind: str) -> list[dict]:
 
 
 def _evals_commands(path: Path) -> list[tuple[str, str, str]]:
-    """Every ``nemo evals runs|tasksets <command> <arguments>`` in the file's bash blocks."""
+    """Every ``nemo evals runs|tasksets|sandbox-profiles <command> <arguments>`` in the file's bash blocks."""
     commands = "\n".join(_blocks(path, "bash")).replace("\\\n", " ")
-    return re.findall(r"nemo evals (runs|tasksets) ([a-z-]+)([^|\n]*)", commands)
+    return re.findall(r"nemo evals (runs|tasksets|sandbox-profiles) ([a-z-]+)([^|\n]*)", commands)
 
 
 def _cli() -> Group:
@@ -67,6 +68,7 @@ def _cli() -> Group:
     app = typer.Typer()
     add_runs_commands(app, no_client)
     add_tasksets_commands(app, no_client)
+    add_sandbox_profiles_commands(app)
     root = get_command(app)
     assert isinstance(root, Group)
     return root

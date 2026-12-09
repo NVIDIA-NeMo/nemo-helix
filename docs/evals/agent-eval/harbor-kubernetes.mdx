@@ -57,9 +57,25 @@ With platform auth on, a model-calling agent also needs [Scoped Access Keys](/do
 
 </Note>
 
-- **Sandbox profile names:** omit `--sandbox-profile` to use the deployment's default profile. An unknown name returns a 422 error that lists the valid names.
+- **Sandbox profiles:** list the profiles the deployment offers, then pass a name as `--sandbox-profile`. Omit the flag to use the profile marked as default.
+
+  ```bash
+  nemo evals sandbox-profiles list
+  ```
+
+  ```console
+  NAME              DEFAULT  NETWORK                 MAX CPUS  MAX MEMORY  MAX STORAGE
+  harbor-standard   yes      API only                8         32768 MB    102400 MB
+  harbor-web                 API, *.wikipedia.org    -         -           -
+  ```
+
+  - **NETWORK:** the hosts a sandbox may reach under the profile. `API` is the platform API, which hosts the Inference Gateway. Everything else is denied.
+  - **MAX CPUS**, **MAX MEMORY**, **MAX STORAGE:** the most a sandbox may ask for. `-` means no ceiling. See [Size sandboxes and limit concurrency](#size-sandboxes-and-limit-concurrency).
+  - `--output-format json` prints every hostname. In Python, use `Evaluator.sandbox_profiles.list()`.
+  - An empty list means taskset runs aren't enabled on the deployment. See the Note above.
 - **Network access:** `harbor-standard` lets the sandbox reach only the platform API.
-  - The profile's hosts limit every task's own network policy. See [how they combine](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles#network). Ask a cluster admin for a profile that matches your taskset's egress needs.
+  - The list shows each profile's rules. A task's own network policy can narrow them further, never widen them: a `no-network` task reaches none of a profile's hosts except the API. See [how they combine](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles#network).
+  - If no listed profile matches your taskset's egress needs, ask a cluster admin to add one.
   - Symptoms of a blocked host:
     - During agent setup: the trial ends with an install error, before the agent runs.
     - While the agent runs: its commands fail to resolve or connect to the host. The trial trace shows the failed tool calls.
@@ -411,7 +427,7 @@ Under `harbor-standard`:
 
 - The sandbox reaches only the API, which hosts the Inference Gateway.
 - Package and installer hosts (uv, PyPI, Debian, GitHub) open only while the agent installs itself, then close before it runs.
-- An agent that needs other hosts at run time needs another [profile](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles). Ask your operator.
+- An agent that needs other hosts at run time needs another [profile](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles). Find one with `nemo evals sandbox-profiles list`; if none fits, ask your operator.
 
 DeepSWE tasks are no-network, and this run is open-book: submit prints a warning that the model provider may still use hosted tools such as web search. To prevent that, [run closed-book](#optional-run-closed-book).
 
@@ -697,7 +713,7 @@ curl -X POST "${NHX_BASE_URL:-http://localhost:8080}/apis/evals/v2/workspaces/$W
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| 422 `unknown execution.sandbox.profile '…'` | The profile isn't defined on this deployment | Use a name the error lists, or omit it |
+| 422 `unknown execution.sandbox.profile '…'` | The profile isn't defined on this deployment | Use a name from `nemo evals sandbox-profiles list`, or omit it |
 | `Kubernetes taskset runs aren't configured in this deployment` | The operator hasn't enabled taskset runs | Ask your operator; see the Note in [Before you begin](#before-you-begin) |
 | 422 `tasks without images: <task>: <code>: …` | Each rejected task is listed with a code | Unbuilt image: `nemo evals tasksets build-images <taskset> --wait`, then resubmit. `resources_exceed_policy`: lower the task's `task.toml` resources or use a profile with higher ceilings. `gpu_unsupported`, `invalid_task_config`, `invalid_compose_file`: fix the task |
 | 422 `closed_book_required` | A run with `closed_book: true` whose `model.ref` isn't a closed-book virtual model | [Run closed-book](#optional-run-closed-book) |
