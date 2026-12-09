@@ -755,8 +755,6 @@ def _extract_assistant_parts(content: Any) -> list[dict[str, Any]]:
             tool_use_id = part.get("id")
             if isinstance(tool_use_id, str) and tool_use_id:
                 tool_use["id"] = tool_use_id
-            if part.get("is_error") is True:
-                tool_use["is_error"] = True
             parts.append(tool_use)
     return parts
 
@@ -1693,10 +1691,11 @@ async def _invoke_assistant(
                     if not isinstance(step, dict) or not isinstance(step.get("name"), str):
                         continue
                     step_id = step.get("id")
-                    if isinstance(step_id, str):
-                        if step_id in seen_tool_ids:
+                    dedupe_key = step.get("scope_uuid") or step_id
+                    if isinstance(dedupe_key, str):
+                        if dedupe_key in seen_tool_ids:
                             continue
-                        seen_tool_ids.add(step_id)
+                        seen_tool_ids.add(dedupe_key)
                     arguments = step.get("arguments")
                     await queue.put(
                         _tool_use_stream_event(

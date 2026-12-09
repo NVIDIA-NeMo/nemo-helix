@@ -287,7 +287,6 @@ const parseAssistantPart = (value: unknown): AssistantResponseHistoryPart | unde
       id: getString(value.id) || undefined,
       name: getString(value.name) || 'tool',
       input: isRecord(value.input) ? value.input : {},
-      ...(value.is_error === true ? { isError: true } : {}),
     };
   }
 

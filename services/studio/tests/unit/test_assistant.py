@@ -2765,12 +2765,14 @@ async def test_invoke_assistant_relays_fabric_executed_tools(monkeypatch: pytest
 
     write = {
         "id": "call_write",
+        "scope_uuid": "s-write",
         "name": "write_file",
         "arguments": {"file_path": "/a.txt", "content": "seed\n", "studio_session_id": session_id},
         "status": "succeeded",
     }
     edit = {
         "id": "call_edit",
+        "scope_uuid": "s-edit",
         "name": "edit_file",
         "arguments": {"file_path": "/a.txt", "old_string": "seed", "new_string": "edited"},
         "status": "failed",
@@ -2780,6 +2782,7 @@ async def test_invoke_assistant_relays_fabric_executed_tools(monkeypatch: pytest
         f"executed_tool: {json.dumps(write)}",
         f"executed_tool: {json.dumps(edit)}",
         f"executed_tool: {json.dumps(edit)}",
+        f"executed_tool: {json.dumps({**write, 'scope_uuid': 's-rewrite'})}",
         "executed_tool: not-json",
         'data: {"choices":[{"delta":{"content":"Final text: edited"}}]}',
         "data: [DONE]",
@@ -2827,4 +2830,10 @@ async def test_invoke_assistant_relays_fabric_executed_tools(monkeypatch: pytest
             "input": {"file_path": "/a.txt", "content": "seed\n"},
         },
         {"type": "tool_use", "id": "call_edit", "name": "edit_file", "input": edit["arguments"], "is_error": True},
+        {
+            "type": "tool_use",
+            "id": "call_write",
+            "name": "write_file",
+            "input": {"file_path": "/a.txt", "content": "seed\n"},
+        },
     ]

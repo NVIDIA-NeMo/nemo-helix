@@ -46,7 +46,8 @@ _REASONING_PART_TYPES = frozenset({"reasoning", "thinking"})
 _REASONING_FIELDS = ("reasoning_content", "reasoning")
 _ASSISTANT_MESSAGE_KEYS = ("__nemo_relay_integrations_langchain_model_response", "message", "data", "payload")
 EXECUTED_TOOL_SSE_FIELD = "executed_tool"
-_INTERRUPT_EXCEPTION_TYPES = frozenset({"GraphInterrupt", "NodeInterrupt"})
+_SUSPENDED_EXCEPTION_TYPES = frozenset({"GraphInterrupt", "NodeInterrupt", "GraphDrained"})
+_HANDOFF_EXCEPTION_TYPE = "ParentCommand"
 _TEXT_EVENT_TYPES = frozenset(
     {
         "agentMessage",
@@ -296,16 +297,18 @@ class _ExecutedTools:
         arguments = self._arguments.pop(uuid)
         metadata = record.get("metadata")
         metadata = metadata if isinstance(metadata, Mapping) else {}
-        if metadata.get("exception.type") in _INTERRUPT_EXCEPTION_TYPES:
+        exception_type = metadata.get("exception.type")
+        if exception_type in _SUSPENDED_EXCEPTION_TYPES:
             return None
         data = record.get("data")
-        failed = metadata.get("otel.status_code") == "ERROR" or (
-            isinstance(data, Mapping) and data.get("is_error") is True
+        failed = exception_type != _HANDOFF_EXCEPTION_TYPE and (
+            metadata.get("otel.status_code") == "ERROR" or (isinstance(data, Mapping) and data.get("is_error") is True)
         )
         profile = record.get("category_profile")
         call_id = profile.get("tool_call_id") if isinstance(profile, Mapping) else None
         return ExecutedToolStep(
             id=call_id if isinstance(call_id, str) and call_id else uuid,
+            scope_uuid=uuid,
             name=name,
             arguments=arguments,
             status="failed" if failed else "succeeded",
