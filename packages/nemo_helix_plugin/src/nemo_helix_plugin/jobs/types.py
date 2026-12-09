@@ -17,6 +17,8 @@ The deep spec types live in sibling modules:
 from __future__ import annotations
 
 import re
+import secrets
+import string
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Annotated, Any, NotRequired, Optional, Self, TypedDict
@@ -74,6 +76,26 @@ JobName = Annotated[
         description=f"Job name. {NAME_PATTERN_DESCRIPTION} Auto-generated when omitted.",
     ),
 ]
+
+
+_AUTO_NAME_SOURCE_MAX_LENGTH = 20
+_AUTO_NAME_FALLBACK_PREFIX = "job"
+_AUTO_NAME_ID_ALPHABET = string.ascii_lowercase + string.digits
+_AUTO_NAME_ID_LENGTH = 8
+
+
+def generate_job_name(source: str, short_id: str) -> str:
+    """Return ``{source prefix}-{short_id}``, valid both as a job name and inside ``job-fileset-{name}``."""
+    prefix = re.sub(r"[^a-z0-9@.+_]+", "-", source.lower())
+    prefix = re.sub(r"^[^a-z]+", "", prefix)[:_AUTO_NAME_SOURCE_MAX_LENGTH].rstrip("-")
+    return f"{prefix or _AUTO_NAME_FALLBACK_PREFIX}-{short_id}"
+
+
+def new_job_name(source: str) -> str:
+    """A fresh :func:`generate_job_name` name for a job from *source*, in the form the Jobs service gives one."""
+    return generate_job_name(
+        source, "".join(secrets.choice(_AUTO_NAME_ID_ALPHABET) for _ in range(_AUTO_NAME_ID_LENGTH))
+    )
 
 
 def derive_job_fileset_name(job_name: str, workspace: str) -> str:

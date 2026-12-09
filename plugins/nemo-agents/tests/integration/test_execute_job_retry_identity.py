@@ -136,7 +136,6 @@ def _execute_jobs(ctx: ClientContext) -> list[Any]:
     return [job for job in jobs if job.source == _EXECUTE_SOURCE]
 
 
-@pytest.mark.xfail(strict=True, reason="every retry of an unnamed submission still stores a new pending Job")
 def test_failed_unnamed_execute_submission_leaves_at_most_one_job(ctx: ClientContext) -> None:
     """An execute submission without a name, as ``nemo compass analyze`` sends it, reports the server error."""
     cli_client = AgentsClient.from_client(ctx.client.with_retry(PLATFORM_DEFAULT_RETRY_POLICY))
@@ -146,6 +145,7 @@ def test_failed_unnamed_execute_submission_leaves_at_most_one_job(ctx: ClientCon
         cli_client.create_execute_job(workspace="default", body=request)
 
     assert excinfo.value.status_code >= 500
+    assert "could not finish setting it up" in excinfo.value.detail
     jobs = _execute_jobs(ctx)
     assert all(job.status == HelixJobStatus.CREATION_PENDING for job in jobs)
     assert len(jobs) <= 1, f"one failed submission left {len(jobs)} pending Jobs: {sorted(j.name for j in jobs)}"

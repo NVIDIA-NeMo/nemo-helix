@@ -39,7 +39,7 @@ from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.api.parsed_filter import ParsedFilter, make_filter_dep
 from nemo_helix_plugin.authz import GENERATED_ROUTE_CALLERS, AuthzScope, path_rule
 from nemo_helix_plugin.client.client import AsyncNemoClient
-from nemo_helix_plugin.client.errors import NemoHTTPError
+from nemo_helix_plugin.client.errors import ConflictError, NemoClientError, NemoHTTPError
 from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.client_provider import get_async_nemo_client
 from nemo_helix_plugin.dependencies import (
@@ -101,11 +101,13 @@ from nemo_helix_plugin.jobs.types import (
     ListJobResultsQueryParams,
     ListJobsQueryParams,
     UpdateHelixJobRequest,
+    new_job_name,
     validate_output_location,
 )
 from nemo_helix_plugin.jobs.types import (
     HelixJobResponse as HelixJob,
 )
+from nemo_helix_plugin.log_utils import sanitize_for_log
 from nemo_helix_plugin.schema import Page, PaginationData
 from pydantic import (
     BaseModel,
@@ -716,16 +718,52 @@ def _validate_and_resolve_job_output(
     return job_output, input_to_output
 
 
+async def _own_earlier_job(jobs: AsyncJobsClient, *, name: str, workspace: str, source: str) -> HelixJob | None:
+    """The job an earlier try of this create stored under *name*, or None when it is someone else's or gone."""
+    try:
+        job = (await jobs.get_job(name=name, workspace=workspace)).data()
+    except NemoClientError:
+        logger.warning(
+            "Could not read job %s/%s after its create conflicted",
+            sanitize_for_log(workspace),
+            sanitize_for_log(name),
+            exc_info=True,
+        )
+        return None
+    if job.source != source or job.status == HelixJobStatus.DELETION_PENDING:
+        return None
+    return job
+
+
+def _setup_failed(job_name: str, workspace: str) -> HTTPException:
+    """A 500 for a job an earlier try stored but the Jobs service could not finish setting up.
+
+    ``x-should-retry: false`` stops the submitter's retries, each of which would otherwise store another job
+    under a new name.
+    """
+    return HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail=f"Job '{job_name}' in workspace '{workspace}' was stored, but the Jobs service could not finish "
+        "setting it up. The platform will clean up this job; submit again to create a new one.",
+        headers={"x-should-retry": "false"},
+    )
+
+
 def _resolve_job_name(
     user_provided_name: str | None,
     generate_job_name: JobNameGenerator | None,
-) -> str | None:
-    """Resolve the job name from a user-provided name or a generator callback.
+    service_name: str,
+) -> str:
+    """Resolve the job name from a user-provided name, a generator callback, or a fresh default.
 
     Priority:
         1. User-provided name (request_name)
         2. Auto-generated name via generate_job_name callback
-        3. None (Jobs Service will auto-generate)
+        3. A fresh name in the Jobs service's own ``{source prefix}-{id}`` form
+
+    The route names the job once per request instead of leaving it to the Jobs service, so every retry of
+    its Jobs create carries the same name: a retry after the job was stored is refused as a conflict rather
+    than storing a second job under a new generated name.
 
     This name is passed to `input_to_output` and `platform_job_config_compiler` so that it can be used
     for relevant fields as needed.
@@ -734,7 +772,7 @@ def _resolve_job_name(
         return user_provided_name
     if generate_job_name is not None:
         return generate_job_name()
-    return None
+    return new_job_name(service_name)
 
 
 async def _transform_input_to_output(
@@ -1360,7 +1398,11 @@ def job_route_factory(
 
             # A dry run creates no job, so it generates no id: it takes the requested name, or a placeholder.
             dry_run_name = request.name or _DRY_RUN_JOB_NAME
-            job_name = dry_run_name if dry_run is not None else _resolve_job_name(request.name, generate_job_name)
+            job_name = (
+                dry_run_name
+                if dry_run is not None
+                else _resolve_job_name(request.name, generate_job_name, service_name)
+            )
             input_spec = _without_job_discriminator(cast(JobInputT, request.spec))
             deferred: list[DeferredWrite] = []
             job_spec = await _transform_input_to_output(
@@ -1452,7 +1494,21 @@ def job_route_factory(
                 create_fields["output_location"] = request.output_location
 
             jobs = AsyncJobsClient.from_client(async_client)
-            job_resp = (await jobs.create_job(workspace=workspace, body=CreateHelixJobRequest(**create_fields))).data()
+            try:
+                job_resp = (
+                    await jobs.create_job(workspace=workspace, body=CreateHelixJobRequest(**create_fields))
+                ).data()
+            except ConflictError:
+                if request.name is not None:
+                    raise
+                # The route chose this name, so the job holding it is this request's own earlier try.
+                own_job = await _own_earlier_job(jobs, name=job_name, workspace=workspace, source=service_name)
+                if own_job is None:
+                    raise
+                if own_job.status != HelixJobStatus.CREATION_PENDING:
+                    # An earlier try made the job and only its reply was lost.
+                    return from_response(own_job)
+                raise _setup_failed(job_name, workspace) from None
             return from_response(job_resp)
 
         async def list_jobs(

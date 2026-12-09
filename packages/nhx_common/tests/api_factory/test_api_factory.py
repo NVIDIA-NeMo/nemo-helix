@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import re
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -1711,23 +1712,25 @@ class TestResolveJobName:
 
     def test_user_provided_name(self):
         """User-provided name takes priority over generator."""
-        result = _resolve_job_name("my-job", lambda: "generated-name")
+        result = _resolve_job_name("my-job", lambda: "generated-name", "my-service")
         assert result == "my-job"
 
     def test_generated_name(self):
         """Generator is called when no user-provided name."""
-        result = _resolve_job_name(None, lambda: "generated-name")
+        result = _resolve_job_name(None, lambda: "generated-name", "my-service")
         assert result == "generated-name"
 
     def test_no_name_no_generator(self):
-        """Returns None when neither name nor generator is available."""
-        result = _resolve_job_name(None, None)
-        assert result is None
+        """Without a name or generator, the route names the job in the Jobs service's own form."""
+        first = _resolve_job_name(None, None, "my-service")
+        second = _resolve_job_name(None, None, "my-service")
+        assert re.fullmatch(r"my-service-[a-z0-9]{8}", first)
+        assert first != second
 
     def test_user_name_wins_over_generator(self):
         """User name is returned even when generator is provided."""
         generator = MagicMock(return_value="should-not-be-used")
-        result = _resolve_job_name("user-name", generator)
+        result = _resolve_job_name("user-name", generator, "my-service")
         assert result == "user-name"
         generator.assert_not_called()
 
@@ -1913,7 +1916,7 @@ class TestSDKExceptionHandling:
 
         response = client.post(
             "/v2/workspaces/default/test/jobs",
-            json={"spec": {"foo": "test", "bar": 1}},
+            json={"name": "my-job", "spec": {"foo": "test", "bar": 1}},
         )
 
         assert response.status_code == 409
@@ -2077,7 +2080,7 @@ class TestSDKExceptionHandling:
 
         response = client.post(
             "/v2/workspaces/default/test/jobs",
-            json={"spec": {"foo": "test", "bar": 1}},
+            json={"name": "my-job", "spec": {"foo": "test", "bar": 1}},
         )
 
         detail = response.json()["detail"]
