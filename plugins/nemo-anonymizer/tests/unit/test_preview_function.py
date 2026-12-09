@@ -337,6 +337,29 @@ async def test_preview_function_rejects_local_input_before_streaming(
 
 
 @pytest.mark.asyncio
+async def test_preview_function_reports_input_preparation_failure_as_error_frame(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_preview_dependencies(monkeypatch, providers=[DDModelProvider(name="provider", endpoint="http://gateway/v1")])
+    monkeypatch.setattr(preview_module, "check_models", AsyncMock(return_value=ModelCheckResult()))
+    monkeypatch.setattr(
+        context_module.AnonymizerContext,
+        "prepare_input",
+        AsyncMock(
+            side_effect=AnonymizerInvalidConfigError("Fileset input 'default/data#a.csv' resolved to a directory")
+        ),
+    )
+    monkeypatch.setattr(worker_module, "_make_preview", _must_not_run_worker)
+
+    frames = await _collect(_preview_spec())
+
+    assert [frame.model_dump()["kind"] for frame in frames] == ["log", "log", "error"]
+    error_frame = frames[-1].model_dump()
+    assert "resolved to a directory" in error_frame["message"]
+    assert error_frame["details"]["type"] == "AnonymizerInvalidConfigError"
+
+
+@pytest.mark.asyncio
 async def test_preview_function_fails_fast_when_model_provider_is_unreachable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

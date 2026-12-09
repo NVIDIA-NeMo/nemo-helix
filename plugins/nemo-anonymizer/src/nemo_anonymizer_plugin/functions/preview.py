@@ -8,7 +8,7 @@ from __future__ import annotations
 import functools
 import logging
 from collections.abc import AsyncGenerator, AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Annotated, Any, ClassVar, Literal, TypeAlias
 
 import anyio
@@ -196,7 +196,13 @@ class PreviewFunction(NemoFunction[PreviewSpec]):
                     return
                 yield ModelDownloadFrame(status="complete", message="PII detector model ready.")
 
-        async with _prepare_input(anon_ctx, spec.data) as prepared_input:
+        async with AsyncExitStack() as input_stack:
+            try:
+                prepared_input = await input_stack.enter_async_context(_prepare_input(anon_ctx, spec.data))
+            except AnonymizerInvalidConfigError as exc:
+                yield LogFrame(level="error", message=str(exc))
+                yield Error(message=str(exc), details={"type": type(exc).__name__})
+                return
             send_stream, receive_stream = anyio.create_memory_object_stream[BaseModel]()
             token = current_token()
 
