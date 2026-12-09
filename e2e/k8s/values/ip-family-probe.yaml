@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Test only: keep ingress constant while toggling managed-job egress on the probe.
+networkPolicies:
+  postgresql:
+    extraIngress:
+      - from:
+          - podSelector:
+              matchLabels:
+                nhx.nvidia.com/ip-family-probe: "true"
+        ports:
+          - protocol: TCP
+            port: 5432

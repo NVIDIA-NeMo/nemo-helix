@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Documentation GUA prefixes routed only inside this disposable kind cluster.
+# They deliberately sit outside fc00::/7. Keep all default special-range denies:
+# Helm replaces lists, so an override must include the complete exception list.
+networkPolicies:
+  jobs:
+    externalEgress:
+      ipv6IPBlocks:
+        - cidr: ::/0
+          except:
+            - ::/128
+            - ::1/128
+            - fc00::/7
+            - fe80::/10
+            - ff00::/8
+            - 2001:db8:10:244::/56
+            - 2001:db8:10:96::/112

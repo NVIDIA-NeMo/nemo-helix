@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Public-image dependency smoke only, NOT a full platform installation.
+# Allow the disposable diagnostic pod to read live Envoy listener and cluster data.
+envoyProxy:
+  service:
+    exposeAdminPort: true
+api:
+  enabled: false
+core:
+  enabled: false
+platformSeedJob:
+  enabled: false
+secrets:
+  defaultEncryptionKey:
+    # Disposable test-only key; never use this profile for real data.
+    value: YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXphYmNkZWY=
+postgresql:
+  persistence:
+    enabled: false
+clickhouse:
+  persistence:
+    enabled: false
+networkPolicies:
+  enabled: true

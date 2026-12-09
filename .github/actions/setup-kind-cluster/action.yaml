@@ -8,6 +8,15 @@ description: >
   healthy.
 
 inputs:
+  kind-ip-family:
+    description: Kind IP family (ipv4, ipv6, or dual)
+    default: ipv4
+  kind-pod-subnet:
+    description: Optional custom pod CIDRs (comma separated for dual stack)
+    default: ""
+  kind-service-subnet:
+    description: Optional custom Service CIDRs (comma separated for dual stack)
+    default: ""
   kind-cluster-name:
     description: Kind cluster name
     required: true
@@ -53,6 +62,9 @@ inputs:
       Pass the matching Helm values (such as e2e/k8s/values/gym-sandbox.yaml) in helm-extra-args.
     required: false
     default: "false"
+  opensandbox-server-host:
+    description: OpenSandbox listener (0.0.0.0 or ::); separate from NeMo global chart settings
+    default: "0.0.0.0"
   wait-for-api:
     description: Wait for the Gateway-routed API endpoint after installing NeMo Helix
     required: false
@@ -145,6 +157,9 @@ runs:
         GITHUB_TOKEN: ${{ inputs['kind-image-pull-token'] }}
         KIND_ENABLE_GATEWAY: ${{ inputs['kind-enable-gateway'] }}
         KIND_ENABLE_NETWORK_POLICIES: ${{ inputs['kind-enable-network-policies'] }}
+        KIND_IP_FAMILY: ${{ inputs['kind-ip-family'] }}
+        KIND_NETWORK_POLICY_POD_SUBNET: ${{ inputs['kind-pod-subnet'] }}
+        KIND_SERVICE_SUBNET: ${{ inputs['kind-service-subnet'] }}
       run: bash e2e/k8s/scripts/setup_local_kind_cpu.sh
 
     - name: Set default kubectl namespace
@@ -203,6 +218,7 @@ runs:
         KUBE_NAMESPACE: ${{ inputs['kube-namespace'] }}
         BATCHSANDBOX_TEMPLATE: e2e/k8s/values/batchsandbox-kind-gym-template.yaml
         SANDBOX_PULL_SECRET: ghcr-pull
+        OPENSANDBOX_SERVER_HOST: ${{ inputs['opensandbox-server-host'] }}
       # The verification deletes its sandbox even when it fails, and nothing uploads its port-forward
       # log, so on failure print the pods, events and that log here, as Install NeMo Helix does for
       # Helm. Pods and BatchSandboxes are listed apart so the pods still print without the CRD.
