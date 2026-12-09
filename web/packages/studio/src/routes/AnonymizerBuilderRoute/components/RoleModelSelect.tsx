@@ -96,7 +96,7 @@ export const RoleModelSelect: FC<RoleModelSelectProps> = ({
 
   return (
     <FormField slotLabel="Model" required slotError={error} status={error ? 'error' : undefined}>
-      <Flex align="center" gap="density-sm">
+      <Flex align="center" gap="density-xs">
         <div className="min-w-0 flex-1">
           <ModelSelect
             value={value}
@@ -124,6 +124,7 @@ export const RoleModelSelect: FC<RoleModelSelectProps> = ({
           <Tooltip slotContent="Copy to all roles">
             <Button
               kind="tertiary"
+              size="small"
               aria-label="Copy to all roles"
               disabled={!field.value}
               onClick={onCopyToAllRoles}
