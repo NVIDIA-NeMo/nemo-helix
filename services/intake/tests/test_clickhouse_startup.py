@@ -13,6 +13,9 @@ from nhx.intake.local_clickhouse import DockerUnavailableError, LocalClickHouseP
 from nhx.intake.readiness import CLICKHOUSE_UNAVAILABLE_MESSAGE
 from nhx.intake.service import IntakeService
 
+# None of these tests ingest ATIF; a cold pool keeps each one from spawning and reaping workers.
+pytestmark = pytest.mark.usefixtures("no_atif_ingest_prewarm")
+
 _RECONCILED_URL = "http://127.0.0.1:55123"
 
 
