@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ControlledSearchableSelect } from '@nemo/common/src/components/form/ControlledSearchableSelect';
-import { Divider, Stack, Text } from '@nvidia/foundations-react-core';
+import { Button, Divider, Flex, Stack, Text } from '@nvidia/foundations-react-core';
 import { RoleModelSelect } from '@studio/routes/AnonymizerBuilderRoute/components/RoleModelSelect';
 import {
   activeRolesForStrategy,
@@ -14,16 +14,30 @@ import {
 import type { AnonymizerFormData } from '@studio/routes/AnonymizerBuilderRoute/schema';
 import { useAnonymizerModels } from '@studio/routes/AnonymizerBuilderRoute/useAnonymizerModels';
 import { detectorOptions } from '@studio/routes/AnonymizerBuilderRoute/utils';
-import { useMemo, type FC } from 'react';
+import { useCallback, useMemo, type FC } from 'react';
 import { useFormContext, useWatch } from 'react-hook-form';
 
 // The entity detector keeps a plain select: its built-in GLiNER2 option is not a model.
 export const ModelSettingsSection: FC = () => {
-  const { control } = useFormContext<AnonymizerFormData>();
+  const { control, getValues, setValue } = useFormContext<AnonymizerFormData>();
   const strategy = useWatch({ control, name: 'strategy' });
+  const roleModels = useWatch({ control, name: 'roleModels' });
 
   const roles = useMemo(() => activeRolesForStrategy(strategy), [strategy]);
+  const llmRoles = useMemo(() => roles.filter((role) => role !== DETECTOR_ROLE), [roles]);
   const { models, items, isLoading, applyModel } = useAnonymizerModels();
+
+  const copyToAllRoles = useCallback(
+    (sourceRole: string) => {
+      const source = getValues(`roleModels.${sourceRole}`);
+      llmRoles
+        .filter((role) => role !== sourceRole)
+        .forEach((role) => {
+          setValue(`roleModels.${role}`, { ...source }, { shouldValidate: true });
+        });
+    },
+    [getValues, llmRoles, setValue]
+  );
 
   const detectorItems = useMemo(() => detectorOptions(items, models), [items, models]);
   const servedModelIds = useMemo(() => new Set(models.map((model) => model.id)), [models]);
@@ -55,12 +69,24 @@ export const ModelSettingsSection: FC = () => {
               }}
             />
           ) : (
-            <RoleModelSelect
-              role={role}
-              servedModelIds={servedModelIds}
-              providersLoading={isLoading}
-              applyModel={applyModel}
-            />
+            <Stack gap="density-sm">
+              <RoleModelSelect
+                role={role}
+                servedModelIds={servedModelIds}
+                providersLoading={isLoading}
+                applyModel={applyModel}
+              />
+              <Flex justify="end">
+                <Button
+                  kind="tertiary"
+                  size="small"
+                  disabled={!roleModels?.[role]?.modelId}
+                  onClick={() => copyToAllRoles(role)}
+                >
+                  Use for all roles
+                </Button>
+              </Flex>
+            </Stack>
           )}
         </Stack>
       ))}
