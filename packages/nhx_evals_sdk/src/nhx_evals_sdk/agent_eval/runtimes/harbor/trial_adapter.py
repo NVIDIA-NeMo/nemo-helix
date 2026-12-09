@@ -86,6 +86,7 @@ _TRIAL_LOG_DESCRIPTIONS = {
     "verifier/test-stdout.txt": "Verifier stdout captured while Harbor runs the task tests from the /tests directory.",
 }
 _MAX_TRACEBACK_CHARS = 8192
+AGENT_TIMEOUT_ERROR_TYPE = "AgentTimeoutError"
 # NeMo's sandbox environments write one of these into the trial directory for each sandbox that
 # stopped before the trial finished with it, whatever the backend (nhx_sandbox.core.termination).
 # Matched by name, since the published SDK doesn't ship nhx_sandbox; keep the two in step.
@@ -181,7 +182,7 @@ def _trial_from_harbor_result(
     }
     measurements = _trial_measurements(data)
 
-    is_complete = error is None and reward is not None
+    is_complete = reward is not None if error is None else error.type == AGENT_TIMEOUT_ERROR_TYPE
     status = AgentEvalTrialStatus.COMPLETED if is_complete else AgentEvalTrialStatus.PARTIAL
 
     extension_descriptors, atif_trace, otlp_trace = _harbor_extension_evidence(trial_dir)

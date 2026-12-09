@@ -134,6 +134,7 @@ async def test_a_task_job_reports_its_trials_in_its_own_status_details(task_spec
     ]
     assert reported[-1][TRIAL_COUNTS_STATUS_KEY] == {
         "total": 1,
+        "completed": 0,
         "phases": {"cancelled": 1},
         "rewarded": 0,
         "reward": None,

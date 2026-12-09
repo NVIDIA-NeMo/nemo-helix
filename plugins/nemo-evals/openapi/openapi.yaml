@@ -10573,9 +10573,15 @@ components:
           title: Errors
           description: 'Errored trials by exception type, for example {''AgentTimeoutError'':
             1}.'
+        completed:
+          type: integer
+          title: Completed
+          description: Finished trials, including trials that ended with an error.
+          readOnly: true
       type: object
       required:
       - total
+      - completed
       title: TrialCounts
       description: 'A task''s trials counted by phase, with their mean reward: what
         run and task lists show per task.'
