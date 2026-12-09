@@ -13,8 +13,12 @@ export const seriesColor = <T>(series: T & { color?: string }, index: number): s
 
 export const inferXAxisType = (xAxis: ChartXValue[]): ChartXAxisType => {
   const first = xAxis.find((value) => value !== undefined && value !== null);
-  if (first instanceof Date) return 'time';
-  if (typeof first === 'number') return 'number';
+  if (first instanceof Date) {
+    return 'time';
+  }
+  if (typeof first === 'number') {
+    return 'number';
+  }
   return 'category';
 };
 

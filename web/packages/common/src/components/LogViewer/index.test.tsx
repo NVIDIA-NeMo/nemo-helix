@@ -154,7 +154,9 @@ describe('LogViewer', () => {
   describe('syncing the document', () => {
     const getView = (): EditorView => {
       const view = EditorView.findFromDOM(screen.getByTestId('log-viewer-code'));
-      if (!view) throw new Error('editor not mounted');
+      if (!view) {
+        throw new Error('editor not mounted');
+      }
       return view;
     };
     const range = (from: number, to: number) =>

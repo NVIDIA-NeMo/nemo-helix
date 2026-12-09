@@ -31,9 +31,13 @@ interface EvalAggregateScoresTableProps {
 const VIEW_PREFIX = 'view.';
 
 const displayMetricName = (name: string): string => {
-  if (name.startsWith(VIEW_PREFIX)) return name.slice(VIEW_PREFIX.length);
+  if (name.startsWith(VIEW_PREFIX)) {
+    return name.slice(VIEW_PREFIX.length);
+  }
   const separator = name.indexOf('.');
-  if (separator === -1) return name;
+  if (separator === -1) {
+    return name;
+  }
   const type = name.slice(0, separator);
   const output = name.slice(separator + 1);
   return !output || output === type ? type : output;

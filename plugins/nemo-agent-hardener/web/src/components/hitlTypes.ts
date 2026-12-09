@@ -48,8 +48,12 @@ export const pendingInterview = (
 ): InterviewPrompt | null => {
   const interview = details?.interview as InterviewPrompt | undefined;
   const response = details?.interview_response as { round?: number } | undefined;
-  if (!interview || typeof interview.round !== 'number') return null;
-  if (response?.round === interview.round) return null;
+  if (!interview || typeof interview.round !== 'number') {
+    return null;
+  }
+  if (response?.round === interview.round) {
+    return null;
+  }
   return interview;
 };
 
@@ -58,7 +62,11 @@ export const pendingReview = (
 ): ReviewPrompt | null => {
   const review = details?.review as ReviewPrompt | undefined;
   const response = details?.review_response as { round?: number } | undefined;
-  if (!review || typeof review.round !== 'number') return null;
-  if (response?.round === review.round) return null;
+  if (!review || typeof review.round !== 'number') {
+    return null;
+  }
+  if (response?.round === review.round) {
+    return null;
+  }
   return review;
 };

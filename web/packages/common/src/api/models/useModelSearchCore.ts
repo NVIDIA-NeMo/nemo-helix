@@ -209,7 +209,9 @@ export const useModelSearchCore = ({
   const hasMore = !!hasNextPage;
 
   const onLoadMore = useCallback(async () => {
-    if (!hasNextPage || isFetchingNextPage) return;
+    if (!hasNextPage || isFetchingNextPage) {
+      return;
+    }
     await fetchNextPage();
   }, [fetchNextPage, hasNextPage, isFetchingNextPage]);
 

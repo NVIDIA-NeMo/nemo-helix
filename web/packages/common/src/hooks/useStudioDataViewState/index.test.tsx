@@ -862,7 +862,9 @@ describe('useStudioDataViewState', () => {
         () =>
           useStudioDataViewState({
             filterFieldMap: (id) => {
-              if (id === 'cost_usd') return 'cost_usd.mean';
+              if (id === 'cost_usd') {
+                return 'cost_usd.mean';
+              }
               const match = id.match(/^evaluator-(.+)$/);
               return match ? `evaluators.${match[1]}.mean` : undefined;
             },

@@ -26,7 +26,9 @@ export const useSidebarState = (defaultExpanded = true) => {
       .getPropertyValue('--breakpoint-md')
       .trim();
 
-    if (!mdBreakpoint) return;
+    if (!mdBreakpoint) {
+      return;
+    }
 
     const mql = window.matchMedia(`(min-width: ${mdBreakpoint})`);
 

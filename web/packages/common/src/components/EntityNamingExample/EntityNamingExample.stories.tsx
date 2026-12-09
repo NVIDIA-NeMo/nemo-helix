@@ -95,7 +95,9 @@ const NameFieldForm: FC<NameFieldFormProps> = ({
   const [availability, setAvailability] = useState<AvailabilityState>();
 
   useEffect(() => {
-    if (!checkAvailability) return;
+    if (!checkAvailability) {
+      return;
+    }
     if (!sanitized) {
       // Nothing salvageable to check — drop any stale result rather than
       // let a prior conflict/failure linger for a candidate that no
@@ -107,11 +109,15 @@ const NameFieldForm: FC<NameFieldFormProps> = ({
     setAvailability({ candidate: sanitized, status: 'checking' });
     checkAvailability(sanitized)
       .then((exists) => {
-        if (cancelled) return;
+        if (cancelled) {
+          return;
+        }
         setAvailability({ candidate: sanitized, status: exists ? 'conflict' : 'available' });
       })
       .catch(() => {
-        if (cancelled) return;
+        if (cancelled) {
+          return;
+        }
         setAvailability({ candidate: sanitized, status: 'failed' });
       });
     return () => {
@@ -148,7 +154,9 @@ const NameFieldForm: FC<NameFieldFormProps> = ({
         // The conflict lives in local state, not `formState.errors`, so the
         // zod resolver won't block submission on its own. Guard explicitly
         // rather than firing a request the API can only reject.
-        if (conflict) return;
+        if (conflict) {
+          return;
+        }
         onSubmitted?.(values);
       })}
       className="flex flex-col gap-density-md"

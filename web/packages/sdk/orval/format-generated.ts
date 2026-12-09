@@ -78,11 +78,15 @@ function extractParamNames(param: string): string[] {
     let depth = 0;
     let current = '';
     for (const char of destructuredContent) {
-      if (char === '{' || char === '[' || char === '(') depth++;
-      else if (char === '}' || char === ']' || char === ')') depth--;
-      else if (char === ',' && depth === 0) {
+      if (char === '{' || char === '[' || char === '(') {
+        depth++;
+      } else if (char === '}' || char === ']' || char === ')') {
+        depth--;
+      } else if (char === ',' && depth === 0) {
         const nameMatch = current.trim().match(/^(\w+)(?:\??\s*:\s*[^,}]+)?/);
-        if (nameMatch) names.push(nameMatch[1]);
+        if (nameMatch) {
+          names.push(nameMatch[1]);
+        }
         current = '';
         continue;
       }
@@ -90,7 +94,9 @@ function extractParamNames(param: string): string[] {
     }
     if (current.trim()) {
       const nameMatch = current.trim().match(/^(\w+)(?:\??\s*:\s*[^,}]+)?/);
-      if (nameMatch) names.push(nameMatch[1]);
+      if (nameMatch) {
+        names.push(nameMatch[1]);
+      }
     }
   } else {
     // Regular parameter: name or name: Type or name?: Type
@@ -113,9 +119,11 @@ function parseParameters(paramsStr: string): string[] {
 
   for (let i = 0; i < paramsStr.length; i++) {
     const char = paramsStr[i];
-    if (char === '(' || char === '[' || char === '{' || char === '<') depth++;
-    else if (char === ')' || char === ']' || char === '}' || char === '>') depth--;
-    else if (char === ',' && depth === 0) {
+    if (char === '(' || char === '[' || char === '{' || char === '<') {
+      depth++;
+    } else if (char === ')' || char === ']' || char === '}' || char === '>') {
+      depth--;
+    } else if (char === ',' && depth === 0) {
       if (current.trim()) {
         params.push(current.trim());
       }
@@ -145,7 +153,9 @@ function findFunctionBody(
   for (let i = startPos; i < content.length; i++) {
     const char = content[i];
     if (char === '{') {
-      if (depth === 0) bodyStart = i + 1;
+      if (depth === 0) {
+        bodyStart = i + 1;
+      }
       depth++;
     } else if (char === '}') {
       depth--;
@@ -196,8 +206,9 @@ function prefixUnusedParameters(filePath: string): boolean {
 
     for (let i = parenPos + 1; i < content.length && paramDepth > 0; i++) {
       const char = content[i];
-      if (char === '(' || char === '[' || char === '{' || char === '<') paramDepth++;
-      else if (char === ')' || char === ']' || char === '}' || char === '>') {
+      if (char === '(' || char === '[' || char === '{' || char === '<') {
+        paramDepth++;
+      } else if (char === ')' || char === ']' || char === '}' || char === '>') {
         paramDepth--;
         if (paramDepth === 0) {
           paramsStr = content.substring(parenPos + 1, i);
@@ -207,7 +218,9 @@ function prefixUnusedParameters(filePath: string): boolean {
       }
     }
 
-    if (!paramsStr.trim()) continue;
+    if (!paramsStr.trim()) {
+      continue;
+    }
 
     // Find the function body - skip overloads (those ending with ;)
     let bodyStart = paramEnd;
@@ -255,10 +268,14 @@ function prefixUnusedParameters(filePath: string): boolean {
     }
 
     // Skip function overloads (type-only signatures)
-    if (isOverload || !foundBody) continue;
+    if (isOverload || !foundBody) {
+      continue;
+    }
 
     const bodyResult = findFunctionBody(content, bodyStart);
-    if (!bodyResult) continue;
+    if (!bodyResult) {
+      continue;
+    }
 
     const body = bodyResult.body;
 
@@ -396,7 +413,9 @@ function splitZodTagFile(filePath: string): number {
   while ((match = exportRegex.exec(src)) !== null) {
     exportPositions.push({ start: match.index, name: match[1] });
   }
-  if (exportPositions.length === 0) return 0;
+  if (exportPositions.length === 0) {
+    return 0;
+  }
 
   const header = src.slice(0, exportPositions[0].start);
 
@@ -416,7 +435,9 @@ function splitZodTagFile(filePath: string): number {
 
   // Skip files that contain only one operation — splitting them adds churn
   // without helping the bundler.
-  if (order.length <= 1) return 0;
+  if (order.length <= 1) {
+    return 0;
+  }
 
   const tagName = path.basename(filePath, '.ts');
   const outDir = path.join(path.dirname(filePath), tagName);
@@ -452,7 +473,9 @@ function splitZodTagFilesIn(zodDir: string): void {
     return;
   }
   for (const entry of entries) {
-    if (!entry.isFile() || !entry.name.endsWith('.ts')) continue;
+    if (!entry.isFile() || !entry.name.endsWith('.ts')) {
+      continue;
+    }
     const fullPath = path.join(zodDir, entry.name);
     const count = splitZodTagFile(fullPath);
     if (count > 0) {
@@ -501,9 +524,13 @@ async function formatWithPrettier(dir: string): Promise<void> {
       await formatWithPrettier(fullPath);
       continue;
     }
-    if (!entry.isFile()) continue;
+    if (!entry.isFile()) {
+      continue;
+    }
     const fileInfo = await prettier.getFileInfo(fullPath);
-    if (fileInfo.ignored || !fileInfo.inferredParser) continue;
+    if (fileInfo.ignored || !fileInfo.inferredParser) {
+      continue;
+    }
     const opts = (await prettier.resolveConfig(fullPath)) ?? {};
     const source = readFileSync(fullPath, 'utf-8');
     const formatted = await prettier.format(source, { ...opts, filepath: fullPath });

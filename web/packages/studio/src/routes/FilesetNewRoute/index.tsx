@@ -83,10 +83,16 @@ export const FilesetNewRoute: FC = () => {
 
   const selectedSecretName = watch('secretKey');
   const secretKeyLabel = useMemo(() => {
-    if (!url?.trim()) return 'Secret Key';
+    if (!url?.trim()) {
+      return 'Secret Key';
+    }
     try {
-      if (isHuggingFaceUrl(new URL(url))) return 'HuggingFace Token (optional)';
-      if (isNgcUrl(new URL(url))) return 'NGC API Key';
+      if (isHuggingFaceUrl(new URL(url))) {
+        return 'HuggingFace Token (optional)';
+      }
+      if (isNgcUrl(new URL(url))) {
+        return 'NGC API Key';
+      }
     } catch {
       // invalid URL
     }

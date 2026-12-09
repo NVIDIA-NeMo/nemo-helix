@@ -70,7 +70,9 @@ export const SelfCheckSettings: FC<RailSettingsProps> = ({ data, onChange }) => 
         modal
         open={open}
         onOpenChange={(next) => {
-          if (!next) setOpen(false);
+          if (!next) {
+            setOpen(false);
+          }
         }}
         slotHeading={<Text kind="label/bold/lg">Self Checks Rail</Text>}
         slotFooter={

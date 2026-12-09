@@ -58,9 +58,12 @@ export const useFilesetBundle = <T>(
   );
 
   const problems = useMemo(() => {
-    if (!textQuery.isSuccess) return [];
-    if (file === undefined)
+    if (!textQuery.isSuccess) {
+      return [];
+    }
+    if (file === undefined) {
       return [`${path} is not a valid ${spec.label}: expected ${spec.description}.`];
+    }
     return spec.validate?.(file, new Set(filesetPaths)) ?? [];
   }, [textQuery.isSuccess, file, path, filesetPaths, spec]);
 

@@ -54,7 +54,9 @@ const withBlockedStorage = (fn: () => void) => {
   try {
     fn();
   } finally {
-    if (original) Object.defineProperty(window, 'localStorage', original);
+    if (original) {
+      Object.defineProperty(window, 'localStorage', original);
+    }
   }
 };
 
@@ -78,7 +80,9 @@ const withFailingWrites = (fn: () => void) => {
   try {
     fn();
   } finally {
-    if (original) Object.defineProperty(window, 'localStorage', original);
+    if (original) {
+      Object.defineProperty(window, 'localStorage', original);
+    }
   }
 };
 

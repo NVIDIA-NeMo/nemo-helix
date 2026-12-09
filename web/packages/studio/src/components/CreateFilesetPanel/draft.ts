@@ -93,7 +93,9 @@ export const draftEntries = (draft: Draft): FilesetEntry[] => [
 /** Re-infers an untouched name from the staged files. Emptying the selection keeps the name (spec 3.3). */
 function inferFromFiles(draft: Draft): Draft {
   const paths = draftEntries(draft).map((entry) => entry.path);
-  if (draft.nameTouched || paths.length === 0) return draft;
+  if (draft.nameTouched || paths.length === 0) {
+    return draft;
+  }
   const name = inferFilesetName(uploadNameSeed(paths));
   // A nonempty inferred name shows its error at once; an empty one has nothing to flag yet.
   return { ...draft, name, nameShown: name !== '' };
@@ -102,7 +104,9 @@ function inferFromFiles(draft: Draft): Draft {
 function reduceDraft(tab: TabId, draft: Draft, action: PanelAction): Draft {
   switch (action.type) {
     case 'source-changed': {
-      if (tab === 'upload') return draft; // no source URL on Upload
+      if (tab === 'upload') {
+        return draft;
+      } // no source URL on Upload
       const parsed = parseSource(tab, action.value);
       const next = {
         ...draft,
@@ -111,7 +115,9 @@ function reduceDraft(tab: TabId, draft: Draft, action: PanelAction): Draft {
         // An untouched description belongs to the previous source, so it goes with it.
         description: draft.descriptionTouched ? draft.description : '',
       };
-      if (draft.nameTouched) return next;
+      if (draft.nameTouched) {
+        return next;
+      }
       // Every edit reparses the whole input, so a stale seed never survives (spec 4.3).
       const name = inferFilesetName(parsed.status === 'ok' ? parsed.nameSeed : '');
       // A pasted URL shows its inferred name's error at once; an empty name is not an inferred one.

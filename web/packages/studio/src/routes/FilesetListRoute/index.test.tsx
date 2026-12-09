@@ -133,7 +133,9 @@ describe('FilesetListRoute', () => {
 
   const filterDatasetsByName = (datasets: FilesetOutput[], request: Request): FilesetOutput[] => {
     const nameLike = new URL(request.url).searchParams.get('filter[name][$like]');
-    if (!nameLike) return datasets;
+    if (!nameLike) {
+      return datasets;
+    }
 
     const term = nameLike.replace(/%/g, '').toLowerCase();
     return datasets.filter((d) => d.name.toLowerCase().includes(term));

@@ -47,7 +47,9 @@ export function makeDatasetsTableColumns({
         size: 160,
         cell({ row }) {
           const backend = getStorageBackend(row.original?.storage);
-          if (!backend) return null;
+          if (!backend) {
+            return null;
+          }
           const label = formatStorageBackendLabel(backend);
           const Icon = getStorageBackendIcon(backend);
           return (

@@ -35,8 +35,12 @@ function renderSourceError(
   error: SourceError | undefined,
   dispatch: Dispatch<PanelAction>
 ): ReactNode {
-  if (!error) return undefined;
-  if (error.kind === 'message') return error.message;
+  if (!error) {
+    return undefined;
+  }
+  if (error.kind === 'message') {
+    return error.message;
+  }
   // Switching tabs does not carry the URL over; the other tab keeps its own draft (spec 4.2).
   const label = TAB_LABELS[error.actual];
   return (

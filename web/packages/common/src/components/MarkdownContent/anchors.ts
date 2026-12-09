@@ -7,7 +7,9 @@
  * Falls back to the raw fragment when it is not valid percent-encoding.
  */
 export const getFragment = (href: string | null | undefined): string | undefined => {
-  if (!href?.startsWith('#') || href.length < 2) return undefined;
+  if (!href?.startsWith('#') || href.length < 2) {
+    return undefined;
+  }
   const raw = href.slice(1);
   try {
     return decodeURIComponent(raw);

@@ -64,8 +64,12 @@ const SORT_OPTIONS = [
 const TAB_SEARCH_PARAM = 'tab';
 
 const getRequestStatus = (isLoading: boolean, isError: boolean) => {
-  if (isLoading) return 'loading';
-  if (isError) return 'error';
+  if (isLoading) {
+    return 'loading';
+  }
+  if (isError) {
+    return 'error';
+  }
   return 'success';
 };
 
@@ -87,7 +91,9 @@ export const WorkspaceBaseModelsRoute: FC = () => {
 
   const { set: setColumnFilters, state: columnFilters } = dataViewState.columnFiltering;
   useEffect(() => {
-    if (columnFilters.every(isSupportedFilter)) return;
+    if (columnFilters.every(isSupportedFilter)) {
+      return;
+    }
     setColumnFilters(columnFilters.filter(isSupportedFilter));
   }, [columnFilters, setColumnFilters]);
 
@@ -117,7 +123,9 @@ export const WorkspaceBaseModelsRoute: FC = () => {
   const handleCustomizableToggle = (checked: boolean) => {
     dataViewState.columnFiltering.set((prev) => {
       const others = prev.filter((f) => f.id !== CUSTOMIZABLE_FILTER_ID);
-      if (!checked) return others;
+      if (!checked) {
+        return others;
+      }
       return [...others, { id: CUSTOMIZABLE_FILTER_ID, value: { [FINE_TUNABLE_KEY]: true } }];
     });
   };
@@ -155,10 +163,16 @@ export const WorkspaceBaseModelsRoute: FC = () => {
   );
 
   const resolvedModelFromPath = useMemo(() => {
-    if (!modelNameFromPath) return null;
+    if (!modelNameFromPath) {
+      return null;
+    }
     const fromList = models.find((m) => m.name === modelNameFromPath);
-    if (fromList) return fromList;
-    if (modelFromApi?.name === modelNameFromPath) return modelFromApi;
+    if (fromList) {
+      return fromList;
+    }
+    if (modelFromApi?.name === modelNameFromPath) {
+      return modelFromApi;
+    }
     return null;
   }, [modelNameFromPath, models, modelFromApi]);
 

@@ -80,7 +80,9 @@ export const useBreadcrumbs = ({ items }: { items?: BreadcrumbsItemProps[] } = {
   const key = JSON.stringify(trail);
 
   useEffect(() => {
-    if (trail.length === 0) return;
+    if (trail.length === 0) {
+      return;
+    }
     breadcrumbs.set(trail);
     return () => breadcrumbs.set([]);
     // eslint-disable-next-line react-hooks/exhaustive-deps

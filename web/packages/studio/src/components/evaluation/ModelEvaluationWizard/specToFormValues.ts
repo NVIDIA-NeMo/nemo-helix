@@ -26,7 +26,9 @@ const asRecord = (value: unknown): Record<string, unknown> =>
  * name, re-qualified with the current workspace so they can be reopened and saved.
  */
 const judgeModelRef = (model: unknown, workspace: string): string => {
-  if (typeof model === 'string') return model;
+  if (typeof model === 'string') {
+    return model;
+  }
   const name = asNonEmptyString(asRecord(model).name);
   return name ? `${workspace}/${name}` : '';
 };

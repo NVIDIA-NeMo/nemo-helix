@@ -115,7 +115,9 @@ const useFilesetStore = (seed: Record<string, Partial<FakeFileset>> = {}) => {
         purpose?: string;
         storage?: Record<string, unknown>;
       };
-      if (filesets.has(body.name)) return new HttpResponse(null, { status: 409 });
+      if (filesets.has(body.name)) {
+        return new HttpResponse(null, { status: 409 });
+      }
       const created: FakeFileset = {
         purpose: body.purpose ?? 'dataset',
         storage: body.storage ?? { type: 'local' },
@@ -127,19 +129,25 @@ const useFilesetStore = (seed: Record<string, Partial<FakeFileset>> = {}) => {
     http.get(`${FILESETS_URL}/:name`, ({ params }) => {
       const name = String(params.name);
       const fileset = filesets.get(name);
-      if (!fileset) return new HttpResponse(null, { status: 404 });
+      if (!fileset) {
+        return new HttpResponse(null, { status: 404 });
+      }
       return HttpResponse.json(asOutput(name, fileset));
     }),
     http.delete(`${FILESETS_URL}/:name`, ({ params }) => {
       const name = String(params.name);
       const fileset = filesets.get(name);
-      if (!fileset) return new HttpResponse(null, { status: 404 });
+      if (!fileset) {
+        return new HttpResponse(null, { status: 404 });
+      }
       filesets.delete(name);
       return HttpResponse.json(asOutput(name, fileset));
     }),
     http.get(`${FILESETS_URL}/:name/files`, ({ params }) => {
       const fileset = filesets.get(String(params.name));
-      if (!fileset) return new HttpResponse(null, { status: 404 });
+      if (!fileset) {
+        return new HttpResponse(null, { status: 404 });
+      }
       return HttpResponse.json({
         data: [...fileset.files].map(([path, body]) => ({
           file_ref: path,
@@ -151,7 +159,9 @@ const useFilesetStore = (seed: Record<string, Partial<FakeFileset>> = {}) => {
     }),
     http.put(`${FILESETS_URL}/:name/-/:path`, async ({ params, request }) => {
       const fileset = filesets.get(String(params.name));
-      if (!fileset) return new HttpResponse(null, { status: 404 });
+      if (!fileset) {
+        return new HttpResponse(null, { status: 404 });
+      }
       const path = decodeURIComponent(String(params.path));
       fileset.files.set(path, await request.text());
       return HttpResponse.json({ path });
@@ -159,7 +169,9 @@ const useFilesetStore = (seed: Record<string, Partial<FakeFileset>> = {}) => {
     http.get(`${FILESETS_URL}/:name/-/:path`, ({ params }) => {
       const fileset = filesets.get(String(params.name));
       const body = fileset?.files.get(decodeURIComponent(String(params.path)));
-      if (body === undefined) return new HttpResponse(null, { status: 404 });
+      if (body === undefined) {
+        return new HttpResponse(null, { status: 404 });
+      }
       return new HttpResponse(body);
     })
   );

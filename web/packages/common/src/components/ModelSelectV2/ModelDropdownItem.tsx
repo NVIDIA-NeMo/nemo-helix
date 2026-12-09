@@ -30,7 +30,9 @@ interface ModelDropdownItemProps {
 }
 
 const formatDate = (dateString: string | undefined): string => {
-  if (!dateString) return '';
+  if (!dateString) {
+    return '';
+  }
   const date = new Date(dateString);
   return date.toLocaleDateString(undefined, { year: 'numeric', month: '2-digit', day: '2-digit' });
 };
@@ -66,7 +68,9 @@ const ModelName: FC<{ name: string | undefined }> = ({ name }) => {
 const useOpenedOnce = () => {
   const [hasOpened, setHasOpened] = useState(false);
   const handleOpenChange = (open: boolean) => {
-    if (open) setHasOpened(true);
+    if (open) {
+      setHasOpened(true);
+    }
   };
   return [hasOpened, handleOpenChange] as const;
 };
@@ -111,7 +115,9 @@ const AdapterItem: FC<{
 
 const sortAdaptersByNewest = (adapters: Adapter[]): Adapter[] =>
   [...adapters].sort((a, b) => {
-    if (!a.created_at || !b.created_at) return 0;
+    if (!a.created_at || !b.created_at) {
+      return 0;
+    }
     return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
   });
 

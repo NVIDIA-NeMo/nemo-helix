@@ -72,7 +72,9 @@ export const useRelativeTimeSince = (datetime: DateStringISO, abbreviated = fals
 
     /** recursively update the timeout timer and update the time-since string */
     const recursiveTimeSinceUpdater = () => {
-      if (!isMountedRef.current) return;
+      if (!isMountedRef.current) {
+        return;
+      }
       setTimeSince(getTimeRelativeToNow(datetime, abbreviated));
       const timeUntilNext = nextIntervalFrom(datetime);
       if (timeUntilNext !== null) {

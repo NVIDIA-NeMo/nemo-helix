@@ -44,7 +44,9 @@ export const Coachmark: FC<CoachmarkProps> = ({
   const reposition = useCallback(() => {
     const target = targetRef.current;
     const card = cardRef.current;
-    if (!target || !card) return;
+    if (!target || !card) {
+      return;
+    }
     setCoords(
       computePosition(target.getBoundingClientRect(), card.getBoundingClientRect(), placement)
     );
@@ -56,7 +58,9 @@ export const Coachmark: FC<CoachmarkProps> = ({
   // panel. Must open before measuring — a closed popover is display:none.
   useLayoutEffect(() => {
     const el = cardRef.current;
-    if (!el) return;
+    if (!el) {
+      return;
+    }
     try {
       el.showPopover();
     } catch {
@@ -80,8 +84,12 @@ export const Coachmark: FC<CoachmarkProps> = ({
     const observer =
       typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => reposition()) : null;
     if (observer) {
-      if (targetRef.current) observer.observe(targetRef.current);
-      if (cardRef.current) observer.observe(cardRef.current);
+      if (targetRef.current) {
+        observer.observe(targetRef.current);
+      }
+      if (cardRef.current) {
+        observer.observe(cardRef.current);
+      }
     }
     window.addEventListener('resize', reposition);
     window.addEventListener('scroll', reposition, true); // capture → any ancestor scroll

@@ -18,10 +18,14 @@ import { type FC, useCallback, useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 
 const getInitialPrompt = (state: unknown): string | undefined => {
-  if (typeof state !== 'object' || state === null) return undefined;
+  if (typeof state !== 'object' || state === null) {
+    return undefined;
+  }
 
   const initialPrompt = (state as AssistantChatRouteState).initialPrompt;
-  if (typeof initialPrompt !== 'string') return undefined;
+  if (typeof initialPrompt !== 'string') {
+    return undefined;
+  }
 
   const trimmedPrompt = initialPrompt.trim();
   return trimmedPrompt || undefined;
@@ -77,7 +81,9 @@ export const AssistantChatRoute: FC = () => {
   // and start a fresh chat; letting both effects run in parallel causes loadSession
   // to race against startNewChat on the same render.
   useEffect(() => {
-    if (initialPrompt) return;
+    if (initialPrompt) {
+      return;
+    }
     if (selectedSessionId && selectedSessionId !== sessionId) {
       loadSession(selectedSessionId);
     }
@@ -91,7 +97,9 @@ export const AssistantChatRoute: FC = () => {
   const [deferredPrompt, setDeferredPrompt] = useState<string | undefined>(undefined);
 
   useEffect(() => {
-    if (!initialPrompt) return;
+    if (!initialPrompt) {
+      return;
+    }
     const params = new URLSearchParams(location.search);
     params.delete(ASSISTANT_SESSION_SEARCH_PARAM);
     const search = params.toString();
@@ -103,7 +111,9 @@ export const AssistantChatRoute: FC = () => {
   // Submit once sessionId is null (reset complete). Also handles the case where
   // sessionId was already null when the prompt arrived.
   useEffect(() => {
-    if (!deferredPrompt || sessionId !== null) return;
+    if (!deferredPrompt || sessionId !== null) {
+      return;
+    }
     setDeferredPrompt(undefined);
     void submitPrompt(deferredPrompt);
   }, [deferredPrompt, sessionId, submitPrompt]);

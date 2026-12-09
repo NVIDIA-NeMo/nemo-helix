@@ -50,19 +50,27 @@ export function UploadTabForm({ draft, errors, dispatch, locked, noun }: UploadT
 
   const pick = (event: ChangeEvent<HTMLInputElement>, type: 'files-picked' | 'folder-picked') => {
     // The buttons are disabled while locked, but a picker can still report a change.
-    if (locked) return;
+    if (locked) {
+      return;
+    }
     const entries = toEntries(event.target.files ?? []);
     // Clear so picking the same selection again still fires a change.
     event.target.value = '';
     // Dismissing the dialog can report no files; that must not wipe the existing selection.
-    if (entries.length > 0) dispatch({ type, entries });
+    if (entries.length > 0) {
+      dispatch({ type, entries });
+    }
   };
 
   const drop = (event: DragEvent<HTMLElement>) => {
     event.preventDefault(); // even when locked, so a drop never navigates to the file
-    if (locked) return;
+    if (locked) {
+      return;
+    }
     const entries = toEntries(droppedFiles(event.dataTransfer));
-    if (entries.length > 0) dispatch({ type: 'files-picked', entries });
+    if (entries.length > 0) {
+      dispatch({ type: 'files-picked', entries });
+    }
   };
 
   return (

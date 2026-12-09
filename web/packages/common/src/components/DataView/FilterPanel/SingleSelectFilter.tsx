@@ -11,10 +11,14 @@ interface SingleSelectFilterControlProps {
 
 export function SingleSelectFilterControl({ column }: SingleSelectFilterControlProps) {
   const filter = column.columnDef.meta?.filter;
-  if (filter?.type !== 'single-select') return null;
+  if (filter?.type !== 'single-select') {
+    return null;
+  }
 
   const options: FilterItem[] | undefined = filter.options ?? filter.optionsBuilder?.(column);
-  if (!options) return null;
+  if (!options) {
+    return null;
+  }
 
   const value = column.getFilterValue() as string | undefined;
 

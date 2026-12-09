@@ -27,24 +27,33 @@ Return the original numeric score under the key "score", with a brief explanatio
 Respond with exactly {"score": <number from 0.0 to 1.0>, "reasoning": "<brief explanation>"}.`;
 
 const requiredText = (value: unknown, description: string): string => {
-  if (typeof value !== 'string' || !value.trim())
+  if (typeof value !== 'string' || !value.trim()) {
     throw new Error(`${description} must be a non-empty string.`);
+  }
   return value;
 };
 
 const inputTemplate = (template: unknown): string => {
-  if (typeof template === 'string') return template;
+  if (typeof template === 'string') {
+    return template;
+  }
   const record = asRecord(template);
-  if (typeof record?.prompt === 'string') return record.prompt;
+  if (typeof record?.prompt === 'string') {
+    return record.prompt;
+  }
   const messages = Array.isArray(record?.messages) ? record.messages.map(asRecord) : [];
   const user = messages.findLast((message) => message?.role === 'user');
   return requiredText(user?.content, 'The evaluation prompt or last user message');
 };
 
 const judgeTemplate = (template: unknown): string => {
-  if (typeof template === 'string') return template;
+  if (typeof template === 'string') {
+    return template;
+  }
   const record = asRecord(template);
-  if (typeof record?.prompt === 'string') return record.prompt;
+  if (typeof record?.prompt === 'string') {
+    return record.prompt;
+  }
   if (Array.isArray(record?.messages)) {
     return record.messages
       .map((raw) => {
@@ -61,11 +70,15 @@ const judgeTemplate = (template: unknown): string => {
 /** Fail on unsupported mappings rather than silently binding a different answer. */
 const mapFields = (row: Record<string, unknown>, mapping: unknown): Record<string, unknown> => {
   const record = asRecord(mapping);
-  if (!record) return row;
+  if (!record) {
+    return row;
+  }
   const { custom, ...known } = record;
   const mapped = { ...row };
   for (const [key, path] of Object.entries({ ...known, ...asRecord(custom) })) {
-    if (path === null || path === undefined) continue;
+    if (path === null || path === undefined) {
+      continue;
+    }
     if (typeof path !== 'string' || !/^\w+(?:\.\w+)*$/.test(path)) {
       throw new Error(
         `Optimization cannot render field_mapping.${key} path "${String(path)}" in Studio.`
@@ -74,8 +87,11 @@ const mapFields = (row: Record<string, unknown>, mapping: unknown): Record<strin
     const value = path
       .split('.')
       .reduce<unknown>((current, part) => asRecord(current)?.[part], row);
-    if (value === undefined) delete mapped[key];
-    else mapped[key] = value;
+    if (value === undefined) {
+      delete mapped[key];
+    } else {
+      mapped[key] = value;
+    }
   }
   return mapped;
 };
@@ -117,8 +133,9 @@ export const mimicEvaluation = ({ spec, records }: StudyEvaluation): MimickedEva
   const firstMetrics = dataset ? spec.metrics : (spec.tasks[0]?.metrics ?? []);
   const selected = selectJudge(firstMetrics);
   const model = selected.judge.model;
-  if (typeof model !== 'string' && !asRecord(model))
+  if (typeof model !== 'string' && !asRecord(model)) {
     throw new Error('The original judge has no model configured.');
+  }
   const rows = records.map((raw, index) => {
     const row = dataset ? mapFields(raw, spec.field_mapping) : raw;
     const metrics = dataset ? spec.metrics : spec.tasks[index].metrics;
@@ -134,7 +151,9 @@ export const mimicEvaluation = ({ spec, records }: StudyEvaluation): MimickedEva
           asRecord(row.inputs)?.instruction,
           `Task ${String(row.id ?? index)} instruction`
         );
-    if (!question.trim()) throw new Error(`Dataset row ${index} has an empty rendered prompt.`);
+    if (!question.trim()) {
+      throw new Error(`Dataset row ${index} has an empty rendered prompt.`);
+    }
     const context = dataset
       ? row
       : {

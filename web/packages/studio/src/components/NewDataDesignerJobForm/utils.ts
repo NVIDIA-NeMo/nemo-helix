@@ -38,7 +38,9 @@ export function modelsFromProviders(providers: ModelProvider[]): DataDesignerMod
     const providerRef = `${provider.workspace}/${provider.name}`;
     for (const sm of provider.served_models ?? []) {
       const id = sm.model_entity_id;
-      if (!id) continue;
+      if (!id) {
+        continue;
+      }
       const [ws, ...nameParts] = id.split('/');
       const name = nameParts.join('/') || sm.served_model_name;
       const workspace = ws ?? provider.workspace;
@@ -115,11 +117,15 @@ export function parseToolResponseToJobRequest(rawArgs: string): DataDesignerJobR
   } catch {
     return null;
   }
-  if (!parsed || typeof parsed !== 'object') return null;
+  if (!parsed || typeof parsed !== 'object') {
+    return null;
+  }
   if ('job_request' in parsed && parsed.job_request) {
     return parsed.job_request as DataDesignerJobRequest;
   }
-  if ('spec' in parsed) return parsed as DataDesignerJobRequest;
+  if ('spec' in parsed) {
+    return parsed as DataDesignerJobRequest;
+  }
   return null;
 }
 
@@ -160,7 +166,9 @@ export function parseJsonContentToJobRequest(content: string): ParseJsonContentR
  */
 export function buildClonedJobRequest(job: DataDesignerJob): DataDesignerJobRequest | null {
   const jobConfig = job.spec?.job_config;
-  if (!jobConfig?.config) return null;
+  if (!jobConfig?.config) {
+    return null;
+  }
   return {
     name: job.name ? toCopyName(job.name) : undefined,
     description: job.description,
@@ -173,9 +181,13 @@ export function buildClonedJobRequest(job: DataDesignerJob): DataDesignerJobRequ
  * Returns null when the state is absent or not shaped like a clone payload.
  */
 export function getCloneJobRequestFromState(state: unknown): DataDesignerJobRequest | null {
-  if (!state || typeof state !== 'object' || !('cloneJobRequest' in state)) return null;
+  if (!state || typeof state !== 'object' || !('cloneJobRequest' in state)) {
+    return null;
+  }
   const request = (state as { cloneJobRequest: unknown }).cloneJobRequest;
-  if (!request || typeof request !== 'object' || !('spec' in request)) return null;
+  if (!request || typeof request !== 'object' || !('spec' in request)) {
+    return null;
+  }
   return request as DataDesignerJobRequest;
 }
 

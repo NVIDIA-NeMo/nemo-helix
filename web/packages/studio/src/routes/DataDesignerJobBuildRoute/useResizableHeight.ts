@@ -52,11 +52,15 @@ export const useResizableHeight = ({
   );
 
   useEffect(() => {
-    if (!isDragging) return;
+    if (!isDragging) {
+      return;
+    }
 
     const handleMouseMove = (event: globalThis.MouseEvent) => {
       const start = dragStartRef.current;
-      if (start) setRawHeight(clamp(start.height + start.pointerY - event.clientY));
+      if (start) {
+        setRawHeight(clamp(start.height + start.pointerY - event.clientY));
+      }
     };
     const handleMouseUp = () => setIsDragging(false);
 
@@ -85,11 +89,21 @@ export const useResizableHeight = ({
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     const delta = event.shiftKey ? step * 2 : step;
     let next: number | undefined;
-    if (event.key === 'ArrowUp') next = height + delta;
-    if (event.key === 'ArrowDown') next = height - delta;
-    if (event.key === 'Home') next = getMaxHeight();
-    if (event.key === 'End') next = minHeight;
-    if (next === undefined) return;
+    if (event.key === 'ArrowUp') {
+      next = height + delta;
+    }
+    if (event.key === 'ArrowDown') {
+      next = height - delta;
+    }
+    if (event.key === 'Home') {
+      next = getMaxHeight();
+    }
+    if (event.key === 'End') {
+      next = minHeight;
+    }
+    if (next === undefined) {
+      return;
+    }
 
     event.preventDefault();
     setRawHeight(clamp(next));

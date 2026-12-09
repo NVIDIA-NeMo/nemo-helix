@@ -32,7 +32,9 @@ export const GuardrailDetailActions: FC<GuardrailDetailActionsProps> = ({ config
   // message, so letting it through says which routes are blocking; returning false would
   // instead show a fixed "please try again", which is wrong — retrying cannot succeed.
   const handleDelete = useCallback(async (): Promise<boolean> => {
-    if (!config.name) return false;
+    if (!config.name) {
+      return false;
+    }
     await deleteConfig({ workspace, name: config.name });
     await queryClient.invalidateQueries({
       queryKey: [`/apis/guardrails/v2/workspaces/${workspace}/configs`],

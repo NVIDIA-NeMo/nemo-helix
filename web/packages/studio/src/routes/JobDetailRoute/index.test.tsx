@@ -38,7 +38,9 @@ const renderJob = (
   queryCache?: QueryCache
 ) => {
   const attemptIds = [...new Set(pages.flat().map((step) => step.attempt_id))];
-  if (!attemptIds.length) attemptIds.push('attempt-1');
+  if (!attemptIds.length) {
+    attemptIds.push('attempt-1');
+  }
   server.use(
     http.get(JOB_URL, () =>
       HttpResponse.json({

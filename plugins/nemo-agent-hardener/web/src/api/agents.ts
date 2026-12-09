@@ -33,7 +33,9 @@ export const useAgentsForSelect = (workspace: string) => {
         all.push(...batch);
 
         const totalPages = response.pagination?.total_pages;
-        if (totalPages ? page >= totalPages : batch.length < AGENTS_PAGE_SIZE) break;
+        if (totalPages ? page >= totalPages : batch.length < AGENTS_PAGE_SIZE) {
+          break;
+        }
         page += 1;
       }
 

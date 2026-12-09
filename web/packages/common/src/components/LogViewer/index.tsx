@@ -43,7 +43,9 @@ function useThrottledValue<T>(value: T, intervalMs: number): T {
   const lastEmitRef = useRef(0);
 
   useEffect(() => {
-    if (value === throttled) return;
+    if (value === throttled) {
+      return;
+    }
     const emit = () => {
       lastEmitRef.current = Date.now();
       setThrottled(value);

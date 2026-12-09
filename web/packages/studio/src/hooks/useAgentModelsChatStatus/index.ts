@@ -91,7 +91,9 @@ export function useAgentModelsChatStatus(
     return { status: 'disabled', reason: `Model ${missing} does not exist.` };
   }
   const statuses = entities.flatMap(({ data: entity }) => {
-    if (!entity) return [];
+    if (!entity) {
+      return [];
+    }
     const entityId = toInferenceModelEntityId(entity);
     const referenced = (entity.model_providers ?? []).flatMap((ref) => {
       const data = providers[providerRefs.indexOf(ref)]?.data;

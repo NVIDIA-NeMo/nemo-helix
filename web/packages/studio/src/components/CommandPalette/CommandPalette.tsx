@@ -222,7 +222,9 @@ export const CommandPalette: FC = () => {
     if (!scope) {
       return picking ? 'No resource type by that name' : 'No matching commands';
     }
-    if (search.isError) return `Couldn't load ${scope.label.toLowerCase()}`;
+    if (search.isError) {
+      return `Couldn't load ${scope.label.toLowerCase()}`;
+    }
     if (search.loading) {
       return 'Searching…';
     }

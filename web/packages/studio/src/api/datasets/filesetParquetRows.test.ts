@@ -66,7 +66,9 @@ const params = (overrides = {}) => ({
 
 const axiosError = (status?: number, code?: string): AxiosError => {
   const error = new AxiosError('upstream said no', code);
-  if (status !== undefined) error.response = { status } as never;
+  if (status !== undefined) {
+    error.response = { status } as never;
+  }
   return error;
 };
 

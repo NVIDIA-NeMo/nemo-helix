@@ -16,7 +16,9 @@ export function sampleIndices(
   method: FileSampleMethod,
   sampleSize: number
 ): number[] {
-  if (populationSize <= 0 || sampleSize <= 0) return [];
+  if (populationSize <= 0 || sampleSize <= 0) {
+    return [];
+  }
   const cap = Math.min(sampleSize, populationSize);
 
   switch (method) {

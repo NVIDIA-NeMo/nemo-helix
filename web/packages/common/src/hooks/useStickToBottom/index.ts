@@ -48,9 +48,13 @@ export function useStickToBottom<T extends HTMLElement = HTMLElement>({
 
   // Pin to the bottom whenever content changes and the user is at the bottom.
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) {
+      return;
+    }
     const element = ref.current;
-    if (!element) return;
+    if (!element) {
+      return;
+    }
 
     shouldAutoScrollRef.current = true;
     element.scrollTop = element.scrollHeight - element.clientHeight;
@@ -68,9 +72,13 @@ export function useStickToBottom<T extends HTMLElement = HTMLElement>({
 
   // Track whether the user is at the bottom so we can pause/resume auto-scroll.
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) {
+      return;
+    }
     const element = ref.current;
-    if (!element) return;
+    if (!element) {
+      return;
+    }
 
     const handleScroll = () => {
       const distanceFromBottom = element.scrollHeight - element.clientHeight - element.scrollTop;

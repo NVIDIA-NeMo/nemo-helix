@@ -72,7 +72,9 @@ export const BulkActionsBar: FC<BulkActionsBarProps> = ({
                   // Keep the selection on failure so the user
                   // can retry without re-selecting.
                   const ok = await handleBulkDuplicate(selectedFiles);
-                  if (ok) clearSelectedItems();
+                  if (ok) {
+                    clearSelectedItems();
+                  }
                 }}
                 data-testid="dataset-files-bulk-duplicate"
               >

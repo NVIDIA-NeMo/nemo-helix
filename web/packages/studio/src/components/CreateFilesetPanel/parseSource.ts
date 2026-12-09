@@ -68,31 +68,51 @@ const segmentsOf = (path: string) => path.split('/').filter(Boolean).map(decode)
 /** Which tab's source this URL belongs to (spec 4.1 recognized hosts), if any. */
 function classify(url: URL): SourceTab | undefined {
   const host = url.hostname.toLowerCase();
-  if (url.protocol === 's3:') return host ? 's3' : undefined;
-  if (HF_HOSTS.has(host)) return 'huggingface';
-  if (GITHUB_HOSTS.has(host)) return 'github';
-  if (host === 'ngc.nvidia.com' || host.endsWith('.ngc.nvidia.com')) return 'ngc';
-  if (S3_ENDPOINT.test(host)) return 's3';
-  if (S3_CONSOLE_HOST.test(host) && (url.pathname === '/s3' || url.pathname.startsWith('/s3/')))
+  if (url.protocol === 's3:') {
+    return host ? 's3' : undefined;
+  }
+  if (HF_HOSTS.has(host)) {
+    return 'huggingface';
+  }
+  if (GITHUB_HOSTS.has(host)) {
+    return 'github';
+  }
+  if (host === 'ngc.nvidia.com' || host.endsWith('.ngc.nvidia.com')) {
+    return 'ngc';
+  }
+  if (S3_ENDPOINT.test(host)) {
     return 's3';
+  }
+  if (S3_CONSOLE_HOST.test(host) && (url.pathname === '/s3' || url.pathname.startsWith('/s3/'))) {
+    return 's3';
+  }
   return undefined;
 }
 
 function parseHuggingFace(url: URL): ParseResult {
   let segs = segmentsOf(url.pathname);
   let repo_type: HuggingFaceFields['repo_type'] = 'model';
-  if (segs[0] === 'datasets') repo_type = 'dataset';
-  else if (segs[0] === 'spaces') repo_type = 'space';
-  if (['datasets', 'spaces', 'models'].includes(segs[0])) segs = segs.slice(1);
+  if (segs[0] === 'datasets') {
+    repo_type = 'dataset';
+  } else if (segs[0] === 'spaces') {
+    repo_type = 'space';
+  }
+  if (['datasets', 'spaces', 'models'].includes(segs[0])) {
+    segs = segs.slice(1);
+  }
 
   const [owner, repo] = segs;
-  if (!owner || !repo) return INCOMPLETE;
+  if (!owner || !repo) {
+    return INCOMPLETE;
+  }
   // Only `/tree/{revision}` with exactly one revision segment can follow owner/repo. Anything else
   // (`blob`, `resolve`, a bare `tree`, a subdirectory, a revision containing slashes) names
   // something the fields cannot keep, and dropping it would silently point the fileset at a
   // different source than the URL entered (spec 13), so it is incomplete.
   const rest = segs.slice(2);
-  if (rest.length > 0 && (rest[0] !== 'tree' || rest.length !== 2)) return INCOMPLETE;
+  if (rest.length > 0 && (rest[0] !== 'tree' || rest.length !== 2)) {
+    return INCOMPLETE;
+  }
   const revision = rest[1] ?? 'main';
   return {
     status: 'ok',
@@ -103,7 +123,9 @@ function parseHuggingFace(url: URL): ParseResult {
 
 function parseNgc(url: URL): ParseResult {
   const segs = segmentsOf(url.pathname);
-  if (segs[0] !== 'orgs') return INCOMPLETE;
+  if (segs[0] !== 'orgs') {
+    return INCOMPLETE;
+  }
   const org = segs[1];
   // `/orgs/{org}/teams/{team}/...` or `/orgs/{org}/{team}/...`
   const hasTeamsLiteral = segs[2] === 'teams';
@@ -112,8 +134,12 @@ function parseNgc(url: URL): ParseResult {
   const kind = segs[kindIndex];
   const target = segs[kindIndex + 1];
   // `resources`/`models` are never teams: this rejects /orgs/o/teams/resources/x and /orgs/o/teams/resources/models/x.
-  if (!org || !team || !target || team === 'resources' || team === 'models') return INCOMPLETE;
-  if (kind !== 'resources' && kind !== 'models') return INCOMPLETE;
+  if (!org || !team || !target || team === 'resources' || team === 'models') {
+    return INCOMPLETE;
+  }
+  if (kind !== 'resources' && kind !== 'models') {
+    return INCOMPLETE;
+  }
 
   const version = ['version', 'versions'].includes(segs[kindIndex + 2])
     ? segs[kindIndex + 3]
@@ -124,7 +150,9 @@ function parseNgc(url: URL): ParseResult {
     target,
     target_type: kind === 'resources' ? 'resource' : 'model',
   };
-  if (version) fields.version = version;
+  if (version) {
+    fields.version = version;
+  }
   return { status: 'ok', fields, nameSeed: target };
 }
 
@@ -132,19 +160,25 @@ function parseGithub(url: URL): ParseResult {
   const segs = segmentsOf(url.pathname);
   const owner = segs[0];
   const repo = segs[1]?.replace(/\.git$/, '');
-  if (!owner || !repo) return INCOMPLETE;
+  if (!owner || !repo) {
+    return INCOMPLETE;
+  }
 
   // Only `/tree/{revision}[/path...]` can follow owner/repo: any other suffix (`blob/...`, a bare
   // `tree`) names something the fields cannot keep, and dropping it would silently point the
   // fileset at a different source than the URL entered. Report it as incomplete instead.
   const rest = segs.slice(2);
-  if (rest.length > 0 && (rest[0] !== 'tree' || !rest[1])) return INCOMPLETE;
+  if (rest.length > 0 && (rest[0] !== 'tree' || !rest[1])) {
+    return INCOMPLETE;
+  }
 
   const fields: GithubFields = { owner, repo, revision: 'HEAD' };
   if (rest[0] === 'tree') {
     fields.revision = rest[1];
     const path = rest.slice(2).join('/');
-    if (path) fields.path = path;
+    if (path) {
+      fields.path = path;
+    }
   }
   return { status: 'ok', fields, nameSeed: repo };
 }
@@ -170,10 +204,14 @@ function parseS3(url: URL): ParseResult {
     bucket = virtualHosted ? virtualHosted[1] : segs[0];
     prefixSegs = virtualHosted ? segs : segs.slice(1);
   }
-  if (!bucket) return INCOMPLETE;
+  if (!bucket) {
+    return INCOMPLETE;
+  }
 
   const fields: S3Fields = { bucket };
-  if (prefixSegs.length) fields.prefix = prefixSegs.join('/');
+  if (prefixSegs.length) {
+    fields.prefix = prefixSegs.join('/');
+  }
   return { status: 'ok', fields, nameSeed: prefixSegs.at(-1) ?? bucket };
 }
 
@@ -189,8 +227,12 @@ const PARSERS: Record<SourceTab, (url: URL) => ParseResult> = {
  */
 export function parseSource(tab: SourceTab, raw: string): ParseResult {
   const input = raw.trim();
-  if (!input) return { status: 'empty' };
-  if (/\s/.test(input)) return INVALID;
+  if (!input) {
+    return { status: 'empty' };
+  }
+  if (/\s/.test(input)) {
+    return INVALID;
+  }
 
   let url: URL;
   try {
@@ -198,11 +240,16 @@ export function parseSource(tab: SourceTab, raw: string): ParseResult {
   } catch {
     return INVALID; // bare ids and scheme-less strings have no valid scheme
   }
-  if (!['http:', 'https:', 's3:'].includes(url.protocol) || HAS_USERINFO.test(input))
+  if (!['http:', 'https:', 's3:'].includes(url.protocol) || HAS_USERINFO.test(input)) {
     return INVALID;
+  }
 
   const actual = classify(url);
-  if (!actual) return INVALID;
-  if (actual !== tab) return { status: 'wrong-tab', actual };
+  if (!actual) {
+    return INVALID;
+  }
+  if (actual !== tab) {
+    return { status: 'wrong-tab', actual };
+  }
   return PARSERS[tab](url);
 }

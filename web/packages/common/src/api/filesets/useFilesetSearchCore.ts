@@ -86,7 +86,9 @@ export const useFilesetSearchCore = ({
   const filesets = useMemo(() => data?.pages.flatMap((page) => page.data) ?? [], [data?.pages]);
 
   const loadMore = useCallback(async () => {
-    if (hasNextPage && !isFetchingNextPage) await fetchNextPage();
+    if (hasNextPage && !isFetchingNextPage) {
+      await fetchNextPage();
+    }
   }, [fetchNextPage, hasNextPage, isFetchingNextPage]);
 
   return {

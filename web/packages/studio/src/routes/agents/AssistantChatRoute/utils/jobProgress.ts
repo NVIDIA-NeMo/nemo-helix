@@ -24,7 +24,9 @@ interface JobProgressDetailRouteArgs {
 }
 
 export const isJobProgressNotFoundError = (error: unknown): boolean => {
-  if (typeof error !== 'object' || error === null) return false;
+  if (typeof error !== 'object' || error === null) {
+    return false;
+  }
   const maybeError = error as {
     readonly response?: { readonly status?: number };
     readonly status?: number;
@@ -39,7 +41,9 @@ const normalizeLookupValue = (value: string | undefined): string | undefined => 
 
 export const getStringArg = (args: Record<string, unknown>, key: string): string | undefined => {
   const value = args[key];
-  if (typeof value !== 'string') return undefined;
+  if (typeof value !== 'string') {
+    return undefined;
+  }
   const trimmed = value.trim();
   return trimmed || undefined;
 };
@@ -48,7 +52,9 @@ export const getJobProgressRefetchInterval = ({
   jobMissing,
   status,
 }: JobProgressRefetchIntervalArgs): number | false => {
-  if (jobMissing) return false;
+  if (jobMissing) {
+    return false;
+  }
   return getJobRefetchInterval(status);
 };
 

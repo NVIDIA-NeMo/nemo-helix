@@ -110,7 +110,9 @@ export const GuardrailTestCard: FC<GuardrailTestCardProps> = ({
         // onError already toasts; don't abort the run. Stays dirty, so the next flush retries.
         .catch(() => check)
         .finally(() => {
-          if (pendingSaveRef.current === saved) pendingSaveRef.current = null;
+          if (pendingSaveRef.current === saved) {
+            pendingSaveRef.current = null;
+          }
         });
 
       pendingSaveRef.current = saved;
@@ -121,8 +123,12 @@ export const GuardrailTestCard: FC<GuardrailTestCardProps> = ({
 
   /** What a run executes against: the in-flight save, a fresh save if dirty, else `check`. */
   const flush = useCallback((): Promise<GuardrailCheckEntity> => {
-    if (pendingSaveRef.current) return pendingSaveRef.current;
-    if (!isDirty) return Promise.resolve(check);
+    if (pendingSaveRef.current) {
+      return pendingSaveRef.current;
+    }
+    if (!isDirty) {
+      return Promise.resolve(check);
+    }
     return persist(form.getValues('messages'));
   }, [check, form, isDirty, persist]);
 
@@ -142,7 +148,9 @@ export const GuardrailTestCard: FC<GuardrailTestCardProps> = ({
   const handleDuplicate = (i: number) => {
     const rows = form.getValues('messages');
     const source = rows[i];
-    if (!source) return;
+    if (!source) {
+      return;
+    }
     const copy = { ...source };
     insert(i + 1, copy);
     persist([...rows.slice(0, i + 1), copy, ...rows.slice(i + 1)]);
@@ -163,8 +171,12 @@ export const GuardrailTestCard: FC<GuardrailTestCardProps> = ({
   // Persist content edits only when focus leaves the message list entirely; moves/duplicates/
   // removes persist explicitly. Skip clean cards — every write bumps db_version.
   const handleContainerBlur = (event: FocusEvent<HTMLDivElement>) => {
-    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
-    if (!isDirty) return;
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      return;
+    }
+    if (!isDirty) {
+      return;
+    }
     persist(form.getValues('messages'));
   };
 

@@ -93,7 +93,9 @@ export const useAgentSearch = ({
   }, [data?.pages, include]);
 
   const onLoadMore = useCallback(async () => {
-    if (!hasNextPage || isFetchingNextPage) return;
+    if (!hasNextPage || isFetchingNextPage) {
+      return;
+    }
     await fetchNextPage();
   }, [fetchNextPage, hasNextPage, isFetchingNextPage]);
 

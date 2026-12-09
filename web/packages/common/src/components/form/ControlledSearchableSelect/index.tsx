@@ -171,7 +171,9 @@ export const ControlledSearchableSelect = ({
 
   // Handle infinite scroll
   const loadMoreItems = useCallback(async () => {
-    if (isLoadingMoreLocal || !hasMore || !onLoadMore) return;
+    if (isLoadingMoreLocal || !hasMore || !onLoadMore) {
+      return;
+    }
     setIsLoadingMoreLocal(true);
     try {
       await onLoadMore();
@@ -187,7 +189,9 @@ export const ControlledSearchableSelect = ({
 
   useEffect(() => {
     const currentLoaderRef = loaderRef.current;
-    if (!showLoadMoreFooter || !currentLoaderRef) return;
+    if (!showLoadMoreFooter || !currentLoaderRef) {
+      return;
+    }
 
     const observer = new IntersectionObserver(
       (entries) => {
@@ -206,7 +210,9 @@ export const ControlledSearchableSelect = ({
   }, [loadMoreItems, showLoadMoreFooter]);
 
   useEffect(() => {
-    if (!selectOpen) return;
+    if (!selectOpen) {
+      return;
+    }
     const timeoutId = setTimeout(() => searchInputRef.current?.focus(), 0);
     return () => clearTimeout(timeoutId);
   }, [selectOpen]);
@@ -241,11 +247,15 @@ export const ControlledSearchableSelect = ({
   const defaultRenderValue = useCallback(
     (currentValue: string | string[] | undefined) => {
       if (Array.isArray(currentValue)) {
-        if (currentValue.length === 0) return undefined;
+        if (currentValue.length === 0) {
+          return undefined;
+        }
         const joined = currentValue.map((v) => resolveLabel(v) ?? v).join(', ');
         return <MiddleTruncatedText text={joined} />;
       }
-      if (!currentValue) return undefined;
+      if (!currentValue) {
+        return undefined;
+      }
       return <MiddleTruncatedText text={resolveLabel(currentValue) ?? currentValue} />;
     },
     [resolveLabel]
@@ -262,7 +272,9 @@ export const ControlledSearchableSelect = ({
         const fullText = Array.isArray(currentValue)
           ? currentValue.map((v) => resolveLabel(v) ?? v).join(', ')
           : currentValue && (resolveLabel(currentValue) ?? currentValue);
-        if (!rendered || !fullText) return rendered;
+        if (!rendered || !fullText) {
+          return rendered;
+        }
         // On the value, not the trigger: the tooltip's aria-describedby would replace the field's help text.
         return (
           <Tooltip slotContent={fullText}>
@@ -353,8 +365,11 @@ export const ControlledSearchableSelect = ({
                     for (const option of filteredOptions) {
                       const key = option.group;
                       const existing = buckets.get(key);
-                      if (existing) existing.push(option);
-                      else buckets.set(key, [option]);
+                      if (existing) {
+                        existing.push(option);
+                      } else {
+                        buckets.set(key, [option]);
+                      }
                     }
                     const orderedKeys = [
                       ...groupKeys.filter((k) => buckets.has(k)),
@@ -364,7 +379,9 @@ export const ControlledSearchableSelect = ({
                     ];
                     return orderedKeys.flatMap((key) => {
                       const items = buckets.get(key) ?? [];
-                      if (items.length === 0) return [];
+                      if (items.length === 0) {
+                        return [];
+                      }
                       const heading = key ? groupLabels?.[key] : undefined;
                       return [
                         heading ? (

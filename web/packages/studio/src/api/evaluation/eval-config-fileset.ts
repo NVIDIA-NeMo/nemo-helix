@@ -136,14 +136,22 @@ export const ensureEvalConfigFileset = async (
     const listing = await filesListFilesetFiles(workspace, fileset, undefined, signal);
     existingPaths = new Set((listing?.data ?? []).map((f) => f.path));
   } catch (err) {
-    if (isCanceledError(err)) throw err;
-    if (!isNotFoundError(err)) throw err;
+    if (isCanceledError(err)) {
+      throw err;
+    }
+    if (!isNotFoundError(err)) {
+      throw err;
+    }
     try {
       await filesCreateFileset(workspace, { name: fileset, description }, signal);
     } catch (createErr) {
-      if (isCanceledError(createErr)) throw createErr;
+      if (isCanceledError(createErr)) {
+        throw createErr;
+      }
       // Ignore only 409 (parallel apply already created it); surface everything else.
-      if (!isConflictError(createErr)) throw createErr;
+      if (!isConflictError(createErr)) {
+        throw createErr;
+      }
       const reListing = await filesListFilesetFiles(workspace, fileset, undefined, signal);
       existingPaths = new Set((reListing?.data ?? []).map((f) => f.path));
     }
