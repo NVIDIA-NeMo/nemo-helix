@@ -36,7 +36,7 @@ Detailed best practices provided by the Studio UI/UX Design team.
 
 ### Menus
 
-- **Avoid** using icons in popover menus or `<QuickActionsMenuRoot>` items.
+- Menu items (`<ActionsMenu>`, `<QuickActionsMenuRoot>`, `DropdownItem`) are text only, with three exceptions: a create action (New, Create, Add) may lead with the `Add` icon, an item that names a provider or brand may show its logo, and a `StatusDot` may lead an item that represents a status.
 - Put Delete and Remove options in the `deleteAction` prop of `<ActionsMenu>` or `<QuickActionsMenuRoot>`, never in `actions`. It renders them last, in red, below a divider. Don't set `danger` on menu items.
 - Put a job's Cancel option in the `cancelAction` prop, never in `actions`. It renders in red, above Delete. Show Cancel only while the job can be cancelled, and Delete only once it has finished or is stuck being created.
 

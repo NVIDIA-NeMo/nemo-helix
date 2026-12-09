@@ -84,6 +84,16 @@ ESLint (`no-restricted-syntax` in `web/eslint.config.js`) fails on a Delete/Remo
 
 ESLint (`no-restricted-syntax`) fails on a modal other than `DeleteConfirmationModal` whose `title`, `slotHeading` or `submitButtonText` starts with Delete or Remove.
 
+### Menu item icons
+
+Menu items are text only, with three exceptions:
+
+- A create action ("New …", "Create …", "Add …") may lead with the `Add` icon so it stands out, e.g. New Workspace in `WorkspaceDropdown`.
+- An item that names a provider or brand may show its logo.
+- A `StatusDot` may lead an item that represents a status, e.g. a deployment.
+
+Don't add icons to any other item (Edit, Download, Clone, Cancel, Delete, …), whether through `icon` on `ActionMenuItem` or `slotStart` on `DropdownItem` and `MenuItem`.
+
 ### Cancel menu items
 
 - Pass the Cancel option for a job as `cancelAction` on `ActionsMenu` or `QuickActionsMenuRoot`. It renders in red, below the divider and above Delete. Never add it to `actions` or `rowActions`.
