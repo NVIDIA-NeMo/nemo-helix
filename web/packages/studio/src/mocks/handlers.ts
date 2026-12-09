@@ -56,7 +56,9 @@ const rejectLegacySearchParam = (request: Request) => {
   const hasSearch = Array.from(params.keys()).some(
     (key) => key === 'search' || key.startsWith('search[')
   );
-  if (!hasSearch) return undefined;
+  if (!hasSearch) {
+    return undefined;
+  }
   return HttpResponse.json(
     { detail: "'search' query parameter is no longer supported; use 'filter' instead" },
     { status: 400 }
@@ -124,7 +126,9 @@ export const handlers = [
     `${PLATFORM_BASE_URL}/apis/evals/v2/workspaces/:workspace/evaluate/jobs`,
     async ({ request }) => {
       const rejection = rejectLegacySearchParam(request);
-      if (rejection) return rejection;
+      if (rejection) {
+        return rejection;
+      }
       const { metricEvaluationJobsPage } = await import('@studio/mocks/evaluation/v1/evaluations');
       return HttpResponse.json(metricEvaluationJobsPage);
     }

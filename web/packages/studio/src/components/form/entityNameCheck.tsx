@@ -12,9 +12,15 @@ export const nameCheckStatus = (
   debounced: string,
   query: { data?: { data?: unknown[] }; isFetching: boolean; isError: boolean }
 ): NameCheckStatus => {
-  if (!preview) return undefined;
-  if (debounced !== preview || query.isFetching) return 'checking';
-  if (query.isError) return 'failed';
+  if (!preview) {
+    return undefined;
+  }
+  if (debounced !== preview || query.isFetching) {
+    return 'checking';
+  }
+  if (query.isError) {
+    return 'failed';
+  }
   return (query.data?.data?.length ?? 0) > 0 ? 'conflict' : 'available';
 };
 
@@ -44,13 +50,21 @@ export const nameFieldSlots = ({
   describe: ReactNode;
   workspace?: string;
 }): { slotHelp?: ReactNode; slotError?: string; status?: 'error' } => {
-  if (status === 'checking') return { slotHelp: 'Checking name...' };
-  if (status === 'conflict')
+  if (status === 'checking') {
+    return { slotHelp: 'Checking name...' };
+  }
+  if (status === 'conflict') {
     return { slotError: nameTakenMessage(entity, preview, workspace), status: 'error' };
-  if (schemaError) return { slotError: schemaError, status: 'error' };
-  if (status === 'failed')
+  }
+  if (schemaError) {
+    return { slotError: schemaError, status: 'error' };
+  }
+  if (status === 'failed') {
     return { slotHelp: "Couldn't check name availability. You can still submit." };
-  if (!preview) return { slotHelp: describe };
+  }
+  if (!preview) {
+    return { slotHelp: describe };
+  }
   return {
     slotHelp: (
       <>

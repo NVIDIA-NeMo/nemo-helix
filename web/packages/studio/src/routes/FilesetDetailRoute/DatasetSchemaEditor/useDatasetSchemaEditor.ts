@@ -67,8 +67,12 @@ export function useDatasetSchemaEditor({
     rootSchema !== undefined && rootSchema !== null && typeof rootSchema !== 'string';
 
   const pickInitialSelection = useCallback((): string => {
-    if (hasInlineDefault) return DEFAULT_SCHEMA_VALUE;
-    if (defaultDefKey) return defaultDefKey;
+    if (hasInlineDefault) {
+      return DEFAULT_SCHEMA_VALUE;
+    }
+    if (defaultDefKey) {
+      return defaultDefKey;
+    }
     return defKeys[0] ?? SHOW_ALL_VALUE;
   }, [hasInlineDefault, defaultDefKey, defKeys]);
 
@@ -78,10 +82,16 @@ export function useDatasetSchemaEditor({
   const [selectedSchema, setSelectedSchema] = useState<string>(() => {
     if (selectedFilePath) {
       const mapped = savedMetadata?.schemas_by_path?.[selectedFilePath];
-      if (typeof mapped === 'string' && defKeys.includes(mapped)) return mapped;
+      if (typeof mapped === 'string' && defKeys.includes(mapped)) {
+        return mapped;
+      }
     }
-    if (hasInlineDefault) return DEFAULT_SCHEMA_VALUE;
-    if (defaultDefKey) return defaultDefKey;
+    if (hasInlineDefault) {
+      return DEFAULT_SCHEMA_VALUE;
+    }
+    if (defaultDefKey) {
+      return defaultDefKey;
+    }
     return defKeys[0] ?? SHOW_ALL_VALUE;
   });
 
@@ -105,7 +115,9 @@ export function useDatasetSchemaEditor({
   useEffect(() => {
     const prev = prevFilePathRef.current;
     const cur = selectedFilePath;
-    if (prev === cur) return;
+    if (prev === cur) {
+      return;
+    }
     prevFilePathRef.current = cur;
     if (!cur) {
       setSelectedSchema(SHOW_ALL_VALUE);
@@ -161,7 +173,9 @@ export function useDatasetSchemaEditor({
 
   const handleReset = useCallback(() => {
     setEditsBySelection((prev) => {
-      if (!(selectedSchema in prev)) return prev;
+      if (!(selectedSchema in prev)) {
+        return prev;
+      }
       const next = { ...prev };
       delete next[selectedSchema];
       return next;
@@ -190,28 +204,36 @@ export function useDatasetSchemaEditor({
         .sort((a, b) => {
           const aDepth = a.path.split('/').length;
           const bDepth = b.path.split('/').length;
-          if (aDepth !== bDepth) return aDepth - bDepth;
+          if (aDepth !== bDepth) {
+            return aDepth - bDepth;
+          }
           return a.path.localeCompare(b.path);
         }),
     [filesList]
   );
 
   const handleInferFromExisting = useCallback(async () => {
-    if (supportedExistingFiles.length === 0) return;
+    if (supportedExistingFiles.length === 0) {
+      return;
+    }
     setIsInferring(true);
     setInferError(null);
     try {
       const perFile: PerFileInferred[] = [];
       for (const file of supportedExistingFiles.slice(0, INFER_FROM_EXISTING_MAX_FILES)) {
         const format = detectFormatFromPath(file.path);
-        if (!format) continue;
+        if (!format) {
+          continue;
+        }
         const buffer = await downloadFileHead({
           workspace,
           datasetName,
           path: file.path,
           bytes: file.size,
         });
-        if (!buffer) continue;
+        if (!buffer) {
+          continue;
+        }
         const blob = new File([buffer], file.path);
         try {
           const row = await getFirstRow(blob, format);
@@ -272,10 +294,16 @@ export function useDatasetSchemaEditor({
   );
 
   const validation = useMemo(() => {
-    if (!text.trim()) return { valid: true as const, errors: [] };
+    if (!text.trim()) {
+      return { valid: true as const, errors: [] };
+    }
     const result = parseAndValidate(text);
-    if (!result.valid) return result;
-    if (selectedSchema === SHOW_ALL_VALUE) return validateDatasetMetadata(result.value);
+    if (!result.valid) {
+      return result;
+    }
+    if (selectedSchema === SHOW_ALL_VALUE) {
+      return validateDatasetMetadata(result.value);
+    }
     return { valid: true as const, errors: [] };
   }, [text, selectedSchema]);
 
@@ -291,13 +319,17 @@ export function useDatasetSchemaEditor({
     const files = (filesList ?? []).filter((f) => isSchemaAssignableFile(f.path));
     if (selectedSchema === SHOW_ALL_VALUE) {
       const parsed = parseAndValidate(text);
-      if (!parsed.valid) return 0;
+      if (!parsed.valid) {
+        return 0;
+      }
       const newMetadata = parsed.value as DatasetMetadataContent;
       let affected = 0;
       for (const f of files) {
         const before = resolveSchemaForFile(savedMetadata, f.path);
         const after = resolveSchemaForFile(newMetadata, f.path);
-        if (canonicalJson(before) !== canonicalJson(after)) affected += 1;
+        if (canonicalJson(before) !== canonicalJson(after)) {
+          affected += 1;
+        }
       }
       return affected;
     }
@@ -307,11 +339,17 @@ export function useDatasetSchemaEditor({
     for (const f of files) {
       const mapped = byPath[f.path];
       if (typeof mapped === 'string') {
-        if (mapped === selectedSchema) count += 1;
+        if (mapped === selectedSchema) {
+          count += 1;
+        }
         continue;
       }
-      if (mapped && typeof mapped === 'object') continue;
-      if (isDefault) count += 1;
+      if (mapped && typeof mapped === 'object') {
+        continue;
+      }
+      if (isDefault) {
+        count += 1;
+      }
     }
     return count;
   }, [selectedSchema, savedMetadata, defaultDefKey, filesList, text]);
@@ -319,7 +357,9 @@ export function useDatasetSchemaEditor({
   const [pendingShareConfirm, setPendingShareConfirm] = useState(false);
 
   const performSave = useCallback(async () => {
-    if (!validation.valid) return;
+    if (!validation.valid) {
+      return;
+    }
 
     const trimmed = text.trim();
     const isClearing = trimmed === '' && selectedSchema === SHOW_ALL_VALUE;
@@ -328,14 +368,18 @@ export function useDatasetSchemaEditor({
     // metadata.dataset payload). For single-schema selections, empty text
     // is ambiguous and isn't supported here - the user can switch to
     // Show All to clear, or edit the field they want to remove.
-    if (trimmed === '' && !isClearing) return;
+    if (trimmed === '' && !isClearing) {
+      return;
+    }
 
     let newDataset: DatasetMetadataContent | null;
     if (isClearing) {
       newDataset = null;
     } else {
       const parsed = parseAndValidate(text);
-      if (!parsed.valid) return;
+      if (!parsed.valid) {
+        return;
+      }
       if (selectedSchema === SHOW_ALL_VALUE) {
         newDataset = parsed.value as DatasetMetadataContent;
       } else {
@@ -344,14 +388,20 @@ export function useDatasetSchemaEditor({
           selectedSchema,
           parsed.value as Record<string, unknown>
         );
-        if (!result) return;
+        if (!result) {
+          return;
+        }
         newDataset = result;
       }
     }
 
-    if (!(await saveDataset(newDataset))) return;
+    if (!(await saveDataset(newDataset))) {
+      return;
+    }
     setEditsBySelection((prev) => {
-      if (!(selectedSchema in prev)) return prev;
+      if (!(selectedSchema in prev)) {
+        return prev;
+      }
       const next = { ...prev };
       delete next[selectedSchema];
       return next;

@@ -14,10 +14,14 @@ export function MultiSelectFilterControl({ column }: { column: DataViewColumn })
   const value = column.getFilterValue() as MultiState | undefined;
   const toggle = useMultiToggle(column);
 
-  if (filter?.type !== 'multi-select') return null;
+  if (filter?.type !== 'multi-select') {
+    return null;
+  }
 
   const options: FilterItem[] | undefined = filter.options ?? filter.optionsBuilder?.(column);
-  if (!options) return null;
+  if (!options) {
+    return null;
+  }
 
   return (
     <Stack gap="density-md">

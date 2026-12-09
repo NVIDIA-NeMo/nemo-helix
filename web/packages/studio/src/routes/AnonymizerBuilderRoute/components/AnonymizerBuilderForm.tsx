@@ -75,7 +75,9 @@ export const AnonymizerBuilderForm: FC = () => {
         fieldErrors.forEach(({ field, message }) =>
           form.setError(field, { type: 'server', message })
         );
-        if (fieldErrors.length) setActiveTab(TAB_SOURCE);
+        if (fieldErrors.length) {
+          setActiveTab(TAB_SOURCE);
+        }
         setSubmitError(
           generalMessages.length
             ? generalMessages.join(' ')

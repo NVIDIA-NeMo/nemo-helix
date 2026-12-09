@@ -14,9 +14,13 @@ export const CenterNodeController: FC<{
   const lastRequest = useRef('');
 
   useEffect(() => {
-    if (!centerNodeId || requestNonce === undefined) return;
+    if (!centerNodeId || requestNonce === undefined) {
+      return;
+    }
     const request = `${centerNodeId}:${requestNonce}`;
-    if (request === lastRequest.current || !nodes.some(({ id }) => id === centerNodeId)) return;
+    if (request === lastRequest.current || !nodes.some(({ id }) => id === centerNodeId)) {
+      return;
+    }
     const bounds = getNodesBounds([centerNodeId]);
     const zoom = getZoom();
     if (

@@ -18,7 +18,9 @@ export const GatewayPanel: FC<{ model: ModelEntity }> = ({ model }) => {
     query: { retry: false },
   });
 
-  if (isError || !virtualModel) return null;
+  if (isError || !virtualModel) {
+    return null;
+  }
 
   return (
     <DetailPanel

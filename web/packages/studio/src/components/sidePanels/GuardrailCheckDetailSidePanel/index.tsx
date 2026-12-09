@@ -53,7 +53,9 @@ export const GuardrailCheckDetailSidePanel: FC<GuardrailCheckDetailSidePanelProp
       modal={false}
       open={open}
       onOpenChange={(next) => {
-        if (!next) onClose();
+        if (!next) {
+          onClose();
+        }
       }}
       slotHeading={
         <Flex align="center" className="relative w-full">

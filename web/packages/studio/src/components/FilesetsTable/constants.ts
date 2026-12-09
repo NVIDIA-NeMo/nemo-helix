@@ -27,7 +27,9 @@ export const DEFAULT_PURPOSE_FILTER = Object.fromEntries(
  * exactly `true` count. A bare string is the legacy single-select value kept in saved URLs.
  */
 export const checkedPurposes = (value: unknown): FilesetPurpose[] => {
-  if (typeof value === 'string') return value ? [value as FilesetPurpose] : [];
+  if (typeof value === 'string') {
+    return value ? [value as FilesetPurpose] : [];
+  }
   return Object.entries((value ?? {}) as Record<string, unknown>)
     .filter(([, checked]) => checked === true)
     .map(([purpose]) => purpose as FilesetPurpose);

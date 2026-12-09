@@ -133,10 +133,16 @@ const computeInputHash = (): string => {
  * the sentinel — protects against partially-deleted output.
  */
 const isCacheValid = (currentHash: string): boolean => {
-  if (!fs.existsSync(HASH_FILE)) return false;
-  if (!fs.existsSync(GENERATED_DIR)) return false;
+  if (!fs.existsSync(HASH_FILE)) {
+    return false;
+  }
+  if (!fs.existsSync(GENERATED_DIR)) {
+    return false;
+  }
   const entries = fs.readdirSync(GENERATED_DIR).filter((name) => name !== '.input-hash');
-  if (entries.length === 0) return false;
+  if (entries.length === 0) {
+    return false;
+  }
   const stored = fs.readFileSync(HASH_FILE, 'utf8').trim();
   return stored === currentHash;
 };

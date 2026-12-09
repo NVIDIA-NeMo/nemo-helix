@@ -16,7 +16,9 @@ export interface OptimizationTarget {
 /** Evaluators an evaluation ran, as the optimize config's `eval.evaluators` list wants them. */
 const evaluatorNames = (evaluation: AgentEvaluationRow): string[] => {
   const declared = evaluation.evaluator_names ?? [];
-  if (declared.length > 0) return declared;
+  if (declared.length > 0) {
+    return declared;
+  }
   return Object.keys(evaluation.aggregate_scores ?? {}).map(evaluatorLabel);
 };
 
@@ -31,7 +33,9 @@ export const optimizationTargets = (evaluations: AgentEvaluationRow[]): Optimiza
       const existing = byExperiment.get(experiment.id);
       const isNewer =
         !existing || (evaluation.created_at ?? '') > (existing.evaluation.created_at ?? '');
-      if (!isNewer) continue;
+      if (!isNewer) {
+        continue;
+      }
       byExperiment.set(experiment.id, {
         experimentId: experiment.id,
         experimentName: experiment.name,

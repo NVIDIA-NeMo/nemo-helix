@@ -42,20 +42,32 @@ export function useMessagesBinding(): void {
     messagesColumn && shape.reference ? messagesPath(messagesColumn, 'assistant') : '';
 
   useEffect(() => {
-    if (!row) return;
+    if (!row) {
+      return;
+    }
     const boundMessages = fieldMapping?.messages ?? '';
     const nextMessages = messagesColumn ?? '';
-    if (boundMessages !== nextMessages) setValue('fieldMapping.messages', nextMessages);
+    if (boundMessages !== nextMessages) {
+      setValue('fieldMapping.messages', nextMessages);
+    }
 
     const boundReference = fieldMapping?.reference ?? '';
     const boundInput = fieldMapping?.input ?? '';
     if (messagesColumn) {
-      if (boundReference !== assistantPath) setValue('fieldMapping.reference', assistantPath);
-      if (boundInput !== userPath) setValue('fieldMapping.input', userPath);
+      if (boundReference !== assistantPath) {
+        setValue('fieldMapping.reference', assistantPath);
+      }
+      if (boundInput !== userPath) {
+        setValue('fieldMapping.input', userPath);
+      }
     } else {
       // Left over from a messages dataset; a flat file binds columns, not turns.
-      if (isArrayPath(boundReference)) setValue('fieldMapping.reference', '');
-      if (isArrayPath(boundInput)) setValue('fieldMapping.input', '');
+      if (isArrayPath(boundReference)) {
+        setValue('fieldMapping.reference', '');
+      }
+      if (isArrayPath(boundInput)) {
+        setValue('fieldMapping.input', '');
+      }
     }
   }, [row, messagesColumn, assistantPath, userPath, fieldMapping, setValue]);
 }

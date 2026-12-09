@@ -18,9 +18,13 @@ import { useMemo } from 'react';
 export const NOT_READY_REFETCH_MS = 15_000;
 
 const shouldPoll = (provider: ModelProvider | undefined, modelEntityIds: readonly string[]) => {
-  if (!provider) return false;
+  if (!provider) {
+    return false;
+  }
   const { status } = getProviderChatStatus(provider);
-  if (status === 'pending') return true;
+  if (status === 'pending') {
+    return true;
+  }
   return (
     status !== 'enabled' &&
     Boolean(

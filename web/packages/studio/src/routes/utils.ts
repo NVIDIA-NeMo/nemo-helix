@@ -37,7 +37,9 @@ import { ModelDetailTab } from '@studio/routes/ModelDetailRoute/constants';
 import { createSearchParams, generatePath, type RouteObject } from 'react-router';
 
 const gateRoutes = (enabled: boolean, routes: RouteObject | RouteObject[]) => {
-  if (!enabled) return [];
+  if (!enabled) {
+    return [];
+  }
   return Array.isArray(routes) ? routes : [routes];
 };
 
@@ -113,7 +115,9 @@ export const getWorkspaceIndexRoute = (workspace: string) => {
 };
 
 export const getWorkspaceDetailsDefaultRoute = (workspace: string) => {
-  if (DASHBOARD_ROUTE_ENABLED) return getWorkspaceDashboardRoute(workspace);
+  if (DASHBOARD_ROUTE_ENABLED) {
+    return getWorkspaceDashboardRoute(workspace);
+  }
   return getAgentsListRoute(workspace);
 };
 
@@ -421,7 +425,9 @@ export const getEvaluationSessionTraceDetailRoute = (
     sessionId
   );
   const searchParams = new URLSearchParams({ [QUERY_PARAMETERS.traceId]: traceId });
-  if (options?.spanId) searchParams.set(QUERY_PARAMETERS.spanId, options.spanId);
+  if (options?.spanId) {
+    searchParams.set(QUERY_PARAMETERS.spanId, options.spanId);
+  }
   return `${path}?${searchParams.toString()}`;
 };
 
@@ -563,8 +569,12 @@ const buildFilesetDetailRoute = (
     ? generatePath(routes.tab, { workspace, filesetName, filesetTab: tab })
     : generatePath(routes.index, { workspace, filesetName });
   const search = new URLSearchParams();
-  if (options?.folder) search.set(QUERY_PARAMETERS.filesetFolder, options.folder);
-  if (options?.file) search.set(QUERY_PARAMETERS.file, options.file);
+  if (options?.folder) {
+    search.set(QUERY_PARAMETERS.filesetFolder, options.folder);
+  }
+  if (options?.file) {
+    search.set(QUERY_PARAMETERS.file, options.file);
+  }
   return search.size ? `${base}?${search.toString()}` : base;
 };
 
@@ -618,7 +628,9 @@ export const getIntakeSessionTraceRoute = (
   options?: { spanId?: string }
 ) => {
   const searchParams = new URLSearchParams({ [QUERY_PARAMETERS.traceId]: traceId });
-  if (options?.spanId) searchParams.set(QUERY_PARAMETERS.spanId, options.spanId);
+  if (options?.spanId) {
+    searchParams.set(QUERY_PARAMETERS.spanId, options.spanId);
+  }
   return `${getIntakeSessionRoute(workspace, sessionId)}?${searchParams.toString()}`;
 };
 

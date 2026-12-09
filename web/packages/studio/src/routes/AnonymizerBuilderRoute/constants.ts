@@ -327,8 +327,12 @@ export const supportsSamplingParams = (role: string): boolean => role !== DETECT
 
 export const activeRolesForStrategy = (strategy: Strategy): string[] => {
   // rewrite reuses the replacement generator, so the backend validates that role too
-  if (strategy === STRATEGY_REWRITE) return [...DETECTION_ROLES, ...REWRITE_ROLES, REPLACE_ROLE];
-  if (strategy === STRATEGY_SUBSTITUTE) return [...DETECTION_ROLES, REPLACE_ROLE];
+  if (strategy === STRATEGY_REWRITE) {
+    return [...DETECTION_ROLES, ...REWRITE_ROLES, REPLACE_ROLE];
+  }
+  if (strategy === STRATEGY_SUBSTITUTE) {
+    return [...DETECTION_ROLES, REPLACE_ROLE];
+  }
   return [...DETECTION_ROLES];
 };
 

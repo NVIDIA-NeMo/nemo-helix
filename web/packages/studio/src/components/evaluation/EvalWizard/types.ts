@@ -175,8 +175,12 @@ export const composeJudgePromptTemplate = (
 
 export const composeJudgeUserPrompt = (bindings: DatasetBindings): string => {
   const lines = [`Input: ${bindings.input}`];
-  if (bindings.context) lines.push(`Context: ${bindings.context}`);
-  if (bindings.reference) lines.push(`Ground Truth: ${bindings.reference}`);
+  if (bindings.context) {
+    lines.push(`Context: ${bindings.context}`);
+  }
+  if (bindings.reference) {
+    lines.push(`Ground Truth: ${bindings.reference}`);
+  }
   lines.push('', 'Response to evaluate: {{sample.output_text}}');
   return lines.join('\n');
 };

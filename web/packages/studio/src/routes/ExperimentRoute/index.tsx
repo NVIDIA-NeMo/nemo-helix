@@ -102,7 +102,9 @@ export const ExperimentRoute: FC = () => {
   const columnFilters = dataViewState.apiFilter.filter;
 
   const filter = useMemo<ExperimentFilter | undefined>(() => {
-    if (!searchText && !columnFilters) return undefined;
+    if (!searchText && !columnFilters) {
+      return undefined;
+    }
     const input: ExperimentFilterInput = {
       ...columnFilters,
       ...(searchText ? { name: { $like: searchText } } : {}),

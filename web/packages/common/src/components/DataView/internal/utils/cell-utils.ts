@@ -44,8 +44,12 @@ export function isCellContext<TData, TValue, TOther>(
 export function getCellTitle(cell: Cell<unknown, unknown>): string | undefined {
   const columnMeta = cell.column.columnDef.meta;
   const columnTooltip = columnMeta?.title ?? columnMeta?.tooltip;
-  if (columnTooltip === false) return undefined;
-  if (columnTooltip) return columnTooltip(cell);
+  if (columnTooltip === false) {
+    return undefined;
+  }
+  if (columnTooltip) {
+    return columnTooltip(cell);
+  }
   const value = cell.getValue();
   if (
     value === null ||

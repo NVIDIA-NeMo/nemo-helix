@@ -51,7 +51,9 @@ const asRecordList = (value: unknown): Record<string, unknown>[] =>
 /** Frames arrive as NDJSON. Anything unrecognised is dropped rather than surfaced as an error. */
 export const parsePreviewFrame = (line: string): PreviewFrame | undefined => {
   const trimmed = line.trim();
-  if (!trimmed) return undefined;
+  if (!trimmed) {
+    return undefined;
+  }
 
   let decoded: unknown;
   try {
@@ -62,7 +64,9 @@ export const parsePreviewFrame = (line: string): PreviewFrame | undefined => {
 
   const frame = asRecord(decoded);
   const kind = frame?.kind;
-  if (!frame || typeof kind !== 'string') return undefined;
+  if (!frame || typeof kind !== 'string') {
+    return undefined;
+  }
 
   switch (kind) {
     case 'log': {
@@ -77,7 +81,9 @@ export const parsePreviewFrame = (line: string): PreviewFrame | undefined => {
     }
     case 'model_download': {
       const { status, message } = frame;
-      if (!DOWNLOAD_STATUSES.includes(String(status))) return undefined;
+      if (!DOWNLOAD_STATUSES.includes(String(status))) {
+        return undefined;
+      }
       return {
         kind,
         status: status as ModelDownloadFrame['status'],
@@ -132,8 +138,12 @@ const messageFromErrorBody = (body: string): string | undefined => {
     return body.trim() || undefined;
   }
   const detail = asRecord(decoded)?.detail;
-  if (typeof detail === 'string') return detail;
-  if (!Array.isArray(detail)) return undefined;
+  if (typeof detail === 'string') {
+    return detail;
+  }
+  if (!Array.isArray(detail)) {
+    return undefined;
+  }
   const messages = detail.flatMap((item) => {
     const msg = asRecord(item)?.msg;
     return typeof msg === 'string' ? [msg] : [];
@@ -159,10 +169,14 @@ export const streamAnonymizerPreview = async (
     const body = await response.text();
     throw new Error(messageFromErrorBody(body) ?? `Preview failed: ${response.status}`);
   }
-  if (!response.body) throw new Error('The preview response was empty.');
+  if (!response.body) {
+    throw new Error('The preview response was empty.');
+  }
 
   await readLineDelimitedStream(response.body, (line) => {
     const frame = parsePreviewFrame(line);
-    if (frame) onFrame(frame);
+    if (frame) {
+      onFrame(frame);
+    }
   });
 };

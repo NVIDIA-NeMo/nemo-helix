@@ -57,7 +57,9 @@ const getRowCells = (row: ReactElement<ElementWithChildrenProps>): readonly Reac
 const getSectionRows = (
   section: ReactElement<ElementWithChildrenProps> | undefined
 ): readonly (readonly ReactNode[])[] => {
-  if (!section) return [];
+  if (!section) {
+    return [];
+  }
 
   return getChildNodes(section)
     .filter((child) => isElementNamed(child, 'tr'))

@@ -75,7 +75,9 @@ export const setSelfCheckScopeEnabled = (
   enabled: boolean
 ): RailsConfig => {
   const binding = SELF_CHECK_SCOPES[scope];
-  if (!enabled) return withoutFlow(data, scope, binding.flow);
+  if (!enabled) {
+    return withoutFlow(data, scope, binding.flow);
+  }
   const seeded = findPrompt(data, binding.task)
     ? data
     : withPromptContent(data, binding.task, binding.defaultPrompt);

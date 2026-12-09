@@ -45,7 +45,9 @@ const agentJobsFilter = (
   const filter: OptimizeJobsFilterInput = {
     'spec.agent': { $in: [agent, `${workspace}/${agent}`] },
   };
-  if (search) filter.name = { $like: `%${search}%` };
+  if (search) {
+    filter.name = { $like: `%${search}%` };
+  }
   return JSON.stringify(filter) as unknown as RunStrategyJobsListFilter;
 };
 

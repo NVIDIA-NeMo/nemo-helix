@@ -24,13 +24,23 @@ export function resolveSchemaForFile(
   metadata: DatasetMetadataContent | undefined,
   path: string
 ): unknown {
-  if (!metadata) return undefined;
+  if (!metadata) {
+    return undefined;
+  }
   const mapped = metadata.schemas_by_path?.[path];
-  if (typeof mapped === 'string') return metadata.schema_defs?.[mapped];
-  if (mapped && typeof mapped === 'object') return mapped;
+  if (typeof mapped === 'string') {
+    return metadata.schema_defs?.[mapped];
+  }
+  if (mapped && typeof mapped === 'object') {
+    return mapped;
+  }
   const root = metadata.schema;
-  if (root === undefined || root === null) return undefined;
-  if (typeof root === 'string') return metadata.schema_defs?.[root];
+  if (root === undefined || root === null) {
+    return undefined;
+  }
+  if (typeof root === 'string') {
+    return metadata.schema_defs?.[root];
+  }
   return root;
 }
 
@@ -39,12 +49,20 @@ export function lookupSchemaForSelection(
   metadata: DatasetMetadataContent | undefined,
   selection: string
 ): Record<string, unknown> | undefined {
-  if (!metadata) return undefined;
-  if (selection === SHOW_ALL_VALUE) return undefined; // Show All is whole-payload, not a single schema.
+  if (!metadata) {
+    return undefined;
+  }
+  if (selection === SHOW_ALL_VALUE) {
+    return undefined;
+  } // Show All is whole-payload, not a single schema.
   if (selection === DEFAULT_SCHEMA_VALUE) {
     const root = metadata.schema;
-    if (root === undefined || root === null) return undefined;
-    if (typeof root === 'string') return metadata.schema_defs?.[root];
+    if (root === undefined || root === null) {
+      return undefined;
+    }
+    if (typeof root === 'string') {
+      return metadata.schema_defs?.[root];
+    }
     return root as Record<string, unknown>;
   }
   return metadata.schema_defs?.[selection];
@@ -54,7 +72,9 @@ export function lookupSchemaForSelection(
  *  Those schemas are rendered "properties-only" in the editor; everything else
  *  is rendered as the whole schema object. */
 export function hasPropertiesMap(schema: Record<string, unknown> | undefined): boolean {
-  if (!schema) return false;
+  if (!schema) {
+    return false;
+  }
   const props = schema.properties;
   return props !== null && typeof props === 'object' && !Array.isArray(props);
 }
@@ -67,10 +87,16 @@ export function deriveSelectionText(
   metadata: DatasetMetadataContent | undefined,
   selection: string
 ): string {
-  if (!metadata) return '';
-  if (selection === SHOW_ALL_VALUE) return JSON.stringify(metadata, null, 2);
+  if (!metadata) {
+    return '';
+  }
+  if (selection === SHOW_ALL_VALUE) {
+    return JSON.stringify(metadata, null, 2);
+  }
   const schema = lookupSchemaForSelection(metadata, selection);
-  if (!schema) return '';
+  if (!schema) {
+    return '';
+  }
   if (hasPropertiesMap(schema)) {
     return JSON.stringify(schema.properties, null, 2);
   }
@@ -130,7 +156,9 @@ export function validateDatasetMetadata(
   value: Record<string, unknown>
 ): { valid: true; errors: [] } | { valid: false; errors: string[] } {
   const result = DatasetMetadataContentSchema.safeParse(value);
-  if (result.success) return { valid: true, errors: [] };
+  if (result.success) {
+    return { valid: true, errors: [] };
+  }
   return {
     valid: false,
     errors: result.error.issues.map((issue) =>

@@ -12,7 +12,9 @@ const setup = (statuses: (string | Error)[]) => {
   const queue = [...statuses];
   const fetchStatus = vi.fn(async () => {
     const next = queue.length > 1 ? queue.shift()! : queue[0];
-    if (next instanceof Error) throw next;
+    if (next instanceof Error) {
+      throw next;
+    }
     return next;
   });
   const run = (status: string | undefined) =>

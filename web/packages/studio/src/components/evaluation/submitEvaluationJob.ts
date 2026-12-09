@@ -292,9 +292,13 @@ export const serializeEvalConfig = (spec: EvalSpec, format: EvalConfigFormat): s
  *  fileset already exists, so the mismatch is caught here instead. llm-judge only: other metric
  *  types derive their outputs by different rules. */
 const assertJudgeOutputsMatchScores = (metric: InlineMetricBundle, where: string): void => {
-  if (metric.metric_type !== 'llm-judge') return;
+  if (metric.metric_type !== 'llm-judge') {
+    return;
+  }
   const scores = metric.payload.metric.scores;
-  if (!Array.isArray(scores) || !Array.isArray(metric.outputs)) return;
+  if (!Array.isArray(scores) || !Array.isArray(metric.outputs)) {
+    return;
+  }
 
   const scoreNames = scores
     .map((score) => (score as { name?: unknown })?.name)

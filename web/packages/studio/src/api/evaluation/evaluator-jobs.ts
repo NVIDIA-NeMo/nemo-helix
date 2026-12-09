@@ -65,8 +65,12 @@ export const fetchEvaluatorJobs = async (
     );
     const batch = res?.data ?? [];
     all.push(...batch);
-    if (batch.length < PAGE_SIZE) break;
-    if (shouldStop?.(all)) break;
+    if (batch.length < PAGE_SIZE) {
+      break;
+    }
+    if (shouldStop?.(all)) {
+      break;
+    }
     page++;
   }
   return all;

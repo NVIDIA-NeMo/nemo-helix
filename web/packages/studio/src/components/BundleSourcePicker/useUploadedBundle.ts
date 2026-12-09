@@ -27,7 +27,9 @@ interface Bundle<T> {
 
 const readBundle = async <T>(picked: PickedFile[], spec: BundleFileSpec<T>): Promise<Bundle<T>> => {
   const entries = collectAgentEntries(picked);
-  if (entries.length === 0) throw new Error('That selection has no uploadable files.');
+  if (entries.length === 0) {
+    throw new Error('That selection has no uploadable files.');
+  }
 
   // Local reads are cheap, so every candidate is parsed up front and only real matches are offered.
   const parsed = await Promise.all(
@@ -37,7 +39,9 @@ const readBundle = async <T>(picked: PickedFile[], spec: BundleFileSpec<T>): Pro
   );
   const files: Record<string, T> = {};
   parsed.forEach(([path, file]) => {
-    if (file !== undefined) files[path] = file;
+    if (file !== undefined) {
+      files[path] = file;
+    }
   });
   if (Object.keys(files).length === 0) {
     throw new Error(`No ${spec.label} in that selection: expected ${spec.description}.`);
@@ -57,12 +61,16 @@ export const useUploadedBundle = <T>(spec: BundleFileSpec<T>): UploadedBundleSta
   const file = bundle?.files[path];
 
   const problems = useMemo(() => {
-    if (!bundle || file === undefined) return [];
+    if (!bundle || file === undefined) {
+      return [];
+    }
     return spec.validate?.(file, new Set(bundle.entries.map((entry) => entry.path))) ?? [];
   }, [bundle, file, spec]);
 
   const summary = useMemo(() => {
-    if (!bundle) return undefined;
+    if (!bundle) {
+      return undefined;
+    }
     const count = bundle.entries.length;
     const size = `${count} ${count === 1 ? 'file' : 'files'}, ${Math.max(1, Math.round(totalEntryBytes(bundle.entries) / 1000))} KB`;
     return bundle.label ? `${bundle.label} — ${size}` : size;
@@ -92,15 +100,21 @@ export const useUploadedBundle = <T>(spec: BundleFileSpec<T>): UploadedBundleSta
         );
       }
       const next = await readBundle(picked, spec);
-      if (selection !== selectionSeq.current) return;
+      if (selection !== selectionSeq.current) {
+        return;
+      }
       const paths = Object.keys(next.files);
       setBundle(next);
       setPath(paths.length === 1 ? (paths[0] ?? '') : '');
     } catch (cause) {
-      if (selection !== selectionSeq.current) return;
+      if (selection !== selectionSeq.current) {
+        return;
+      }
       setError(getErrorMessage(cause as Error) || 'Could not read that selection.');
     } finally {
-      if (selection === selectionSeq.current) setIsLoading(false);
+      if (selection === selectionSeq.current) {
+        setIsLoading(false);
+      }
     }
   };
 

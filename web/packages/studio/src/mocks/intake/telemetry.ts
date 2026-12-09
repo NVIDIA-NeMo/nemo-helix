@@ -427,7 +427,9 @@ export const mockTraceMetrics = (
     latency_ms: { mean: 2410 },
   });
 
-  if (bucket === 'total') return { bucket, timezone, data: [point()] };
+  if (bucket === 'total') {
+    return { bucket, timezone, data: [point()] };
+  }
 
   const day = 24 * 60 * 60 * 1000;
   const data = [3, 2, 1, 0].map((daysAgo) =>

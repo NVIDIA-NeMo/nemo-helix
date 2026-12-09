@@ -42,7 +42,9 @@ export const FinetuningTypeFilterField: FC<FinetuningTypeFilterFieldProps> = ({
   }, [valueKey]);
 
   const commit = () => {
-    if (draftRef.current.join(',') === committedRef.current.join(',')) return;
+    if (draftRef.current.join(',') === committedRef.current.join(',')) {
+      return;
+    }
     committedRef.current = draftRef.current;
     onValueChangeRef.current(draftRef.current);
   };
@@ -61,12 +63,16 @@ export const FinetuningTypeFilterField: FC<FinetuningTypeFilterFieldProps> = ({
       placeholder="Search finetuning types..."
       onOpenChange={(open: boolean) => {
         openRef.current = open;
-        if (!open) commit();
+        if (!open) {
+          commit();
+        }
       }}
       onValueChange={(next: string[]) => {
         draftRef.current = next;
         setDraft(next);
-        if (!openRef.current) commit();
+        if (!openRef.current) {
+          commit();
+        }
       }}
     />
   );

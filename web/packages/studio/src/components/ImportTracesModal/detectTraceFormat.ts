@@ -45,7 +45,9 @@ const looksSpan = (value: unknown): boolean =>
 
 /** Reads a JSONL body as one array, or null when any line is not a JSON value of its own. */
 const parseJsonLines = (text: string): unknown[] | null => {
-  if (jsonlLines(text).length < 2) return null;
+  if (jsonlLines(text).length < 2) {
+    return null;
+  }
   try {
     return parseJsonl(text);
   } catch {
@@ -68,9 +70,13 @@ const looksChatCompletion = (value: Record<string, unknown>): boolean =>
  * protobuf reaches here.
  */
 export const detectTraceFormat = (fileName: string, text: string | null): Detection => {
-  if (text === null || isProtobufFileName(fileName)) return { format: 'otlp-protobuf' };
+  if (text === null || isProtobufFileName(fileName)) {
+    return { format: 'otlp-protobuf' };
+  }
 
-  if (text.trim().length === 0) return { format: null, message: 'The file is empty.' };
+  if (text.trim().length === 0) {
+    return { format: null, message: 'The file is empty.' };
+  }
 
   let parsed: unknown;
   try {
@@ -93,7 +99,9 @@ export const detectTraceFormat = (fileName: string, text: string | null): Detect
 
   const sample = Array.isArray(parsed) ? parsed[0] : parsed;
 
-  if (looksSpan(sample)) return { format: 'spans', document: parsed };
+  if (looksSpan(sample)) {
+    return { format: 'spans', document: parsed };
+  }
 
   if (!isPlainObject(sample)) {
     return { format: null, message: 'Expected a JSON object, or an array of them.' };
@@ -109,9 +117,15 @@ export const detectTraceFormat = (fileName: string, text: string | null): Detect
     };
   }
 
-  if (looksAtif(sample)) return { format: 'atif', document: parsed };
-  if (Array.isArray(sample.spans)) return { format: 'spans', document: parsed };
-  if (looksChatCompletion(sample)) return { format: 'chat-completions', document: parsed };
+  if (looksAtif(sample)) {
+    return { format: 'atif', document: parsed };
+  }
+  if (Array.isArray(sample.spans)) {
+    return { format: 'spans', document: parsed };
+  }
+  if (looksChatCompletion(sample)) {
+    return { format: 'chat-completions', document: parsed };
+  }
 
   return {
     format: null,

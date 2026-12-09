@@ -134,7 +134,9 @@ export const TasksetFormModal: FC<Props> = ({ open, onClose, taskset }) => {
     }
     await invalidateTasksets(queryClient, workspace);
     handleClose();
-    if (!taskset) navigate(getTasksetDetailRoute(workspace, name));
+    if (!taskset) {
+      navigate(getTasksetDetailRoute(workspace, name));
+    }
   };
 
   return (

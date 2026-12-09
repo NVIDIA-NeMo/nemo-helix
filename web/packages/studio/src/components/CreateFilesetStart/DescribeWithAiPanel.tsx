@@ -59,7 +59,9 @@ export const DescribeWithAiPanel: FC<DescribeWithAiPanelProps> = ({ workspace, o
                 form.setValue('provider', providerForSelection(selection));
               }}
               onOpenChange={(isOpen) => {
-                if (!isOpen) modelField.onBlur();
+                if (!isOpen) {
+                  modelField.onBlur();
+                }
               }}
               disabled={isBusy}
               placeholder="Choose a model"

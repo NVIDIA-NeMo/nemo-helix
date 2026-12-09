@@ -49,7 +49,9 @@ const findCell = async (insightTitle: string, columnName: string): Promise<HTMLE
 
   const headers = screen.getAllByRole('columnheader');
   const column = headers.findIndex((header) => header.textContent?.includes(columnName));
-  if (column < 0) throw new Error(`${columnName} column not found`);
+  if (column < 0) {
+    throw new Error(`${columnName} column not found`);
+  }
 
   return within(row).getAllByRole('cell')[column];
 };

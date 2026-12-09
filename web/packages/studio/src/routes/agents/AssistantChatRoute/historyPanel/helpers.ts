@@ -37,12 +37,20 @@ export const getCompactRelativeTime = (mtime: number): string => {
   const hourMs = 60 * minuteMs;
   const dayMs = 24 * hourMs;
 
-  if (elapsedMs < minuteMs) return 'now';
-  if (elapsedMs < hourMs) return `${Math.floor(elapsedMs / minuteMs)}m`;
-  if (elapsedMs < dayMs) return `${Math.floor(elapsedMs / hourMs)}h`;
+  if (elapsedMs < minuteMs) {
+    return 'now';
+  }
+  if (elapsedMs < hourMs) {
+    return `${Math.floor(elapsedMs / minuteMs)}m`;
+  }
+  if (elapsedMs < dayMs) {
+    return `${Math.floor(elapsedMs / hourMs)}h`;
+  }
 
   const days = Math.floor(elapsedMs / dayMs);
-  if (days < 31) return `${days}d`;
+  if (days < 31) {
+    return `${days}d`;
+  }
 
   return new Date(mtime * 1000).toLocaleDateString(undefined, {
     month: 'short',
@@ -78,7 +86,9 @@ const getPromptTitleSource = (prompt: string): string => {
   const sentences = splitPromptSentences(prompt);
 
   for (let index = sentences.length - 1; index >= 0; index -= 1) {
-    if (isActionableSentence(sentences[index])) return sentences[index];
+    if (isActionableSentence(sentences[index])) {
+      return sentences[index];
+    }
   }
 
   return sentences[0] ?? getCleanTitleText(prompt);
@@ -111,7 +121,9 @@ const limitTitleLength = (title: string): string => {
 const getLatestRequestClause = (prompt: string): string | undefined => {
   const matches = Array.from(prompt.matchAll(INLINE_REQUEST_PREFIX));
   const lastMatch = matches.at(-1);
-  if (!lastMatch || lastMatch.index === undefined) return undefined;
+  if (!lastMatch || lastMatch.index === undefined) {
+    return undefined;
+  }
 
   const request = prompt.slice(lastMatch.index + lastMatch[0].length);
   return splitPromptSentences(request)[0];
@@ -122,7 +134,9 @@ const getAgentCreationTitle = (prompt: string): string | undefined => {
   const createAgentMatch = normalizedPrompt.match(
     /\b(?:create|build|make)\s+(?:me\s+)?(?:an?\s+)?agent\s+(?:that|which)\s+(?:can\s+|will\s+)?(?:does\s+)?(.+?)(?:[.!?]|$)/i
   );
-  if (!createAgentMatch?.[1]) return undefined;
+  if (!createAgentMatch?.[1]) {
+    return undefined;
+  }
 
   const purpose = createAgentMatch[1]
     .replace(/\b(\w+)\s+detection\b/i, '$1 detector')
@@ -134,11 +148,15 @@ const getAgentCreationTitle = (prompt: string): string | undefined => {
 
 const getSmartPromptHistoryTitle = (prompt: string): string | undefined => {
   const agentCreationTitle = getAgentCreationTitle(prompt);
-  if (agentCreationTitle) return agentCreationTitle;
+  if (agentCreationTitle) {
+    return agentCreationTitle;
+  }
 
   const cleanPrompt = getCleanTitleText(prompt);
   const requestClause = getLatestRequestClause(cleanPrompt);
-  if (!requestClause) return undefined;
+  if (!requestClause) {
+    return undefined;
+  }
 
   const hiddenSubject = requestClause.match(
     /^(?:please\s+)?(?:make\s+sure|ensure(?:\s+that)?)\s+(.+?)\s+(?:doesn't|does\s+not|isn't|is\s+not)\s+(?:show|appear|render)\b/i
@@ -167,8 +185,12 @@ const getPromptHistoryTitle = (prompt: string): string | undefined => {
 };
 
 const getArtifactHistoryTitle = (artifacts: AssistantChatArtifacts): string | undefined => {
-  if (artifacts.agent) return `Agent ${getCleanTitleText(artifacts.agent)}`;
-  if (artifacts.jobs.length) return `Job ${getCleanTitleText(artifacts.jobs[0].name)}`;
+  if (artifacts.agent) {
+    return `Agent ${getCleanTitleText(artifacts.agent)}`;
+  }
+  if (artifacts.jobs.length) {
+    return `Job ${getCleanTitleText(artifacts.jobs[0].name)}`;
+  }
   if (artifacts.files.length) {
     const file = artifacts.files[0];
     return `${getCleanTitleText(file.action)} ${getFileLabel(file)}`;

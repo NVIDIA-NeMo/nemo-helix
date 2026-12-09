@@ -22,10 +22,18 @@ export const isPartialColumn = (rows: readonly SampleRow[], column: string): boo
 };
 
 const describeValue = (value: unknown): string => {
-  if (value === null) return 'null';
-  if (value === '') return 'Empty string';
-  if (typeof value === 'string') return value;
-  if (typeof value === 'bigint') return value.toString();
+  if (value === null) {
+    return 'null';
+  }
+  if (value === '') {
+    return 'Empty string';
+  }
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (typeof value === 'bigint') {
+    return value.toString();
+  }
   // JSON.stringify yields undefined for undefined/functions/symbols, and throws on nested bigint.
   return (
     JSON.stringify(value, (_key, nested) =>
@@ -44,8 +52,12 @@ export const getColumnPreview = (
 ): { heading: string; text: string } => {
   const heading = `Row 1 \u00b7 ${column}`;
   const [row] = rows;
-  if (!row) return { heading, text: 'No sample row available' };
-  if (!hasColumn(row, column)) return { heading, text: 'Column missing in this row' };
+  if (!row) {
+    return { heading, text: 'No sample row available' };
+  }
+  if (!hasColumn(row, column)) {
+    return { heading, text: 'Column missing in this row' };
+  }
   const text = describeValue(row[column]);
   return {
     heading,
