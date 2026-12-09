@@ -127,6 +127,32 @@ def test_ipv6_postgres_probes_use_local_socket():
         assert "/var/run/postgresql" in pg["spec"]["template"]["spec"]["containers"][0][probe]["exec"]["command"]
 
 
+def test_internal_gua_overlay_excludes_private_destinations():
+    # This is a rendering contract only; the real-cluster lane tests enforcement
+    # against reachable pod and Service destinations in these two ranges.
+    root = CHART.parents[1]
+    docs = render(
+        "-f",
+        str(root / "e2e/k8s/values/network-policies.yaml"),
+        "-f",
+        str(root / "e2e/k8s/values/ip-family-ipv6.yaml"),
+        "-f",
+        str(root / "e2e/k8s/values/ip-family-internal-gua.yaml"),
+    )
+    policy = next(d for d in docs if d["kind"] == "NetworkPolicy" and d["metadata"]["name"].endswith("-jobs-egress"))
+    blocks = [peer["ipBlock"] for rule in policy["spec"]["egress"] for peer in rule.get("to", []) if "ipBlock" in peer]
+    ipv6 = next(block for block in blocks if block["cidr"] == "::/0")
+    assert set(ipv6["except"]) == {
+        "::/128",
+        "::1/128",
+        "fc00::/7",
+        "fe80::/10",
+        "ff00::/8",
+        "2001:db8:10:244::/56",
+        "2001:db8:10:96::/112",
+    }
+
+
 @pytest.mark.parametrize("policy, families", [("PreferDualStack", []), ("RequireDualStack", ["IPv4"])])
 def test_dual_policy_configures_both_families_but_only_prefer_enables_fallback(policy, families):
     docs = render(
@@ -217,6 +243,18 @@ def test_routable_private_ipv6_cidrs_can_be_excluded():
     )
     policy = next(d for d in docs if d["kind"] == "NetworkPolicy" and d["metadata"]["name"].endswith("-jobs-egress"))
     assert any(peer.get("ipBlock") == blocks[0] for rule in policy["spec"]["egress"] for peer in rule.get("to", []))
+
+
+def test_postgres_ingress_allows_dedicated_probe():
+    values = CHART.parents[1] / "e2e/k8s/values"
+    docs = render("-f", str(values / "network-policies.yaml"), "-f", str(values / "ip-family-probe.yaml"))
+    policy = next(
+        d for d in docs if d["kind"] == "NetworkPolicy" and d["metadata"]["name"].endswith("-postgres-ingress")
+    )
+    assert {
+        "from": [{"podSelector": {"matchLabels": {"nhx.nvidia.com/ip-family-probe": "true"}}}],
+        "ports": [{"protocol": "TCP", "port": 5432}],
+    } in policy["spec"]["ingress"]
 
 
 def test_explicit_bind_override_is_preserved():
