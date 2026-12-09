@@ -25,7 +25,6 @@ from nemo_helix_plugin.cli_warnings import collect_warnings
 from nemo_helix_plugin.client.client import NemoClient
 
 RUNS_OFF = "Kubernetes taskset runs aren't configured in this deployment, so it offers no sandbox profiles."
-NOT_VERIFIED = "(not verified)"
 
 # The shared list option without ``code``: the listing is an SDK resource method, not a typed client
 # method the snippet generator can name.
@@ -42,6 +41,8 @@ _OutputFormatOption = Annotated[
 _COLUMNS = [
     Column("name", "NAME"),
     Column("default", "DEFAULT"),
+    # Its own short column, ahead of the hosts: the table clips a long NETWORK cell.
+    Column("egress_check", "EGRESS CHECK"),
     Column("network", "NETWORK"),
     Column("max_cpus", "MAX CPUS"),
     Column("max_memory", "MAX MEMORY"),
@@ -51,13 +52,8 @@ _TABLE_FORMATS = frozenset({"table", "markdown", "csv"})
 
 
 def network_cell(profile: SandboxProfile) -> str:
-    """The NETWORK cell: the profile's configured ``egress_allow`` hosts, or ``none``.
-
-    A profile whose egress policy isn't checked on its sandboxes is marked, since nothing then enforces
-    the hosts shown.
-    """
-    hosts = ", ".join(profile.egress_allow) or "none"
-    return hosts if profile.egress_verified else f"{hosts} {NOT_VERIFIED}"
+    """The NETWORK cell: the profile's configured ``egress_allow`` hosts, the rule for public tasks, or ``none``."""
+    return ", ".join(profile.egress_allow) or "none"
 
 
 def _megabytes(value: int | None) -> str:
@@ -70,6 +66,7 @@ def table_rows(profiles: Sequence[SandboxProfile]) -> list[dict[str, str]]:
         {
             "name": profile.name,
             "default": "yes" if profile.is_default else "",
+            "egress_check": profile.egress_verification,
             "network": network_cell(profile),
             "max_cpus": "-" if profile.max_cpus is None else str(profile.max_cpus),
             "max_memory": _megabytes(profile.max_memory_mb),
@@ -96,12 +93,20 @@ def add_sandbox_profiles_commands(app: typer.Typer) -> None:
         """List the deployment's sandbox profiles: their network rules and resource ceilings.
 
         Pass a NAME to `nemo evals runs submit --sandbox-profile`; a run that names none gets the DEFAULT
-        profile. NETWORK is the profile's configured rule for a task with public network access: the hosts
-        its sandbox is allowed to reach, with everything else denied. A task's own network policy can
-        narrow that further. (not verified) marks a profile whose rule isn't checked on its sandboxes:
-        nothing may enforce it, and a sandbox reaches whatever the cluster's network lets it. MAX STORAGE
-        is the most a run may request with --storage-mb. A ceiling shown as - is not set. The JSON and
-        YAML outputs also carry the hosts of the agent channel.
+        profile.
+
+        NETWORK is the profile's configured rule for tasks with public network access: the hosts their
+        sandbox is allowed to reach, with everything else denied. It is not every host a sandbox can
+        reach: a no-network task is allowed the profile's agent channel hosts instead, and an allowlist
+        task its own hosts plus the agent channel. The JSON and YAML outputs list the agent channel.
+        A task's own network policy can narrow a profile's rules, never widen them.
+
+        EGRESS CHECK is how those rules are checked on each sandbox. strict: a trial fails if its
+        sandbox's policy differs. default_action: a trial fails only if the policy doesn't deny by
+        default; differing host rules are only logged. off: nothing is checked and nothing may enforce
+        the rules, so a sandbox reaches whatever the cluster's network lets it.
+
+        MAX STORAGE is the most a run may request with --storage-mb. A ceiling shown as - is not set.
         """
         state = cli_state(ctx)
         resolved_output_format = resolve_output_format(ctx, output_format)

@@ -20,7 +20,7 @@ import yaml
 from click.testing import Result
 from nemo_evals.api.sandbox_profile_schemas import SandboxProfile
 from nemo_evals.cli import EvaluatorPluginCLI
-from nemo_evals.sandbox_profiles_cli import NOT_VERIFIED, RUNS_OFF, network_cell, table_rows
+from nemo_evals.sandbox_profiles_cli import RUNS_OFF, network_cell, table_rows
 from nemo_helix_plugin.client.client import NemoClient
 from typer.testing import CliRunner
 
@@ -31,7 +31,7 @@ STANDARD: dict[str, object] = {
     "is_default": True,
     "egress_allow": [API_HOST],
     "agent_channel": [API_HOST],
-    "egress_verified": True,
+    "egress_verification": "strict",
     "max_cpus": 8,
     "max_memory_mb": 32768,
     "max_storage_mb": 102400,
@@ -41,7 +41,7 @@ WEB: dict[str, object] = {
     "is_default": False,
     "egress_allow": [API_HOST, "*.wikipedia.org"],
     "agent_channel": [API_HOST],
-    "egress_verified": True,
+    "egress_verification": "strict",
     "max_cpus": None,
     "max_memory_mb": None,
     "max_storage_mb": None,
@@ -170,6 +170,7 @@ def test_table_rows_show_default_network_and_ceilings() -> None:
         {
             "name": "harbor-standard",
             "default": "yes",
+            "egress_check": "strict",
             "network": API_HOST,
             "max_cpus": "8",
             "max_memory": "32768 MB",
@@ -178,6 +179,7 @@ def test_table_rows_show_default_network_and_ceilings() -> None:
         {
             "name": "harbor-web",
             "default": "",
+            "egress_check": "strict",
             "network": f"{API_HOST}, *.wikipedia.org",
             "max_cpus": "-",
             "max_memory": "-",
@@ -187,53 +189,59 @@ def test_table_rows_show_default_network_and_ceilings() -> None:
 
 
 @pytest.mark.parametrize(
-    "egress_allow,agent_channel,verified,expected",
+    "egress_allow,agent_channel,expected",
     [
-        ([API_HOST], [API_HOST], True, API_HOST),
-        ([API_HOST, "*.wikipedia.org", "10.0.0.0/8"], [API_HOST], True, f"{API_HOST}, *.wikipedia.org, 10.0.0.0/8"),
+        ([API_HOST], [API_HOST], API_HOST),
+        ([API_HOST, "*.wikipedia.org", "10.0.0.0/8"], [API_HOST], f"{API_HOST}, *.wikipedia.org, 10.0.0.0/8"),
         # Every host is named, whether or not the agent channel has it too.
-        (["gateway.svc", "metrics.svc"], ["gateway.svc", "metrics.svc"], True, "gateway.svc, metrics.svc"),
-        ([], [API_HOST], True, "none"),
-        # Nothing checks an unverified profile's policy, so the hosts aren't shown as a guarantee.
-        ([API_HOST], [API_HOST], False, f"{API_HOST} {NOT_VERIFIED}"),
-        ([], [], False, f"none {NOT_VERIFIED}"),
+        (["gateway.svc", "metrics.svc"], ["gateway.svc", "metrics.svc"], "gateway.svc, metrics.svc"),
+        # The column is the public-task rule only: the agent channel isn't part of it.
+        ([], [API_HOST], "none"),
     ],
 )
-def test_network_cell(egress_allow: list[str], agent_channel: list[str], verified: bool, expected: str) -> None:
-    profile = _profile(egress_allow=egress_allow, agent_channel=agent_channel, egress_verified=verified)
-    assert network_cell(profile) == expected
+def test_network_cell(egress_allow: list[str], agent_channel: list[str], expected: str) -> None:
+    assert network_cell(_profile(egress_allow=egress_allow, agent_channel=agent_channel)) == expected
 
 
 def test_table_output_has_the_columns_and_one_row_per_profile(app: typer.Typer, api: _Api) -> None:
     result = _invoke(app, api, "--no-truncate", output_format="table")
     assert result.exit_code == 0, result.output
-    for header in ("NAME", "DEFAULT", "NETWORK", "MAX CPUS", "MAX MEMORY", "MAX STORAGE"):
+    for header in ("NAME", "DEFAULT", "EGRESS CHECK", "NETWORK", "MAX CPUS", "MAX MEMORY", "MAX STORAGE"):
         assert header in result.stdout
     lines = result.stdout.splitlines()
     standard = next(line for line in lines if "harbor-standard" in line)
     web = next(line for line in lines if "harbor-web" in line)
-    for cell in ("yes", API_HOST, "8", "32768 MB", "102400 MB"):
+    for cell in ("yes", "strict", API_HOST, "8", "32768 MB", "102400 MB"):
         assert cell in standard
     assert f"{API_HOST}, *.wikipedia.org" in web
     assert "yes" not in web
     assert "MB" not in web
-    assert NOT_VERIFIED not in result.stdout
 
 
-def test_table_marks_a_profile_whose_egress_is_not_verified(app: typer.Typer) -> None:
-    api = _Api(profiles=[STANDARD | {"egress_verified": False}])
-    result = _invoke(app, api, "--no-truncate", output_format="table")
+LONG_HOSTS = ["nemo-helix-api.nemo-helix.svc.cluster.local", "*.wikipedia.org"]
+
+
+@pytest.mark.parametrize("output_format", ["table", "csv", "markdown"])
+@pytest.mark.parametrize("mode", ["strict", "default_action", "off"])
+def test_the_default_rendering_shows_the_egress_check_however_long_the_hosts(
+    app: typer.Typer, output_format: str, mode: str
+) -> None:
+    """Without --no-truncate the hosts are clipped; the verification mode is a column of its own and isn't."""
+    api = _Api(profiles=[STANDARD | {"egress_allow": LONG_HOSTS, "egress_verification": mode}])
+    result = _invoke(app, api, output_format=output_format)
     assert result.exit_code == 0, result.output
-    assert f"{API_HOST} {NOT_VERIFIED}" in result.stdout
+    row = next(line for line in result.stdout.splitlines() if "harbor-standard" in line)
+    assert "*.wikipedia.org" not in row  # the precondition: this rendering clips the hosts
+    assert mode in row
 
 
 def test_csv_output_uses_the_table_columns(app: typer.Typer, api: _Api) -> None:
     result = _invoke(app, api, "-f", "csv")
     assert result.exit_code == 0, result.output
     header, standard, web = result.stdout.strip().splitlines()
-    assert header == "NAME,DEFAULT,NETWORK,MAX CPUS,MAX MEMORY,MAX STORAGE"
-    assert standard == f"harbor-standard,yes,{API_HOST},8,32768 MB,102400 MB"
-    assert web == f'harbor-web,,"{API_HOST}, *.wikipedia.org",-,-,-'
+    assert header == "NAME,DEFAULT,EGRESS CHECK,NETWORK,MAX CPUS,MAX MEMORY,MAX STORAGE"
+    assert standard == f"harbor-standard,yes,strict,{API_HOST},8,32768 MB,102400 MB"
+    assert web == f'harbor-web,,strict,"{API_HOST}, *.wikipedia.org",-,-,-'
 
 
 # --- Taskset runs off, and errors ---------------------------------------------------------------------------

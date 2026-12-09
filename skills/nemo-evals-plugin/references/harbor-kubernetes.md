@@ -11,9 +11,10 @@ commands with `uv run`.
   says Kubernetes runs aren't configured, stop and tell the user to ask their cluster admin.
 - Sandbox profile: omit `--sandbox-profile` for the deployment's default. `nemo evals sandbox-profiles list`
   shows each profile's name, configured network rules and resource ceilings; a task's own network policy can
-  narrow those rules further. `(not verified)` in NETWORK (`"egress_verified": false` in `-f json`) means
-  nothing enforces the profile's rules: tell the user before using it. An empty list means Kubernetes runs
-  aren't configured.
+  narrow those rules further. NETWORK is the rule for `public` tasks only: `no-network` and `allowlist`
+  tasks reach the agent channel, listed as `agent_channel` in `-f json`. EGRESS CHECK `off` means nothing
+  enforces the profile's rules, and `default_action` means a host-rule mismatch doesn't fail a trial: tell
+  the user before using such a profile. An empty list means Kubernetes runs aren't configured.
   Admins define profiles:
   https://docs.nvidia.com/nemo-helix/latest/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles
 

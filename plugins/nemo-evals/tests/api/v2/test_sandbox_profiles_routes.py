@@ -25,7 +25,7 @@ PUBLIC_FIELDS = {
     "is_default",
     "egress_allow",
     "agent_channel",
-    "egress_verified",
+    "egress_verification",
     "max_cpus",
     "max_memory_mb",
     "max_storage_mb",
@@ -40,6 +40,7 @@ def harbor(**overrides: object) -> HarborTaskJobsConfig:
             "harbor-web": {
                 "egress_allow": [API_HOST, "*.wikipedia.org"],
                 "agent_channel": [API_HOST],
+                "egress_verification": "default_action",
                 "agent_setup_egress": ["registry.npmjs.org"],
             },
             "harbor-standard": {
@@ -88,7 +89,7 @@ async def test_lists_every_profile_in_name_order_with_unset_ceilings_null():
                 "is_default": True,
                 "egress_allow": [API_HOST],
                 "agent_channel": [API_HOST],
-                "egress_verified": True,
+                "egress_verification": "strict",
                 "max_cpus": 8,
                 "max_memory_mb": 32768,
                 "max_storage_mb": 102400,
@@ -98,7 +99,7 @@ async def test_lists_every_profile_in_name_order_with_unset_ceilings_null():
                 "is_default": False,
                 "egress_allow": [API_HOST],
                 "agent_channel": [],
-                "egress_verified": False,
+                "egress_verification": "off",
                 "max_cpus": None,
                 "max_memory_mb": None,
                 "max_storage_mb": None,
@@ -108,7 +109,7 @@ async def test_lists_every_profile_in_name_order_with_unset_ceilings_null():
                 "is_default": False,
                 "egress_allow": [API_HOST, "*.wikipedia.org"],
                 "agent_channel": [API_HOST],
-                "egress_verified": True,
+                "egress_verification": "default_action",
                 "max_cpus": None,
                 "max_memory_mb": None,
                 # No max_storage_mb, so the enforced disk cap (max_disk_mb's default) is the ceiling.
@@ -179,14 +180,14 @@ async def test_operator_internals_never_reach_the_response():
     for profile in response.json()["data"]:
         assert profile.keys() == PUBLIC_FIELDS
     internals = ("registry.npmjs.org", "pypi.org", "agent_setup_egress", "connection", "request_timeout_s", "A100")
-    for internal in internals + ("egress_verification", "max_disk_mb", "enforce_disk_limit"):
+    for internal in internals + ("max_disk_mb", "enforce_disk_limit"):
         assert internal not in response.text
 
 
 def test_the_public_view_names_its_fields():
     """A key added to the operator's profile config doesn't become public by being added there."""
     assert set(SandboxProfile.model_fields) == PUBLIC_FIELDS
-    assert PUBLIC_FIELDS - {"name", "is_default", "egress_verified"} < set(HarborSandboxProfileConfig.model_fields)
+    assert PUBLIC_FIELDS - {"name", "is_default"} < set(HarborSandboxProfileConfig.model_fields)
 
 
 async def test_taskset_runs_off_returns_an_empty_list():

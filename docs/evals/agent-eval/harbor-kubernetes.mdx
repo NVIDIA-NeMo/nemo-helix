@@ -60,20 +60,25 @@ With platform auth on, a model-calling agent also needs [Scoped Access Keys](/do
 - **Sandbox profiles:** list the profiles the deployment offers, then pass a name as `--sandbox-profile`. Omit the flag to use the profile marked as default.
 
   ```bash
-  nemo evals sandbox-profiles list
+  nemo evals sandbox-profiles list --no-truncate
   ```
 
   ```console
-  NAME               DEFAULT  NETWORK                                                        MAX CPUS  MAX MEMORY  MAX STORAGE
-  harbor-standard    yes      nemo-helix-api.nemo-helix.svc.cluster.local                    8         32768 MB    102400 MB
-  harbor-web                  nemo-helix-api.nemo-helix.svc.cluster.local, *.wikipedia.org   -         -           131072 MB
+  NAME               DEFAULT  EGRESS CHECK  NETWORK                                                        MAX CPUS  MAX MEMORY  MAX STORAGE
+  harbor-standard    yes      strict        nemo-helix-api.nemo-helix.svc.cluster.local                    8         32768 MB    102400 MB
+  harbor-web                  strict        nemo-helix-api.nemo-helix.svc.cluster.local, *.wikipedia.org   -         -           131072 MB
   ```
 
-  - **NETWORK:** the profile's configured rule: the hosts a sandbox is allowed to reach, with everything else denied. In the example, the first host is the platform API, which hosts the Inference Gateway.
-    - `(not verified)` after the hosts means the deployment doesn't check the rule on its sandboxes. Nothing may enforce it, and a sandbox reaches whatever the cluster's network lets it. Use such a profile only for tasks and agents you trust.
+  - **NETWORK:** the profile's configured rule for tasks with `public` network access (Harbor's default): the hosts their sandbox is allowed to reach, with everything else denied. In the example, the first host is the platform API, which hosts the Inference Gateway. Without `--no-truncate` a long list is clipped.
+    - It isn't every host a sandbox can reach. A `no-network` task is allowed the profile's agent channel hosts and nothing else, even when NETWORK says `none`. An `allowlist` task is allowed its own hosts plus the agent channel.
+    - To see the agent channel, use `--output-format json` and read `agent_channel`. Check it when your tasks are `no-network` or `allowlist` and the agent calls a model.
+  - **EGRESS CHECK:** how the deployment checks those rules on each sandbox.
+    - `strict`: a trial fails if its sandbox's policy differs from the rules.
+    - `default_action`: a trial fails only if the policy doesn't deny by default. A difference in the host rules is logged, not failed.
+    - `off`: nothing is checked and nothing may enforce the rules. A sandbox reaches whatever the cluster's network lets it. Use such a profile only for tasks and agents you trust.
   - **MAX CPUS**, **MAX MEMORY:** the most a sandbox may ask for. `-` means no ceiling.
   - **MAX STORAGE:** the most a run may request with `--storage-mb`. See [Size sandboxes and limit concurrency](#size-sandboxes-and-limit-concurrency).
-  - `--output-format json` adds the agent channel hosts and `egress_verified`. In Python, use `Evaluator.sandbox_profiles.list()`.
+  - In Python, use `Evaluator.sandbox_profiles.list()`.
   - An empty list means taskset runs aren't enabled on the deployment. See the Note above.
 - **Network access:** `harbor-standard` lets the sandbox reach only the platform API.
   - The list shows each profile's rules. A task's own network policy can narrow them further, never widen them: a `no-network` task reaches none of a profile's hosts except the API. See [how they combine](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles#network).

@@ -10120,12 +10120,20 @@ nemo evals sandbox-profiles [OPTIONS] COMMAND [ARGS]...
 List the deployment's sandbox profiles: their network rules and resource ceilings.
 
 Pass a NAME to `nemo evals runs submit --sandbox-profile`; a run that names none gets the DEFAULT
-profile. NETWORK is the profile's configured rule for a task with public network access: the hosts
-its sandbox is allowed to reach, with everything else denied. A task's own network policy can
-narrow that further. (not verified) marks a profile whose rule isn't checked on its sandboxes:
-nothing may enforce it, and a sandbox reaches whatever the cluster's network lets it. MAX STORAGE
-is the most a run may request with `--storage-mb`. A ceiling shown as - is not set. The JSON and
-YAML outputs also carry the hosts of the agent channel.
+profile.
+
+NETWORK is the profile's configured rule for tasks with public network access: the hosts their
+sandbox is allowed to reach, with everything else denied. It is not every host a sandbox can
+reach: a no-network task is allowed the profile's agent channel hosts instead, and an allowlist
+task its own hosts plus the agent channel. The JSON and YAML outputs list the agent channel.
+A task's own network policy can narrow a profile's rules, never widen them.
+
+EGRESS CHECK is how those rules are checked on each sandbox. strict: a trial fails if its
+sandbox's policy differs. default_action: a trial fails only if the policy doesn't deny by
+default; differing host rules are only logged. off: nothing is checked and nothing may enforce
+the rules, so a sandbox reaches whatever the cluster's network lets it.
+
+MAX STORAGE is the most a run may request with `--storage-mb`. A ceiling shown as - is not set.
 
 **Usage:**
 

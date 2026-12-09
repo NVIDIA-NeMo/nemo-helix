@@ -7,7 +7,7 @@ A profile's public view is built field by field from the operator's ``HarborSand
 added to that config stays private until it is added here too.
 """
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from nemo_evals.config import HarborSandboxProfileConfig, HarborTaskJobsConfig
 from nemo_helix_plugin.schema import NullInSpec
@@ -29,7 +29,7 @@ class SandboxProfile(BaseModel):
         description=(
             "Configured egress rule: the hostnames, IPs or CIDRs the sandbox of a public or allowlist task is "
             "allowed to reach, with everything else denied. An allowlist task is allowed only those of its own "
-            "hosts that these cover. Whether the rule is checked on each sandbox is egress_verified."
+            "hosts that these cover. How far the rules are checked on each sandbox is egress_verification."
         )
     )
     agent_channel: list[str] = Field(
@@ -38,12 +38,14 @@ class SandboxProfile(BaseModel):
             "reach, so an agent in the sandbox can call its model. Empty leaves no-network tasks no host."
         )
     )
-    egress_verified: bool = Field(
+    egress_verification: Literal["strict", "default_action", "off"] = Field(
         description=(
-            "True when each sandbox's egress policy is read back after the sandbox is created, and the trial "
-            "fails if it doesn't match. False when the operator turned that check off, for a cluster whose "
-            "sandboxes can't enforce the policy: egress_allow and agent_channel are then not enforced, and a "
-            "sandbox reaches whatever the cluster's network lets it."
+            "How egress_allow and agent_channel are checked on each sandbox after it is created. strict: the "
+            "sandbox's egress policy is read back, and the trial fails if a host rule is missing, an "
+            "unexpected one is present, or the default isn't deny. default_action: only a default that "
+            "isn't deny fails the trial; a difference in the host rules is logged, not failed. off: nothing "
+            "is read back, for a cluster whose sandboxes can't enforce the policy; the hosts are then not "
+            "enforced, and a sandbox reaches whatever the cluster's network lets it."
         )
     )
     max_cpus: Annotated[int | None, NullInSpec()] = Field(
@@ -76,7 +78,7 @@ def public_profile(name: str, profile: HarborSandboxProfileConfig, *, is_default
         is_default=is_default,
         egress_allow=list(profile.egress_allow),
         agent_channel=list(profile.agent_channel),
-        egress_verified=profile.egress_verification != "off",
+        egress_verification=profile.egress_verification,
         max_cpus=profile.max_cpus,
         max_memory_mb=profile.max_memory_mb,
         max_storage_mb=min(storage_ceilings, default=None),
