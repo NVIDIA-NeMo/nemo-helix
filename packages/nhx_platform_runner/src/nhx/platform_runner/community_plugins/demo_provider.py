@@ -19,11 +19,17 @@ from urllib.parse import urlsplit
 import yaml
 
 
-def create_server(port: int = 8099, *, live_tavily: bool = False) -> ThreadingHTTPServer:
+def create_server(
+    port: int = 8099, *, live_tavily: bool = False, bundle_dir: Path | None = None
+) -> ThreadingHTTPServer:
     # Optional example UI is available only from a source checkout. The demo
     # never builds or executes third-party code in the platform process.
-    root = next((p for p in Path(__file__).resolve().parents if (p / "plugins/example-plugin").is_dir()), None)
-    bundle_dir = root / "plugins/example-plugin/src/nemo_example_plugin/web/dist" if root is not None else None
+    if bundle_dir is None:
+        root = next((p for p in Path(__file__).resolve().parents if (p / "plugins/example-plugin").is_dir()), None)
+        if root is not None:
+            bundle_dir = root / "plugins/example-plugin/src/nemo_example_plugin/web/dist"
+    if bundle_dir is not None and not all((bundle_dir / f).is_file() for f in ("index.js", "plugin.manifest.json")):
+        bundle_dir = None
 
     class Handler(BaseHTTPRequestHandler):
         server: ThreadingHTTPServer
