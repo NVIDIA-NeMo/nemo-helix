@@ -854,21 +854,43 @@ def _trajectory_has_step_cost_metrics(trajectory: AtifTrajectory) -> bool:
 
 
 def _trajectory_input(trajectory: AtifTrajectory) -> str | None:
-    """Return the first user message from a trajectory."""
+    """Return the first user message, falling back to the first delegated subagent's input."""
     for step in trajectory.steps:
         if step.source == "user":
             return _string_or_json(step.message)
+    for step in trajectory.steps:
+        for subagent in _delegated_subagents(trajectory, step):
+            if (subagent_input := _trajectory_input(subagent)) is not None:
+                return subagent_input
     return None
 
 
 def _trajectory_output(trajectory: AtifTrajectory) -> str | None:
-    """Return the last agent response from a trajectory, when available."""
+    """Return the last agent response, following a final delegation into its subagent's response."""
     for step in reversed(trajectory.steps):
         if isinstance(step, AtifStepAgent):
             if step.message != "":
                 return _string_or_json(step.message)
+            for subagent in reversed(_delegated_subagents(trajectory, step)):
+                if (subagent_output := _trajectory_output(subagent)) is not None:
+                    return subagent_output
             return _step_output(step)
     return None
+
+
+def _delegated_subagents(trajectory: AtifTrajectory, step: AtifStep) -> list[AtifTrajectory]:
+    """Return the embedded subagent trajectories a step's observation delegated to, in order."""
+    embedded = {
+        subagent.trajectory_id: subagent
+        for subagent in trajectory.subagent_trajectories or []
+        if subagent.trajectory_id is not None
+    }
+    return [
+        embedded[ref.trajectory_id]
+        for _, result in _observation_results_with_subagents(step)
+        for ref in result.subagent_trajectory_ref or []
+        if ref.trajectory_id in embedded
+    ]
 
 
 def _step_tool_calls(step: AtifStep) -> list[AtifToolCall]:

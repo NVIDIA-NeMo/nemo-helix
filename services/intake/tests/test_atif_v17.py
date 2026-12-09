@@ -340,6 +340,70 @@ def test_atif_v17_timestamp_free_subagent_starts_at_delegating_step() -> None:
     assert worker_step.start_time == delegation.start_time
 
 
+INGESTED_AT = datetime(2026, 5, 18, tzinfo=timezone.utc)
+
+
+def _orchestrator_trajectory(final_message: str) -> AtifTrajectory:
+    return AtifTrajectory.model_validate(
+        {
+            "schema_version": "ATIF-v1.7",
+            "session_id": "orchestrated-run",
+            "trajectory_id": "orchestrator",
+            "agent": {"name": "teams-top", "version": "1.0"},
+            "steps": [
+                {
+                    "step_id": 1,
+                    "source": "agent",
+                    "message": final_message,
+                    "tool_calls": [
+                        {
+                            "tool_call_id": "subagent:worker",
+                            "function_name": "DeepAgent",
+                            "arguments": {"payload": {"messages": [{"role": "user", "content": "dry run please"}]}},
+                        }
+                    ],
+                    "observation": {
+                        "results": [
+                            {
+                                "source_call_id": "subagent:worker",
+                                "subagent_trajectory_ref": [{"trajectory_id": "worker"}],
+                            }
+                        ]
+                    },
+                }
+            ],
+            "subagent_trajectories": [
+                {
+                    "schema_version": "ATIF-v1.7",
+                    "trajectory_id": "worker",
+                    "agent": {"name": "teams-top", "version": "1.0"},
+                    "steps": [
+                        {"step_id": 1, "source": "user", "message": "dry run please"},
+                        {"step_id": 2, "source": "agent", "message": "Preview only, not posted."},
+                    ],
+                }
+            ],
+        }
+    )
+
+
+def test_atif_mapping_root_io_falls_back_to_delegated_subagent() -> None:
+    spans = trajectory_to_spans(workspace="default", trajectory=_orchestrator_trajectory(""), ingested_at=INGESTED_AT)
+    root = next(span for span in spans if not span.external_parent_span_id)
+
+    assert root.input == "dry run please"
+    assert root.output == "Preview only, not posted."
+
+
+def test_atif_mapping_root_output_prefers_its_own_final_message() -> None:
+    spans = trajectory_to_spans(
+        workspace="default", trajectory=_orchestrator_trajectory("Done."), ingested_at=INGESTED_AT
+    )
+    root = next(span for span in spans if not span.external_parent_span_id)
+
+    assert root.output == "Done."
+
+
 def test_atif_v17_sibling_subagents_can_share_a_session_without_span_id_collisions() -> None:
     trajectory = AtifTrajectory.model_validate(
         {
