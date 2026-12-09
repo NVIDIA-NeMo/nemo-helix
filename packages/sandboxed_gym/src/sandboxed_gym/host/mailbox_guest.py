@@ -127,16 +127,26 @@ def _alive(pid: int) -> bool:
 
 
 def _log_tail(state: str) -> list[str]:
-    """The last lines of the Gym host's output."""
+    """The last lines of the Gym host's output, with the job's secrets masked as the runtime masks its own."""
     try:
         with open(os.path.join(state, "host.log"), "rb") as handle:
             # Only the end of the file: the log can be large.
             handle.seek(0, os.SEEK_END)
             handle.seek(max(0, handle.tell() - 64 * 1024))
-            lines = handle.read().decode("utf-8", errors="replace").splitlines()
+            text = handle.read().decode("utf-8", errors="replace")
     except OSError:
         return []
-    return lines[-_LOG_TAIL_LINES:]
+
+    try:
+        with open(os.path.join(state, "host.mask")) as handle:
+            secrets = [str(value) for value in json.load(handle)]
+    except (OSError, ValueError):
+        # Without the list nothing can be masked, so return nothing rather than risk a secret.
+        return ["(the host's output is withheld: its secrets list couldn't be read)"]
+    # Longest first, so a secret that contains another is masked whole.
+    for secret in sorted(secrets, key=len, reverse=True):
+        text = text.replace(secret, "***")
+    return text.splitlines()[-_LOG_TAIL_LINES:]
 
 
 def _host_status(state: str, with_log: bool) -> dict:
@@ -152,14 +162,21 @@ def _host_status(state: str, with_log: bool) -> dict:
 # --- start ---------------------------------------------------------------------------------------------------
 
 
-def _host_env(env_file: str, port: str) -> dict[str, str]:
-    """The Gym host's environment: this process's, plus the job's from ``env_file``, which is then deleted."""
+def _host_env(state: str, env_file: str, port: str) -> dict[str, str]:
+    """The Gym host's environment: this process's, plus the job's from ``env_file``, which is then deleted.
+
+    ``env_file`` is ``{"env": {...}, "mask": [...]}``. ``mask`` lists the secret values among the job's, which
+    are saved privately in ``state`` so that ``_log_tail`` can mask them: the host's raw output may print them,
+    and the tail leaves the sandbox in command output and error messages. The host's own environment holds the
+    same values, readable by the same user, so keeping them here exposes nothing new.
+    """
     with open(env_file) as handle:
-        extra = json.load(handle)
+        payload = json.load(handle)
     _remove(env_file)
+    _write_atomic(os.path.join(state, "host.mask"), json.dumps([str(value) for value in payload["mask"]]).encode())
 
     env = dict(os.environ)
-    env.update({str(key): str(value) for key, value in extra.items()})
+    env.update({str(key): str(value) for key, value in payload["env"].items()})
     env["NHX_RUNTIME_HTTP_PORT"] = port
     return env
 
@@ -167,7 +184,7 @@ def _host_env(env_file: str, port: str) -> dict[str, str]:
 def start(state: str, env_file: str, cwd: str, port: str, argv: list[str]) -> int:
     """Launch the Gym host in the background, and record its process id."""
     _ensure_dirs(state)
-    env = _host_env(env_file, port)
+    env = _host_env(state, env_file, port)
     for directory in (cwd, env.get("HOME"), env.get("TMPDIR")):
         if directory:
             os.makedirs(directory, exist_ok=True)
@@ -222,9 +239,14 @@ def _submit(state: str, item: dict, port: int) -> None:
 
 
 def _acknowledge(state: str, request_id: str) -> None:
-    """Delete a request's files once the job has its response."""
+    """Delete a request's files once the job has its response.
+
+    Best effort: a file that can't be deleted mustn't fail the exchange, which still has other requests'
+    results to return. It goes with the sandbox.
+    """
     for path in _paths(state, request_id).values():
-        _remove(path)
+        with contextlib.suppress(OSError):
+            _remove(path)
 
 
 def _read_response(state: str, request_id: str, inline_room: int) -> dict | None:
@@ -349,6 +371,12 @@ def forward(state: str, request_id: str, port: str) -> int:
     try:
         os.close(os.open(paths["taken"], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
     except FileExistsError:
+        return 0
+    except OSError as exc:
+        # Such as a full disk. The exchange that started this process has already returned, so only a
+        # response can tell the job; otherwise it would wait for this request until the host exits.
+        error = {"error": "failed", "detail": f"couldn't claim the request: {exc}"}
+        _write_atomic(paths["response"], json.dumps(error).encode())
         return 0
 
     try:

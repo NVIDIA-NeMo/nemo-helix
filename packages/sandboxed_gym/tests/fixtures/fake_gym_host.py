@@ -6,7 +6,7 @@
 ``GET`` answers ready. ``POST`` echoes the examples it was sent, along with what the host can see of its
 environment, so tests can check what reached it. Behavior is set with environment variables:
 
-- ``FAKE_HOST_MODE=crash``: print a line and exit at once, as a host whose bootstrap fails.
+- ``FAKE_HOST_MODE=crash``: print a line with ``FAKE_SECRET`` and exit at once, as a host whose bootstrap fails.
 - ``FAKE_STARTUP_S``: seconds to wait before listening, as the real host does while it sets up Gym.
 - ``FAKE_PADDING``: extra response bytes, to test large responses.
 """
@@ -19,7 +19,8 @@ import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 if os.environ.get("FAKE_HOST_MODE") == "crash":
-    print("fake host: bootstrap exploded", flush=True)
+    # Prints its secret, as a real host's traceback or config dump might, so tests can check it's masked.
+    print(f"fake host: bootstrap exploded with key {os.environ.get('FAKE_SECRET', '')}", flush=True)
     sys.exit(3)
 
 time.sleep(float(os.environ.get("FAKE_STARTUP_S", "1.0")))

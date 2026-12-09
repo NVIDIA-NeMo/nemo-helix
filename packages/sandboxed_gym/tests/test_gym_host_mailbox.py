@@ -37,6 +37,8 @@ from sandboxed_gym.host.mailbox import GUEST_SOURCE, HostExited, LoopbackShim, S
 from sandboxed_gym.orchestrator import _proxy_reported_error, _sandbox_reported_error
 
 FAKE_HOST = Path(__file__).parent / "fixtures" / "fake_gym_host.py"
+#: A synthetic secret in the fake host's environment, which the guest must mask.
+SECRET = "not-a-real-key-0123456789"
 
 
 class FlakyBackend(LocalProcessBackend):
@@ -45,6 +47,8 @@ class FlakyBackend(LocalProcessBackend):
     def __init__(self, base_dir: Path) -> None:
         super().__init__(base_dir=base_dir)
         self.requests: list[ExecRequest] = []
+        #: Every command's output, as the backend's service would see it.
+        self.outputs: list[str] = []
         self.running = 0
         self.most_running = 0
         #: The error a round fails with, if any.
@@ -63,6 +67,7 @@ class FlakyBackend(LocalProcessBackend):
                 raise failure
 
             result = await super().exec(ref, request)
+            self.outputs.append(result.stdout + result.stderr)
             if failure is not None:
                 raise failure
             return result
@@ -109,7 +114,7 @@ async def _running_host(backend: FlakyBackend, tmp_path: Path, **env: str) -> As
     state = tmp_path / "state"
     state.mkdir()
     env_file = state / "host-env.json"
-    env_file.write_text(json.dumps({"FAKE_SECRET": "not-a-real-key", **env}))
+    env_file.write_text(json.dumps({"env": {"FAKE_SECRET": SECRET, **env}, "mask": [SECRET]}))
     port = _free_port()
 
     start = [sys.executable, "-I", str(GUEST_SOURCE), "start", str(state), str(env_file), str(tmp_path), str(port)]
@@ -168,7 +173,7 @@ async def test_carries_a_rollout_to_the_host_and_back(backend: FlakyBackend, tmp
     assert reply["job_id"] == "job-1"
     # Read once and deleted, so the job's secrets don't stay on the sandbox's disk.
     assert not (host.state / "host-env.json").exists()
-    assert not any("not-a-real-key" in request.command for request in backend.requests)
+    assert not any(SECRET in request.command for request in backend.requests)
 
 
 async def test_reads_a_large_response_as_a_file(backend: FlakyBackend, tmp_path: Path) -> None:
@@ -262,7 +267,10 @@ async def test_a_host_that_exited_is_an_environment_failure(backend: FlakyBacken
 
     assert status == 502
     reported = _sandbox_reported_error(body)
-    assert reported is not None and "host_exited" in reported and "bootstrap exploded" in reported
+    assert reported is not None and "host_exited" in reported and "bootstrap exploded with key ***" in reported
+    # The host printed its secret; it never leaves the sandbox, neither in the error nor in any command's output.
+    assert SECRET not in body
+    assert not any(SECRET in output for output in backend.outputs)
 
 
 class ScriptedBackend(LocalProcessBackend):
@@ -471,6 +479,23 @@ def test_a_forward_that_cant_read_its_request_answers_with_an_error(tmp_path: Pa
     assert response["error"] == "failed" and "couldn't read the saved request" in response["detail"]
 
 
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root ignores directory permissions")
+def test_a_forward_that_cant_claim_its_request_answers_with_an_error(tmp_path: Path) -> None:
+    """The exchange that started it has returned, so without a response the job would wait for the request."""
+    state = str(tmp_path / "state")
+    mailbox_guest._ensure_dirs(state)
+    requests = Path(state) / "requests"
+    requests.chmod(0o500)  # The claim can't be created, as on a full disk.
+    try:
+        assert mailbox_guest.forward(state, "r1", str(_free_port())) == 0
+    finally:
+        requests.chmod(0o700)
+
+    response = mailbox_guest._read_response(state, "r1", inline_room=1024)
+    assert response is not None
+    assert response["error"] == "failed" and "couldn't claim the request" in response["detail"]
+
+
 def _wait_for_file(path: Path) -> Path:
     """Wait for a detached process to write ``path``."""
     for _ in range(100):
@@ -523,7 +548,7 @@ def test_stop_kills_a_child_that_outlives_the_host(tmp_path: Path, monkeypatch: 
     """The host exits on SIGTERM, but a child that ignores it is still in the host's group and must be killed."""
     state = tmp_path / "state"
     env_file = tmp_path / "env.json"
-    env_file.write_text("{}")
+    env_file.write_text(json.dumps({"env": {}, "mask": []}))
     child_pid_file = tmp_path / "child.pid"
     script = f"(trap '' TERM; exec sleep 60) & echo $! > {shlex.quote(str(child_pid_file))}; wait"
     start = [sys.executable, "-I", str(GUEST_SOURCE), "start", str(state), str(env_file), str(tmp_path), "1"]
@@ -563,11 +588,8 @@ def test_a_request_sent_twice_reaches_the_host_once(tmp_path: Path) -> None:
             check=True,
         )
 
-    assert [path.name for path in (state / "requests").glob("*.taken")] == [f"{request_id}.taken"]
+    # The detached forward claims the request, so wait for its answer before looking for the claim.
     # Nothing listens on the port, so the one forward reports it as refused.
-    response = state / "responses" / f"{request_id}.json"
-    for _ in range(100):
-        if response.exists():
-            break
-        time.sleep(0.05)
+    response = _wait_for_file(state / "responses" / f"{request_id}.json")
     assert json.loads(response.read_text())["error"] == "refused"
+    assert [path.name for path in (state / "requests").glob("*.taken")] == [f"{request_id}.taken"]
