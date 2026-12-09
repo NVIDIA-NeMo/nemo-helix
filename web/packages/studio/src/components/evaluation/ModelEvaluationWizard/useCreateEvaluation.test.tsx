@@ -388,6 +388,47 @@ describe('model evaluation experiment publishing', () => {
     expect(captured.deleted).toEqual([captured.evaluation?.name]);
   });
 
+  it('removes an evaluation Intake stored even though the create request failed', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const captured = stubBackend();
+    server.use(
+      http.post('*/apis/intake/v2/workspaces/:workspace/evaluations', async ({ request }) => {
+        // Stored, but the response is an error (e.g. its follow-up lookup failed).
+        captured.evaluation = (await request.json()) as Captured['evaluation'];
+        return HttpResponse.json({ detail: 'lookup failed' }, { status: 500 });
+      })
+    );
+    renderSubmit('model-sweep');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Run Evaluation' }));
+
+    expect(
+      await screen.findByText(/Could not add the run to experiment "model-sweep"/)
+    ).toBeVisible();
+    // The name was chosen before the request, so the cleanup can remove what was stored.
+    expect(captured.job).toBeUndefined();
+    expect(captured.deleted).toEqual([captured.evaluation?.name]);
+  });
+
+  it('does not remove an existing evaluation when the create request conflicts', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const captured = stubBackend();
+    server.use(
+      http.post('*/apis/intake/v2/workspaces/:workspace/evaluations', () =>
+        HttpResponse.json({ detail: 'already exists' }, { status: 409 })
+      )
+    );
+    renderSubmit('model-sweep');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Run Evaluation' }));
+
+    expect(
+      await screen.findByText(/Could not add the run to experiment "model-sweep"/)
+    ).toBeVisible();
+    expect(captured.job).toBeUndefined();
+    expect(captured.deleted).toEqual([]);
+  });
+
   it('keeps the evaluation when the job request fails in a way that may have created the job', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const captured = stubBackend({ jobStatus: 503 });

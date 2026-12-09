@@ -1,7 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { getErrorMessage, isConflictError } from '@nemo/common/src/api/common/utils';
+import {
+  getErrorMessage,
+  isConflictError,
+  isNotFoundError,
+} from '@nemo/common/src/api/common/utils';
 import { useModelEntity } from '@nemo/common/src/api/models/useModelEntity';
 import { parseFilesetLocation } from '@nemo/common/src/components/DatasetFileSelect/parseFilesetLocation';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
@@ -139,16 +143,31 @@ export function useCreateEvaluation(selectedModel: string = '') {
   const createRunEvaluationIn = async (
     experimentName: string,
     fileset: string,
-    dataset: string | null
+    dataset: string | null,
+    claim: (name: string | undefined) => void
   ): Promise<string> => {
     try {
       const experiment = await getExperiment(workspace, experimentName);
-      return await createRunEvaluation(workspace, {
-        experimentIds: [experiment.id],
-        nameStem: experiment.name,
-        filesetName: fileset,
-        datasetName: evaluationDatasetName(dataset, workspace, fileset),
-      });
+      // Chosen here rather than inside `createRunEvaluation`, and handed to `claim` before the
+      // request goes out: Intake can store the Evaluation and still fail the response, and the
+      // caller can only remove an Evaluation whose name it already knows.
+      const name = buildEvalJobName(experiment.name);
+      claim(name);
+      try {
+        return await createRunEvaluation(workspace, {
+          experimentIds: [experiment.id],
+          name,
+          nameStem: experiment.name,
+          filesetName: fileset,
+          datasetName: evaluationDatasetName(dataset, workspace, fileset),
+        });
+      } catch (createError) {
+        // A conflict means an Evaluation of that name already existed, so it is not ours to remove.
+        if (isConflictError(createError)) {
+          claim(undefined);
+        }
+        throw createError;
+      }
     } catch (error) {
       throw new Error(
         `Could not add the run to experiment "${experimentName}": ${getErrorMessage(error as Error, 'request failed')}`,
@@ -197,7 +216,9 @@ export function useCreateEvaluation(selectedModel: string = '') {
       // would otherwise hit a 409 on the fileset). Any later failure removes the Evaluation again.
       // The experiment is optional: with none chosen the run publishes nowhere, as it always has.
       if (values.experiment) {
-        evaluationName = await createRunEvaluationIn(values.experiment, fileset, values.dataset);
+        await createRunEvaluationIn(values.experiment, fileset, values.dataset, (name) => {
+          evaluationName = name;
+        });
       }
 
       if (!reusing) {
@@ -261,12 +282,15 @@ export function useCreateEvaluation(selectedModel: string = '') {
       // publication. Then the Evaluation stays; an empty one is the lesser harm.
       const jobMayExist = jobRequested && !wasRejectedByServer(error);
       if (evaluationName && !jobMayExist) {
-        await deleteEvaluation(workspace, evaluationName).catch((cleanupError: unknown) =>
-          logger.warn(
-            `ModelEvaluationWizard: could not remove evaluation "${evaluationName}"`,
-            cleanupError
-          )
-        );
+        await deleteEvaluation(workspace, evaluationName).catch((cleanupError: unknown) => {
+          // Not found: the create request failed before Intake stored anything, so there is nothing to remove.
+          if (!isNotFoundError(cleanupError)) {
+            logger.warn(
+              `ModelEvaluationWizard: could not remove evaluation "${evaluationName}"`,
+              cleanupError
+            );
+          }
+        });
       }
       if (!reusing && isConflictError(error)) {
         onNameConflict?.(fileset);
