@@ -138,10 +138,13 @@ When `sandbox_egress_allow` is empty and the job runs a `wheels-v1` environment 
 `sandbox-backend` provider, Evaluator starts the host in offline mode: `uv` never consults an index and the Hugging Face libraries read only
 from the cache the package vendored. A dependency or dataset the package forgot then fails with a
 named error at startup instead of a blocked connection later. Any entry in `sandbox_egress_allow`,
-or for a `docker: true` job in the Docker profile's `egress_allow`, leaves the host online. The run records the decision as `environment_offline` in its runner
+or for a `docker: true` job in the Docker profile's `egress_allow`, turns offline mode off, and that only lets
+the Hugging Face libraries download. A `wheels-v1` environment's packages stay offline either way: its wheels
+install from the package's own `wheels/` directory with no index, and `uv` stays offline for its servers unless
+`allow_internet` is on. The run records the decision as `environment_offline` in its runner
 provenance. The `sandbox-backend` provider follows the same rule, even with `platform_egress: true`, where
-the allowlist doesn't otherwise apply: an empty list runs a `wheels-v1` host offline, and any entry keeps it
-online.
+the allowlist doesn't otherwise apply: an empty list runs a `wheels-v1` host offline, and any entry turns offline
+mode off.
 
 Submitters cannot extend these lists from `GymRunnerTarget`. This prevents an environment from
 widening its own network access.
@@ -414,8 +417,11 @@ platformConfig:
     sandbox_job_mount_root: /workspace/job
 ```
 
-This provider doesn't need a PVC. The job copies its staged environment into the sandbox from the job's own
-storage, and reaches the host through commands and files rather than a network port. It doesn't yet
+This provider doesn't need `sandbox_job_storage_pvc_claim`, the claim other providers mount into the Gym host:
+the job copies its staged environment into the sandbox from the job's own storage instead. The execution
+profile still needs its persistent job storage, because the job's steps stage the environment there, and Jobs
+refuses a Kubernetes or Volcano profile without it. The job reaches the host through commands and files rather
+than a network port. It doesn't yet
 support nested episode sandboxes or agent bundles.
 
 With `platform_egress: true`, the sandbox service's own network rules decide what the host can reach.

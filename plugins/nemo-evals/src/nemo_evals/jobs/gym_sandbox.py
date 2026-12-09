@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import importlib.util
 import math
 import os
 import posixpath
@@ -178,6 +179,11 @@ def require_sandbox_available(config: EvaluatorConfig, target: GymRunnerTarget |
         )
     if config.sandbox_host_provider not in _PROVIDERS_WITHOUT_PVC and not config.sandbox_job_storage_pvc_claim:
         raise SandboxUnavailableError("sandboxed Gym execution needs sandbox_job_storage_pvc_claim configured")
+    if config.sandbox_host_provider == SANDBOX_BACKEND_PROVIDER and not _sandbox_backend_provider_installed():
+        raise SandboxUnavailableError(
+            "`sandbox_host_provider: sandbox-backend` needs a nemo-sandboxed-gym release that includes that "
+            "provider, and the installed one doesn't; upgrade nemo-sandboxed-gym"
+        )
     if _uses_platform_egress(config):
         # The sandbox service's own network rules decide what the host reaches, and the allowlist isn't applied,
         # so requiring one would only demand a setting with no effect.
@@ -191,6 +197,16 @@ def require_sandbox_available(config: EvaluatorConfig, target: GymRunnerTarget |
             "`sandbox_egress_allow`; a sandboxed host denies all egress except the episode broker, "
             "so an environment would have no route to a model."
         )
+
+
+def _sandbox_backend_provider_installed() -> bool:
+    """Whether the installed nemo-sandboxed-gym has the sandbox-backend host provider.
+
+    The Helix wheel installs nemo-sandboxed-gym from PyPI on its own release line, and releases before the
+    provider don't have it. A subprocess job on such an install would only fail once it started, naming an
+    unknown provider; the job image installs the package from source, so it always has it.
+    """
+    return importlib.util.find_spec("sandboxed_gym.host.sandbox_backend") is not None
 
 
 def _uses_platform_egress(config: EvaluatorConfig) -> bool:

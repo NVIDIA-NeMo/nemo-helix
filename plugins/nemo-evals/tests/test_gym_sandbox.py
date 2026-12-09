@@ -604,6 +604,24 @@ def test_a_sandbox_backend_host_skips_the_pvc_identity_check() -> None:
     )
 
 
+def test_a_sandbox_backend_host_is_refused_where_the_provider_isnt_installed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Helix wheel can install a nemo-sandboxed-gym release from before the provider; refuse at submission."""
+    from nemo_evals.jobs import gym_sandbox
+
+    config = capable_config(
+        sandbox_host_provider="sandbox-backend",
+        sandbox_host_provider_options={"backend": "managed", "platform_egress": True},
+        sandbox_job_storage_pvc_claim=None,
+    )
+    gym_sandbox.require_sandbox_available(config)
+
+    monkeypatch.setattr(gym_sandbox, "_sandbox_backend_provider_installed", lambda: False)
+    with pytest.raises(SandboxUnavailableError, match="upgrade nemo-sandboxed-gym"):
+        gym_sandbox.require_sandbox_available(config)
+
+
 def sandbox_backend_host(
     plan: SandboxPlan, gym_target: GymRunnerTarget, persistent_storage_path: Path | None
 ) -> tuple[Any, Any]:
