@@ -9,8 +9,6 @@ import { UI_THEME } from '@studio/util/localStorage';
 import { reloadOnStaleChunk } from '@studio/util/staleBuild';
 import ReactDOM from 'react-dom/client';
 
-window.addEventListener('vite:preloadError', reloadOnStaleChunk);
-
 // OpenTelemetry patches fetch/XHR globally, so this must settle before React
 // renders and issues the first requests.
 const telemetryReady = import('@studio/telemetry/telemetry').catch((error: unknown) => {
@@ -41,6 +39,7 @@ function waitForThemeStylesheet(): Promise<void> {
 const rootElement = document.getElementById('app')!;
 if (!rootElement.innerHTML) {
   Promise.all([waitForThemeStylesheet(), telemetryReady]).then(() => {
+    window.addEventListener('vite:preloadError', reloadOnStaleChunk);
     rootElement.removeAttribute('aria-busy');
     const root = ReactDOM.createRoot(rootElement);
     root.render(<App />);
