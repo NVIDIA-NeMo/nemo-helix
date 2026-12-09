@@ -53,7 +53,9 @@ async def check_models(
     async with httpx.AsyncClient(timeout=timeout_seconds, transport=transport) as client:
 
         async def check(provider_name: str, model: str, provider: DDModelProvider) -> None:
-            failure = await _probe(client, model, provider, timeout_seconds)
+            failure = _no_response(timeout_seconds)
+            with anyio.move_on_after(timeout_seconds):
+                failure = await _probe(client, model, provider, timeout_seconds)
             if failure is None:
                 return
             issue = ModelIssue(model=model, provider=provider_name, reason=failure.reason)
@@ -69,6 +71,10 @@ async def check_models(
     result.unreachable.sort(key=_issue_order)
     result.warnings.sort(key=_issue_order)
     return result
+
+
+def _no_response(timeout_seconds: float) -> _ProbeFailure:
+    return _ProbeFailure(reason=f"no response within {timeout_seconds:g} seconds", fatal=False)
 
 
 def _issue_order(issue: ModelIssue) -> tuple[str, str]:
@@ -88,7 +94,7 @@ async def _probe(
             json={"model": model, "messages": [{"role": "user", "content": "ping"}], "max_tokens": 1},
         )
     except httpx.TimeoutException:
-        return _ProbeFailure(reason=f"no response within {timeout_seconds:g} seconds", fatal=False)
+        return _no_response(timeout_seconds)
     except httpx.TransportError:
         return _ProbeFailure(reason="the connection failed", fatal=True)
     if response.status_code in _PROVIDER_DOWN_STATUSES:

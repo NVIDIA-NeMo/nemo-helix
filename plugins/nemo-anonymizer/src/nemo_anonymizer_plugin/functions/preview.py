@@ -153,6 +153,7 @@ class PreviewFunction(NemoFunction[PreviewSpec]):
         model_configs = _with_preview_timeout(require_model_configs_for_execution(spec.model_configs))
 
         anon_ctx = create_anonymizer_context(async_sdk, ctx.workspace)
+        anon_ctx.validate_input_reference(spec.data)
         dd_providers = await anon_ctx.make_model_providers(model_configs)
         model_configs_yaml = build_model_configs_yaml(
             model_configs=model_configs,

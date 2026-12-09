@@ -324,6 +324,19 @@ async def _collect(spec: PreviewSpec) -> list[BaseModel]:
 
 
 @pytest.mark.asyncio
+async def test_preview_function_rejects_local_input_before_streaming(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_preview_dependencies(monkeypatch, providers=[DDModelProvider(name="provider", endpoint="http://gateway/v1")])
+    monkeypatch.setattr(preview_module, "check_models", AsyncMock(return_value=ModelCheckResult()))
+    spec = _preview_spec()
+    spec = spec.model_copy(update={"data": spec.data.model_copy(update={"source": "data.csv"})})
+
+    with pytest.raises(AnonymizerInvalidConfigError, match="is a local path"):
+        await _collect(spec)
+
+
+@pytest.mark.asyncio
 async def test_preview_function_fails_fast_when_model_provider_is_unreachable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

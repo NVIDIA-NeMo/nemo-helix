@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 
+import anyio
 import data_designer.config as dd
 import httpx
 import pytest
@@ -139,4 +140,22 @@ async def test_rate_limit_is_a_warning_not_unreachable() -> None:
     assert result.unreachable == []
     assert result.warnings == [
         ModelIssue(model="busy/model", provider="nvidia-build", reason="it is rate limiting requests (HTTP 429)")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_probe_that_never_finishes_is_cut_off_at_the_deadline() -> None:
+    class StallingTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            await anyio.sleep(60)
+            return httpx.Response(200)
+
+    with anyio.fail_after(5):
+        result = await check_models(
+            _configs("stalled/model"), [PROVIDER], timeout_seconds=0.05, transport=StallingTransport()
+        )
+
+    assert result.unreachable == []
+    assert result.warnings == [
+        ModelIssue(model="stalled/model", provider="nvidia-build", reason="no response within 0.05 seconds")
     ]
