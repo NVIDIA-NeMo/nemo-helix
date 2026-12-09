@@ -263,15 +263,6 @@ class FakeEntityStore(EntityClient):
 
 
 @pytest.fixture
-def workspace_ids() -> dict[str, str]:
-    """Workspace name -> the ID the platform has for it now; a name not here answers ``id-<name>``.
-
-    A test that deletes a workspace and creates another under its name changes the entry.
-    """
-    return {}
-
-
-@pytest.fixture
 def entity_store() -> FakeEntityStore:
     """A fresh in-memory entity store.
 

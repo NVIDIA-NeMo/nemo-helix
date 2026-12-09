@@ -255,9 +255,8 @@ class TasksetRunControllerEntity(EntityBase):
         default_factory=dict,
         description=(
             "Open runs whose stored progress snapshot the controller has not been able to bring up to date, by "
-            "workspace ID then run name, each with the start of the first cycle that left it behind, recorded "
-            "or not. By ID, not name: a workspace created under a deleted one's name never sees that one's "
-            "runs. The longest behind first, up to a fixed number; empty when none is behind. A run with no "
+            "workspace then run name, each with the start of the first cycle that left it behind, recorded "
+            "or not. The longest behind first, up to a fixed number; empty when none is behind. A run with no "
             "stored snapshot is never here: it reads as unavailable, not stale."
         ),
     )
@@ -266,13 +265,6 @@ class TasksetRunControllerEntity(EntityBase):
         description=(
             "Set when more runs are behind than ``behind`` names: since when the earliest of the unnamed ones "
             "has been. None when every run that is behind is named."
-        ),
-    )
-    behind_workspaces: dict[str, str] = Field(
-        default_factory=dict,
-        description=(
-            "The name each workspace ID in ``behind`` had when it was read. A new controller process uses it to "
-            "find the named runs again, so one it can't list at once is not dropped. Never returned to readers."
         ),
     )
 
