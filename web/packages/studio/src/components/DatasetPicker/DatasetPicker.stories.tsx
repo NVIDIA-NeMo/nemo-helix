@@ -13,7 +13,7 @@ import { ToastProvider } from '@nemo/common/src/providers/toast/ToastProvider';
 import type { FilesetFileOutput, FilesetOutput } from '@nemo/sdk/generated/platform/schema';
 import { Panel, Text } from '@nvidia/foundations-react-core';
 import type { Meta, StoryObj } from '@storybook/react';
-import { CreateDatasetPanel } from '@studio/components/CreateDatasetPanel';
+import { CreateFilesetPanel } from '@studio/components/CreateFilesetPanel';
 import { DatasetPicker } from '@studio/components/DatasetPicker';
 import { http, HttpResponse } from 'msw';
 import { type ReactElement, useState } from 'react';
@@ -123,7 +123,7 @@ function FileHarness(): ReactElement {
           onChange={setValue}
           onRequestNew={() => setPanelOpen(true)}
         />
-        <CreateDatasetPanel
+        <CreateFilesetPanel
           open={panelOpen}
           workspace="default"
           onClose={() => setPanelOpen(false)}

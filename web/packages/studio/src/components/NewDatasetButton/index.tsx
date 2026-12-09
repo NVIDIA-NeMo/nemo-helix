@@ -12,7 +12,7 @@
 
 import type { ButtonProps } from '@nvidia/foundations-react-core';
 import { CreateButton } from '@studio/components/common/CreateButton';
-import { NewDatasetPanel } from '@studio/components/NewDatasetButton/NewDatasetPanel';
+import { NewFilesetPanel } from '@studio/components/NewFilesetPanel';
 import { useBoolean } from '@studio/util/hooks/useBoolean';
 import type { FC } from 'react';
 
@@ -29,7 +29,7 @@ export const NewDatasetButton: FC<Props> = ({ ...buttonProps }) => {
       <CreateButton onClick={() => setOpen()} {...buttonProps}>
         Create Dataset
       </CreateButton>
-      <NewDatasetPanel open={isOpen} onClose={setClosed} />
+      <NewFilesetPanel open={isOpen} onClose={setClosed} />
     </>
   );
 };

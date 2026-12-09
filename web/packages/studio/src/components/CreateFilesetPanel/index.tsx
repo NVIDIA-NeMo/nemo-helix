@@ -5,6 +5,7 @@
 // comments refer to it.
 
 import type { FilesetOutput } from '@nemo/sdk/generated/platform/schema';
+import { FilesetPurpose } from '@nemo/sdk/generated/platform/schema/FilesetPurpose';
 import {
   Button,
   SidePanel,
@@ -13,49 +14,58 @@ import {
   TabsRoot,
   TabsTrigger,
 } from '@nvidia/foundations-react-core';
-import { buildCreateRequest } from '@studio/components/CreateDatasetPanel/buildCreateRequest';
-import { TAB_LABELS, TAB_ORDER, type TabId } from '@studio/components/CreateDatasetPanel/constants';
-import { getDatasetNameError } from '@studio/components/CreateDatasetPanel/datasetName';
+import { buildCreateRequest } from '@studio/components/CreateFilesetPanel/buildCreateRequest';
+import {
+  PANEL_COPY,
+  type PanelPurpose,
+  TAB_LABELS,
+  TAB_ORDER,
+  type TabId,
+} from '@studio/components/CreateFilesetPanel/constants';
 import {
   createInitialState,
   draftEntries,
   panelReducer,
-} from '@studio/components/CreateDatasetPanel/draft';
-import { SourceTabForm } from '@studio/components/CreateDatasetPanel/SourceTabForm';
-import { UploadTabForm } from '@studio/components/CreateDatasetPanel/UploadTabForm';
-import { useCreateDataset } from '@studio/components/CreateDatasetPanel/useCreateDataset';
-import { useWorkspaceSecrets } from '@studio/components/CreateDatasetPanel/useWorkspaceSecrets';
+} from '@studio/components/CreateFilesetPanel/draft';
+import { getFilesetNameError } from '@studio/components/CreateFilesetPanel/filesetName';
+import { SourceTabForm } from '@studio/components/CreateFilesetPanel/SourceTabForm';
+import { UploadTabForm } from '@studio/components/CreateFilesetPanel/UploadTabForm';
+import { useCreateFilesetFromDraft } from '@studio/components/CreateFilesetPanel/useCreateFilesetFromDraft';
+import { useWorkspaceSecrets } from '@studio/components/CreateFilesetPanel/useWorkspaceSecrets';
 import {
   buildRequestInput,
   hasErrors,
   validateDraft,
   visibleErrors,
-} from '@studio/components/CreateDatasetPanel/validateDraft';
+} from '@studio/components/CreateFilesetPanel/validateDraft';
 import { useFilesetNameStatus } from '@studio/components/filesets/hooks/useFilesetNameStatus';
 import { useEffect, useReducer } from 'react';
 
-export interface CreateDatasetPanelProps {
+export interface CreateFilesetPanelProps {
   open: boolean;
   workspace: string;
   onClose: () => void;
   onCreated: (fileset: FilesetOutput) => void;
+  purpose?: PanelPurpose;
 }
 
 const isTabId = (value: string): value is TabId => TAB_ORDER.some((tab) => tab === value);
 
-/** Side panel that creates a `dataset`-purpose fileset from an external source or uploaded files. */
-export function CreateDatasetPanel({
+/** Side panel that creates a dataset or model fileset from an external source or uploaded files. */
+export function CreateFilesetPanel({
   open,
   workspace,
   onClose,
   onCreated,
-}: CreateDatasetPanelProps) {
+  purpose = FilesetPurpose.dataset,
+}: CreateFilesetPanelProps) {
+  const copy = PANEL_COPY[purpose];
   const [state, dispatch] = useReducer(panelReducer, undefined, createInitialState);
   const { tab, submitErrors, takenNames } = state;
   const draft = state.drafts[tab];
 
   const secrets = useWorkspaceSecrets(workspace, open);
-  const { submit, isPending } = useCreateDataset(workspace, open);
+  const { submit, isPending } = useCreateFilesetFromDraft(workspace, open, purpose);
 
   // Closing by any route (Cancel, the header X, the host) discards every tab's draft (spec 2).
   // Also runs on mount when the panel starts closed, resetting an already-initial state.
@@ -64,13 +74,18 @@ export function CreateDatasetPanel({
   }, [open]);
 
   // The spec's own rules decide validity; the server is asked only about names that pass them.
-  const formatError = getDatasetNameError(draft.name, { taken: false, workspace });
+  const formatError = getFilesetNameError(draft.name, {
+    taken: false,
+    workspace,
+    noun: copy.noun,
+  });
   const nameStatus = useFilesetNameStatus(workspace, formatError ? '' : draft.name);
   const nameTaken = nameStatus === 'conflict' || takenNames.includes(draft.name);
 
   const errors = validateDraft(tab, draft, {
     workspace,
     nameTaken,
+    noun: copy.noun,
     // A failed lookup is not an empty workspace.
     noSecrets: !secrets.isLoading && !secrets.isError && secrets.names.length === 0,
   });
@@ -84,7 +99,7 @@ export function CreateDatasetPanel({
     }
 
     const outcome = await submit(
-      buildCreateRequest(input),
+      buildCreateRequest(input, purpose),
       tab === 'upload' ? draftEntries(draft) : undefined
     );
     if (outcome.status === 'conflict') {
@@ -100,7 +115,7 @@ export function CreateDatasetPanel({
 
   return (
     <SidePanel
-      slotHeading="New Dataset"
+      slotHeading={copy.heading}
       side="right"
       open={open}
       onOpenChange={(next) => {
@@ -123,7 +138,7 @@ export function CreateDatasetPanel({
             disabled={isPending || (draft.nameTouched && Boolean(errors.name))}
             onClick={handleCreate}
           >
-            {isPending ? 'Creating…' : 'Create Dataset'}
+            {isPending ? 'Creating…' : copy.submit}
           </Button>
         </>
       }
@@ -150,6 +165,7 @@ export function CreateDatasetPanel({
               errors={shownErrors}
               dispatch={dispatch}
               locked={isPending}
+              noun={copy.noun.toLowerCase()}
             />
           ) : (
             <SourceTabForm
@@ -159,6 +175,7 @@ export function CreateDatasetPanel({
               errors={shownErrors}
               secrets={secrets}
               dispatch={dispatch}
+              urlPlaceholder={copy.urlPlaceholders[tab]}
             />
           )}
         </TabsContent>

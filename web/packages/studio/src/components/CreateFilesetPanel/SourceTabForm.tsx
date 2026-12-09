@@ -9,15 +9,15 @@ import {
   Stack,
   Text,
 } from '@nvidia/foundations-react-core';
-import { SOURCE_TABS, TAB_LABELS } from '@studio/components/CreateDatasetPanel/constants';
-import { DescriptionField } from '@studio/components/CreateDatasetPanel/DescriptionField';
-import type { Draft, PanelAction } from '@studio/components/CreateDatasetPanel/draft';
-import { NameField } from '@studio/components/CreateDatasetPanel/NameField';
-import type { SourceTab } from '@studio/components/CreateDatasetPanel/parseSource';
-import { SecretSelect } from '@studio/components/CreateDatasetPanel/SecretSelect';
-import { TextField } from '@studio/components/CreateDatasetPanel/TextField';
-import type { WorkspaceSecrets } from '@studio/components/CreateDatasetPanel/useWorkspaceSecrets';
-import type { DraftErrors, SourceError } from '@studio/components/CreateDatasetPanel/validateDraft';
+import { SOURCE_TABS, TAB_LABELS } from '@studio/components/CreateFilesetPanel/constants';
+import { DescriptionField } from '@studio/components/CreateFilesetPanel/DescriptionField';
+import type { Draft, PanelAction } from '@studio/components/CreateFilesetPanel/draft';
+import { NameField } from '@studio/components/CreateFilesetPanel/NameField';
+import type { SourceTab } from '@studio/components/CreateFilesetPanel/parseSource';
+import { SecretSelect } from '@studio/components/CreateFilesetPanel/SecretSelect';
+import { TextField } from '@studio/components/CreateFilesetPanel/TextField';
+import type { WorkspaceSecrets } from '@studio/components/CreateFilesetPanel/useWorkspaceSecrets';
+import type { DraftErrors, SourceError } from '@studio/components/CreateFilesetPanel/validateDraft';
 import { type Dispatch, type ReactNode, useRef, useState } from 'react';
 
 interface SourceTabFormProps {
@@ -27,6 +27,8 @@ interface SourceTabFormProps {
   errors: DraftErrors;
   secrets: WorkspaceSecrets;
   dispatch: Dispatch<PanelAction>;
+  /** Overrides the tab's dataset example URL. */
+  urlPlaceholder?: string;
 }
 
 function renderSourceError(
@@ -53,7 +55,14 @@ function renderSourceError(
 }
 
 /** HuggingFace, NGC, GitHub and S3 tabs: source URL, name, source settings, description, advanced. */
-export function SourceTabForm({ tab, draft, errors, secrets, dispatch }: SourceTabFormProps) {
+export function SourceTabForm({
+  tab,
+  draft,
+  errors,
+  secrets,
+  dispatch,
+  urlPlaceholder,
+}: SourceTabFormProps) {
   const config = SOURCE_TABS[tab];
   // A paste event arrives just before the change event that carries the pasted text.
   const pasted = useRef(false);
@@ -64,7 +73,7 @@ export function SourceTabForm({ tab, draft, errors, secrets, dispatch }: SourceT
       <TextField
         label={config.urlLabel}
         value={draft.source}
-        placeholder={config.urlPlaceholder}
+        placeholder={urlPlaceholder ?? config.urlPlaceholder}
         error={renderSourceError(errors.source, dispatch)}
         onPaste={() => {
           pasted.current = true;

@@ -3,7 +3,7 @@
 
 import { MockToastProvider } from '@nemo/common/src/tests/MockToastProvider';
 import type { FilesetOutput } from '@nemo/sdk/generated/platform/schema';
-import { CreateDatasetPanel } from '@studio/components/CreateDatasetPanel';
+import { CreateFilesetPanel } from '@studio/components/CreateFilesetPanel';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { server } from '@studio/mocks/node';
 import { getDatasetDetailRoute } from '@studio/routes/utils';
@@ -166,7 +166,7 @@ function Host({
   return (
     <MockToastProvider>
       <button onClick={() => setOpen(true)}>Open host panel</button>
-      <CreateDatasetPanel
+      <CreateFilesetPanel
         open={open}
         workspace={WS}
         onClose={() => {
@@ -217,7 +217,7 @@ const selectFiles = (testId: string, ...paths: string[]) =>
     target: { files: paths.map((p) => makeFile(p)) },
   });
 
-describe('CreateDatasetPanel', () => {
+describe('CreateFilesetPanel', () => {
   beforeEach(() => {
     server.use(existingFilesets(filesetRecord('existing-generic', 'generic')));
   });

@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { buildCreateRequest } from '@studio/components/CreateDatasetPanel/buildCreateRequest';
+import { FilesetPurpose } from '@nemo/sdk/generated/platform/schema/FilesetPurpose';
+import { buildCreateRequest } from '@studio/components/CreateFilesetPanel/buildCreateRequest';
 
 describe('buildCreateRequest (spec 11.4, 5-8)', () => {
   it('HuggingFace: sends type, inferred fields, default endpoint, token ref; never UI url keys or cache', () => {
@@ -219,6 +220,14 @@ describe('buildCreateRequest (spec 11.4, 5-8)', () => {
     expect(req).toStrictEqual({ name: 'my-folder', description: 'files', purpose: 'dataset' });
     expect('storage' in req).toBe(false);
     expect('cache' in req).toBe(false);
+  });
+
+  it('sends the given purpose for a model fileset', () => {
+    const req = buildCreateRequest(
+      { tab: 'upload', name: 'weights', description: '' },
+      FilesetPurpose.model
+    );
+    expect(req.purpose).toBe('model');
   });
 });
 

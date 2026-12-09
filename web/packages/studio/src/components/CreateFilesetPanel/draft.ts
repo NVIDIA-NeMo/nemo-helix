@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// Pure state for the Create Dataset panel: one independent draft per tab (spec 2) and the
+// Pure state for the Create Fileset panel: one independent draft per tab (spec 2) and the
 // reducer that implements name inference (spec 3.3) and the error-timing flags (spec 11.1).
 // Nothing here renders or touches the network.
 
@@ -10,10 +10,10 @@ import {
   type FieldKey,
   TAB_ORDER,
   type TabId,
-} from '@studio/components/CreateDatasetPanel/constants';
-import { inferDatasetName } from '@studio/components/CreateDatasetPanel/datasetName';
-import { parseSource } from '@studio/components/CreateDatasetPanel/parseSource';
-import { uploadNameSeed } from '@studio/components/CreateDatasetPanel/uploadNameSeed';
+} from '@studio/components/CreateFilesetPanel/constants';
+import { inferFilesetName } from '@studio/components/CreateFilesetPanel/filesetName';
+import { parseSource } from '@studio/components/CreateFilesetPanel/parseSource';
+import { uploadNameSeed } from '@studio/components/CreateFilesetPanel/uploadNameSeed';
 
 export interface Draft {
   name: string;
@@ -89,7 +89,7 @@ export const draftEntries = (draft: Draft): FilesetEntry[] => [
 function inferFromFiles(draft: Draft): Draft {
   const paths = draftEntries(draft).map((entry) => entry.path);
   if (draft.nameTouched || paths.length === 0) return draft;
-  const name = inferDatasetName(uploadNameSeed(paths));
+  const name = inferFilesetName(uploadNameSeed(paths));
   // A nonempty inferred name shows its error at once; an empty one has nothing to flag yet.
   return { ...draft, name, nameShown: name !== '' };
 }
@@ -102,7 +102,7 @@ function reduceDraft(tab: TabId, draft: Draft, action: PanelAction): Draft {
       const next = { ...draft, source: action.value, sourceShown: action.pasted };
       if (draft.nameTouched) return next;
       // Every edit reparses the whole input, so a stale seed never survives (spec 4.3).
-      const name = inferDatasetName(parsed.status === 'ok' ? parsed.nameSeed : '');
+      const name = inferFilesetName(parsed.status === 'ok' ? parsed.nameSeed : '');
       // A pasted URL shows its inferred name's error at once; an empty name is not an inferred one.
       return { ...next, name, nameShown: action.pasted && name !== '' };
     }

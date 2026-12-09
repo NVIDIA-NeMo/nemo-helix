@@ -1,12 +1,56 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// Tab definitions and user-facing copy for the Create Dataset panel. Section numbers refer to the
+// Tab definitions and user-facing copy for the Create Fileset panel. Section numbers refer to the
 // Linear ASTD-896 'Create Dataset — Form Validation and Behavior' handoff.
 
-import type { SourceTab } from '@studio/components/CreateDatasetPanel/parseSource';
+import type { FilesetPickerNoun } from '@nemo/common/src/components/FilesetPicker/types';
+import { FilesetPurpose } from '@nemo/sdk/generated/platform/schema/FilesetPurpose';
+import type { SourceTab } from '@studio/components/CreateFilesetPanel/parseSource';
+import {
+  type FilesetDetailRouteOptions,
+  getDatasetDetailRoute,
+  getFilesetDetailRoute,
+} from '@studio/routes/utils';
 
 export type TabId = SourceTab | 'upload';
+
+export type PanelPurpose = typeof FilesetPurpose.dataset | typeof FilesetPurpose.model;
+
+export interface PanelCopy {
+  /** Capitalized, as it appears mid-sentence in the name errors ("A Dataset named …"). */
+  noun: string;
+  /** How a fileset picker opening this panel names its options. */
+  pickerNoun: FilesetPickerNoun;
+  heading: string;
+  submit: string;
+  urlPlaceholders: Partial<Record<SourceTab, string>>;
+  getDetailRoute: (workspace: string, name: string, options?: FilesetDetailRouteOptions) => string;
+}
+
+export const PANEL_COPY: Record<PanelPurpose, PanelCopy> = {
+  [FilesetPurpose.dataset]: {
+    noun: 'Dataset',
+    pickerNoun: { one: 'dataset', many: 'datasets' },
+    heading: 'New Dataset',
+    submit: 'Create Dataset',
+    urlPlaceholders: {},
+    getDetailRoute: getDatasetDetailRoute,
+  },
+  [FilesetPurpose.model]: {
+    noun: 'Model Fileset',
+    pickerNoun: { one: 'model fileset', many: 'model filesets' },
+    heading: 'New Model Fileset',
+    submit: 'Create Model Fileset',
+    urlPlaceholders: {
+      huggingface: 'https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct',
+      ngc: 'https://catalog.ngc.nvidia.com/orgs/nvidia/teams/nemo/models/llama-3_1-8b-instruct',
+      github: 'https://github.com/owner/model-repo',
+      s3: 's3://my-bucket/path/to/model',
+    },
+    getDetailRoute: getFilesetDetailRoute,
+  },
+};
 
 /** Tab order (spec 2). The first entry is selected on open and after a reset. */
 export const TAB_ORDER: readonly TabId[] = ['huggingface', 'ngc', 'github', 's3', 'upload'];
