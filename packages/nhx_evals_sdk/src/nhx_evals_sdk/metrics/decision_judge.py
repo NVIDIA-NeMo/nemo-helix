@@ -308,6 +308,8 @@ def _score_verdict(question: DecisionScoreQuestion, answer: Mapping[str, Any]) -
         raise ValueError(
             f"Decision judge score {level} for question '{question.name}' is outside the levels 0 to {top_level}."
         )
+    # A score accepted just outside the levels must not rescale to a value outside the range.
+    level = min(max(level, 0.0), float(top_level))
     minimum, maximum = question.value_range()
     return _Verdict(
         # Weighted this way, the result stays finite when `maximum - minimum` would overflow.
