@@ -14,7 +14,6 @@ export interface CreatableFilesetPickerProps extends Omit<
   purpose: PanelPurpose;
 }
 
-/** A fileset picker whose New row opens the creation panel and selects the fileset it creates. */
 export const CreatableFilesetPicker: FC<CreatableFilesetPickerProps> = ({
   workspace,
   onChange,

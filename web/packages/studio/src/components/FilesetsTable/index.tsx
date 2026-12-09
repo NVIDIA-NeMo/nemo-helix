@@ -84,8 +84,6 @@ export const FilesetsTable: FC<FilesetsTableProps> = ({
     handleDatasetDeleted,
   });
 
-  // Rendered second beside every list state, so it stays mounted when the list errors or reloads
-  // under it (an upload rollback refetches the list) and keeps its draft for a retry.
   const panel = (
     <NewFilesetPanel
       open={createPanelOpen}

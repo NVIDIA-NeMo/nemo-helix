@@ -76,7 +76,6 @@ vi.mock('@studio/components/DatasetCreateModal', () => ({
 
 const { panelMounted } = vi.hoisted(() => ({ panelMounted: vi.fn() }));
 
-// Counts mounts, and refetches the fileset list the way a failed upload's rollback does.
 vi.mock('@studio/components/NewFilesetPanel', async () => {
   const { useEffect } = await import('react');
   const { useQueryClient } = await import('@tanstack/react-query');
