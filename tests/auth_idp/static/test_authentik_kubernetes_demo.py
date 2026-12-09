@@ -5,6 +5,7 @@ import ast
 import importlib.util
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -1627,6 +1628,33 @@ def test_authentik_kubernetes_up_starts_reusable_stack_without_pytest() -> None:
     assert "write lifecycle state" in output
     assert "uv run --frozen pytest" not in output
     assert "--auth-idp-runtime authentik-kubernetes" not in output
+
+
+def test_authentik_kubernetes_up_passes_taskset_overrides_to_its_single_helm_install() -> None:
+    values = "e2e/k8s/values/authentik-taskset-runs.yaml"
+    password = "nemo-helix.builder.devRegistry.password=/tmp/registry password"
+    output = _run_authentik_script(
+        "up",
+        "k8s",
+        "--dry-run",
+        "--skip-image-load",
+        "--helm-skip-resource-wait",
+        "--helm-values",
+        values,
+        "--helm-set-file",
+        password,
+    )
+
+    [install] = [line for line in output.splitlines() if " upgrade --install " in line]
+    args = shlex.split(install)
+    assert args[-4:] == ["--values", values, "--set-file", password]
+    assert "--wait" not in args and "--wait-for-jobs" not in args
+    assert "rollout status deploy/nemo-helix-api" in output
+    setup = Path("e2e/k8s/scripts/authentik/setup_taskset_runs.sh").read_text()
+    assert "--helm-skip-resource-wait" in setup
+    assert f"--helm-values {values}" in setup
+    assert '--helm-set-file "nemo-helix.builder.devRegistry.password=${password_file}"' in setup
+    assert not re.search(r"^\s*helm\s", setup, re.MULTILINE)
 
 
 def test_authentik_kubernetes_up_key_derives_managed_instance_names() -> None:

@@ -47,6 +47,8 @@ K8S_EXPORT_KUBECONFIG="${NHX_AUTHENTIK_K8S_EXPORT_KUBECONFIG:-0}"
 K8S_EXPORT_KUBECONFIG_SET="false"
 K8S_NGC_EXISTING_SECRET="${NHX_AUTHENTIK_K8S_NGC_EXISTING_SECRET:-}"
 K8S_IMAGE_PULL_SECRET="${NHX_AUTHENTIK_K8S_IMAGE_PULL_SECRET:-}"
+K8S_HELM_OVERRIDES=()
+K8S_HELM_SKIP_RESOURCE_WAIT="false"
 AUTHENTIK_WORKSPACE="${NHX_AUTHENTIK_WORKSPACE:-authentik-demo}"
 K8S_CLUSTER_DOMAIN="${NHX_AUTHENTIK_K8S_CLUSTER_DOMAIN:-cluster.local}"
 
@@ -213,6 +215,15 @@ Test options:
   --export-kubeconfig    Also merge and switch the Kubernetes context into the
                          default kubeconfig. By default, k8s up writes an
                          isolated kubeconfig under .generated only.
+
+Kubernetes Helm options (up or test):
+  --helm-values FILE     Layer an extra umbrella chart values file. Repeatable.
+  --helm-set-file KEY=FILE
+                         Read an extra Helm value from a file. Repeatable.
+                         Relative paths are resolved from the repository root.
+  --helm-skip-resource-wait
+                         Use rollout checks for readiness. Useful for PVCs
+                         that bind when the first workload starts.
 
 Instance options:
   --key KEY              Manage a named up/down instance. The default instance
@@ -1568,8 +1579,6 @@ k8s_helm_install() {
         --namespace
         "${HELM_NAMESPACE}"
         --create-namespace
-        --wait
-        --wait-for-jobs
         --timeout
         "${HELM_WAIT_TIMEOUT}"
         --set
@@ -1594,6 +1603,12 @@ k8s_helm_install() {
     fi
     if [[ -n "${K8S_IMAGE_PULL_SECRET}" ]]; then
         args+=(--set-string "nemo-helix.imagePullSecrets[0].name=${K8S_IMAGE_PULL_SECRET}")
+    fi
+    if [[ "${K8S_HELM_SKIP_RESOURCE_WAIT}" != "true" ]]; then
+        args+=(--wait --wait-for-jobs)
+    fi
+    if [[ -n "${K8S_HELM_OVERRIDES[*]:-}" ]]; then
+        args+=("${K8S_HELM_OVERRIDES[@]}")
     fi
     echo "Installing Authentik Kubernetes demo into ${cluster_name}/${HELM_NAMESPACE}"
     k8s_helm_command "${context}" "${kubeconfig}" "${args[@]}"
@@ -2314,6 +2329,20 @@ while [[ $# -gt 0 ]]; do
             GATEWAY_PORT_SET="true"
             shift
             ;;
+        --helm-values)
+            [[ -n "${2:-}" && "$2" != --* ]] || die "--helm-values requires a file"
+            K8S_HELM_OVERRIDES+=(--values "$2")
+            shift 2
+            ;;
+        --helm-set-file)
+            [[ "${2:-}" == ?*=?* && "$2" != --* ]] || die "--helm-set-file requires KEY=FILE"
+            K8S_HELM_OVERRIDES+=(--set-file "$2")
+            shift 2
+            ;;
+        --helm-skip-resource-wait)
+            K8S_HELM_SKIP_RESOURCE_WAIT="true"
+            shift
+            ;;
         --skip-image-load)
             K8S_SKIP_IMAGE_LOAD="1"
             K8S_SKIP_IMAGE_LOAD_SET="true"
@@ -2366,6 +2395,11 @@ fi
 
 if [[ "${GATEWAY_PORT_SET}" == "true" && "${ACTION}" != "up" && "${ACTION}" != "test" ]]; then
     die "--gateway-port is only valid with up or test"
+fi
+
+if [[ -n "${K8S_HELM_OVERRIDES[*]:-}" || "${K8S_HELM_SKIP_RESOURCE_WAIT}" == "true" ]] &&
+    [[ "${TARGET}" != "k8s" || ( "${ACTION}" != "up" && "${ACTION}" != "test" ) ]]; then
+    die "--helm-* options are only valid with up k8s or test k8s"
 fi
 
 configure_instance_defaults

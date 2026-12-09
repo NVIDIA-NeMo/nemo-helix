@@ -111,7 +111,7 @@ The evidence JSON in `E2E_SERVICES_LOG_DIR` records each step. These are the out
   cause. The evidence's `job_pods` shows who each pod ran as.
 - `[image-build] … x509: certificate signed by unknown authority` in a `builder-…` Job's log means the build-*
   profiles lack the gateway CA: rerun the setup. Its values mount the CA (`builder.stepConfig`) from the copy of the
-  CA Secret that step 4b makes in the build namespace.
+  CA Secret that the setup creates in the build namespace.
 - `[identity] …` means the run didn't exercise the row's Job identity: discovery disagrees with
   `NHX_E2E_WORKLOAD_TOKEN_EXCHANGE`, or a Job pod ran as another ServiceAccount, without the workload token with
   exchange on, or with it with exchange off.
@@ -139,15 +139,13 @@ kind delete cluster --name "${KIND_CLUSTER_NAME:-nhx-authentik-reuse}"
   To test a commit, build from a separate `git worktree` at that commit.
 - **A corrupt BuildKit cache entry** fails one stage on every retry with `snapshot … does not exist`. Rebuild that
   stage alone uncached: add `--set "*.no-cache-filter=<stage>"` to the bake.
-- **`run.sh up k8s` resets the values.** Its `helm upgrade` has no `--reuse-values`, so it drops the taskset
-  values. The setup reapplies them right after; never run `run.sh up k8s` alone on this cluster.
+- **Use the taskset setup to refresh this cluster.** It passes the taskset values and registry password file to
+  the shared Authentik Helm install on each run.
 - **`run.sh` registers a NeMo CLI context.** It adds `authentik-k8s` to your `nemo` config.
 - **The password grant rejects a user's own password.** Authentik accepts an app password instead. The token
   script mints one through the Authentik API, with the bootstrap token, and caches it in the state directory.
-- **No demo user is the platform admin.** The chart sets `auth.admin_email: admin@example.com`, so the setup gives
-  that email to `nemo-setup`. The builder's `system` secrets need a platform admin.
-- **`helm --wait` can hang.** It waits out a hook's whole timeout even when every pod is ready, so the setup waits
-  on `kubectl rollout status` instead.
+- The taskset test overlay seeds the platform admin role for the signed `nemo-setup` subject. This identity
+  provisions the builder's secrets in `system`. The tests submit runs as the non-admin `nemo-user`.
 - **A failed image build is slow to surface.** It looks like a submit timeout, of 240 s or 900 s depending on the
   branch. The test now names the Job's error, but only after the timeout.
 - **A cluster from before the non-root chart breaks the files service.** In a cluster first installed before
