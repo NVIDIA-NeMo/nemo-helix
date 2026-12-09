@@ -253,6 +253,7 @@ class Harness:
         # Agent layers by (task entity name, revision digest); an Exception is raised by the read.
         self.layers: dict[tuple[str, str], AgentLayerEntity | Exception] = {}
         self.layer_reads: list[tuple[str, str, str]] = []
+        self.layer_job_checks: list[bool] = []  # per read: whether its Job may be read
         self.reconciler = TasksetRunReconciler(
             store, self.jobs_for, config, clock=self.clock, agent_layers=self.agent_layer
         )
@@ -268,8 +269,11 @@ class Harness:
     async def jobs_for(self, workspace: str, run: TasksetRunEntity | None) -> AsyncGenerator[FakeRunJobs]:
         yield self.jobs
 
-    async def agent_layer(self, task: str, revision: str, key: str) -> AgentLayerEntity | None:
+    async def agent_layer(
+        self, task: str, revision: str, key: str, breaker: JobsBreaker | None
+    ) -> AgentLayerEntity | None:
         self.layer_reads.append((task, revision, key))
+        self.layer_job_checks.append(breaker is not None)
         layer = self.layers.get((task, revision))
         if isinstance(layer, Exception):
             raise layer
@@ -2159,6 +2163,16 @@ async def test_a_layer_still_building_at_the_wait_deadline_is_given_up(harness, 
     await harness.cycle(at=WAIT_UNTIL)
     (member,) = await harness.members(run)
     assert member.phase is MemberPhase.REGISTERED and member.agent_layer is None
+
+
+async def test_a_layers_job_is_checked_only_until_the_wait_deadline(harness, harbor_plan, jobs):
+    """Past the wait, the member queues whatever the Job did: the Job read would only delay the cycle."""
+    plan = layered(harbor_plan)
+    harness.layers = {revision(plan, 0): agent_layer(plan, 0, "running")}
+    await harness.submit(sized(plan, 1), name="run-a")
+    await harness.cycle()
+    await harness.cycle(at=WAIT_UNTIL)
+    assert harness.layer_job_checks == [True, False]
 
 
 async def test_a_failed_layer_read_keeps_the_task_waiting_until_the_deadline(harness, harbor_plan, jobs):

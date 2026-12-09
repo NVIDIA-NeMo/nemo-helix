@@ -38,6 +38,7 @@ from nhx_evals_sdk.agent_eval.runtimes.harbor.agent_layer import agent_install
 logger = logging.getLogger(__name__)
 
 _ENDED_JOB_STATUSES = frozenset({"completed", "error", "cancelled"})
+_BUILDING_STATUSES = frozenset({"pending", "running"})
 
 
 class AgentNotLayerableError(ValueError):
@@ -135,12 +136,10 @@ class AgentLayerService:
             if not expired(newest, now):
                 return AgentLayer.from_entity(newest)
         elif newest is not None and same and newest.status != "failed":
-            job = await self.jobs.get(newest.job)
-            if job is None or job.status not in _ENDED_JOB_STATUSES:
-                await self._start(newest)
-                return AgentLayer.from_entity(newest)
-            newest = await self._fail_abandoned(newest, job.status)
+            newest = await settle_abandoned(self.entity_client, self.jobs, newest)
             if newest.status != "failed":
+                if newest.status != "ready":
+                    await self._start(newest)
                 return AgentLayer.from_entity(newest)
 
         attempt = 1 if newest is None else newest.attempt + 1
@@ -179,37 +178,17 @@ class AgentLayerService:
     async def _layers(self, head: TaskEntity, revision_digest: str, agent_key: str | None) -> list[AgentLayerEntity]:
         return await _layers(self.entity_client, head, revision_digest, agent_key)
 
-    async def _fail_abandoned(self, layer: AgentLayerEntity, job_status: str) -> AgentLayerEntity:
-        return await self._fail(layer, f"agent-layer job {layer.job} ended ({job_status}) without a result")
-
-    async def _fail(self, layer: AgentLayerEntity, error: str) -> AgentLayerEntity:
-        layer.status = "failed"
-        layer.error = error
-        try:
-            return await self.entity_client.update(layer)
-        except NemoEntityConflictError:
-            return await self.entity_client.get(
-                AgentLayerEntity, name=layer.name, workspace=layer.workspace, parent=layer.parent
-            )
-
     async def _start(self, layer: AgentLayerEntity) -> None:
         """Start ``layer``'s Job; when it can't be started, mark the layer failed, so runs waiting for it stop at once."""
         try:
             await self._ensure_job(layer)
         except Exception as exc:
-            await self._fail(layer, f"agent-layer job {layer.job} could not be started: {exc}")
+            await _fail(self.entity_client, layer, f"agent-layer job {layer.job} could not be started: {exc}")
             raise
 
     async def _ensure_job(self, layer: AgentLayerEntity) -> None:
         """Create the layer's Job, or confirm the Job already under its name is this layer's."""
-        workspace, _, task = layer.task.partition("/")
-        spec = AgentLayerBuildSpec(
-            workspace=workspace,
-            task=task,
-            revision_digest=layer.revision_digest,
-            agent_key=layer.agent_key,
-            attempt=layer.attempt,
-        )
+        spec = _build_spec(layer)
         try:
             await self.jobs.create(agent_layer_build_job_request(spec, name=layer.job, record_id=layer.id))
         except ConflictError:
@@ -218,6 +197,49 @@ class AgentLayerService:
                 raise ImageBuildJobConflictError(f"Job {layer.job} exists and does not run this layer") from None
             return
         logger.info("Started agent layer %s of %s as job %s", layer.name, layer.task, layer.job)
+
+
+async def settle_abandoned(entity_client: EntityClient, jobs: BuildJobs, layer: AgentLayerEntity) -> AgentLayerEntity:
+    """``layer``, failed when it's still building and its Job has ended without a result.
+
+    A Job that ends before it writes its record, such as one that can't read the record or whose pod is killed, leaves
+    the layer building; failing it lets runs waiting for it run on the plain task image now, not at their deadline.
+    The layer is left building when no Job is under its name yet, or when the Job there isn't this layer's. The write
+    is at the version read, so a result the Job wrote since wins.
+
+    A failed layer is retried as a new attempt, which the next run's request starts; rerunning its Job in Jobs builds
+    nothing, since the rerun finds the record already ended.
+    """
+    if layer.status not in _BUILDING_STATUSES:
+        return layer
+    job = await jobs.get(layer.job)
+    if job is None or job.status not in _ENDED_JOB_STATUSES or not is_job_for(job.custom_fields, _build_spec(layer)):
+        return layer
+    return await _fail(entity_client, layer, f"agent-layer job {layer.job} ended ({job.status}) without a result")
+
+
+def _build_spec(layer: AgentLayerEntity) -> AgentLayerBuildSpec:
+    """The spec of the Job that builds ``layer``."""
+    workspace, _, task = layer.task.partition("/")
+    return AgentLayerBuildSpec(
+        workspace=workspace,
+        task=task,
+        revision_digest=layer.revision_digest,
+        agent_key=layer.agent_key,
+        attempt=layer.attempt,
+    )
+
+
+async def _fail(entity_client: EntityClient, layer: AgentLayerEntity, error: str) -> AgentLayerEntity:
+    """``layer`` failed with ``error``, or as stored when it changed since it was read."""
+    layer.status = "failed"
+    layer.error = error
+    try:
+        return await entity_client.update(layer)
+    except NemoEntityConflictError:
+        return await entity_client.get(
+            AgentLayerEntity, name=layer.name, workspace=layer.workspace, parent=layer.parent
+        )
 
 
 async def newest_layer(

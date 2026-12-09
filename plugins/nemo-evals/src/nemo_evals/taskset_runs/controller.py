@@ -54,10 +54,11 @@ import httpx
 from filesets import AsyncFilesetFileSystem, parse_fileset_ref
 from nemo_evals.agent_layers.models import AgentLayerEntity
 from nemo_evals.agent_layers.run_agents import setup_network_is_public
-from nemo_evals.agent_layers.service import expired, newest_layer
+from nemo_evals.agent_layers.service import expired, newest_layer, settle_abandoned
 from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
 from nemo_evals.config import RunControllerConfig
 from nemo_evals.entities import AgentEvalResultEntity
+from nemo_evals.image_builds.service import BuildJob, BuildJobs, JobsServiceBuildJobs
 from nemo_evals.jobs.agent_evaluate import DEFAULT_RESULT_NAME, SUMMARY_FILE_NAME
 from nemo_evals.jobs.agent_spec import HarborRunnerTarget
 from nemo_evals.jobs.publication import PublicationOutcome
@@ -382,8 +383,51 @@ class MemberListingIncompleteError(RuntimeError):
 #: Agent layer reads a run's settle sends at once.
 _LAYER_READS = 8
 
-#: A task revision's newest agent layer for an install key: ``(task entity name, revision digest, key)``.
-AgentLayerLookup = Callable[[str, str, str], Awaitable["AgentLayerEntity | None"]]
+#: A task revision's newest agent layer for an install key: ``(task entity name, revision digest, key, breaker)``.
+#: With a breaker, a layer whose Job has ended without a result comes back failed; with None, it's only read.
+AgentLayerLookup = Callable[[str, str, str, "JobsBreaker | None"], Awaitable["AgentLayerEntity | None"]]
+
+
+def agent_layer_lookup(entities: EntityClient, jobs_in: Callable[[str], BuildJobs]) -> AgentLayerLookup:
+    """Reads a revision's newest layer, failed once its Job has ended without a result, so no run waits for it;
+    ``jobs_in(workspace)`` reads the workspace's Jobs.
+
+    The Job read is optional: it's skipped without a breaker or once the breaker has tripped, and a failed one leaves
+    the layer as read, tripping the breaker on a timeout, so a Jobs outage costs one timeout a cycle, not one a layer.
+    """
+
+    async def lookup(task: str, revision: str, key: str, breaker: JobsBreaker | None) -> AgentLayerEntity | None:
+        workspace, _, name = task.partition("/")
+        try:
+            layer = await newest_layer(entities, workspace, name, revision, key)
+        except (NemoEntityNotFoundError, RevisionNotFoundError):
+            return None  # the task or revision is gone: its members run on the plan's image
+        if layer is None or breaker is None or breaker.tripped:
+            return layer
+        try:
+            return await settle_abandoned(entities, _GuardedBuildJobs(jobs_in(workspace), breaker), layer)
+        except (NemoTransportError, httpx.TransportError, TimeoutError):
+            breaker.trip()
+        except Exception as exc:
+            logger.warning("Checking agent layer %s's Job %s failed: %s", layer.name, layer.job, exc)
+        return layer
+
+    return lookup
+
+
+class _GuardedBuildJobs:
+    """:class:`BuildJobs` whose reads ``breaker`` counts; creating a Job isn't a lookup's business."""
+
+    def __init__(self, inner: BuildJobs, breaker: JobsBreaker) -> None:
+        self._inner = inner
+        self._breaker = breaker
+
+    async def create(self, request: CreateHelixJobRequest) -> str:
+        raise NotImplementedError("a layer lookup only reads Jobs")
+
+    async def get(self, name: str) -> BuildJob | None:
+        self._breaker.reads += 1
+        return await self._inner.get(name)
 
 
 def _task_revision(plan: TasksetRunPlan, index: int) -> tuple[str, str] | None:
@@ -681,7 +725,7 @@ class TasksetRunReconciler:
         await self._ensure_members(state, plan)
         stop = stop_phase(run, now)
         if stop is None:
-            await self._await_layers(state, plan, now)
+            await self._await_layers(state, plan, now, breaker)
         async with self._jobs_for(run.workspace, run) as inner:
             jobs = GuardedRunJobs(inner, breaker)
             await self._read_jobs(state, plan, jobs, breaker, now, stop)
@@ -719,7 +763,7 @@ class TasksetRunReconciler:
             state.members.append(created)
         state.members.sort(key=lambda m: m.task_index)
 
-    async def _await_layers(self, state: _RunState, plan: TasksetRunPlan, now: datetime) -> None:
+    async def _await_layers(self, state: _RunState, plan: TasksetRunPlan, now: datetime, breaker: JobsBreaker) -> None:
         """Queue each member waiting for its agent layer once the layer is ready, failed, gone or overdue.
 
         A ready, unexpired layer becomes the member's agent image; any other outcome queues the member on the plan's
@@ -731,6 +775,7 @@ class TasksetRunReconciler:
             return
         layers, lookup = plan.agent_layers, self._agent_layers
         overdue = layers is None or now >= _utc(layers.wait_until)
+        settle = None if overdue else breaker  # past the wait, members queue whatever the Job did: skip its read
         revisions = {m.task_index: _task_revision(plan, m.task_index) for m in waiting}
         read: dict[tuple[str, str], AgentLayerEntity | None | Exception] = {}
         if layers is not None and lookup is not None:
@@ -739,7 +784,7 @@ class TasksetRunReconciler:
             async def fetch(revision: tuple[str, str]) -> None:
                 async with limit:
                     try:
-                        read[revision] = await lookup(*revision, layers.key)
+                        read[revision] = await lookup(*revision, layers.key, settle)
                     except Exception as exc:
                         read[revision] = exc
 
@@ -1992,16 +2037,15 @@ class EvaluatorRunController(NemoController):
             AsyncEntitiesClient.from_client(self._service), AsyncFilesClient.from_client(self._service), retry=NO_RETRY
         )
         entities = EntityClient(AsyncEntitiesClient.from_client(self._service).with_retry(NO_RETRY))
-
-        async def agent_layer(task: str, revision: str, key: str) -> AgentLayerEntity | None:
-            workspace, _, name = task.partition("/")
-            try:
-                return await newest_layer(entities, workspace, name, revision, key)
-            except (NemoEntityNotFoundError, RevisionNotFoundError):
-                return None  # the task or revision is gone: its members run on the plan's image
-
+        jobs = AsyncJobsClient.from_client(self._service)
         self._reconciler = TasksetRunReconciler(
-            store, self._jobs_for, self.config, stop_requested=self.stop_requested, agent_layers=agent_layer
+            store,
+            self._jobs_for,
+            self.config,
+            stop_requested=self.stop_requested,
+            agent_layers=agent_layer_lookup(
+                entities, lambda workspace: JobsServiceBuildJobs(jobs, workspace=workspace)
+            ),
         )
 
     async def on_shutdown(self) -> None:

@@ -28,13 +28,20 @@ from nemo_evals.agent_layers.runner import (
     run_agent_layer_build,
 )
 from nemo_evals.agent_layers.runtime import RuntimeLayerRecords
-from nemo_evals.agent_layers.service import AgentLayerService, AgentNotLayerableError, agent_layer_key, newest_layer
+from nemo_evals.agent_layers.service import (
+    AgentLayerService,
+    AgentNotLayerableError,
+    agent_layer_key,
+    newest_layer,
+    settle_abandoned,
+)
 from nemo_evals.api.v2 import job_runtime as job_runtime_routes
 from nemo_evals.entities import TaskEntity
 from nemo_evals.harbor.remote.images import PreparedImage
 from nemo_evals.image_builds.planning import ImagePlanError
 from nemo_evals.image_builds.service import BuildJob
 from nemo_evals.jobs.agent_layer_build import INSTALLERS_DIR, agent_layer_build_job_request, is_job_for
+from nemo_evals.taskset_runs.controller import JobsBreaker, agent_layer_lookup
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.jobs.constants import PERSISTENT_JOB_STORAGE_PATH_ENVVAR
 from nemo_helix_plugin.jobs.providers import CPUExecutionProvider
@@ -564,6 +571,178 @@ async def test_a_layer_whose_job_cant_be_started_is_failed_so_no_run_waits_for_i
 
     assert newest is not None and newest.status == "failed"
     assert newest.error is not None and "could not be started" in newest.error
+
+
+class _JobsIn(_Jobs):
+    """Jobs whose every Job is in ``status`` and runs ``owner``'s layer, or no layer without one; records the Jobs
+    it reads. With ``error``, a read raises it instead."""
+
+    def __init__(self, status: str, owner: AgentLayerEntity | None = None, *, error: Exception | None = None) -> None:
+        super().__init__()
+        self.status = status
+        self.error = error
+        self.reads: list[str] = []
+        self.custom_fields = None
+        if owner is not None:
+            workspace, _, task = owner.task.partition("/")
+            spec = AgentLayerBuildSpec(
+                workspace=workspace,
+                task=task,
+                revision_digest=owner.revision_digest,
+                agent_key=owner.agent_key,
+                attempt=owner.attempt,
+            )
+            self.custom_fields = agent_layer_build_job_request(spec, name=owner.job, record_id=owner.id).custom_fields
+
+    async def get(self, name: str) -> BuildJob | None:
+        self.reads.append(name)
+        if self.error is not None:
+            raise self.error
+        return BuildJob(id=f"id-{name}", status=self.status, custom_fields=self.custom_fields)
+
+
+async def _requested_layer(entity_store, store_task) -> tuple[str, AgentLayerEntity]:
+    """A task revision's digest and its first layer, requested and still pending."""
+    digest = await store_task(config={})
+    await _request(AgentLayerService(entity_store, _Jobs(), _allow), "sort-task", digest)
+    layer = await newest_layer(entity_store, "default", "sort-task", digest, agent_layer_key(_CODEX))
+    assert layer is not None and layer.status == "pending"
+    return digest, layer
+
+
+@pytest.mark.parametrize("status", ["completed", "error", "cancelled"])
+async def test_a_building_layer_whose_job_ended_without_a_result_is_failed(entity_store, store_task, status) -> None:
+    """A Job that couldn't read its record, or whose pod was killed, wrote nothing: no run should wait for it."""
+    digest, layer = await _requested_layer(entity_store, store_task)
+
+    settled = await settle_abandoned(entity_store, _JobsIn(status, layer), layer)
+    stored = await newest_layer(entity_store, "default", "sort-task", digest, agent_layer_key(_CODEX))
+
+    assert settled.status == "failed"
+    assert settled.error == f"agent-layer job {layer.job} ended ({status}) without a result"
+    assert stored is not None and stored.status == "failed"
+
+
+@pytest.mark.parametrize("jobs", [_JobsIn("pending"), _Jobs()], ids=["job-not-ended", "job-not-found"])
+async def test_a_building_layer_whose_job_hasnt_ended_is_left_building(entity_store, store_task, jobs) -> None:
+    digest, layer = await _requested_layer(entity_store, store_task)
+
+    settled = await settle_abandoned(entity_store, jobs, layer)
+    stored = await newest_layer(entity_store, "default", "sort-task", digest, agent_layer_key(_CODEX))
+
+    assert settled.status == "pending"
+    assert stored is not None and stored.status == "pending" and stored.db_version == layer.db_version
+
+
+async def test_a_layer_that_isnt_building_has_its_job_left_unread(entity_store, store_task) -> None:
+    digest, _ = await _requested_layer(entity_store, store_task)
+    ready = await _make_ready(entity_store, digest)
+    jobs = _JobsIn("error")
+
+    settled = await settle_abandoned(entity_store, jobs, ready)
+
+    assert settled.status == "ready"
+    assert jobs.reads == []
+
+
+async def test_a_result_the_job_wrote_after_the_layer_was_read_is_kept(entity_store, store_task) -> None:
+    """The Job wrote ready, then ended, between the layer's read and the Job's: the failure isn't written over it."""
+    digest, read = await _requested_layer(entity_store, store_task)
+    await _make_ready(entity_store, digest)
+
+    settled = await settle_abandoned(entity_store, _JobsIn("completed", read), read)
+
+    assert settled.status == "ready" and settled.error is None
+
+
+async def test_a_request_for_a_layer_whose_job_ended_without_a_result_starts_a_new_attempt(
+    entity_store, store_task
+) -> None:
+    digest, first = await _requested_layer(entity_store, store_task)
+    jobs = _JobsIn("error", first)
+
+    layer = await _request(AgentLayerService(entity_store, jobs, _allow), "sort-task", digest)
+    abandoned = await entity_store.get(AgentLayerEntity, name=first.name, workspace="default", parent=first.parent)
+
+    assert layer is not None and layer.id == "2" and layer.status == "pending"
+    assert abandoned.status == "failed" and abandoned.error is not None and "without a result" in abandoned.error
+    assert [request.name for request in jobs.created] == [layer.job]
+
+
+async def test_the_run_controllers_layer_read_fails_a_layer_whose_job_ended(entity_store, store_task) -> None:
+    """A run waiting on a layer whose Job died stops waiting at its next cycle, not at its 30-minute deadline."""
+    digest, layer = await _requested_layer(entity_store, store_task)
+    jobs = _JobsIn("error", layer)
+    workspaces: list[str] = []
+    breaker = JobsBreaker()
+
+    def jobs_in(workspace: str) -> _JobsIn:
+        workspaces.append(workspace)
+        return jobs
+
+    lookup = agent_layer_lookup(entity_store, jobs_in)
+    read = await lookup("default/sort-task", digest, agent_layer_key(_CODEX), breaker)
+
+    assert read is not None and read.status == "failed"
+    assert jobs.reads == [layer.job] and workspaces == ["default"]
+    assert breaker.reads == 1
+
+
+async def test_the_run_controllers_layer_read_of_a_missing_task_reads_no_job(entity_store) -> None:
+    jobs = _JobsIn("error")
+
+    read = await agent_layer_lookup(entity_store, lambda workspace: jobs)("default/gone", "0" * 64, "k", JobsBreaker())
+
+    assert read is None and jobs.reads == []
+
+
+async def test_a_job_under_the_layers_name_that_isnt_its_job_leaves_it_building(entity_store, store_task) -> None:
+    """The name was reused by a Job that doesn't run this layer: its ending says nothing about the layer."""
+    digest, layer = await _requested_layer(entity_store, store_task)
+
+    settled = await settle_abandoned(entity_store, _JobsIn("completed"), layer)
+    stored = await newest_layer(entity_store, "default", "sort-task", digest, agent_layer_key(_CODEX))
+
+    assert settled.status == "pending"
+    assert stored is not None and stored.status == "pending" and stored.db_version == layer.db_version
+
+
+@pytest.mark.parametrize("tripped", [False, True], ids=["no-breaker", "tripped-breaker"])
+async def test_the_run_controllers_layer_read_skips_the_job_without_a_working_breaker(
+    entity_store, store_task, tripped
+) -> None:
+    """Past the run's wait (no breaker), or once a Jobs call timed out this cycle: the layer is read, its Job isn't."""
+    digest, layer = await _requested_layer(entity_store, store_task)
+    jobs = _JobsIn("error", layer)
+    breaker = None
+    if tripped:
+        breaker = JobsBreaker()
+        breaker.trip()
+
+    read = await agent_layer_lookup(entity_store, lambda workspace: jobs)(
+        "default/sort-task", digest, agent_layer_key(_CODEX), breaker
+    )
+
+    assert read is not None and read.status == "pending"
+    assert jobs.reads == []
+
+
+@pytest.mark.parametrize(
+    ("error", "trips"), [(TimeoutError(), True), (RuntimeError("jobs 403"), False)], ids=["timeout", "refused"]
+)
+async def test_a_failed_job_read_returns_the_layer_as_read(entity_store, store_task, error, trips) -> None:
+    """The layer read still counts, so a ready image is never lost to Jobs; a timeout stops this cycle's Job reads."""
+    digest, layer = await _requested_layer(entity_store, store_task)
+    jobs = _JobsIn("error", layer, error=error)
+    breaker = JobsBreaker()
+    lookup = agent_layer_lookup(entity_store, lambda workspace: jobs)
+
+    first = await lookup("default/sort-task", digest, agent_layer_key(_CODEX), breaker)
+    await lookup("default/sort-task", digest, agent_layer_key(_CODEX), breaker)
+
+    assert first is not None and first.status == "pending"
+    assert breaker.tripped is trips
+    assert len(jobs.reads) == (1 if trips else 2)
 
 
 async def _make_ready(entity_store, digest: str, attempt: int = 1) -> AgentLayerEntity:
