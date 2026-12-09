@@ -31,10 +31,12 @@ router = APIRouter(tags=["Authorization"])
 logger = logging.getLogger(__name__)
 
 _DECISION_KEYS = {"allow": "allowed", "has_permissions": "allowed", "has_role": "has_role"}
+# Anchored HF routes come first: their workspace is the route segment, and a
+# later "/v2/workspaces/" inside the file path must not take precedence.
 _PATH_WORKSPACE_PATTERNS = (
+    re.compile(r"^/apis/files/v2/hf/api/models/([^/?#]+)/[^/?#]+"),
+    re.compile(r"^/apis/files/v2/hf/([^/?#]+)/[^/?#]+/resolve/"),
     re.compile(r"/v2/workspaces/([^/?#]+)"),
-    re.compile(r"/apis/files/v2/hf/api/models/([^/?#]+)/[^/?#]+"),
-    re.compile(r"/apis/files/v2/hf/([^/?#]+)/[^/?#]+/resolve/"),
 )
 
 
