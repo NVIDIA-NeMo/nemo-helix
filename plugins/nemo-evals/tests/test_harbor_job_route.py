@@ -69,6 +69,10 @@ async def test_post_snapshots_tasks_before_creating_job(entity_store, monkeypatc
     captured = []
 
     class Jobs:
+        def with_retry(self, policy):
+            del policy
+            return self
+
         async def get_execution_profiles(self):
             response = MagicMock()
             response.data.return_value = [SubprocessJobExecutionProfile(provider="subprocess", profile="harbor-test")]

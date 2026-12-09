@@ -55,6 +55,7 @@ from nhx.core.jobs.app.dispatcher import (
     JobDispatcher,
     JobEnvironmentValidationError,
     JobOperationConflictError,
+    JobSetupFailedError,
     JobStatusUpdateSkippedError,
     JobStorageReclaimPendingError,
     generate_job_name,
@@ -4283,8 +4284,10 @@ async def test_allocation_failure_leaves_discoverable_creation_pending_owner(
     sample_platform_job_request: CreateHelixJobRequest,
 ):
     mock_files_client.create_fileset.side_effect = RuntimeError("allocation response lost")
-    with pytest.raises(RuntimeError, match="allocation response lost"):
+    with pytest.raises(JobSetupFailedError) as exc_info:
         await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE)
+    assert isinstance(exc_info.value.__cause__, RuntimeError)
+    assert str(exc_info.value.__cause__) == "allocation response lost"
     owner = await mock_store.get(HelixJob, sample_platform_job_request.name, workspace=DEFAULT_WORKSPACE)
     assert owner.status == HelixJobStatus.CREATION_PENDING and owner.current_attempt_id is None
     assert owner.fileset_id is None
@@ -4304,8 +4307,9 @@ async def test_cleanup_fence_prevents_late_creator_publication(
         assert fenced.db_version > job.db_version
 
     with patch.object(mock_dispatcher, "_start_attempt", side_effect=fence_after_setup):
-        with pytest.raises(EntityConflictError):
+        with pytest.raises(JobSetupFailedError) as exc_info:
             await mock_dispatcher.create_job(sample_platform_job_request, DEFAULT_WORKSPACE)
+    assert isinstance(exc_info.value.__cause__, EntityConflictError)
     owner = await mock_store.get(HelixJob, sample_platform_job_request.name, workspace=DEFAULT_WORKSPACE)
     assert owner.status == HelixJobStatus.CREATION_PENDING
     assert owner.fileset_id is not None
@@ -4338,8 +4342,9 @@ async def test_delete_fences_creator_paused_during_fileset_allocation(
         assert fenced.db_version > owner.db_version
     finally:
         resume.set()
-    with pytest.raises(EntityConflictError):
+    with pytest.raises(JobSetupFailedError) as exc_info:
         await creation
+    assert isinstance(exc_info.value.__cause__, EntityConflictError)
     assert (await mock_store.get_by_id(HelixJob, owner.id)).status == HelixJobStatus.DELETION_PENDING
 
 
