@@ -109,9 +109,8 @@ class ExperimentGroup(EntityBase):
     type: ExperimentType | None = Field(
         default=None,
         description=(
-            "Whether this Experiment groups evaluations of models or of agents. A hint for display and "
-            "filtering only; it does not stop an Experiment from holding the other kind. Null for "
-            "Experiments created before the field existed (schema-on-read, no migration)."
+            "Whether this Experiment is for models or for agents. Used for display and filtering only, "
+            "so an Experiment can still hold evaluations of the other kind. Null when not set."
         ),
     )
     metadata: dict[str, str] | None = Field(default=None, description="Free-form producer metadata for the group.")
