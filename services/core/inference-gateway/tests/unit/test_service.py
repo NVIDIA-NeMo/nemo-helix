@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import asyncio
+import threading
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from nhx.core.inference_gateway.api.adapter_warmup import wait_for_adapter_warmup
 from nhx.core.inference_gateway.api.middleware_registry import MiddlewareRegistry
 from nhx.core.inference_gateway.config import DebugModelProvider, config
 from nhx.core.inference_gateway.service import InferenceGatewayService
@@ -58,7 +60,7 @@ async def test_debug_startup_hydrates_model_entity_metadata(
 
 @pytest.mark.asyncio
 async def test_startup_builds_typed_adapters_without_middleware_plugins(mocker, service: InferenceGatewayService):
-    warm_typed_adapters = mocker.patch("nhx.core.inference_gateway.service._warm_typed_adapters")
+    warm_typed_adapters = mocker.patch("nhx.core.inference_gateway.service.warm_typed_adapters")
 
     await service.on_startup()
     await asyncio.gather(*service._background_tasks)
@@ -68,11 +70,51 @@ async def test_startup_builds_typed_adapters_without_middleware_plugins(mocker, 
 
 
 @pytest.mark.asyncio
+async def test_requests_wait_for_the_startup_adapter_build(mocker, service: InferenceGatewayService):
+    build_started = threading.Event()
+    release_build = threading.Event()
+
+    def slow_build() -> None:
+        build_started.set()
+        release_build.wait(timeout=5)
+
+    mocker.patch("nhx.core.inference_gateway.service.warm_typed_adapters", side_effect=slow_build)
+
+    await service.on_startup()
+    await asyncio.to_thread(build_started.wait, 5)
+    waiter = asyncio.create_task(wait_for_adapter_warmup())
+    await asyncio.sleep(0.05)
+    assert not waiter.done()
+
+    release_build.set()
+    await asyncio.wait_for(waiter, timeout=5)
+    await service.on_shutdown()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_stops_requests_waiting_on_the_adapter_build(mocker, service: InferenceGatewayService):
+    release_build = threading.Event()
+    mocker.patch(
+        "nhx.core.inference_gateway.service.warm_typed_adapters",
+        side_effect=lambda: release_build.wait(timeout=5),
+    )
+
+    await service.on_startup()
+    waiter = asyncio.create_task(wait_for_adapter_warmup())
+    await asyncio.sleep(0.05)
+    assert not waiter.done()
+
+    await service.on_shutdown()
+    await asyncio.wait_for(waiter, timeout=1)
+    release_build.set()
+
+
+@pytest.mark.asyncio
 async def test_startup_logs_a_failed_typed_adapter_build(
     mocker, service: InferenceGatewayService, caplog: pytest.LogCaptureFixture
 ):
     mocker.patch(
-        "nhx.core.inference_gateway.service._warm_typed_adapters",
+        "nhx.core.inference_gateway.service.warm_typed_adapters",
         side_effect=ImportError("No module named 'openai'"),
     )
 

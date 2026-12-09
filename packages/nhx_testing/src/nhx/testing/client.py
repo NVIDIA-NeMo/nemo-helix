@@ -12,6 +12,7 @@ import time
 import uuid
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from time import sleep
 from typing import Awaitable, Callable, Coroutine, Generator, Mapping, Protocol, TypeVar
@@ -40,7 +41,7 @@ from nhx.common.service.dependencies import (
 from nhx.core.entities.config import EntitiesConfig
 from nhx.core.entities.service import EntitiesService
 from nhx.core.inference_gateway.config import InferenceGatewayConfig
-from nhx.core.inference_gateway.service import InferenceGatewayService
+from nhx.core.inference_gateway.service import InferenceGatewayService, warm_typed_adapters
 from nhx.platform_runner.loader import order_services_by_dependencies
 from nhx.platform_runner.server import create_app
 from nhx.testing.access_log import AccessLog, AccessLogMiddleware
@@ -444,6 +445,15 @@ def _post_after_auth_warmup(
         sleep(_AUTH_WARMUP_PAUSE_SECONDS)
 
 
+@cache
+def _warm_gateway_adapters_once() -> None:
+    # Otherwise the gateway's startup thread imports openai while the test thread imports overlapping modules.
+    try:
+        warm_typed_adapters()
+    except Exception:
+        logger.exception("Failed to build typed inference adapters before starting the test platform")
+
+
 @contextmanager
 def create_test_client(
     *service_types: ServiceFactory,
@@ -658,6 +668,8 @@ def create_test_client(
         # roots (e.g. entities) start before dependents (e.g. guardrails).
         services_to_start = [_create_svc(svc, configs) for svc in services_to_create]
         services_to_start = order_services_by_dependencies(services_to_start)
+        if any(isinstance(svc, InferenceGatewayService) for svc in services_to_start):
+            _warm_gateway_adapters_once()
 
         # Create transport and http_client BEFORE the app, so we can inject the client
         # into create_app() for middleware (AuthorizationMiddleware). We set transport.app
