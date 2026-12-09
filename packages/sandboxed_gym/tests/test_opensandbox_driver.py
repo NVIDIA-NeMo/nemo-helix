@@ -674,6 +674,7 @@ async def test_the_reattached_connection_keeps_the_sandboxs_execd_token() -> Non
 
 
 @requires_opensandbox
+@replaces_sdk_entry_points
 async def test_an_open_create_can_be_rolled_back_by_the_jobs_reaper(monkeypatch: pytest.MonkeyPatch) -> None:
     """The reaper must reach a sandbox whose create request has not returned, by that create's attempt id."""
     Sandbox = getattr(importlib.import_module("opensandbox"), "Sandbox")
