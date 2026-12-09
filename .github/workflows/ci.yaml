@@ -1760,28 +1760,55 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
-      - name: Set up web dependencies
-        uses: ./.github/actions/setup-web
-      - name: Test changed packages
+      # Decide before installing anything, so a leg with nothing to test ends in seconds.
+      # Resolving pnpm's changed-package filters needs only pnpm and the workspace manifests.
+      - name: Select packages to test
+        id: select
         env:
           SHARD: ${{ matrix.shard }}
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          SKILL_REFERENCES_CHANGED: ${{ needs.changes.outputs.customizer-skill-references }}
         run: |
+          npm i -g corepack@0.31.0
+          corepack enable pnpm
+          corepack prepare "$(jq -r .packageManager package.json)" --activate
           filters=(--recursive)
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            git fetch origin "${{ github.base_ref }}" --depth=1
-            filters=(--filter="...[origin/${{ github.base_ref }}]")
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            git fetch origin "${BASE_REF}" --depth=1
+            filters=(--filter="...[origin/${BASE_REF}]")
             # Studio imports these from outside web/, and only its tests resolve the imports:
             # the `*?raw` module type lets typecheck pass even when a file is gone.
-            if [ "${{ needs.changes.outputs.customizer-skill-references }}" = "true" ]; then
+            if [ "${SKILL_REFERENCES_CHANGED}" = "true" ]; then
               filters+=(--filter=nemo-studio-ui)
             fi
           fi
           if [ "${SHARD}" = "other packages" ]; then
-            pnpm "${filters[@]}" --filter='!nemo-studio-ui' run --parallel --if-present test:ci
-          elif pnpm "${filters[@]}" ls --depth -1 --json | jq -e 'any(.[]; .name == "nemo-studio-ui")' > /dev/null; then
-            pnpm --filter nemo-studio-ui run test:ci --shard="${SHARD#studio }"
+            selected=$(pnpm "${filters[@]}" --filter='!nemo-studio-ui' ls --depth -1 --json)
+            run=$(jq -r '.[].path + "/package.json"' <<< "${selected}" \
+              | xargs -r jq -s 'any(.[]; .scripts["test:ci"] != null)')
           else
-            echo "nemo-studio-ui is unaffected by this change; skipping."
+            run=$(pnpm "${filters[@]}" ls --depth -1 --json | jq 'any(.[]; .name == "nemo-studio-ui")')
+          fi
+          if [ "${run}" != "true" ]; then
+            echo "No package with tests in this leg is affected by this change; skipping."
+            run=false
+          fi
+          echo "run=${run}" >> "${GITHUB_OUTPUT}"
+          echo "PNPM_FILTERS=${filters[*]}" >> "${GITHUB_ENV}"
+      - name: Set up web dependencies
+        if: steps.select.outputs.run == 'true'
+        uses: ./.github/actions/setup-web
+      - name: Test changed packages
+        if: steps.select.outputs.run == 'true'
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          read -ra filters <<< "${PNPM_FILTERS}"
+          if [ "${SHARD}" = "other packages" ]; then
+            pnpm "${filters[@]}" --filter='!nemo-studio-ui' run --parallel --if-present test:ci
+          else
+            pnpm --filter nemo-studio-ui run test:ci --shard="${SHARD#studio }"
           fi
 
   web-static:
