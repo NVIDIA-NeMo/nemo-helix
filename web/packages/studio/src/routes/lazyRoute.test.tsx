@@ -56,6 +56,34 @@ describe('lazyRoute', () => {
     expect(load).toHaveBeenCalledTimes(1);
   });
 
+  it('renders a preloaded page without showing the loading fallback', async () => {
+    const Lazy = lazyRoute(() => Promise.resolve({ default: Page }));
+    await Lazy.preload();
+
+    renderLazy(Lazy);
+
+    // Synchronous: a preloaded page must not suspend, or the router's boundary flashes its fallback.
+    expect(screen.getByText('Page content')).toBeInTheDocument();
+    expect(screen.queryByText('Loading')).not.toBeInTheDocument();
+  });
+
+  it('keeps a page that mounted while loading mounted once its code arrives', async () => {
+    const module = deferred<{ default: FC }>();
+    const Lazy = lazyRoute(() => module.promise);
+    const { rerender } = renderLazy(Lazy);
+    expect(screen.getByText('Loading')).toBeInTheDocument();
+
+    await act(async () => module.resolve({ default: Page }));
+    const page = await screen.findByText('Page content');
+    rerender(
+      <Suspense fallback={<div>Loading</div>}>
+        <Lazy />
+      </Suspense>
+    );
+
+    expect(screen.getByText('Page content')).toBe(page);
+  });
+
   it('lets a preload join an import the router already started', async () => {
     const module = deferred<{ default: FC }>();
     const load = vi.fn(() => module.promise);
