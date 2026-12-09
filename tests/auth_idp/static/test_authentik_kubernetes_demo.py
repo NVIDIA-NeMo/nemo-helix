@@ -1043,6 +1043,8 @@ def test_authentik_umbrella_values_configure_nemo_envoy_as_the_only_edge_proxy()
 
     protected_api_route = next(route for route in routes if route["match"] == {"prefix": "/apis/"})
     assert "typed_per_filter_config" not in protected_api_route
+    # The chart's route timeout, not Envoy's 15 s default, which would cut long and streamed API requests.
+    assert protected_api_route["route"]["timeout"] == "0s"
 
     public_broker_route = next(route for route in routes if "safe_regex" in route["match"])
     assert public_broker_route["match"]["safe_regex"]["regex"] == (

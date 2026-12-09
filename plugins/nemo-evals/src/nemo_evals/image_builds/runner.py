@@ -18,7 +18,7 @@ from nemo_builder_plugin.entities import ContainerImage
 from nemo_builder_plugin.identity import Platform, normalize_reference
 from nemo_builder_plugin.schema import ImageSource
 from nemo_evals.api.task_definitions.harbor import HarborArchiveSource, HarborTaskDefinition
-from nemo_evals.entities import TaskEntity, TaskRevisionEntity
+from nemo_evals.entities import TaskRevisionEntity
 from nemo_evals.harbor.archive import MAX_ARCHIVE_BYTES, extract_task, run_blocking_archive_operation
 from nemo_evals.harbor.archive_io import download_verified_async
 from nemo_evals.harbor.compose.models import ComposeError
@@ -38,12 +38,10 @@ from nemo_evals.image_builds.models import (
     TERMINAL_IMAGE_STATUSES,
     BuildImage,
     TaskImageBuildEntity,
-    build_entity_name,
 )
 from nemo_evals.image_builds.planning import ImagePlanError, TaskArchive, plan_images
-from nemo_evals.revisions import get_revision
+from nemo_evals.job_records import JobRecords, RecordConflictError
 from nemo_helix_plugin.client.errors import ConflictError, InternalServerError, NemoClientError, NemoTransportError
-from nemo_helix_plugin.entities import EntityClient
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from pydantic import BaseModel, ConfigDict
 
@@ -52,6 +50,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_POLL_INTERVAL_SECONDS = 15.0
 DEFAULT_TIMEOUT_SECONDS = 4 * 60 * 60
 JOB_BINDING_TIMEOUT_SECONDS = 60
+#: The 409 detail code a read gets while the build is not yet bound to the Job that reads it.
+BINDING_PENDING_CODE = "task_image_build_binding_pending"
 
 
 class TaskImageBuildSpec(BaseModel):
@@ -65,10 +65,13 @@ class TaskImageBuildSpec(BaseModel):
     attempt: int
 
 
+#: A build's record, and the revision it builds.
+BuildRecords = JobRecords[TaskImageBuildEntity, TaskRevisionEntity]
+
+
 async def run_task_image_build(
-    spec: TaskImageBuildSpec,
+    records: BuildRecords,
     *,
-    entities: EntityClient,
     files: AsyncFilesClient,
     builder: ImageBuilder,
     poll_interval: float = DEFAULT_POLL_INTERVAL_SECONDS,
@@ -77,26 +80,18 @@ async def run_task_image_build(
     clock: Callable[[], float] = time.monotonic,
     job_uid: str | None = None,
 ) -> TaskImageBuildEntity:
-    """Plan, submit and follow every image of one build, recording progress on its record."""
-    head = await entities.get(TaskEntity, name=spec.task, workspace=spec.workspace)
-    # Any revision with this digest will do: they hold the same contents.
-    revision = await get_revision(entities, TaskRevisionEntity, head, spec.revision_digest)
+    """Plan, submit and follow every image of one build, recording progress on its record.
+
+    With ``job_uid``, the Job's own ID, the build must be bound to this Job: the worker waits while the binding is
+    pending and refuses a build bound to another Job. Returns the record as last stored. When a write is refused
+    because the record changed since, the build stops without writing again.
+    """
     deadline = clock() + JOB_BINDING_TIMEOUT_SECONDS
     while True:
         try:
-            build = await entities.get(
-                TaskImageBuildEntity,
-                name=build_entity_name(spec.revision_digest, spec.attempt),
-                workspace=spec.workspace,
-                parent=head.id,
-            )
+            build, revision = await records.load()
         except ConflictError as exc:
-            detail = exc.body.get("detail") if isinstance(exc.body, dict) else None
-            if (
-                job_uid is None
-                or not isinstance(detail, dict)
-                or detail.get("code") != "task_image_build_binding_pending"
-            ):
+            if job_uid is None or not _binding_pending(exc):
                 raise
         else:
             if job_uid is None or build.job_id is not None:
@@ -112,7 +107,7 @@ async def run_task_image_build(
         return await _build(
             build,
             revision,
-            entities=entities,
+            records=records,
             files=files,
             builder=builder,
             poll_interval=poll_interval,
@@ -120,19 +115,34 @@ async def run_task_image_build(
             sleep=sleep,
             clock=clock,
         )
+    except RecordConflictError as exc:
+        logger.info("Image build %s of %s changed since this Job read it; stopping: %s", build.name, build.task, exc)
+        return records.acknowledged
     except Exception as exc:
         logger.exception("Image build %s of %s raised", build.name, build.task)
-        current = await entities.get(TaskImageBuildEntity, name=build.name, workspace=build.workspace, parent=head.id)
-        if current.status in TERMINAL_BUILD_STATUSES:
-            return current
-        return await _fail(entities, current, f"task-builder error: {exc}")
+        try:
+            # A write whose response was lost may have committed: settle it first, so the failure is written at the
+            # version stored and an ending it already recorded is kept.
+            await records.resend_unconfirmed()
+            if records.acknowledged.status in TERMINAL_BUILD_STATUSES:
+                return records.acknowledged
+            # At the version last stored: refused if anyone has written or ended the record since.
+            return await _fail(records, records.acknowledged.model_copy(deep=True), f"task-builder error: {exc}")
+        except RecordConflictError:
+            return records.acknowledged
+
+
+def _binding_pending(exc: ConflictError) -> bool:
+    """Whether a 409 says only that Evals has not bound the build to its Job yet."""
+    detail = exc.body.get("detail") if isinstance(exc.body, dict) else None
+    return isinstance(detail, dict) and detail.get("code") == BINDING_PENDING_CODE
 
 
 async def _build(
     build: TaskImageBuildEntity,
     revision: TaskRevisionEntity,
     *,
-    entities: EntityClient,
+    records: BuildRecords,
     files: AsyncFilesClient,
     builder: ImageBuilder,
     poll_interval: float,
@@ -141,19 +151,19 @@ async def _build(
     clock: Callable[[], float],
 ) -> TaskImageBuildEntity:
     if not isinstance(revision.spec, HarborTaskDefinition):
-        return await _fail(entities, build, f"task {build.task} is not a Harbor task")
+        return await _fail(records, build, f"task {build.task} is not a Harbor task")
     definition = revision.spec
 
     try:
         images = await _plan(files, definition, build)
     except ImagePlanError as exc:
-        return await _fail(entities, build, str(exc))
+        return await _fail(records, build, str(exc))
 
     build.status = "running"
     build.images = images
     for image in images:
         await _submit(builder, image, definition, rebuild=build.rebuild)
-    build = await entities.update(build)
+    build = await records.save(build)
 
     started = clock()
     while not _settled(build.images):
@@ -165,13 +175,13 @@ async def _build(
             break
         await sleep(poll_interval)
         if await refresh_images(builder, build.images):
-            build = await entities.update(build)
+            build = await records.save(build)
 
     failed = [image for image in build.images if image.status == "failed"]
     build.status = "failed" if failed else "ready"
     build.error = f"{failed[0].type}: {failed[0].error}" if failed else None
     logger.info("Image build %s of %s finished %s", build.name, build.task, build.status)
-    return await entities.update(build)
+    return await records.save(build)
 
 
 def _choose_platforms(images: list[BuildImage], requested: str | None) -> None:
@@ -360,8 +370,8 @@ def apply_builder_image(image: BuildImage, builder_image: ContainerImage) -> Non
         image.status = "building"
 
 
-async def _fail(entities: EntityClient, build: TaskImageBuildEntity, error: str) -> TaskImageBuildEntity:
+async def _fail(records: BuildRecords, build: TaskImageBuildEntity, error: str) -> TaskImageBuildEntity:
     build.status = "failed"
     build.error = error
     logger.info("Image build %s of %s failed: %s", build.name, build.task, error)
-    return await entities.update(build)
+    return await records.save(build)

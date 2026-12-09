@@ -232,6 +232,11 @@ class Principal(BaseModel):
         """Whether the principal is delegated."""
         return self.on_behalf_of is not None
 
+    @property
+    def effective_caller_kind(self) -> CallerKind:
+        """``caller_kind`` of the principal the request acts for: the delegated principal, else the caller."""
+        return self.effective_principal.caller_kind
+
     def is_privileged(self) -> bool:
         """Whether the principal is privileged."""
         if not self.id:
