@@ -227,7 +227,7 @@ def _wait_healthy(platform: Platform) -> None:
 
     # Seeding runs as a startup task and may lag /health/ready: wait until the
     # admin's HelixAdmin binding is live via the OIDC path itself.
-    admin_token = platform.token("admin")
+    admin_token = platform.token("admin", scopes=["platform:read"])
     deadline = time.monotonic() + _PROVISION_TIMEOUT
     while time.monotonic() < deadline:
         resp = platform.request("GET", "/apis/entities/v2/workspaces", token=admin_token)
@@ -250,7 +250,7 @@ def _provision(platform: Platform) -> None:
     a Bearer token whose ``sub`` starts with ``service:`` satisfies that
     end-to-end (middleware builds Principal.id straight from the sub claim).
     """
-    token = platform.token("provisioner")
+    token = platform.token("provisioner", scopes=["platform:read", "platform:write"])
 
     def call(method: str, path: str, body: dict | None = None) -> httpx.Response:
         resp = platform.request(method, path, token=token, body=body)
@@ -294,7 +294,7 @@ def _provision(platform: Platform) -> None:
 
     # 4. Settle probe: alice's Editor binding effective AND the wildcard
     #    revocation propagated (alice must now be denied on the no-workspace permission route).
-    alice = platform.token("alice")
+    alice = platform.token("alice", scopes=["platform:read"])
     deadline = time.monotonic() + _PROVISION_TIMEOUT
     while time.monotonic() < deadline:
         ok = platform.request("GET", f"/apis/garak/v2/workspaces/{WS_A}/targets", token=alice).status_code == 200

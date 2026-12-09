@@ -37,7 +37,9 @@ def _mint_token(platform: Platform, case: Case) -> tuple[str | None, str]:
 
     info = IDENTITIES[case.identity]
     overrides = dict(_DEFECT_OVERRIDES.get(case.token_defect or "", {}))
-    spec = MintSpec(sub=info["sub"], email=info["email"], scopes=case.scopes, **overrides)
+    # Outside the scope-specific rows, test RBAC or authentication, not a missing grant.
+    scopes = case.scopes if case.scopes is not None else ["platform:read" if case.method == "GET" else "platform:write"]
+    spec = MintSpec(sub=info["sub"], email=info["email"], scopes=scopes, **overrides)
     return platform.issuer.mint(spec), platform.issuer.claims_summary(spec)
 
 
