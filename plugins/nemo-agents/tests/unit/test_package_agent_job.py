@@ -680,6 +680,41 @@ class TestTagNamespace:
     def test_plain_names_are_accepted(self, tag: str) -> None:
         assert PackageAgentInput(agent="my-agent", tag=tag).tag == tag
 
+    @staticmethod
+    async def _compile_with_base_image(base_image_url: str) -> Any:
+        with _patch_profiles([_subprocess_profile()]):
+            return await PackageAgentJob.compile(
+                workspace="default",
+                spec=PackageAgentSpec(
+                    agent="my-agent", workspace="default", agent_config=FABRIC_CONFIG, base_image_url=base_image_url
+                ),
+                entity_client=None,
+                job_name=None,
+                async_sdk=MagicMock(),
+            )
+
+    @pytest.mark.parametrize(
+        "base_image_url",
+        [
+            "nemo-agents/other/base",
+            "docker.io/nemo-agents/other/base",
+            "index.docker.io/nemo-agents/other/base",
+            "nemo-agents/default",
+        ],
+    )
+    async def test_base_image_from_another_workspace_is_rejected(self, base_image_url: str) -> None:
+        with pytest.raises(HelixJobCompilationError, match="belongs to another workspace"):
+            await self._compile_with_base_image(base_image_url)
+
+    @pytest.mark.parametrize(
+        "base_image_url",
+        ["nemo-agents/default/base", "docker.io/nemo-agents/default/base", "nvcr.io/nemo-agents/other/base", "ubuntu"],
+    )
+    async def test_own_or_registry_base_image_is_accepted(self, base_image_url: str) -> None:
+        platform_spec = await self._compile_with_base_image(base_image_url)
+
+        assert next(iter(platform_spec["steps"]))["config"]["base_image_url"] == base_image_url
+
     async def test_workspace_outside_the_docker_grammar_is_rejected(self) -> None:
         with _patch_profiles([_subprocess_profile()]):
             with pytest.raises(HelixJobCompilationError, match="cannot be used as an image namespace"):

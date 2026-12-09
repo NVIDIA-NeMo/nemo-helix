@@ -86,6 +86,8 @@ IMAGE_NAME_PATTERN = r"^[a-z0-9][a-z0-9._-]*(:[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127})
 #: Narrower than the platform's entity names, which still permit ``@`` and ``+``.
 _DOCKER_PATH_COMPONENT = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 
+_DOCKER_HUB_PREFIXES = ("index.docker.io/", "docker.io/")
+
 _HOST_BUILD_REQUIREMENT = (
     "Agent packaging builds an image with the host Docker CLI, so it requires a "
     "registered subprocess execution profile. Build locally instead with "
@@ -294,6 +296,7 @@ class PackageAgentJob(NemoJob):
             f"PackageAgentJob.compile received unexpected spec type: {type(spec).__name__}"
         )
         cls._require_namespaceable_workspace(workspace)
+        cls._require_own_base_image(spec.base_image_url, workspace)
         resolved_profile = profile or _DEFAULT_PROFILE
         await cls._require_subprocess_profile(resolved_profile, async_sdk)
 
@@ -332,6 +335,25 @@ class PackageAgentJob(NemoJob):
                 "components allow only lowercase letters, digits, '.', '_' and '-'. Package this "
                 "agent from a workspace with a Docker-safe name, or build locally with "
                 "`nemo agents package`."
+            )
+
+    @staticmethod
+    def _require_own_base_image(base_image_url: str | None, workspace: str) -> None:
+        """Reject a base image built by another workspace.
+
+        The shared daemon resolves ``nemo-agents/...`` to a local image without a
+        pull or a permission check, so the URL workspace is the only boundary.
+        Docker Hub spellings normalize to the same local name, so they are stripped first.
+        """
+        if not base_image_url:
+            return
+        repository = base_image_url
+        for prefix in _DOCKER_HUB_PREFIXES:
+            repository = repository.removeprefix(prefix)
+        if repository.startswith(f"{TAG_NAMESPACE}/") and not repository.startswith(f"{TAG_NAMESPACE}/{workspace}/"):
+            raise HelixJobCompilationError(
+                f"Base image '{base_image_url}' belongs to another workspace. Use an image under "
+                f"'{TAG_NAMESPACE}/{workspace}/' or one from a registry."
             )
 
     @staticmethod
