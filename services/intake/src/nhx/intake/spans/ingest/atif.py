@@ -211,9 +211,10 @@ async def ingest_atif(
         if not body.evaluation_context_from_agent:
             record_ingest_records(format="atif", outcome="rejected", reason="evaluation_context")
             raise
-        logger.warning(
-            "Ingesting ATIF session %s without its agent's evaluation tag: %s", body.session_id, error.detail
+        session_id, reason = (
+            str(value).replace("\r", "").replace("\n", "") for value in (body.session_id, error.detail)
         )
+        logger.warning("Ingesting ATIF session %s without its agent's evaluation tag: %s", session_id, reason)
         body.evaluation_context = None
     if intake.atif_ingest_pending >= config.atif_ingest_max_pending:
         record_ingest_records(format="atif", outcome="rejected", reason="capacity")

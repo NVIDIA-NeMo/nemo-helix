@@ -272,10 +272,12 @@ def test_atif_ingest_rejects_unknown_evaluation_context(client: TestClient) -> N
     assert "must be created before it can be logged" in response.json()["detail"]
 
 
-def test_atif_ingest_keeps_an_agent_tagged_trace_whose_evaluation_is_unknown(client: TestClient) -> None:
+def test_atif_ingest_keeps_an_agent_tagged_trace_whose_evaluation_is_unknown(
+    client: TestClient, caplog: pytest.LogCaptureFixture
+) -> None:
     body = _atif_body(
         started_at=SESSION_STARTED_AT,
-        evaluation_id="missing-agent-exp",
+        evaluation_id="missing-agent-exp\nFORGED evaluation line",
         run_id=f"run-{uuid4().hex[:8]}",
         test_case_id="case-1",
         score=None,
@@ -285,10 +287,14 @@ def test_atif_ingest_keeps_an_agent_tagged_trace_whose_evaluation_is_unknown(cli
     )
     tag = body.pop("evaluation_context")
     body["agent"]["extra"] = {"evaluation_context": tag, "nemo.eval.session_id": "job-1:case-1"}
+    body["session_id"] += "\r\nFORGED session line"
 
     response = client.post(ATIF_INGEST, json=body)
 
     assert response.status_code == 201, response.text
+    (warning,) = [record.getMessage() for record in caplog.records if "evaluation tag" in record.getMessage()]
+    assert "FORGED session line" in warning and "FORGED evaluation line" in warning
+    assert "\n" not in warning and "\r" not in warning
     traces = client.get(
         "/apis/intake/v2/workspaces/default/traces",
         params={"filter": json.dumps({"session_id": body["session_id"]})},
