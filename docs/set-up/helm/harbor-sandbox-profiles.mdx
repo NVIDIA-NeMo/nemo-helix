@@ -82,7 +82,7 @@ Host format: hostname, `*.` wildcard hostname, IP or CIDR. No port.
 | `egress_allow` | `[]` | Hosts the sandbox of a `public` or `allowlist` task may reach. Everything else is denied |
 | `agent_channel` | `[]` | Hosts the sandbox of a `no-network` or `allowlist` task may also reach, so its agent can call a model through the Inference Gateway. Empty: `no-network` tasks reach nothing; `allowlist` tasks reach only their own hosts |
 | `agent_setup_egress` | `[]` | Hosts added to the sandbox's policy only while the agent installs itself. Removed before the agent runs; processes started during setup that still hold an outside connection are killed |
-| `egress_verification` | `strict` | After creating a sandbox, evals reads back its egress policy. `strict`: any missing rule fails the trial. `default_action`: only a wrong default (allow instead of deny) fails it. Use `default_action` only if `strict` fails on rules the sandbox reformatted. `"off"`, in quotes: nothing is read back; see [Clusters without an egress sidecar](#clusters-without-an-egress-sidecar) |
+| `egress_verification` | `strict` | After creating a sandbox, evals reads back its egress policy. `strict` and `default_action`: the trial fails if the policy can't be read or its default isn't deny. `strict` also fails it if a requested rule is missing or the sandbox allows a host that wasn't requested. `default_action` only logs those. Use `default_action` only if `strict` fails on rules the sandbox reformatted. `"off"`, in quotes: nothing is read back; see [Clusters without an egress sidecar](#clusters-without-an-egress-sidecar) |
 
 How the profile combines with the network mode in the task's `task.toml`:
 
@@ -162,11 +162,11 @@ nemo evals sandbox-profiles list --no-truncate
 ```console
 NAME               DEFAULT  EGRESS CHECK  NETWORK                                                        MAX CPUS  MAX MEMORY  MAX STORAGE
 harbor-standard    yes      strict        nemo-helix-api.nemo-helix.svc.cluster.local                    8         32768 MB    102400 MB
-harbor-web                  strict        nemo-helix-api.nemo-helix.svc.cluster.local, *.wikipedia.org   -         -           131072 MB
+harbor-web         no       strict        nemo-helix-api.nemo-helix.svc.cluster.local, *.wikipedia.org   -         -           131072 MB
 ```
 
 - The list is the same in every workspace: profiles belong to the deployment.
-- **EGRESS CHECK** is the profile's `egress_verification`, as you set it: `strict`, `default_action` or `off`. Users see before they pick a profile whether a missing rule or an unrequested allowed host fails a trial (`strict` only) and whether anything enforces its rules at all (not with `off`). See [Clusters without an egress sidecar](#clusters-without-an-egress-sidecar).
+- **EGRESS CHECK** is the profile's `egress_verification`, as you set it: `strict`, `default_action` or `off`. Users see before they pick a profile whether a missing rule or an unrequested allowed host fails a trial (`strict` only) and whether the rules are checked at all (with `off` nothing is checked and nothing may enforce them). See [Clusters without an egress sidecar](#clusters-without-an-egress-sidecar).
 - **NETWORK** is the profile's configured `egress_allow`, every host by name: the rule for `public` tasks. Without `--no-truncate` the table clips a long list.
   - `agent_channel` isn't in the table. `--output-format json` prints both lists, so a user can see what `no-network` and `allowlist` tasks reach.
 - **MAX CPUS** and **MAX MEMORY** are `max_cpus` and `max_memory_mb`. `-` means none is set (`null` in JSON).
@@ -389,7 +389,7 @@ Validate before you apply.
    ```console
    NAME               DEFAULT  EGRESS CHECK  NETWORK                                                        MAX CPUS  MAX MEMORY  MAX STORAGE
    harbor-standard    yes      strict        nemo-helix-api.nemo-helix.svc.cluster.local                    8         32768 MB    102400 MB
-   harbor-web                  strict        nemo-helix-api.nemo-helix.svc.cluster.local, *.wikipedia.org   -         -           131072 MB
+   harbor-web         no       strict        nemo-helix-api.nemo-helix.svc.cluster.local, *.wikipedia.org   -         -           131072 MB
    ```
 
 5. Run one task with a model-calling agent on the profile, as in [Run with a model-calling agent](/documentation/evaluate-models/agent-eval/harbor-kubernetes#run-with-a-model-calling-agent-openhands). `--spec-file` rejects `--sandbox-profile`, so set `"execution": {"sandbox": {"profile": "harbor-web"}}` in `openhands-run.json`. The trial has no install error and non-zero tokens. This checks `agent_setup_egress` and `agent_channel`; `oracle` installs nothing and calls no model.

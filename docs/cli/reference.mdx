@@ -10014,7 +10014,7 @@ nemo evals runs submit [OPTIONS]
 * `--intake-dataset`: Intake label, NAME[@VERSION], shown as the dataset of the run's Evaluation; doesn't select tasks. With `--taskset` and `--experiment` only; `tasksets create` prints it. `--harbor-hub` and `--harbor-git` set it themselves.
 * `--tasks`: Zero-based indexes, inclusive ranges, or names, comma-separated (e.g. 0-4,7,anko-example); default all.
 * `--agent`: Harbor built-in agent (without `--spec-file`). [default: oracle]
-* `--sandbox-profile`: Operator sandbox profile; default: the operator's (without `--spec-file`).
+* `--sandbox-profile`: Operator sandbox profile, from `nemo evals sandbox-profiles list`; default: the operator's (without `--spec-file`).
 * `--dispatcher-profile`: Jobs profile for task Jobs.
 * `--cpus <INTEGER RANGE>`: CPUs for every task's agent sandbox, over task.toml (without `--spec-file`).
 * `--memory-mb <INTEGER RANGE>`: Memory in MB for every task's agent sandbox (without `--spec-file`).

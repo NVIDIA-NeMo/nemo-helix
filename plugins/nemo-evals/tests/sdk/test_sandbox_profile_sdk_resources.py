@@ -51,17 +51,25 @@ Handler = Callable[[httpx.Request], httpx.Response]
 ListProfiles = Callable[..., list[SandboxProfile]]
 
 
+def _unexpected_request(request: httpx.Request) -> httpx.Response:
+    raise AssertionError(f"unexpected request: {request.method} {request.url}")
+
+
 def _sync(handler: Handler) -> ListProfiles:
-    client = NemoClient(base_url=BASE, http_client=httpx.Client(transport=httpx.MockTransport(handler)))
-    return Evaluator.from_client(client).sandbox_profiles.list
+    def call(**kwargs: Any) -> list[SandboxProfile]:
+        with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+            client = NemoClient(base_url=BASE, http_client=http_client)
+            return Evaluator.from_client(client).sandbox_profiles.list(**kwargs)
+
+    return call
 
 
 def _async(handler: Handler) -> ListProfiles:
     def call(**kwargs: Any) -> list[SandboxProfile]:
         async def run() -> list[SandboxProfile]:
-            http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-            async_client = AsyncNemoClient(base_url=BASE, http_client=http_client)
-            return await AsyncEvaluator.from_client(async_client).sandbox_profiles.list(**kwargs)
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+                async_client = AsyncNemoClient(base_url=BASE, http_client=http_client)
+                return await AsyncEvaluator.from_client(async_client).sandbox_profiles.list(**kwargs)
 
         return asyncio.run(run())
 
@@ -73,11 +81,15 @@ def list_profiles(request: pytest.FixtureRequest) -> Callable[[Handler], ListPro
     return request.param
 
 
-def test_the_evaluators_mount_the_resources() -> None:
-    client = NemoClient(base_url=BASE, http_client=httpx.Client(transport=httpx.MockTransport(lambda _: None)))  # ty: ignore[invalid-argument-type]
-    async_client = AsyncNemoClient(base_url=BASE, http_client=httpx.AsyncClient())
-    assert isinstance(Evaluator.from_client(client).sandbox_profiles, EvaluatorSandboxProfilesResource)
-    assert isinstance(AsyncEvaluator.from_client(async_client).sandbox_profiles, AsyncEvaluatorSandboxProfilesResource)
+async def test_the_evaluators_mount_the_resources() -> None:
+    transport = httpx.MockTransport(_unexpected_request)
+    with httpx.Client(transport=transport) as http_client:
+        client = NemoClient(base_url=BASE, http_client=http_client)
+        assert isinstance(Evaluator.from_client(client).sandbox_profiles, EvaluatorSandboxProfilesResource)
+    async with httpx.AsyncClient(transport=transport) as async_http_client:
+        async_client = AsyncNemoClient(base_url=BASE, http_client=async_http_client)
+        resource = AsyncEvaluator.from_client(async_client).sandbox_profiles
+        assert isinstance(resource, AsyncEvaluatorSandboxProfilesResource)
 
 
 def test_list_returns_the_servers_profiles(list_profiles: Callable[[Handler], ListProfiles]) -> None:

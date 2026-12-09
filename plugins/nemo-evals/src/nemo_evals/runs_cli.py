@@ -595,7 +595,10 @@ def add_runs_commands(app: typer.Typer, client_factory: Callable[[], NemoClient]
         ),
         agent: str = typer.Option("oracle", "--agent", help="Harbor built-in agent (without --spec-file)."),
         sandbox_profile: str | None = typer.Option(
-            None, "--sandbox-profile", help="Operator sandbox profile; default: the operator's (without --spec-file)."
+            None,
+            "--sandbox-profile",
+            help="Operator sandbox profile, from `nemo evals sandbox-profiles list`; default: the operator's "
+            "(without --spec-file).",
         ),
         dispatcher_profile: str | None = typer.Option(None, "--dispatcher-profile", help="Jobs profile for task Jobs."),
         cpus: int | None = typer.Option(

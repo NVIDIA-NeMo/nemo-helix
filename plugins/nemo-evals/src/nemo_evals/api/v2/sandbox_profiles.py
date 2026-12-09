@@ -31,24 +31,16 @@ async def list_sandbox_profiles(
     workspace: str,
     config: EvaluatorConfig = Depends(get_config),
 ) -> SandboxProfileList:
-    """List the sandbox profiles a taskset run may name as ``execution.sandbox.profile``, in name order.
+    """List the sandbox profiles a taskset run may name as `execution.sandbox.profile`, in name order.
 
     Profiles belong to the deployment, not to a workspace: every workspace gets the same list, and the
-    workspace only decides who may read it. Exactly one profile has ``is_default``: the one a run gets when
-    it names none. A ceiling the operator left unset is ``null``.
+    workspace only decides who may read it. Exactly one profile has `is_default`: the one a run gets when
+    it names none. A ceiling the operator left unset is `null`.
 
     Each profile shows its rules, not what one task gets: a task's own network policy can narrow its
-    sandbox's access further.
+    sandbox's access further. Only a profile's public fields are returned.
 
-    When Kubernetes taskset runs aren't configured in this deployment, ``data`` is empty. A deployment that
+    When Kubernetes taskset runs aren't configured in this deployment, `data` is empty. A deployment that
     has them on always offers at least one profile, so an empty list means submit would be refused.
-
-    Args:
-        workspace: Workspace the caller is authorized in.
-        config: The evals plugin configuration, holding ``runs.harbor``.
-
-    Returns:
-        The public fields of every configured profile; operator internals such as setup egress and
-        client settings are left out.
     """
     return list_public_profiles(config.runs.harbor)

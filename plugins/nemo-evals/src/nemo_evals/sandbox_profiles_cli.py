@@ -61,11 +61,14 @@ def _megabytes(value: int | None) -> str:
 
 
 def table_rows(profiles: Sequence[SandboxProfile]) -> list[dict[str, str]]:
-    """One row per profile for the table, markdown and CSV outputs; an unset ceiling is ``-``."""
+    """One row per profile for the table, markdown and CSV outputs; an unset ceiling is ``-``.
+
+    No cell is empty: the table prints an empty cell as ``-`` with ``--no-truncate`` and as blank without.
+    """
     return [
         {
             "name": profile.name,
-            "default": "yes" if profile.is_default else "",
+            "default": "yes" if profile.is_default else "no",
             "egress_check": profile.egress_verification,
             "network": network_cell(profile),
             "max_cpus": "-" if profile.max_cpus is None else str(profile.max_cpus),

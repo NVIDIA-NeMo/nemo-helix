@@ -1186,19 +1186,30 @@ paths:
       tags:
       - Evals Plugin Sandbox Profile Routes
       summary: List Sandbox Profiles
-      description: "List the sandbox profiles a taskset run may name as ``execution.sandbox.profile``,\
-        \ in name order.\n\nProfiles belong to the deployment, not to a workspace:\
-        \ every workspace gets the same list, and the\nworkspace only decides who\
-        \ may read it. Exactly one profile has ``is_default``: the one a run gets\
-        \ when\nit names none. A ceiling the operator left unset is ``null``.\n\n\
-        Each profile shows its rules, not what one task gets: a task's own network\
-        \ policy can narrow its\nsandbox's access further.\n\nWhen Kubernetes taskset\
-        \ runs aren't configured in this deployment, ``data`` is empty. A deployment\
-        \ that\nhas them on always offers at least one profile, so an empty list means\
-        \ submit would be refused.\n\nArgs:\n    workspace: Workspace the caller is\
-        \ authorized in.\n    config: The evals plugin configuration, holding ``runs.harbor``.\n\
-        \nReturns:\n    The public fields of every configured profile; operator internals\
-        \ such as setup egress and\n    client settings are left out."
+      description: 'List the sandbox profiles a taskset run may name as `execution.sandbox.profile`,
+        in name order.
+
+
+        Profiles belong to the deployment, not to a workspace: every workspace gets
+        the same list, and the
+
+        workspace only decides who may read it. Exactly one profile has `is_default`:
+        the one a run gets when
+
+        it names none. A ceiling the operator left unset is `null`.
+
+
+        Each profile shows its rules, not what one task gets: a task''s own network
+        policy can narrow its
+
+        sandbox''s access further. Only a profile''s public fields are returned.
+
+
+        When Kubernetes taskset runs aren''t configured in this deployment, `data`
+        is empty. A deployment that
+
+        has them on always offers at least one profile, so an empty list means submit
+        would be refused.'
       operationId: list_sandbox_profiles_apis_evals_v2_workspaces__workspace__agent_evaluate_sandbox_profiles_get
       parameters:
       - name: workspace
@@ -9339,9 +9350,11 @@ components:
           type: array
           title: Egress Allow
           description: 'Configured egress rule: the hostnames, IPs or CIDRs the sandbox
-            of a public or allowlist task is allowed to reach, with everything else
-            denied. An allowlist task is allowed only those of its own hosts that
-            these cover. How far the rules are checked on each sandbox is egress_verification.'
+            of a public task is allowed to reach, with everything else denied. An
+            allowlist task is allowed its own hosts instead, and every one of them
+            must be covered by an entry here or the trial fails; the agent_channel
+            hosts are added on top. How far the rules are checked on each sandbox
+            is egress_verification.'
         agent_channel:
           items:
             type: string
@@ -9398,13 +9411,12 @@ components:
       - max_memory_mb
       - max_storage_mb
       title: SandboxProfile
-      description: 'One sandbox profile a taskset run may name as ``execution.sandbox.profile``.
+      description: 'One sandbox profile a taskset run may name as `execution.sandbox.profile`:
+        the rules the operator configured.
 
 
-        It describes the rules the operator configured for the profile. A task''s
-        own network policy
-
-        (``task.toml``) can narrow what its sandbox reaches further, never widen it.'
+        A task''s own network policy (`task.toml`) can narrow what its sandbox reaches
+        further, never widen it.'
     SandboxProfileList:
       properties:
         data:

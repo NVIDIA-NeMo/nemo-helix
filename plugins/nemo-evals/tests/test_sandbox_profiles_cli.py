@@ -69,6 +69,7 @@ class _State:
 
     api: _Api
     output_format: str = "json"
+    no_truncate: bool = False
 
     def typed_client(self, client_cls: type[ClientT], timeout: float = 60.0) -> ClientT:
         http_client = httpx.Client(transport=httpx.MockTransport(self.api))
@@ -84,7 +85,7 @@ class _State:
         return override or self.output_format
 
     def get_no_truncate(self, override: bool | None = None) -> bool:
-        return bool(override)
+        return self.no_truncate if override is None else override
 
     def get_timestamp_format(self, override: str | None = None) -> str:
         return "iso8601"
@@ -100,12 +101,21 @@ def app() -> typer.Typer:
     return EvaluatorPluginCLI().get_cli()
 
 
-def _invoke(app: typer.Typer, api: _Api, *args: str, output_format: str = "json") -> Result:
-    return CliRunner().invoke(app, ["sandbox-profiles", "list", *args], obj=_State(api, output_format))
+def _invoke(app: typer.Typer, api: _Api, *args: str, output_format: str = "json", no_truncate: bool = False) -> Result:
+    state = _State(api, output_format, no_truncate)
+    return CliRunner().invoke(app, ["sandbox-profiles", "list", *args], obj=state)
 
 
 def _path(workspace: str) -> str:
     return f"/apis/evals/v2/workspaces/{workspace}/agent-evaluate/sandbox-profiles"
+
+
+def _cells(row: str) -> list[str]:
+    """The cells of one printed row: a Rich table row, a markdown row or a CSV line with no quoted cell."""
+    for border in ("│", "|"):
+        if border in row:
+            return [cell.strip() for cell in row.strip().strip(border).split(border)]
+    return row.split(",")
 
 
 def _profile(**overrides: object) -> SandboxProfile:
@@ -178,7 +188,7 @@ def test_table_rows_show_default_network_and_ceilings() -> None:
         },
         {
             "name": "harbor-web",
-            "default": "",
+            "default": "no",
             "egress_check": "strict",
             "network": f"{API_HOST}, *.wikipedia.org",
             "max_cpus": "-",
@@ -213,9 +223,29 @@ def test_table_output_has_the_columns_and_one_row_per_profile(app: typer.Typer, 
     web = next(line for line in lines if "harbor-web" in line)
     for cell in ("yes", "strict", API_HOST, "8", "32768 MB", "102400 MB"):
         assert cell in standard
-    assert f"{API_HOST}, *.wikipedia.org" in web
-    assert "yes" not in web
-    assert "MB" not in web
+    assert _cells(web) == ["harbor-web", "no", "strict", f"{API_HOST}, *.wikipedia.org", "-", "-", "-"]
+
+
+def test_the_table_inherits_no_truncate_from_the_context(app: typer.Typer) -> None:
+    """A global `nemo --no-truncate` shows every host, the same as the command's own flag."""
+    api = _Api(profiles=[STANDARD | {"egress_allow": LONG_HOSTS}])
+    clipped = _invoke(app, api, output_format="table")
+    inherited = _invoke(app, api, output_format="table", no_truncate=True)
+    assert "*.wikipedia.org" not in clipped.stdout
+    assert "*.wikipedia.org" in inherited.stdout
+    assert inherited.stdout == _invoke(app, api, "--no-truncate", output_format="table").stdout
+
+
+@pytest.mark.parametrize("flags", [(), ("--no-truncate",)])
+@pytest.mark.parametrize("output_format", ["table", "csv", "markdown"])
+def test_a_profile_that_is_not_the_default_says_no(
+    app: typer.Typer, output_format: str, flags: tuple[str, ...]
+) -> None:
+    """Every table format prints the same DEFAULT cell, with and without --no-truncate."""
+    result = _invoke(app, _Api(profiles=[WEB | {"egress_allow": ["api.svc"]}]), *flags, output_format=output_format)
+    assert result.exit_code == 0, result.output
+    row = next(line for line in result.stdout.splitlines() if "harbor-web" in line)
+    assert _cells(row) == ["harbor-web", "no", "strict", "api.svc", "-", "-", "-"]
 
 
 LONG_HOSTS = ["nemo-helix-api.nemo-helix.svc.cluster.local", "*.wikipedia.org"]
@@ -241,14 +271,17 @@ def test_csv_output_uses_the_table_columns(app: typer.Typer, api: _Api) -> None:
     header, standard, web = result.stdout.strip().splitlines()
     assert header == "NAME,DEFAULT,EGRESS CHECK,NETWORK,MAX CPUS,MAX MEMORY,MAX STORAGE"
     assert standard == f"harbor-standard,yes,strict,{API_HOST},8,32768 MB,102400 MB"
-    assert web == f'harbor-web,,strict,"{API_HOST}, *.wikipedia.org",-,-,-'
+    assert web == f'harbor-web,no,strict,"{API_HOST}, *.wikipedia.org",-,-,-'
 
 
 # --- Taskset runs off, and errors ---------------------------------------------------------------------------
 
 
-def test_table_says_taskset_runs_are_off_when_there_are_no_profiles(app: typer.Typer) -> None:
-    result = _invoke(app, _Api(profiles=[]), output_format="table")
+@pytest.mark.parametrize("output_format", ["table", "csv", "markdown"])
+def test_table_formats_say_taskset_runs_are_off_when_there_are_no_profiles(
+    app: typer.Typer, output_format: str
+) -> None:
+    result = _invoke(app, _Api(profiles=[]), output_format=output_format)
     assert result.exit_code == 0, result.output
     assert RUNS_OFF in result.stderr
     assert result.stdout == ""

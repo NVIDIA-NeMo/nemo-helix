@@ -15,10 +15,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class SandboxProfile(BaseModel):
-    """One sandbox profile a taskset run may name as ``execution.sandbox.profile``.
+    """One sandbox profile a taskset run may name as `execution.sandbox.profile`: the rules the operator configured.
 
-    It describes the rules the operator configured for the profile. A task's own network policy
-    (``task.toml``) can narrow what its sandbox reaches further, never widen it.
+    A task's own network policy (`task.toml`) can narrow what its sandbox reaches further, never widen it.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -27,9 +26,10 @@ class SandboxProfile(BaseModel):
     is_default: bool = Field(description="True for the one profile a run gets when it names none.")
     egress_allow: list[str] = Field(
         description=(
-            "Configured egress rule: the hostnames, IPs or CIDRs the sandbox of a public or allowlist task is "
-            "allowed to reach, with everything else denied. An allowlist task is allowed only those of its own "
-            "hosts that these cover. How far the rules are checked on each sandbox is egress_verification."
+            "Configured egress rule: the hostnames, IPs or CIDRs the sandbox of a public task is allowed to "
+            "reach, with everything else denied. An allowlist task is allowed its own hosts instead, and every "
+            "one of them must be covered by an entry here or the trial fails; the agent_channel hosts are "
+            "added on top. How far the rules are checked on each sandbox is egress_verification."
         )
     )
     agent_channel: list[str] = Field(
