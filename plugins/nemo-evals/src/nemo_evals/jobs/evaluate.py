@@ -187,9 +187,10 @@ def _require_resolvable_publication_identity(
     intake = publication.intake if publication is not None else None
     if intake is None or intake.agent_name is not None:
         return
-    if isinstance(target, Model | ModelRef):
+    if isinstance(target, ModelRef) or (isinstance(target, Model) and target.name.strip()):
         # A model is evaluated as a model: it publishes under its model name alone, with no agent.
         # A ``ModelRef`` has no name until the service resolves it, but it resolves to a ``Model``.
+        # An inline ``Model`` must already carry a name, or the run would publish with no identity.
         return
     if target_agent_identity(target)[0] is None:
         source = "an offline evaluation" if target is None else f"a {type(target).__name__} target"

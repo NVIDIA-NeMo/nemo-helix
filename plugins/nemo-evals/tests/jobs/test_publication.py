@@ -806,6 +806,19 @@ def test_row_model_ref_target_publishes_without_an_agent_name() -> None:
     assert spec.publication.intake.agent_name is None
 
 
+@pytest.mark.parametrize("name", ["", "   "])
+def test_row_model_target_with_a_blank_name_and_no_agent_name_is_rejected_at_submit(name: str) -> None:
+    # A model that names nothing leaves the run with neither an agent nor a model to attribute it to.
+    with pytest.raises(ValidationError, match="agent_name` is required"):
+        EvaluateInputSpec(
+            metrics=[_INLINE_METRIC],
+            dataset=[{"question": "2+2?"}],
+            target=Model(name=name, url="http://model"),
+            params=RunConfigOnlineModel(),
+            publication=RowPublicationSpec(intake=RowIntakePublicationSpec(evaluation_id="eval-1")),
+        )
+
+
 def test_row_offline_evaluation_without_an_agent_name_is_rejected_at_submit() -> None:
     # No target at all means no identity of any kind, so the run would publish every trajectory unattributed.
     with pytest.raises(ValidationError, match="agent_name` is required"):

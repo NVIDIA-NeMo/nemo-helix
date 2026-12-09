@@ -560,9 +560,8 @@ def test_atif_mapping_labels_model_only_trajectory_spans_with_the_model() -> Non
 
     spans = trajectory_to_spans(workspace="default", trajectory=trajectory, ingested_at=datetime.now(timezone.utc))
 
-    agent_spans = [span for span in spans if span.kind in (SpanKind.AGENT,)]
-    assert agent_spans
-    assert {span.name for span in agent_spans} == {"gpt-4o"}
+    labelled = {kind: {span.name for span in spans if span.kind == kind} for kind in (SpanKind.AGENT, SpanKind.LLM)}
+    assert labelled == {SpanKind.AGENT: {"gpt-4o"}, SpanKind.LLM: {"gpt-4o"}}
 
 
 def test_atif_mapping_labels_spans_with_a_fallback_when_neither_agent_nor_model_is_named() -> None:
