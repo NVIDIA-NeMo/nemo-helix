@@ -18,7 +18,7 @@ class HarborSandboxProfileConfig(BaseModel):
 
     The server address and API key come from the platform's ``sandbox_*`` settings, not from here:
     a profile only tunes the client and sets egress, resource ceilings and lifetimes. The sandbox template
-    is the OpenSandbox server's own: v0.2.1 can't select one per sandbox.
+    is the OpenSandbox server's own: 1.1.1 can't select one per sandbox.
     """
 
     model_config = ConfigDict(extra="forbid")

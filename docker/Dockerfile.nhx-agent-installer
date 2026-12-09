@@ -31,7 +31,7 @@ ARG HARBOR_VERSION=0.24.0
 ARG NEMO_FABRIC_VERSION=0.7.0
 # The SDK goes in without its dependencies: these are the ones its Fabric agent imports that Harbor and Fabric don't bring.
 ARG OPENTELEMETRY_PROTO_VERSION=1.43.0
-ARG PROTOBUF_VERSION=6.33.6
+ARG PROTOBUF_VERSION=7.37.0
 ARG NHX_COLLECT_SOURCES=0
 ENV NHX_COLLECT_SOURCES=${NHX_COLLECT_SOURCES}
 ENV INSTALLER=/opt/nhx-agent-installer

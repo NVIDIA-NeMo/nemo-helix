@@ -6,6 +6,8 @@
 # v0.2.0 does not honor containerdSocketPath for CRI-O; this CRI-O example
 # leaves snapshot fields unused. An empty socket path does not enable CRI-O
 # snapshots.
+#
+# Image is 1.1.1 on the 0.2.0 chart. Pool users also need the 1.1.1 CRDs.
 
 controller:
   replicaCount: 1
@@ -13,7 +15,7 @@ controller:
 
   image:
     repository: docker.io/opensandbox/controller
-    tag: "v0.2.0"
+    tag: "release-1.1.1"
 
   resources:
     requests:
