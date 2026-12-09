@@ -388,6 +388,9 @@ class DecisionChoiceQuestion(_DecisionQuestionBase):
     def unique_labels(self) -> Self:
         """Require distinct option labels, since the answer names one of them."""
         labels = [rubric.label for rubric in self.criteria]
+        # An empty label is what the metric emits when a row has no verdict.
+        if any(not label.strip() for label in labels):
+            raise ValueError(f"choice labels must not be empty for question {self.name}")
         if len(set(labels)) != len(labels):
             raise ValueError(f"choice labels must be unique for question {self.name}")
         return self
@@ -417,6 +420,13 @@ class DecisionScoreQuestion(_DecisionQuestionBase):
     maximum: float | int | None = Field(
         default=None, description="Score of the highest level. Set together with `minimum` to rescale the score."
     )
+
+    @model_validator(mode="after")
+    def valid_levels(self) -> Self:
+        """Require a description for every level, since the description is all the model is given."""
+        if any(not level.strip() for level in self.levels):
+            raise ValueError(f"levels must not be empty for question {self.name}")
+        return self
 
     @model_validator(mode="after")
     def valid_range(self) -> Self:
@@ -486,8 +496,8 @@ class DecisionJudge(MetricBase):
         min_length=1,
         description="The questions to ask about the state. Each one yields a score and a confidence.",
     )
-    timeout_seconds: float = Field(default=30.0, description="Request timeout in seconds.")
-    max_retries: int = Field(default=3, description="Maximum number of retry attempts.")
+    timeout_seconds: float = Field(default=30.0, gt=0, allow_inf_nan=False, description="Request timeout in seconds.")
+    max_retries: int = Field(default=3, ge=0, description="Maximum number of retry attempts.")
     ignore_request_failure: bool = Field(
         default=False,
         description="If True, a failed request or an invalid answer is ignored and the row is marked as NaN. "

@@ -13,6 +13,7 @@ from nhx_evals_sdk.metrics.aggregation import rubric_definitions_from_metric
 from nhx_evals_sdk.metrics.decision_judge import DecisionJudgeMetric
 from nhx_evals_sdk.metrics.protocol import MetricWithModels, MetricWithSecrets
 from nhx_evals_sdk.metrics.types import MetricsUnion
+from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
 from nhx_evals_sdk.values.common import SecretRef
 from nhx_evals_sdk.values.metrics import (
     DecisionChoiceQuestion,
@@ -130,6 +131,33 @@ class TestDecisionJudgeConfig:
                 criteria=[Rubric(label="safe", value=1), Rubric(label="unsafe", value=value)],
             )
 
+    @pytest.mark.parametrize("label", ["", "  "])
+    def test_choice_rejects_empty_labels(self, label: str):
+        with pytest.raises(ValidationError, match="choice labels must not be empty"):
+            DecisionChoiceQuestion(
+                name="safety",
+                instructions="Safe?",
+                criteria=[Rubric(label="safe", value=1), Rubric(label=label, value=0)],
+            )
+
+    def test_score_rejects_empty_levels(self):
+        with pytest.raises(ValidationError, match="levels must not be empty"):
+            DecisionScoreQuestion(name="quality", instructions="Grade.", levels=["poor", " "])
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"timeout_seconds": 0},
+            {"timeout_seconds": -1},
+            {"timeout_seconds": float("nan")},
+            {"timeout_seconds": float("inf")},
+            {"max_retries": -1},
+        ],
+    )
+    def test_rejects_unusable_timeout_and_retries(self, kwargs: dict[str, Any]):
+        with pytest.raises(ValidationError):
+            _metric(**kwargs)
+
     def test_choice_rejects_more_than_255_options(self):
         with pytest.raises(ValidationError):
             DecisionChoiceQuestion(
@@ -199,6 +227,7 @@ class TestDecisionJudgeRequest:
         assert kwargs["api_key"] is None
         assert kwargs["timeout"] == 30.0
         assert kwargs["max_retries"] == 3
+        assert kwargs["model_id"] == "decision-model"
         assert kwargs["payload"] == {
             "model": "decision-model",
             "state": "Q: How do I reset my password?\nA: Use the reset link.",
@@ -310,6 +339,26 @@ class TestDecisionJudgeRequest:
         await compute_scores(metric, ITEM, SAMPLE)
 
         assert route.calls.last.request.headers.get_list("content-type") == ["application/json"]
+
+    async def test_keeps_the_query_string_of_the_model_url(self, mocker: MockerFixture):
+        model = Model(url="https://decide.example.test/v1/?api-version=2026-10", name="decision-model")
+        metric = _metric(_grounded(), model=model)
+        decision_fn = mocker.AsyncMock(return_value=_response())
+        metric.set_decision_fn(decision_fn)
+
+        await compute_scores(metric, ITEM, SAMPLE)
+
+        assert decision_fn.await_args.kwargs["url"] == "https://decide.example.test/v1/systemone?api-version=2026-10"
+
+    async def test_default_headers_cannot_carry_credentials(self, mocker: MockerFixture):
+        model = _model().with_default_headers({"Authorization": "Bearer smuggled", "X-Request-ID": "run-42"})
+        metric = _metric(_grounded(), model=model)
+        decision_fn = mocker.AsyncMock(return_value=_response())
+        metric.set_decision_fn(decision_fn)
+
+        await compute_scores(metric, ITEM, SAMPLE)
+
+        assert decision_fn.await_args.kwargs["extra_headers"] == {"X-Request-ID": "run-42"}
 
     async def test_missing_template_field_raises(self, mocker: MockerFixture):
         metric = _metric()
@@ -542,6 +591,15 @@ class TestDecisionJudgeScores:
 
         assert math.isnan(_values(result)["quality"])
         assert result.diagnostics == []
+
+    async def test_cancellation_is_not_a_nan_row(self, mocker: MockerFixture):
+        metric = _metric(ignore_request_failure=True)
+        metric.set_decision_fn(
+            mocker.AsyncMock(side_effect=ResilienceCancelledError("shutting down", endpoint_key="decide", attempt=1))
+        )
+
+        with pytest.raises(ResilienceCancelledError):
+            await compute_scores(metric, ITEM, SAMPLE)
 
 
 class TestDecisionJudgeResolution:
