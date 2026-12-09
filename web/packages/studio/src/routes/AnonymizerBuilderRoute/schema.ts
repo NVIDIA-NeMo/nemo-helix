@@ -331,6 +331,7 @@ export const buildAnonymizerPreviewRequest = (
   form: AnonymizerFormData,
   defaultEntityLabels: string[] = []
 ): PreviewRequest => ({
-  ...buildAnonymizerJobRequest(form, defaultEntityLabels, { includeDefaultModelTimeout: false }).spec,
+  ...buildAnonymizerJobRequest(form, defaultEntityLabels, { includeDefaultModelTimeout: false })
+    .spec,
   num_records: form.previewRows,
 });

@@ -184,7 +184,11 @@ describe('useAnonymizerPreview', () => {
     let sendDownloadFrame!: () => void;
     streamMock.mockImplementation(async (_workspace, _request, _token, _signal, onFrame) => {
       sendDownloadFrame = () =>
-        onFrame({ kind: 'model_download', status: 'complete', message: 'PII detector model ready.' });
+        onFrame({
+          kind: 'model_download',
+          status: 'complete',
+          message: 'PII detector model ready.',
+        });
       await new Promise<void>(() => undefined);
     });
     const { result } = renderPreview(() => Promise.resolve(requestFor('only')));
@@ -198,7 +202,9 @@ describe('useAnonymizerPreview', () => {
       sendDownloadFrame();
     });
 
-    expect(result.current.lastActivityAt?.getTime()).toBeGreaterThan(startedActivity?.getTime() ?? 0);
+    expect(result.current.lastActivityAt?.getTime()).toBeGreaterThan(
+      startedActivity?.getTime() ?? 0
+    );
     vi.useRealTimers();
   });
 });
