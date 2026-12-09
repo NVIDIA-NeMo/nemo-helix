@@ -80,9 +80,9 @@ describe('QuickstartSection', () => {
       'href',
       getAgentsListRoute('my-workspace', { register: 'upload' })
     );
-    expect(screen.getByRole('link', { name: 'Import from GitHub' })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: 'Import from Git' })).toHaveAttribute(
       'href',
-      getAgentsListRoute('my-workspace', { register: 'github' })
+      getAgentsListRoute('my-workspace', { register: 'git' })
     );
   });
 

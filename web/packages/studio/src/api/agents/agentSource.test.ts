@@ -14,6 +14,7 @@ describe('agentSource', () => {
   it.each([
     AgentSource.Upload,
     AgentSource.GitHub,
+    AgentSource.Git,
     AgentSource.Traces,
     AgentSource.Clone,
     AgentSource.Optimization,

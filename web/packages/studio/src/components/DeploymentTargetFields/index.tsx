@@ -92,7 +92,10 @@ export const DeploymentTargetFields: FC<DeploymentTargetFieldsProps> = ({
           source={target.resolveImageSource(mode, chosenSource)}
           onSourceChange={setSource}
           image={image ?? ''}
-          onImageChange={setImage}
+          onImageChange={(value) => {
+            setImage(value);
+            setSource('custom');
+          }}
           registry={registry ?? ''}
           onRegistryChange={setRegistry}
           latestImage={target.latestImage}

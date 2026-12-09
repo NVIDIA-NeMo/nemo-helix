@@ -220,6 +220,22 @@ describe('ExperimentDetailRoute', () => {
     });
   });
 
+  it('links each evaluation name to its evaluation detail view', async () => {
+    mockGroup({ evaluation_count: 1 }, [
+      {
+        id: 'first',
+        name: 'first',
+        workspace: WORKSPACE,
+        experiment_ids: [group.id],
+        dataset_name: 'dataset',
+        created_at: '2026-10-11T02:00:00Z',
+      },
+    ]);
+
+    const link = await screen.findByRole('link', { name: 'first' }, { timeout: 10_000 });
+    expect(link).toHaveAttribute('href', `/workspaces/${WORKSPACE}/experiment/${GROUP_NAME}/first`);
+  });
+
   it('opens the comparison charts in a modal when evaluations are compared', async () => {
     const evaluation = (name: string) => ({
       id: name,

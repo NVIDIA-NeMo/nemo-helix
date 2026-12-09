@@ -48,10 +48,16 @@ const baseRestrictedSyntax = [
     selector: "JSXAttribute[name.name='style']",
     message: "Avoid inline 'style'; use Tailwind utility classes or KUI component props.",
   },
+  {
+    // Any use at all (member access, destructuring, aliasing, dynamic keys), not just VITE_* reads.
+    selector: "MemberExpression[object.type='MetaProperty'][property.name='env']",
+    message:
+      "Don't use import.meta.env; read settings through '@nemo/runtime-config' (readEnv, readBaseUrl), adding an explicit helper there for any other value. import.meta.env only sees the build env, not the deployment's settings.",
+  },
 ];
 
 const dangerMenuItemMessage =
-  'Red menu items are reserved for delete and remove. Pass the action as `deleteAction` on ActionsMenu or QuickActionsMenuRoot instead of setting `danger`.';
+  'Red menu items are reserved for cancel, delete and remove. Pass the action as `cancelAction` or `deleteAction` on ActionsMenu or QuickActionsMenuRoot instead of setting `danger`.';
 
 const deleteActionRestrictedSyntax = [
   {
@@ -68,6 +74,12 @@ const deleteActionRestrictedSyntax = [
     message:
       'Delete and Remove menu items go in the `deleteAction` prop of ActionsMenu or QuickActionsMenuRoot, which renders them last, in red, below a divider. For DataView rows, render QuickActionsMenuRoot from the rowActionsColumn `cell` (see SafeSynthesizerJobsDataView) and confirm with DeleteConfirmationModal.',
   },
+  {
+    selector:
+      "ArrayExpression > ObjectExpression:has(> Property[key.name='onSelect']) > Property[key.name=/^(label|children)$/]:matches([value.value=/^Cancel\\b/], [value.quasis.0.value.raw=/^Cancel\\b/])",
+    message:
+      'Cancel menu items go in the `cancelAction` prop of ActionsMenu or QuickActionsMenuRoot, which renders them in red, below a divider and above Delete. Confirm with CancelConfirmationModal.',
+  },
 ];
 
 const deleteModalRestrictedSyntax = [
@@ -76,6 +88,15 @@ const deleteModalRestrictedSyntax = [
       "JSXOpeningElement[name.name=/Modal$/]:not([name.name='DeleteConfirmationModal']) > JSXAttribute[name.name=/^(title|slotHeading|submitButtonText)$/]:matches([value.value=/^(Delete|Remove)\\b/], [value.expression.value=/^(Delete|Remove)\\b/], [value.expression.quasis.0.value.raw=/^(Delete|Remove)\\b/])",
     message:
       'Confirm a delete or remove with DeleteConfirmationModal, passing `entity`, `ids` and a one-sentence `description`. It generates the heading, button and toasts.',
+  },
+];
+
+const cancelModalRestrictedSyntax = [
+  {
+    selector:
+      "JSXOpeningElement[name.name=/Modal$/]:not([name.name='CancelConfirmationModal']) > JSXAttribute[name.name=/^(title|slotHeading|submitButtonText)$/]:matches([value.value=/^Cancel\\b/], [value.expression.value=/^Cancel\\b/], [value.expression.quasis.0.value.raw=/^Cancel\\b/])",
+    message:
+      'Confirm a cancel with CancelConfirmationModal, passing `entity`, `id` and a one-sentence `description`. It generates the heading and button.',
   },
 ];
 
@@ -138,6 +159,7 @@ const baseRules = {
     ...baseRestrictedSyntax,
     ...deleteActionRestrictedSyntax,
     ...deleteModalRestrictedSyntax,
+    ...cancelModalRestrictedSyntax,
   ],
 };
 
@@ -259,6 +281,17 @@ export default [
     files: [`${pathPrefix}packages/common/src/components/ActionsMenu/index.tsx`],
     rules: {
       'no-restricted-syntax': ['error', ...baseRestrictedSyntax],
+    },
+  },
+  {
+    files: [`${pathPrefix}packages/common/src/components/CancelConfirmationModal/index.tsx`],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        ...baseRestrictedSyntax,
+        ...deleteActionRestrictedSyntax,
+        ...deleteModalRestrictedSyntax,
+      ],
     },
   },
 ];

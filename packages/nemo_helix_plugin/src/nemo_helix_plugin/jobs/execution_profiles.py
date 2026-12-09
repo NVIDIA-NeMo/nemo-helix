@@ -9,8 +9,8 @@ These are returned by the ``get_execution_profiles`` endpoint.
 
 This module holds the **data shapes** as pure pydantic — no docker or
 kubernetes runtime dependencies.  Server-side behaviour that needs those
-libraries (``KubernetesVolume.to_k8s()`` etc.) lives in the Jobs service,
-which subclasses these models.  Both the server and the typed HTTP client
+libraries (converting volumes to ``kubernetes`` client objects etc.) lives
+in the Jobs service, which subclasses these models.  Both the server and the typed HTTP client
 share these definitions.
 """
 
@@ -251,8 +251,8 @@ class KubernetesConfigMapVolume(BaseModel):
 class KubernetesVolume(BaseModel):
     """Kubernetes Volume definition.
 
-    Data shape only.  The server subclass adds ``to_k8s()`` which requires the
-    ``kubernetes`` client library.
+    Data shape only.  The Jobs service converts it with the ``kubernetes``
+    client library.
     """
 
     name: str = Field(description="Volume Name")
@@ -277,7 +277,7 @@ class KubernetesVolume(BaseModel):
 class KubernetesVolumeMount(BaseModel):
     """Kubernetes Volume Mount definition.
 
-    Data shape only.  The server subclass adds ``to_k8s()``.
+    Data shape only.
     """
 
     name: str = Field(description="Volume Name")

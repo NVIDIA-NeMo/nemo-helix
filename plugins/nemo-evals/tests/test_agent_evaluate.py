@@ -1410,7 +1410,7 @@ def _capture_evaluator_headers(mocker: MockerFixture) -> dict[str, Any]:
         captured["progress"] = progress
         return _FakeEvaluator()
 
-    mocker.patch("nemo_evals.jobs.agent_evaluate.AgentEvaluator", _factory)
+    mocker.patch("nhx_evals_sdk.agent_eval.evaluator.AgentEvaluator", _factory)
     return captured
 
 

@@ -1,13 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { getErrorMessage } from '@nemo/common/src/api/common/utils';
+import { CancelConfirmationModal } from '@nemo/common/src/components/CancelConfirmationModal';
+import { CANCEL_JOB_DESCRIPTION } from '@nemo/common/src/components/CancelConfirmationModal/constants';
 import { DownloadMenu } from '@nemo/common/src/components/DownloadMenu';
 import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
 import { CJobCancellableStatuses } from '@nemo/common/src/constants/query';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
-import { toError } from '@nemo/common/src/utils/logger';
-import { Cancel, Bookmark, CopyGeneric } from '@nemo/icons/icons';
 import { useCustomizationCancelAutomodelJob } from '@nemo/sdk/generated/customizer/automodel-jobs';
 import { useCustomizationCancelRlJob } from '@nemo/sdk/generated/customizer/rl-jobs';
 import { useCustomizationCancelUnslothJob } from '@nemo/sdk/generated/customizer/unsloth-jobs';
@@ -40,6 +39,7 @@ export const DetailActions: FC<DetailActionsProps> = ({ status, backend, name, j
   const queryClient = useQueryClient();
   const workspace = useWorkspaceFromPath();
   const [savingTemplate, setSavingTemplate] = useState(false);
+  const [showCancelModal, setShowCancelModal] = useState(false);
 
   const cancelMutation = {
     onSuccess: () => {
@@ -63,7 +63,6 @@ export const DetailActions: FC<DetailActionsProps> = ({ status, backend, name, j
   const automodelCancel = useCustomizationCancelAutomodelJob({ mutation: cancelMutation });
   const unslothCancel = useCustomizationCancelUnslothJob({ mutation: cancelMutation });
   const rlCancel = useCustomizationCancelRlJob({ mutation: cancelMutation });
-  const isPending = automodelCancel.isPending || unslothCancel.isPending || rlCancel.isPending;
 
   type CancelJob = (vars: { workspace: string; name: string }) => Promise<unknown>;
   const cancelByBackend: Record<CustomizationBackend, CancelJob> = {
@@ -74,19 +73,12 @@ export const DetailActions: FC<DetailActionsProps> = ({ status, backend, name, j
 
   const cancelJob = async () => {
     if (!backend) {
-      toast.error('Unable to determine the training backend for this job.');
-      return;
+      throw new Error('Unable to determine the training backend for this job.');
     }
-    const cancel = cancelByBackend[backend];
-    try {
-      await cancel({ workspace, name });
-    } catch (e) {
-      toast.error(`Failed to cancel job: ${getErrorMessage(toError(e))}`);
-    }
+    await cancelByBackend[backend]({ workspace, name });
   };
 
   const isCancellable = status !== undefined && CJobCancellableStatuses.includes(status);
-  const isCancelling = isPending || status === HelixJobStatus.cancelling;
 
   const statusDetails = job?.status_details;
   const metrics = hasMetrics(statusDetails) ? statusDetails.metrics : undefined;
@@ -108,7 +100,6 @@ export const DetailActions: FC<DetailActionsProps> = ({ status, backend, name, j
         actions={[
           {
             label: 'Clone',
-            icon: <CopyGeneric />,
             onSelect: () =>
               navigate(getNewCustomizationFormRoute(workspace), { state: { cloneFromJob: job } }),
           },
@@ -117,23 +108,27 @@ export const DetailActions: FC<DetailActionsProps> = ({ status, backend, name, j
             ? [
                 {
                   label: 'Save as template',
-                  icon: <Bookmark />,
                   onSelect: () => setSavingTemplate(true),
                 },
               ]
             : []),
-          ...(isCancellable || isCancelling
-            ? [
-                {
-                  label: isCancelling ? 'Cancelling…' : 'Cancel Job',
-                  icon: <Cancel />,
-                  disabled: isCancelling || !backend,
-                  onSelect: cancelJob,
-                },
-              ]
-            : []),
         ]}
+        cancelAction={
+          isCancellable
+            ? { label: 'Cancel Job', disabled: !backend, onSelect: () => setShowCancelModal(true) }
+            : undefined
+        }
       />
+      {showCancelModal && (
+        <CancelConfirmationModal
+          open
+          entity="customization job"
+          id={name}
+          description={CANCEL_JOB_DESCRIPTION}
+          onCancel={cancelJob}
+          onClose={() => setShowCancelModal(false)}
+        />
+      )}
 
       {/* Mounted only while open, or it reopens holding the last name typed into it. */}
       {job && savingTemplate ? (

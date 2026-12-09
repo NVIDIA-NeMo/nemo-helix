@@ -10056,8 +10056,10 @@ components:
         tasks:
           type: integer
           title: Tasks
-          description: Members created; the plan's task count from the controller's
-            first cycle on.
+          description: 'Members created. On an open run this is the plan''s task count:
+            its first snapshot is taken only in a cycle that read the plan and created
+            every member. A run that ended on an unreadable plan counts the members
+            it had.'
         members:
           additionalProperties:
             type: integer
@@ -10089,6 +10091,16 @@ components:
             of how many trials it ran. None when any task has no counts, as in a run
             that was already going when trial counts were added: a total over only
             some of its tasks would read as the whole run''s.'
+        changed_at:
+          title: Changed At
+          description: 'When the controller last saw these counts change: the time
+            of the cycle that stored them. It moves only when one of the counts here
+            changes, so an old value means the totals have not changed since, not
+            that no task did (two tasks can swap states and leave every count as it
+            was), and not that the controller stopped. None on a count that was never
+            stored.'
+          type: string
+          format: date-time
       type: object
       required:
       - tasks
@@ -10096,8 +10108,8 @@ components:
       - queued
       - task_jobs
       title: TasksetRunProgress
-      description: How far a run's tasks got, as of the controller's last writes to
-        its members.
+      description: 'How far a run''s tasks got: the controller''s snapshot of its
+        members, stored on the run.'
     TasksetRunPublicationInput:
       properties:
         intake:

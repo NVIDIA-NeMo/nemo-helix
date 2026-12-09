@@ -47,29 +47,6 @@ AUTH_CALLOUT_RESPONSE_PRINCIPAL_HEADERS = {
 SEALED_EXTERNAL_PRINCIPAL_HEADERS = AUTH_CALLOUT_RESPONSE_PRINCIPAL_HEADERS
 
 
-def _strip_leading_helm_spdx_comments(template: str) -> str:
-    lines = template.splitlines(keepends=True)
-    idx = 0
-    while idx < len(lines):
-        if lines[idx].startswith("{{/* SPDX-"):
-            idx += 1
-            continue
-        if lines[idx].strip() == "{{/*":
-            block_start = idx
-            idx += 1
-            while idx < len(lines) and lines[idx].strip() != "*/}}":
-                idx += 1
-            if idx < len(lines):
-                idx += 1
-                if any("SPDX-" in line for line in lines[block_start:idx]):
-                    continue
-            idx = block_start
-        break
-    while idx < len(lines) and not lines[idx].strip():
-        idx += 1
-    return "".join(lines[idx:])
-
-
 def _load_yaml(path: Path) -> dict:
     return yaml.safe_load(path.read_text(encoding="utf-8"))
 
@@ -1341,19 +1318,8 @@ def test_authentik_umbrella_chart_applies_blueprint_with_waitable_helm_hook() ->
 
 
 @pytest.mark.auth_idp_k8s
-def test_authentik_tokenreview_rbac_does_not_grant_pod_or_job_reads() -> None:
-    template = (HELM_DIR / "templates" / "tokenreview-rbac.yaml").read_text(encoding="utf-8")
-    cluster_role = yaml.safe_load(_strip_leading_helm_spdx_comments(template).split("---", maxsplit=1)[0])
-    rules = cluster_role["rules"]
-    permissions = {
-        (tuple(rule.get("apiGroups", [])), tuple(rule.get("resources", [])), tuple(rule.get("verbs", [])))
-        for rule in rules
-    }
-
-    assert (("authentication.k8s.io",), ("tokenreviews",), ("create",)) in permissions
-    granted_resources = {resource for rule in rules for resource in rule.get("resources", [])}
-    assert not {"pods", "pods/log", "jobs", "jobs/status"} & granted_resources
-    assert ".Values.integration.nemoHelix.apiServiceAccountName" in template
+def test_authentik_chart_leaves_workload_rbac_to_helix() -> None:
+    assert not (HELM_DIR / "templates" / "tokenreview-rbac.yaml").exists()
 
 
 def test_authentik_kubernetes_runner_uses_helm_not_kustomize() -> None:

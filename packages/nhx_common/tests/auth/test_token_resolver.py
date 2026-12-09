@@ -271,7 +271,9 @@ async def test_resolver_falls_back_to_oidc_validator() -> None:
     ):
         resolved = await resolve_bearer_token(config, "oidc-token", jwt_validator=jwt_validator)
 
-    assert resolved == ResolvedBearerToken(claims=oidc_claims, token_kind=ResolvedTokenKind.OIDC_ACCESS_TOKEN)
+    assert resolved == ResolvedBearerToken(
+        claims=oidc_claims, token_kind=ResolvedTokenKind.OIDC_ACCESS_TOKEN, require_api_scope=True
+    )
     jwt_validator.validate_token.assert_awaited_once_with("oidc-token")
 
 
@@ -316,7 +318,9 @@ async def test_direct_access_token_authorization_does_not_depend_on_client_claim
 
     resolved = await resolve_bearer_token(config, "oidc-token", jwt_validator=validator)
 
-    assert resolved == ResolvedBearerToken(claims=oidc_claims, token_kind=ResolvedTokenKind.OIDC_ACCESS_TOKEN)
+    assert resolved == ResolvedBearerToken(
+        claims=oidc_claims, token_kind=ResolvedTokenKind.OIDC_ACCESS_TOKEN, require_api_scope=True
+    )
 
 
 @pytest.mark.parametrize(

@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from nemo_helix_plugin.jobs.spec import HelixJobSecretEnvironmentVariableRef
+from nhx.common.auth import AuthContext
 from nhx.common.config import HelixConfig
 from nhx.common.jobs.schemas import HelixJobStatus
 from nhx.core.jobs.app.providers import SubprocessExecutionProvider
@@ -100,7 +101,7 @@ def test_prepare_runtime_rejects_step_env_for_platform_injected_names(
     step.step_spec.environment = [HelixJobEnvironmentVariable(name=name, value="attacker-chosen")]
 
     with pytest.raises(ValueError, match=name):
-        backend._prepare_runtime(step)
+        backend._prepare_runtime(step, {})
     assert not any(tmp_path.iterdir())
 
 
@@ -112,7 +113,7 @@ def test_prepare_runtime_rejects_plain_env_name_that_spoofs_reserved_name(
     step.step_spec.environment = [HelixJobEnvironmentVariable(name="NHX_PRINCIPAL=x", value="attacker")]
 
     with pytest.raises(ValueError, match="must not contain"):
-        backend._prepare_runtime(step)
+        backend._prepare_runtime(step, {})
 
 
 def test_prepare_runtime_rejects_secret_env_name_that_injects_reserved_name(
@@ -127,7 +128,7 @@ def test_prepare_runtime_rejects_secret_env_name_that_injects_reserved_name(
     ]
 
     with pytest.raises(ValueError, match="must match"):
-        backend._prepare_runtime(step)
+        backend._prepare_runtime(step, {})
 
 
 def test_created_step_does_not_ttl_before_backend_acceptance(
@@ -1149,8 +1150,10 @@ def _auth_metadata(tmp_path, *, exited: bool = False, refreshed_ago: float = 0.0
     process = SimpleNamespace(poll=lambda: 0 if exited else None)
     return SimpleNamespace(
         process=process,
+        task_id="task-123",
         task_auth_env={"NHX_PRINCIPAL": '{"id": "creator"}'},
         task_auth_token_file=tmp_path / ".nhx-access-token",
+        task_auth_service_attributes={"evals": {"build": "b-1"}},
         task_auth_refreshed_at=time.monotonic() - refreshed_ago,
     )
 
@@ -1179,7 +1182,12 @@ def test_refresh_task_auth_rotates_token_only_for_running_processes_past_half_tt
 
     assert refresh.called is expect_refresh
     if expect_refresh:
-        refresh.assert_called_once_with(metadata.task_auth_env, metadata.task_auth_token_file)
+        refresh.assert_called_once_with(
+            metadata.task_auth_env,
+            metadata.task_auth_token_file,
+            metadata.task_auth_service_attributes,
+            task_id=metadata.task_id,
+        )
         assert time.monotonic() - metadata.task_auth_refreshed_at < 5
 
 
@@ -1286,7 +1294,7 @@ def test_failed_secret_injection_leaves_no_task_token_file(
         patch("nhx.core.jobs.controllers.backends.subprocess.inject_subprocess_task_auth") as inject_auth,
         pytest.raises(RuntimeError),
     ):
-        backend._prepare_runtime(step)
+        backend._prepare_runtime(step, {})
 
     inject_auth.assert_not_called()
 
@@ -1304,8 +1312,10 @@ def test_task_token_file_removal_is_retried_after_a_failure(mock_nemo_client, tm
 
 
 def _schedule_with_delegated_token(backend: SubprocessJobBackend, step, token_file_name: str = ".nhx-access-token"):
-    def _inject(env: dict[str, str], token_file) -> dict[str, str]:
+    def _inject(env: dict[str, str], token_file: Path, service_attributes, *, task_id: str) -> dict[str, str]:
         assert token_file.name == token_file_name
+        assert token_file.parent.parent.name == task_id
+        assert service_attributes == (step.auth_context.service_attributes if step.auth_context else {})
         token_file.write_text("minted-token", encoding="utf-8")
         env["NHX_ACCESS_TOKEN_FILE"] = str(token_file)
         env["NHX_PRINCIPAL"] = '{"id": "creator"}'
@@ -1320,8 +1330,13 @@ def test_schedule_registers_the_delegated_token_for_rotation(
 ):
     backend = _subprocess_backend(mock_nemo_client, tmp_path, mock_platform_config)
     step = _step_with_command(test_step_pending, ["/bin/sh", "-c", "exit 0"])
+    step.auth_context = AuthContext(
+        principal_id="service:evals", principal_on_behalf_of="creator", service_attributes={"evals": {"build": "b-1"}}
+    )
 
     _schedule_with_delegated_token(backend, step)
+    # A later change to the step's context must not reach the grant every refresh signs.
+    step.auth_context.service_attributes["evals"]["build"] = "b-2"
 
     key = SubprocessProcessKey(step.workspace, step.job, str(step.attempt_id), step.name)
     metadata = backend._process_registry.get(key)
@@ -1330,6 +1345,7 @@ def test_schedule_registers_the_delegated_token_for_rotation(
     assert metadata.task_auth_token_file is not None
     assert metadata.task_auth_token_file.read_text(encoding="utf-8") == "minted-token"
     assert metadata.task_auth_env == {"NHX_PRINCIPAL": '{"id": "creator"}'}
+    assert metadata.task_auth_service_attributes == {"evals": {"build": "b-1"}}
 
 
 def test_sync_rotates_the_token_of_a_running_process(
@@ -1354,4 +1370,9 @@ def test_sync_rotates_the_token_of_a_running_process(
         metadata.process.kill()
         metadata.process.wait(timeout=5)
 
-    refresh.assert_called_once_with(metadata.task_auth_env, metadata.task_auth_token_file)
+    refresh.assert_called_once_with(
+        metadata.task_auth_env,
+        metadata.task_auth_token_file,
+        metadata.task_auth_service_attributes,
+        task_id=metadata.task_id,
+    )

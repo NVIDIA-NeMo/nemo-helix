@@ -11,7 +11,7 @@ import type {
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { useCallback, useMemo, useState } from 'react';
 
-export const FILESETS_PAGE_SIZE = 20;
+const FILESETS_PAGE_SIZE = 20;
 
 export interface UseFilesetSearchCoreOptions {
   workspace: string;

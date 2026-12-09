@@ -12990,6 +12990,16 @@ components:
           type: array
           title: Principal On Behalf Of Authz Aliases
           description: Alternate trusted identifiers for the on-behalf-of principal
+        service_attributes:
+          additionalProperties:
+            additionalProperties:
+              $ref: '#/components/schemas/JsonValue'
+            type: object
+          type: object
+          title: Service Attributes
+          description: Attributes the creating platform service set, by service name.
+            Signed into the workload access tokens of the Job it created, in the nhx_service_attributes
+            claim
       type: object
       required:
       - principal_id
@@ -14038,6 +14048,23 @@ components:
         output_location:
           title: Output Location
           type: string
+        service_attributes:
+          title: Service Attributes
+          description: 'Facts the creating platform service vouches for, signed into
+            the Job''s workload access tokens under that service''s name in the nhx_service_attributes
+            claim; backends that issue no workload token, such as OpenShell, carry
+            none. With auth on, only a platform service acting for a principal may
+            set them; with auth off, a valid value is ignored. A definition update
+            (PATCH /jobs/{name}) or a rerun through the API drops them for every step
+            that starts afterwards, including later steps of an attempt already running;
+            a step already running keeps receiving tokens with them until it ends.
+            Control updates, such as PATCH /jobs/{name}/control, keep them. Same limits
+            as a Scoped Access Key''s service_attributes, checked in every mode: an
+            invalid value, such as an empty object, gets 422 even with auth off.'
+          nullable: true
+          additionalProperties:
+            $ref: '#/components/schemas/JsonValue'
+          type: object
       type: object
       required:
       - spec
@@ -15580,6 +15607,14 @@ components:
           type: array
           title: Experiment Ids
           description: Entity ids of the Experiments this Evaluation belongs to (>=1).
+        experiments:
+          items:
+            $ref: '#/components/schemas/ExperimentReference'
+          type: array
+          title: Experiments
+          description: The Experiments this Evaluation belongs to, resolved to id
+            and name, in the same order as `experiment_ids`. An Experiment that has
+            since been deleted is omitted, so this can be shorter than `experiment_ids`.
         dataset_name:
           type: string
           title: Dataset Name
@@ -16186,6 +16221,23 @@ components:
           type: object
       title: ExperimentFilter
       type: object
+    ExperimentReference:
+      properties:
+        id:
+          type: string
+          title: Id
+          description: Entity id of the Experiment.
+        name:
+          type: string
+          title: Name
+          description: Name of the Experiment, usable in Experiment API paths and
+            Studio routes.
+      type: object
+      required:
+      - id
+      - name
+      title: ExperimentReference
+      description: Lightweight reference to the Experiment an Evaluation belongs to.
     ExperimentRequest:
       properties:
         name:
@@ -18456,7 +18508,8 @@ components:
           description: The name of the secret
         value:
           title: Value
-          description: The secret value submitted with the job
+          description: Legacy inline secret value. Job creation and spec updates reject
+            non-null values. Use a named from_secret reference in the step environment.
           type: string
         ref_id:
           title: Ref Id
@@ -18466,7 +18519,8 @@ components:
       required:
       - name
       title: HelixJobSecret
-      description: Inline secret material submitted with a job spec.
+      description: Legacy secret entry retained for compatibility with stored job
+        specs.
     HelixJobSecretEnvironmentVariableRef:
       properties:
         name:

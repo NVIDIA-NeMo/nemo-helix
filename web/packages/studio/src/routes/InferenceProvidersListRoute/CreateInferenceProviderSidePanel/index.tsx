@@ -21,6 +21,7 @@ import {
   useModelsCreateProvider,
   useModelsListProviders,
 } from '@nemo/sdk/generated/platform/model-providers';
+import { trimTrailingSlashes } from '@nemo/sdk/src/utils/url';
 import { Button, Flex, FormField, SidePanel, Stack, Text } from '@nvidia/foundations-react-core';
 import { InferenceModelProviderSelect } from '@studio/routes/InferenceProvidersListRoute/CreateInferenceProviderSidePanel/InferenceModelProviderSelect';
 import {
@@ -74,10 +75,10 @@ function normalizeHostUrl(url: string): string {
   if (!trimmed) return trimmed;
   try {
     const u = new URL(trimmed);
-    const path = u.pathname.replace(/\/+$/, '');
+    const path = trimTrailingSlashes(u.pathname);
     return `${u.origin}${path}`;
   } catch {
-    return trimmed.replace(/\/+$/, '');
+    return trimTrailingSlashes(trimmed);
   }
 }
 

@@ -384,34 +384,23 @@ class DockerDeploymentBackend(DeploymentBackend):
                 status_message="No host ports available in configured range",
             )
 
-        # Pull all images in the group (init + primary + sidecars) up front.
+        # Pull the group's images (init + primary + sidecars) that the daemon does not have. An image
+        # already there, such as the locally built LoRA adapters sidecar `nhx-api:local`, is used as is.
         if self._executor_config.pull_images:
             for container in [*plan.init_containers, container_spec, *plan.sidecars]:
-                pull_error = await self._pull_image(
-                    container.image,
-                    ngc_api_key=env_dict(container).get("NGC_API_KEY"),
-                )
+                try:
+                    pull_error = await self._pull_image_if_missing(
+                        container.image,
+                        ngc_api_key=env_dict(container).get("NGC_API_KEY"),
+                    )
+                except Exception as exc:
+                    # A Docker transport error must not keep the GPUs allocated above.
+                    logger.exception("Failed to pull image %s", container.image)
+                    pull_error = f"Failed to pull image {container.image}: {exc}"
                 if pull_error is not None:
-                    # A pull failure is only fatal if the image is not already
-                    # present locally. Locally-built/loaded images (e.g. the LoRA
-                    # adapters sidecar `nhx-api:local`) are not pullable from a
-                    # registry, so fall back to the local copy when it exists.
-                    # Only a genuine "not found locally" is fatal here; other
-                    # docker client errors from images.get propagate rather than
-                    # being masked as "image present".
-                    try:
-                        await asyncio.to_thread(self._client.images.get, container.image)
-                        logger.info(
-                            "Image %s not pullable but present locally; using local copy",
-                            container.image,
-                        )
-                    except (
-                        self._docker_errors.ImageNotFound,
-                        self._docker_errors.NotFound,
-                    ):
-                        if gpu_ids and gpu_pool is not None:
-                            gpu_pool.release_gpu(dep_key)
-                        return BackendStatusUpdate(status="FAILED", status_message=pull_error)
+                    if gpu_ids and gpu_pool is not None:
+                        gpu_pool.release_gpu(dep_key)
+                    return BackendStatusUpdate(status="FAILED", status_message=pull_error)
 
         base_labels = {
             **labels,
@@ -1745,6 +1734,14 @@ class DockerDeploymentBackend(DeploymentBackend):
             self._container_matches_deployment_group(container, workspace, name)
             and labels.get(CONFIG_NAME_LABEL) == config_name
         )
+
+    async def _pull_image_if_missing(self, image: str, *, ngc_api_key: str | None) -> str | None:
+        """Pull ``image`` unless the daemon already has it. Returns an error message or None."""
+        try:
+            await asyncio.to_thread(self._client.images.get, image)
+        except (self._docker_errors.ImageNotFound, self._docker_errors.NotFound):
+            return await self._pull_image(image, ngc_api_key=ngc_api_key)
+        return None
 
     async def _pull_image(self, image: str, *, ngc_api_key: str | None) -> str | None:
         """Pull ``image``, authenticating to NGC when needed. Returns an error message or None."""

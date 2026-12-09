@@ -6,13 +6,29 @@ title: "NeMo Studio Insights"
 description: "Review optimization insights generated from observed agent sessions."
 ---
 
-Use **Agent Development > Insights** in the NeMo Studio workspace sidebar to review insights Compass generates from observed agent sessions and traces. To generate insights, run an analysis on demand or on a schedule; see [Insights from Traces](/documentation/agents/traces-and-insights/insights-from-traces).
+Use **Agent Development > Insights** in the NeMo Studio workspace sidebar to review insights Compass generates from observed agent sessions and traces. To generate insights, run an analysis on demand from the agent's **Insights** tab (see [Run an Analysis from Studio](#run-an-analysis-from-studio)), or on a schedule; see [Insights from Traces](/documentation/agents/traces-and-insights/insights-from-traces).
 
 <Note>
 
 Insights is enabled by default. An administrator can disable it by setting `studio.feature_flags.optimizer_enabled: false` in the platform configuration and restarting Studio.
 
 </Note>
+
+## Run an Analysis from Studio
+
+You start an analysis from the agent it analyzes, not from the Insights list. To analyze an agent's traces on demand:
+
+1. Select **Agents** in the workspace sidebar, select the agent, and open its **Insights** tab.
+2. If the **Insights analysis** panel has no saved configuration, select **Edit**, choose a **Default model** and a **Fast model**, and select **Save**. Leave **Run periodic analysis** off if you only want on-demand runs.
+3. Select **Run analysis now**. In the **Run insight analysis** dialog, choose:
+   - **Traces to analyze**: **All history** (the default), **Last 24 hours**, **Last 7 days**, or **Custom** to enter an **Analyze traces since** date and time in the past. After a periodic analysis has run, you can also pick **Since the last periodic analysis**.
+   - **Scope to an evaluation**: **All traces**, or one evaluation to read only the spans it recorded within the time range above. The list is unavailable when no evaluation has recorded traces for this agent.
+   - **Default model** and **Fast model**: prefilled from the saved configuration. A model you pick here applies to this run only and doesn't change the saved configuration.
+4. Select **Run insight analysis**. Studio submits a Compass job and confirms that the analysis run is queued.
+
+The panel then shows the **Latest run** with its status (**Queued**, **Running**, or **Failed**), when it was requested, and **View job**, which opens the job's detail page. **Run analysis now** stays unavailable until that run finishes. When the job completes, its insights appear in **Agent Development > Insights**.
+
+For how an analysis reads traces, the CLI equivalent (`nemo compass analyze`), and scheduled runs, see [Insights from Traces](/documentation/agents/traces-and-insights/insights-from-traces#run-an-analysis-on-demand).
 
 ## Insight List
 

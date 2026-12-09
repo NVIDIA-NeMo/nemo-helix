@@ -100,7 +100,7 @@ def test_validate_aggregates_multiple_errors(tmp_path: Path) -> None:
             client_context,
         )
 
-    assert result.exit_code == 1, result.output
+    u.assert_cli_exit_code(result, 1)
     output = result.output
     assert "Tool configs" in output
     # Either the seed-type or DataFrame rejection message must surface alongside.
@@ -120,7 +120,7 @@ def test_validate_json_output_reports_failures(tmp_path: Path) -> None:
         )
 
     # Pull JSON from the output, ignoring any leading non-JSON cruft.
-    assert result.exit_code == 1
+    u.assert_cli_exit_code(result, 1)
     payload = json.loads(result.output.strip().splitlines()[-1])
     assert payload["ok"] is False
     assert len(payload["errors"]) >= 2

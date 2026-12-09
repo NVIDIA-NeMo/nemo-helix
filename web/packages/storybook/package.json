@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "storybook": "storybook dev -p 6006",
+    "storybook": "node scripts/dev.mjs",
     "build-storybook": "storybook build"
   },
   "dependencies": {

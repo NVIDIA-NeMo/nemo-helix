@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { Button } from '@nvidia/foundations-react-core';
 import { AGENT_SOURCE_LABEL_KEY, AgentSource } from '@studio/api/agents/agentSource';
 import { getBuildThenDeployRequest } from '@studio/api/agents/buildThenDeploy';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
@@ -13,14 +14,21 @@ import {
   MAX_DISCOVERED_CONFIG_READS,
   MAX_PICKED_FILES,
 } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/const';
+import { sshHostOf } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/git';
 import { agentSpecFilesetName } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/utils';
 import { getAgentsListRoute } from '@studio/routes/utils';
 import { mockExecutionProfiles } from '@studio/tests/util/mockAgentDeploymentCapabilities';
+import { mockFeatureFlags } from '@studio/tests/util/mockFeatureFlags';
 import { renderRoute, screen, waitFor } from '@studio/tests/util/render';
 import { fireEvent, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
+import { useState } from 'react';
 import { useLocation } from 'react-router';
+
+beforeEach(() => {
+  mockFeatureFlags({ gitAgentsEnabled: true });
+});
 
 const workspace = workspace1.workspace;
 const FILESETS_URL = `${PLATFORM_BASE_URL}/apis/files/v2/workspaces/:workspace/filesets`;
@@ -29,6 +37,8 @@ const UPLOAD_URL = `${FILESET_URL}/-/*`;
 const AGENTS_URL = `${PLATFORM_BASE_URL}/apis/agents/v2/workspaces/:workspace/agents`;
 const AGENT_URL = `${AGENTS_URL}/:name`;
 const DEPLOYMENTS_URL = `${PLATFORM_BASE_URL}/apis/agents/v2/workspaces/:workspace/deployments`;
+const HOST_KEY_LINE = 'gitlab.example.com ssh-ed25519 AAAA';
+const FIND_FILES_URL = `${PLATFORM_BASE_URL}/apis/files/v2/workspaces/:workspace/git-repositories/find-files`;
 const SECRETS_URL = `${PLATFORM_BASE_URL}/apis/secrets/v2/workspaces/:workspace/secrets`;
 const DEPLOYMENT_MODES_URL = `${PLATFORM_BASE_URL}/apis/agents/v2/workspaces/:workspace/deployment-modes`;
 const VIRTUAL_MODEL_URL = `${PLATFORM_BASE_URL}/apis/inference-gateway/v2/workspaces/:workspace/virtual-models/:name`;
@@ -223,8 +233,8 @@ const openPromptTab = (dialog: HTMLElement) => {
   fireEvent.click(within(dialog).getByRole('tab', { name: 'Coding agent prompt' }));
 };
 
-const openGitHubTab = async (dialog: HTMLElement) => {
-  fireEvent.click(within(dialog).getByRole('tab', { name: 'Register from GitHub' }));
+const openGitTab = async (dialog: HTMLElement) => {
+  fireEvent.click(within(dialog).getByRole('tab', { name: 'Register from Git' }));
   await within(dialog).findByRole('textbox', { name: 'Repository URL' });
 };
 
@@ -662,7 +672,7 @@ describe('NewAgentModal with a platform default model', () => {
 
     renderModal();
     const dialog = await screen.findByRole('dialog');
-    await openGitHubTab(dialog);
+    await openGitTab(dialog);
     await typeRepo(dialog, user);
 
     expect(await within(dialog).findByLabelText('Model')).toHaveValue(PLATFORM_MODEL);
@@ -680,7 +690,7 @@ describe('NewAgentModal with a platform default model', () => {
 
     renderModal();
     const dialog = await screen.findByRole('dialog');
-    await openGitHubTab(dialog);
+    await openGitTab(dialog);
     await typeRepo(dialog, user);
 
     expect(await within(dialog).findByTestId('agent-model-warning')).toHaveTextContent(
@@ -702,7 +712,7 @@ describe('NewAgentModal with a platform default model', () => {
 
     renderModal();
     const dialog = await screen.findByRole('dialog');
-    await openGitHubTab(dialog);
+    await openGitTab(dialog);
     await typeRepo(dialog, user);
     await within(dialog).findByLabelText('Model');
     await submit(dialog, user);
@@ -736,7 +746,7 @@ describe('NewAgentModal oversized pick', () => {
   });
 });
 
-describe('NewAgentModal GitHub import', () => {
+describe('NewAgentModal Git import', () => {
   const typeRepo = async (
     dialog: HTMLElement,
     user: ReturnType<typeof userEvent.setup>,
@@ -752,7 +762,7 @@ describe('NewAgentModal GitHub import', () => {
 
     renderModal();
     const dialog = await screen.findByRole('dialog');
-    await openGitHubTab(dialog);
+    await openGitTab(dialog);
     await typeRepo(dialog, user);
     await waitFor(() =>
       expect(within(dialog).getByRole('button', { name: 'Register' })).toBeEnabled()
@@ -770,7 +780,7 @@ describe('NewAgentModal GitHub import', () => {
 
     renderModal();
     const dialog = await screen.findByRole('dialog');
-    await openGitHubTab(dialog);
+    await openGitTab(dialog);
     await typeRepo(dialog, user, 'github.com/owner/repo@v2#agents/calc');
     await waitFor(() => expect(within(dialog).getByDisplayValue('calc')).toBeInTheDocument());
     await submit(dialog, user);
@@ -794,7 +804,7 @@ describe('NewAgentModal GitHub import', () => {
 
     renderModal();
     const dialog = await screen.findByRole('dialog');
-    await openGitHubTab(dialog);
+    await openGitTab(dialog);
     await typeRepo(dialog, user);
     await waitFor(() => expect(within(dialog).getByDisplayValue('repo')).toBeInTheDocument());
     await submit(dialog, user);
@@ -810,7 +820,7 @@ describe('NewAgentModal GitHub import', () => {
 
     renderModal();
     const dialog = await screen.findByRole('dialog');
-    await openGitHubTab(dialog);
+    await openGitTab(dialog);
     await typeRepo(dialog, user, 'github.com/owner/my-repo');
 
     await waitFor(() => expect(within(dialog).getByDisplayValue('my-repo')).toBeInTheDocument());
@@ -822,7 +832,7 @@ describe('NewAgentModal GitHub import', () => {
 
     renderModal();
     const dialog = await screen.findByRole('dialog');
-    await openGitHubTab(dialog);
+    await openGitTab(dialog);
     await user.type(
       within(dialog).getByRole('textbox', { name: 'Repository URL' }),
       'https://gitlab.com/owner/repo'
@@ -834,6 +844,673 @@ describe('NewAgentModal GitHub import', () => {
 
     expect(await within(dialog).findByText(/is not a GitHub repository/)).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+  });
+
+  const onHostKeyLookup = (
+    resolver: (info: { request: Request }) => Response | Promise<Response>
+  ) => http.post(FIND_FILES_URL, ({ request }) => resolver({ request }));
+
+  it('offers only GitHub, without a host-key lookup, while Git over SSH is off', async () => {
+    mockFeatureFlags({ gitAgentsEnabled: false });
+    const user = userEvent.setup();
+    mockHelix();
+    const lookups: Request[] = [];
+    server.use(
+      onHostKeyLookup(({ request }) => {
+        lookups.push(request);
+        return HttpResponse.json({ host_keys: [] });
+      })
+    );
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('tab', { name: 'Register from GitHub' }));
+    const repository = within(dialog).getByRole('textbox', { name: 'Repository URL' });
+    expect(repository).toHaveAttribute('placeholder', 'github.com/owner/repo');
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git');
+
+    expect(await within(dialog).findByText(/is not a GitHub repository/)).toBeInTheDocument();
+    expect(within(dialog).queryByText('SSH private key')).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+    expect(lookups).toHaveLength(0);
+  });
+
+  const mockHostKeys = () =>
+    server.use(
+      onHostKeyLookup(async ({ request }) => {
+        const body = (await request.json()) as { storage: { url: string } };
+        const host = sshHostOf(body.storage.url);
+        return HttpResponse.json({
+          host_keys: [
+            {
+              key_type: 'ssh-ed25519',
+              fingerprint: 'SHA256:tpqkiXZfC92uxW2cbtsytSTUAkCrBCJ29o5pXdMIdY4',
+              known_hosts_line: `${host} ssh-ed25519 AAAA`,
+            },
+            {
+              key_type: 'ssh-rsa',
+              fingerprint: 'SHA256:RzFdjL/XAZiJOYD4zCgQaXfJsyc5cqzncSHK0A6m1kY',
+              known_hosts_line: `${host} ssh-rsa BBBB`,
+            },
+          ],
+        });
+      })
+    );
+
+  const trustHost = async (dialog: HTMLElement, user: ReturnType<typeof userEvent.setup>) =>
+    user.click(
+      await within(dialog).findByRole(
+        'checkbox',
+        { name: /fingerprint matches/ },
+        { timeout: 3000 }
+      )
+    );
+
+  const chooseKey = async (
+    dialog: HTMLElement,
+    user: ReturnType<typeof userEvent.setup>,
+    key = 'huggingface-token'
+  ) => {
+    await user.click(within(dialog).getAllByRole('combobox')[0] as HTMLElement);
+    await user.click(await screen.findByRole('option', { name: key }));
+  };
+
+  const registerEnabled = (dialog: HTMLElement) =>
+    waitFor(() => expect(within(dialog).getByRole('button', { name: 'Register' })).toBeEnabled(), {
+      timeout: 3000,
+    });
+
+  it('backs the spec fileset with an SSH remote, its key, and the host key it confirmed', async () => {
+    const user = userEvent.setup();
+    const { filesets, created } = mockHelix();
+    mockHostKeys();
+    server.use(http.get(UPLOAD_URL, () => HttpResponse.text(FABRIC_YAML)));
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitTab(dialog);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git@v2#calc');
+
+    expect(within(dialog).getByText('SSH private key')).toBeInTheDocument();
+    expect(
+      await within(dialog).findByText('ED25519 key fingerprint', undefined, { timeout: 3000 })
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/Studio has not connected to gitlab\.example\.com before/)
+    ).toBeInTheDocument();
+    expect(within(dialog).getByRole('textbox', { name: 'Name' })).toBeDisabled();
+    expect(
+      within(dialog).getByText('SHA256:tpqkiXZfC92uxW2cbtsytSTUAkCrBCJ29o5pXdMIdY4')
+    ).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+
+    expect(within(dialog).queryByText(/RzFdjL/)).not.toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('checkbox', { name: /fingerprint matches/ }));
+    await waitFor(() =>
+      expect(within(dialog).getByRole('textbox', { name: 'Name' })).toHaveValue('calc')
+    );
+    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+
+    await chooseKey(dialog, user);
+    await registerEnabled(dialog);
+    await submit(dialog, user);
+
+    await waitFor(() => expect(created).toHaveLength(1));
+    expect(filesets[0]?.storage).toEqual({
+      type: 'git',
+      url: 'git@gitlab.example.com:acme/agents.git',
+      revision: 'v2',
+      path: 'calc',
+      ssh_key_secret: 'huggingface-token',
+      known_hosts: HOST_KEY_LINE,
+    });
+    expect(created[0]?.labels).toEqual({ [AGENT_SOURCE_LABEL_KEY]: AgentSource.Git });
+  });
+
+  it('keeps Register disabled while the host key is being looked up', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+    let answer: () => void = () => {};
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    server.use(
+      onHostKeyLookup(async () => {
+        await answered;
+        return HttpResponse.json({
+          host_keys: [
+            { key_type: 'ssh-ed25519', fingerprint: 'SHA256:abc', known_hosts_line: HOST_KEY_LINE },
+          ],
+        });
+      })
+    );
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitTab(dialog);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git');
+    await chooseKey(dialog, user);
+
+    expect(within(dialog).getByText('Fetching host key…')).toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole('checkbox', { name: /fingerprint matches/ })
+    ).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+
+    answer();
+
+    expect(
+      await within(dialog).findByRole(
+        'checkbox',
+        { name: /fingerprint matches/ },
+        { timeout: 3000 }
+      )
+    ).not.toBeChecked();
+    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+  });
+
+  it('withdraws trust as soon as the host in the URL changes', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+    mockHostKeys();
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitTab(dialog);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git');
+    await chooseKey(dialog, user);
+    await trustHost(dialog, user);
+    await registerEnabled(dialog);
+
+    const repository = within(dialog).getByRole('textbox', { name: 'Repository URL' });
+    await user.clear(repository);
+    await user.type(repository, 'git@evil.example.com:acme/agents.git');
+
+    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+    expect(within(dialog).queryByTestId('host-key-confirmation')).not.toBeInTheDocument();
+    expect(within(dialog).queryByText('Fetching host key…')).not.toBeInTheDocument();
+
+    await user.tab();
+
+    expect(
+      await within(dialog).findByRole('checkbox', {
+        name: 'The fingerprint matches. Trust evil.example.com.',
+      })
+    ).not.toBeChecked();
+    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+  });
+
+  it('waits for the repository field to be left before looking up a new host', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+    const scans: Request[] = [];
+    server.use(
+      onHostKeyLookup(({ request }) => {
+        scans.push(request);
+        return HttpResponse.json({ host_keys: [] });
+      })
+    );
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitTab(dialog);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git');
+    await chooseKey(dialog, user);
+    await waitFor(() => expect(scans).toHaveLength(1));
+
+    const repository = within(dialog).getByRole('textbox', { name: 'Repository URL' });
+    await user.clear(repository);
+    await user.type(repository, 'git@other.example.com:acme/agents.git');
+    expect(within(dialog).queryByText('Fetching host key…')).not.toBeInTheDocument();
+    expect(scans).toHaveLength(1);
+
+    await user.tab();
+
+    await waitFor(() => expect(scans).toHaveLength(2));
+    expect(await scans[1].json()).toMatchObject({
+      storage: { url: 'git@other.example.com:acme/agents.git' },
+    });
+  });
+
+  it('looks up the host key from the URL alone, before an SSH key is chosen', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+    const scans: unknown[] = [];
+    server.use(
+      onHostKeyLookup(async ({ request }) => {
+        scans.push(await request.json());
+        return HttpResponse.json({ host_keys: [] });
+      })
+    );
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitTab(dialog);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git');
+
+    await waitFor(() => expect(scans).toHaveLength(1));
+    expect(scans[0]).toEqual({
+      storage: { type: 'git', url: 'git@gitlab.example.com:acme/agents.git' },
+    });
+  });
+
+  it('keeps the host trusted without scanning again when another key is chosen', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+    const scans: unknown[] = [];
+    server.use(
+      onHostKeyLookup(async ({ request }) => {
+        scans.push(await request.json());
+        return HttpResponse.json({
+          host_keys: [
+            { key_type: 'ssh-ed25519', fingerprint: 'SHA256:abc', known_hosts_line: HOST_KEY_LINE },
+          ],
+        });
+      })
+    );
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitTab(dialog);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git');
+    await chooseKey(dialog, user);
+    await trustHost(dialog, user);
+    await registerEnabled(dialog);
+
+    await chooseKey(dialog, user, 'openai-api-key');
+
+    await registerEnabled(dialog);
+    expect(within(dialog).getByRole('checkbox', { name: /fingerprint matches/ })).toBeChecked();
+    expect(scans).toHaveLength(1);
+  });
+
+  it('sends a GitHub SSH clone URL to GitHub with an access token, not an SSH key', async () => {
+    const user = userEvent.setup();
+    const { filesets } = mockHelix();
+    const scans: unknown[] = [];
+    server.use(
+      onHostKeyLookup(async ({ request }) => {
+        scans.push(await request.json());
+        return HttpResponse.json({ host_keys: [] });
+      }),
+      http.get(UPLOAD_URL, () => HttpResponse.text(FABRIC_YAML))
+    );
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitTab(dialog);
+    await typeRepo(dialog, user, 'git@github.com:acme/agents.git');
+
+    expect(within(dialog).getByText('Access token secret')).toBeInTheDocument();
+    expect(within(dialog).queryByText('SSH private key')).not.toBeInTheDocument();
+    await registerEnabled(dialog);
+    await submit(dialog, user);
+
+    await waitFor(() => expect(filesets).toHaveLength(1));
+    expect(filesets[0]?.storage).toEqual({ type: 'github', owner: 'acme', repo: 'agents' });
+    expect(scans).toHaveLength(0);
+  });
+
+  it('warns when a port typed in SCP form will be read as part of the path', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+    mockHostKeys();
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitTab(dialog);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:12051/acme/agents.git');
+
+    expect(
+      within(dialog).getByText(
+        '12051 is read as part of the path, so Studio connects on port 22. To use port 12051, enter ssh://git@gitlab.example.com:12051/acme/agents.git'
+      )
+    ).toBeInTheDocument();
+  });
+
+  it('names the allowlist entry to add when the host is not allowed', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+    server.use(
+      onHostKeyLookup(() =>
+        HttpResponse.json(
+          {
+            detail: "Storage host or endpoint not in allowed list: Host 'ssh://gitlab.example.com'",
+          },
+          { status: 400 }
+        )
+      )
+    );
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitTab(dialog);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git');
+
+    expect(
+      await within(dialog).findByText(/is not an allowed host/, undefined, { timeout: 3000 })
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText('ssh://gitlab.example.com')).toBeInTheDocument();
+    expect(within(dialog).getByText('files.allowed_external_hosts')).toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+  });
+
+  it('never sends an SSH key secret as a GitHub token', async () => {
+    const user = userEvent.setup();
+    const { filesets } = mockHelix();
+    mockHostKeys();
+    server.use(http.get(UPLOAD_URL, () => HttpResponse.text(FABRIC_YAML)));
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitTab(dialog);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git');
+    await chooseKey(dialog, user);
+    await trustHost(dialog, user);
+
+    const repository = within(dialog).getByRole('textbox', { name: 'Repository URL' });
+    await user.clear(repository);
+    await user.type(repository, 'github.com/acme/agents');
+    await user.tab();
+    await registerEnabled(dialog);
+    await submit(dialog, user);
+
+    await waitFor(() => expect(filesets).toHaveLength(1));
+    expect(filesets[0]?.storage).not.toHaveProperty('token_secret');
+  });
+
+  it('names the SSH key to check when the repository refuses it, without offering a retry', async () => {
+    const user = userEvent.setup();
+    const { created } = mockHelix();
+    mockHostKeys();
+    server.use(
+      http.get(UPLOAD_URL, () =>
+        HttpResponse.json({ detail: 'Permission denied (publickey).' }, { status: 400 })
+      )
+    );
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitTab(dialog);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git');
+    await chooseKey(dialog, user);
+    await trustHost(dialog, user);
+    await registerEnabled(dialog);
+    await submit(dialog, user);
+
+    expect(
+      await within(dialog).findByText(
+        /Permission denied.*Also check that the key in "huggingface-token" can read this repository\./
+      )
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    expect(created).toHaveLength(0);
+  });
+
+  it('retries registration after the Git host is unreachable', async () => {
+    const user = userEvent.setup();
+    const { created } = mockHelix();
+    mockHostKeys();
+    let reads = 0;
+    server.use(
+      http.get(UPLOAD_URL, () => {
+        reads += 1;
+        return reads === 1
+          ? HttpResponse.json({ detail: 'could not reach the host' }, { status: 502 })
+          : HttpResponse.text(FABRIC_YAML);
+      })
+    );
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitTab(dialog);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git');
+    await chooseKey(dialog, user);
+    await trustHost(dialog, user);
+    await registerEnabled(dialog);
+    await submit(dialog, user);
+
+    expect(await within(dialog).findByText(/could not reach the host/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Retry' }));
+
+    await waitFor(() => expect(created).toHaveLength(1));
+  });
+
+  it('holds Register until a changed ref is committed by leaving the field', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+    mockHostKeys();
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitTab(dialog);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git@v1');
+    await chooseKey(dialog, user);
+    await trustHost(dialog, user);
+    await registerEnabled(dialog);
+
+    await user.type(within(dialog).getByRole('textbox', { name: 'Repository URL' }), '2');
+
+    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+    expect(within(dialog).queryByTestId('host-key-confirmation')).not.toBeInTheDocument();
+
+    await user.tab();
+
+    await registerEnabled(dialog);
+    expect(within(dialog).getByRole('checkbox', { name: /fingerprint matches/ })).toBeChecked();
+  });
+
+  it('retries a failed host key lookup instead of keeping the failure', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+    let allowed = false;
+    server.use(
+      onHostKeyLookup(() =>
+        allowed
+          ? HttpResponse.json({
+              host_keys: [
+                {
+                  key_type: 'ssh-ed25519',
+                  fingerprint: 'SHA256:abc',
+                  known_hosts_line: HOST_KEY_LINE,
+                },
+              ],
+            })
+          : HttpResponse.json({ detail: 'could not reach the host' }, { status: 502 })
+      )
+    );
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitTab(dialog);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git');
+    await chooseKey(dialog, user);
+    expect(
+      await within(dialog).findByText(/Could not look up the host key/, undefined, {
+        timeout: 3000,
+      })
+    ).toBeInTheDocument();
+
+    allowed = true;
+    await user.click(within(dialog).getByRole('button', { name: 'Retry' }));
+
+    expect(
+      await within(dialog).findByRole(
+        'checkbox',
+        { name: /fingerprint matches/ },
+        { timeout: 3000 }
+      )
+    ).toBeInTheDocument();
+  });
+
+  it('asks for neither an SSH key nor host keys for a GitHub repository', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog');
+    await openGitTab(dialog);
+    await typeRepo(dialog, user);
+
+    expect(within(dialog).getByText('Access token secret')).toBeInTheDocument();
+    expect(within(dialog).queryByTestId('host-key-confirmation')).not.toBeInTheDocument();
+  });
+
+  it('forgets trust and the repository when closed and reopened', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+    mockHostKeys();
+    const ReopenableModal = () => {
+      const [open, setOpen] = useState(true);
+      return (
+        <>
+          <Button type="button" onClick={() => setOpen(true)}>
+            Reopen
+          </Button>
+          <NewAgentModal
+            open={open}
+            onClose={() => setOpen(false)}
+            workspace={workspace}
+            initialTab="git"
+          />
+        </>
+      );
+    };
+
+    renderRoute(undefined, {
+      history: getAgentsListRoute(workspace),
+      routes: [{ path: ROUTES.workspace.agentsList, element: <ReopenableModal /> }],
+    });
+    const modalName = { name: /Register an agent/ };
+    let dialog = await screen.findByRole('dialog', modalName);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git');
+    await chooseKey(dialog, user);
+    await trustHost(dialog, user);
+    await registerEnabled(dialog);
+
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', modalName)).not.toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: 'Reopen' }));
+    dialog = await screen.findByRole('dialog', modalName);
+
+    expect(within(dialog).getByRole('textbox', { name: 'Repository URL' })).toHaveValue('');
+    expect(within(dialog).queryByTestId('host-key-confirmation')).not.toBeInTheDocument();
+
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git');
+    await chooseKey(dialog, user);
+
+    expect(
+      await within(dialog).findByRole(
+        'checkbox',
+        { name: /fingerprint matches/ },
+        { timeout: 3000 }
+      )
+    ).not.toBeChecked();
+    expect(within(dialog).getByRole('button', { name: 'Register' })).toBeDisabled();
+  });
+
+  it('scans the host again when reopened, so a rotated key is the one shown', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+    const fingerprints = ['SHA256:before', 'SHA256:after'];
+    let scans = 0;
+    server.use(
+      onHostKeyLookup(() =>
+        HttpResponse.json({
+          host_keys: [
+            {
+              key_type: 'ssh-ed25519',
+              fingerprint: fingerprints[scans++],
+              known_hosts_line: HOST_KEY_LINE,
+            },
+          ],
+        })
+      )
+    );
+    const ReopenableModal = () => {
+      const [open, setOpen] = useState(true);
+      return (
+        <>
+          <Button type="button" onClick={() => setOpen(true)}>
+            Reopen
+          </Button>
+          <NewAgentModal
+            open={open}
+            onClose={() => setOpen(false)}
+            workspace={workspace}
+            initialTab="git"
+          />
+        </>
+      );
+    };
+
+    renderRoute(undefined, {
+      history: getAgentsListRoute(workspace),
+      routes: [{ path: ROUTES.workspace.agentsList, element: <ReopenableModal /> }],
+    });
+    const modalName = { name: /Register an agent/ };
+    let dialog = await screen.findByRole('dialog', modalName);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git');
+    expect(await within(dialog).findByText(/SHA256:before/, {}, { timeout: 3000 })).toBeVisible();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', modalName)).not.toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: 'Reopen' }));
+    dialog = await screen.findByRole('dialog', modalName);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git');
+
+    expect(await within(dialog).findByText(/SHA256:after/, {}, { timeout: 3000 })).toBeVisible();
+    expect(within(dialog).queryByText(/SHA256:before/)).not.toBeInTheDocument();
+  });
+
+  it('suggests a name and explains the key when creating an SSH key secret', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+    mockHostKeys();
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog', { name: /Register an agent/ });
+    await openGitTab(dialog);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/Calc_Bot.git');
+    await user.click(within(dialog).getAllByRole('combobox')[0] as HTMLElement);
+    await user.click(await screen.findByRole('menuitem', { name: 'New Secret' }));
+
+    const secretDialog = await screen.findByRole('dialog', { name: 'Create Secret' });
+    expect(within(secretDialog).getByRole('textbox', { name: 'Name' })).toHaveValue('ssh-calc_bot');
+    expect(within(secretDialog).getByText(/including its BEGIN and END lines/)).toBeInTheDocument();
+  });
+
+  it('keeps the line breaks of a pasted SSH private key', async () => {
+    const user = userEvent.setup();
+    mockHelix();
+    mockHostKeys();
+    const secrets: { value?: string }[] = [];
+    server.use(
+      http.post(SECRETS_URL, async ({ request }) => {
+        const body = (await request.json()) as { name?: string; value?: string };
+        secrets.push(body);
+        return HttpResponse.json({ name: body.name, workspace });
+      })
+    );
+    const key =
+      '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\nQyNTUxOQAAACD\n-----END OPENSSH PRIVATE KEY-----\n';
+
+    renderModal();
+    const dialog = await screen.findByRole('dialog', { name: /Register an agent/ });
+    await openGitTab(dialog);
+    await typeRepo(dialog, user, 'git@gitlab.example.com:acme/agents.git');
+    await user.click(within(dialog).getAllByRole('combobox')[0] as HTMLElement);
+    await user.click(await screen.findByRole('menuitem', { name: 'New Secret' }));
+
+    const secretDialog = await screen.findByRole('dialog', { name: 'Create Secret' });
+    await user.click(within(secretDialog).getByRole('textbox', { name: 'Value' }));
+    await user.paste(key);
+    await user.click(within(secretDialog).getByRole('button', { name: 'Create' }));
+
+    await waitFor(() => expect(secrets).toHaveLength(1));
+    expect(secrets[0]?.value).toBe(key);
   });
 
   const serveRepository = (
@@ -891,7 +1568,7 @@ describe('NewAgentModal GitHub import', () => {
 
     renderModal();
     const dialog = await screen.findByRole('dialog');
-    await openGitHubTab(dialog);
+    await openGitTab(dialog);
     await typeRepo(dialog, user);
     await waitFor(() => expect(within(dialog).getByDisplayValue('repo')).toBeInTheDocument());
     await submit(dialog, user);
@@ -908,7 +1585,7 @@ describe('NewAgentModal GitHub import', () => {
 
     renderModal();
     const dialog = await screen.findByRole('dialog');
-    await openGitHubTab(dialog);
+    await openGitTab(dialog);
     await typeRepo(dialog, user, 'github.com/owner/repo@main');
     await waitFor(() => expect(within(dialog).getByDisplayValue('repo')).toBeInTheDocument());
     await submit(dialog, user);
@@ -939,7 +1616,7 @@ describe('NewAgentModal GitHub import', () => {
 
     renderModal();
     const dialog = await screen.findByRole('dialog');
-    await openGitHubTab(dialog);
+    await openGitTab(dialog);
     await typeRepo(dialog, user, 'github.com/owner/repo@main');
     await waitFor(() => expect(within(dialog).getByDisplayValue('repo')).toBeInTheDocument());
     await submit(dialog, user);
@@ -962,7 +1639,7 @@ describe('NewAgentModal GitHub import', () => {
   const submitRepository = async (user: ReturnType<typeof userEvent.setup>) => {
     renderModal();
     const dialog = await screen.findByRole('dialog');
-    await openGitHubTab(dialog);
+    await openGitTab(dialog);
     await typeRepo(dialog, user);
     await waitFor(() => expect(within(dialog).getByDisplayValue('repo')).toBeInTheDocument());
     await submit(dialog, user);
@@ -1131,7 +1808,7 @@ describe('NewAgentModal GitHub import', () => {
 
     renderModal();
     const dialog = await screen.findByRole('dialog');
-    await openGitHubTab(dialog);
+    await openGitTab(dialog);
     await typeRepo(dialog, user);
     await waitFor(() => expect(within(dialog).getByDisplayValue('repo')).toBeInTheDocument());
 
@@ -1155,7 +1832,7 @@ describe('NewAgentModal GitHub import', () => {
 
     renderModal();
     const dialog = await screen.findByRole('dialog');
-    await openGitHubTab(dialog);
+    await openGitTab(dialog);
     await typeRepo(dialog, user);
     await waitFor(() => expect(within(dialog).getByDisplayValue('repo')).toBeInTheDocument());
     await submit(dialog, user);
@@ -1183,7 +1860,7 @@ describe('NewAgentModal GitHub import', () => {
 
     renderModal();
     const dialog = await screen.findByRole('dialog');
-    await openGitHubTab(dialog);
+    await openGitTab(dialog);
     await typeRepo(dialog, user);
     await waitFor(() => expect(within(dialog).getByDisplayValue('repo')).toBeInTheDocument());
     await submit(dialog, user);
@@ -1208,7 +1885,7 @@ describe('NewAgentModal GitHub import', () => {
       target: { value: `${workspace}/upload-model` },
     });
 
-    await openGitHubTab(dialog);
+    await openGitTab(dialog);
     await typeRepo(dialog, user);
     await submit(dialog, user);
 
@@ -1225,7 +1902,7 @@ describe('NewAgentModal GitHub import', () => {
 
     renderModal();
     const dialog = await screen.findByRole('dialog');
-    await openGitHubTab(dialog);
+    await openGitTab(dialog);
     await typeRepo(dialog, user);
     await user.click(within(dialog).getByRole('combobox', { name: 'Access token secret' }));
     await user.click(await screen.findByRole('option', { name: 'huggingface-token' }));
@@ -1250,7 +1927,7 @@ describe('NewAgentModal GitHub import', () => {
 
     renderModal();
     const dialog = await screen.findByRole('dialog', { name: /Register an agent/ });
-    await openGitHubTab(dialog);
+    await openGitTab(dialog);
     await typeRepo(dialog, user);
     await user.click(within(dialog).getByRole('combobox', { name: 'Access token secret' }));
     await user.click(await screen.findByRole('menuitem', { name: 'New Secret' }));
@@ -1289,7 +1966,7 @@ describe('NewAgentModal GitHub import', () => {
 
     renderModal();
     const dialog = await screen.findByRole('dialog');
-    await openGitHubTab(dialog);
+    await openGitTab(dialog);
     await typeRepo(dialog, user);
     await submit(dialog, user);
 
@@ -1313,7 +1990,7 @@ describe('NewAgentModal GitHub import', () => {
 
     renderModal();
     const dialog = await screen.findByRole('dialog');
-    await openGitHubTab(dialog);
+    await openGitTab(dialog);
     await typeRepo(dialog, user);
     await submit(dialog, user);
 
@@ -1339,7 +2016,7 @@ describe('NewAgentModal GitHub import', () => {
 
     renderModal();
     const dialog = await screen.findByRole('dialog');
-    await openGitHubTab(dialog);
+    await openGitTab(dialog);
     await typeRepo(dialog, user);
     await user.click(within(dialog).getByRole('combobox', { name: 'Access token secret' }));
     await user.click(await screen.findByRole('option', { name: 'huggingface-token' }));
@@ -1364,7 +2041,7 @@ describe('NewAgentModal GitHub import', () => {
 
     renderModal();
     const dialog = await screen.findByRole('dialog');
-    await openGitHubTab(dialog);
+    await openGitTab(dialog);
     await typeRepo(dialog, user);
     await user.click(within(dialog).getByRole('combobox', { name: 'Access token secret' }));
     await user.click(await screen.findByRole('option', { name: 'huggingface-token' }));
@@ -1379,12 +2056,12 @@ describe('NewAgentModal GitHub import', () => {
 
 describe('NewAgentModal initial tab', () => {
   it('opens on the requested tab', async () => {
-    renderRoute(<NewAgentModal open onClose={vi.fn()} workspace={workspace} initialTab="github" />);
+    renderRoute(<NewAgentModal open onClose={vi.fn()} workspace={workspace} initialTab="git" />);
 
     const dialog = await screen.findByRole('dialog', { name: /Register an agent/ });
 
     expect(
-      within(dialog).getByRole('tab', { name: 'Register from GitHub', selected: true })
+      within(dialog).getByRole('tab', { name: 'Register from Git', selected: true })
     ).toBeInTheDocument();
     expect(within(dialog).getByRole('textbox', { name: 'Repository URL' })).toBeInTheDocument();
   });

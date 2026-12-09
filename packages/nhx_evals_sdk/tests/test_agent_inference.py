@@ -27,6 +27,7 @@ from nhx_evals_sdk.agent_inference import (
     make_agent_inference_request,
 )
 from nhx_evals_sdk.enums import AgentFormat
+from nhx_evals_sdk.inference import requests_log_var
 from nhx_evals_sdk.values.agents import (
     Agent,
     GenericAgent,
@@ -567,6 +568,65 @@ class TestGenericAgentExecutor:
             result = await _make_generic_agent_request(agent, {"prompt": "hi"})
 
         assert result["trajectory"] == [{"action": "search"}, {"action": "summarize"}]
+
+    @pytest.mark.asyncio
+    async def test_a_failed_post_logs_the_rendered_request_and_error(self):
+        agent = GenericAgent(
+            url="http://agent.test/invoke",
+            name="gen",
+            format=AgentFormat.GENERIC,
+            body={"q": "{{ prompt }}"},
+            response_path="$.text",
+        )
+        request_log: list[dict] = []
+        requests_log_var.set(request_log)
+
+        with (
+            patch("nhx_evals_sdk.agent_inference.run_with_resilience", side_effect=RuntimeError("down")),
+            patch("nhx_evals_sdk.agent_inference.get_logger", return_value=MagicMock()),
+            pytest.raises(RuntimeError),
+        ):
+            await _make_generic_agent_request(agent, {"prompt": "hi"})
+
+        assert request_log == [{"request": {"q": "hi"}, "response": None, "error": "RuntimeError: down"}]
+
+    @pytest.mark.asyncio
+    async def test_a_response_the_path_cannot_read_is_still_logged(self):
+        agent = GenericAgent(
+            url="http://agent.test/invoke",
+            name="gen",
+            format=AgentFormat.GENERIC,
+            body={"q": "{{ prompt }}"},
+            response_path="$.text",
+        )
+        request_log: list[dict] = []
+        requests_log_var.set(request_log)
+
+        with (
+            patch("nhx_evals_sdk.agent_inference.run_with_resilience", new_callable=AsyncMock) as mock_resilience,
+            patch("nhx_evals_sdk.agent_inference.get_logger", return_value=MagicMock()),
+            pytest.raises(ValueError),
+        ):
+            mock_resilience.return_value = {"other": "x"}
+            await _make_generic_agent_request(agent, {"prompt": "hi"})
+
+        assert request_log == [{"request": {"q": "hi"}, "response": {"other": "x"}}]
+
+    @pytest.mark.asyncio
+    async def test_a_failed_stream_logs_the_request_and_error(self):
+        agent = NemoAgentToolkitAgent(url="http://nat.test", name="nat-agent", format=AgentFormat.NEMO_AGENT_TOOLKIT)
+        request_log: list[dict] = []
+        requests_log_var.set(request_log)
+
+        with (
+            patch("nhx_evals_sdk.agent_inference.AsyncClient", return_value=AsyncMock()),
+            patch("nhx_evals_sdk.agent_inference.run_with_resilience", side_effect=RuntimeError("down")),
+            patch("nhx_evals_sdk.agent_inference.get_logger", return_value=MagicMock()),
+            pytest.raises(RuntimeError),
+        ):
+            await _make_nat_agent_request(agent, {"prompt": "hi"})
+
+        assert request_log == [{"request": {"input_message": "hi"}, "response": None, "error": "RuntimeError: down"}]
 
     @pytest.mark.asyncio
     async def test_includes_auth_header_when_api_key_provided(self):

@@ -157,7 +157,6 @@ def scenarios(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> ScenarioFactor
         engine.set_policy_data(data)
         pdp_app = FastAPI()
         pdp_app.include_router(endpoints.router, prefix="/apis/auth")
-        pdp_app.dependency_overrides[endpoints.get_entity_client] = lambda: store
         protected_pdp = AuthorizationMiddleware(pdp_app, service_name="auth")
         requests: list[httpx.Request] = []
         calls: list[str] = []

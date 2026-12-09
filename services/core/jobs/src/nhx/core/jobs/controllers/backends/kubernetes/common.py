@@ -18,19 +18,10 @@ from nemo_helix_plugin.jobs.client import JobsClient
 from nemo_helix_plugin.jobs.constants import PAUSE_EXIT_CODE
 from nemo_helix_plugin.jobs.constants import job_storage_subpath as build_job_storage_subpath
 from nemo_helix_plugin.jobs.execution_profiles import (
-    BaseKubernetesExecutionProfileConfig as PluginBaseKubernetesExecutionProfileConfig,
-)
-from nemo_helix_plugin.jobs.execution_profiles import (
     ImagePullSecret as ImagePullSecret,
 )
 from nemo_helix_plugin.jobs.execution_profiles import (
-    KubernetesConfigMapVolume as PluginKubernetesConfigMapVolume,
-)
-from nemo_helix_plugin.jobs.execution_profiles import (
     KubernetesEmptyDirVolume as KubernetesEmptyDirVolume,
-)
-from nemo_helix_plugin.jobs.execution_profiles import (
-    KubernetesJobStorageConfig as PluginKubernetesJobStorageConfig,
 )
 from nemo_helix_plugin.jobs.execution_profiles import (
     KubernetesKeyToPath as PluginKubernetesKeyToPath,
@@ -40,15 +31,6 @@ from nemo_helix_plugin.jobs.execution_profiles import (
 )
 from nemo_helix_plugin.jobs.execution_profiles import (
     KubernetesPersistentVolumeClaim as KubernetesPersistentVolumeClaim,
-)
-from nemo_helix_plugin.jobs.execution_profiles import (
-    KubernetesSecretVolume as PluginKubernetesSecretVolume,
-)
-from nemo_helix_plugin.jobs.execution_profiles import (
-    KubernetesVolume as PluginKubernetesVolume,
-)
-from nemo_helix_plugin.jobs.execution_profiles import (
-    KubernetesVolumeMount as PluginKubernetesVolumeMount,
 )
 from nemo_helix_plugin.jobs.spec import StepIngressRule
 from nemo_helix_plugin.jobs.types import HelixJobStepWithContext, HelixJobTaskUpdate
@@ -109,7 +91,17 @@ from nhx.core.jobs.controllers.backends.base import (
     validate_step_environment,
 )
 from nhx.core.jobs.controllers.backends.exceptions import FailedToScheduleError, JobStorageError
-from pydantic import BaseModel, ConfigDict, Field
+from nhx.core.jobs.controllers.backends.kubernetes.profiles import (
+    BaseKubernetesExecutionProfileConfig,
+    KubernetesConfigMapVolume,
+    KubernetesSecretVolume,
+    KubernetesVolume,
+    KubernetesVolumeMount,
+)
+from nhx.core.jobs.controllers.backends.kubernetes.profiles import (
+    KubernetesJobStorageConfig as KubernetesJobStorageConfig,
+)
+from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
@@ -133,7 +125,15 @@ class PodStatus(BaseModel):
     phase: str
 
 
+_MIN_KUBERNETES_CONNECTION_POOL_MAXSIZE = 20
 _load_kubernetes_config_once = False
+
+
+def _apply_min_kubernetes_connection_pool_size() -> None:
+    cfg = client.Configuration.get_default_copy()
+    if (cfg.connection_pool_maxsize or 0) < _MIN_KUBERNETES_CONNECTION_POOL_MAXSIZE:
+        cfg.connection_pool_maxsize = _MIN_KUBERNETES_CONNECTION_POOL_MAXSIZE
+        client.Configuration.set_default(cfg)
 
 
 def load_kubernetes_config():
@@ -151,6 +151,7 @@ def load_kubernetes_config():
         # Fall back to kubeconfig file
         load_kube_config()
 
+    _apply_min_kubernetes_connection_pool_size()
     _load_kubernetes_config_once = True
 
 
@@ -1004,112 +1005,53 @@ def load_from_dict(data: dict, klass: str):
     return obj
 
 
-# The Kubernetes volume/config data shapes live in the shared plugin leaf node
-# (imported as ``Plugin*`` below) so the typed HTTP client and the server agree
-# on the wire shape.  The server subclasses add the ``to_k8s()`` behaviour that
-# requires the ``kubernetes`` client library, and re-type the volume fields so
-# ``to_k8s()`` is available on nested volumes.
-
-
 def _key_to_path(item: PluginKubernetesKeyToPath) -> client.V1KeyToPath:
     return client.V1KeyToPath(key=item.key, path=item.path, mode=item.mode)
 
 
-class KubernetesSecretVolume(PluginKubernetesSecretVolume):
-    """Kubernetes Secret volume definition."""
-
-    def to_k8s(self) -> client.V1SecretVolumeSource:
-        """Convert to Kubernetes V1SecretVolumeSource object."""
-        return client.V1SecretVolumeSource(
-            secret_name=self.secret_name,
-            default_mode=self.default_mode,
-            optional=self.optional,
-            items=[_key_to_path(item) for item in self.items] or None,
-        )
-
-
-class KubernetesConfigMapVolume(PluginKubernetesConfigMapVolume):
-    """Kubernetes ConfigMap volume definition."""
-
-    def to_k8s(self) -> client.V1ConfigMapVolumeSource:
-        """Convert to Kubernetes V1ConfigMapVolumeSource object."""
-        return client.V1ConfigMapVolumeSource(
-            name=self.name,
-            default_mode=self.default_mode,
-            optional=self.optional,
-            items=[_key_to_path(item) for item in self.items] or None,
-        )
-
-
-class KubernetesVolume(PluginKubernetesVolume):
-    """Kubernetes Volume definition with secret and config_map support."""
-
-    model_config = ConfigDict(
-        json_schema_extra={
-            "oneOf": [
-                {
-                    "required": ["persistent_volume_claim"],
-                    "properties": {"persistent_volume_claim": {"not": {"type": "null"}}},
-                },
-                {"required": ["empty_dir"], "properties": {"empty_dir": {"not": {"type": "null"}}}},
-                {"required": ["secret"], "properties": {"secret": {"not": {"type": "null"}}}},
-                {"required": ["config_map"], "properties": {"config_map": {"not": {"type": "null"}}}},
-            ]
-        }
-    )
-
-    secret: KubernetesSecretVolume | None = Field(default=None, description="Secret Volume configuration")
-    config_map: KubernetesConfigMapVolume | None = Field(default=None, description="ConfigMap Volume configuration")
-
-    def to_k8s(self) -> client.V1Volume:
-        """Convert to Kubernetes V1Volume object."""
-        volume = client.V1Volume(name=self.name)
-        if self.persistent_volume_claim:
-            volume.persistent_volume_claim = client.V1PersistentVolumeClaimVolumeSource(
-                claim_name=self.persistent_volume_claim.claim_name,
-                read_only=self.persistent_volume_claim.read_only,
-            )
-        if self.empty_dir:
-            volume.empty_dir = client.V1EmptyDirVolumeSource(
-                medium=self.empty_dir.medium,
-                size_limit=self.empty_dir.size_limit,
-            )
-        if self.secret:
-            volume.secret = self.secret.to_k8s()
-        if self.config_map:
-            volume.config_map = self.config_map.to_k8s()
-        return volume
-
-
-class KubernetesVolumeMount(PluginKubernetesVolumeMount):
-    """Kubernetes Volume Mount definition."""
-
-    def to_k8s(self) -> client.V1VolumeMount:
-        """Convert to Kubernetes V1VolumeMount object."""
-        return client.V1VolumeMount(
-            name=self.name,
-            mount_path=self.mount_path,
-            sub_path=self.sub_path,
-            read_only=self.read_only,
-        )
-
-
-class KubernetesJobStorageConfig(PluginKubernetesJobStorageConfig):
-    """Configuration for persistent storage in Kubernetes jobs."""
-
-    # Volume fields re-typed to the server subclasses so nested volumes carry ``to_k8s()``.
-    additional_volumes: list[KubernetesVolume] = Field(default_factory=list, description="Additional volumes to mount")
-    additional_volume_mounts: list[KubernetesVolumeMount] = Field(
-        default_factory=list, description="Additional volume mounts"
+def _secret_volume_to_k8s(secret: KubernetesSecretVolume) -> client.V1SecretVolumeSource:
+    return client.V1SecretVolumeSource(
+        secret_name=secret.secret_name,
+        default_mode=secret.default_mode,
+        optional=secret.optional,
+        items=[_key_to_path(item) for item in secret.items] or None,
     )
 
 
-class BaseKubernetesExecutionProfileConfig(PluginBaseKubernetesExecutionProfileConfig):
-    """Kubernetes execution config whose storage carries ``to_k8s()`` (server-side)."""
+def _config_map_volume_to_k8s(config_map: KubernetesConfigMapVolume) -> client.V1ConfigMapVolumeSource:
+    return client.V1ConfigMapVolumeSource(
+        name=config_map.name,
+        default_mode=config_map.default_mode,
+        optional=config_map.optional,
+        items=[_key_to_path(item) for item in config_map.items] or None,
+    )
 
-    # Storage configurations for the job (re-typed to server subclass with to_k8s())
-    storage: KubernetesJobStorageConfig = Field(
-        default_factory=KubernetesJobStorageConfig, description="Storage configuration for the Kubernetes job pods."
+
+def volume_to_k8s(volume: KubernetesVolume) -> client.V1Volume:
+    k8s_volume = client.V1Volume(name=volume.name)
+    if volume.persistent_volume_claim:
+        k8s_volume.persistent_volume_claim = client.V1PersistentVolumeClaimVolumeSource(
+            claim_name=volume.persistent_volume_claim.claim_name,
+            read_only=volume.persistent_volume_claim.read_only,
+        )
+    if volume.empty_dir:
+        k8s_volume.empty_dir = client.V1EmptyDirVolumeSource(
+            medium=volume.empty_dir.medium,
+            size_limit=volume.empty_dir.size_limit,
+        )
+    if volume.secret:
+        k8s_volume.secret = _secret_volume_to_k8s(volume.secret)
+    if volume.config_map:
+        k8s_volume.config_map = _config_map_volume_to_k8s(volume.config_map)
+    return k8s_volume
+
+
+def volume_mount_to_k8s(mount: KubernetesVolumeMount) -> client.V1VolumeMount:
+    return client.V1VolumeMount(
+        name=mount.name,
+        mount_path=mount.mount_path,
+        sub_path=mount.sub_path,
+        read_only=mount.read_only,
     )
 
 
@@ -1663,7 +1605,7 @@ def create_pod_template_spec(
     # compile() and the runtime explicit.
 
     if storage_config.additional_volume_mounts:
-        volume_mounts.extend(mount.to_k8s() for mount in storage_config.additional_volume_mounts)
+        volume_mounts.extend(volume_mount_to_k8s(mount) for mount in storage_config.additional_volume_mounts)
 
     # Prepare volumes
     volumes = [
@@ -1692,7 +1634,7 @@ def create_pod_template_spec(
             )
         )
     if storage_config.additional_volumes:
-        volumes.extend(vol.to_k8s() for vol in storage_config.additional_volumes)
+        volumes.extend(volume_to_k8s(vol) for vol in storage_config.additional_volumes)
 
     if num_gpus is not None and num_gpus > 0:
         step_shm = executor_resources.shm_size if executor_resources is not None else None

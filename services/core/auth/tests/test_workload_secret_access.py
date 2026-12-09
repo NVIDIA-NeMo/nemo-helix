@@ -51,6 +51,7 @@ from nhx.core.auth.api.v2.workload_token_exchange import (
     TOKEN_EXCHANGE_GRANT_TYPE,
     DecodedSubjectToken,
     VerifiedWorkloadReference,
+    WorkloadTokenExchangeService,
 )
 from nhx.core.auth.app.embedded_pdp.data import apply_embedded_policy_document
 from nhx.core.auth.app.seeding import run_seeding
@@ -143,7 +144,6 @@ def test_signed_workload_reads_persisted_secret(
                 scope="platform:read platform:write secrets:read jobs:read",
                 token_private_key_file=str(key_file),
                 token_key_id="local-repro-key",
-                kubernetes_token_review_enabled=proof_kind == "kubernetes",
             ),
         ),
     )
@@ -183,7 +183,7 @@ def test_signed_workload_reads_persisted_secret(
         assert portal is not None
 
         def reload_policy() -> None:
-            portal.call(partial(apply_embedded_policy_document, auth_entities, skip_static_bootstrap=True))
+            portal.call(apply_embedded_policy_document)
 
         assert portal.call(partial(run_seeding, auth_entities))
         reload_policy()
@@ -244,9 +244,10 @@ def test_signed_workload_reads_persisted_secret(
             proof = "kubernetes-subject-proof"
             proof_hash = None
 
-            async def review_subject(config: AuthConfig, subject_token: str, audience: str) -> DecodedSubjectToken:
-                # TokenReview is the external Kubernetes trust boundary; local
-                # delegation lookup, minting and access-token verification stay real.
+            async def review_subject(
+                self, config: AuthConfig, subject_token: str, audience: str
+            ) -> DecodedSubjectToken:
+                # Stub Kubernetes token validation and keep delegation and minting real.
                 if subject_token != proof or audience != "nemo-helix-workload":
                     raise HTTPException(status_code=401, detail="Invalid workload proof")
                 return DecodedSubjectToken(
@@ -256,9 +257,7 @@ def test_signed_workload_reads_persisted_secret(
                     ),
                 )
 
-            monkeypatch.setattr(
-                "nhx.core.auth.api.v2.workload_token_exchange._decode_kubernetes_subject_token", review_subject
-            )
+            monkeypatch.setattr(WorkloadTokenExchangeService, "decode_subject_token", review_subject)
         delegation = WorkloadDelegationEntity(
             name=name,
             workspace="system",
@@ -406,14 +405,20 @@ def _run_launcher_against_service(
         assert result.returncode == 0, result.stderr
         assert child_marker.exists()
         assert "persisted-value" not in result.stdout + result.stderr
-        child_marker.unlink()
         # A selected credential failure must stop before child execution.
         proof_file.write_text("invalid-proof")
         if proof is None:
             env.pop("NHX_PRINCIPAL")
-        result = subprocess.run(child, env=env, capture_output=True, text=True, timeout=60)
+        denied_child_marker = tmp_path / "denied-child-started"
+        result = subprocess.run(
+            [str(binary), "run", "--", "/usr/bin/touch", str(denied_child_marker)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
         assert result.returncode != 0
-        assert not child_marker.exists()
+        assert not denied_child_marker.exists()
     finally:
         server.shutdown()
         thread.join()

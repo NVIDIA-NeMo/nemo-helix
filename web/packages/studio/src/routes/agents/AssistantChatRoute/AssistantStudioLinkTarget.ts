@@ -1,12 +1,13 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { trimTrailingSlashes } from '@nemo/sdk/src/utils/url';
 import { BASE_URL } from '@studio/constants/environment';
 
 const LEGACY_STUDIO_BASE_PATH = '/studio';
 
 const getNormalizedBaseUrl = (): string => {
-  const normalized = BASE_URL.replace(/\/+$/, '');
+  const normalized = trimTrailingSlashes(BASE_URL);
   return normalized === '/' ? '' : normalized;
 };
 

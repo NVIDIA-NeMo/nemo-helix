@@ -13,6 +13,11 @@ to validate three user-visible flows:
 
 All credentials in this example are for local development only.
 
+The example uses access-token mode. The shared blueprint registers
+`platform:read` and `platform:write`, and the CLI and Studio request both at
+sign-in. Compose and Helm use Authentik 2026.5.4, which puts the granted scopes
+in the access token. Helix also checks the user's role bindings.
+
 ## Tutorial
 
 Use the shared tutorial when you want to understand or manually debug the

@@ -78,6 +78,17 @@ def test_missing_request_dimension_keeps_that_total_unknown() -> None:
     assert reporter.latest.output_tokens == 7
 
 
+def test_a_failed_call_logged_for_its_request_leaves_the_totals_known() -> None:
+    reporter = LocalJobUsageReporter()
+    failed = {"request": {"prompt": "q"}, "response": None, "error": "RuntimeError: down"}
+
+    report_row_evaluation_usage(_row_result([_request(10, 4), failed]), reporter)
+
+    assert reporter.latest is not None
+    assert reporter.latest.input_tokens == 10
+    assert reporter.latest.output_tokens == 4
+
+
 def test_request_usage_includes_input_cache_tokens() -> None:
     reporter = LocalJobUsageReporter()
     request = {

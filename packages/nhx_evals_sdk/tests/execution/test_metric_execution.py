@@ -1602,6 +1602,7 @@ class TestEvaluateMetricOnline:
             "output_text": "world",
             "response": {"choices": [{"message": {"content": "world"}}]},
         }
+        assert row_score.generation_request_count == 1
         assert row_score.requests == [generation_request, metric_request]
         assert row_score.error is None
         assert row_score.metric_errors is None
@@ -1647,6 +1648,7 @@ class TestEvaluateMetricOnline:
         )
 
         row_score = result.row_scores[0]
+        assert row_score.generation_request_count == 1
         assert row_score.requests == [generation_request, metric_request]
         assert row_score.error == "metric-a: bad score"
         assert row_score.metric_errors == {"metric-a": "bad score"}
@@ -1686,6 +1688,7 @@ class TestEvaluateMetricOnline:
         )
 
         row_score = result.row_scores[0]
+        assert row_score.generation_request_count == 1
         assert row_score.requests == [generation_request]
         assert row_score.sample == {
             "output_text": None,

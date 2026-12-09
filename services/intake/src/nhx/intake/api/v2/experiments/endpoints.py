@@ -11,6 +11,7 @@ dataset/agent it ran against are fixed.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import secrets
 import time
@@ -41,6 +42,7 @@ from nhx.intake.api.v2.experiments.schemas import (
     EvaluationSessionResponse,
     EvaluatorAggregate,
     ExperimentFilter,
+    ExperimentReference,
     ExperimentRequest,
     ExperimentResponse,
     ExperimentUpdateRequest,
@@ -385,7 +387,9 @@ async def create_evaluation(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Evaluation '{workspace}/{body.name}' already exists.",
         ) from e
-    return EvaluationResponse.from_entity(created)
+    response = EvaluationResponse.from_entity(created)
+    await _attach_experiments(entity_client, [response])
+    return response
 
 
 @router.get(
@@ -416,6 +420,7 @@ async def create_evaluation(
 async def list_evaluations(
     workspace: str,
     request: Request,
+    entity_client: EntityClientDep,
     read_service: EvaluationReadServiceDep,
     parsed: EvaluationFilterDep,
     denormalizer: DenormalizerDep,
@@ -502,6 +507,8 @@ async def list_evaluations(
         responses = [r for r in responses if _matches_metric_predicates(r, metric_predicates)]
     ordered = _sort_evaluations(responses, keys=sort_keys, pinned_first=pinned_first)
     page_items = ordered[page_params.offset : page_params.offset + page_params.page_size]
+    # Resolve experiment names for the returned page only; the in-memory sort/filter above never needs them.
+    await _attach_experiments(entity_client, page_items)
     return Page(
         data=page_items,
         pagination=make_pagination(
@@ -581,6 +588,7 @@ async def compare_evaluations(
 async def get_evaluation(
     workspace: str,
     name: str,
+    entity_client: EntityClientDep,
     read_service: EvaluationReadServiceDep,
     denormalizer: DenormalizerDep,
 ) -> EvaluationResponse:
@@ -589,7 +597,9 @@ async def get_evaluation(
     except EvaluationNotFoundError as exc:
         raise _evaluation_not_found_http_error(exc) from exc
     _enqueue_stale_denormalization(denormalizer, workspace=workspace, reads=[evaluation])
-    return _to_evaluation_response(evaluation)
+    response = _to_evaluation_response(evaluation)
+    await _attach_experiments(entity_client, [response])
+    return response
 
 
 # Identity and the dataset it was run against are fixed for the life of an
@@ -651,7 +661,7 @@ async def update_evaluation(
     existing.status = body.status
     existing.root_cause = body.root_cause
     updated = await entity_client.update(existing)
-    return await _evaluation_response_with_rollup(read_service, workspace=workspace, evaluation=updated)
+    return await _evaluation_response_with_rollup(read_service, entity_client, workspace=workspace, evaluation=updated)
 
 
 @router.patch(
@@ -716,7 +726,7 @@ async def patch_evaluation(
         existing.root_cause = body.root_cause
 
     updated = await entity_client.update(existing)
-    return await _evaluation_response_with_rollup(read_service, workspace=workspace, evaluation=updated)
+    return await _evaluation_response_with_rollup(read_service, entity_client, workspace=workspace, evaluation=updated)
 
 
 @router.delete(
@@ -776,7 +786,7 @@ async def pin_evaluation(
     _reject_if_deleted(entity, workspace=workspace, name=name, label="Evaluation")
     entity.pinned_at = datetime.now(timezone.utc)
     updated = await entity_client.update(entity)
-    return await _evaluation_response_with_rollup(read_service, workspace=workspace, evaluation=updated)
+    return await _evaluation_response_with_rollup(read_service, entity_client, workspace=workspace, evaluation=updated)
 
 
 @router.delete(
@@ -802,7 +812,7 @@ async def unpin_evaluation(
     _reject_if_deleted(entity, workspace=workspace, name=name, label="Evaluation")
     entity.pinned_at = None
     updated = await entity_client.update(entity)
-    return await _evaluation_response_with_rollup(read_service, workspace=workspace, evaluation=updated)
+    return await _evaluation_response_with_rollup(read_service, entity_client, workspace=workspace, evaluation=updated)
 
 
 @router.get(
@@ -1590,12 +1600,48 @@ def _enqueue_stale_denormalization(
 
 async def _evaluation_response_with_rollup(
     read_service: EvaluationReadServiceDep,
+    entity_client: EntityClient,
     *,
     workspace: str,
     evaluation: Evaluation,
 ) -> EvaluationResponse:
     batch = await read_service.attach_rollups(workspace=workspace, evaluations=[evaluation])
-    return _to_evaluation_response(batch.evaluations[0])
+    response = _to_evaluation_response(batch.evaluations[0])
+    await _attach_experiments(entity_client, [response])
+    return response
+
+
+_MAX_CONCURRENT_EXPERIMENT_LOOKUPS = 8
+
+
+async def _attach_experiments(entity_client: EntityClient, responses: list[EvaluationResponse]) -> None:
+    """Resolve each response's ``experiment_ids`` into ``experiments`` (id + name), in place.
+
+    Distinct ids are looked up once and concurrently, so a page of evaluations that share a few
+    Experiments costs a few reads rather than one per row. An Experiment that is missing or soft-deleted
+    is left out instead of failing the request: the evaluation is still valid, it just has no link to show.
+    """
+    group_ids = list(dict.fromkeys(gid for response in responses for gid in response.experiment_ids))
+    if not group_ids:
+        return
+    # Bound the fan-out so many distinct experiments cannot burst the entity store.
+    limiter = asyncio.Semaphore(_MAX_CONCURRENT_EXPERIMENT_LOOKUPS)
+
+    async def _lookup(gid: str) -> ExperimentGroup:
+        async with limiter:
+            return await entity_client.get_by_id(ExperimentGroup, entity_id=gid)
+
+    groups = await asyncio.gather(*(_lookup(gid) for gid in group_ids), return_exceptions=True)
+    references: dict[str, ExperimentReference] = {}
+    for group_id, group in zip(group_ids, groups, strict=True):
+        if isinstance(group, EntityNotFoundError):
+            continue
+        if isinstance(group, BaseException):
+            raise group
+        if not group.is_deleted:
+            references[group_id] = ExperimentReference(id=group.id, name=group.name)
+    for response in responses:
+        response.experiments = [references[gid] for gid in response.experiment_ids if gid in references]
 
 
 def _evaluation_not_found_http_error(exc: EvaluationNotFoundError) -> HTTPException:

@@ -36,6 +36,7 @@ import {
 import {
   getAgentRunEvaluationRoute,
   getEvaluationDetailRoute,
+  getExperimentDetailRoute,
   getWorkspaceJobDetailRoute,
 } from '@studio/routes/utils';
 import { useQueryClient } from '@tanstack/react-query';
@@ -217,7 +218,18 @@ export const EvaluationsTable: FC<EvaluationsTableProps> = ({
           cell: ({ row }) => {
             const { evaluation } = row.original;
             const name = evaluation ? primaryExperimentName(evaluation) : undefined;
-            return <Text title={name}>{name ?? '—'}</Text>;
+            if (!name) return <Text>—</Text>;
+            return (
+              <Link
+                to={getExperimentDetailRoute(workspace, name)}
+                title={name}
+                className="text-primary underline"
+                // Inside a clickable row, don't let the click also open the row.
+                onClick={(event) => event.stopPropagation()}
+              >
+                {name}
+              </Link>
+            );
           },
         }),
         accessor((row) => row.job?.status ?? (row.evaluation ? 'completed' : undefined), {

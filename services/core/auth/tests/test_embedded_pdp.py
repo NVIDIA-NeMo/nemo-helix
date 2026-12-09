@@ -762,6 +762,31 @@ class TestWithStaticAuthzData:
         result = evaluate("allow", {"path": "/health/live", "method": "GET"})
         assert result["allowed"] is True
 
+    @pytest.mark.parametrize(
+        ("method", "scopes", "expected"),
+        [
+            ("GET", [], False),
+            ("GET", ["openid", "profile"], False),
+            ("GET", ["platform:read"], True),
+            ("DELETE", ["platform:read"], False),
+            ("DELETE", ["platform:write"], True),
+        ],
+    )
+    def test_direct_oidc_access_requires_a_granted_api_scope(self, static_authz_data, method, scopes, expected):
+        static_authz_data["authz"]["principals"] = {"admin@test.com": {"workspaces": {"system": ["HelixAdmin"]}}}
+        set_policy_data(static_authz_data)
+        result = evaluate(
+            "allow",
+            {
+                "principal_id": "admin@test.com",
+                "path": "/apis/entities/v2/workspaces/my-ws",
+                "method": method,
+                "require_api_scope": True,
+                "scopes": scopes,
+            },
+        )
+        assert result["allowed"] is expected
+
     def test_viewer_role_has_permissions(self, static_authz_data):
         # Add a test principal with Viewer role
         static_authz_data["authz"]["principals"] = {"viewer@test.com": {"workspaces": {"my-ws": ["Viewer"]}}}
@@ -1357,14 +1382,18 @@ def test_policy_snapshot_rejects_shorthand_before_publication() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("preloaded", [False, True])
-async def test_policy_reload_only_applies_bootstrap_on_cold_start(static_authz_data, monkeypatch, preloaded):
-    """A warm reload must never swap loaded role bindings for bootstrap-only data mid-flight."""
+async def test_policy_reload_only_publishes_complete_document(static_authz_data, monkeypatch, preloaded):
+    """Neither cold nor warm reload publishes incomplete static bootstrap data."""
     import nhx.core.auth.app.embedded_pdp.data as pdp_data
 
     full = {**static_authz_data, "authz": {**static_authz_data["authz"], "principals": {"admin@example.com": {}}}}
 
-    async def build(client):
-        return static_authz_data if client is None else full
+    async def read():
+        return []
+
+    async def build(*, role_bindings):
+        assert role_bindings == []
+        return full
 
     applied: list[bool] = []
 
@@ -1374,8 +1403,9 @@ async def test_policy_reload_only_applies_bootstrap_on_cold_start(static_authz_d
 
     if preloaded:
         set_policy_data(full)
+    monkeypatch.setattr(pdp_data, "_read_role_bindings", read)
     monkeypatch.setattr(pdp_data, "build_authorization_data", build)
     monkeypatch.setattr(pdp_data, "set_policy_data", record)
 
-    assert await pdp_data.load_policy_data(MagicMock())
-    assert applied == ([True] if preloaded else [False, True])
+    assert await pdp_data.load_policy_data()
+    assert applied == [True]

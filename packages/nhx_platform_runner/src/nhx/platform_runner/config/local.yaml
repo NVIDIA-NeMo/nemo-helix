@@ -107,7 +107,9 @@ deployments:
     - name: local-docker
       backend: docker
       config:
-        pull_images: false
+        # Pull missing images on demand (the default). Set to false to run only images already in
+        # the local Docker daemon.
+        pull_images: true
         port_range_start: 49152
         port_range_end: 49251
   default_executor: local-docker

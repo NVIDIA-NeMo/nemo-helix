@@ -7,7 +7,8 @@ import { workspace1 } from '@studio/mocks/entity-store/projects';
 import { server } from '@studio/mocks/node';
 import { AgentEvaluationDetailRoute } from '@studio/routes/agents/AgentEvaluationsRoute';
 import { getAgentEvaluationDetailRoute } from '@studio/routes/utils';
-import { renderRoute, screen } from '@studio/tests/util/render';
+import { renderRoute, screen, waitFor, within } from '@studio/tests/util/render';
+import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 
 const workspace = workspace1.workspace;
@@ -230,6 +231,56 @@ describe('AgentEvaluationDetailRoute', () => {
       renderDetail();
       expect(await screen.findByText('exact_match')).toBeInTheDocument();
       expect(screen.queryByText('Runner Scores')).not.toBeInTheDocument();
+    });
+  });
+
+  describe('cancel', () => {
+    const jobUrl = `${PLATFORM_BASE_URL}/apis/evals/v2/workspaces/${workspace}/agent-evaluate/jobs/${JOB_NAME}`;
+
+    const openDialog = async () => {
+      server.use(http.get(jobUrl, () => HttpResponse.json({ ...completedJob, status: 'active' })));
+      const user = userEvent.setup();
+      renderDetail();
+      await user.click(await screen.findByRole('button', { name: 'Cancel Job' }));
+      const dialog = await screen.findByRole('dialog');
+      return { user, dialog };
+    };
+
+    it('asks before cancelling, then cancels the job', async () => {
+      let posts = 0;
+      server.use(
+        http.post(`${jobUrl}/cancel`, () => {
+          posts += 1;
+          return HttpResponse.json({ ...completedJob, status: 'cancelling' });
+        })
+      );
+
+      const { user, dialog } = await openDialog();
+
+      expect(within(dialog).getByText(`Cancel evaluation job '${JOB_NAME}'?`)).toBeInTheDocument();
+      expect(posts).toBe(0);
+
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel Evaluation Job' }));
+
+      expect(await screen.findByTestId('mock-toast-success')).toHaveTextContent('Job cancelled');
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect(posts).toBe(1);
+    });
+
+    it('closes and shows the API detail as an error toast when cancelling fails', async () => {
+      server.use(
+        http.post(`${jobUrl}/cancel`, () =>
+          HttpResponse.json({ detail: 'Job is already finishing' }, { status: 409 })
+        )
+      );
+
+      const { user, dialog } = await openDialog();
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel Evaluation Job' }));
+
+      expect(await screen.findByTestId('mock-toast-error')).toHaveTextContent(
+        'Job is already finishing'
+      );
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     });
   });
 });

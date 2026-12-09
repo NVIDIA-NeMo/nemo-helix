@@ -176,4 +176,72 @@ describe('FilesetValidationChecks', () => {
     expect(screen.getByTestId('fileset-check-nice')).toHaveTextContent('Not met (optional):');
     expect(screen.getByTestId('fileset-check-later')).toHaveTextContent('Not checked yet:');
   });
+
+  describe('needs mapping', () => {
+    it('groups them apart from failed, singular and plural', () => {
+      const { rerender } = render(
+        <FilesetValidationChecks
+          status="settled"
+          results={[result('a', 'needs-mapping'), result('b', 'needs-mapping')]}
+        />
+      );
+      expect(screen.getByText('2 checks need mapping')).toBeInTheDocument();
+      expect(screen.queryByText(/checks? failed/)).not.toBeInTheDocument();
+
+      rerender(
+        <FilesetValidationChecks
+          status="settled"
+          results={[result('a', 'needs-mapping'), result('bad', 'failed')]}
+        />
+      );
+      expect(screen.getByText('1 check needs mapping')).toBeInTheDocument();
+      expect(screen.getByText('1 check failed')).toBeInTheDocument();
+    });
+
+    it('opens by default next to failed, leaving passed closed', () => {
+      render(
+        <FilesetValidationChecks
+          status="settled"
+          results={[
+            result('bad', 'failed'),
+            result('map', 'needs-mapping'),
+            result('good', 'passed'),
+          ]}
+        />
+      );
+
+      expect(screen.getByText('bad remedy')).toBeVisible();
+      expect(screen.getByText('map rule')).toBeVisible();
+      expect(screen.getByText('good rule')).not.toBeVisible();
+    });
+
+    it('opens by default when only passed checks accompany it', () => {
+      render(
+        <FilesetValidationChecks
+          status="settled"
+          results={[result('map', 'needs-mapping'), result('good', 'passed')]}
+        />
+      );
+
+      expect(screen.getByText('map rule')).toBeVisible();
+      expect(screen.getByText('good rule')).not.toBeVisible();
+    });
+
+    it('shows the rule, names the state in text and uses the filled info icon', () => {
+      render(
+        <FilesetValidationChecks status="settled" results={[result('map', 'needs-mapping')]} />
+      );
+
+      expect(screen.getByText('map rule')).toBeVisible();
+      expect(screen.queryByText('map remedy')).not.toBeInTheDocument();
+      const row = screen.getByTestId('fileset-check-map');
+      expect(row).toHaveTextContent('Needs mapping:');
+      expect(
+        row
+          // eslint-disable-next-line testing-library/no-node-access -- the icon has no role or text; its sprite href names the variant
+          .querySelector('use')
+          ?.getAttribute('href')
+      ).toMatch(/-fill-info-circle$/);
+    });
+  });
 });

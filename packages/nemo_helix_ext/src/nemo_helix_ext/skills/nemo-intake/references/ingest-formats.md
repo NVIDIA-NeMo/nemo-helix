@@ -19,8 +19,8 @@ Full request schemas for the three intake ingest endpoints. All are under
 ```
 
 - `test_case_name` is optional and identifies which task or test case the run covers.
-- The referenced Evaluation **must already exist** (create it first) or the request is rejected with
-  `400 "…must be created before it can be logged."`
+- The referenced Evaluation **must already exist**. ATIF/chat-completions reject an unknown name with
+  `400`; OTLP reports it in the HTTP 200 response's `errors` list.
 - On ATIF, the top-level object is an Intake compatibility alias. Spec-valid ATIF puts the same
   object at `extra.evaluation_context`. When both name an evaluation or test case, the normalized
   objects must be identical, including a name present on only one side. JSON `null` and an object
@@ -139,7 +139,22 @@ to this shape and publishing it as an Evaluation.
 ## 3. OTLP (OpenInference or OTel GenAI spans)
 
 `POST .../ingest/otlp/v1/traces` with `Content-Type: application/x-protobuf` (a standard
-OTLP/HTTP trace export). Response `{ "errors": [] }` (per-span errors collected; HTTP stays 200).
+OTLP/HTTP trace export). Intake can return HTTP 200 even if it rejected spans or an evaluation
+name. For a direct upload, inspect the JSON body before reporting success:
+
+```bash
+set -euo pipefail
+reply=$(curl -sS --fail-with-body -H 'Content-Type: application/x-protobuf' \
+  --data-binary @traces.pb \
+  "$NHX_BASE_URL/apis/intake/v2/workspaces/$WORKSPACE/ingest/otlp/v1/traces") || { echo "$reply" >&2; exit 1; }
+python3 -c 'import json, sys
+errors = json.load(sys.stdin)["errors"]
+if errors != []:
+    sys.exit(f"Intake rejected data: {errors}")' <<<"$reply"
+```
+
+If `errors` is non-empty, report its details and correct the rejected records. Other spans in the
+same batch may have been accepted; verify those before retrying.
 
 Use this path only when spans carry OpenInference or OTel GenAI semantic conventions. If the runtime
 has neither, capture its OpenAI-compatible requests and responses and use `ingest/chat-completions`;
@@ -175,7 +190,7 @@ won't reach this `/v1/traces` HTTP endpoint:
 
 ```bash
 : "${NHX_BASE_URL:=http://localhost:8080}"
-: "${WORKSPACE:=default}"
+: "${WORKSPACE:=${NHX_WORKSPACE:-default}}"
 export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="${NHX_BASE_URL}/apis/intake/v2/workspaces/${WORKSPACE}/ingest/otlp/v1/traces"
 export OTEL_EXPORTER_OTLP_TRACES_PROTOCOL="http/protobuf"
 ```

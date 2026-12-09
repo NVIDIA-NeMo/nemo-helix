@@ -17,6 +17,17 @@ One interface for every sandbox backend, so Harbor environments and Gym brokers 
 - `nhx_sandbox.conformance`: `run_suite` checks a live backend against the interface's promises, including that egress is denied by default. It runs against the local backend in CI.
 - `nhx_sandbox.backends.registry`: `create_backend(name, options)` creates a backend registered by an installed package (see [Registering a backend](#registering-a-backend)). Options come from job authors, so they must not contain secrets or anything that decides where credentials go or what the backend trusts, such as its endpoint; backends read those from operator config. nemo-helix itself registers no backends.
 - `nhx_sandbox.backends.local:LocalProcessBackend`: sandboxes as local temporary directories. It isolates nothing and is for tests only, so it isn't registered; `create_local_backend` is an example factory that tests register themselves.
+- `nhx_sandbox.harbor_backend_environment`: `SandboxBackendEnvironment`, a Harbor environment that runs trials on any registered backend. Harbor loads it by import path, and its kwargs name the backend:
+
+  ```yaml
+  environment:
+    import_path: nhx_sandbox.harbor_backend_environment:SandboxBackendEnvironment
+    kwargs:
+      backend: <registered backend name>
+      backend_options: {}
+  ```
+
+  It describes each task's sandbox as a `SandboxSpec` and asks the backend's `check` first, so a task the backend can't run fails before any sandbox is created. All trials in a process share one backend instance per configuration. Compose tasks, GPU types and streamed output are refused, because backends can't express them yet.
 
 ### Registering a backend
 

@@ -606,6 +606,8 @@ class _TrainingBase(BaseModel):
             return self.model_copy(update={"recipe": recipe})
         if TrainingType(getattr(self, "type", TrainingType.SFT)).is_distillation:
             raise ValueError("Knowledge distillation only supports the sft recipe.")
+        if self.unfreeze_modules and self.finetuning_type != FinetuningType.ALL_WEIGHTS:
+            raise ValueError(f"unfreeze_modules with LoRA is not supported for the {recipe} recipe.")
         updates: dict[str, object] = {"recipe": recipe}
         if "batch_size" not in self.model_fields_set:
             updates["batch_size"] = batch
@@ -640,6 +642,11 @@ class _TrainingBase(BaseModel):
             raise ValueError(
                 "freeze_modules and unfreeze_modules need training type partial_sft or partial_distillation, "
                 f"not {training_type.value}"
+            )
+        if self.unfreeze_modules and self.finetuning_type == FinetuningType.LORA:
+            raise ValueError(
+                "unfreeze_modules with LoRA needs a merged adapter (peft.merge): an unmerged adapter has nowhere "
+                "to keep the other trained weights"
             )
         return self
 

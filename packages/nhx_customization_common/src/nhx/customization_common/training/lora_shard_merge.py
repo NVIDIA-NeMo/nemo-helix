@@ -11,8 +11,6 @@ would is refused with ``ShardMergeUnsupported`` before anything is written, so t
 ``plan_shard_merge`` needs no torch or peft; ``merge_into_shards`` needs both.
 """
 
-from __future__ import annotations
-
 import json
 import logging
 import os
@@ -50,6 +48,7 @@ UNSUPPORTED_ADAPTER_FIELDS = (
 PEFT_KEY_PREFIX = "base_model.model."
 # Named chat templates, such as tool_use.jinja, that transformers selects by name when tools are passed.
 ADDITIONAL_CHAT_TEMPLATES_DIR = "additional_chat_templates"
+PICKLED_WEIGHT_SUFFIXES = (".pt", ".bin")
 
 
 class ShardMergeUnsupported(Exception):  # noqa: N818 - a refusal, not an error
@@ -317,14 +316,15 @@ def _merge_with_peft(weight, tensors: AdapterTensors, adapter: dict, config: dic
 def copy_checkpoint_files(base: Path, output_path: Path) -> None:
     """Copy what a merged checkpoint keeps of *base* besides the shards: its root files and named chat templates.
 
-    Hidden entries, safetensors files (the shards are rewritten from the plan) and any other directory are left out.
+    Hidden entries, safetensors files (the shards are rewritten from the plan), pickled weights (``.pt``, ``.bin``;
+    they would be stale unmerged copies) and any other directory are left out.
     """
     for entry in base.iterdir():
         if entry.name.startswith("."):
             continue
         if entry.is_dir() and entry.name == ADDITIONAL_CHAT_TEMPLATES_DIR:
             shutil.copytree(entry, output_path / entry.name, dirs_exist_ok=True)
-        elif entry.is_file() and entry.suffix != ".safetensors":
+        elif entry.is_file() and entry.suffix not in {".safetensors", *PICKLED_WEIGHT_SUFFIXES}:
             shutil.copyfile(entry, output_path / entry.name)
 
 

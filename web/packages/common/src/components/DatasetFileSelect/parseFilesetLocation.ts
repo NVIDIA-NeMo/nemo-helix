@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { trimTrailingSlashes } from '@nemo/sdk/src/utils/url';
+
 /**
  * Resolved location for calling Files service fileset endpoints from a job `artifact_url`.
  * Matches `parse_fileset_ref` in the Python SDK (hash form, legacy slashes, optional `fileset://`).
@@ -22,7 +24,7 @@ export interface ParsedFilesetArtifactUrl {
  * Directory prefix for listing files under an artifact path inside the fileset.
  */
 export const listPathPrefixFromObjectPath = (pathInFileset: string): string | undefined => {
-  const trimmed = pathInFileset.replace(/\/+$/, '');
+  const trimmed = trimTrailingSlashes(pathInFileset);
   if (!trimmed) {
     return undefined;
   }

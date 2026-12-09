@@ -56,7 +56,6 @@ const renderTab = (
       canDeploy
       specSource={specSource}
       workspace="default"
-      canPackage
       pendingBuild={pendingBuild}
     />
   );
@@ -171,13 +170,6 @@ describe('DeploymentsTab', () => {
     renderTab([deployment()]);
 
     expect(screen.getByText('Subprocess')).toBeInTheDocument();
-  });
-
-  it('offers packaging from the deployments header', () => {
-    server.use(http.get(DEPLOYMENT_URL, () => HttpResponse.json(failedDeployment)));
-    renderTab([failedDeployment]);
-
-    expect(screen.getByRole('button', { name: /Build image|Manage image/ })).toBeInTheDocument();
   });
 
   it('names the image a deployment is running, since an agent has many over time', () => {

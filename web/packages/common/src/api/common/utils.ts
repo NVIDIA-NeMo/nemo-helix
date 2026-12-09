@@ -47,6 +47,9 @@ export const isNotFoundError = (error: unknown): boolean => hasStatus(error, 404
 /** A 400 from the platform API: the request itself was refused, so retrying it as-is cannot help. */
 export const isBadRequestError = (error: unknown): boolean => hasStatus(error, 400);
 
+/** A 422 from the platform API: the request failed validation, so retrying it as-is cannot help. */
+export const isUnprocessableEntityError = (error: unknown): boolean => hasStatus(error, 422);
+
 /** A 409 from the platform API, such as a create whose name is already taken. */
 export const isConflictError = (error: unknown): boolean => hasStatus(error, 409);
 

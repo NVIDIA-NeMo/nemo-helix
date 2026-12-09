@@ -22,9 +22,10 @@ from nemo_helix_plugin.jobs.schemas import HelixJobStatus
 from nemo_helix_plugin.jobs.types import HelixJobStepWithContext
 from nhx.core.jobs.app.providers import ContainerSpec
 from nhx.core.jobs.controllers.backends.base import JobUpdate
-from nhx.core.jobs.controllers.backends.kubernetes import CPUKubernetesJobBackend, KubernetesJobExecutionProfileConfig
+from nhx.core.jobs.controllers.backends.kubernetes import KubernetesJobExecutionProfileConfig
 from nhx.core.jobs.controllers.backends.kubernetes.common import common_labels_for_step, create_configmap, name_for_step
 from nhx.core.jobs.controllers.backends.kubernetes.configmaps import StepConfigMapSweeper
+from nhx.core.jobs.controllers.backends.kubernetes.kubernetes_job import CPUKubernetesJobBackend
 
 pytestmark = pytest.mark.integration
 ROOT = Path(__file__).resolve().parents[5]

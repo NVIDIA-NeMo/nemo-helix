@@ -3,8 +3,9 @@
 
 import { toValidEntityName } from '@nemo/common/src/utils/entityName';
 import type { GithubStorageConfig } from '@nemo/sdk/generated/platform/schema';
+import { trimSlashes } from '@nemo/sdk/src/utils/url';
 
-const GITHUB_HOSTS = new Set(['github.com', 'www.github.com']);
+export const GITHUB_HOSTS = new Set(['github.com', 'www.github.com']);
 
 export class GitHubSourceError extends Error {}
 
@@ -38,12 +39,12 @@ const NON_CONTENT_ROUTES = new Set([
   'wiki',
 ]);
 
-const SURROUNDING_SLASHES = /^\/+|\/+$/g;
 const GIT_SUFFIX = /\.git$/;
 
-const trimSlashes = (value: string): string => value.replace(SURROUNDING_SLASHES, '');
+export const dropGitSuffix = (value: string): string => value.replace(GIT_SUFFIX, '');
 
-const dropGitSuffix = (value: string): string => value.replace(GIT_SUFFIX, '');
+/** Lowercased, without the root-label dot, so `GitHub.com.` and `github.com` are one host. */
+export const normalizeHost = (host: string): string => host.toLowerCase().replace(/\.$/, '');
 
 /**
  * Where the host ends. An `@` before this is `user@host` userinfo; one after it opens a ref,
@@ -68,7 +69,7 @@ const githubPathSegments = (locator: string): string[] | undefined => {
     } catch {
       return undefined;
     }
-    return GITHUB_HOSTS.has(url.hostname.toLowerCase())
+    return GITHUB_HOSTS.has(normalizeHost(url.hostname))
       ? trimSlashes(url.pathname).split('/')
       : undefined;
   }
@@ -77,13 +78,17 @@ const githubPathSegments = (locator: string): string[] | undefined => {
   const colon = locator.indexOf(':');
   if (colon !== -1) {
     const host = locator.slice(0, colon).split('@').pop() ?? '';
-    if (!GITHUB_HOSTS.has(host.toLowerCase())) return undefined;
+    if (!GITHUB_HOSTS.has(normalizeHost(host))) {
+      return undefined;
+    }
     return trimSlashes(locator.slice(colon + 1)).split('/');
   }
 
   const segments = trimSlashes(locator).split('/');
-  const first = segments[0]?.toLowerCase() ?? '';
-  if (GITHUB_HOSTS.has(first)) return segments.slice(1);
+  const first = normalizeHost(segments[0] ?? '');
+  if (GITHUB_HOSTS.has(first)) {
+    return segments.slice(1);
+  }
   // A GitHub owner is alphanumerics and hyphens, so a dot here is a host — and not ours.
   return first.includes('.') ? undefined : segments;
 };
@@ -164,7 +169,7 @@ export const githubTokenSecretDefaults = (source: GitHubAgentSource | undefined)
 });
 
 /** A starting point for the agent name, which the user can still edit before submitting. */
-export const agentNameFromSource = (source: GitHubAgentSource): string => {
+export const agentNameFromSource = (source: Pick<GitHubAgentSource, 'repo' | 'path'>): string => {
   const candidate = source.path ? (source.path.split('/').pop() ?? source.repo) : source.repo;
   return candidate
     .toLowerCase()

@@ -90,8 +90,9 @@ failure. Pass `--no-wait` to return immediately.
 ### Docker
 
 The bundled local configuration defines a `local-docker` executor and makes it the default, so
-`--mode docker` works without extra configuration. Deploy with an
-[agent image](#build-and-publish-agent-images):
+`--mode docker` works without extra configuration. The executor pulls missing images by default
+(`pull_images: true`); set `pull_images: false` on the executor to use only images already in the
+local Docker daemon. Deploy with an [agent image](#build-and-publish-agent-images):
 
 <Tabs>
 
@@ -167,7 +168,7 @@ deployments:
     - name: local-docker               # keep existing executors
       backend: docker
       config:
-        pull_images: false
+        pull_images: true              # default; set to false to use only images already in the local daemon
     - name: k8s-local
       backend: k8s
       config:

@@ -108,7 +108,7 @@ def test_deployment_context_writer_requires_explicit_gateway_port(tmp_path: Path
         provider_manifest=manifest,
         namespace=None,
         credential_env_file=[],
-        workload_token_file=None,
+        unmanaged_kubernetes_token_file=None,
         deployment_ca_file="/etc/nhx/gateway-tls/tls.crt",
         port_forward_pid_file=None,
         port_forward_log_file=None,
@@ -226,6 +226,26 @@ def test_host_runtime_includes_port_forward_log_when_process_exited(
 
     with pytest.raises(AssertionError, match="address already in use"):
         runtime.assert_available()
+
+
+def test_host_runtime_separates_workload_submitter_from_kubernetes_job_actor(tmp_path: Path) -> None:
+    unmanaged_token_file = tmp_path / "unmanaged-k8s-token"
+    unmanaged_token_file.write_text("k8s-unmanaged-token\n", encoding="utf-8")
+    context = _context(tmp_path, runtime="kind", port_forward=_port_forward(tmp_path)).model_copy(
+        update={"unmanaged_kubernetes_token_file": unmanaged_token_file}
+    )
+    runtime = HostAuthIdpRuntime(context)
+
+    assert runtime.workload_role_principals() == ["nemo-workloads"]
+    assert runtime.managed_job_actor_principals("ws-demo") == ["system:serviceaccounts:nemo-auth"]
+    assert runtime.unmanaged_kubernetes_subject_token() == "k8s-unmanaged-token"
+
+
+def test_host_runtime_compose_uses_docker_job_actor_group(tmp_path: Path) -> None:
+    runtime = HostAuthIdpRuntime(_context(tmp_path, runtime="compose", port_forward=None))
+
+    assert runtime.workload_role_principals() == ["nemo-workloads"]
+    assert runtime.managed_job_actor_principals("ws-demo") == ["nhx:docker:jobs:ws-demo"]
 
 
 def _port_forward(tmp_path: Path) -> PortForwardContext:

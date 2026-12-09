@@ -14,7 +14,7 @@ from collections import Counter
 from collections.abc import Iterable, Sequence
 from datetime import datetime
 from enum import StrEnum
-from statistics import fmean
+from statistics import fmean, mean
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, computed_field
 
@@ -93,7 +93,7 @@ def count_trials(trials: Sequence[TrialProgress]) -> TrialCounts:
         total=len(trials),
         phases=dict(Counter(trial.phase for trial in trials)),
         rewarded=len(rewards),
-        reward=fmean(rewards) if rewards else None,
+        reward=mean_reward(rewards) if rewards else None,
         errors=dict(errors),
     )
 
@@ -112,6 +112,19 @@ def reported_trials(status_details: object) -> list[TrialProgress] | None:
         return [TrialProgress.model_validate(item) for item in reported]
     except ValidationError:
         return None
+
+
+def mean_reward(rewards: Sequence[float]) -> float:
+    """The mean of ``rewards``, which may be any finite floats: never an overflow when their sum would be one.
+
+    ``fmean`` adds before it divides, so two rewards of 1e308 raise although their mean is 1e308. Only then is
+    the mean taken exactly, over rationals, which can't overflow: a mean lies between its smallest and largest
+    value. Every other mean is ``fmean``'s, bit for bit as before.
+    """
+    try:
+        return fmean(rewards)
+    except OverflowError:
+        return mean(rewards)
 
 
 def sum_trial_counts(counts: Iterable[TrialCounts]) -> TrialCounts | None:
@@ -135,6 +148,6 @@ def sum_trial_counts(counts: Iterable[TrialCounts]) -> TrialCounts | None:
         total=sum(count.total for count in counts),
         phases=dict(phases),
         rewarded=sum(count.rewarded for count in counts),
-        reward=fmean(task_rewards) if task_rewards else None,
+        reward=mean_reward(task_rewards) if task_rewards else None,
         errors=dict(errors),
     )

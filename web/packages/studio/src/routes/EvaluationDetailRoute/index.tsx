@@ -4,6 +4,7 @@
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { DownloadMenu } from '@nemo/common/src/components/DownloadMenu';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
+import { pluralize } from '@nemo/common/src/utils/formatters';
 import { useCompassGetInsight } from '@nemo/sdk/generated/compass/compass-insights';
 import { useGetEvaluation } from '@nemo/sdk/generated/platform/evaluations';
 import { useGetExperiment } from '@nemo/sdk/generated/platform/experiments';
@@ -11,6 +12,7 @@ import type { EvaluationSessionResponse } from '@nemo/sdk/generated/platform/sch
 import { Badge, Card, Flex, PageHeader, Stack, Text } from '@nvidia/foundations-react-core';
 import { EvaluationSessionsDataView } from '@studio/components/dataViews/EvaluationSessionsDataView';
 import { listEvaluationSessionsWithModeFallback } from '@studio/components/dataViews/EvaluationSessionsDataView/listEvaluationSessionsWithModeFallback';
+import { ExperimentLinks } from '@studio/components/evaluation/ExperimentLinks';
 import { Loading } from '@studio/components/Layouts/Loading';
 import { OriginatingInsightLink } from '@studio/components/OriginatingInsightLink';
 import { OPTIMIZER_ENABLED } from '@studio/constants/environment';
@@ -126,6 +128,14 @@ export const EvaluationDetailRoute: FC = () => {
             />
           }
         />
+        {!!evaluation?.experiments?.length && (
+          <Flex align="center" gap="density-sm" className="flex-wrap">
+            <Text kind="label/regular/sm" className="text-secondary">
+              {pluralize('Experiment', evaluation.experiments.length)}
+            </Text>
+            <ExperimentLinks workspace={workspace} experiments={evaluation.experiments} />
+          </Flex>
+        )}
         <EvaluationDetailMetrics evaluationName={evaluationName} />
         {showInsightCard ? (
           <Card className="!h-fit">

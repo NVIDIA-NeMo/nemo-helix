@@ -23,6 +23,7 @@ import pytest
 from nemo_helix_plugin.workspaces.client import WorkspacesClient
 from nemo_helix_plugin.workspaces.types import CreateWorkspaceRequest
 from nhx.core.auth.app.bundle import build_authorization_data as _real_build_authorization_data
+from nhx.core.auth.entities import RoleBindingEntity
 from nhx.core.inference_gateway.service import InferenceGatewayService
 from nhx.core.models.service import ModelsService
 from nhx.testing import (
@@ -476,7 +477,9 @@ SCOPES_READ_ONLY = "inference:read platform:read"
 SCOPES_READ_WRITE = "inference:read inference:write platform:read platform:write"
 
 
-async def _build_authorization_data_igw_scope_explicit(entities_client=None):
+async def _build_authorization_data_igw_scope_explicit(
+    entities_client=None, *, role_bindings: list[RoleBindingEntity] | None = None
+):
     """Ensure IGW endpoints have explicit scope requirements for scope tests.
 
     Uses real build but explicitly sets IGW endpoint scopes so tests are deterministic
@@ -484,7 +487,7 @@ async def _build_authorization_data_igw_scope_explicit(entities_client=None):
     - GET (list models, provider ready): inference:read, platform:read
     - POST (chat completions, etc.): inference:write, platform:write
     """
-    data = await _real_build_authorization_data(entities_client)
+    data = await _real_build_authorization_data(entities_client, role_bindings=role_bindings)
     endpoints = data["authz"]["endpoints"]
 
     # IGW OpenAI list models (GET)

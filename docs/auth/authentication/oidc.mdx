@@ -19,9 +19,17 @@ When OIDC is enabled:
 1. **Platform configuration** points to your IdP and defines independent public, confidential, and workload client profiles.
 2. **Discovery**: Clients and the platform discover token and device-auth endpoints from the IdP's `.well-known/openid-configuration` (or from NeMo Helix's aggregated discovery at `{BASE_URL}/apis/auth/discovery`).
 3. **Login**: Users obtain tokens via **device flow** (browser) or **password grant** (CI) using the CLI, or authorization code flow in Studio.
-4. **API calls**: Clients send the access token in the `Authorization: Bearer <token>` header. NeMo Helix validates signed JWTs (signature, issuer, audience, and expiry) and extracts the principal and configured groups for authorization.
+4. **API calls** use the configured bearer token. NeMo Helix validates the credential and uses the principal and configured groups to evaluate role bindings.
 
-OIDC provides the identity; workspace authorization comes from NeMo Helix role bindings. OAuth `scope` or `scp` values never become group principals or grant roles, but recognized NeMo Helix API scopes such as `platform:read` can narrow which APIs the bearer token can call.
+## Choose a token mode
+
+For a public client that sends IdP tokens directly to the Helix API, set
+`auth.oidc.public_client.bearer_token_source` based on how you want to grant access.
+
+| Mode | When to use it | What Helix checks |
+| --- | --- | --- |
+| `id_token` | Choose this mode if Helix role bindings provide the access control you need. You can skip registering Helix API scopes in your IdP. | Helix validates the ID token for the login client and applies role bindings. The token can exercise every permission those bindings grant. |
+| `access_token` (default) | Use this when individual tokens need narrower permissions. Register Helix API scopes in your IdP and configure clients to request them. | On a scope-protected endpoint, the token needs a matching granted API scope and the principal needs the required role permissions. A read-only grant cannot authorize a write even if the user has write permissions. |
 
 ## Flows Supported
 
@@ -120,15 +128,13 @@ key to pass Studio's authenticated user identity to downstream services.
 Provider tokens stay server-side in both modes. Studio sessions created before
 grant checks were added require a new sign-in.
 
-A public profile with `server_side_sessions: false` can send its configured
-`bearer_token_source` to the Helix API directly. Choose `access_token` for API
-grants. Helix validates the token against the configured provider and API
-audience, then applies its scope and role checks. Client ID claims do not
-determine whether Helix accepts a direct access token, including when both
-public and confidential profiles are configured.
+### Direct public clients
 
-In direct `id_token` mode, the signed ID token must name the configured public
-client in its audience. Helix uses role bindings to grant permissions.
+With `server_side_sessions: false`, Helix accepts the configured provider token
+directly. In `access_token` mode, Helix validates the token against the configured
+provider and API audience. Client ID claims do not determine acceptance, including
+when both public and confidential profiles are configured. In `id_token` mode,
+the signed ID token must name the configured public client in its audience.
 
 Discovery advertises the configured source for direct public clients and
 `access_token` for brokered profiles. Brokered clients receive a Helix-issued
@@ -199,21 +205,38 @@ uv run python -m nhx.platform_seed
 
 The seed task creates the **HelixAdmin** binding for `auth.admin_email`, the wildcard **Editor** binding for the `default` workspace, the wildcard **Viewer** binding for the `system` workspace, and the wildcard **WorkspaceCreator** binding for `system` that preserves open workspace creation by default. Without this step, OIDC login can succeed while admin operations, workspace creation, and access to the default and system workspaces can still return `403 Forbidden`.
 
-### Step 4: Configure Login Scopes (Optional)
+### Step 4: Configure Login Scopes
 
-Configure the OAuth scopes requested during CLI and Studio login:
+For direct **ID-token mode**, add the following to your OIDC configuration.
+Request `openid` and the identity scopes your IdP needs to issue the claims
+used by your role bindings. This example reads role values from the `roles`
+claim. Bind a Helix role to the exact value the IdP sends. For example, if
+the token contains `"roles": ["research"]`, bind `research` to `Viewer` in the
+workspace.
 
 ```yaml
 auth:
-  token_signing:
-    private_key_file: "/etc/nhx/token-signing/private-key.pem"
+  oidc:
+    groups_claim: roles
+    public_client:
+      client_id: "your-public-client-id"
+      bearer_token_source: id_token
+      default_scopes: "openid profile email offline_access"
+```
+
+For direct **access-token mode**, register API scopes with the IdP and add
+them to `default_scopes` so the CLI and Studio request them during login.
+A token granted only identity scopes can sign in but cannot call
+scope-protected endpoints.
+
+```yaml
+auth:
   oidc:
     public_client:
       client_id: "your-public-client-id"
+      bearer_token_source: access_token
       default_scopes: "platform:read platform:write openid profile email offline_access"
 ```
-
-These are the scopes requested from the IdP during login. Most deployments request OIDC protocol scopes such as `openid`, `profile`, `email`, and `offline_access`. A deployment can also request NeMo Helix API scope names, such as `platform:read` and `platform:write`, when those scopes are exposed by the IdP application. If your IdP application does not expose NeMo Helix API scopes, omit them; RBAC still applies.
 
 Keep the short NeMo Helix names in `default_scopes`. When the IdP expects `api://<client-id>/platform:read`, set `public_client.scope_prefix` to `api://<client-id>/`. The CLI and Studio add that prefix to scopes that contain `:` or end with `.default`, and send `openid`, `profile`, `email`, and `offline_access` unchanged. Discovery includes the prefix on the interactive client. The login prompt prints both forms, for example `platform:read (api://<client-id>/platform:read)`. Pass the short name to `nemo auth login --scope`. See [API Scopes](/documentation/access-control/authorization/api-scopes) for the scope value stored on the token.
 
@@ -278,8 +301,8 @@ translate them at runtime.
 | `workload_token_issuer`, `workload_token_ttl_seconds`, `workload_token_key_id`, `workload_token_private_key_file` | The corresponding `workload.token_*` field |
 | `workload_allowed_audiences`, `workload_subject_jwks_uri`, `workload_subject_issuers`, `workload_subject_jwks_cache_ttl_seconds` | The corresponding `workload` subject-validation field |
 
-On Kubernetes, TokenReview is automatic when `auth.oidc.workload` is configured;
-no separate toggle is required.
+On Kubernetes, workload exchange uses issuer discovery and a namespaced pod
+lookup when `auth.oidc.workload` is configured.
 
 Auth discovery now exposes interactive clients only through structured
 `oidc.clients` entries. Removed top-level client IDs, endpoints, scopes,

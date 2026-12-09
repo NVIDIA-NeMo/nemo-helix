@@ -7,35 +7,36 @@ import { ControlledSelect } from '@nemo/common/src/components/form/ControlledSel
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
 import { FormModal, type FormModalProps } from '@nemo/common/src/components/FormModal';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
-import { FABRIC_CONFIG_FORMAT } from '@nemo/common/src/utils/agents';
-import { sanitizeEntityName, toValidEntityName } from '@nemo/common/src/utils/entityName';
+import {
+  ENTITY_NAME_MAX_LENGTH,
+  sanitizeEntityName,
+  toValidEntityName,
+} from '@nemo/common/src/utils/entityName';
 import {
   getAgentsListDeploymentsQueryKey,
   useAgentsCreateDeployment,
 } from '@nemo/sdk/generated/agents/agent-deployments';
-import { useAgentsGetAgent, useAgentsListAgents } from '@nemo/sdk/generated/agents/agents';
-import { Accordion, Stack, Text } from '@nvidia/foundations-react-core';
+import { useAgentsListAgents } from '@nemo/sdk/generated/agents/agents';
+import { Stack, Text } from '@nvidia/foundations-react-core';
 import { buildThenDeployNavigation } from '@studio/api/agents/buildThenDeploy';
 import {
-  type DeploymentMode,
-  DeploymentModeAvailabilityMode,
-  type DeploymentModes,
-  IMAGE_DEPLOYMENT_MODES,
-  useDeploymentModes,
-} from '@studio/api/agents/useDeploymentModes';
-import { useImageBuildsUnsupported } from '@studio/api/agents/useImageBuildsUnsupported';
-import { ImageBuildFirstNotice } from '@studio/components/ImageBuildFirstNotice';
-import { AGENT_CONTAINER_DEPLOYMENTS_ENABLED } from '@studio/constants/environment';
-import { deploymentModeLabel } from '@studio/routes/agents/AgentDetailRoute/helpers';
+  type DeploymentPlan,
+  deploymentTargetFormSchema,
+} from '@studio/api/agents/deploymentTarget';
+import { useDeploymentTarget } from '@studio/api/agents/useDeploymentTarget';
+import {
+  DeploymentModesError,
+  DeploymentTargetFields,
+} from '@studio/components/DeploymentTargetFields';
 import { useQueryClient } from '@tanstack/react-query';
-import { type FC, useEffect, useRef, useState } from 'react';
+import { type FC, useCallback, useEffect, useRef, useState } from 'react';
 import { type SubmitHandler, useForm } from 'react-hook-form';
 import { useNavigate } from 'react-router';
 import { z } from 'zod';
 
 // Whether a container deployment needs an image depends on the server's configured
 // default, which only the server knows. It rejects the request; we surface that.
-const deploymentFormSchema = z.object({
+const deploymentFormSchema = deploymentTargetFormSchema.extend({
   name: z
     .string()
     .superRefine((value, ctx) => {
@@ -49,45 +50,51 @@ const deploymentFormSchema = z.object({
     })
     .transform((value) => (value ? toValidEntityName(value, value) : value)),
   agent: z.string().min(1, 'Agent is required'),
-  deploymentMode: z.nativeEnum(DeploymentModeAvailabilityMode),
-  image: z.string().optional(),
 });
 
 type DeploymentFormData = z.infer<typeof deploymentFormSchema>;
 
-const OFFERED_MODES: readonly DeploymentMode[] = AGENT_CONTAINER_DEPLOYMENTS_ENABLED
-  ? ['subprocess', ...IMAGE_DEPLOYMENT_MODES]
-  : ['subprocess'];
-
-const deployableModes = (modes: DeploymentModes): readonly DeploymentMode[] =>
-  modes.status === 'ready'
-    ? OFFERED_MODES.filter((mode) => modes.enabled.includes(mode))
-    : OFFERED_MODES;
-
-const defaultModeFor = (image: string | undefined, modes: DeploymentModes): DeploymentMode => {
-  const deployable = deployableModes(modes);
-  const imageMode = deployable.find((mode) => mode !== 'subprocess');
-  return (image && imageMode) || deployable.at(0) || 'subprocess';
+// Same shape the server generates when no name is sent, so the field shows what will be created.
+const generateDeploymentName = (agent: string) => {
+  const suffix = Array.from(crypto.getRandomValues(new Uint8Array(4)), (byte) =>
+    byte.toString(16).padStart(2, '0')
+  ).join('');
+  const prefix = agent.slice(0, ENTITY_NAME_MAX_LENGTH - suffix.length - 1).replace(/-+$/, '');
+  return `${prefix}-${suffix}`;
 };
 
-const makeDefaultValues = (
-  agent: string | undefined,
-  image: string | undefined,
-  modes: DeploymentModes
-): DeploymentFormData => ({
-  name: '',
+const makeDefaultValues = (agent: string | undefined): DeploymentFormData => ({
+  ...deploymentTargetFormSchema.parse({}),
+  name: agent ? generateDeploymentName(agent) : '',
   agent: agent ?? '',
-  deploymentMode: defaultModeFor(image, modes),
-  image: image ?? '',
 });
+
+const NameHelp: FC<{ edited: boolean; raw: string; preview: string }> = ({
+  edited,
+  raw,
+  preview,
+}) => {
+  if (!edited) {
+    return <>Generated from the agent name. Edit it to choose your own.</>;
+  }
+  if (!raw) {
+    return <>Leave empty to have one generated.</>;
+  }
+  if (preview === raw) {
+    return null;
+  }
+  return (
+    <>
+      Your deployment will be created as <span className="text-primary">{preview}</span>
+    </>
+  );
+};
 
 interface CreateDeploymentModalProps extends Pick<FormModalProps, 'open' | 'onClose'> {
   /** When provided, pre-selects this agent and hides the agent dropdown. */
   agent?: string;
   /** Override the workspace inferred from the current path. */
   workspace: string;
-  /** A freshly built tag to deploy, so the image does not have to be retyped. */
-  initialImage?: string;
 }
 
 export const CreateDeploymentModal: FC<CreateDeploymentModalProps> = ({
@@ -95,23 +102,10 @@ export const CreateDeploymentModal: FC<CreateDeploymentModalProps> = ({
   onClose,
   agent: agentProp,
   workspace,
-  initialImage,
 }) => {
   const toast = useToast();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const imageBuildsUnsupported = useImageBuildsUnsupported();
-  const deploymentModes = useDeploymentModes(workspace, { enabled: open });
-  // An image's runtime depends on the modes, so deploying it waits for them; a failed read falls back to all modes.
-  const awaitingModesForImage =
-    Boolean(initialImage) &&
-    AGENT_CONTAINER_DEPLOYMENTS_ENABLED &&
-    deploymentModes.status === 'loading';
-  const availableModes = deployableModes(deploymentModes);
-  const noDeployableMode = availableModes.length === 0;
-  const hasImageMode = availableModes.some((mode) => mode !== 'subprocess');
-  const subprocessUnavailable =
-    deploymentModes.status === 'ready' && !availableModes.includes('subprocess');
 
   const { data: agentsResponse, isLoading: isAgentsLoading } = useAgentsListAgents(
     workspace,
@@ -137,20 +131,11 @@ export const CreateDeploymentModal: FC<CreateDeploymentModalProps> = ({
     },
   });
 
-  const createDeployment = (data: DeploymentFormData) =>
-    createDeploymentMutation({
-      workspace,
-      data: {
-        agent: data.agent,
-        ...(data.name ? { name: data.name } : {}),
-        deployment_mode: data.deploymentMode,
-        // Trim before testing, so a whitespace-only entry omits the field rather
-        // than sending an empty one.
-        ...(data.deploymentMode !== 'subprocess' && data.image?.trim()
-          ? { image: data.image.trim() }
-          : {}),
-      },
-    });
+  const [initialValues] = useState(() => makeDefaultValues(agentProp));
+  const [generated, setGenerated] = useState({
+    agent: initialValues.agent,
+    name: initialValues.name,
+  });
 
   const {
     control,
@@ -161,7 +146,7 @@ export const CreateDeploymentModal: FC<CreateDeploymentModalProps> = ({
     formState: { errors, isSubmitted, touchedFields },
   } = useForm({
     resolver: zodResolver(deploymentFormSchema),
-    defaultValues: makeDefaultValues(agentProp, initialImage, deploymentModes),
+    defaultValues: initialValues,
     disabled: isPending,
     mode: 'onTouched',
   });
@@ -170,80 +155,71 @@ export const CreateDeploymentModal: FC<CreateDeploymentModalProps> = ({
   const rawDeploymentName = watch('name');
   const deploymentPreview = rawDeploymentName ? toValidEntityName(rawDeploymentName, '') : '';
   const nameError = touchedFields.name || isSubmitted ? errors.name?.message : undefined;
-  const enteredImage = watch('image')?.trim();
+  const nameEdited = rawDeploymentName !== generated.name;
 
-  const { data: selectedAgentDetails, isLoading: isSelectedAgentLoading } = useAgentsGetAgent(
-    workspace,
-    selectedAgent,
-    { query: { enabled: open && Boolean(selectedAgent) } }
-  );
-  // Without an image or a configured default, the platform can only deploy what it builds first.
-  const needsImageBuild =
-    !enteredImage &&
-    deploymentMode !== 'subprocess' &&
-    deploymentModes.status === 'ready' &&
-    !deploymentModes.withoutImage.includes(deploymentMode) &&
-    !imageBuildsUnsupported;
-  const buildImageFirst =
-    needsImageBuild && selectedAgentDetails?.config_format === FABRIC_CONFIG_FORMAT;
-  // Until the agent loads, a submit would skip the build and be rejected for having no image.
-  const awaitingAgentForImageBuild = needsImageBuild && isSelectedAgentLoading;
-
-  // The modes can arrive after the dialog opens; a default they rule out would be rejected on submit.
+  // A generated name follows the chosen agent until the user makes it their own.
   useEffect(() => {
-    if (
-      deploymentModes.status === 'ready' &&
-      !deployableModes(deploymentModes).includes(deploymentMode)
-    ) {
-      setValue('deploymentMode', defaultModeFor(initialImage, deploymentModes));
+    if (nameEdited || !selectedAgent || selectedAgent === generated.agent) {
+      return;
     }
-  }, [deploymentModes, deploymentMode, initialImage, setValue]);
+    const name = generateDeploymentName(selectedAgent);
+    setGenerated({ agent: selectedAgent, name });
+    setValue('name', name);
+  }, [nameEdited, selectedAgent, generated.agent, setValue]);
 
-  // Opened when a packaged tag is prefilled, so it is not hidden behind a
-  // disclosure the user never opened.
-  const [advancedOpen, setAdvancedOpen] = useState<string | undefined>(
-    initialImage ? 'advanced' : undefined
-  );
+  const target = useDeploymentTarget(workspace, { enabled: open, agent: selectedAgent });
+  const noDeployableMode = !target.canDeploy && !target.isLoading && !target.discoveryError;
+  const buildImageFirst =
+    deploymentMode !== 'subprocess' &&
+    target.resolveImageSource(deploymentMode, watch('imageSource')) === 'build';
 
-  // Without subprocess the runtime is a container one, so it shouldn't stay hidden.
-  useEffect(() => {
-    if (subprocessUnavailable) setAdvancedOpen('advanced');
-  }, [subprocessUnavailable]);
+  // Seeded on the open transition only, so data arriving later does not wipe what the user typed.
+  const seedForm = useCallback(() => {
+    const values = makeDefaultValues(agentProp);
+    setGenerated({ agent: values.agent, name: values.name });
+    resetForm(values);
+  }, [agentProp, resetForm]);
 
-  // Seeded on the open transition only. A packaging job can finish while this
-  // dialog is open, and reseeding then would wipe what the user has typed.
   const wasOpen = useRef(open);
   useEffect(() => {
     if (open && !wasOpen.current) {
-      resetForm(makeDefaultValues(agentProp, initialImage, deploymentModes));
-      setAdvancedOpen(initialImage ? 'advanced' : undefined);
+      seedForm();
     }
     wasOpen.current = open;
-  }, [open, agentProp, initialImage, resetForm, deploymentModes]);
-
-  const reset = () => {
-    resetMutation();
-    resetForm(makeDefaultValues(agentProp, initialImage, deploymentModes));
-  };
+  }, [open, seedForm]);
 
   const resetAndClose = () => {
-    reset();
+    resetMutation();
+    seedForm();
     onClose();
   };
 
-  const onSubmit: SubmitHandler<DeploymentFormData> = async (formData) => {
-    if (buildImageFirst) {
+  const deploy = (formData: DeploymentFormData, plan: DeploymentPlan) => {
+    if (plan.buildImage) {
       resetAndClose();
       navigate(
         ...buildThenDeployNavigation(workspace, formData.agent, {
-          mode: formData.deploymentMode,
+          mode: plan.mode,
           deploymentName: formData.name || undefined,
+          ...(plan.registry ? { registry: plan.registry } : {}),
         })
       );
-      return;
+      return Promise.resolve();
     }
+    return createDeploymentMutation({
+      workspace,
+      data: {
+        agent: formData.agent,
+        ...(formData.name ? { name: formData.name } : {}),
+        deployment_mode: plan.mode,
+        ...(plan.image ? { image: plan.image } : {}),
+      },
+    });
+  };
+
+  const onSubmit: SubmitHandler<DeploymentFormData> = async (formData) => {
     try {
-      await createDeployment(formData);
+      await deploy(formData, target.plan(formData));
     } catch {
       // Error displayed via errorText prop
     }
@@ -261,7 +237,7 @@ export const CreateDeploymentModal: FC<CreateDeploymentModalProps> = ({
       onSubmit={handleSubmit(onSubmit)}
       disabled={isPending}
       loading={isPending}
-      submitDisabled={awaitingModesForImage || noDeployableMode || awaitingAgentForImageBuild}
+      submitDisabled={noDeployableMode || target.blocksSubmit(deploymentMode)}
       errorText={errorMessage}
     >
       <Stack gap="density-xl">
@@ -271,70 +247,26 @@ export const CreateDeploymentModal: FC<CreateDeploymentModalProps> = ({
             allow subprocess deployments or configure a Docker or Kubernetes executor.
           </Text>
         ) : null}
+        <DeploymentModesError target={target} />
         <ControlledTextInput
           useControllerProps={{ control, name: 'name' }}
           name="name"
-          label="Deployment Name (optional)"
+          label="Deployment Name"
           formFieldProps={{
-            slotHelp: nameError ? undefined : deploymentPreview ? (
-              <>
-                Your deployment will be created as{' '}
-                <span className="text-primary">{deploymentPreview}</span>
-              </>
-            ) : undefined,
+            slotHelp: nameError ? undefined : (
+              <NameHelp edited={nameEdited} raw={rawDeploymentName} preview={deploymentPreview} />
+            ),
             slotError: nameError,
             status: nameError ? 'error' : undefined,
           }}
         />
-        {/* Subprocess covers the common case and needs nothing else. Runtime and image
-            are the container path, so they sit behind a disclosure rather than in front
-            of everyone — and the whole section is absent when the platform refuses
-            container deployments, since there would be nothing advanced to choose. */}
-        {AGENT_CONTAINER_DEPLOYMENTS_ENABLED && hasImageMode && (
-          <Accordion
-            className="[&>div]:border-b-0"
-            value={advancedOpen}
-            onValueChange={setAdvancedOpen}
-            items={[
-              {
-                value: 'advanced',
-                chevronPosition: 'start',
-                slotTrigger: `${advancedOpen === 'advanced' ? 'Hide' : 'Show'} Advanced`,
-                slotContent: (
-                  <Stack gap="density-lg" className="pt-density-md">
-                    <ControlledSelect
-                      useControllerProps={{ control, name: 'deploymentMode' }}
-                      items={availableModes.map((mode) => ({
-                        value: mode,
-                        children: deploymentModeLabel(mode),
-                      }))}
-                      formFieldProps={{
-                        slotLabel: 'Runtime',
-                        slotInfo:
-                          'Use Docker for a local container image or Kubernetes for a cluster deployment.',
-                      }}
-                    />
-                    {deploymentMode !== 'subprocess' && (
-                      <ControlledTextInput
-                        useControllerProps={{ control, name: 'image' }}
-                        name="image"
-                        label="Container Image"
-                        placeholder="nvcr.io/org/team/agent:tag"
-                        formFieldProps={{
-                          slotError: errors.image?.message,
-                          slotInfo: buildImageFirst
-                            ? 'The backend pulls this image using its configured registry credentials. Leave empty to build one for this agent.'
-                            : 'The backend pulls this image using its configured registry credentials. Leave empty to use the deployment default, if one is configured.',
-                        }}
-                      />
-                    )}
-                    {buildImageFirst ? <ImageBuildFirstNotice mode={deploymentMode} /> : null}
-                  </Stack>
-                ),
-              },
-            ]}
-          />
-        )}
+        <DeploymentTargetFields
+          workspace={workspace}
+          agentName={selectedAgent || null}
+          target={target}
+          control={control}
+          disabled={isPending}
+        />
         {!agentProp && (
           <ControlledSelect
             useControllerProps={{ control, name: 'agent' }}
