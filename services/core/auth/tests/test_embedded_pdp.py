@@ -859,18 +859,12 @@ class TestWithStaticAuthzData:
         assert result["allowed"] is True
 
     @pytest.mark.parametrize(
-        ("scopes", "allowed"),
-        [
-            (["openid", "email", "groups"], True),
-            (["jobs:write"], False),
-            (["files:read", "platform:read"], False),
-            (["files:write"], True),
-            (["platform:write"], True),
-        ],
+        "scopes",
+        [["openid", "email", "groups"], ["jobs:write"], ["files:write"]],
     )
-    def test_job_runner_otlp_logs_need_a_write_scope_once_platform_scopes_are_present(
-        self, static_authz_data, scopes, allowed
-    ):
+    def test_direct_oidc_job_runner_uploads_logs_with_any_scopes(self, static_authz_data, scopes):
+        # The resolver marks direct OIDC access tokens require_api_scope; a workload's own token
+        # carries only identity scopes, so the route must name no scopes for it to pass.
         static_authz_data["authz"]["principals"] = {
             "nemo-workloads": {"workspaces": {"my-ws": ["JobRunner"]}},
         }
@@ -882,11 +876,12 @@ class TestWithStaticAuthzData:
                 "principal_id": "nemo-workloads",
                 "method": "POST",
                 "path": "/apis/files/v2/workspaces/my-ws/filesets/job-fileset-test/otlp/v1/logs",
+                "require_api_scope": True,
                 "scopes": scopes,
             },
         )
 
-        assert result["allowed"] is allowed
+        assert result["allowed"] is True
 
     def test_otlp_logs_endpoint_matches_file_put_for_delegated_callers(self, static_authz_data):
         endpoints = static_authz_data["authz"]["endpoints"]
@@ -896,10 +891,9 @@ class TestWithStaticAuthzData:
         assert post_config == {
             "direct": {"actor_perms": ["jobs.logs.create"]},
             "delegated": {"actor_perms": [], "subject_perms": ["filesets.update"]},
-            "scopes": ["files:write", "platform:write"],
+            "scopes": [],
         }
         assert post_config["delegated"] == file_put["delegated"]
-        assert post_config["scopes"] == file_put["scopes"]
 
 
 class TestIntakeAuthorization:

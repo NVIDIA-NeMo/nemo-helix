@@ -341,12 +341,6 @@ LOG_UPLOAD_PATH = "/apis/files/v2/workspaces/private/filesets/job-fileset-test/o
         # The actor's JobRunner grant no longer stands in for the subject's fileset access.
         ({"on_behalf_of_principal_id": "viewer"}, False),
         ({"path": LOG_UPLOAD_PATH.replace("/private/", "/elsewhere/")}, False),
-        # Same scopes as a file PUT: once a token carries NeMo API scopes, one must be a write scope.
-        ({"scopes": ["openid", "email", "groups"]}, True),
-        ({"scopes": ["files:write"]}, True),
-        ({"scopes": ["platform:write"]}, True),
-        ({"scopes": ["jobs:write"]}, False),
-        ({"scopes": ["files:read", "platform:read"]}, False),
     ],
 )
 def test_delegated_log_upload_uses_subject_fileset_update(
@@ -375,7 +369,8 @@ def test_delegated_non_job_caller_can_append_logs_with_subject_fileset_update(
 ) -> None:
     # Log attribution: the route checks the subject's fileset access, not which Job the caller runs.
     # Any delegated caller whose subject can update the fileset (a Deployment, or another Job) can
-    # append lines under any `job` resource attribute, as it can already PUT files there.
+    # append lines under any `job` resource attribute. Log rows are parquet files in that fileset,
+    # partitioned by job and attempt, so a file PUT could already add them.
     policy_data["authz"]["principals"]["submitter"] = {"workspaces": {"private": ["Editor"]}}
     policy.set_data(policy_data)
     result = policy.evaluate(
