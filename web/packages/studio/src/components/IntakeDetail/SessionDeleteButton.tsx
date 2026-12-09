@@ -60,7 +60,7 @@ export const SessionDeleteButton = ({
         title="Delete session telemetry?"
         entity="session telemetry"
         ids={[sessionId]}
-        description={`Workspace: ${workspace}. Session: ${sessionId}. Delete ALL current traces and spans in this session, including sibling traces of the selected trace. Traces: ${traceCount ?? 'unavailable'}. Spans: ${spanCount ?? 'unavailable'}. Annotations and evaluator results are retained. Later ingestion can recreate telemetry. This cannot be undone.`}
+        description={`Workspace: ${workspace}. Session: ${sessionId}. Delete ALL current traces and spans in this session, including sibling traces of the selected trace. Traces: ${traceCount ?? 'unavailable'}. Spans: ${spanCount ?? 'unavailable'}. Concurrent uploads may be deleted. Later uploads can recreate telemetry. Annotations and evaluator results are retained.`}
         suppressResultToasts
         onDelete={async () => {
           setFailure(undefined);
@@ -76,11 +76,11 @@ export const SessionDeleteButton = ({
             }
             const guidance =
               status === 503
-                ? 'Cleanup may be incomplete. Retry later; an administrator may need to recover an interrupted write. Use this same workspace and session, even if the session can no longer be loaded.'
+                ? 'Cleanup may be incomplete. Retry with this same workspace and session, even if the session can no longer be loaded.'
                 : status === 403
                   ? 'Deletion requires intake.sessions.delete, workspace access, and write scope (workspace Admin by default).'
                   : status === 409
-                    ? 'Deletion is blocked by an evaluation association, active intake, or conflicting ownership. Retry after intake completes. Sessions associated with evaluations cannot be deleted.'
+                    ? 'Deletion is blocked by an evaluation association or conflicting trace-index ownership.'
                     : 'Deletion failed. You can retry with this same workspace and session.';
             setFailure(`${guidance} ${error instanceof Error ? getErrorMessage(error) : ''}`);
             return false;

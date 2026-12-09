@@ -357,9 +357,8 @@ Studio checks
 `GET /apis/intake/v2/workspaces/{workspace}/sessions/{id}/deletion-permission`
 before showing the action. This permission hint works for missing sessions; DELETE
 still enforces authorization and deletion eligibility. CLI API errors exit with
-code `3`. For a storage failure, follow the recovery guidance below before using
-the explicit retry with the same workspace/session, even if session detail returns
-`404`.
+code `3`. After a storage failure, retry with the same workspace and session ID
+even if session detail returns `404`.
 
 ### Concurrency and recovery
 
