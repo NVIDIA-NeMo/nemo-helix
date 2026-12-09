@@ -3,7 +3,18 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { dispatchOrReport } = require("../release-dispatch.cjs");
+const { dispatchOrReport, eventEnvelope } = require("../release-dispatch.cjs");
+
+test("dispatch envelopes accept ten top-level fields but not eleven", () => {
+  const payload = Object.fromEntries(
+    Array.from({ length: 10 }, (_, i) => [i, true]),
+  );
+  assert.doesNotThrow(() => eventEnvelope("release", payload));
+  assert.throws(
+    () => eventEnvelope("release", { ...payload, extra: true }),
+    /10 properties/,
+  );
+});
 
 test("ACT reports an act-compatible repository_dispatch envelope", async () => {
   const logs = [];

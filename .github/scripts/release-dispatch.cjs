@@ -2,6 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 function eventEnvelope(eventType, clientPayload) {
+  if (Object.keys(clientPayload).length > 10) {
+    throw new Error(
+      "repository_dispatch client_payload exceeds 10 properties.",
+    );
+  }
   return { action: eventType, client_payload: clientPayload };
 }
 

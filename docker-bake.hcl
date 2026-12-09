@@ -104,6 +104,13 @@ variable "BAKE_TAG" {
   default = "local"
 }
 
+# Registry tags may be SHAs. The release-branch dispatcher knows the intended
+# stable package version before the image is promoted. Local builds can also
+# use a stable BAKE_TAG without supplying the version twice.
+variable "NHX_PACKAGE_VERSION" {
+  default = ""
+}
+
 # Tag for a published nhx-python-base image. Bake builds that target from
 # NHX_PYTHON_IMAGE (currently python:3.13.18-slim-trixie); this SHA is not
 # wired as a FROM pin. Rebuild the target in CI after changing NHX_PYTHON_IMAGE.
@@ -113,14 +120,14 @@ variable "BASE_TAG_PYTHON" {
 
 # Pin for nhx-automodel-base.
 variable "BASE_TAG_AUTOMODEL" {
-  default = "658a648b8d821fbac9236bafad5c177b9af8789e"
+  default = "b21df1016a5c64310101b0eb448a486ec220f81b"
 }
 
 # Pin for nhx-rl-base (prebuilt-base tag) + the NeMo-RL / NeMo-Gym source the base builds from.
 # Defaults point at the soluwalana/{RL,Gym} forks. If the RL fork's uv.lock and the Gym ref drift,
 # build with UV_SYNC_MODE= to relock.
 variable "BASE_TAG_RL" {
-  default = "658a648b8d821fbac9236bafad5c177b9af8789e"
+  default = "b21df1016a5c64310101b0eb448a486ec220f81b"
 }
 variable "NEMO_RL_REPO" {
   default = "https://github.com/soluwalana/RL.git"
@@ -134,7 +141,7 @@ variable "NEMO_RL_REPO" {
 # RL pins Gym as a git submodule (-> soluwalana/Gym over https), so Gym rides in with the RL git ADD
 # - no separate Gym pin needed.
 variable "NEMO_RL_REF" {
-  default = "6014fd297b25165b71bb37a34247a19f0dc091d3" # soluwalana/RL nhx/rl-20261110
+  default = "60fde028a8aba4162389710139d4e5ecb325444d" # soluwalana/RL nhx/rl-20261110
 }
 variable "RL_BASE_CONTEXT" {
   default = ""
@@ -738,7 +745,10 @@ target "nhx-workspace" {
     nhx-python-base           = "target:nhx-python-base"
   }
   args = {
-    NHX_BASE = "nhx-python-base"
+    NHX_BASE            = "nhx-python-base"
+    BAKE_TAG            = BAKE_TAG
+    NHX_PACKAGE_VERSION = NHX_PACKAGE_VERSION
+    NHX_PYTHON_IMAGE    = NHX_PYTHON_IMAGE
   }
   platforms  = get_platforms()
 }
@@ -751,7 +761,10 @@ target "nhx-gpu-workspace" {
     nhx-gpu-base               = "target:nhx-gpu-base"
   }
   args = {
-    NHX_BASE = "nhx-gpu-base"
+    NHX_BASE            = "nhx-gpu-base"
+    BAKE_TAG            = BAKE_TAG
+    NHX_PACKAGE_VERSION = NHX_PACKAGE_VERSION
+    NHX_PYTHON_IMAGE    = NHX_PYTHON_IMAGE
   }
   platforms  = get_platforms()
 }

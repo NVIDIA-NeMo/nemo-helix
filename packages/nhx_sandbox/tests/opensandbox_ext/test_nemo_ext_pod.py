@@ -59,7 +59,7 @@ SERVICES = parse_compose_services(
 
 
 def stock_pod_spec(*, egress: bool = True) -> dict[str, Any]:
-    """The parts of the pod spec opensandbox-server 0.2.1 builds that ``add_services`` touches."""
+    """The parts of the pod spec opensandbox-server 1.1.1 builds that ``add_services`` touches."""
     containers: list[dict[str, Any]] = [
         {
             "name": "sandbox",
