@@ -9,6 +9,7 @@ import logging
 from typing import Any
 
 import httpx
+from nemo_helix_plugin.client.tls import client_verify_from_env
 from nemo_helix_plugin.job import NemoJob, job_collection_path_for
 
 logger = logging.getLogger(__name__)
@@ -191,7 +192,8 @@ class NemoJobScheduler:
         if http_client is not None:
             response = http_client.post(url, json=body, headers=request_headers, timeout=timeout)
         else:
-            with httpx.Client(timeout=timeout) as client:
+            # Same CA bundle as the typed clients, so a private-CA platform accepts the submit too.
+            with httpx.Client(timeout=timeout, verify=client_verify_from_env()) as client:
                 response = client.post(url, json=body, headers=request_headers)
         response.raise_for_status()
         return response.json()

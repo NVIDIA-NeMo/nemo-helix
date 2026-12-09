@@ -12,6 +12,7 @@ from __future__ import annotations
 import functools
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import Enum
 from typing import ParamSpec, TypeVar, get_args
 
 import httpx
@@ -37,6 +38,7 @@ from nemo_helix_plugin.cli_errors import print_http_request_error, print_http_st
 from nemo_helix_plugin.client.adapter import SyncHelixClient
 from nemo_helix_plugin.client.errors import NemoClientError
 from nemo_helix_plugin.jobs.client import JobsClient
+from nemo_helix_plugin.jobs.schemas import HelixJobStatus
 
 # The entity's own Literal is the single source of truth for the valid presets.
 ATTACK_INTENSITIES: tuple[str, ...] = get_args(AgentHardenerManifest.model_fields["attack_intensity"].annotation)
@@ -108,20 +110,33 @@ def wait_for_job(base_url: str, workspace: str, job_name: str) -> bool:
     return False
 
 
-def follow_job(base_url: str, workspace: str, job_name: str) -> bool:
+class JobOutcome(Enum):
+    """How following a submitted job ended, as the CLI exit code a script can tell apart."""
+
+    COMPLETED = 0
+    FAILED = 1
+    # EX_TEMPFAIL: the job is still running; stopping the watch says nothing about its result.
+    DETACHED = 75
+
+
+def follow_job(base_url: str, workspace: str, job_name: str) -> JobOutcome:
     """Wait for a submitted job like :func:`wait_for_job`; Ctrl-C or the wait deadline detaches, leaving it running."""
     typer.echo(f"Running as job {job_name}: Studio's Jobs page shows it. Ctrl-C stops following, not the job.")
     try:
         if wait_for_job(base_url, workspace, job_name):
-            return True
+            return JobOutcome.COMPLETED
     except KeyboardInterrupt:
         typer.echo("")
         _echo_detached(workspace, job_name)
-        return False
+        return JobOutcome.DETACHED
     # The waiter also gives up at its deadline, which says nothing about how the job is doing.
-    if not JobsClient(base_url=base_url).get_job_status(name=job_name, workspace=workspace).data().status.is_terminal():
+    status = JobsClient(base_url=base_url).get_job_status(name=job_name, workspace=workspace).data().status
+    if status == HelixJobStatus.COMPLETED:
+        return JobOutcome.COMPLETED
+    if not status.is_terminal():
         _echo_detached(workspace, job_name)
-    return False
+        return JobOutcome.DETACHED
+    return JobOutcome.FAILED
 
 
 def _echo_detached(workspace: str, job_name: str) -> None:

@@ -217,7 +217,7 @@ Runs the attack, defend and validate cycle. Pass either `--manifest-id` or
 looked up by manifest id; with `--config` you must pass `--benign-suite` yourself.
 
 With `--manifest-id`, the run is a platform job: Studio shows it, and the command
-follows it to the end. Ctrl-C stops following and leaves the job running. With
+follows it to the end. Ctrl-C, or the two-hour follow window ending, stops following and leaves the job running; the command then exits 75 (0 completed, 1 failed). With
 `--config` or `--local`, the run happens in the command's own process and does not
 appear in Studio.
 

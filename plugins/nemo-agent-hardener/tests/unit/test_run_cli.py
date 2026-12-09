@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from _doubles import make_async_sdk, make_sdk
 from nemo_agent_hardener_plugin.cli import _shared, war_game
+from nemo_agent_hardener_plugin.cli._shared import JobOutcome
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
 from typer.testing import CliRunner
 
@@ -112,7 +113,11 @@ def test_async_sdk_run_builds_sync_client_and_uploads_benign_suite(
 
 
 def _patch_cli(
-    cli_main: Any, monkeypatch: pytest.MonkeyPatch, captured: dict[str, Any], *, job_completed: bool = True
+    cli_main: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    captured: dict[str, Any],
+    *,
+    job_outcome: JobOutcome = JobOutcome.COMPLETED,
 ) -> Any:
     """Fake SDK: ``captured`` gets the launch kwargs, plus ``launched_via`` ("run" in-process or "submit")."""
     fake_sdk = SimpleNamespace(
@@ -121,7 +126,7 @@ def _patch_cli(
             submit=lambda **kwargs: captured.update(kwargs, launched_via="submit") or {"name": "job-x"},
         )
     )
-    monkeypatch.setattr(war_game, "follow_job", lambda _url, _ws, name: captured.update(followed=name) or job_completed)
+    monkeypatch.setattr(war_game, "follow_job", lambda _url, _ws, name: captured.update(followed=name) or job_outcome)
     monkeypatch.setattr(_shared, "require_host_preflight", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(_shared, "make_sdk", lambda _u: fake_sdk)
     monkeypatch.setattr(_shared, "base_url", lambda: "http://localhost:8080")
@@ -370,15 +375,18 @@ def test_cli_run_omits_models_when_unset(monkeypatch: pytest.MonkeyPatch) -> Non
     assert captured["models"] is None
 
 
-@pytest.mark.parametrize(("job_completed", "exit_code"), [(True, 0), (False, 1)])
+@pytest.mark.parametrize(
+    ("job_outcome", "exit_code"),
+    [(JobOutcome.COMPLETED, 0), (JobOutcome.FAILED, 1), (JobOutcome.DETACHED, 75)],
+)
 def test_cli_run_saved_manifest_submits_a_job_and_follows_it(
-    job_completed: bool, exit_code: int, monkeypatch: pytest.MonkeyPatch
+    job_outcome: JobOutcome, exit_code: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A saved manifest runs as a platform job, so Studio shows it; the exit code is the job's outcome."""
+    """A saved manifest runs as a platform job, so Studio shows it; the exit code tells completed, failed and detached apart."""
     from nemo_agent_hardener_plugin.cli import main as cli_main
 
     captured: dict[str, Any] = {}
-    app = _patch_cli(cli_main, monkeypatch, captured, job_completed=job_completed)
+    app = _patch_cli(cli_main, monkeypatch, captured, job_outcome=job_outcome)
     result = CliRunner().invoke(app, ["run", "--manifest-id", "finance", "--rounds", "2"])
 
     assert result.exit_code == exit_code, result.output
@@ -472,17 +480,20 @@ def test_follow_job_detaches_on_ctrl_c_and_leaves_the_job_running(
 
     monkeypatch.setattr(_shared, "wait_for_job", _interrupted)
 
-    assert _shared.follow_job("http://localhost:8080", "default", "job-x") is False
+    assert _shared.follow_job("http://localhost:8080", "default", "job-x") is JobOutcome.DETACHED
     assert "Job job-x keeps running" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize(("status", "detached"), [("active", True), ("error", False)])
-def test_follow_job_detaches_when_the_wait_deadline_passes_but_the_job_still_runs(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], status: str, detached: bool
+@pytest.mark.parametrize(
+    ("status", "outcome"),
+    [("active", JobOutcome.DETACHED), ("error", JobOutcome.FAILED), ("completed", JobOutcome.COMPLETED)],
+)
+def test_follow_job_reads_the_job_status_when_the_wait_deadline_passes(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], status: str, outcome: JobOutcome
 ) -> None:
     monkeypatch.setattr(_shared, "wait_for_job", lambda *_args: False)
     response = SimpleNamespace(data=lambda: SimpleNamespace(status=HelixJobStatus(status)))
     monkeypatch.setattr(_shared, "JobsClient", lambda **_kwargs: SimpleNamespace(get_job_status=lambda **_kw: response))
 
-    assert _shared.follow_job("http://localhost:8080", "default", "job-x") is False
-    assert ("Job job-x keeps running" in capsys.readouterr().out) is detached
+    assert _shared.follow_job("http://localhost:8080", "default", "job-x") is outcome
+    assert ("Job job-x keeps running" in capsys.readouterr().out) is (outcome is JobOutcome.DETACHED)
