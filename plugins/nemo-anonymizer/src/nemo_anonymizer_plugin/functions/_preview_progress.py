@@ -18,10 +18,10 @@ from pydantic import BaseModel
 PROGRESS_IDLE_SECONDS = 15.0
 PROGRESS_POLL_SECONDS = 1.0
 PREPARING_MODELS_STAGE = "Preparing models"
-_STAGE_LINE = re.compile(r"^[\s|\-]*[^\w\s]*\s*((?:Running|Checking)\b.*)$", re.DOTALL)
+_STAGE_LINE = re.compile(r"^[\s|\-]*[^\w\s]*\s*(Running\b.*)$", re.DOTALL)
 
 ModelCallCallback = Callable[[str], None]
-request_model_call_cvar = ContextVar[ModelCallCallback | None]("request_model_call_cvar", default=None)
+request_model_call_cvar: ContextVar[ModelCallCallback | None] = ContextVar("request_model_call_cvar", default=None)
 
 _listener_lock = threading.Lock()
 _listener_attached = False

@@ -119,6 +119,22 @@ def test_stage_comes_from_running_lines_only() -> None:
     assert nested.stage == "Running rewrite pipeline"
 
 
+def test_health_check_detail_lines_keep_the_running_stage() -> None:
+    clock = FakeClock()
+    progress = _progress(clock)
+    progress.record_sent(LogFrame(level="info", message="🩺 Running health checks for models..."))
+
+    detail = progress.record_sent(
+        LogFrame(level="info", message="  |-- 👀 Checking 'nvidia/lightning' in provider named 'nvidia-build'...")
+    )
+    clock.now += PROGRESS_IDLE_SECONDS
+    idle = progress.next_frame()
+
+    assert detail is None
+    assert idle is not None
+    assert idle.stage == "Running health checks for models"
+
+
 def test_debug_lines_never_change_stage() -> None:
     progress = _progress(FakeClock())
 

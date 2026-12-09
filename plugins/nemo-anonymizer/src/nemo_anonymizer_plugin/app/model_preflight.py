@@ -26,11 +26,13 @@ class ModelIssue:
 @dataclass(frozen=True)
 class ModelCheckResult:
     unreachable: list[ModelIssue] = field(default_factory=list)
-    slow: list[ModelIssue] = field(default_factory=list)
+    warnings: list[ModelIssue] = field(default_factory=list)
 
 
-class _SlowResponse(Exception):
-    pass
+@dataclass(frozen=True)
+class _ProbeFailure:
+    reason: str
+    fatal: bool
 
 
 async def check_models(
@@ -51,24 +53,21 @@ async def check_models(
     async with httpx.AsyncClient(timeout=timeout_seconds, transport=transport) as client:
 
         async def check(provider_name: str, model: str, provider: DDModelProvider) -> None:
-            try:
-                reason = await _probe(client, model, provider)
-            except _SlowResponse:
-                result.slow.append(
-                    ModelIssue(
-                        model=model, provider=provider_name, reason=f"no response within {timeout_seconds:g} seconds"
-                    )
-                )
+            failure = await _probe(client, model, provider, timeout_seconds)
+            if failure is None:
                 return
-            if reason is not None:
-                result.unreachable.append(ModelIssue(model=model, provider=provider_name, reason=reason))
+            issue = ModelIssue(model=model, provider=provider_name, reason=failure.reason)
+            if failure.fatal:
+                result.unreachable.append(issue)
+            else:
+                result.warnings.append(issue)
 
         async with anyio.create_task_group() as tg:
             for (provider_name, model), provider in targets.items():
                 tg.start_soon(check, provider_name, model, provider)
 
     result.unreachable.sort(key=_issue_order)
-    result.slow.sort(key=_issue_order)
+    result.warnings.sort(key=_issue_order)
     return result
 
 
@@ -76,7 +75,9 @@ def _issue_order(issue: ModelIssue) -> tuple[str, str]:
     return issue.provider, issue.model
 
 
-async def _probe(client: httpx.AsyncClient, model: str, provider: DDModelProvider) -> str | None:
+async def _probe(
+    client: httpx.AsyncClient, model: str, provider: DDModelProvider, timeout_seconds: float
+) -> _ProbeFailure | None:
     headers = dict(provider.extra_headers or {})
     if provider.api_key:
         headers["Authorization"] = f"Bearer {provider.api_key}"
@@ -86,12 +87,14 @@ async def _probe(client: httpx.AsyncClient, model: str, provider: DDModelProvide
             headers=headers,
             json={"model": model, "messages": [{"role": "user", "content": "ping"}], "max_tokens": 1},
         )
-    except httpx.TimeoutException as exc:
-        raise _SlowResponse from exc
+    except httpx.TimeoutException:
+        return _ProbeFailure(reason=f"no response within {timeout_seconds:g} seconds", fatal=False)
     except httpx.TransportError:
-        return "the connection failed"
+        return _ProbeFailure(reason="the connection failed", fatal=True)
     if response.status_code in _PROVIDER_DOWN_STATUSES:
-        return f"it returned HTTP {response.status_code}"
+        return _ProbeFailure(reason=f"it returned HTTP {response.status_code}", fatal=True)
+    if response.status_code == httpx.codes.TOO_MANY_REQUESTS:
+        return _ProbeFailure(reason="it is rate limiting requests (HTTP 429)", fatal=False)
     return None
 
 
@@ -101,8 +104,11 @@ def describe_unreachable_models(unreachable: list[ModelIssue]) -> str:
     )
 
 
-def describe_slow_models(slow: list[ModelIssue]) -> str:
-    return f"A test request got no quick answer ({_details(slow)}). Continuing, but the preview may be slow."
+def describe_model_warnings(warnings: list[ModelIssue]) -> str:
+    return (
+        f"A test request didn't get a normal answer ({_details(warnings)}). "
+        "Continuing, but the preview may be slow or fail."
+    )
 
 
 def _details(issues: list[ModelIssue]) -> str:

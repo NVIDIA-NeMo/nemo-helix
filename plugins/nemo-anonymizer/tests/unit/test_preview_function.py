@@ -348,7 +348,7 @@ async def test_preview_function_fails_fast_when_model_provider_is_unreachable(
 
 
 @pytest.mark.asyncio
-async def test_preview_function_warns_and_continues_when_model_is_slow(
+async def test_preview_function_warns_and_continues_on_model_warning(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _stub_preview_dependencies(monkeypatch, providers=[DDModelProvider(name="provider", endpoint="http://gateway/v1")])
@@ -357,7 +357,7 @@ async def test_preview_function_warns_and_continues_when_model_is_slow(
         "check_models",
         AsyncMock(
             return_value=ModelCheckResult(
-                slow=[ModelIssue(model="test/model", provider="provider", reason="no response within 30 seconds")]
+                warnings=[ModelIssue(model="test/model", provider="provider", reason="no response within 30 seconds")]
             )
         ),
     )

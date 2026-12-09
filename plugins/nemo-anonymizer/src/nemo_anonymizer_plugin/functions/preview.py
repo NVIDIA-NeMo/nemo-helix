@@ -37,7 +37,7 @@ from nemo_anonymizer_plugin.app.model_configs import (
 )
 from nemo_anonymizer_plugin.app.model_preflight import (
     check_models,
-    describe_slow_models,
+    describe_model_warnings,
     describe_unreachable_models,
 )
 from nemo_anonymizer_plugin.app.task_config import PreviewRequest
@@ -167,8 +167,8 @@ class PreviewFunction(NemoFunction[PreviewSpec]):
                 yield LogFrame(level="error", message=failure_message)
                 yield Error(message=failure_message, details={"type": "ModelProviderUnreachable"})
                 return
-            if model_check.slow:
-                yield LogFrame(level="warning", message=describe_slow_models(model_check.slow))
+            if model_check.warnings:
+                yield LogFrame(level="warning", message=describe_model_warnings(model_check.warnings))
 
         use_in_process_detector = not caller_supplied_entity_detector(spec.selected_models)
         if use_in_process_detector:

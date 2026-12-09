@@ -13,7 +13,7 @@ from nemo_anonymizer_plugin.app.model_preflight import (
     ModelCheckResult,
     ModelIssue,
     check_models,
-    describe_slow_models,
+    describe_model_warnings,
     describe_unreachable_models,
 )
 
@@ -71,7 +71,7 @@ async def test_gateway_error_and_connection_failure_are_unreachable() -> None:
         _configs("down/model", "flaky/model"), [PROVIDER], transport=httpx.MockTransport(handler)
     )
 
-    assert result.slow == []
+    assert result.warnings == []
     assert result.unreachable == [
         ModelIssue(model="down/model", provider="nvidia-build", reason="the connection failed"),
         ModelIssue(model="flaky/model", provider="nvidia-build", reason="it returned HTTP 502"),
@@ -79,7 +79,7 @@ async def test_gateway_error_and_connection_failure_are_unreachable() -> None:
 
 
 @pytest.mark.asyncio
-async def test_timeout_is_slow_not_unreachable() -> None:
+async def test_timeout_is_a_warning_not_unreachable() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ReadTimeout("slow", request=request)
 
@@ -88,7 +88,7 @@ async def test_timeout_is_slow_not_unreachable() -> None:
     )
 
     assert result.unreachable == []
-    assert result.slow == [
+    assert result.warnings == [
         ModelIssue(model="slow/model", provider="nvidia-build", reason="no response within 30 seconds")
     ]
 
@@ -119,10 +119,24 @@ def test_description_names_model_and_provider() -> None:
     assert "the connection failed" in message
 
 
-def test_slow_description_says_preview_continues() -> None:
-    message = describe_slow_models(
+def test_warning_description_says_preview_continues() -> None:
+    message = describe_model_warnings(
         [ModelIssue(model="slow/model", provider="nvidia-build", reason="no response within 30 seconds")]
     )
 
     assert "'slow/model'" in message
     assert "Continuing" in message
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_is_a_warning_not_unreachable() -> None:
+    result = await check_models(
+        _configs("busy/model"),
+        [PROVIDER],
+        transport=httpx.MockTransport(lambda request: httpx.Response(429)),
+    )
+
+    assert result.unreachable == []
+    assert result.warnings == [
+        ModelIssue(model="busy/model", provider="nvidia-build", reason="it is rate limiting requests (HTTP 429)")
+    ]
