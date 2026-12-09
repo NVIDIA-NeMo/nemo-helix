@@ -8,6 +8,7 @@ import {
   isInsideDialog,
   isSingleKeyShortcut,
   normalizeStep,
+  shortcutsConflict,
   stepLabels,
 } from '@studio/components/CommandPalette/shortcuts';
 
@@ -32,6 +33,14 @@ describe('normalizeStep / eventToStep', () => {
 
   it('rejects extra modifiers', () => {
     expect(normalizeStep('g', false)).not.toBe(eventToStep(key({ key: 'g', ctrlKey: true })));
+  });
+
+  it.each([
+    ['+', key({ key: '+', shiftKey: true })],
+    ['Control++', key({ key: '+', ctrlKey: true })],
+    ['Control+Alt+K', key({ key: 'k', ctrlKey: true, altKey: true })],
+  ])('parses %s, including + as the key', (step, event) => {
+    expect(normalizeStep(step, false)).toBe(eventToStep(event));
   });
 
   it('returns null for a bare modifier press', () => {
@@ -62,6 +71,8 @@ describe('labels', () => {
     expect(ariaKeyShortcut(['Mod+K'], true)).toBe('Meta+K');
     expect(ariaKeyShortcut(['Mod+K'], false)).toBe('Control+K');
     expect(ariaKeyShortcut(['g', 'd'], false)).toBeUndefined();
+    expect(ariaKeyShortcut(['Control++'], false)).toBe('Control+Plus');
+    expect(stepLabels('Control++', false)).toEqual(['Ctrl', '+']);
   });
 });
 
@@ -89,5 +100,18 @@ describe('focus guards', () => {
     document.body.innerHTML = `<div role="dialog"><button id="in">x</button></div><button id="out">y</button>`;
     expect(isInsideDialog(document.getElementById('in') as Element)).toBe(true);
     expect(isInsideDialog(document.getElementById('out') as Element)).toBe(false);
+  });
+});
+
+describe('shortcutsConflict', () => {
+  it('flags identical shortcuts and a key that starts another sequence', () => {
+    expect(shortcutsConflict(['Mod+K'], ['Control+k'], false)).toBe(true);
+    expect(shortcutsConflict(['g'], ['g', 'd'], false)).toBe(true);
+    expect(shortcutsConflict(['g', 'd'], ['g'], false)).toBe(true);
+  });
+
+  it('allows siblings that only share a prefix key', () => {
+    expect(shortcutsConflict(['g', 'd'], ['g', 'a'], false)).toBe(false);
+    expect(shortcutsConflict(['Mod+K'], ['k'], false)).toBe(false);
   });
 });

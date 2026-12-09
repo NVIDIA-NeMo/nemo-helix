@@ -22,3 +22,12 @@ export interface StudioCommand {
   readonly hidden?: boolean;
   readonly perform: () => void;
 }
+
+/** A registered command with the user's shortcut override applied. */
+export interface ResolvedCommand extends StudioCommand {
+  readonly defaultShortcut?: Shortcut;
+  readonly shortcutOverridden: boolean;
+}
+
+/** User shortcut overrides by command id. `null` clears the shortcut. */
+export type ShortcutOverrides = Readonly<Record<string, Shortcut | null>>;
