@@ -497,6 +497,46 @@ def test_a_forward_that_cant_claim_its_request_answers_with_an_error(tmp_path: P
     assert response["error"] == "failed" and "couldn't claim the request" in response["detail"]
 
 
+def test_a_secret_cut_by_the_log_window_isnt_returned(tmp_path: Path) -> None:
+    """The tail is read from the last 64 KiB; if that starts inside a secret, its fragment matches no mask."""
+    state = tmp_path / "state"
+    mailbox_guest._ensure_dirs(str(state))
+    (state / "host.mask").write_text(json.dumps([SECRET]))
+    # Sized so the 64 KiB window starts five characters into the secret, with one long line after it.
+    after = "\n" + "z" * (64 * 1024 - len(SECRET) + 5 - 2) + "\n"
+    (state / "host.log").write_text("x" * 100 + SECRET + after)
+
+    tail = mailbox_guest._log_tail(str(state))
+
+    assert not any(SECRET[5:] in line for line in tail)
+    assert tail == [after.strip()]
+
+
+def test_acknowledging_keeps_the_claim_while_the_request_remains(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A late forward that finds no claim must find nothing to send, or it would run the request again."""
+    state = str(tmp_path / "state")
+    mailbox_guest._ensure_dirs(state)
+    paths = mailbox_guest._paths(state, "r1")
+    for path in paths.values():
+        Path(path).write_text("x")
+    remove = mailbox_guest._remove
+
+    def request_stuck(path: str) -> None:
+        if path == paths["request"]:
+            raise PermissionError(path)
+        remove(path)
+
+    monkeypatch.setattr(mailbox_guest, "_remove", request_stuck)
+    mailbox_guest._acknowledge(state, "r1")
+    assert Path(paths["taken"]).exists()
+
+    monkeypatch.undo()
+    mailbox_guest._acknowledge(state, "r1")
+    assert not any(Path(path).exists() for path in paths.values())
+
+
 def _wait_for_file(path: Path) -> Path:
     """Wait for a detached process to write ``path``."""
     for _ in range(100):

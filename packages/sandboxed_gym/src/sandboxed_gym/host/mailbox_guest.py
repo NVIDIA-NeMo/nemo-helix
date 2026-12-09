@@ -132,10 +132,14 @@ def _log_tail(state: str) -> list[str]:
         with open(os.path.join(state, "host.log"), "rb") as handle:
             # Only the end of the file: the log can be large.
             handle.seek(0, os.SEEK_END)
-            handle.seek(max(0, handle.tell() - 64 * 1024))
+            start = max(0, handle.tell() - 64 * 1024)
+            handle.seek(start)
             text = handle.read().decode("utf-8", errors="replace")
     except OSError:
         return []
+    if start > 0:
+        # The window may begin inside a secret, whose fragment no mask would match: drop the partial line.
+        text = text.partition("\n")[2]
 
     try:
         with open(os.path.join(state, "host.mask")) as handle:
@@ -243,10 +247,21 @@ def _acknowledge(state: str, request_id: str) -> None:
 
     Best effort: a file that can't be deleted mustn't fail the exchange, which still has other requests'
     results to return. It goes with the sandbox.
+
+    The claim goes last, and only once the request itself is gone: a late ``forward`` that finds no claim
+    must find nothing left to send, or it would run the finished request again.
     """
-    for path in _paths(state, request_id).values():
+    paths = _paths(state, request_id)
+    for name in ("response", "response_body"):
         with contextlib.suppress(OSError):
-            _remove(path)
+            _remove(paths[name])
+    try:
+        _remove(paths["request"])
+        _remove(paths["request_body"])
+    except OSError:
+        return  # Keeps the claim, so a late forward still finds the request taken.
+    with contextlib.suppress(OSError):
+        _remove(paths["taken"])
 
 
 def _read_response(state: str, request_id: str, inline_room: int) -> dict | None:
