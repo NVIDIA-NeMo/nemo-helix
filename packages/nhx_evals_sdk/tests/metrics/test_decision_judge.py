@@ -122,6 +122,15 @@ class TestDecisionJudgeConfig:
                 criteria=[Rubric(label="safe", value=1), Rubric(label="safe", value=0)],
             )
 
+    @pytest.mark.parametrize("value", [float("nan"), float("inf"), 10**400])
+    def test_choice_rejects_non_finite_values(self, value: float):
+        with pytest.raises(ValidationError, match="must be finite"):
+            DecisionChoiceQuestion(
+                name="safety",
+                instructions="Safe?",
+                criteria=[Rubric(label="safe", value=1), Rubric(label="unsafe", value=value)],
+            )
+
     def test_choice_rejects_more_than_255_options(self):
         with pytest.raises(ValidationError):
             DecisionChoiceQuestion(
@@ -292,6 +301,17 @@ class TestDecisionJudgeRequest:
         assert request.headers["Authorization"] == "Bearer resolved-key"
         assert request.headers["Content-Type"] == "application/json"
 
+    @respx.mock
+    async def test_http_call_sends_one_content_type_whatever_the_default_headers_say(self):
+        route = respx.post("https://decide.example.test/v1/systemone").mock(
+            return_value=httpx.Response(200, json=_response())
+        )
+        metric = _metric(_grounded(), model=_model().with_default_headers({"content-type": "text/plain"}))
+
+        await compute_scores(metric, ITEM, SAMPLE)
+
+        assert route.calls.last.request.headers.get_list("content-type") == ["application/json"]
+
     async def test_missing_template_field_raises(self, mocker: MockerFixture):
         metric = _metric()
         metric.set_decision_fn(mocker.AsyncMock(return_value=_response()))
@@ -362,6 +382,28 @@ class TestDecisionJudgeScores:
         result = await compute_scores(metric, ITEM, SAMPLE)
 
         assert _values(result)["quality"] == 0.0
+
+    @pytest.mark.parametrize(("bounds", "expected"), [((0, 1), 1.0), ((-1e308, 1e308), 1e308)])
+    async def test_score_just_past_the_top_level_is_clamped(
+        self, mocker: MockerFixture, bounds: tuple[float, float], expected: float
+    ):
+        metric = _metric(_quality(minimum=bounds[0], maximum=bounds[1]))
+        metric.set_decision_fn(
+            mocker.AsyncMock(
+                return_value=_response(
+                    quality={
+                        "type": "score",
+                        "score": 2.0000005,
+                        "confidence": 0.6,
+                        "probabilities": {"0": 0.0, "1": 0.0, "2": 1.0},
+                    }
+                )
+            )
+        )
+
+        result = await compute_scores(metric, ITEM, SAMPLE)
+
+        assert _values(result)["quality"] == expected
 
     async def test_diagnostics_carry_probabilities_usage_and_model(self, mocker: MockerFixture):
         metric = _metric(_safety(), _grounded())

@@ -8,7 +8,7 @@ import os
 from abc import ABC, abstractmethod
 from typing import Any, cast
 
-from httpx import AsyncClient, Timeout
+from httpx import AsyncClient, Headers, Timeout
 from jsonpath_ng import parse as jsonpath_parse
 from jsonpath_ng.exceptions import JsonPathParserError
 from nhx_evals_sdk.inference import requests_log_var
@@ -45,7 +45,9 @@ async def _post_to_remote_endpoint(
 
     ``extra_headers`` are non-auth headers to add; they cannot replace the content type or the key.
     """
-    headers = {**(extra_headers or {}), "Content-Type": "application/json"}
+    # Header names are case-insensitive, so a plain dict would send `content-type` twice.
+    headers = Headers(extra_headers)
+    headers["Content-Type"] = "application/json"
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 

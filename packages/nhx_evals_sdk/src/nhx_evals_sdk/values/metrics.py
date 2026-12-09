@@ -392,6 +392,14 @@ class DecisionChoiceQuestion(_DecisionQuestionBase):
             raise ValueError(f"choice labels must be unique for question {self.name}")
         return self
 
+    @model_validator(mode="after")
+    def finite_values(self) -> Self:
+        """Require finite option values, since the chosen one becomes the score."""
+        for rubric in self.criteria:
+            if not _is_finite_number(rubric.value):
+                raise ValueError(f"the value of choice '{rubric.label}' must be finite for question {self.name}")
+        return self
+
 
 class DecisionScoreQuestion(_DecisionQuestionBase):
     """Grade on ordered levels. The score is the probability-weighted level, so it can fall between levels."""
