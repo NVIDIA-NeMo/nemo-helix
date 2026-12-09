@@ -19,6 +19,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any, Literal
 
+from nemo_evals.api.schemas import TaskResultScores
 from nemo_evals.jobs.utils import run_with_isolated_async_client
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.job_context import JobContext
@@ -29,7 +30,7 @@ from nhx_evals_sdk.agent_eval.trials import AgentEvalTrialStatus
 from nhx_evals_sdk.values.multi_metric_results import BenchmarkEvaluationResult
 from nhx_evals_sdk.values.protocol import MetricOutput
 from nhx_evals_sdk.values.results import EvaluationResult, row_status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +40,14 @@ PUBLISH_TIMEOUT_SEC = 15.0
 """How long a progress report is waited for; a slower one keeps going in the background."""
 PUBLICATION_STATUS_KEY = "publication"
 """Where an agent evaluation that publishes to Intake records the publish outcome in its status details."""
+TASK_RESULT_STATUS_KEY = "agent_eval_result"
+"""Where a taskset task's Job reports its scores in its status details; the run controller stores them on the task."""
+MAX_TASK_SCORES_BYTES = 256 * 1024
+"""Largest stored form of a task's scores: they are stored on the run's member, which is listed every controller cycle.
+
+About 570 range scores with every statistic, far above a task's realistic count; it bounds a bad report, which any
+``jobs:write`` caller can post.
+"""
 
 
 class RunOutcome(BaseModel):
@@ -107,9 +116,33 @@ def _has_usable_value(outputs: Iterable[MetricOutput]) -> bool:
     return False
 
 
-def report_run_outcome(outcome: RunOutcome, *, ctx: JobContext, async_client: AsyncNemoClient | None) -> None:
-    """Merge the outcome into the platform job's status details. Best-effort; local runs skip it."""
-    report_status_details(outcome.status_details(), ctx=ctx, async_client=async_client)
+def reportable_scores(scores: TaskResultScores) -> TaskResultScores | None:
+    """``scores`` as a task's member will store them; None when over :data:`MAX_TASK_SCORES_BYTES` or not readable.
+
+    Measures UTF-8 bytes of the stored form, every field included, then validates that form: serializing can turn
+    a value into one that doesn't read back (a ``"nan"`` scalar coerced to a float is written as ``null``).
+    """
+    stored = scores.model_dump_json().encode()
+    if len(stored) > MAX_TASK_SCORES_BYTES:
+        return None
+    try:
+        return TaskResultScores.model_validate_json(stored)
+    except ValidationError:
+        return None
+
+
+def report_run_outcome(
+    outcome: RunOutcome,
+    *,
+    ctx: JobContext,
+    async_client: AsyncNemoClient | None,
+    extra: dict[str, object] | None = None,
+) -> None:
+    """Merge the outcome, and ``extra`` in the same update, into the platform job's status details.
+
+    Best-effort; local runs skip it.
+    """
+    report_status_details({**outcome.status_details(), **(extra or {})}, ctx=ctx, async_client=async_client)
 
 
 def report_status_details(details: dict[str, object], *, ctx: JobContext, async_client: AsyncNemoClient | None) -> None:
@@ -208,14 +241,17 @@ async def publish_best_effort(
 
 
 __all__ = [
+    "MAX_TASK_SCORES_BYTES",
     "PUBLICATION_STATUS_KEY",
     "PUBLISH_TIMEOUT_SEC",
     "STATUS_DETAILS_KEY",
+    "TASK_RESULT_STATUS_KEY",
     "RunOutcome",
     "agent_eval_outcome",
     "publish_best_effort",
     "report_run_outcome",
     "report_status_details",
+    "reportable_scores",
     "row_eval_outcome",
     "status_details_writer",
 ]

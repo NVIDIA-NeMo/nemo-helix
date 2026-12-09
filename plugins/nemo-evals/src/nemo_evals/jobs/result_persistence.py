@@ -115,7 +115,8 @@ def _persist(entity: EntityBase, *, async_client: AsyncNemoClient | None) -> Non
         return
     # Best-effort: the eval has already succeeded and the full bundle is saved, so a transient
     # entity-store error must not fail the job — the record is re-derivable from the bundle. Log
-    # loudly and move on. (`save` is create-or-update, so a re-run of the same job id is idempotent.)
+    # loudly and move on. (`save` of an entity without an id creates it: a rerun of the same job id gets a
+    # conflict, logged here, and the first record stays.)
     try:
 
         async def _save(client: AsyncNemoClient) -> EntityBase:

@@ -31,7 +31,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import yaml
-from nemo_evals.api.schemas import AgentEvalResult, Taskset
+from nemo_evals.api.schemas import AgentEvalResult, TaskResultScores, Taskset
 from nemo_evals.api.taskset_run_schemas import TasksetRunStatus
 from nemo_evals.image_builds.models import ImageBuild
 from nemo_evals.runs_cli import read_builds
@@ -876,7 +876,7 @@ def task_key(text: str | None) -> str | None:
     return "unsolved" if "unsolved" in text else "solved" if "solved" in text else None
 
 
-def score_stat(result: AgentEvalResult | None, name: str) -> tuple[float | None, int | None]:
+def score_stat(result: AgentEvalResult | TaskResultScores | None, name: str) -> tuple[float | None, int | None]:
     """The mean and count of score ``name`` in a result record; ``(None, None)`` when it has none."""
     for score in result.scores.scores if result is not None else ():
         if score.name == name:
@@ -884,7 +884,7 @@ def score_stat(result: AgentEvalResult | None, name: str) -> tuple[float | None,
     return None, None
 
 
-def score_mean(result: AgentEvalResult | None, name: str) -> float | None:
+def score_mean(result: AgentEvalResult | TaskResultScores | None, name: str) -> float | None:
     """The mean of score ``name`` in a result record."""
     return score_stat(result, name)[0]
 

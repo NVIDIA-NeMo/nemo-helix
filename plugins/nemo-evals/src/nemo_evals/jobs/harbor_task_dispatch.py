@@ -136,10 +136,13 @@ class HarborTaskAgentEvalJob(AsyncAgentEvalJob):
     - Never writes the shared Evaluation's metadata: the run controller stamps the run's duration once.
     - Reports each trial's progress in its status details as Harbor runs it, for the run's task pages and the
       controller's per-task trial counts.
+    - Reports its scores in its status details and writes no result record: the run controller stores them on
+      the task's member when it settles it.
     """
 
     discard_agent_files: ClassVar[bool] = False
     record_publication_durations: ClassVar[bool] = False
+    result_in_status_details: ClassVar[bool] = True
     _task_spec: HarborTaskJobSpec
     # The task's ``compose_services`` with its env values as templates, set by ``_prepared_tasks`` for
     # ``_configure_harbor_runtime``.

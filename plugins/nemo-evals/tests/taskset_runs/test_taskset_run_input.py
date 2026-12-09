@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from nemo_evals.api.fields import TasksetRef
+from nemo_evals.api.schemas import AgentEvalResultSummary, TaskResultScores
 from nemo_evals.api.taskset_run_schemas import (
     _INTERNAL_FIELDS,
     TasksetRunInput,
@@ -33,6 +34,13 @@ from nemo_evals.taskset_runs.entities import (
 from nemo_evals.taskset_runs.trials import TrialCounts, TrialPhase
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
 from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import HarborAgentTaskRunner, HarborRuntimeConfig
+from nhx_evals_sdk.values.results import (
+    AggregatedMetricResult,
+    AggregateRangeScore,
+    AggregateRubricScore,
+    AggregateScalarScore,
+    RubricScoreStat,
+)
 from pydantic import ValidationError
 
 
@@ -511,8 +519,13 @@ def test_status_rejects_unmapped_future_domain_fields():
 @pytest.mark.parametrize("phase", list(MemberPhase))
 @pytest.mark.parametrize("with_details", [False, True])
 def test_to_task_preserves_stored_fields_without_internal_metadata(phase, with_details):
-    """Task DTOs rename task_job and expose only the seven stored public fields."""
+    """Task DTOs rename task_job and expose only the stored public fields."""
     from nemo_evals.api.taskset_run_schemas import to_task
+
+    scores = TaskResultScores(
+        scores=AggregatedMetricResult(scores=[AggregateRangeScore(name="reward", count=2, nan_count=0, mean=0.5)]),
+        summary=AgentEvalResultSummary(task_count=1, trial_count=2, score_count=2, error_count=0),
+    )
 
     member = TasksetRunMemberEntity(
         name="task-10",
@@ -538,6 +551,7 @@ def test_to_task_preserves_stored_fields_without_internal_metadata(phase, with_d
             if with_details
             else None
         ),
+        result=scores if with_details else None,
     )
     member._parent = "taskset_run-parent"
     member._id = "taskset_run_member-identifier"
@@ -570,6 +584,8 @@ def test_to_task_preserves_stored_fields_without_internal_metadata(phase, with_d
         }
         if with_details
         else None,
+        "bundle_ref": "default/run-selected-task-10#results" if with_details else None,
+        "result": scores.model_dump() if with_details else None,
     }
 
 
@@ -588,3 +604,37 @@ def test_run_rejects_excluded_aggregation_inputs(run_body, pattern, as_json):
 def test_run_accepts_exclusions_that_keep_aggregation_inputs(run_body, patterns):
     run_body["spec"]["result_ignore_patterns"] = patterns
     assert TasksetRunInput.model_validate(run_body).spec.result_ignore_patterns == patterns
+
+
+def test_a_task_detail_rebuilds_every_score_type_from_the_task_row():
+    """The detail route re-validates ``to_task``'s python dump, which must rebuild the aggregate-score union."""
+    from nemo_evals.api.taskset_run_schemas import TasksetRunTaskDetail, to_task
+
+    scores = TaskResultScores(
+        scores=AggregatedMetricResult(
+            scores=[
+                AggregateRangeScore(name="reward", count=2, nan_count=0, mean=0.5),
+                AggregateScalarScore(name="elo", nan_count=0, value=1200.0),
+                AggregateRubricScore(
+                    name="judge", count=1, nan_count=0, rubric_distribution=[RubricScoreStat(label="ok", value=1)]
+                ),
+            ]
+        ),
+        summary=AgentEvalResultSummary(task_count=1, trial_count=2, score_count=4, error_count=0),
+    )
+    member = TasksetRunMemberEntity(
+        name="task-0",
+        workspace="default",
+        task_index=0,
+        phase=MemberPhase.SUCCEEDED,
+        bundle_ref="default/job-fileset-run-task-0#results/a/agent-eval-results",
+        result=scores,
+    )
+    detail = TasksetRunTaskDetail.model_validate(to_task(member).model_dump())
+    assert detail.result == scores
+    assert [type(s) for s in detail.result.scores.scores] == [
+        AggregateRangeScore,
+        AggregateScalarScore,
+        AggregateRubricScore,
+    ]
+    assert detail.bundle_ref == member.bundle_ref

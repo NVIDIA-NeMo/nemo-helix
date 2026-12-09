@@ -184,6 +184,9 @@ The PDP distinguishes between external OAuth scopes and NeMo Helix API-scope syn
 - **OIDC data ingestion tokens**: `intake:write`
 - **Scoped Access Keys for CI/CD**: restrict to only the service areas the
   pipeline needs with `--scope`
+- **Jobs-scoped tokens**: `jobs:read` includes each Job's status details. An
+  evaluation Job's status details carry its trials' rewards and score aggregates,
+  so scope out `jobs` when a token must not read evaluation scores
 - **Service-account Intake keys**: grant the `service-account:<id>` principal the
   minimum workspace role, such as Viewer for readers or Editor for OTLP writers
 - **Model catalog readers**: `models:read`

@@ -274,7 +274,7 @@ while run.phase in {"accepted", "running"} or run.result_state == "pending":
 
 results = evaluator.taskset_runs.results(run_id)
 for task in results.tasks:
-    print(task.name, task.result)  # None until that task has a result record.
+    print(task.name, task.result)  # None until that task succeeds, or if its Job reported no scores.
 print("Combined result:", results.result)
 
 for recent in evaluator.taskset_runs.list(page_size=10).data:
@@ -592,8 +592,8 @@ nemo evals runs cancel "$RUN_ID" --workspace "$WS"
 
 | Command | Output |
 | --- | --- |
-| `runs results "$RUN_ID"` | One row per task with every Harbor reward (`-` until it finishes), then the run's merged scores, or a rollup computed by the CLI until the result is `ready` |
-| `runs results "$RUN_ID" --json` | The same as JSON: one summary per task (`tasks[].result.summary.trial_count`), the merged `result.summary` and `result.bundle_ref`. No trial records |
+| `runs results "$RUN_ID"` | One row per task with every Harbor reward (`-` until it finishes, or if its Job reported no scores), then the run's merged scores, or a rollup computed by the CLI until the result is `ready` |
+| `runs results "$RUN_ID" --json` | The same as JSON: one summary per task, as its Job reported it (`tasks[].result.summary.trial_count`), the merged `result.summary` and `result.bundle_ref`. No trial records |
 | `runs download "$RUN_ID" [-o <dir>]` | The merged bundle in `<dir>/agent-eval-results/`; `<dir>` defaults to `./<run-id>` |
 
 The bundle:

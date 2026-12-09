@@ -12,23 +12,36 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
+from nemo_evals.api.schemas import AgentEvalResultSummary, TaskResultScores
 from nemo_evals.jobs import run_outcome
 from nemo_evals.jobs.run_outcome import (
+    MAX_TASK_SCORES_BYTES,
     STATUS_DETAILS_KEY,
+    TASK_RESULT_STATUS_KEY,
     RunOutcome,
     agent_eval_outcome,
     report_run_outcome,
+    reportable_scores,
     row_eval_outcome,
 )
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.job_context import JobContext, StoragePaths
 from nemo_helix_plugin.job_results import LocalJobResults
 from nemo_helix_plugin.jobs.client import AsyncJobsClient
-from nhx_evals_sdk.agent_eval.results import AgentEvalResult, AgentEvalSummary
+from nhx_evals_sdk.agent_eval.results import AgentEvalMetricOutputCoverage, AgentEvalResult, AgentEvalSummary
 from nhx_evals_sdk.agent_eval.scores import AgentEvalScoreStatus, AgentEvalTaskScore
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentEvalTrialStatus, AgentOutput, TrialError
 from nhx_evals_sdk.values.protocol import MetricOutput
-from nhx_evals_sdk.values.results import AggregatedMetricResult, EvaluationResult, RowScore
+from nhx_evals_sdk.values.results import (
+    AggregatedMetricResult,
+    AggregateRangeScore,
+    AggregateScore,
+    EvaluationResult,
+    Histogram,
+    HistogramBin,
+    Percentiles,
+    RowScore,
+)
 from pytest_mock import MockerFixture
 
 
@@ -343,3 +356,87 @@ async def test_a_status_write_returns_once_its_snapshot_lands_while_newer_ones_k
     may_finish[3].set()
     async with asyncio.timeout(5):
         await third
+
+
+# --- A taskset task's scores: the cap on what its member stores -------------------------------------------------
+
+
+def _range_score(name: str, mean: float = 0.5, count: int = 30) -> AggregateRangeScore:
+    """A range aggregate with every statistic the SDK fills in, as each pass@k aggregate carries."""
+    return AggregateRangeScore(
+        name=name,
+        count=count,
+        nan_count=1,
+        sum=mean * count,
+        mean=mean,
+        min=0.0,
+        max=1.0,
+        median=0.5,
+        std_dev=0.5,
+        variance=0.25,
+        sample_std_dev=0.5,
+        sample_variance=0.25,
+        percentiles=Percentiles(**{f"p{p}": p / 100 for p in range(10, 101, 10)}),
+        histogram=Histogram(
+            bins=[HistogramBin(lower_bound=i / 10, upper_bound=(i + 1) / 10, count=3) for i in range(10)]
+        ),
+    )
+
+
+def _task_scores(scores: list[AggregateScore], coverage: dict[str, Any] | None = None) -> TaskResultScores:
+    return TaskResultScores(
+        scores=AggregatedMetricResult(scores=scores),
+        summary=AgentEvalResultSummary(
+            task_count=1, trial_count=30, score_count=60, error_count=0, metric_coverage=coverage or {}
+        ),
+    )
+
+
+def _multi_attempt_scores() -> TaskResultScores:
+    """``n_attempts=30`` over two reward keys: the SDK adds one pass@k aggregate per attempt per key."""
+    keys = ("harbor_reward.reward", "harbor_reward.format_ok")
+    names = [*keys, *(f"{key}.pass@{k}" for key in keys for k in range(1, 31))]
+    coverage = {name: {"value": AgentEvalMetricOutputCoverage(total=30, scored=30)} for name in names}
+    return _task_scores([_range_score(name) for name in names], coverage)
+
+
+def test_scores_within_the_cap_are_stored_whole():
+    scores = _task_scores([_range_score("harbor_reward.reward")])
+    assert reportable_scores(scores) == scores
+
+
+def test_a_multi_attempt_tasks_scores_are_stored_whole():
+    """Every statistic, percentiles, histogram and coverage of ``n_attempts=30`` over two reward keys fit."""
+    scores = _multi_attempt_scores()
+    assert reportable_scores(scores) == scores
+
+
+def test_scores_over_the_cap_are_not_stored():
+    """The cap counts UTF-8 bytes: non-ASCII names under the cap in characters can be over it in bytes."""
+    names = [f"{'é' * 6000}-{i}" for i in range(30)]
+    scores = _task_scores([_range_score(name) for name in names])
+    stored = scores.model_dump_json()
+    assert len(stored) <= MAX_TASK_SCORES_BYTES < len(stored.encode())
+
+    assert reportable_scores(scores) is None
+
+
+def test_scores_that_dont_read_back_once_stored_are_not_stored():
+    """A ``"nan"`` scalar validates as a float but is written as ``null``, which a scalar's ``value`` refuses."""
+    scores = TaskResultScores.model_validate(
+        {
+            "scores": {"scores": [{"name": "elo", "nan_count": 0, "score_type": "scalar", "value": "nan"}]},
+            "summary": {"task_count": 1, "trial_count": 1, "score_count": 1, "error_count": 0},
+        }
+    )
+    assert reportable_scores(scores) is None
+
+
+def test_the_outcome_and_a_tasks_scores_are_reported_in_one_update(monkeypatch: pytest.MonkeyPatch):
+    reported: list[dict[str, Any]] = []
+    monkeypatch.setattr(run_outcome, "report_status_details", lambda details, **kwargs: reported.append(details))
+    outcome = RunOutcome(unit="trials", total=1, errored=0, scored=1)
+
+    report_run_outcome(outcome, ctx=MagicMock(), async_client=None, extra={TASK_RESULT_STATUS_KEY: {"x": 1}})
+
+    assert reported == [{STATUS_DETAILS_KEY: outcome.details(), TASK_RESULT_STATUS_KEY: {"x": 1}}]

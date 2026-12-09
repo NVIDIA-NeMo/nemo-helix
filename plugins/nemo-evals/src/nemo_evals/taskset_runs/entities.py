@@ -7,6 +7,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import ClassVar, Self
 
+from nemo_evals.api.schemas import TaskResultScores
 from nemo_evals.harbor.remote.images import PreparedImage
 from nemo_evals.jobs.publication import PublicationOutcome
 from nemo_evals.taskset_runs.trials import TrialCounts
@@ -292,6 +293,13 @@ class TasksetRunMemberEntity(EntityBase):
             "The task Job's trials counted by phase, as the controller last read them; display only, at most one "
             "cycle old. Every planned trial counts as pending until the Job reports; None for runs created before "
             "trial counts were added."
+        ),
+    )
+    result: TaskResultScores | None = Field(
+        default=None,
+        description=(
+            "The task's scores, as its ended Job reported them when the member settled succeeded; None when it "
+            "reported none we can read."
         ),
     )
     create_sent_at: datetime | None = Field(

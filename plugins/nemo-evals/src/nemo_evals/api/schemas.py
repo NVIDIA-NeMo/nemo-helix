@@ -345,6 +345,25 @@ class AgentEvalResultSummary(BaseModel):
         )
 
 
+class TaskResultScores(BaseModel):
+    """A taskset task's scores: the fields of its ``summary.json`` that ``runs results`` shows.
+
+    Same ``scores`` and ``summary`` types and field names as :class:`AgentEvalResult`, so readers treat both alike.
+    Aggregates and coverage counts only; the per-trial tables stay in the task's bundle similar to :class:`AgentEvalResultSummary`.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    scores: AggregatedMetricResult = Field(description="Aggregated metric scores of the task's trials.")
+    summary: AgentEvalResultSummary = Field(
+        description="The task's rollup, as its Job reported it in its status details."
+    )
+
+    @classmethod
+    def from_summary(cls, summary: AgentEvalSummary) -> Self:
+        return cls(scores=summary.scores, summary=AgentEvalResultSummary.from_summary(summary))
+
+
 class AgentEvalResult(_ResultBase):
     """API representation of a persisted agent-evaluation result record."""
 

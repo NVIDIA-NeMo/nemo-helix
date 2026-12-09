@@ -1249,8 +1249,14 @@ def page(items):
     return {"data": items, "pagination": pagination}
 
 
+def task_scores(scores, trials=1, errors=0):
+    """A task row's ``result``: its scores and summary."""
+    record = result_record("unused", scores, trials=trials, errors=errors)
+    return {"scores": record["scores"], "summary": record["summary"]}
+
+
 def results_platform(*, run=None, rows=None, taskset_status=200):
-    """A 3-task run: its pinned taskset, its ``/tasks`` rows and task 0's result record. Jobs is never read."""
+    """A 3-task run: its pinned taskset and its ``/tasks`` rows, task 0 with scores. Jobs is never read."""
     run = run if run is not None else RUN | {"phase": "running"}
     if rows is None:
         rows = [
@@ -1260,6 +1266,10 @@ def results_platform(*, run=None, rows=None, taskset_status=200):
                 "phase": "succeeded",
                 "job": f"{RUN_ID}-task-0",
                 "job_status": "completed",
+                "bundle_ref": f"default/{RUN_ID}-task-0#results/a/agent-eval-results",
+                "result": task_scores(
+                    [score("harbor_reward.reward", 1.0, 2), score("harbor_reward.style", 0.5, 2, nan=1)], trials=2
+                ),
             },
             {
                 "task": "task-1",
@@ -1269,13 +1279,6 @@ def results_platform(*, run=None, rows=None, taskset_status=200):
                 "job_status": "active",
             },
         ]
-    results = {
-        f"{RUN_ID}-task-0": result_record(
-            f"{RUN_ID}-task-0",
-            [score("harbor_reward.reward", 1.0, 2), score("harbor_reward.style", 0.5, 2, nan=1)],
-            trials=2,
-        )
-    }
     taskset = {
         "id": "ts",
         "name": "debug-1f9c2a7e",
@@ -1295,9 +1298,6 @@ def results_platform(*, run=None, rows=None, taskset_status=200):
             return httpx.Response(200, json=page(rows))
         if "/tasksets/debug-1f9c2a7e" in path:
             return httpx.Response(taskset_status, json=taskset if taskset_status == 200 else {"detail": "x"})
-        if path.endswith("/agent-eval-results"):
-            found = [r for r in results.values() if request.url.params.get("filter[job_id]") == r["job_id"]]
-            return httpx.Response(200, json=page(found))
         if path.endswith(f"/agent-eval-results/{RUN_ID}"):  # the run's merged record
             return httpx.Response(404, json={"detail": f"Result not found: default/{RUN_ID}"})
         if "/jobs/" in path and "-bundle-" in path:
@@ -1354,7 +1354,13 @@ def test_results_json_shares_the_status_task_shape():
         (1, "sum", "registered (active)"),
         (2, "sort", "waiting"),
     ]
-    assert body["tasks"][0]["task"]["job_status"] == "completed" and "result" in body["tasks"][0]
+    first = body["tasks"][0]
+    assert first["task"]["job_status"] == "completed"
+    assert "result" not in first["task"]  # the scores appear once, at tasks[].result
+    assert first["task"]["bundle_ref"] == first["result"]["bundle_ref"]
+    assert first["result"]["workspace"] == "default" and first["result"]["job_id"] == f"{RUN_ID}-task-0"
+    assert first["result"]["summary"]["trial_count"] == 2
+    assert [s["name"] for s in first["result"]["scores"]["scores"]] == ["harbor_reward.reward", "harbor_reward.style"]
     assert "task" not in body["tasks"][2] and "result" not in body["tasks"][2]
 
 
@@ -1506,10 +1512,15 @@ def completed_task(name: str = "a") -> TaskResult:
     return TaskResult(index=task.index, name=task.name, task=task.task)
 
 
-def test_completed_job_without_a_record_is_flagged():
-    assert _results_table(results_of(completed_task()))[-2] == (
-        "warning: completed without a result record: run-x-task-0"
-    )
+def test_a_succeeded_task_without_scores_is_flagged():
+    assert _results_table(results_of(completed_task()))[-2] == "warning: succeeded but reported no scores: run-x-task-0"
+
+
+def test_a_refused_result_is_not_flagged_as_missing_scores():
+    """A completed Job whose result was refused failed its task: it has no scores to report."""
+    task = named(0, "a", "failed", "run-x-task-0", job_status="completed")
+    refused = TaskResult(index=task.index, name=task.name, task=task.task)
+    assert not any(line.startswith("warning:") for line in _results_table(results_of(refused)))
 
 
 def test_results_use_the_runs_own_record_when_ready():

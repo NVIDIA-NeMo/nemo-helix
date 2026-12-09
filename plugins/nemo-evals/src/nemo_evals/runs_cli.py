@@ -32,7 +32,7 @@ import typer
 from harbor.registry.client.git_repo import GitRepoRegistryClient
 from harbor.registry.client.package import PackageDatasetClient
 from nemo_evals.api.fields import TaskRef, TasksetRef
-from nemo_evals.api.schemas import AgentEvalResult, TaskInput, TasksetInput
+from nemo_evals.api.schemas import AgentEvalResult, TaskInput, TaskResultScores, TasksetInput
 from nemo_evals.api.taskset_run_schemas import TasksetRunInput, TasksetRunStatus, TasksetRunTask
 from nemo_evals.harbor.remote.profile import SandboxSelection
 from nemo_evals.image_builds.models import TERMINAL_BUILD_STATUSES, ImageBuild
@@ -944,9 +944,9 @@ def _state_cell(named: NamedTask, run: TasksetRunStatus | None) -> str:
     return task_state(named.task)
 
 
-def _task_json(named: NamedTask, run: TasksetRunStatus) -> dict[str, Any]:
+def _task_json(named: NamedTask, run: TasksetRunStatus, *, exclude: dict[str, Any] | None = None) -> dict[str, Any]:
     """One task in ``runs status --json`` and ``runs results --json``: the SDK's task plus its state cell."""
-    return named.model_dump(mode="json", exclude_none=True) | {"state": _state_cell(named, run)}
+    return named.model_dump(mode="json", exclude_none=True, exclude=exclude) | {"state": _state_cell(named, run)}
 
 
 def _published(publication: PublicationOutcome | None) -> str:
@@ -1031,7 +1031,7 @@ class ScoreRollup:
     tasks: int
 
 
-def rollup_scores(results: Sequence[AgentEvalResult]) -> list[ScoreRollup]:
+def rollup_scores(results: Sequence[AgentEvalResult | TaskResultScores]) -> list[ScoreRollup]:
     """Combine each score name across tasks; scalar scores (no count or mean) are left out of the mean."""
     totals: dict[str, list[float]] = {}  # name -> [weighted sum, count, nan_count, tasks]
     for result in results:
@@ -1294,13 +1294,13 @@ def _results_table(results: TasksetRunResults, *, workspace_flag: str = "") -> l
         trials = summary.trial_count if summary else "-"
         errors = summary.error_count if summary else "-"
         lines.append("  ".join([f"{row}  {trials:>6}  {errors:>6}", *cells]))
-    unrecorded = [
+    unscored = [
         t.task.job or t.task.task
         for t in tasks
-        if t.result is None and t.task is not None and _text(t.task.job_status) == "completed"
+        if t.result is None and t.task is not None and t.task.phase is MemberPhase.SUCCEEDED
     ]
-    if unrecorded:
-        lines.append(f"warning: completed without a result record: {', '.join(unrecorded)}")
+    if unscored:
+        lines.append(f"warning: succeeded but reported no scores: {', '.join(unscored)}")
     if record is not None:  # the run's own record, from the merged bundle
         summary = record.summary
         counts = (
@@ -1488,8 +1488,9 @@ def add_progress_commands(runs: typer.Typer, client_factory: Callable[[], NemoCl
             typer.echo(f"Error: {exc}", err=True)
             raise typer.Exit(code=1) from exc
         if output_json:
-            body = found.model_dump(mode="json", exclude_none=True)
-            body["tasks"] = [_task_json(task, found.run) for task in found.tasks]
+            body = found.model_dump(mode="json", exclude_none=True, exclude={"tasks"})
+            # Each task's scores once, at tasks[].result: the row's copy is left out.
+            body["tasks"] = [_task_json(task, found.run, exclude={"task": {"result"}}) for task in found.tasks]
             typer.echo(json.dumps(body, indent=2))
             return
         flag = _workspace_flag(workspace, client.resolve_workspace())

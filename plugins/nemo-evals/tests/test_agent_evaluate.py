@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 from harbor.models.trial.config import TrialConfig
-from nemo_evals.api.schemas import AgentRef, MetadataItem, MetricInline, TaskInputs, TasksetRef
+from nemo_evals.api.schemas import AgentRef, MetadataItem, MetricInline, TaskInputs, TaskResultScores, TasksetRef
 from nemo_evals.api.task_definitions.evaluator import ResolvedEvaluatorTaskDefinition
 from nemo_evals.cli import EvaluatorPluginCLI
 from nemo_evals.config import EvaluatorConfig
@@ -61,10 +61,11 @@ from nemo_evals.jobs.gym_sandbox import (
     SessionBackedGymRunner,
 )
 from nemo_evals.jobs.gym_submission import resolve_gym_environment
+from nemo_evals.jobs.harbor_task_dispatch import HarborTaskAgentEvalJob
 from nemo_evals.jobs.kinds.evaluator import _to_runtime_task
 from nemo_evals.jobs.publication import PublicationOutcome
 from nemo_evals.jobs.publication_spec import IntakePublicationSpec, PublicationSpec
-from nemo_evals.jobs.run_outcome import STATUS_DETAILS_KEY
+from nemo_evals.jobs.run_outcome import STATUS_DETAILS_KEY, TASK_RESULT_STATUS_KEY
 from nemo_evals.jobs.secret_env import JobEnvSecretSource, SecretEnvError
 from nemo_evals.jobs.trial_counter import GymTrialCounter, TrialCounter
 from nemo_evals.metric_refs import MetricRef
@@ -881,6 +882,80 @@ def test_agent_eval_job_reports_the_run_outcome_on_success(tmp_path: Path, mocke
         "message": "1 of 1 trials scored; 0 reported errors.",
     }
     assert report.call_args.args[0].scored == 1
+
+
+class _TasksetTaskJob(AgentEvalJob):
+    """The agent evaluation a taskset task's Job runs, with its scores reported in its status details."""
+
+    result_in_status_details = True
+
+
+def _reported_outcomes(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Every status-details update the Job sends, in order."""
+    reported: list[dict[str, Any]] = []
+    monkeypatch.setattr(run_outcome, "report_status_details", lambda details, **kwargs: reported.append(details))
+    return reported
+
+
+def test_a_taskset_task_job_reports_its_scores_with_its_outcome_and_writes_no_record(
+    tmp_path: Path, mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert HarborTaskAgentEvalJob.result_in_status_details is True
+    evaluator = _FakeEvaluator()
+    run = mocker.spy(evaluator, "run_sync")
+    mocker.patch.object(AgentEvalJob, "_build_evaluator", return_value=evaluator)
+    persist = mocker.patch("nemo_evals.jobs.agent_evaluate.persist_agent_eval_result")
+    reported = _reported_outcomes(monkeypatch)
+    spec = AgentEvalSpec(tasks=[_task_spec()], target=_runner_target("openai/gpt-5.4"))
+
+    output = _TasksetTaskJob().run(spec.model_dump(), ctx=_job_context(tmp_path), client=_sync_sdk_with_identity())
+
+    assert output["status"] == "completed"
+    (details,) = [d for d in reported if STATUS_DETAILS_KEY in d]
+    assert set(details) == {STATUS_DETAILS_KEY, TASK_RESULT_STATUS_KEY}
+    expected = TaskResultScores.from_summary(run.spy_return.summary).model_dump(mode="json")
+    assert details[TASK_RESULT_STATUS_KEY] == expected
+    persist.assert_not_called()
+
+
+def test_a_standalone_agent_eval_job_writes_its_record_and_reports_no_scores(
+    tmp_path: Path, mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mocker.patch.object(AgentEvalJob, "_build_evaluator", return_value=_FakeEvaluator())
+    persist = mocker.patch("nemo_evals.jobs.agent_evaluate.persist_agent_eval_result")
+    reported = _reported_outcomes(monkeypatch)
+    spec = AgentEvalSpec(tasks=[_task_spec()], target=_runner_target("openai/gpt-5.4"))
+
+    AgentEvalJob().run(spec.model_dump(), ctx=_job_context(tmp_path), client=_sync_sdk_with_identity())
+
+    assert [set(d) for d in reported if STATUS_DETAILS_KEY in d] == [{STATUS_DETAILS_KEY}]
+    persist.assert_called_once()
+
+
+@pytest.mark.parametrize("failure", ["raises", "over_the_cap"])
+def test_a_task_job_whose_scores_cant_be_reported_still_reports_its_outcome(
+    tmp_path: Path,
+    mocker: MockerFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure: str,
+) -> None:
+    mocker.patch.object(AgentEvalJob, "_build_evaluator", return_value=_FakeEvaluator())
+    mocker.patch("nemo_evals.jobs.agent_evaluate.persist_agent_eval_result")
+    mocker.patch(
+        "nemo_evals.jobs.agent_evaluate.reportable_scores",
+        side_effect=RuntimeError("boom") if failure == "raises" else None,
+        return_value=None,
+    )
+    reported = _reported_outcomes(monkeypatch)
+    spec = AgentEvalSpec(tasks=[_task_spec()], target=_runner_target("openai/gpt-5.4"))
+
+    output = _TasksetTaskJob().run(spec.model_dump(), ctx=_job_context(tmp_path), client=_sync_sdk_with_identity())
+
+    assert output["status"] == "completed"
+    assert [set(d) for d in reported if STATUS_DETAILS_KEY in d] == [{STATUS_DETAILS_KEY}]
+    expected = "Failed to build the task's scores" if failure == "raises" else "not reported"
+    assert expected in caplog.text
 
 
 def test_agent_eval_job_fails_when_no_trial_scored(tmp_path: Path, mocker: MockerFixture) -> None:

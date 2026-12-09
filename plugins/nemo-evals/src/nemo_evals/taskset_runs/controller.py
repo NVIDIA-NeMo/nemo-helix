@@ -51,10 +51,11 @@ from datetime import datetime, timedelta, timezone
 from typing import ClassVar, Protocol
 
 import httpx
-from filesets import AsyncFilesetFileSystem, parse_fileset_ref
+from filesets import parse_fileset_ref
 from nemo_evals.agent_layers.models import AgentLayerEntity
 from nemo_evals.agent_layers.run_agents import setup_network_is_public
 from nemo_evals.agent_layers.service import expired, newest_layer
+from nemo_evals.api.schemas import TaskResultScores
 from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
 from nemo_evals.config import RunControllerConfig
 from nemo_evals.entities import AgentEvalResultEntity
@@ -62,7 +63,12 @@ from nemo_evals.jobs.agent_evaluate import DEFAULT_RESULT_NAME, SUMMARY_FILE_NAM
 from nemo_evals.jobs.agent_spec import HarborRunnerTarget
 from nemo_evals.jobs.publication import PublicationOutcome
 from nemo_evals.jobs.result_persistence import agent_eval_result_entity
-from nemo_evals.jobs.run_outcome import PUBLICATION_STATUS_KEY
+from nemo_evals.jobs.run_outcome import (
+    MAX_TASK_SCORES_BYTES,
+    PUBLICATION_STATUS_KEY,
+    TASK_RESULT_STATUS_KEY,
+    reportable_scores,
+)
 from nemo_evals.jobs.taskset_bundle import BUNDLE_JOB_SOURCE, TasksetBundleJob
 from nemo_evals.revisions import RevisionNotFoundError
 from nemo_evals.taskset_runs.entities import (
@@ -104,7 +110,6 @@ from nemo_helix_plugin.entity_client import NemoEntityConflictError, NemoEntityN
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.intake.client import AsyncIntakeClient
 from nemo_helix_plugin.jobs.client import AsyncJobsClient
-from nemo_helix_plugin.jobs.file_manager import AsyncFilesetFileManager
 from nemo_helix_plugin.jobs.schemas import HelixJobResultResponse, HelixJobStatus
 from nemo_helix_plugin.jobs.types import CreateHelixJobRequest, HelixJobResponse
 from nhx_evals_sdk.agent_eval.results import AgentEvalSummary
@@ -871,7 +876,9 @@ class TasksetRunReconciler:
 
         ``job`` is what the run's Jobs list read under the member's name (None: no Job there). Ours only when its
         id is ``member.job_id``: Jobs deletes only ended Jobs, so another id under the name means ours ended and
-        was deleted (``job_missing``). A result counts only when it names that id too.
+        was deleted (``job_missing``). A result counts only when it names that id too, and is accepted only from
+        the Job's current attempt and its own result files (``_result_refusal``): a refused one settles the member
+        ``failed`` (under a stop, the stop's phase) with no ``bundle_ref`` or scores.
         """
         assert member.task_job is not None
         try:
@@ -894,6 +901,19 @@ class TasksetRunReconciler:
         elif result is not None and result.job != member.job_id:
             # The name changed hands between the two reads; the next read sees the other id and settles it.
             logger.info("Run %s: Job %s was replaced before its result was read", state.run.name, member.task_job)
+        elif result is not None and (refusal := _result_refusal(job, result, state.run.workspace)) is not None:
+            logger.warning(
+                "Run %s: refusing Job %s's result %s (%s)", state.run.name, job.name, result.artifact_url, refusal
+            )
+            assert status is not None
+            await state.update_member(
+                member,
+                phase=_ended_phase(stop, status),
+                error=refusal,
+                job_status=job.status,
+                publication=_publication(job),
+                trial_counts=_trial_counts(job) or member.trial_counts,
+            )
         elif result is not None:
             await state.update_member(
                 member,
@@ -901,6 +921,7 @@ class TasksetRunReconciler:
                 bundle_ref=result.artifact_url,
                 job_status=job.status,
                 publication=_publication(job),
+                result=_task_scores(job),
                 trial_counts=_trial_counts(job) or member.trial_counts,
             )
         else:
@@ -1478,8 +1499,15 @@ async def finalize_run(
             # The name changed hands between the two reads; the next pass sees the other Job and refuses it.
             return PassOutcome("bundling", f"{bundle.name} was replaced before its result was read")
         bundle_ref = result.artifact_url if result is not None else None
-        if bundle_ref is None:
+        if result is None or bundle_ref is None:
             return PassOutcome("bundling", f"{bundle.name} completed without {DEFAULT_RESULT_NAME}")
+        refusal = _result_refusal(bundle, result, run.workspace)
+        if refusal is not None:
+            refused = f"bundle Job {bundle.name}'s result was refused ({refusal})"
+            await _finish(
+                run, plan, jobs, store, now, ending, ResultState.FAILED, error=_join(error, refused), members=members
+            )
+            return PassOutcome("bundle_failed", refused)
         summary = await jobs.read_summary(bundle_ref)
         record = agent_eval_result_entity(
             summary,
@@ -1806,6 +1834,59 @@ def _publication(job: HelixJobResponse) -> PublicationOutcome | None:
         return None
 
 
+def _task_scores(job: HelixJobResponse) -> TaskResultScores | None:
+    """The scores an ended task Job reported, as the member will store them; None when it reported none we can use.
+
+    Best effort, as ``_publication``: a missing, invalid or oversized report never blocks a settle. The cap holds
+    here too, not only in the Job: any caller with ``jobs:write`` can send status details of any size.
+    """
+    reported = (job.status_details or {}).get(TASK_RESULT_STATUS_KEY)
+    if reported is None:
+        return None
+    try:
+        scores = TaskResultScores.model_validate(reported)  # the JSON form: a non-finite scalar arrived as null
+    except ValidationError as exc:
+        logger.warning("Job %s reported scores that don't validate: %s", job.name, exc)
+        return None
+    stored = reportable_scores(scores)
+    if stored is None:
+        logger.warning(
+            "Job %s reported scores over %d bytes, or not readable once stored",
+            job.name,
+            MAX_TASK_SCORES_BYTES,
+        )
+    return stored
+
+
+def _result_refusal(job: HelixJobResponse, result: HelixJobResultResponse, workspace: str) -> str | None:
+    """Why ``job``'s result can't be accepted for a run in ``workspace``; None when it can.
+
+    For task Jobs and the bundle Job. Jobs stores any ``attempt_id`` and ``artifact_url`` a ``jobs:write`` caller
+    posts for one of the Job's attempts, and returns an earlier attempt's result under its Job-wide name, so:
+
+    - ``stale_result``: not from the Job's current attempt;
+    - ``invalid_result``: the ref doesn't name a workspace and a fileset;
+    - ``foreign_result``: anything but the Job's own result path, ``results/<attempt>/<name>`` in its
+      Jobs-allocated fileset in the run's workspace. The bundle Job follows task refs, and the controller reads the
+      merged summary as the evals service: neither may be sent elsewhere.
+    """
+    if result.attempt_id is None or result.attempt_id != job.attempt_id:
+        return "stale_result"
+    try:
+        ref_workspace, fileset, path = parse_fileset_ref(result.artifact_url, workspace_fallback=None)
+    except Exception:
+        return "invalid_result"
+    if not ref_workspace or not fileset:
+        return "invalid_result"
+    own = (
+        ref_workspace == workspace
+        and job.output_location is None
+        and fileset == job.fileset
+        and path.rstrip("/") == f"results/{result.attempt_id}/{result.name}"
+    )
+    return None if own else "foreign_result"
+
+
 def _planned_trials(plan: TasksetRunPlan) -> int | None:
     """Trials each task Job runs: one task, ``n_attempts`` times; None for a target that isn't a Harbor runner."""
     target = plan.spec.target
@@ -1902,18 +1983,16 @@ class JobsServiceRunJobs:
         return bool(page.items)
 
     async def read_summary(self, bundle_ref: str) -> AgentEvalSummary:
-        import tempfile
+        """The bundle's ``summary.json``, in one Files read; only from the run's workspace.
 
-        workspace, fileset, _ = parse_fileset_ref(bundle_ref, workspace_fallback=self._workspace)
-        manager = AsyncFilesetFileManager(
-            workspace=workspace or self._workspace,
-            fileset_name=fileset or "",
-            filesystem=AsyncFilesetFileSystem(client=self._files),
-            ensure_fileset_exists=False,
-        )
-        with tempfile.TemporaryDirectory(prefix="run-summary-") as scratch:
-            path = (await manager.download_from_url(f"{bundle_ref}/{SUMMARY_FILE_NAME}", local_dir=scratch)).path
-            return AgentEvalSummary.model_validate_json(path.read_text(encoding="utf-8"))
+        Raises:
+            ValueError: ``bundle_ref`` isn't in the run's workspace.
+        """
+        workspace, fileset, path = parse_fileset_ref(f"{bundle_ref}/{SUMMARY_FILE_NAME}", workspace_fallback=None)
+        if workspace != self._workspace or not fileset:
+            raise ValueError(f"result {bundle_ref} isn't in workspace {self._workspace}")
+        response = await self._files.download_file(workspace=workspace, name=fileset, path=path)
+        return AgentEvalSummary.model_validate_json(await response.read())
 
     async def save_record(self, entity: EntityBase) -> None:
         await self._entities.save(entity)

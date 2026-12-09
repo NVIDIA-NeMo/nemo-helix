@@ -461,16 +461,12 @@ class Platform:
         rows: list[dict[str, Any]] | None = None,
         page_size: int = 1000,
         taskset_status: int = 200,
-        results: dict[str, dict[str, Any]] | None = None,
-        result_status: dict[str, int] | None = None,
     ) -> None:
         self.run = run or run_status()
         self.names = names
         self.rows = rows if rows is not None else [row(i) for i in range(len(names))]
         self.page_size = page_size
         self.taskset_status = taskset_status
-        self.results = results or {}
-        self.result_status = result_status or {}
         self.paths: list[str] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -486,12 +482,6 @@ class Platform:
             number = int(request.url.params["page"])
             chunks = [self.rows[i : i + self.page_size] for i in range(0, len(self.rows), self.page_size)] or [[]]
             return httpx.Response(200, json=page(chunks[number - 1], number=number, pages=len(chunks)))
-        if path.endswith("/agent-eval-results"):
-            job = request.url.params["filter[job_id]"]
-            if job in self.result_status:
-                return error_response(self.result_status[job])
-            found = [self.results[job]] if job in self.results else []
-            return httpx.Response(200, json=page(found))
         if path.endswith(f"/agent-eval-results/{RUN_ID}"):
             return httpx.Response(200, json=result_record(RUN_ID))
         if path.startswith("/apis/jobs/"):
@@ -592,15 +582,30 @@ def test_iter_tasks_yields_every_task_before_its_row_exists(make_runs):
     assert make_runs(Platform(rows=[], taskset_status=403)).iter_tasks(RUN_ID) == []
 
 
+def bundle(index: int) -> str:
+    return f"default/{RUN_ID}-task-{index}-fileset#results/a/agent-eval-results"
+
+
 def completed(index: int) -> dict[str, Any]:
-    return row(index, "succeeded", job=f"{RUN_ID}-task-{index}", job_status="completed")
-
-
-def test_results_joins_completed_tasks_with_their_records(make_runs):
-    platform = Platform(
-        rows=[completed(0), row(1, job=f"{RUN_ID}-task-1", job_status="active")],
-        results={f"{RUN_ID}-task-0": result_record(f"{RUN_ID}-task-0")},
+    """A succeeded task's row, with its bundle and the scores its Job reported."""
+    record = result_record(f"{RUN_ID}-task-{index}")
+    scores = {
+        "scores": record["scores"],
+        "summary": {"task_count": 1, "trial_count": 1, "score_count": 1, "error_count": 0},
+    }
+    return row(
+        index,
+        "succeeded",
+        job=f"{RUN_ID}-task-{index}",
+        job_status="completed",
+        bundle_ref=bundle(index),
+        result=scores,
     )
+
+
+def test_results_copies_each_succeeded_tasks_scores_from_its_row(make_runs):
+    refused = row(2, "failed", job=f"{RUN_ID}-task-2", job_status="completed", error="stale_result")
+    platform = Platform(rows=[completed(0), row(1, job=f"{RUN_ID}-task-1", job_status="active"), refused])
     results = make_runs(platform).results(RUN_ID)
     assert platform.count(f"{RUNS}/{RUN_ID}") == 1
     assert [(t.name, t.result is not None) for t in results.tasks] == [
@@ -608,8 +613,16 @@ def test_results_joins_completed_tasks_with_their_records(make_runs):
         ("sum", False),
         ("sort", False),
     ]
-    assert [t.task is None for t in results.tasks] == [False, False, True]
-    assert sum(p.endswith("/agent-eval-results") for p in platform.paths) == 1
+    first = results.tasks[0]
+    assert first.result is not None and first.task is not None and first.task.result is not None
+    assert (first.result.workspace, first.result.job_id, first.result.bundle_ref) == (
+        "default",
+        f"{RUN_ID}-task-0",
+        bundle(0),
+    )
+    assert first.result.bundle_ref == first.task.bundle_ref
+    assert (first.result.scores, first.result.summary) == (first.task.result.scores, first.task.result.summary)
+    assert not any("/agent-eval-results" in p for p in platform.paths)  # no per-task record requests
     assert results.result is None
     assert TasksetRunResults.model_validate(results.model_dump(mode="json")) == results
 
@@ -620,12 +633,8 @@ def test_results_reads_the_merged_record_once_ready(make_runs):
     assert results.result is not None and results.result.name == RUN_ID
 
 
-def test_results_fails_fast_on_a_failed_lookup(make_runs):
-    platform = Platform(
-        rows=[completed(0), completed(1), completed(2)],
-        result_status={f"{RUN_ID}-task-1": 500},
-    )
-    with pytest.raises(InternalServerError):
-        make_runs(platform).results(RUN_ID)
-    lookups = [p for p in platform.paths if p.endswith("/agent-eval-results")]
-    assert len(lookups) == 2
+def test_results_leave_out_a_succeeded_task_that_reported_no_scores(make_runs):
+    unscored = completed(1)
+    del unscored["result"]
+    results = make_runs(Platform(rows=[completed(0), unscored, completed(2)])).results(RUN_ID)
+    assert [t.result is not None for t in results.tasks] == [True, False, True]

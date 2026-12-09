@@ -34,7 +34,7 @@ from nemo_agents_plugin.jobs.gateway_proxy import (
     rewrite_fabric_gateway_models,
     routes_fabric_inference_through_gateway,
 )
-from nemo_evals.api.schemas import TaskRef, TasksetRef
+from nemo_evals.api.schemas import TaskRef, TaskResultScores, TasksetRef
 from nemo_evals.config import get_config
 from nemo_evals.gateway.middleware.closed_book import MIDDLEWARE_NAME as CLOSED_BOOK_MIDDLEWARE
 from nemo_evals.gateway.policy import ModelAccess, ModelPolicy
@@ -114,11 +114,14 @@ from nemo_evals.jobs.registered_agent_resolution import (
 )
 from nemo_evals.jobs.result_persistence import persist_agent_eval_result
 from nemo_evals.jobs.run_outcome import (
+    MAX_TASK_SCORES_BYTES,
     PUBLICATION_STATUS_KEY,
     STATUS_DETAILS_KEY,
+    TASK_RESULT_STATUS_KEY,
     agent_eval_outcome,
     report_run_outcome,
     report_status_details,
+    reportable_scores,
     status_details_writer,
 )
 from nemo_evals.jobs.secret_env import JobEnvSecretSource, build_task_environment
@@ -284,6 +287,22 @@ async def _discard_resolved_agent_files(target: object, async_sdk: AsyncHelixCli
         await discard_registered_agent_files(client_from_platform(async_sdk, AsyncFilesClient), snapshot)
 
 
+def _task_scores_details(result: AgentEvalResult) -> dict[str, object]:
+    """The status details that report a taskset task's scores; empty when they can't be built or don't fit.
+
+    Best effort, as the record write it replaces: a saved bundle never fails on its scores.
+    """
+    try:
+        reported = reportable_scores(TaskResultScores.from_summary(result.summary))
+    except Exception:
+        logger.warning("Failed to build the task's scores; the result bundle is unaffected", exc_info=True)
+        return {}
+    if reported is None:
+        logger.warning("The task's scores are over %d bytes, or not readable; not reported", MAX_TASK_SCORES_BYTES)
+        return {}
+    return {TASK_RESULT_STATUS_KEY: reported.model_dump(mode="json")}
+
+
 class _AgentEvalJobBase(NemoJob):
     """Run agent evaluation (``AgentEvaluator``) over tasks against a Model/Agent endpoint or runner."""
 
@@ -304,6 +323,9 @@ class _AgentEvalJobBase(NemoJob):
     #: Stamp the run's and the publish's durations onto the Evaluation after publishing. A taskset run's
     #: task Jobs share one Evaluation, so they leave it to the run controller.
     record_publication_durations: ClassVar[bool] = True
+    #: Report the scores in the Job's status details instead of writing an AgentEvalResultEntity: a taskset task's
+    #: run controller stores them on the task's member.
+    result_in_status_details: ClassVar[bool] = False
 
     @classmethod
     async def to_spec(
@@ -908,22 +930,26 @@ class _AgentEvalJobBase(NemoJob):
         assert artifact is not None
 
         outcome = agent_eval_outcome(result)
-        report_run_outcome(outcome, ctx=ctx, async_client=async_client)
+        scores = _task_scores_details(result) if self.result_in_status_details else None
+        report_run_outcome(outcome, ctx=ctx, async_client=async_client, extra=scores)
         if outcome.failed:
             logger.error(outcome.message)
 
         # Persist the queryable result record (aggregates + coverage); the full bundle (trials) lives
         # in the fileset referenced by `artifact`. Best-effort: the authoritative bundle is already
         # saved above, so a persistence failure must not fail an otherwise-successful eval — log and continue.
-        try:
-            persist_agent_eval_result(
-                result, target=spec.target, ctx=ctx, bundle_ref=artifact.artifact_url, async_client=async_client
-            )
-        except Exception:
-            logger.warning(
-                "Failed to persist agent-eval result record; the result bundle artifact is unaffected",
-                exc_info=True,
-            )
+        # Skipped for a taskset task: its scores went out in the status details above, and the run controller
+        # stores them on the task's member, so a per-task record would duplicate them.
+        if not self.result_in_status_details:
+            try:
+                persist_agent_eval_result(
+                    result, target=spec.target, ctx=ctx, bundle_ref=artifact.artifact_url, async_client=async_client
+                )
+            except Exception:
+                logger.warning(
+                    "Failed to persist agent-eval result record; the result bundle artifact is unaffected",
+                    exc_info=True,
+                )
 
         output: dict[str, object] = {
             "status": "failed" if outcome.failed else "completed",

@@ -4,8 +4,8 @@
 """SDK resources for Kubernetes taskset runs, mounted as ``Evaluator.taskset_runs``.
 
 A taskset run evaluates a pinned taskset revision as one Jobs Service Job per task. These resources submit
-runs, read them, cancel them, walk their tasks with the tasks' names in the pinned taskset, and join each
-completed task with its result record.
+runs, read them, cancel them, walk their tasks with the tasks' names in the pinned taskset, and give each
+succeeded task its scores from its task row.
 
 Retries: ``submit`` always uses :data:`SUBMIT_RETRY`. It never resends a body the server may already have,
 and the server's ``x-should-retry`` decides what else is resent. Every other method follows the client's own
@@ -19,7 +19,7 @@ from collections.abc import AsyncIterator, Iterator
 from uuid import uuid4
 
 import httpx
-from nemo_evals.api.schemas import AgentEvalResult, Taskset
+from nemo_evals.api.schemas import AgentEvalResult, TaskResultScores, Taskset
 from nemo_evals.api.taskset_run_schemas import (
     TasksetRunInput,
     TasksetRunStatus,
@@ -70,11 +70,22 @@ class NamedTask(BaseModel):
     """The task's ``/tasks`` row; None until the run controller creates it."""
 
 
-class TaskResult(NamedTask):
-    """One task of a run with its result record."""
+class TaskScoresView(TaskResultScores):
+    """A task's scores, with the fields of a result record that the run and the task row already carry."""
 
-    result: AgentEvalResult | None = None
-    """Set when the task's Job completed and wrote a result record."""
+    workspace: str
+    """The run's workspace."""
+    job_id: str
+    """The task Job's name."""
+    bundle_ref: str
+    """The task's result bundle."""
+
+
+class TaskResult(NamedTask):
+    """One task of a run with its scores."""
+
+    result: TaskScoresView | None = None
+    """Set when the task succeeded and its Job reported scores."""
 
 
 class TasksetRunResults(BaseModel):
@@ -144,15 +155,15 @@ def _named_tasks(names: dict[int, str], rows: builtins.list[TasksetRunTask]) -> 
     ]
 
 
-def _completed_job(named: NamedTask) -> str | None:
-    """The task's Job name once that Job completed; None before then, or when the task has no row."""
+def _task_scores_view(run: TasksetRunStatus, named: NamedTask) -> TaskScoresView | None:
+    """The task row's scores with its run's workspace, Job name and bundle; None until the task succeeds with them."""
     row = named.task
-    if row is None or row.job_status != "completed":
+    if row is None or row.result is None or row.job is None or row.bundle_ref is None:
         return None
-    return row.job
+    return TaskScoresView(**dict(row.result), workspace=run.workspace, job_id=row.job, bundle_ref=row.bundle_ref)
 
 
-def _with_result(named: NamedTask, result: AgentEvalResult | None) -> TaskResult:
+def _with_result(named: NamedTask, result: TaskScoresView | None) -> TaskResult:
     return TaskResult(index=named.index, name=named.name, task=named.task, result=result)
 
 
@@ -259,20 +270,12 @@ class EvaluatorTasksetRunsResource:
         yield from self._iter_tasks(self.retrieve(run, workspace=workspace) if isinstance(run, str) else run)
 
     def results(self, run_id: str, *, workspace: str | None = None) -> TasksetRunResults:
-        """The run, each task with its result record, and the run's merged record once it's ready.
+        """The run, each task with its scores, and the run's merged record once it's ready.
 
-        Makes one result lookup per completed task, sequentially. The first failed lookup is raised and nothing
-        partial is returned; the client's retry policy is what absorbs transient errors.
+        Each task's scores come with its task row; the only result-record read is the run's merged one.
         """
         run = self.retrieve(run_id, workspace=workspace)
-        tasks: builtins.list[TaskResult] = []
-        for named in self._iter_tasks(run):
-            result = None
-            # Result records carry the Job's name as job_id (NEMO_JOB_ID), not its platform id.
-            if (job := _completed_job(named)) is not None:
-                found = self._results.list(workspace=run.workspace, job_id=job, page_size=1).data
-                result = found[0] if found else None
-            tasks.append(_with_result(named, result))
+        tasks = [_with_result(named, _task_scores_view(run, named)) for named in self._iter_tasks(run)]
         record = self._results.retrieve(run.run_id, workspace=run.workspace) if run.result_state == "ready" else None
         return TasksetRunResults(run=run, tasks=tasks, result=record)
 
@@ -411,20 +414,12 @@ class AsyncEvaluatorTasksetRunsResource:
             yield named
 
     async def results(self, run_id: str, *, workspace: str | None = None) -> TasksetRunResults:
-        """The run, each task with its result record, and the run's merged record once it's ready.
+        """The run, each task with its scores, and the run's merged record once it's ready.
 
-        Makes one result lookup per completed task, sequentially. The first failed lookup is raised and nothing
-        partial is returned; the client's retry policy is what absorbs transient errors.
+        Each task's scores come with its task row; the only result-record read is the run's merged one.
         """
         run = await self.retrieve(run_id, workspace=workspace)
-        tasks: builtins.list[TaskResult] = []
-        for named in await self._iter_tasks(run):
-            result = None
-            # Result records carry the Job's name as job_id (NEMO_JOB_ID), not its platform id.
-            if (job := _completed_job(named)) is not None:
-                found = (await self._results.list(workspace=run.workspace, job_id=job, page_size=1)).data
-                result = found[0] if found else None
-            tasks.append(_with_result(named, result))
+        tasks = [_with_result(named, _task_scores_view(run, named)) for named in await self._iter_tasks(run)]
         record = (
             await self._results.retrieve(run.run_id, workspace=run.workspace) if run.result_state == "ready" else None
         )

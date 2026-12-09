@@ -652,30 +652,46 @@ def status_body(
     }
 
 
+def _scores(*, reward: float, format_ok: float, count: int) -> dict[str, Any]:
+    """The two Harbor scores."""
+    return {
+        "scores": [
+            {"name": REWARD, "count": count, "nan_count": 0, "mean": reward},
+            {"name": FORMAT_OK, "count": count, "nan_count": 0, "mean": format_ok},
+        ]
+    }
+
+
 def _record(job: str, *, reward: float, format_ok: float, count: int = 1) -> dict[str, Any]:
-    """A result record with the two Harbor scores."""
+    """The run's merged result record with the two Harbor scores."""
     return {
         "id": f"agent-eval-result-{job}",
         "name": job,
         "workspace": "ws",
         "job_id": job,
-        "scores": {
-            "scores": [
-                {"name": REWARD, "count": count, "nan_count": 0, "mean": reward},
-                {"name": FORMAT_OK, "count": count, "nan_count": 0, "mean": format_ok},
-            ]
-        },
+        "scores": _scores(reward=reward, format_ok=format_ok, count=count),
         "bundle_ref": f"ws/{job}",
         "created_at": STAMP,
         "updated_at": STAMP,
     }
 
 
+def _task_scores(job: str, *, reward: float, format_ok: float) -> dict[str, Any]:
+    """A succeeded task's scores, as ``runs results --json`` shows them from its task row: one trial."""
+    return {
+        "workspace": "ws",
+        "job_id": job,
+        "bundle_ref": f"ws/{job}",
+        "scores": _scores(reward=reward, format_ok=format_ok, count=1),
+        "summary": _summary(tasks=1, trials=1),
+    }
+
+
 def results_body(*, rewards: Mapping[str, float] = EXPECTED_REWARDS) -> dict[str, Any]:
-    """``runs results --json``: each task's record and the merged one."""
+    """``runs results --json``: each task's scores and the merged record."""
     status = status_body()
     tasks = [
-        {**task, "result": _record(task["task"]["job"], reward=rewards[name], format_ok=1.0)}
+        {**task, "result": _task_scores(task["task"]["job"], reward=rewards[name], format_ok=1.0)}
         for task, name in zip(status["tasks"], TASKS, strict=True)
     ]
     merged = _record(RUN, reward=sum(rewards.values()) / len(rewards), format_ok=1.0, count=len(rewards))
@@ -795,10 +811,18 @@ def test_parse_results_rejects_an_unknown_key_in_a_task() -> None:
 
 
 def test_parse_results_ignores_an_unknown_key_in_a_result_record() -> None:
-    """Pinned: the result record ignores extra keys, and no checker reads them. A change to that model shows here."""
+    """Pinned: the merged record ignores extra keys, and no checker reads them. A change to that model shows here."""
+    body = results_body()
+    body["result"]["surprise"] = 1
+    parse_results(body)
+
+
+def test_parse_results_rejects_an_unknown_key_in_a_task_s_scores() -> None:
+    """Pinned: a task's scores forbid extra keys, as the task row's ``TaskResultScores`` does."""
     body = results_body()
     body["tasks"][0]["result"]["surprise"] = 1
-    parse_results(body)
+    with pytest.raises(AssertionError, match=r"\[verifier\] `runs results --json` doesn't match TasksetRunResults"):
+        parse_results(body)
 
 
 @pytest.mark.parametrize("trial_id", [None, ""], ids=["missing", "empty"])
@@ -1021,9 +1045,7 @@ def _foreign_cancel() -> dict[str, Any]:
             "state": phase,
         }
 
-    survivor = task(1, "succeeded", None) | {
-        "result": _record(f"{RUN}-task-1", reward=1.0, format_ok=1.0) | {"summary": _summary(tasks=1, trials=1)}
-    }
+    survivor = task(1, "succeeded", None) | {"result": _task_scores(f"{RUN}-task-1", reward=1.0, format_ok=1.0)}
     return {
         "run": status_body()["run"],
         "tasks": [task(0, "failed", "job_cancelled"), survivor],

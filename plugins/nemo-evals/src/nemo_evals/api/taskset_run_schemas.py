@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Literal, Self
 
 from nemo_evals.api.fields import TasksetRef
+from nemo_evals.api.schemas import TaskResultScores
 from nemo_evals.harbor.remote.profile import SandboxSelection
 from nemo_evals.jobs.agent_spec import AgentEvalInputSpec, HarborRunnerTarget
 from nemo_evals.jobs.publication import PublicationOutcome
@@ -366,6 +367,14 @@ class TasksetRunTask(BaseModel):
             "as pending until the Job reports."
         ),
     )
+    bundle_ref: str | None = Field(default=None, description="The task's result bundle; set when it succeeds.")
+    result: TaskResultScores | None = Field(
+        default=None,
+        description=(
+            "The task's scores, as its Job reported them when the task succeeded; omitted before then, or when it "
+            "reported none."
+        ),
+    )
 
 
 class TasksetRunTaskDetail(TasksetRunTask):
@@ -400,6 +409,8 @@ def to_task(member: TasksetRunMemberEntity) -> TasksetRunTask:
         error=member.error,
         publication=member.publication,
         trial_counts=member.trial_counts,
+        bundle_ref=member.bundle_ref,
+        result=member.result,
     )
 
 

@@ -640,6 +640,8 @@ async def test_list_tasks_preserves_stored_task_details_and_page_metadata(
             "error": "saved diagnostic",
             "publication": None,
             "trial_counts": None,
+            "bundle_ref": None,
+            "result": None,
         }
     ]
     assert result.pagination.model_dump() == {

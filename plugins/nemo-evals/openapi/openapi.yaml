@@ -9609,6 +9609,31 @@ components:
         \ It may name a tag or a content\ndigest. Anything **persisted** as a published\
         \ snapshot must carry a resolved digest: tags move,\nand a stored tag fragment\
         \ would silently re-point published membership."
+    TaskResultScores:
+      properties:
+        scores:
+          allOf:
+          - $ref: '#/components/schemas/AggregatedMetricResult'
+          description: Aggregated metric scores of the task's trials.
+        summary:
+          allOf:
+          - $ref: '#/components/schemas/AgentEvalResultSummary'
+          description: The task's rollup, as its Job reported it in its status details.
+      additionalProperties: false
+      type: object
+      required:
+      - scores
+      - summary
+      title: TaskResultScores
+      description: 'A taskset task''s scores: the fields of its ``summary.json`` that
+        ``runs results`` shows.
+
+
+        Same ``scores`` and ``summary`` types and field names as :class:`AgentEvalResult`,
+        so readers treat both alike.
+
+        Aggregates and coverage counts only; the per-trial tables stay in the task''s
+        bundle similar to :class:`AgentEvalResultSummary`.'
     TaskSort:
       type: string
       enum:
@@ -10396,6 +10421,15 @@ components:
           - $ref: '#/components/schemas/TrialCounts'
           description: The task Job's trials counted by phase, as the controller last
             read them; every planned trial counts as pending until the Job reports.
+        bundle_ref:
+          title: Bundle Ref
+          description: The task's result bundle; set when it succeeds.
+          type: string
+        result:
+          allOf:
+          - $ref: '#/components/schemas/TaskResultScores'
+          description: The task's scores, as its Job reported them when the task succeeded;
+            omitted before then, or when it reported none.
       additionalProperties: false
       type: object
       required:
@@ -10454,6 +10488,15 @@ components:
           - $ref: '#/components/schemas/TrialCounts'
           description: The task Job's trials counted by phase, as the controller last
             read them; every planned trial counts as pending until the Job reports.
+        bundle_ref:
+          title: Bundle Ref
+          description: The task's result bundle; set when it succeeds.
+          type: string
+        result:
+          allOf:
+          - $ref: '#/components/schemas/TaskResultScores'
+          description: The task's scores, as its Job reported them when the task succeeded;
+            omitted before then, or when it reported none.
         trials:
           title: Trials
           description: Each of the task's trials, read from its Job on this request;
