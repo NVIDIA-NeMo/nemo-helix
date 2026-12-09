@@ -336,12 +336,12 @@ class StudioService(Service[StudioConfig]):
 <html lang="en">
   <head>
     <meta charset="utf-8">
-    <title>NeMo Studio assets were not found</title>
+    <title>NeMo Helix Studio assets were not found</title>
   </head>
   <body>
     <main>
-      <h1>NeMo Studio assets were not found</h1>
-      <p>The platform is running, but Studio cannot be served because the built web assets were not found.</p>
+      <h1>NeMo Helix Studio assets were not found</h1>
+      <p>NeMo Helix is running, but Studio cannot be served because the built web assets were not found.</p>
       <p>Requested path: <code>{escape(route)}</code></p>
       <p>Expected assets at: <code>{escape(str(static_path))}</code></p>
 {recovery_html}
