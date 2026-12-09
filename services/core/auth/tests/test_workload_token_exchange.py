@@ -2071,6 +2071,18 @@ def test_jwt_subject_token_decoder_requires_explicit_workload_subject_issuers(
         asyncio.run(exchange_service.decode_jwt_subject_token(exchange_config, subject_token))
 
 
+@pytest.mark.parametrize(
+    ("host", "port", "authority"),
+    [("fd00:10:96::1", "8443", "[fd00:10:96::1]"), ("[fd00:10:96::1]", "443", "[fd00:10:96::1]")],
+)
+def test_kubernetes_api_url_preserves_address_authority(
+    monkeypatch: pytest.MonkeyPatch, host: str, authority: str, port: str
+) -> None:
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", host)
+    monkeypatch.setenv("KUBERNETES_SERVICE_PORT", port)
+    assert exchange._kubernetes_api_url() == f"https://{authority}:{port}"
+
+
 KubernetesResponses = dict[str, tuple[int, dict[str, Any]]]
 
 

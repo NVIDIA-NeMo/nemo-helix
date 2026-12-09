@@ -4,8 +4,27 @@
 """Tests for RailsConfig and Model entity behavior."""
 
 import pytest
-from nhx.guardrails.entities.values._private import _UNSUPPORTED_MODEL_TASKS, Model, RailsConfig
+from nhx.guardrails.entities.values._private import (
+    _UNSUPPORTED_MODEL_TASKS,
+    JailbreakDetectionConfig,
+    Model,
+    RailsConfig,
+)
 from pydantic import ValidationError
+
+
+@pytest.mark.parametrize(
+    "host, authority",
+    [
+        ("nim.example.com", "nim.example.com"),
+        ("192.0.2.1", "192.0.2.1"),
+        ("2001:db8::1", "[2001:db8::1]"),
+        ("[2001:db8::1]", "[2001:db8::1]"),
+    ],
+)
+def test_deprecated_jailbreak_nim_host_preserves_url_authority(host: str, authority: str):
+    config = JailbreakDetectionConfig.model_validate({"nim_url": host, "nim_port": 9000})
+    assert config.nim_base_url == f"http://{authority}:9000/v1"
 
 
 def _expected_error(model_type: str) -> str:

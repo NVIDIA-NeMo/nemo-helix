@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import ipaddress
 import logging
 import posixpath
 import shlex
@@ -990,7 +991,15 @@ class OpenShellDeploymentBackend(DeploymentBackend):
         upstream = next((var.value for var in config.containers[0].env if var.name == "NHX_BASE_URL"), None)
         upstream = upstream or get_platform_config().base_url
         egress = self._executor_config.platform_egress
-        if not upstream or egress is None or urlsplit(upstream).hostname != egress.host:
+        host = urlsplit(upstream).hostname if upstream else None
+        expected = egress.host if egress else None
+        if host and expected and ":" in host and ":" in expected:
+            # URL parsers remove brackets, but the executor accepts either spelling.
+            if expected.startswith("[") and expected.endswith("]"):
+                expected = expected[1:-1]
+            host = str(ipaddress.IPv6Address(host))
+            expected = str(ipaddress.IPv6Address(expected))
+        if not upstream or not host or host != expected:
             raise ValueError("Platform proxy upstream must match the executor egress host.")
         return upstream
 
