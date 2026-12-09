@@ -674,6 +674,13 @@ class TestDecisionJudgeCascadeConfig:
                 "same labels and values",
             ),
             (
+                _safety(),
+                RubricScore(
+                    name="safety", rubric=[Rubric(label="safe", value=10**400), Rubric(label="unsafe", value=0)]
+                ),
+                "same labels and values",
+            ),
+            (
                 _quality(),
                 RubricScore(name="quality", rubric=[Rubric(label="poor", value=0), Rubric(label="good", value=2)]),
                 "must be a range score",

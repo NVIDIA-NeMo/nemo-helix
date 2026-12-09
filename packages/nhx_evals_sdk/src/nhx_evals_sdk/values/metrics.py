@@ -469,8 +469,9 @@ def _fallback_score_problem(
     if isinstance(question, DecisionChoiceQuestion):
         if not isinstance(score, RubricScore):
             return "must be a rubric score, because the question is a choice"
-        if {rubric.label: float(rubric.value) for rubric in score.rubric} != {
-            rubric.label: float(rubric.value) for rubric in question.criteria
+        # Compared as given: 1 equals 1.0, and a fallback value too large for a float must not raise here.
+        if {rubric.label: rubric.value for rubric in score.rubric} != {
+            rubric.label: rubric.value for rubric in question.criteria
         }:
             return "must have the same labels and values as the question's criteria"
         return None
