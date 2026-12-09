@@ -52,6 +52,29 @@ every backend offers: running commands, transferring files, and labelling sandbo
   read, because a backend may log commands.
 - **Episode sandboxes aren't supported yet.** An environment that asks for one fails at once with a
   clear reason.
+- **Serve in orchestrator mode only.** The host is served on the job's own loopback, which other jobs
+  can't reach, so `--mode host-urls` is refused.
+
+With OpenSandbox, the orchestrator calls the host directly, through the sandbox server's proxy. With
+`sandbox-backend`, the same calls go through the mailbox:
+
+```mermaid
+sequenceDiagram
+  participant O as Orchestrator (job)
+  participant S as Loopback shim (job)
+  participant M as Mailbox (job)
+  participant G as mailbox_guest.py (sandbox)
+  participant H as Gym host (sandbox)
+  O->>S: POST /rollouts/run
+  S->>M: request()
+  Note over M,G: One command, a "round", at a time. Each round carries every waiting request.
+  M->>G: exchange (backend exec): new requests, acknowledgements
+  G->>H: forward: HTTP on the sandbox's loopback
+  H-->>G: response, saved as files
+  G-->>M: a later round's output: finished responses (large bodies read back as files)
+  M-->>S: response
+  S-->>O: HTTP response
+```
 
 ```yaml
 host_provider: sandbox-backend

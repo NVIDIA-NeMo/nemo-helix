@@ -245,13 +245,29 @@ _PREFLIGHT_TIMEOUT_S = 20.0
 _OUTPUT_TAIL: collections.deque[str] = collections.deque(maxlen=_OUTPUT_TAIL_LINES)
 
 
+def secret_values(env: collections.abc.Mapping[str, str]) -> tuple[str, ...]:
+    """The values in ``env`` that output masking treats as secrets: those of credential-like names.
+
+    Shared with host providers that must mask the host's output themselves, so both use one rule.
+    """
+    return tuple(
+        sorted(
+            {
+                value
+                for name, value in env.items()
+                if _SECRET_ENV_NAME_RE.search(name) and len(value) >= _MIN_MASKED_SECRET_CHARS
+            }
+        )
+    )
+
+
 def _captured_output_secrets() -> tuple[str, ...]:
     """Values masked out of captured output.
 
     The policy key is read from the config as well as the environment: it is only an ``${oc.env:}``
     reference on a platform job, and a config that inlines it literally is masked by no env name.
     """
-    values = {value for name, value in os.environ.items() if _SECRET_ENV_NAME_RE.search(name)}
+    values = set(secret_values(os.environ))
     try:
         values.add(_resolved_policy_route(_load_global_config_dict())[1])
     except Exception:

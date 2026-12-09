@@ -26,7 +26,7 @@ from typing import Any
 
 import pytest
 from nhx_sandbox.backends.local import LocalProcessBackend
-from nhx_sandbox.core.backend import ExecRequest, ExecResult, SandboxRef
+from nhx_sandbox.core.backend import ExecRequest, ExecResult, SandboxRef, SandboxSpec, WorkloadNeeds
 from nhx_sandbox.core.errors import UnsupportedOperation
 from nhx_sandbox.egress import EgressPolicy
 from sandboxed_gym.config import JOB_ID_METADATA_KEY
@@ -41,7 +41,7 @@ from sandboxed_gym.host.models import (
 )
 from sandboxed_gym.host.provider import get_host_provider
 from sandboxed_gym.host.sandbox_backend import NO_EPISODES_BROKER_URL, SandboxBackendGymHostProvider
-from sandboxed_gym.runtime.gym_host_runtime import ROLLOUT_DEADLINE_ENV_KEY
+from sandboxed_gym.runtime.gym_host_runtime import JOB_ENV_ENV_KEY, ROLLOUT_DEADLINE_ENV_KEY, encode_job_env
 
 FAKE_HOST = Path(__file__).parent / "fixtures" / "fake_gym_host.py"
 SECRET = "not-a-real-key-7f3a"
@@ -54,6 +54,12 @@ class RecordingBackend(LocalProcessBackend):
         super().__init__(base_dir=base_dir)
         self.requests: list[ExecRequest] = []
         self.closed = 0
+        self.needs: list[WorkloadNeeds] = []
+
+    async def check(self, spec: SandboxSpec, needs: WorkloadNeeds = WorkloadNeeds()) -> list[str]:
+        """Record what the provider said it needs, then check."""
+        self.needs.append(needs)
+        return await super().check(spec, needs)
 
     async def exec(self, ref: SandboxRef, request: ExecRequest) -> ExecResult:
         """Record the command, then run it."""
@@ -345,3 +351,45 @@ def test_is_registered_by_name() -> None:
     provider = get_host_provider("sandbox-backend", {"backend": "some-backend", "platform_egress": True})
 
     assert isinstance(provider, SandboxBackendGymHostProvider)
+
+
+async def test_a_host_that_exits_reports_its_output_with_the_jobs_secrets_masked(
+    tmp_path: Path, backend: RecordingBackend, state_dir: Path
+) -> None:
+    """The fake host prints its secret as it crashes; the tail leaves the sandbox, the secret mustn't."""
+    provider = _provider(tmp_path)
+    spec = _spec(tmp_path)
+    spec = spec.model_copy(update={"bootstrap_env": {**spec.bootstrap_env, "FAKE_HOST_MODE": "crash"}})
+
+    async with _running_host(provider, spec) as handle:
+        with pytest.raises(GymHostBootstrapFailed) as failed:
+            await provider.wait_ready(handle, timeout_s=60)
+
+    assert "bootstrap exploded with key ***" in str(failed.value)
+    assert SECRET not in str(failed.value)
+
+
+def test_masks_the_jobs_secrets_including_those_in_its_encoded_variables() -> None:
+    job_env = {"USER_API_KEY": "user-key-0123456789", "USER_REGION": "us-west-2-region"}
+    env = {
+        "FAKE_SECRET": SECRET,
+        "NHX_BROKER_TOKEN": "short",  # Too short to be a credential, as the runtime decides.
+        "HOME": "/workspace/nhx-gym-host/home",
+        JOB_ENV_ENV_KEY: encode_job_env(job_env),
+    }
+
+    masked = sandbox_backend._masked_values(env)
+
+    assert set(masked) == {SECRET, "user-key-0123456789", env[JOB_ENV_ENV_KEY]}
+
+
+async def test_the_preflight_asks_about_the_longest_command(tmp_path: Path, backend: RecordingBackend) -> None:
+    """A backend refuses a command timeout past its ceiling, so it has to hear of the longest before create."""
+    provider = _provider(tmp_path)
+
+    async with _running_host(provider, _spec(tmp_path)):
+        pass
+
+    # The provider's preflight comes first; the local backend's create checks again with the spec alone.
+    # The launch command's timeout, which is longer than a round's at the provider's 2 s wait.
+    assert backend.needs[0].longest_command_s == sandbox_backend._START_TIMEOUT_S

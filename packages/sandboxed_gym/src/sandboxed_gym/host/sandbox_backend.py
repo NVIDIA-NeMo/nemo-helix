@@ -25,7 +25,8 @@ is why it works on a managed service that offers no more than that:
   the orchestrator sees as a server on the job's loopback.
 - **No volumes.** The job's staged environment and dataset are copied in at create, from the job's storage
   under ``root_dir``. Nothing is read back: results come back in the rollout responses.
-- **One command at a time is enough.** The mailbox never runs two commands at once.
+- **Works with one command at a time.** A managed service may run only one command per sandbox at once, so
+  the mailbox never runs two: each round carries every waiting request in, and every finished response out.
 - **No per-sandbox egress needed.** With ``platform_egress``, the host uses the platform's network rules.
 
 Not supported yet:
@@ -81,6 +82,7 @@ from sandboxed_gym.host.models import (
     render_host_error,
 )
 from sandboxed_gym.quantity import quantity_bytes
+from sandboxed_gym.runtime.gym_host_runtime import JOB_ENV_ENV_KEY, decode_job_env, secret_values
 from sandboxed_gym.wire import BROKER_TOKEN_ENV, BROKER_URL_ENV
 
 LOGGER = logging.getLogger(__name__)
@@ -216,7 +218,9 @@ class SandboxBackendGymHostProvider:
         sandbox_spec = self._sandbox_spec(spec)
 
         # Ask first, so an unsupported host fails before anything is created or billed.
-        needs = WorkloadNeeds(lifetime_s=float(spec.ttl_s)) if spec.ttl_s else WorkloadNeeds()
+        needs = WorkloadNeeds(
+            lifetime_s=float(spec.ttl_s) if spec.ttl_s else None, longest_command_s=self._longest_command_s
+        )
         if reasons := await backend.check(sandbox_spec, needs):
             raise UnsupportedOperation(
                 f"the Gym host can't run on the {self._backend_name} backend: {'; '.join(reasons)}"
@@ -327,14 +331,16 @@ class SandboxBackendGymHostProvider:
         The environment holds the job's secrets, such as the model API key, and a backend may log a command's
         arguments. So it's uploaded as a file only the sandbox's user can read, and the helper's ``start``
         reads it, deletes it, and starts the host with it. ``start`` returns as soon as the host is running;
-        the host keeps running after the command ends.
+        the host keeps running after the command ends. The file also names the secret values, which the helper
+        masks out of the host's output before returning any of it (see ``_masked_values``).
 
         Raises:
             GymHostBootstrapFailed: ``start`` failed, such as when the image has no usable Python.
         """
         env_file = f"{self._state_dir}/host-env.json"
         env = _host_env(spec, self._state_dir)
-        await backend.write_file(ref, env_file, json.dumps(env).encode(), mode=0o600)
+        payload = {"env": env, "mask": _masked_values(env)}
+        await backend.write_file(ref, env_file, json.dumps(payload).encode(), mode=0o600)
 
         # mailbox_guest.py start STATE ENV_FILE WORKDIR PORT -- <the host's command>
         command = shlex.join(
@@ -536,6 +542,15 @@ class SandboxBackendGymHostProvider:
             await backend.aclose()
 
     @property
+    def _longest_command_s(self) -> float:
+        """The longest timeout any command this provider runs asks for: the launch, a mailbox round, or the stop.
+
+        A backend refuses a command whose timeout is past its ceiling, even one that would finish quickly, so
+        the preflight checks this before anything is created.
+        """
+        return max(_START_TIMEOUT_S, self._mailbox_wait_s + _ROUND_OVERHEAD_S, _STOP_TIMEOUT_S)
+
+    @property
     def _transit_s(self) -> float:
         """The most the mailbox adds to a request and its response, which callers add to their timeouts.
 
@@ -576,6 +591,21 @@ def _host_env(spec: GymHostSpec, state_dir: str) -> dict[str, str]:
         "HOME": f"{state_dir}/home",
         "TMPDIR": f"{state_dir}/tmp",
     }
+
+
+def _masked_values(env: Mapping[str, str]) -> list[str]:
+    """The values the helper masks out of the host's output before it leaves the sandbox.
+
+    The host's raw output may print a secret, such as in a traceback or a config dump, and its tail goes into
+    command output and error messages. The runtime masks only its own copy of the output, so the helper masks
+    this one with the same rule. That includes the job's own variables, which travel encoded in one variable,
+    and that variable's encoded value too when it carries any secret.
+    """
+    job_env = decode_job_env(env[JOB_ENV_ENV_KEY]) if JOB_ENV_ENV_KEY in env else {}
+    masked = [*secret_values(env), *secret_values(job_env)]
+    if secret_values(job_env):
+        masked.append(env[JOB_ENV_ENV_KEY])
+    return masked
 
 
 def _health(response: MailboxResponse) -> tuple[str | None, dict[str, Any]]:
