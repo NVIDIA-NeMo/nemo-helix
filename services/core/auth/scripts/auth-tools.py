@@ -9,12 +9,17 @@ This tool helps ensure that all endpoints defined in the OpenAPI specification
 have corresponding entries in the static authorization configuration.
 """
 
+import json
 import sys
+import tarfile
 from datetime import datetime
+from io import StringIO
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
 import typer
+from nhx.core.auth.app.roles import BUNDLED_WORKSPACE_ROLES
+from nhx.core.auth.config import WorkspaceRoleConfig
 from rich.console import Console
 from rich.table import Table
 from ruamel.yaml import YAML
@@ -31,6 +36,11 @@ console = Console()
 # OPA treats this as "all permissions" for roles such as ServiceSystem; it is not a registry key
 # and does not appear on endpoints as a literal permission string.
 WILDCARD_PERMISSION = "*"
+
+STATIC_AUTHZ_PATH = Path("services/core/auth/src/nhx/core/auth/assets/static-authz.yaml")
+HELM_VALUES_PATH = Path("k8s/helm/values.yaml")
+HELM_ROLES_BEGIN = "# BEGIN GENERATED WORKSPACE ROLES\n"
+HELM_ROLES_END = "# END GENERATED WORKSPACE ROLES\n"
 
 HTTP_METHODS = frozenset({"get", "post", "put", "delete", "patch", "head", "options"})
 
@@ -455,6 +465,56 @@ def infer_scopes(path: str, method: str) -> List[str]:
     return [f"platform:{scope_type}"]
 
 
+def _render_helm_roles(roles: dict[str, Any]) -> str:
+    definitions = {
+        name: WorkspaceRoleConfig.model_validate(roles[name]).model_dump(exclude_unset=True)
+        for name in sorted(BUNDLED_WORKSPACE_ROLES)
+    }
+    renderer = YAML()
+    renderer.indent(mapping=2, sequence=4, offset=2)
+    output = StringIO()
+    renderer.dump({"platformConfig": {"auth": {"roles": definitions}}}, output)
+    return output.getvalue()
+
+
+def _with_helm_role_reference(values: str, roles: dict[str, Any]) -> str:
+    before, begin, remainder = values.partition(HELM_ROLES_BEGIN)
+    _, end, after = remainder.partition(HELM_ROLES_END)
+    if not begin or not end:
+        raise ValueError(f"Missing workspace role reference markers in {HELM_VALUES_PATH}")
+    rendered = "".join(f"# {line}\n" for line in _render_helm_roles(roles).splitlines())
+    return before + begin + rendered + end + after
+
+
+@app.command("generate-helm-roles")
+def generate_helm_roles(
+    bundle_path: Path | None = typer.Option(
+        None, "--bundle", exists=True, dir_okay=False, help="Print Helm overrides from a downloaded Auth bundle."
+    ),
+) -> None:
+    """Generate the Helm reference for Viewer, Editor, and Admin."""
+    if bundle_path is not None:
+        try:
+            with tarfile.open(bundle_path, "r:gz") as archive:
+                data_file = archive.extractfile("data.json")
+                if data_file is None:
+                    raise ValueError("data.json must be a file")
+                definitions = json.load(data_file)["authz"]["roles"]
+            sys.stdout.write(_render_helm_roles(definitions))
+        except (KeyError, ValueError, tarfile.TarError) as error:
+            raise typer.BadParameter(f"Could not read workspace roles from Auth bundle: {error}") from error
+        return
+
+    project_root = get_project_root()
+    definitions = load_yaml(project_root / STATIC_AUTHZ_PATH)["authz"]["roles"]
+    values_path = project_root / HELM_VALUES_PATH
+    actual = values_path.read_text(encoding="utf-8")
+    expected = _with_helm_role_reference(actual, definitions)
+    if actual != expected:
+        values_path.write_text(expected, encoding="utf-8")
+    console.print(f"Workspace role reference is up to date in {HELM_VALUES_PATH}")
+
+
 @app.command()
 def check(
     openapi_path: Path = typer.Option(
@@ -464,7 +524,7 @@ def check(
         None, "--auth", "-a", help="Path to static authorization configuration file (relative to project root)"
     ),
 ):
-    """Check if all OpenAPI endpoints have corresponding auth entries."""
+    """Check endpoint authorization, permissions, and generated role references."""
     # Use default paths if not provided
     project_root = get_project_root()
     if openapi_path is None:
@@ -472,21 +532,7 @@ def check(
     else:
         openapi_path = project_root / openapi_path
 
-    if auth_path is None:
-        auth_path = (
-            project_root
-            / "services"
-            / "core"
-            / "auth"
-            / "src"
-            / "nhx"
-            / "core"
-            / "auth"
-            / "assets"
-            / "static-authz.yaml"
-        )
-    else:
-        auth_path = project_root / auth_path
+    auth_path = project_root / (auth_path or STATIC_AUTHZ_PATH)
 
     console.print("[bold]Checking authentication configuration...[/bold]")
 
@@ -674,6 +720,24 @@ def check(
 
         console.print(table)
         console.print("\n[yellow]Tip: Add these permissions to the permissions section in static-authz.yaml.[/yellow]")
+
+    if auth_path == project_root / STATIC_AUTHZ_PATH:
+        try:
+            values = (project_root / HELM_VALUES_PATH).read_text(encoding="utf-8")
+            expected_values = _with_helm_role_reference(values, auth_config["authz"]["roles"])
+        except (OSError, KeyError, ValueError) as error:
+            has_issues = True
+            console.print(f"[red]Could not check Helm workspace role reference: {error}[/red]")
+        else:
+            if values != expected_values:
+                has_issues = True
+                console.print(f"[red]Workspace role reference in {HELM_VALUES_PATH} is out of date.[/red]")
+                console.print(
+                    "[yellow]Run [cyan]uv run python services/core/auth/scripts/auth-tools.py "
+                    "generate-helm-roles[/cyan] to refresh it.[/yellow]"
+                )
+            else:
+                console.print("[green]✓ Helm workspace role reference is up to date![/green]")
 
     # Check if permissions reference doc is up to date
     docs_path = project_root / "docs" / "auth" / "authorization" / "permissions-reference.mdx"

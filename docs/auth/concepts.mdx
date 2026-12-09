@@ -84,7 +84,7 @@ flowchart BT
     Admin --> HelixAdmin
 ```
 
-Custom roles can be defined at deployment time with arbitrary permission sets — they do not need to follow this hierarchy. For the complete permission matrix, see [Roles & Permissions](/documentation/access-control/authorization/roles-and-permissions).
+Deployment configuration can add workspace roles or replace the core definition of a bundled workspace role by name. Existing role bindings still refer to the same names. See [Workspace roles](/documentation/access-control/deployment/configuration#workspace-roles) and the [bundled permission matrix](/documentation/access-control/authorization/roles-and-permissions).
 
 ### Predefined Roles
 
