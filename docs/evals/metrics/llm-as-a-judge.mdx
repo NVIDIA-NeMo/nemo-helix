@@ -746,6 +746,8 @@ The fallback must define one score for each question, with the same name, so tha
 
 A cascade adds one output, `escalated`, which is true for rows the LLM judge scored. Its mean in the aggregate scores is the escalation rate. `<name>.confidence` is always the decision model's confidence, including on escalated rows, and the diagnostics of an escalated row keep the decision model's original verdicts. A row whose decision request fails does not escalate.
 
+`ignore_request_failure=True` on the decision judge also covers the fallback: if the fallback request fails on an escalated row, the row's scores are `NaN` and `escalated` stays true. The fallback's first escalated row also probes its endpoint for structured output support; those probe calls are not recorded as that row's requests.
+
 Choose the threshold on labeled rows from your own workload: a higher threshold escalates more rows, which costs more and follows the LLM judge more closely.
 
 ---

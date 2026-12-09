@@ -370,7 +370,13 @@ class LLMJudgeMetric(HooksBase, LLMJudge):
         if self._has_unresolved_structured_output_hook():
             async with self._require_preflight_lock():
                 if self._has_unresolved_structured_output_hook():
-                    await self.preflight()
+                    # The probes are setup, not this row's scoring, so they stay out of its request
+                    # log and the token usage counted from it.
+                    token = inference.requests_log_var.set([])
+                    try:
+                        await self.preflight()
+                    finally:
+                        inference.requests_log_var.reset(token)
 
         item = input.row.data
         sample = input.candidate

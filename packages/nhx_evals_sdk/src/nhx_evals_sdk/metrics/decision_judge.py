@@ -285,7 +285,16 @@ class DecisionJudgeMetric(DecisionJudge):
         fallback_diagnostics: list[MetricDiagnostic] = []
         fallback_outputs: dict[str, Any] | None = None
         if self.fallback is not None and self._should_escalate(verdicts):
-            fallback_result = await self.fallback.compute_scores(input)
+            try:
+                fallback_result = await self.fallback.compute_scores(input)
+            except ResilienceCancelledError:
+                raise
+            except Exception as error:
+                if not self.ignore_request_failure:
+                    raise
+                # The row did escalate, and the decision model's verdict was not trusted, so it has no score.
+                _logger.warning("Fallback judge failed on an escalated row, marking as NaN: %s", str(error))
+                fallback_result = MetricResult(outputs=[])
             fallback_outputs = {output.name: output.value for output in fallback_result.outputs}
             # The decision model's own verdicts stay on record, since the fallback's replace them below.
             details["decision"] = {

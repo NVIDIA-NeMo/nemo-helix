@@ -530,6 +530,7 @@ class DecisionJudge(MetricBase):
     ignore_request_failure: bool = Field(
         default=False,
         description="If True, a failed request or an invalid answer is ignored and the row is marked as NaN. "
+        "This covers the decision model and, on an escalated row, the fallback judge. "
         "If False (default), it raises an exception.",
     )
 

@@ -128,6 +128,20 @@ def _builtin_metric_cases() -> Sequence[tuple[str, Metric]]:
             ),
         ),
         (
+            "decision_judge_cascade",
+            DecisionJudgeMetric(
+                model=Model(url="https://decide.example.test/v1", name="decision-model"),
+                state_template="Answer: {{item.output}}",
+                questions=[DecisionNoulQuestion(name="grounded", instructions="Is the answer grounded?")],
+                confidence_threshold=0.9,
+                fallback=LLMJudgeMetric(
+                    model=judge_model,
+                    scores=[RangeScore(name="grounded", minimum=0, maximum=1)],
+                    prompt_template="Judge: {{item.expected}} -> {{item.output}}",
+                ),
+            ),
+        ),
+        (
             "remote",
             RemoteMetric(
                 url="https://remote.example.test",
@@ -212,6 +226,32 @@ def test_inline_packager_rejects_custom_metric() -> None:
 def test_inline_bundle_supported_classifies_metrics() -> None:
     assert inline_bundle_supported(ExactMatchMetric(reference="{{item.expected}}"))
     assert not inline_bundle_supported(cast(Metric, _CustomMetric()))
+
+
+def test_inline_captures_the_secrets_of_both_judges_in_a_cascade() -> None:
+    metric = DecisionJudgeMetric(
+        model=Model(
+            url="https://decide.example.test/v1", name="decision-model", api_key_secret=SecretRef(root="decide-secret")
+        ),
+        state_template="Answer: {{item.output}}",
+        questions=[DecisionNoulQuestion(name="grounded", instructions="Is the answer grounded?")],
+        confidence_threshold=0.9,
+        fallback=LLMJudgeMetric(
+            model=Model(
+                url="https://judge.example.test/v1", name="judge-model", api_key_secret=SecretRef(root="judge-secret")
+            ),
+            scores=[RangeScore(name="grounded", minimum=0, maximum=1)],
+        ),
+    )
+
+    bundle = bundle_metric(metric, InlineMetricBundlePackager())
+    restored = MetricBundle.model_validate_json(bundle.model_dump_json())
+
+    assert restored.secrets == {
+        "decide_secret": SecretRef(root="decide-secret"),
+        "judge_secret": SecretRef(root="judge-secret"),
+    }
+    assert isinstance(unbundle_metric(restored), DecisionJudgeMetric)
 
 
 def test_inline_captures_metric_secrets() -> None:

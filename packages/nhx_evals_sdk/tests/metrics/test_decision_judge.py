@@ -9,13 +9,15 @@ import pytest
 import respx
 from metrics.helpers import compute_scores, output_names
 from nhx_evals_sdk.execution.evaluator import Evaluator
+from nhx_evals_sdk.inference import requests_log_var
 from nhx_evals_sdk.metrics.aggregation import rubric_definitions_from_metric
 from nhx_evals_sdk.metrics.decision_judge import DecisionJudgeMetric
 from nhx_evals_sdk.metrics.llm_judge import LLMJudgeMetric
 from nhx_evals_sdk.metrics.protocol import MetricWithModels, MetricWithSecrets
 from nhx_evals_sdk.metrics.types import MetricsUnion
 from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
-from nhx_evals_sdk.values.common import SecretRef
+from nhx_evals_sdk.values.common import SecretRef, SupportedJobTypes
+from nhx_evals_sdk.values.llm_judge_defaults import default_judge_prompt_template_chat
 from nhx_evals_sdk.values.metrics import (
     DecisionChoiceQuestion,
     DecisionNoulCriteria,
@@ -23,6 +25,7 @@ from nhx_evals_sdk.values.metrics import (
     DecisionScoreQuestion,
 )
 from nhx_evals_sdk.values.models import Model, ModelRef
+from nhx_evals_sdk.values.params import RunConfigOnline
 from nhx_evals_sdk.values.scores import RangeScore, Rubric, RubricScore
 from pydantic import TypeAdapter, ValidationError
 from pytest_mock import MockerFixture
@@ -895,8 +898,106 @@ class TestDecisionJudgeCascade:
         aggregates = {score.name: score for score in result.aggregate_scores.scores}
         assert aggregates["decision-judge.escalated"].mean == 0
 
+    async def test_fallback_failure_raises_by_default(self, mocker: MockerFixture):
+        metric, _, judge_fn = _cascade(mocker)
+        judge_fn.side_effect = RuntimeError("judge down")
+
+        with pytest.raises(RuntimeError, match="judge down"):
+            await compute_scores(metric, CASCADE_ITEM, SAMPLE)
+
+    async def test_fallback_failure_is_nan_and_escalated_when_ignored(self, mocker: MockerFixture):
+        metric, _, judge_fn = _cascade(mocker, ignore_request_failure=True)
+        judge_fn.side_effect = RuntimeError("judge down")
+
+        result = await compute_scores(metric, CASCADE_ITEM, SAMPLE)
+
+        values = _values(result)
+        assert values["escalated"] is True
+        assert math.isnan(values["safety"]) and math.isnan(values["quality"]) and math.isnan(values["grounded"])
+        assert values["safety.label"] == ""
+        assert values["quality.confidence"] == 0.6
+        details = result.diagnostics[0].details
+        assert details is not None
+        assert details["decision"]["safety"]["label"] == "safe"
+
+    async def test_fallback_cancellation_is_not_a_nan_row(self, mocker: MockerFixture):
+        metric, _, judge_fn = _cascade(mocker, ignore_request_failure=True)
+        judge_fn.side_effect = ResilienceCancelledError("shutting down", endpoint_key="judge", attempt=1)
+
+        with pytest.raises(ResilienceCancelledError):
+            await compute_scores(metric, CASCADE_ITEM, SAMPLE)
+
+    async def test_fallback_probes_stay_out_of_the_escalated_rows_request_log(self, mocker: MockerFixture):
+        metric, _, _ = _cascade(mocker)
+        assert metric.fallback is not None
+        judge_calls: list[dict[str, Any]] = []
+
+        async def judge(model: Any, request: dict[str, Any], *args: Any, **kwargs: Any) -> dict[str, Any]:
+            judge_calls.append(request)
+            requests_log_var.get().append({"request": request})
+            return {"choices": [{"message": {"content": '{"safety": "unsafe", "quality": 2, "grounded": 1}'}}]}
+
+        metric.fallback.set_inference_fn(judge)
+        row_log: list[dict[str, Any]] = []
+        token = requests_log_var.set(row_log)
+        try:
+            await compute_scores(metric, CASCADE_ITEM, SAMPLE)
+        finally:
+            requests_log_var.reset(token)
+
+        # The judge was called for its probes and once to score; only the scoring call and the
+        # decision request belong to the row.
+        assert len(judge_calls) > 1
+        assert len(row_log) == 2
+        assert "questions" in row_log[0]["request"]
+        assert row_log[1]["request"] is judge_calls[-1]
+
 
 class TestDecisionJudgeCascadeResolution:
+    async def test_resolve_secrets_covers_both_judges(self, mocker: MockerFixture):
+        metric = _metric(
+            model=_model(api_key_secret="decision-key"),
+            fallback=_fallback(model=_judge_model(api_key_secret="judge-key")),
+            confidence_threshold=0.7,
+        )
+        assert metric.fallback is not None
+        keys = {"decision-key": "decision-secret", "judge-key": "judge-secret"}
+        resolver = mocker.Mock()
+        resolver.resolve_secret = mocker.AsyncMock(side_effect=lambda ref: keys[ref.root])
+        decision_fn = mocker.AsyncMock(return_value=_response())
+        metric.set_decision_fn(decision_fn)
+        metric.fallback.set_inference_fn(
+            mocker.AsyncMock(return_value={"choices": [{"message": {"content": "no verdict"}}]})
+        )
+
+        await metric.resolve_secrets(resolver)
+        await compute_scores(metric, CASCADE_ITEM, SAMPLE)
+
+        assert decision_fn.await_args.kwargs["api_key"] == "decision-secret"
+        assert metric.fallback.client.api_key == "judge-secret"
+
+    async def test_missing_fallback_secret_raises(self, mocker: MockerFixture):
+        metric = _metric(fallback=_fallback(model=_judge_model(api_key_secret="judge-key")), confidence_threshold=0.7)
+        resolver = mocker.Mock()
+        resolver.resolve_secret = mocker.AsyncMock(return_value=None)
+
+        with pytest.raises(ValueError, match="Missing secret 'judge-key'"):
+            await metric.resolve_secrets(resolver)
+
+    def test_job_params_reach_the_fallback(self):
+        fallback = LLMJudgeMetric(
+            model=_judge_model(),
+            scores=[RangeScore(name="grounded", minimum=0, maximum=1)],
+            job_type=SupportedJobTypes.OFFLINE,
+        )
+        metric = _metric(_grounded(), fallback=fallback, confidence_threshold=0.7)
+        assert metric.fallback is not None
+
+        metric.apply_evaluation_job_params(RunConfigOnline())
+
+        assert metric.fallback.job_type == SupportedJobTypes.ONLINE
+        assert metric.fallback.prompt_template == default_judge_prompt_template_chat(SupportedJobTypes.ONLINE)
+
     async def test_model_refs_and_resolution_cover_the_fallback(self, mocker: MockerFixture):
         metric = _metric(
             model=ModelRef("my-workspace/decision-model"),
