@@ -33,9 +33,15 @@ const isRecentEntry = (value: unknown): value is RecentEntry => {
   );
 };
 
-/** Newest first, one entry per id, capped at {@link MAX_RECENTS}. */
+/**
+ * Newest first, one entry per id or path, capped at {@link MAX_RECENTS}. Matching paths too stops
+ * a picked search result and the visit to its page from showing as two rows.
+ */
 export const pushRecent = (recents: readonly RecentEntry[], entry: RecentEntry): RecentEntry[] =>
-  [entry, ...recents.filter((r) => r.id !== entry.id)].slice(0, MAX_RECENTS);
+  [
+    entry,
+    ...recents.filter((r) => r.id !== entry.id && (!entry.path || r.path !== entry.path)),
+  ].slice(0, MAX_RECENTS);
 
 /** Recent palette picks and visited pages, kept per workspace in localStorage. */
 export const useRecents = (workspace: string | undefined) => {
