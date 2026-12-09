@@ -551,6 +551,92 @@ jobs:
           junit-report: report-kubernetes-builder-e2e.xml
           services-log-dir: ${{ runner.temp }}/e2e-services-logs
 
+  kind-ip-family-e2e:
+    name: Kind real platform (${{ matrix.lane }})
+    needs: [eligibility, build-api-images, build-task-images]
+    if: needs.build-api-images.outputs.publish_images == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: ipv6
+            family: ipv6
+          - lane: ipv4
+            family: ipv4
+          - lane: dual
+            family: dual
+          - lane: ipv6-internal-gua
+            family: ipv6
+            pod-subnet: 2001:db8:10:244::/56
+            service-subnet: 2001:db8:10:96::/112
+            extra-values: -f e2e/k8s/values/ip-family-internal-gua.yaml
+    permissions:
+      contents: read
+      packages: read
+    env:
+      KIND_CLUSTER_NAME: gha-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.lane }}
+      KIND_IP_FAMILY: ${{ matrix.family }}
+      KUBE_CONTEXT: kind-gha-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.lane }}
+      NAMESPACE: nemo-helix
+      NHX_E2E_REGISTRY: ${{ needs.build-api-images.outputs.image_registry }}
+      NHX_E2E_TAG: ${{ needs.build-api-images.outputs.image_tag }}
+      IP_FAMILY_EVIDENCE_DIR: ip-family-evidence
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Isolate family kubeconfig
+        shell: bash
+        run: echo "KUBECONFIG=${RUNNER_TEMP}/ip-family-kubeconfig" >> "$GITHUB_ENV"
+
+      - name: Setup family-aware Calico cluster with real platform
+        uses: ./.github/actions/setup-kind-cluster
+        with:
+          kind-cluster-name: ${{ env.KIND_CLUSTER_NAME }}
+          kind-ip-family: ${{ matrix.family }}
+          kind-pod-subnet: ${{ matrix.pod-subnet || '' }}
+          kind-service-subnet: ${{ matrix.service-subnet || '' }}
+          image-registry: ${{ env.NHX_E2E_REGISTRY }}
+          image-tag: ${{ env.NHX_E2E_TAG }}
+          kind-image-pull-token: ${{ github.token }}
+          kind-image-pull-user: ${{ github.actor }}
+          kind-enable-gateway: "false"
+          kind-enable-network-policies: "true"
+          wait-for-api: "false"
+          helm-extra-args: >-
+            -f e2e/k8s/values/network-policies.yaml
+            -f e2e/k8s/values/ip-family-${{ matrix.family }}.yaml
+            -f e2e/k8s/values/ip-family-probe.yaml
+            ${{ matrix.extra-values || '' }}
+            --set platformConfig.jobs.executor_defaults.kubernetes_job.default_task_image=${{ env.NHX_E2E_REGISTRY }}/nhx-tasks:${{ env.NHX_E2E_TAG }}
+            --set platformConfig.jobs.executor_defaults.kubernetes_job.launcher_image=${{ env.NHX_E2E_REGISTRY }}/nhx-api:${{ env.NHX_E2E_TAG }}
+
+      - name: Verify real API, job, Envoy and isolated egress
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ip-family-evidence
+          bash .github/scripts/verify-ip-family-platform.sh 2>&1 | tee ip-family-evidence/gates.log
+
+      - name: Collect diagnostics without deleting the cluster
+        if: always()
+        shell: bash
+        run: bash e2e/k8s/scripts/collect_k8s_logs.sh
+
+      - name: Upload family evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ip-family-${{ matrix.lane }}
+          retention-days: 7
+          path: |
+            ip-family-evidence/
+            k8s-logs/
+
   kind-network-policy-smoke:
     name: Kind NetworkPolicy smoke
     needs: [eligibility, build-api-images, build-task-images]
@@ -901,6 +987,7 @@ jobs:
       - kind-customizer-auth-e2e
       - kind-builder-e2e
       - kind-network-policy-smoke
+      - kind-ip-family-e2e
       - python-auth-idp-e2e-test
       - python-e2e-test
       - python-e2e-image-test
