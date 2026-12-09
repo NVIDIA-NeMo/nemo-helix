@@ -38,7 +38,7 @@ from nhx_evals_sdk.values.llm_judge_defaults import (
 from nhx_evals_sdk.values.models import Model, ModelRef, ReasoningParams
 from nhx_evals_sdk.values.params import InferenceParams
 from nhx_evals_sdk.values.protocol import MetricTypeName
-from nhx_evals_sdk.values.scores import RemoteScore, Rubric, Score
+from nhx_evals_sdk.values.scores import RangeScore, RemoteScore, Rubric, RubricScore, Score
 
 # =============================================================================
 # Prompt Template Constants and Helpers
@@ -441,12 +441,36 @@ DecisionQuestion = Annotated[
 ]
 
 
+def _fallback_score_problem(
+    question: DecisionChoiceQuestion | DecisionScoreQuestion | DecisionNoulQuestion,
+    score: RubricScore | RangeScore,
+) -> str | None:
+    """Say why an LLM judge score cannot replace a question's score, or None when it can."""
+    if isinstance(question, DecisionChoiceQuestion):
+        if not isinstance(score, RubricScore):
+            return "must be a rubric score, because the question is a choice"
+        if {rubric.label: float(rubric.value) for rubric in score.rubric} != {
+            rubric.label: float(rubric.value) for rubric in question.criteria
+        }:
+            return "must have the same labels and values as the question's criteria"
+        return None
+    if not isinstance(score, RangeScore):
+        return f"must be a range score, because the question is a {question.type}"
+    minimum, maximum = question.value_range() if isinstance(question, DecisionScoreQuestion) else (0.0, 1.0)
+    if (float(score.minimum), float(score.maximum)) != (minimum, maximum):
+        return f"must range from {minimum:g} to {maximum:g}, like the question"
+    return None
+
+
 class DecisionJudge(MetricBase):
     """Decision-model judge configuration.
 
     A decision model answers typed questions about a state with label probabilities and a confidence
     instead of text. The judge calls `POST {model.url}/systemone`, the System One API, with every
     question for a row in one request.
+
+    With `fallback` and `confidence_threshold` set, the judge is a cascade: the decision model scores
+    every row, and rows it is unsure about are scored again by an LLM judge.
     """
 
     type: Literal[MetricType.DECISION_JUDGE] = MetricType.DECISION_JUDGE
@@ -474,6 +498,41 @@ class DecisionJudge(MetricBase):
         "If False (default), it raises an exception.",
     )
 
+    fallback: LLMJudge | None = Field(
+        default=None,
+        description="An LLM judge that re-scores rows the decision model is unsure about. It must define one "
+        "score per question, with the same name: a rubric score with the same labels and values for a choice "
+        "question, a range score over the same range for a score question, and a range score from 0 to 1 for "
+        "a noul question. Set together with `confidence_threshold`.",
+    )
+    confidence_threshold: float | None = Field(
+        default=None,
+        gt=0,
+        le=1,
+        description="A row escalates to `fallback` when the decision model's confidence in any of its answers "
+        "is below this value. The fallback's scores then replace every score on the row.",
+    )
+
+    @model_validator(mode="after")
+    def valid_fallback(self) -> Self:
+        """Require a fallback whose scores can stand in for the questions' scores."""
+        if (self.fallback is None) != (self.confidence_threshold is None):
+            raise ValueError("fallback and confidence_threshold must be set together")
+        if self.fallback is None:
+            return self
+        scores = {score.name: score for score in self.fallback.scores}
+        names = {question.name for question in self.questions}
+        if set(scores) != names:
+            raise ValueError(
+                f"fallback scores must match the question names exactly: questions {sorted(names)}, "
+                f"fallback scores {sorted(scores)}"
+            )
+        for question in self.questions:
+            problem = _fallback_score_problem(question, scores[question.name])
+            if problem:
+                raise ValueError(f"fallback score '{question.name}' {problem}")
+        return self
+
     @model_validator(mode="after")
     def valid_question_names(self) -> Self:
         """Require distinct question names that do not collide with the metric's own outputs."""
@@ -485,8 +544,15 @@ class DecisionJudge(MetricBase):
         return self
 
     def input_schema(self) -> InputSchema:
-        return _input_schema_from_templates(
+        schema = _input_schema_from_templates(
             [self.state_template, *(question.instructions for question in self.questions)]
+        )
+        if self.fallback is None:
+            return schema
+        return InputSchema(
+            schema=merge_metric_required_schemas(
+                [("decision", schema.schema_), ("fallback", self.fallback.input_schema().schema_)]
+            )
         )
 
 

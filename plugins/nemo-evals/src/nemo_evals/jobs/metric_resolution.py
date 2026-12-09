@@ -367,6 +367,24 @@ def _gateway_models(metric: MetricWithModels) -> dict[str, Model]:
     }
 
 
+def _with_nested_metrics(metrics: Sequence[Metric]) -> list[Metric]:
+    """The metrics, each followed by the model-backed metrics it holds in its own fields.
+
+    A metric can carry another one, as a decision judge carries its fallback LLM judge. The nested
+    metric calls its own model, so it is bound to the proxy like a top-level metric.
+    """
+    expanded: list[Metric] = []
+    for metric in metrics:
+        expanded.append(metric)
+        if not isinstance(metric, BaseModel):
+            continue
+        for field in type(metric).model_fields:
+            nested = getattr(metric, field, None)
+            if isinstance(nested, BaseModel) and isinstance(nested, MetricWithModels) and isinstance(nested, Metric):
+                expanded.append(nested)
+    return expanded
+
+
 def _rebind_models(metric: MetricWithModels, models: dict[str, Model]) -> None:
     """Replace the metric's model fields, through ``resolve_models`` so it rebuilds what it derived from them.
 
@@ -443,7 +461,7 @@ def gateway_models_via_proxy[TargetT: Model | AgentBase](
     """
     bound = [
         (metric, models)
-        for metric in metrics
+        for metric in _with_nested_metrics(metrics)
         if isinstance(metric, MetricWithModels) and (models := _gateway_models(metric))
     ]
     platform_target = target if target is not None and _calls_platform_unkeyed(target) else None

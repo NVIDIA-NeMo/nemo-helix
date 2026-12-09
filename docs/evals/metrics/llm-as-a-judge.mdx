@@ -701,6 +701,53 @@ Each row's diagnostics carry the full probabilities, the token usage, and the mo
 
 A failed request or an answer the metric cannot use (a missing answer, an unknown label, or probabilities that do not sum to 1) raises an error. Set `ignore_request_failure=True` to mark the row as `NaN` instead.
 
+### Escalate Unsure Rows to an LLM Judge
+
+A decision model is weakest on the rows it is least confident about. Set `fallback` and `confidence_threshold` to run a cascade: the decision model scores every row, and a row escalates to the LLM judge when the confidence in any of its answers is below the threshold. The LLM judge's scores then replace every score on that row.
+
+```python
+from nhx_evals_sdk import DecisionJudgeMetric, LLMJudgeMetric, Model, RubricScore
+from nhx_evals_sdk.values import DecisionChoiceQuestion, Rubric
+
+verdicts = [
+    Rubric(label="correct", value=1, description="The answer matches the reference"),
+    Rubric(label="incorrect", value=0, description="The answer contradicts or misses the reference"),
+]
+
+metric = DecisionJudgeMetric(
+    model=Model(url="<decision-model-url>/v1", name="<decision-model-name>"),
+    state_template="Question: {{item.question}}\nReference: {{item.reference}}\nAnswer: {{item.answer}}",
+    questions=[
+        DecisionChoiceQuestion(
+            name="correctness",
+            instructions="Is the answer correct, given the reference?",
+            criteria=verdicts,
+        ),
+    ],
+    confidence_threshold=0.9,
+    fallback=LLMJudgeMetric(
+        model=Model(url="<judge-nim-url>/v1", name="<judge-model-name>"),
+        scores=[RubricScore(name="correctness", rubric=verdicts)],
+        prompt_template=(
+            "Question: {{item.question}}\nReference: {{item.reference}}\nAnswer: {{item.answer}}\n"
+            "Is the answer correct?"
+        ),
+    ),
+)
+```
+
+The fallback must define one score for each question, with the same name, so that either judge can produce the row's scores:
+
+| Question type | Fallback score |
+|---------------|----------------|
+| `choice` | A `RubricScore` with the same labels and values |
+| `score` | A `RangeScore` over the same range: `0` to `len(levels) - 1`, or `minimum` to `maximum` |
+| `noul` | A `RangeScore` from 0 to 1 |
+
+A cascade adds one output, `escalated`, which is true for rows the LLM judge scored. Its mean in the aggregate scores is the escalation rate. `<name>.confidence` is always the decision model's confidence, including on escalated rows, and the diagnostics of an escalated row keep the decision model's original verdicts. A row whose decision request fails does not escalate.
+
+Choose the threshold on labeled rows from your own workload: a higher threshold escalates more rows, which costs more and follows the LLM judge more closely.
+
 ---
 
 <a id="eval-flows-llm-as-a-judge-limitations"></a>

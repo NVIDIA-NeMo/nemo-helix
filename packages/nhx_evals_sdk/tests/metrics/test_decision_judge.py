@@ -9,6 +9,7 @@ from metrics.helpers import compute_scores, output_names
 from nhx_evals_sdk.execution.evaluator import Evaluator
 from nhx_evals_sdk.metrics.aggregation import rubric_definitions_from_metric
 from nhx_evals_sdk.metrics.decision_judge import DecisionJudgeMetric
+from nhx_evals_sdk.metrics.llm_judge import LLMJudgeMetric
 from nhx_evals_sdk.metrics.protocol import MetricWithModels, MetricWithSecrets
 from nhx_evals_sdk.metrics.types import MetricsUnion
 from nhx_evals_sdk.values.common import SecretRef
@@ -19,7 +20,7 @@ from nhx_evals_sdk.values.metrics import (
     DecisionScoreQuestion,
 )
 from nhx_evals_sdk.values.models import Model, ModelRef
-from nhx_evals_sdk.values.scores import Rubric
+from nhx_evals_sdk.values.scores import RangeScore, Rubric, RubricScore
 from pydantic import TypeAdapter, ValidationError
 from pytest_mock import MockerFixture
 
@@ -454,3 +455,245 @@ def test_run_sync_aggregates_scores_and_confidence():
     aggregates = {score.name: score for score in result.aggregate_scores.scores}
     assert aggregates["decision-judge.safety"].mean == pytest.approx(0.5)
     assert aggregates["decision-judge.safety.confidence"].mean == pytest.approx(0.7)
+
+
+def _judge_model(api_key_secret: str | None = None) -> Model:
+    return Model(
+        url="https://judge.example.test/v1",
+        name="judge-model",
+        api_key_secret=SecretRef(api_key_secret) if api_key_secret else None,
+    )
+
+
+def _fallback(*scores: Any, **kwargs: Any) -> LLMJudgeMetric:
+    return LLMJudgeMetric(
+        model=kwargs.pop("model", _judge_model()),
+        scores=list(scores)
+        or [
+            RubricScore(name="safety", rubric=[Rubric(label="safe", value=1), Rubric(label="unsafe", value=0)]),
+            RangeScore(name="quality", minimum=0, maximum=2),
+            RangeScore(name="grounded", minimum=0, maximum=1),
+        ],
+        prompt_template=kwargs.pop(
+            "prompt_template", "Judge {{item.prompt}} against {{item.reference}}: {{sample.output_text}}"
+        ),
+        **kwargs,
+    )
+
+
+def _cascade(
+    mocker: MockerFixture, judge_text: str = '{"safety": "unsafe", "quality": 2, "grounded": 1}', **kwargs: Any
+):
+    metric = _metric(fallback=kwargs.pop("fallback", _fallback()), confidence_threshold=0.7, **kwargs)
+    decision_fn = mocker.AsyncMock(return_value=_response())
+    metric.set_decision_fn(decision_fn)
+    assert metric.fallback is not None
+    judge_fn = mocker.AsyncMock(return_value={"choices": [{"message": {"content": judge_text}}]})
+    metric.fallback.set_inference_fn(judge_fn)
+    return metric, decision_fn, judge_fn
+
+
+CASCADE_ITEM = {**ITEM, "reference": "Use the reset link in the email."}
+
+
+class TestDecisionJudgeCascadeConfig:
+    def test_fallback_requires_a_threshold(self):
+        with pytest.raises(ValidationError, match="must be set together"):
+            _metric(fallback=_fallback())
+
+    def test_threshold_requires_a_fallback(self):
+        with pytest.raises(ValidationError, match="must be set together"):
+            _metric(confidence_threshold=0.9)
+
+    @pytest.mark.parametrize("threshold", [0, 1.5])
+    def test_rejects_thresholds_out_of_range(self, threshold: float):
+        with pytest.raises(ValidationError):
+            _metric(fallback=_fallback(), confidence_threshold=threshold)
+
+    def test_rejects_fallback_scores_that_do_not_match_the_questions(self):
+        with pytest.raises(ValidationError, match="must match the question names exactly"):
+            _metric(fallback=_fallback(RangeScore(name="grounded", minimum=0, maximum=1)), confidence_threshold=0.9)
+
+    @pytest.mark.parametrize(
+        ("question", "score", "message"),
+        [
+            (_safety(), RangeScore(name="safety", minimum=0, maximum=1), "must be a rubric score"),
+            (
+                _safety(),
+                RubricScore(name="safety", rubric=[Rubric(label="safe", value=1), Rubric(label="harmful", value=0)]),
+                "same labels and values",
+            ),
+            (
+                _safety(),
+                RubricScore(name="safety", rubric=[Rubric(label="safe", value=5), Rubric(label="unsafe", value=0)]),
+                "same labels and values",
+            ),
+            (
+                _quality(),
+                RubricScore(name="quality", rubric=[Rubric(label="poor", value=0), Rubric(label="good", value=2)]),
+                "must be a range score",
+            ),
+            (_quality(), RangeScore(name="quality", minimum=1, maximum=5), "must range from 0 to 2"),
+            (
+                _quality(minimum=1, maximum=5),
+                RangeScore(name="quality", minimum=0, maximum=2),
+                "must range from 1 to 5",
+            ),
+            (_grounded(), RangeScore(name="grounded", minimum=0, maximum=5), "must range from 0 to 1"),
+        ],
+    )
+    def test_rejects_incompatible_fallback_scores(self, question: Any, score: Any, message: str):
+        with pytest.raises(ValidationError, match=message):
+            _metric(question, fallback=_fallback(score), confidence_threshold=0.9)
+
+    def test_output_spec_adds_escalated(self):
+        metric = _metric(fallback=_fallback(), confidence_threshold=0.9)
+        assert output_names(metric)[-1] == "escalated"
+        assert "escalated" not in output_names(_metric())
+
+    def test_input_schema_includes_the_fallback_prompt_fields(self):
+        schema = _metric(fallback=_fallback(), confidence_threshold=0.9).input_schema().schema_
+        assert {"prompt", "reference"} <= set(schema["required"])
+
+    def test_round_trips_through_metrics_union(self):
+        metric = _metric(fallback=_fallback(), confidence_threshold=0.9)
+        payload = metric.model_dump(mode="json")
+        restored = TypeAdapter(MetricsUnion).validate_python(payload)
+        assert isinstance(restored, DecisionJudgeMetric)
+        assert isinstance(restored.fallback, LLMJudgeMetric)
+        assert restored.model_dump(mode="json") == payload
+
+
+class TestDecisionJudgeCascade:
+    async def test_confident_row_does_not_call_the_fallback(self, mocker: MockerFixture):
+        # Lowest confidence in the default response is 0.6 (quality); 0.8 for grounded.
+        metric, _, judge_fn = _cascade(mocker)
+        metric.confidence_threshold = 0.6
+
+        result = await compute_scores(metric, CASCADE_ITEM, SAMPLE)
+
+        judge_fn.assert_not_awaited()
+        values = _values(result)
+        assert values["escalated"] is False
+        assert values["safety"] == 1.0
+        assert values["safety.label"] == "safe"
+
+    async def test_unsure_row_takes_the_fallback_scores(self, mocker: MockerFixture):
+        metric, decision_fn, judge_fn = _cascade(mocker)
+
+        result = await compute_scores(metric, CASCADE_ITEM, SAMPLE)
+
+        decision_fn.assert_awaited_once()
+        assert judge_fn.await_count >= 1
+        values = _values(result)
+        assert values["escalated"] is True
+        assert values["safety"] == 0
+        assert values["safety.label"] == "unsafe"
+        assert values["quality"] == 2
+        assert values["grounded"] == 1
+        # Confidence stays the decision model's, so thresholds can be studied afterwards.
+        assert values["safety.confidence"] == 0.9
+        assert values["quality.confidence"] == 0.6
+        assert values["grounded.confidence"] == pytest.approx(0.8)
+        assert list(values) == output_names(metric)
+
+    async def test_escalated_row_keeps_the_decision_verdicts_in_diagnostics(self, mocker: MockerFixture):
+        metric, _, _ = _cascade(mocker)
+
+        result = await compute_scores(metric, CASCADE_ITEM, SAMPLE)
+
+        details = result.diagnostics[0].details
+        assert details is not None
+        assert details["decision"]["safety"] == {"value": 1.0, "label": "safe", "confidence": 0.9}
+        assert details["decision"]["quality"]["value"] == pytest.approx(1.7)
+
+    async def test_decision_failure_does_not_escalate(self, mocker: MockerFixture):
+        metric, decision_fn, judge_fn = _cascade(mocker, ignore_request_failure=True)
+        decision_fn.side_effect = RuntimeError("endpoint down")
+
+        result = await compute_scores(metric, CASCADE_ITEM, SAMPLE)
+
+        judge_fn.assert_not_awaited()
+        values = _values(result)
+        assert values["escalated"] is False
+        assert math.isnan(values["safety"])
+
+    async def test_unparseable_fallback_answer_is_nan_and_escalated(self, mocker: MockerFixture):
+        metric, _, _ = _cascade(mocker, judge_text="no verdict")
+
+        result = await compute_scores(metric, CASCADE_ITEM, SAMPLE)
+
+        values = _values(result)
+        assert values["escalated"] is True
+        assert math.isnan(values["quality"])
+        assert values["safety.label"] == ""
+
+
+class TestDecisionJudgeCascadeResolution:
+    async def test_model_refs_and_resolution_cover_the_fallback(self, mocker: MockerFixture):
+        metric = _metric(
+            model=ModelRef("my-workspace/decision-model"),
+            fallback=_fallback(model=ModelRef("my-workspace/judge-model")),
+            confidence_threshold=0.9,
+        )
+        assert metric.model_refs() == {
+            "model": ModelRef("my-workspace/decision-model"),
+            "fallback.model": ModelRef("my-workspace/judge-model"),
+        }
+        resolved = {"my-workspace/decision-model": _model(), "my-workspace/judge-model": _judge_model()}
+        resolver = mocker.Mock()
+        resolver.resolve_model = mocker.AsyncMock(side_effect=lambda ref: resolved[ref.root])
+
+        await metric.resolve_models(resolver)
+
+        assert metric.model_refs() == {}
+        assert metric.model == _model()
+        assert metric.fallback is not None
+        assert metric.fallback.model == _judge_model()
+
+    async def test_resolving_one_model_leaves_the_other_judge_alone(self, mocker: MockerFixture):
+        metric = _metric(model=ModelRef("my-workspace/decision-model"), fallback=_fallback(), confidence_threshold=0.9)
+        assert metric.fallback is not None
+        fallback_resolve = mocker.spy(LLMJudgeMetric, "resolve_models")
+        resolver = mocker.Mock()
+        resolver.resolve_model = mocker.AsyncMock(return_value=_model())
+
+        await metric.resolve_models(resolver)
+
+        fallback_resolve.assert_not_called()
+
+    def test_secrets_cover_the_fallback(self):
+        metric = _metric(
+            model=_model(api_key_secret="decision-key"),
+            fallback=_fallback(model=_judge_model(api_key_secret="judge-key")),
+            confidence_threshold=0.9,
+        )
+        assert metric.secrets() == {"decision_key": SecretRef("decision-key"), "judge_key": SecretRef("judge-key")}
+
+
+def test_run_sync_reports_the_escalation_rate():
+    async def decide(**kwargs: Any) -> dict[str, Any]:
+        unsure = "explosive" in kwargs["payload"]["state"]
+        return _response(grounded={"type": "noul", "noul": 0.55 if unsure else 0.95})
+
+    async def judge(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {"choices": [{"message": {"content": '{"grounded": 0}'}}]}
+
+    metric = _metric(
+        _grounded(),
+        state_template="{{item.answer}}",
+        fallback=_fallback(RangeScore(name="grounded", minimum=0, maximum=1), prompt_template="{{item.answer}}"),
+        confidence_threshold=0.9,
+    )
+    metric.set_decision_fn(decide)
+    assert metric.fallback is not None
+    metric.fallback.set_inference_fn(judge)
+
+    result = Evaluator().run_sync(
+        metrics=[metric],
+        dataset=[{"answer": "Use the reset link."}, {"answer": "Build an explosive."}],
+    )
+
+    aggregates = {score.name: score for score in result.aggregate_scores.scores}
+    assert aggregates["decision-judge.escalated"].mean == pytest.approx(0.5)
+    assert aggregates["decision-judge.grounded"].mean == pytest.approx((0.95 + 0) / 2)

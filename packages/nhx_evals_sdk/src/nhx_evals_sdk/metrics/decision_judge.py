@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from nhx_evals_sdk.inference import requests_log_var
+from nhx_evals_sdk.metrics.llm_judge import LLMJudgeMetric
 from nhx_evals_sdk.metrics.protocol import (
     MetricDiagnostic,
     MetricInput,
@@ -27,14 +28,16 @@ from nhx_evals_sdk.metrics.template_rendering import (
 from nhx_evals_sdk.resolver_protocols import ModelResolver, SecretResolver
 from nhx_evals_sdk.values.common import SecretRef
 from nhx_evals_sdk.values.metrics import (
+    DECISION_JUDGE_ESCALATED_OUTPUT,
     DecisionChoiceQuestion,
     DecisionJudge,
     DecisionNoulQuestion,
     DecisionScoreQuestion,
 )
 from nhx_evals_sdk.values.models import Model, ModelRef
+from nhx_evals_sdk.values.params import RunConfig
 from nhx_evals_sdk.values.scores import RubricScore
-from pydantic import PrivateAttr, SecretStr
+from pydantic import Field, PrivateAttr, SecretStr
 
 __all__ = ["DecisionFn", "DecisionJudgeMetric"]
 
@@ -64,6 +67,10 @@ class _Verdict:
 
 class DecisionJudgeMetric(DecisionJudge):
     """Runtime metric that scores rows with a decision model over the System One API."""
+
+    fallback: LLMJudgeMetric | None = Field(
+        default=None, description="An LLM judge that re-scores rows the decision model is unsure about."
+    )
 
     _api_key: SecretStr | None = PrivateAttr(default=None)
     _decision_fn: DecisionFn | None = PrivateAttr(default=None)
@@ -96,24 +103,47 @@ class DecisionJudgeMetric(DecisionJudge):
         )
 
     def model_refs(self) -> dict[str, ModelRef]:
-        """Return decision model references present on this metric."""
-        return collect_model_refs(self)
+        """Return model references present on this metric and on its fallback judge."""
+        refs = collect_model_refs(self)
+        if self.fallback is not None:
+            refs.update({f"fallback.{field}": ref for field, ref in self.fallback.model_refs().items()})
+        return refs
 
     async def resolve_models(self, model_resolver: ModelResolver) -> None:
-        """Resolve the decision model reference before the metric is used for evaluation."""
-        await resolve_model_refs(self, model_resolver)
-        self._api_key = None
+        """Resolve the decision model and fallback judge references before the metric is used.
+
+        Each side is touched only when it holds a reference: resolving resets a judge's client and
+        resolved key, and a caller rebinding one model must not disturb the other.
+        """
+        if collect_model_refs(self):
+            await resolve_model_refs(self, model_resolver)
+            self._api_key = None
+        if self.fallback is not None and self.fallback.model_refs():
+            await self.fallback.resolve_models(model_resolver)
 
     def secrets(self) -> dict[str, SecretRef]:
-        """Return secret env mappings required by this metric."""
-        if isinstance(self.model, ModelRef):
-            return {}
-        if self.model.api_key_secret and self.model.api_key_env:
-            return {self.model.api_key_env: self.model.api_key_secret}
-        return {}
+        """Return secret env mappings required by this metric and by its fallback judge."""
+        secrets: dict[str, SecretRef] = {}
+        if isinstance(self.model, Model) and self.model.api_key_secret and self.model.api_key_env:
+            secrets[self.model.api_key_env] = self.model.api_key_secret
+        if self.fallback is not None:
+            secrets.update(self.fallback.secrets())
+        return secrets
+
+    def apply_evaluation_job_params(self, params: RunConfig) -> None:
+        """Pass the job's execution params on to the fallback judge."""
+        if self.fallback is not None:
+            self.fallback.apply_evaluation_job_params(params)
+
+    async def preflight(self) -> None:
+        """Run the fallback judge's one-time setup before rows are scored in parallel."""
+        if self.fallback is not None:
+            await self.fallback.preflight()
 
     async def resolve_secrets(self, secret_resolver: SecretResolver) -> None:
-        """Resolve the API key secret if configured. Must be called before using the metric."""
+        """Resolve the API key secrets if configured. Must be called before using the metric."""
+        if self.fallback is not None:
+            await self.fallback.resolve_secrets(secret_resolver)
         model = self._require_model()
         if model.api_key_secret:
             api_key = await secret_resolver.resolve_secret(model.api_key_secret)
@@ -143,6 +173,13 @@ class DecisionJudgeMetric(DecisionJudge):
                     description=f"Confidence of the decision model in its answer for {question.name}",
                 )
             )
+        if self.fallback is not None:
+            specs.append(
+                MetricOutputSpec.boolean(
+                    DECISION_JUDGE_ESCALATED_OUTPUT,
+                    description="Whether the fallback judge scored this row. Its mean is the escalation rate.",
+                )
+            )
         return specs
 
     def _nan_result(self) -> MetricResult:
@@ -150,7 +187,16 @@ class DecisionJudgeMetric(DecisionJudge):
         for question in self.questions:
             label = "" if isinstance(question, DecisionChoiceQuestion) else None
             outputs.extend(_question_outputs(question, float("nan"), float("nan"), label))
+        if self.fallback is not None:
+            # A failed row was not judged by the fallback either: a failure never escalates.
+            outputs.append(MetricOutput(name=DECISION_JUDGE_ESCALATED_OUTPUT, value=False))
         return MetricResult(outputs=outputs)
+
+    def _should_escalate(self, verdicts: Mapping[str, _Verdict]) -> bool:
+        """Whether the decision model is unsure enough about any answer to hand the row to the fallback."""
+        if self.fallback is None or self.confidence_threshold is None:
+            return False
+        return min(verdict.confidence for verdict in verdicts.values()) < self.confidence_threshold
 
     def _handle_failure(self, error: Exception, message: str) -> MetricResult:
         if self.ignore_request_failure:
@@ -205,18 +251,36 @@ class DecisionJudgeMetric(DecisionJudge):
         except ValueError as error:
             return self._handle_failure(error, "Decision judge returned an invalid answer, marking as NaN")
 
-        outputs: list[MetricOutput] = []
-        for question in self.questions:
-            verdict = verdicts[question.name]
-            outputs.extend(_question_outputs(question, verdict.value, verdict.confidence, verdict.label))
-        details = {
+        details: dict[str, Any] = {
             "model": response.get("model"),
             "usage": response.get("usage"),
             "probabilities": {name: verdict.probabilities for name, verdict in verdicts.items()},
         }
+        fallback_diagnostics: list[MetricDiagnostic] = []
+        fallback_outputs: dict[str, Any] | None = None
+        if self.fallback is not None and self._should_escalate(verdicts):
+            fallback_result = await self.fallback.compute_scores(input)
+            fallback_outputs = {output.name: output.value for output in fallback_result.outputs}
+            # The decision model's own verdicts stay on record, since the fallback's replace them below.
+            details["decision"] = {
+                name: {"value": verdict.value, "label": verdict.label, "confidence": verdict.confidence}
+                for name, verdict in verdicts.items()
+            }
+            fallback_diagnostics = fallback_result.diagnostics
+
+        outputs: list[MetricOutput] = []
+        for question in self.questions:
+            verdict = verdicts[question.name]
+            value, label = verdict.value, verdict.label
+            if fallback_outputs is not None:
+                value = fallback_outputs.get(question.name, float("nan"))
+                label = fallback_outputs.get(f"{question.name}.label")
+            outputs.extend(_question_outputs(question, value, verdict.confidence, label))
+        if self.fallback is not None:
+            outputs.append(MetricOutput(name=DECISION_JUDGE_ESCALATED_OUTPUT, value=fallback_outputs is not None))
         return MetricResult(
             outputs=outputs,
-            diagnostics=[MetricDiagnostic(message="Decision model answers", details=details)],
+            diagnostics=[MetricDiagnostic(message="Decision model answers", details=details), *fallback_diagnostics],
         )
 
 
