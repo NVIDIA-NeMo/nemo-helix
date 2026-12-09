@@ -28,16 +28,13 @@ whose creates take ``--create-seconds`` each, on the controller's own schedule (
 
 - ``--freshness``: a run being started beside one that is already running. It reports, per cycle, how long after
   each member write the snapshot that counts it was stored, how long after a task Job changed status a client
-  polling the evals route once a second saw it, the delay a failed snapshot write adds, and when the
-  run-controller route turns stale once the controller stops.
+  polling the evals route once a second saw it, and the delay a failed snapshot write adds.
 - ``--load``: ``--load-runs`` runs of ``--members`` tasks each under steady work, where every cycle some task Jobs
   finish, the rest change status and the freed slots are refilled. It reports each cycle's duration, member lists
   and snapshot writes, and the snapshot's lag for runs that were and weren't being given slots.
 
-Every run is created in a new workspace, so nothing here touches another workspace's records. One record is
-platform-wide: ``--freshness`` writes the controller's cycle record while it runs, although its controller reads
-only its own workspace, and puts it back as it found it at the end. ``--load`` writes none. Use a platform nobody
-else is reading.
+Every run is created in a new workspace, so nothing here touches another workspace's records. The platform's
+one cycle record is never written: the controller here reads only its own workspace.
 """
 
 import argparse
@@ -76,7 +73,6 @@ from nemo_helix_plugin.client.errors import ConflictError
 from nemo_helix_plugin.client_provider import get_async_nemo_client, get_forwarding_headers
 from nemo_helix_plugin.entities import EntityClientProtocol
 from nemo_helix_plugin.entities.client import AsyncEntitiesClient
-from nemo_helix_plugin.entity_client import NemoEntityConflictError, NemoEntityNotFoundError
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.jobs.schemas import FileStorageType, HelixJobResultResponse, HelixJobStatus
 from nemo_helix_plugin.jobs.types import CreateHelixJobRequest, HelixJobResponse
@@ -87,14 +83,6 @@ RUN_CONTROLLER = "evals-taskset-runs"
 ADMIN = "service:platform"
 RUN_PAGE = 100
 """Runs on the page every poll here asks for; a seed larger than a page would never be listed whole."""
-CYCLE_RECORD_FIELDS = (
-    "cycle_started_at",
-    "cycle_finished_at",
-    "interval_seconds",
-    "behind",
-    "more_behind_since",
-)
-"""What a controller writes to the platform's cycle record, and so what putting one back restores."""
 #: Runs whose members the removed read path listed at once (``MAX_CONCURRENT_PROGRESS_READS``).
 BEFORE_CONCURRENT_RUNS = 10
 SEED_CONCURRENCY = 32
@@ -560,14 +548,11 @@ def controller_over(
     plans: dict[str, TasksetRunPlan],
     jobs: SlowJobs,
     config: RunControllerConfig,
-    *,
-    records_cycles: bool,
 ) -> TasksetRunReconciler:
     """The real reconciler over ``store``, seeing only ``workspace``'s runs, their plans in hand and ``jobs`` as Jobs.
 
     It reads one workspace, so the platform's cycle record, which speaks for every open run on the platform, is
-    not its to write: with ``records_cycles`` off it writes none. ``measure_freshness`` turns it on to show the
-    status route going stale, and puts the record back afterwards (``cycle_record_restored``).
+    not its to write: it writes none.
     """
 
     @asynccontextmanager
@@ -586,109 +571,8 @@ def controller_over(
 
     store.load_plan = load_plan  # ty: ignore[invalid-assignment]
     store.list_open_runs = open_runs  # ty: ignore[invalid-assignment]
-    if not records_cycles:
-        store.record_cycle = no_record  # ty: ignore[invalid-assignment]
+    store.record_cycle = no_record  # ty: ignore[invalid-assignment]
     return TasksetRunReconciler(store, jobs_for, config)
-
-
-class AnotherControllerError(RuntimeError):
-    """Another controller writes the platform's cycle record: this platform is not the measurement's alone."""
-
-
-def ownership_lost(store: TasksetRunStore) -> bool:
-    """Whether ``store``, inside ``cycle_record_restored``, has seen another writer of the cycle record."""
-    return bool(getattr(store.record_cycle, "taken", False))
-
-
-@asynccontextmanager
-async def cycle_record_restored(store: TasksetRunStore) -> AsyncGenerator[TasksetRunStore]:
-    """Undo what ``store`` wrote to the platform's cycle record inside the block: put it back, or remove it.
-
-    Yields ``store``: only writes made through that very object are seen, so the measurement's controller must
-    be built over it.
-
-    Left in place, a record written by a controller that read one workspace would say the platform's controller
-    had just finished a cycle over every open run. Only this store's own writes are undone. When it wrote
-    nothing, or someone else has written the record at any time since the block was entered (a controller
-    started on the platform meanwhile), the record is theirs and is left as it is: every write this store makes
-    with or without a known version, is checked against the record as it last left it, a write that loses to another
-    marks the record theirs for good, and the undo is a versioned write of the very version this store last
-    wrote, by the record's ID, which gives way to any write that gets there first. Where there was no record,
-    this store's first write can only create one, and fails on a record that appeared meanwhile. Once another
-    writer is seen, this store writes nothing more to the record. A record already gone at the undo is left at
-    that, so an error raised inside the block is the one that is reported.
-    """
-    before = await store.find_controller()
-    record_cycle = store.record_cycle
-    last: TasksetRunControllerEntity | None = None
-    theirs = False  # someone else wrote the record between entry and this store's first write: nothing to undo
-
-    def version(record: TasksetRunControllerEntity | None) -> tuple[str, int] | None:
-        return (record.id, record.db_version) if record is not None else None
-
-    async def recorded(known: TasksetRunControllerEntity | None, **cycle: Any) -> TasksetRunControllerEntity:
-        nonlocal last, theirs
-        # Every write must land on the record as this store last left it (as found, before its first write),
-        # whether the caller passed the version it knows or left it to be read: a controller reads the record
-        # itself and passes on whatever it found. Written over anything newer, this write would make that
-        # writer's record look like this store's own, and the undo would then remove it.
-        if known is None and not theirs:
-            known = await store.find_controller()
-        if theirs or version(known) != version(last if last is not None else before):
-            # Another writer owns the record: this store writes nothing more to it, and undoes nothing.
-            theirs, last = True, None
-            recorded.taken = True  # ty: ignore[unresolved-attribute]
-            raise NemoEntityConflictError("another controller writes the cycle record; the measurement leaves it alone")
-        absent, find_controller = known is None, store.find_controller
-
-        async def nothing_there() -> None:
-            return None
-
-        try:
-            if absent:
-                # No record was there, so this write may only create one. ``record_cycle`` reads again before
-                # it writes and would update a record that appeared in between: it is told there is none, so
-                # it creates, and the create fails on a record that is there after all.
-                store.find_controller = nothing_there  # ty: ignore[invalid-assignment]
-            last = await record_cycle(known, **cycle)
-        except NemoEntityConflictError:
-            theirs, last = True, None  # someone wrote between two of this store's writes
-            recorded.taken = True  # ty: ignore[unresolved-attribute]
-            raise
-        finally:
-            store.find_controller = find_controller  # ty: ignore[invalid-assignment]
-        return last
-
-    store.record_cycle = recorded  # ty: ignore[invalid-assignment]
-    failed = False
-    try:
-        yield store
-    except BaseException:
-        failed = True
-        raise
-    finally:
-        store.record_cycle = record_cycle  # ty: ignore[invalid-assignment]
-        try:
-            current = await store.find_controller() if last is not None else None
-        except Exception as exc:
-            if not failed:
-                raise  # the measurement worked and its record is still there: that must not pass for success
-            # The block's own error is the one to report.
-            print(f"  !! the cycle record could not be read to undo the measurement's writes: {exc}")
-            current = None
-        if last is not None and current is not None and (current.id, current.db_version) == (last.id, last.db_version):
-            try:
-                if before is not None:
-                    found = {name: getattr(before, name) for name in CYCLE_RECORD_FIELDS}
-                    await cast(Any, store.entity_client).update(current.model_copy(update=found))
-                else:
-                    # By its ID as well as its version: a record deleted and created again under the same name
-                    # is not the one this store wrote.
-                    await cast(Any, store.entity_client).delete_by_id(
-                        TasksetRunControllerEntity, current.id, expected_db_version=current.db_version
-                    )
-            except (NemoEntityConflictError, NemoEntityNotFoundError):
-                pass  # someone wrote or removed it between the read and the undo: not this store's any more
 
 
 def _span(seconds: Sequence[float]) -> str:
@@ -703,17 +587,14 @@ async def measure_freshness(base_url: str, tasks: int, create_seconds: float, co
         f"\n== Freshness: a {tasks}-task run starting beside a 5-task run, interval {config.interval_seconds:.0f} s, "
         f"{config.max_creates_per_cycle} creates per cycle at {create_seconds:.0f} s each (workspace {workspace}) =="
     )
-    async with (
-        service_client(base_url) as client,
-        httpx.AsyncClient(timeout=30) as http,
-        cycle_record_restored(run_store(client)) as store,  # the controller below records its cycles through it
-    ):
+    async with service_client(base_url) as client, httpx.AsyncClient(timeout=30) as http:
+        store = run_store(client)
         steady = await store.entity_client.create(new_run(workspace))  # older: its 5 tasks start first
         run = await store.entity_client.create(new_run(workspace))
         plans = harbor_plans(helpers, [run], tasks) | harbor_plans(helpers, [steady], 5)
         jobs = SlowJobs(workspace, create_seconds)
         recorder = Recorder(store)
-        reconciler = controller_over(store, workspace, plans, jobs, config, records_cycles=True)
+        reconciler = controller_over(store, workspace, plans, jobs, config)
 
         seen: dict[str, float] = {}  # a snapshot's JSON -> when a one-second poller of the route first saw it
         polling = True
@@ -733,7 +614,6 @@ async def measure_freshness(base_url: str, tasks: int, create_seconds: float, co
         observed: list[tuple[str, float, float]] = []  # what changed, seconds from the change, from the next cycle
         changed: tuple[str, float] | None = None
         next_cycle: float | None = None  # when the first cycle after the change began
-        controller = f"{base_url}/apis/evals/v2/workspaces/{workspace}/agent-evaluate/run-controller"
         script = iter(["fail", "active", "cancel"])
         number = 0
         try:
@@ -745,10 +625,6 @@ async def measure_freshness(base_url: str, tasks: int, create_seconds: float, co
                 jobs.first_create = None
                 recorder.cycle = cycle = CycleLog(started=time.monotonic())
                 await reconciler.reconcile()
-                if ownership_lost(store):
-                    # The reconciler only logs the lost write and goes on. Nothing measured from here would be
-                    # this controller's alone, and the status would never turn stale under the other one.
-                    raise AnotherControllerError("another controller took over the cycle record; stopping")
                 cycle.ended, cycle.first_create = time.monotonic(), jobs.first_create
                 stored = await store.find(workspace, run.name)
                 other = await store.find(workspace, steady.name)
@@ -806,7 +682,6 @@ async def measure_freshness(base_url: str, tasks: int, create_seconds: float, co
         finally:
             polling = False
             await poll
-        last_cycle = cycle.ended  # the record's cycle_finished_at was written just before the cycle returned
         final = (await http.get(f"{runs_url(base_url, workspace)}/{run.name}")).raise_for_status().json()
         print(f"  ended {final['phase']} with progress {final['progress']['members']}")
         print(f"  the starting run: member write -> snapshot stored, same cycle: {_span(lags)}")
@@ -818,20 +693,6 @@ async def measure_freshness(base_url: str, tasks: int, create_seconds: float, co
                 f"  {label} -> visible to a 1 s poller of the evals route: {lag:.1f} s after the change, "
                 f"{from_cycle:.1f} s after the next cycle began"
             )
-
-        # The controller has stopped cycling: its record, not the runs' progress, is what says so.
-        status = (await http.get(controller)).raise_for_status().json()
-        print(
-            f"  run-controller right after the last cycle: stale={status['stale']}, after {status['stale_after_seconds']:.0f} s"
-        )
-        # Bounded: a controller that started on the platform meanwhile keeps the record fresh for ever.
-        give_up = time.monotonic() + 2 * status["stale_after_seconds"] + 30
-        while not status["stale"]:
-            if time.monotonic() >= give_up:
-                raise AnotherControllerError("the cycle record never turned stale: another controller is writing it")
-            await asyncio.sleep(0.5)
-            status = (await http.get(controller)).raise_for_status().json()
-        print(f"  run-controller turned stale {time.monotonic() - last_cycle:.0f} s after the controller's last cycle")
 
 
 async def measure_freshness_under_load(
@@ -853,7 +714,7 @@ async def measure_freshness_under_load(
         jobs = SlowJobs(workspace, create_seconds)
         recorder = Recorder(store)
         plans = harbor_plans(helpers, created, members)
-        reconciler = controller_over(store, workspace, plans, jobs, config, records_cycles=False)
+        reconciler = controller_over(store, workspace, plans, jobs, config)
         pacer = Pacer(config.interval_seconds)
         early: list[float] = []
         late: list[float] = []
