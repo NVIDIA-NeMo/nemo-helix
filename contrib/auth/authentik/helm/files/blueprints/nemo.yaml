@@ -75,6 +75,28 @@ entries:
       expression: |
         return {"groups": ",".join(group.name for group in user.ak_groups.all())}
 
+  - model: authentik_providers_oauth2.scopemapping
+    id: nemo-api-read-scope
+    identifiers:
+      name: "NeMo API read"
+    attrs:
+      name: "NeMo API read"
+      scope_name: "platform:read"
+      description: "Read from scope-protected NeMo Helix APIs"
+      expression: |
+        return {}
+
+  - model: authentik_providers_oauth2.scopemapping
+    id: nemo-api-write-scope
+    identifiers:
+      name: "NeMo API write"
+    attrs:
+      name: "NeMo API write"
+      scope_name: "platform:write"
+      description: "Write to scope-protected NeMo Helix APIs"
+      expression: |
+        return {}
+
   - model: authentik_providers_oauth2.oauth2provider
     id: nemo-provider
     identifiers:
@@ -102,6 +124,8 @@ entries:
         - !KeyOf nemo-email-scope
         - !Find [authentik_providers_oauth2.scopemapping, [scope_name, offline_access]]
         - !KeyOf nemo-groups-scope
+        - !KeyOf nemo-api-read-scope
+        - !KeyOf nemo-api-write-scope
 
   - model: authentik_providers_oauth2.oauth2provider
     id: nemo-user-provider
@@ -131,6 +155,8 @@ entries:
         - !KeyOf nemo-email-scope
         - !Find [authentik_providers_oauth2.scopemapping, [scope_name, offline_access]]
         - !KeyOf nemo-groups-scope
+        - !KeyOf nemo-api-read-scope
+        - !KeyOf nemo-api-write-scope
 
   - model: authentik_providers_oauth2.oauth2provider
     id: nemo-cli-provider
@@ -163,6 +189,8 @@ entries:
         - !KeyOf nemo-email-scope
         - !Find [authentik_providers_oauth2.scopemapping, [scope_name, offline_access]]
         - !KeyOf nemo-groups-scope
+        - !KeyOf nemo-api-read-scope
+        - !KeyOf nemo-api-write-scope
 
   - model: authentik_providers_oauth2.oauth2provider
     id: nemo-workload-provider

@@ -243,7 +243,11 @@ def test_zitadel_provider_config_loads_generic_client_credentials_grants(monkeyp
         "client_secret": "setup-secret",
         "client_auth_method": "client_secret_basic",
         "expected_subject": "nemo-setup",
-        "scope": "openid profile email groups urn:zitadel:iam:org:project:id:__ZITADEL_PROJECT_ID__:aud",
+        "scope": (
+            "openid profile email groups urn:zitadel:iam:org:project:id:__ZITADEL_PROJECT_ID__:aud "
+            "urn:zitadel:iam:org:project:id:__ZITADEL_INTROSPECTION_PROJECT_ID__:aud "
+            "urn:zitadel:iam:org:project:role:/platform:read urn:zitadel:iam:org:project:role:/platform:write"
+        ),
     }
     assert provider.workload_provider_password_grant == {
         "grant_type": "client_credentials",
@@ -251,5 +255,9 @@ def test_zitadel_provider_config_loads_generic_client_credentials_grants(monkeyp
         "client_secret": "workload-secret",
         "client_auth_method": "client_secret_basic",
         "expected_subject": "svc-nemo",
-        "scope": "openid profile email groups urn:zitadel:iam:org:project:id:__ZITADEL_PROJECT_ID__:aud",
+        "scope": (
+            "openid profile email groups urn:zitadel:iam:org:project:id:__ZITADEL_PROJECT_ID__:aud "
+            "urn:zitadel:iam:org:project:id:__ZITADEL_INTROSPECTION_PROJECT_ID__:aud "
+            "urn:zitadel:iam:org:project:role:/platform:read urn:zitadel:iam:org:project:role:/platform:write"
+        ),
     }

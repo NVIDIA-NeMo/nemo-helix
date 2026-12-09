@@ -14,9 +14,9 @@ For the security architecture, see [Security Model](/documentation/access-contro
 NeMo Helix services trust identity headers only after a bearer token has been validated. In gateway deployments, the recommended path is:
 
 1. The gateway calls `/apis/auth/ext-authz/<original-request-path>` before forwarding protected API requests.
-2. The auth service validates the bearer token and returns trusted `X-NHX-Principal-*` and `X-NHX-Scopes` headers.
-3. The gateway forwards those trusted headers to NeMo Helix services.
-4. Services run their normal PDP authorization checks using the trusted principal and scopes.
+2. The auth service validates the credential. For direct OIDC access tokens, it returns success without trusted identity headers.
+3. The gateway forwards the credential or trusted headers as described below.
+4. The receiving service uses the trusted headers or validates the forwarded credential, then runs its normal PDP authorization checks.
 
 This callout can validate any bearer token accepted by the auth service: OIDC access tokens when `auth.oidc.enabled=true`, Scoped Access Keys when `auth.access_keys.enabled=true`, and workload tokens when workload identity is enabled.
 
@@ -24,7 +24,9 @@ If gateway enforcement is not required, the gateway can forward bearer tokens un
 
 ## Gateway Bearer-Auth Callout
 
-To use gateway bearer-auth callout, configure your gateway to call the NeMo Helix auth service with the original `Authorization` header. On success, forward only the trusted headers returned by the auth service. This keeps token validation and NeMo claim mapping inside the auth service instead of duplicating them in static gateway JWT config.
+Send the original `Authorization` header to the auth callout. On supported Inference Gateway routes, a client can also send its credential in `x-api-key`. Include that header in the callout request when a client uses it.
+
+On success, forward any trusted identity headers or replacement credential returned by the callout. If the callout returns neither, preserve the original credential in its original header. Direct OIDC access-token requests use this path so the receiving service can validate the token and check its granted API scopes. Before rolling out scope enforcement behind a custom gateway, confirm that it preserves `Authorization` or `x-api-key` on these requests.
 
 <Note>
 
@@ -46,11 +48,11 @@ If external clients can set these headers, they can forge any identity or bypass
 
 ## Required Headers (Gateway Bearer-Auth Callout)
 
-When the gateway has authenticated the bearer token, it must forward:
+When the callout returns trusted identity headers, forward the headers it returns.
 
 | Header | Description |
 |--------|-------------|
-| `X-NHX-Principal-Id` | Principal identifier, such as a user ID, email, or `service-account:<id>`. Required. |
+| `X-NHX-Principal-Id` | Principal identifier, such as a user ID, email, or `service-account:<id>`. Present whenever the callout returns trusted identity headers. |
 | `X-NHX-Principal-Email` | User email, when present in the authenticated token. |
 | `X-NHX-Principal-Groups` | Comma-separated group names, when present in the authenticated token. |
 | `X-NHX-Scopes` | Space-separated token scopes, when the authenticated token has `scope` or `scp` claims. |
@@ -114,7 +116,7 @@ http_filters:
       "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
 ```
 
-Envoy HTTP `ext_authz` callouts preserve the original request method and build the check URL from `path_prefix` plus the original request path. For example, `DELETE /apis/entities/v2/workspaces/default` is checked as `DELETE /apis/auth/ext-authz/apis/entities/v2/workspaces/default`. NeMo accepts that prefixed callout URL, validates only the bearer token, and returns trusted principal headers. On Inference Gateway routes, a client that sends its key as `x-api-key` instead of `Authorization: Bearer` (Anthropic's convention, used by Claude Code) is accepted the same way, so the callout needs `x-api-key` among its `allowed_headers`. The original request path is still authorized later by the service PDP check after Envoy forwards the request. `/apis/auth/authenticate` remains the direct JSON token-inspection endpoint and is not the configured Envoy callout.
+Envoy HTTP `ext_authz` callouts preserve the original request method and build the check URL from `path_prefix` plus the original request path. For example, `DELETE /apis/entities/v2/workspaces/default` is checked as `DELETE /apis/auth/ext-authz/apis/entities/v2/workspaces/default`. NeMo uses that prefixed callout URL to validate the request credential. On Inference Gateway routes, a client that sends its key as `x-api-key` instead of `Authorization: Bearer` (Anthropic's convention, used by Claude Code) is accepted the same way, so the callout needs `x-api-key` among its `allowed_headers`. The service authorizes the original path after Envoy forwards the request. `/apis/auth/authenticate` remains the direct JSON token-inspection endpoint and is not the configured Envoy callout.
 
 </Accordion>
 ### Header Stripping
@@ -148,8 +150,9 @@ route_config:
 
 After configuring gateway bearer-auth callout, verify:
 
-1. **Headers are set correctly** — Make a request through the gateway and check that `X-NHX-Principal-Id` and `X-NHX-Scopes` are present on the service side when the token contains scopes.
-2. **Headers are stripped from external requests** — Try sending `X-NHX-Principal-Id` or `X-NHX-Scopes` from outside; verify they are stripped by the gateway.
+1. For direct OIDC access, make a request to a scope-protected route using a token with the required scope. Verify that the request reaches the service with its original credential and succeeds.
+2. For a callout that returns trusted identity headers, verify that the service receives those headers.
+3. Verify that the gateway strips client-supplied NeMo Helix identity and scope headers from external requests.
 
 ## Related
 

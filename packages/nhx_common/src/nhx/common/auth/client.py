@@ -261,7 +261,11 @@ class AuthClient(BaseModel):
             auth_input["principal_groups"] = self.principal.effective_groups
         if self.principal.on_behalf_of:
             auth_input["on_behalf_of_principal_id"] = self.principal.on_behalf_of
-        if scopes:
+        resolved = self.resolved_bearer_token
+        if resolved is not None and resolved.require_api_scope:
+            auth_input["require_api_scope"] = True
+            auth_input["scopes"] = resolved.scopes
+        elif scopes:
             auth_input["scopes"] = scopes
         self._add_principal_context(auth_input, principal=self.principal, include_identity_resolution=True)
 

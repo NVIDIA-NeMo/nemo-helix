@@ -26,8 +26,8 @@ sequenceDiagram
     IdP-->>Client: JWT
     Client->>Gateway: Authorization: Bearer token
     Gateway->>Auth: /apis/auth/ext-authz
-    Auth-->>Gateway: Trusted X-NHX-Principal-* headers and optional X-NHX-Scopes
-    Gateway->>Service: Forward request with trusted headers
+    Auth-->>Gateway: Success, with trusted headers or a replacement credential when applicable
+    Gateway->>Service: Forward request with the applicable headers or credential
     Service->>PDP: Check authorization
     PDP-->>Service: Allow / deny
 ```
@@ -50,9 +50,9 @@ In quickstart deployments without an OIDC provider, the `X-NHX-Principal-*` head
 
 NeMo Helix supports two authentication modes: **service-level** bearer-token validation and **gateway bearer-auth callout**.
 
-In both modes, identity arrives in the `Authorization: Bearer <token>` header. The bearer token is validated exactly once — either by the first NeMo Helix service or by the auth service behind the gateway callout. After validation, the authenticated identity (email, subject, groups) is propagated to downstream services via **trusted `X-NHX-Principal-*` headers**. Downstream services accept these headers without re-validating the token, but they still run authorization checks.
+Clients usually send credentials in the `Authorization: Bearer <token>` header. Supported Inference Gateway routes also accept `x-api-key`. If a gateway callout returns trusted `X-NHX-Principal-*` headers, the receiving service uses them to identify the caller. For direct OIDC access tokens, the receiving service validates the forwarded credential and checks its API scopes.
 
-This "validate once, propagate via headers" design means that **network perimeter security is critical**: anything inside the trust boundary that receives `X-NHX-Principal-*` headers will trust them unconditionally. The gateway must strip these headers from all incoming external requests to prevent clients from forging an identity. See [Gateway Integration](/documentation/access-control/deployment/gateway-integration).
+Services trust `X-NHX-Principal-*` headers inside the network trust boundary. The gateway must strip these headers from all incoming external requests to prevent clients from forging an identity. See [Gateway Integration](/documentation/access-control/deployment/gateway-integration).
 
 ### Service-Level Authentication
 
@@ -70,10 +70,10 @@ No gateway is required. This is the simplest mode and the default.
 
 The gateway (e.g., Envoy with `ext_authz`) authenticates the bearer token before forwarding the request:
 
-1. Gateway calls `/apis/auth/ext-authz` with the original `Authorization` header
-2. Auth service validates the bearer token and returns trusted `X-NHX-Principal-*` headers, plus `X-NHX-Scopes` when the token carries scope claims
-3. Gateway forwards the request with those trusted headers
-4. Services skip bearer-token re-validation and run their normal PDP authorization checks
+1. The gateway calls `/apis/auth/ext-authz` with the original credential.
+2. The auth service validates the credential. A successful response can include trusted identity headers or a replacement credential.
+3. The gateway forwards the returned headers or credential. When the callout returns neither, it forwards the original credential.
+4. The receiving service uses the trusted headers or validates the forwarded credential, then runs its normal PDP authorization checks.
 
 This rejects unauthenticated requests before they reach Helix services while keeping authorization decisions in the normal service middleware path.
 
@@ -83,7 +83,7 @@ A **principal** is an authenticated identity. It can be a human user, a group
 identifier used in role bindings, a NeMo service account, or an internal
 platform service principal. Each request has exactly one principal.
 
-When OIDC is enabled, the principal is resolved from JWT claims: the `sub` claim becomes the principal ID (or `oid` for Azure AD), the `email` claim provides the email (or `upn` for Azure AD), and group memberships come from the `groups` claim. These claim names are configurable. In gateway deployments, the auth service performs this extraction and the gateway forwards the returned `X-NHX-Principal-*` headers.
+When OIDC is enabled, the principal is resolved from JWT claims: the `sub` claim becomes the principal ID (or `oid` for Azure AD), the `email` claim provides the email (or `upn` for Azure AD), and group memberships come from the `groups` claim. These claim names are configurable. In gateway deployments, the auth service performs this extraction when it returns trusted headers. When the gateway forwards a direct OIDC access token, the receiving service extracts the claims itself.
 
 Scoped Access Keys can also authenticate as the signed-in user's principal, or
 as a NeMo service account when a HelixAdmin creates the key with
@@ -242,7 +242,7 @@ NeMo Helix uses **workspace-scoped Role-Based Access Control (RBAC)**. All resou
 
 On top of RBAC, NeMo Helix supports **API scopes** as a second authorization layer at the token level. Every authorized request passes through role checks, and scoped tokens also pass through API-scope checks:
 
-1. **Scope check** (token level): When the JWT carries NeMo Helix API scopes, at least one scope must match the endpoint (for example, `platform:read` or `platform:write`). Tokens with no NeMo Helix API scopes skip this optional check for backward compatibility. Scopes limit what the *token* can do.
+1. **Scope check** (token level): When the JWT carries NeMo Helix API scopes, at least one scope must match the endpoint (for example, `platform:read` or `platform:write`). Direct OIDC access tokens must carry a matching API scope on scope-protected endpoints, even when their grant has no Helix API scopes. Scopes limit what the *token* can do.
 2. **Permission check** (role level): The principal must have the necessary permissions via role bindings in the workspace. Roles limit what the *user* can do.
 
 Both must pass when platform API scopes are present. Tokens with no scope claim,
