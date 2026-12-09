@@ -134,10 +134,6 @@ class ContainerManager:
             docker_socket_gid = self._get_docker_socket_gid()
             if docker_socket_gid is not None:
                 container_kwargs["group_add"] = [docker_socket_gid]
-        else:
-            # The image runs as UID 1000, but Docker Desktop exposes the host socket as
-            # root:root 660, so the jobs backend needs root here.
-            container_kwargs["user"] = "0:0"
 
         # Store non-recoverable config fields as Docker labels so status/info
         # can be reconstructed from the running container without the config file.

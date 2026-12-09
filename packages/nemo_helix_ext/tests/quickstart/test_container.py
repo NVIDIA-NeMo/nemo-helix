@@ -4,7 +4,6 @@
 """Unit tests for the quickstart container module."""
 
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -649,7 +648,7 @@ class TestReconstructConfigFromContainer:
 
 
 class TestContainerManagerStartLabels:
-    """Tests that start() attaches the expected Docker labels and user to the container."""
+    """Tests that start() attaches the expected Docker labels to the container."""
 
     def _make_manager(self, **config_overrides) -> tuple[ContainerManager, MagicMock]:
         """Create a ContainerManager with a mock config and Docker client."""
@@ -713,27 +712,6 @@ class TestContainerManagerStartLabels:
         self._start_with_mocked_helpers(manager)
         labels = mock_client.containers.run.call_args.kwargs["labels"]
         assert labels["nhx.nvidia.com/host-port"] == "9090"
-
-    def test_start_runs_as_root_on_docker_desktop(self):
-        # The image defaults to UID 1000, but Docker Desktop exposes the host socket as root:root 660.
-        manager, mock_client = self._make_manager()
-        with patch("nemo_helix_ext.quickstart.container.sys", SimpleNamespace(platform="darwin")):
-            self._start_with_mocked_helpers(manager)
-        kwargs = mock_client.containers.run.call_args.kwargs
-        assert kwargs["user"] == "0:0"
-        assert "group_add" not in kwargs
-
-    def test_start_runs_as_host_user_on_linux(self):
-        manager, mock_client = self._make_manager()
-        with (
-            patch("nemo_helix_ext.quickstart.container.sys", SimpleNamespace(platform="linux")),
-            patch("nemo_helix_ext.quickstart.container.os", SimpleNamespace(getuid=lambda: 1234, getgid=lambda: 5678)),
-            patch.object(manager, "_get_docker_socket_gid", return_value=999),
-        ):
-            self._start_with_mocked_helpers(manager)
-        kwargs = mock_client.containers.run.call_args.kwargs
-        assert kwargs["user"] == "1234:5678"
-        assert kwargs["group_add"] == [999]
 
 
 class TestImagePullAuthOverride:

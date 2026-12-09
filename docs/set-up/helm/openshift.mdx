@@ -65,6 +65,8 @@ secrets:
 
 Remove any fixed `runAsUser`, `runAsGroup`, or `fsGroup` overrides from your other values files, including PostgreSQL overrides. Verify that each enabled image supports an arbitrary non-root UID and that mounted directories are writable by the SCC-assigned UID or group. These security settings alone do not guarantee image or storage compatibility. If an image requires a fixed UID, use an image compatible with your namespace allocation or consult your cluster administrator about a suitably scoped SCC; do not grant `anyuid` as a blanket workaround.
 
+Do not use `api.fixVolumeOwnership` with this values file: it needs the fixed `runAsUser` and `runAsGroup` that these overrides remove, and its init container runs as root, which restricted SCCs do not admit. If existing `/data` files are root-owned and not writable by the SCC-assigned UID, have your cluster administrator run a one-off pod to `chgrp -R <gid>` them to the namespace's assigned group and `chmod -R g=u`, then upgrade.
+
 </Note>
 
 2. **Install** with your custom values and the OpenShift overrides (order matters; later files override earlier). Complete the [Prerequisites](/documentation/kubernetes-deployment/setup/helm/prerequisites) and follow [Install](/documentation/kubernetes-deployment/setup/helm/install), using the provided OpenShift values file.
