@@ -88,6 +88,8 @@ binaries:
   - /usr/local/bin/python3.13
 ```
 
+With `auth.oidc.workload` set, workloads also need a platform access profile so the gateway can inject the creator's delegated Helix token. The [environment integration guide](../../../nemo-agents/docs/provider-fulfillments.md#delegated-helix-access) has the profile and its requirements.
+
 The readiness check confirms that the driver is listening, but does not exercise Helix authorization or credential injection. Leave `credential_refresh_verified: false` in the controller's `gateway_credentials` configuration until the installation passes the lifetime, rotation, cleanup and isolation checks in that guide.
 
 ## Rotate the service token

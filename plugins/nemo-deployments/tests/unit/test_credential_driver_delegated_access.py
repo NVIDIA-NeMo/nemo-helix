@@ -201,9 +201,9 @@ async def test_resolution_exchanges_the_proof_and_returns_only_the_access_token(
 
 
 @pytest.mark.parametrize(
-    ("cache_lifetime", "expires_in", "served_for"), [(300, 300, 270), (60, 300, 60), (300, 90, 60)]
+    ("cache_lifetime", "expires_in", "served_for"), [(300, 300, 270), (60, 300, 270), (300, 90, 60)]
 )
-async def test_served_lifetime_ends_before_the_token_and_within_the_cache_lifetime(
+async def test_served_lifetime_ends_before_the_token_whatever_the_cache_lifetime(
     harness: Harness, cache_lifetime: int, expires_in: int, served_for: int
 ) -> None:
     harness.driver = CredentialDriver(
@@ -279,6 +279,20 @@ async def test_helix_without_token_exchange_is_denied(harness: Harness) -> None:
         await harness.resolve(harness.register())
 
 
+async def test_registration_is_refused_when_helix_does_not_advertise_token_exchange(harness: Harness) -> None:
+    """Provisioning fails, rather than the workload's first Helix call. No proof is sent to find out."""
+    store = {**harness.owner.model_dump(), "value": harness.tickets.sign(proof_scope()).get_secret_value()}
+    harness.discovery["workload_token_exchange_enabled"] = False
+
+    with pytest.raises(RegistrationDenied, match="does not run workload token exchange"):
+        await harness.driver._dispatch("StoreCredential", store)
+
+    assert [request.url.path for request in harness.exchange_calls] == ["/apis/auth/discovery"]
+    harness.discovery["workload_token_exchange_enabled"] = True
+    await harness.driver._dispatch("StoreCredential", store)
+    assert {request.url.path for request in harness.exchange_calls} == {"/apis/auth/discovery"}
+
+
 @pytest.mark.parametrize("auth_enabled", [True, False])
 async def test_driver_without_delegated_access_refuses_registration_and_resolution(
     harness: Harness, auth_enabled: bool
@@ -306,6 +320,19 @@ async def test_deleted_binding_stops_resolving(harness: Harness) -> None:
         await harness.resolve(handle)
 
     assert not harness.exchange_calls
+
+
+async def test_deleted_binding_drops_its_proof_and_still_blocks_a_retry(harness: Harness, tmp_path: Path) -> None:
+    ticket = harness.tickets.sign(proof_scope())
+    handle = harness.registry.register(harness.owner, ticket)
+    database = tmp_path / "bindings.db"
+    assert PROOF.encode() in database.read_bytes()
+
+    harness.registry.delete(harness.owner, handle)
+
+    assert PROOF.encode() not in database.read_bytes()
+    with pytest.raises(RegistrationDenied, match="not active"):
+        harness.registry.register(harness.owner, ticket)
 
 
 async def test_revocation_during_the_exchange_wins(harness: Harness) -> None:

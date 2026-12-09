@@ -61,6 +61,21 @@ def is_workload_identity_token_exchange_enabled() -> bool:
         raise WorkloadIdentityConfigError(message) from exc
 
 
+def get_workload_access_token_ttl_seconds() -> int | None:
+    """Return how long an exchanged workload access token lives, or None when that is unknown."""
+    try:
+        from nhx.common.config import get_auth_config
+
+        workload = get_auth_config().oidc.workload
+        return workload.token_ttl_seconds if workload is not None else None
+    except ImportError:
+        logger.debug("Could not resolve auth config for the workload access token lifetime", exc_info=True)
+        return None
+    except (RuntimeError, ValidationError):
+        logger.warning("Could not resolve auth config for the workload access token lifetime", exc_info=True)
+        return None
+
+
 def get_workload_identity_token_audience() -> str:
     """Return the Kubernetes projected service-account token audience for workload identity."""
     try:

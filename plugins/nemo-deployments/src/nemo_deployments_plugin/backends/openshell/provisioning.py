@@ -15,6 +15,7 @@ from pathlib import Path
 
 import grpc
 from nemo_helix_plugin.auth import AuthContext
+from nemo_helix_plugin.auth.workload_identity import get_workload_access_token_ttl_seconds
 from nemo_helix_plugin.client.errors import NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.entities.base import parse_qualified_name
 from nemo_helix_plugin.openshell.provider_client import ProviderGatewayClient
@@ -25,6 +26,7 @@ from nemo_helix_plugin.openshell.types import (
     GatewayProviderBinding,
     GatewayWorkload,
     ProviderAccessRevoked,
+    platform_access_renewal_interval,
 )
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 from openshell._proto import datamodel_pb2 as dm
@@ -470,6 +472,10 @@ class DeploymentProviderProvisioner:
         Only for Helix-managed renewal, and only once the sandbox is READY. A
         missing or detached provider is never recreated: the proof is gone, so
         the workload must be started again.
+
+        The interval follows the token's lifetime, not renewal_interval_seconds:
+        OpenShell closes the sandbox's open connections on every provider
+        update, so renewing more often than the token needs cuts long requests.
         """
         if self.config.renewal_mode != "helix":
             return
@@ -500,7 +506,13 @@ class DeploymentProviderProvisioner:
             renewed = float(existing.provider.config.get(_RENEWED, "0"))
         except ValueError:
             renewed = 0
-        if 0 <= self.clock() - renewed < self.config.renewal_interval_seconds:
+        token_ttl = get_workload_access_token_ttl_seconds()
+        interval = (
+            platform_access_renewal_interval(token_ttl)
+            if token_ttl is not None
+            else self.config.renewal_interval_seconds
+        )
+        if 0 <= self.clock() - renewed < interval:
             return
         # Keep the gateway's version and handles; never send values or handles back.
         updated = dm.Provider()

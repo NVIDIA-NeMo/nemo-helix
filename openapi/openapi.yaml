@@ -17101,8 +17101,9 @@ components:
           additionalProperties:
             $ref: '#/components/schemas/GatewayInjectionProfile'
           type: object
-          minProperties: 1
           title: Profiles
+          description: Approved injection profiles for secret bindings. May be empty
+            when platform_profile is set.
         renewal_mode:
           type: string
           enum:
@@ -17145,7 +17146,6 @@ components:
       required:
       - gateway_id
       - registration_key_file
-      - profiles
       title: GatewayCredentialConfig
       description: 'Configure backend provider registration: gateway identity, signing
         key and profiles.'

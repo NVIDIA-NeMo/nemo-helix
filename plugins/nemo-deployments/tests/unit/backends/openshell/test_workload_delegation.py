@@ -236,7 +236,9 @@ async def test_create_registers_a_grant_and_keeps_the_proof_out_of_the_sandbox(b
     assert bound == [("platform", PROVIDER)]
 
 
-@pytest.mark.parametrize("change", ["no-creator", "no-profile", "no-credentials", "no-egress", "tls-skip"])
+@pytest.mark.parametrize(
+    "change", ["no-creator", "no-profile", "no-credentials", "no-egress", "tls-skip", "refresh-unverified"]
+)
 async def test_create_fails_closed_before_creating_anything(backend, mock_stub, provisioner, change: str) -> None:
     executor = backend._executor_config
     if change == "no-profile":
@@ -247,6 +249,8 @@ async def test_create_fails_closed_before_creating_anything(backend, mock_stub, 
         executor.platform_egress = None
     elif change == "tls-skip":
         executor.platform_egress = HelixEgressConfig(host="platform", port=8080, tls="skip")
+    elif change == "refresh-unverified":
+        executor.gateway_credentials.credential_refresh_verified = False
 
     update = await create(backend, None if change == "no-creator" else CREATOR)
 

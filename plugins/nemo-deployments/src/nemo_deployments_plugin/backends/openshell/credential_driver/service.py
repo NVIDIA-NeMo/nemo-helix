@@ -21,7 +21,7 @@ from nemo_helix_plugin.entity_client import NemoEntitiesClient, NemoEntityNotFou
 from nemo_helix_plugin.iam.client import AsyncIAMClient
 from nemo_helix_plugin.iam.types import AuthzRequest
 from nemo_helix_plugin.jobs.client import AsyncJobsClient
-from nemo_helix_plugin.openshell.types import GatewayWorkload
+from nemo_helix_plugin.openshell.types import PLATFORM_ACCESS_EXPIRY_MARGIN_SECONDS, GatewayWorkload
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 from openshell._proto import credential_driver_pb2 as driver_pb
 from openshell._proto import credential_driver_pb2_grpc as driver_grpc  # ty: ignore[unresolved-import]
@@ -37,7 +37,6 @@ from .tickets import RegistrationDenied
 DRIVER_NAME = "nemo"
 CAPABILITY = "openshell.credentials.contract"
 # Stop serving a delegated token this long before Helix stops accepting it.
-DELEGATED_TOKEN_EXPIRY_MARGIN_SECONDS = 30
 
 logger = logging.getLogger(__name__)
 
@@ -190,12 +189,17 @@ class CredentialDriver(driver_grpc.CredentialDriverServicer):
         if response.data().result.get("allowed") is not True:
             raise RegistrationDenied("The workload creator cannot use this secret.")
 
-    async def _delegated_access_token(self, proof: str, deadline: int) -> tuple[str, int]:
-        """Exchange a workload proof; the value expires before the token does."""
+    async def _delegated_access_token(self, proof: str) -> tuple[str, int]:
+        """Exchange a workload proof; the value expires shortly before the token does.
+
+        The cache lifetime does not apply. It bounds how long a rotated secret
+        stays in use, and a token cannot be rotated. The controller schedules
+        renewal from the token's lifetime, so a shorter lease here would lapse.
+        """
         if self.delegated_access is None or not self.auth_enabled:
             raise RegistrationDenied("Delegated Helix access is not configured for this driver.")
         token = await self.delegated_access.access_token(proof)
-        deadline = min(deadline, token.expires_at - DELEGATED_TOKEN_EXPIRY_MARGIN_SECONDS)
+        deadline = token.expires_at - PLATFORM_ACCESS_EXPIRY_MARGIN_SECONDS
         if deadline <= int(self.clock()):
             raise RegistrationDenied("Delegated Helix access token expires too soon to serve.")
         return token.value, deadline
@@ -315,9 +319,12 @@ class CredentialDriver(driver_grpc.CredentialDriverServicer):
             else:
                 claims = self.registry.tickets.verify(request.value)
                 self._require_auth_mode(claims.principal_id)
-                if claims.workload_proof is not None and self.delegated_access is None:
+                if claims.workload_proof is not None:
                     # Fail provisioning rather than the workload's first Helix call.
-                    raise RegistrationDenied("Delegated Helix access is not configured for this driver.")
+                    if self.delegated_access is None:
+                        raise RegistrationDenied("Delegated Helix access is not configured for this driver.")
+                    async with asyncio.timeout(15):
+                        await self.delegated_access.require_available()
                 handle = await asyncio.to_thread(
                     self.registry.register,
                     owner,
@@ -374,7 +381,7 @@ class CredentialDriver(driver_grpc.CredentialDriverServicer):
                     # creator, so the driver's own identity plays no part here.
                     async with asyncio.timeout(15):
                         await self._require_active_workload(binding.claims.workload)
-                        value, deadline = await self._delegated_access_token(binding.claims.workload_proof, deadline)
+                        value, deadline = await self._delegated_access_token(binding.claims.workload_proof)
                     deadlines.append(deadline)
                     results.append({"request_id": item.request_id, "value": value})
                     continue

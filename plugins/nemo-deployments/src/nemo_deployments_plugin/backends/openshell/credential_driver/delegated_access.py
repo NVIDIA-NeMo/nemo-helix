@@ -81,6 +81,10 @@ class DelegatedAccessExchange:
         )
         return self._settings
 
+    async def require_available(self) -> None:
+        """Confirm that Helix advertises workload token exchange, without using a proof."""
+        await self._discover()
+
     async def access_token(self, proof: str) -> DelegatedAccessToken:
         settings = await self._discover()
         form = {

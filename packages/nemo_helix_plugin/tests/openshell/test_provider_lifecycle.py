@@ -16,6 +16,7 @@ import httpx
 import pytest
 from google.protobuf import json_format
 from google.protobuf.message import Message
+from pydantic import ValidationError
 
 grpc = pytest.importorskip("grpc")
 pytest.importorskip("openshell")
@@ -880,11 +881,18 @@ PROOF = "nhx_obo_v1.ZGVsZWdhdGlvbg.c2VjcmV0LXByb29mLW5ldmVyLWxvZy10aGlz"
 def platform_access(setup, *, profile: dict | None = None) -> dict:
     """Configure an approved platform access profile and return the provisioner arguments."""
 
-    def unreachable(request: httpx.Request) -> httpx.Response:
-        raise AssertionError("Provisioning must never exchange the proof")
+    def discovery_only(request: httpx.Request) -> httpx.Response:
+        # Registration checks that Helix runs token exchange. It must never exchange the proof.
+        assert (request.method, request.url.path) == ("GET", "/apis/auth/discovery")
+        oidc = {
+            "workload_token_exchange_enabled": True,
+            "workload_client_id": "nemo-helix-workload",
+            "workload_token_endpoint": "https://helix.example/apis/auth/token",
+        }
+        return httpx.Response(200, json={"auth_enabled": True, "oidc": oidc})
 
     setup.gateway.driver.delegated_access = DelegatedAccessExchange(
-        "https://helix.example", httpx.AsyncClient(transport=httpx.MockTransport(unreachable))
+        "https://helix.example", httpx.AsyncClient(transport=httpx.MockTransport(discovery_only))
     )
     setup.provisioner.config.platform_profile = "helix-platform"
     setup.gateway.profile = pb.ProviderProfile(
@@ -1023,6 +1031,25 @@ async def test_platform_access_renewal_bumps_the_provider_without_resending_anyt
     assert setup.gateway.providers[name].credential_handles[PLATFORM_ACCESS_TOKEN_ENV].handle == handle
 
 
+@pytest.mark.parametrize(("token_ttl", "elapsed", "updates"), [(300, 134, 0), (300, 135, 1), (90, 29, 0), (90, 30, 1)])
+async def test_platform_access_is_renewed_at_half_the_served_token_lifetime(
+    setup, monkeypatch, token_ttl, elapsed, updates
+):
+    """Each renewal closes the sandbox's open connections, so it follows the token, not the secret interval."""
+    kwargs = platform_access(setup)
+    setup.provisioner.config.renewal_mode = "helix"
+    setup.provisioner.clock = lambda: 1000
+    await setup.provisioner.prepare_platform_access(proof=PROOF, **kwargs)
+    setup.gateway.attached.add("sandbox-1")
+    for module in (job_provisioning, deployment_provisioning):
+        monkeypatch.setattr(module, "get_workload_access_token_ttl_seconds", lambda: token_ttl)
+    setup.provisioner.clock = lambda: 1000 + elapsed
+
+    await setup.provisioner.renew_platform_access(**kwargs)
+
+    assert len(setup.gateway.updates) == updates
+
+
 @pytest.mark.parametrize("loss", ["deleted", "detached"])
 async def test_platform_access_is_never_recreated_by_renewal(setup, loss):
     kwargs = platform_access(setup)
@@ -1040,6 +1067,14 @@ async def test_platform_access_is_never_recreated_by_renewal(setup, loss):
 
     assert not setup.gateway.updates
     assert (name in setup.gateway.providers) == (loss == "detached")
+
+
+def test_credential_config_needs_an_injection_profile_or_a_platform_profile(tmp_path):
+    base = {"gateway_id": "gateway", "registration_key_file": tmp_path / "key"}
+
+    assert GatewayCredentialConfig.model_validate({**base, "platform_profile": "helix-platform"}).profiles == {}
+    with pytest.raises(ValidationError, match="platform_profile"):
+        GatewayCredentialConfig.model_validate(base)
 
 
 def platform_policy(**endpoint: object) -> sandbox_pb.SandboxPolicy:

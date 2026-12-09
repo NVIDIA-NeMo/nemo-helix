@@ -931,6 +931,12 @@ class OpenShellJobBackend(JobBackend[OpenShellExecutionProvider, PluginOpenShell
                 "Workload token exchange on OpenShell jobs requires gateway_credentials.platform_profile "
                 "and platform egress."
             )
+        if not credentials.credential_refresh_verified:
+            # The delegated token lives for minutes. A gateway that does not refresh it cuts the step off mid-run.
+            return (
+                "Workload token exchange on OpenShell jobs requires gateway_credentials.credential_refresh_verified: "
+                "verify that the selected renewal_mode refreshes expiring credentials on this gateway."
+            )
         if egress.tls == "skip":
             return "Workload token exchange requires TLS inspection on the platform egress endpoint."
         if not _is_bearer_safe_url(env.get("NHX_BASE_URL")):

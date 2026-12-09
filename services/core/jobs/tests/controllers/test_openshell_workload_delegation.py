@@ -197,6 +197,11 @@ def test_schedule_registers_a_grant_and_keeps_the_proof_out_of_the_sandbox(backe
         ({}, False, "creator's auth context"),
         ({"gateway_credentials": None}, True, "platform_profile"),
         ({"gateway_credentials": {**CREDENTIALS, "platform_profile": None}}, True, "platform_profile"),
+        (
+            {"gateway_credentials": {**CREDENTIALS, "credential_refresh_verified": False}},
+            True,
+            "credential_refresh_verified",
+        ),
         ({"platform_egress": {"tls": "skip"}}, True, "TLS inspection"),
     ],
     indirect=["backend"],

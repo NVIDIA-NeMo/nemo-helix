@@ -777,6 +777,14 @@ class OpenShellDeploymentBackend(DeploymentBackend):
                 "Workload token exchange on OpenShell deployments requires "
                 "gateway_credentials.platform_profile and platform egress."
             )
+        credentials = self._executor_config.gateway_credentials
+        if credentials is None or not credentials.credential_refresh_verified:
+            # The delegated token lives for minutes. A gateway that does not refresh it cuts the agent off.
+            return (
+                "Workload token exchange on OpenShell deployments requires "
+                "gateway_credentials.credential_refresh_verified: verify that the selected renewal_mode "
+                "refreshes expiring credentials on this gateway."
+            )
         if egress.tls == "skip":
             return "Workload token exchange requires TLS inspection on the platform egress endpoint."
         return None
