@@ -401,6 +401,20 @@ describe('model evaluation experiment publishing', () => {
     expect(captured.deleted).toEqual([]);
   });
 
+  it('keeps the evaluation when the job request conflicts with a job it already created', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const captured = stubBackend({ jobStatus: 409 });
+    // A saved configuration: a 409 here is about the job, not about a configuration name.
+    renderSubmit('model-sweep');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Run Evaluation' }));
+
+    expect(await screen.findByText('job rejected')).toBeVisible();
+    // The job name is unique to this submit, so a conflict means that job exists and publishes here.
+    expect(captured.job).toBeDefined();
+    expect(captured.deleted).toEqual([]);
+  });
+
   it('keeps the evaluation when the job response never arrives', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const captured = stubBackend();

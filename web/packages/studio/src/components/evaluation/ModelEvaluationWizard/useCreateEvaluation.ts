@@ -56,10 +56,11 @@ export const evaluationDatasetName = (
 
 /** Whether the server answered the request with a client error (4xx), which means it refused it and
  *  created nothing. A transport failure has no response and a 5xx may follow a partial success, so
- *  neither proves that. */
+ *  neither proves that. A 409 does not either: the job's name is unique to this submit, so a conflict
+ *  on it means the job already exists (for example a retry after a lost response, further along). */
 const wasRejectedByServer = (error: unknown): boolean => {
   const status = (error as { response?: { status?: number } } | null)?.response?.status ?? 0;
-  return status >= 400 && status < 500;
+  return status >= 400 && status < 500 && status !== 409;
 };
 
 /**
