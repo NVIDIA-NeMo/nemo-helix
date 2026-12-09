@@ -15,6 +15,9 @@
       "entry": ["src/**/*.{ts,tsx}"],
       "project": ["src/**/*.{ts,tsx}"]
     },
+    "packages/sdk": {
+      "entry": ["orval.config.ts", "orval/**/*.ts"]
+    },
     "packages/scripts": {
       "entry": ["src/**/*.ts"],
       "project": ["src/**/*.ts"]

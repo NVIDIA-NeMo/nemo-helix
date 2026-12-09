@@ -18508,7 +18508,8 @@ components:
           description: The name of the secret
         value:
           title: Value
-          description: The secret value submitted with the job
+          description: Legacy inline secret value. Job creation and spec updates reject
+            non-null values. Use a named from_secret reference in the step environment.
           type: string
         ref_id:
           title: Ref Id
@@ -18518,7 +18519,8 @@ components:
       required:
       - name
       title: HelixJobSecret
-      description: Inline secret material submitted with a job spec.
+      description: Legacy secret entry retained for compatibility with stored job
+        specs.
     HelixJobSecretEnvironmentVariableRef:
       properties:
         name:

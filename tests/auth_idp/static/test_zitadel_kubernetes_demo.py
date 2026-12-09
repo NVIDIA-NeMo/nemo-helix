@@ -1,11 +1,15 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import ast
 import os
 import re
 import shutil
 import subprocess
+import textwrap
 from pathlib import Path
+from types import FunctionType
+from unittest.mock import Mock
 
 import pytest
 import yaml
@@ -295,7 +299,11 @@ def test_zitadel_manifest_uses_supported_non_password_grants() -> None:
         "client_secret_env_var": "ZITADEL_E2E_SETUP_CLIENT_SECRET",
         "client_auth_method": "client_secret_basic",
         "expected_subject": "nemo-setup",
-        "scope": "openid profile email groups urn:zitadel:iam:org:project:id:__ZITADEL_PROJECT_ID__:aud",
+        "scope": (
+            "openid profile email groups urn:zitadel:iam:org:project:id:__ZITADEL_PROJECT_ID__:aud "
+            "urn:zitadel:iam:org:project:id:__ZITADEL_INTROSPECTION_PROJECT_ID__:aud "
+            "urn:zitadel:iam:org:project:role:/platform:read urn:zitadel:iam:org:project:role:/platform:write"
+        ),
     }
     assert token_acquisition["workload_provider_grant"] == {
         "grant_type": "client_credentials",
@@ -303,7 +311,11 @@ def test_zitadel_manifest_uses_supported_non_password_grants() -> None:
         "client_secret_env_var": "ZITADEL_WORKLOAD_CLIENT_SECRET",
         "client_auth_method": "client_secret_basic",
         "expected_subject": "svc-nemo",
-        "scope": "openid profile email groups urn:zitadel:iam:org:project:id:__ZITADEL_PROJECT_ID__:aud",
+        "scope": (
+            "openid profile email groups urn:zitadel:iam:org:project:id:__ZITADEL_PROJECT_ID__:aud "
+            "urn:zitadel:iam:org:project:id:__ZITADEL_INTROSPECTION_PROJECT_ID__:aud "
+            "urn:zitadel:iam:org:project:role:/platform:read urn:zitadel:iam:org:project:role:/platform:write"
+        ),
     }
 
 
@@ -356,18 +368,23 @@ def test_zitadel_values_use_introspection_for_opaque_tokens() -> None:
     assert confidential_client["client_secret_env_var"] == "NHX_OIDC_CLIENT_SECRET"
     assert oidc["server_sessions"] == {"encryption_key_env_var": "NHX_AUTH_SESSION_ENCRYPTION_KEY"}
     assert "client_secret" not in confidential_client
-    assert oidc["introspection_client_id"] == "__ZITADEL_INTROSPECTION_CLIENT_ID__"
+    assert "introspection_client_id" not in oidc
     assert oidc["introspection_client_secret_env_var"] == "NHX_AUTH_OIDC_INTROSPECTION_CLIENT_SECRET"
     assert "introspection_client_secret" not in oidc
-    assert values["nemo-helix"]["api"]["env"]["NHX_AUTH_OIDC_INTROSPECTION_CLIENT_SECRET"] == {
-        "valueFrom": {
-            "secretKeyRef": {
-                "name": "nemo-zitadel-seed-state",
-                "key": "nemo_client_secret",
-                "optional": True,
+    env = values["nemo-helix"]["api"]["env"]
+    for name, key in (
+        ("NHX_AUTH_OIDC__INTROSPECTION_CLIENT_ID", "introspection_client_id"),
+        ("NHX_AUTH_OIDC_INTROSPECTION_CLIENT_SECRET", "introspection_client_secret"),
+    ):
+        assert env[name] == {
+            "valueFrom": {
+                "secretKeyRef": {
+                    "name": "nemo-zitadel-seed-state",
+                    "key": key,
+                    "optional": True,
+                }
             }
         }
-    }
     assert oidc["resolve_opaque_tokens_via_userinfo"] is False
     assert oidc["userinfo_endpoint"] == '{{ include "nemo-helix-zitadel.publicGatewayUrl" . }}/oidc/v1/userinfo'
     assert "__ZITADEL_PROJECT_ID__" in public_client["default_scopes"]
@@ -501,7 +518,7 @@ def test_zitadel_chart_seeds_generated_clients_and_patches_nemo_config() -> None
     assert "zitadelSecrets.demo.interactiveUserPasswordKey" in seed_template
     assert 'for trigger in ("4", "5")' in seed_template
     assert '"/management/v1/flows/2/trigger/{}".format(trigger)' in seed_template
-    assert "__ZITADEL_INTROSPECTION_CLIENT_ID__" in seed_template
+    assert "__ZITADEL_INTROSPECTION_CLIENT_ID__" not in seed_template
     assert "__ZITADEL_NEMO_CLIENT_ID__" in seed_template
     assert "__ZITADEL_PROJECT_ID__" in seed_template
     assert "nemo-helix.nvidia.com/zitadel-seeded-at" in seed_template
@@ -528,6 +545,72 @@ def test_zitadel_seed_does_not_overwrite_existing_public_client_id() -> None:
 
     assert migration.count('migrated["public_client_id"] = migrated["cli_client_id"]') == 1
     assert 'if "public_client_id" not in migrated and "cli_client_id" in migrated:' in migration
+
+
+def _seed_migration_with(
+    projects: list[dict[str, str | bool]], configure: Mock, request: Mock, write: Mock
+) -> FunctionType:
+    template = (HELM_DIR / "templates" / "seed-job.yaml").read_text(encoding="utf-8")
+    seed_script = template.split("  seed.py: |-\n", 1)[1].split("\n---\n", 1)[0]
+    module = ast.parse(textwrap.dedent(seed_script))
+    names = {"_migrate_state", "_first_matching", "_disable_project_role_assertion"}
+    module.body = [node for node in module.body if isinstance(node, ast.FunctionDef) and node.name in names]
+    namespace = {
+        "PROJECT_NAME": "NeMo Helix",
+        "STATE_SECRET_NAME": "seed-state",
+        "_search_projects": Mock(return_value=projects),
+        "_zitadel_request": request,
+        "_configure_api_scopes": configure,
+        "_upsert_secret": write,
+        "_validate_complete_state": lambda state: state,
+    }
+    exec(compile(module, "<zitadel-seed>", "exec"), namespace)
+    migrate = namespace["_migrate_state"]
+    assert isinstance(migrate, FunctionType)
+    return migrate
+
+
+def test_zitadel_seed_rejects_project_mismatch_before_mutation() -> None:
+    configure, request, write = Mock(), Mock(), Mock()
+    projects: list[dict[str, str | bool]] = [
+        {"name": "NeMo Helix", "id": "different-project", "projectRoleAssertion": True}
+    ]
+    migrate = _seed_migration_with(projects, configure, request, write)
+
+    with pytest.raises(RuntimeError, match="differs from the existing seed state"):
+        migrate("pat", {"project_id": "original-project"})
+
+    configure.assert_not_called()
+    request.assert_not_called()
+    write.assert_not_called()
+
+
+def test_zitadel_seed_resumes_with_the_same_introspection_credentials() -> None:
+    replacement = {
+        "introspection_project_id": "introspection-project",
+        "introspection_client_id": "new-client",
+        "introspection_client_secret": "new-secret",
+    }
+    configure, request, write = Mock(return_value=replacement), Mock(), Mock()
+    migrate = _seed_migration_with([{"name": "NeMo Helix", "id": "original-project"}], configure, request, write)
+    state = {
+        "project_id": "original-project",
+        "nemo_client_id": "original-client",
+        "nemo_client_secret": "original-secret",
+        "public_client_id": "public-client",
+        "setup_user_id": "setup",
+        "workload_user_id": "workload",
+        "interactive_user_id": "user",
+        "interactive_user_password": "demo-password",
+        "user_login_client_secret": "login-secret",
+    }
+
+    migrated = migrate("pat", state)
+    assert migrated == {**state, **replacement}
+    write.assert_called_once_with("seed-state", migrated)
+    assert migrate("pat", migrated) == migrated
+    configure.assert_called_once_with("pat", "original-project", ("setup", "workload", "user"))
+    assert write.call_count == 1
 
 
 def test_zitadel_values_reference_precreated_secrets_for_sensitive_defaults() -> None:

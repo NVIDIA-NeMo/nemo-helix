@@ -66,6 +66,12 @@ nemo jobs update <job-name> \
 
 Definition updates must provide both `spec` and `platform_spec`; the Jobs Factory recompiles plugin job specs before forwarding the paired fields. To clear a job description, use `--input-data '{"description": null}'`.
 
+## Referencing secrets
+
+Create the secret in the Secrets service. In the job step's `environment` list, use `{"name": "API_TOKEN", "from_secret": {"name": "my-secret"}}` to reference it by name.
+
+The Jobs API rejects inline `platform_spec.secrets[].value` with HTTP 422 when you create or update a job. When you rerun a previously saved job, Jobs clears any inline values from the Job definition and the new attempt. Historical attempts retain their saved definitions.
+
 ## Viewing Job Logs
 
 Use `nemo jobs get-logs` to inspect paginated job logs:

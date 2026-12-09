@@ -185,7 +185,7 @@ services:
       - nemo-internal
 
   authentik-server:
-    image: ghcr.io/goauthentik/server:${AUTHENTIK_TAG:-2024.12}
+    image: ghcr.io/goauthentik/server:${AUTHENTIK_TAG:-2026.5.4}
     restart: unless-stopped
     command: server
     environment: *authentik-env
@@ -200,7 +200,7 @@ services:
       - nemo-internal
 
   authentik-worker:
-    image: ghcr.io/goauthentik/server:${AUTHENTIK_TAG:-2024.12}
+    image: ghcr.io/goauthentik/server:${AUTHENTIK_TAG:-2026.5.4}
     restart: unless-stopped
     command: worker
     environment: *authentik-env
@@ -215,7 +215,7 @@ services:
       - nemo-internal
 
   authentik-blueprint-init:
-    image: ghcr.io/goauthentik/server:${AUTHENTIK_TAG:-2024.12}
+    image: ghcr.io/goauthentik/server:${AUTHENTIK_TAG:-2026.5.4}
     # Authentik health can be reported before default blueprints finish, while
     # nemo.yaml depends on their built-in provider flows and scope mappings.
     entrypoint:

@@ -75,7 +75,6 @@
     "oidc-client-ts": "catalog:",
     "openai": "catalog:",
     "openapi-fetch": "0.9.3",
-    "p-limit": "catalog:",
     "papaparse": "^5.5.3",
     "react": "catalog:",
     "react-dom": "catalog:",

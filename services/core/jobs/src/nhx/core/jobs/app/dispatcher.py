@@ -127,6 +127,18 @@ class JobSecretValidationError(ValueError):
     """Exception raised when a job's secret references cannot be validated."""
 
 
+class InlineJobSecretError(JobSecretValidationError):
+    """Raised when a job spec contains inline secret material."""
+
+
+def reject_inline_job_secrets(job_spec: HelixJobSpec) -> None:
+    if any(secret.value is not None for secret in job_spec.secrets or []):
+        raise InlineJobSecretError(
+            "Inline secrets in secrets[].value are not accepted. "
+            "Create a secret in the Secrets service and reference it by name with from_secret."
+        )
+
+
 class JobEnvironmentValidationError(JobSecretValidationError):
     """Exception raised when a job step's environment names are reserved or malformed."""
 
@@ -375,6 +387,7 @@ class JobDispatcher:
         control = job_req.control or JobControl()
         _reject_pause_ttl_over_maximum(control.pause_ttl_seconds)
 
+        reject_inline_job_secrets(platform_spec)
         await self.validate_job_secrets(platform_spec, workspace)
 
         if not job_name:
@@ -526,6 +539,7 @@ class JobDispatcher:
             fields = update.model_fields_set
             if "spec" in fields:
                 assert update.platform_spec is not None
+                reject_inline_job_secrets(update.platform_spec)
                 await self.validate_job_secrets(update.platform_spec, workspace)
 
             attempt = await self._current_attempt_for_job(job)
@@ -1147,11 +1161,15 @@ class JobDispatcher:
         status_details: Optional[Dict[str, Any]] = None,
         error_details: Optional[Dict[str, Any]] = None,
         expected_step_id: str | None = None,
+        expected_status: HelixJobStatus | None = None,
     ) -> tuple[HelixJobStep, HelixJobAttempt]:
         """Update a job's status based on the step's status.
 
         On EntityConflictError (e.g. reconciler updated the step concurrently), refetches
         the step and retries once if the requested transition is still valid.
+        With ``expected_status``, the write lands only while the stored step has that status;
+        otherwise it raises ``StateTransitionConflictError``. The store's version check makes
+        the comparison and the write one atomic step.
         """
         if expected_step_id is not None and expected_step_id != step.id:
             raise StateTransitionConflictError("Job step was replaced by a new attempt")
@@ -1171,7 +1189,9 @@ class JobDispatcher:
                     raise JobOperationConflictError(
                         f"Cannot resume job '{job.name}': storage has been reclaimed. Create a new job."
                     )
-            return await self._update_job_status_from_step_locked(step, status, status_details, error_details)
+            return await self._update_job_status_from_step_locked(
+                step, status, status_details, error_details, expected_status=expected_status
+            )
 
     async def _update_job_status_from_step_locked(
         self,
@@ -1179,6 +1199,7 @@ class JobDispatcher:
         status: HelixJobStatus,
         status_details: Optional[Dict[str, Any]] = None,
         error_details: Optional[Dict[str, Any]] = None,
+        expected_status: HelixJobStatus | None = None,
     ) -> tuple[HelixJobStep, HelixJobAttempt]:
         """Update a job from a step while holding the per-job mutation lock."""
         parent_attempt = await self.store.get_by_id(HelixJobAttempt, step.attempt_id)
@@ -1191,6 +1212,10 @@ class JobDispatcher:
         requested_details = status_details
         for attempt in range(2):
             previous_step_status = step_to_save.status
+            if expected_status is not None and step_to_save.status != expected_status:
+                raise StateTransitionConflictError(
+                    f"Step {step_to_save.id} is {step_to_save.status}, expected {expected_status}"
+                )
             if not step_to_save.status.can_transition_to(status):
                 raise StateTransitionConflictError(
                     f"Invalid status transition from {step_to_save.status} to {status} for step {step_to_save.id}"
@@ -1599,10 +1624,17 @@ class JobDispatcher:
                 workspace=workspace,
             )
             if steps and all(s.status == HelixJobStatus.CREATED for s in steps):
-                for step in steps:
-                    _, attempt = await self.update_job_status_from_step(step, HelixJobStatus.CANCELLED)
-                operations_counter.add(1, attributes={"operation": "cancel_job"})
-                return create_platform_job_response(job_entity, attempt)
+                try:
+                    for step in steps:
+                        _, attempt = await self.update_job_status_from_step(
+                            step, HelixJobStatus.CANCELLED, expected_status=HelixJobStatus.CREATED
+                        )
+                    operations_counter.add(1, attributes={"operation": "cancel_job"})
+                    return create_platform_job_response(job_entity, attempt)
+                except StateTransitionConflictError:
+                    # The scheduler moved a step past created since the read above. A workload
+                    # may exist now, so cancel through cancelling, which stops it.
+                    pass
 
         non_terminal_step = await self._get_step_by_status(job_entity, workspace, HelixJobStatus.non_terminals())
         if non_terminal_step:
@@ -1691,6 +1723,11 @@ class JobDispatcher:
         # Use short ID prefix to stay within 32 char name limit
         attempt_ref_id = get_model_id("att")
         next_details = rerun_status_details(previous_details)
+        secrets = job_entity.platform_spec.secrets
+        if secrets:
+            job_entity.platform_spec = job_entity.platform_spec.model_copy(
+                update={"secrets": [secret.model_copy(update={"value": None}) for secret in secrets]}
+            )
         next_attempt = await self.store.create(
             HelixJobAttempt(
                 name=attempt_ref_id,
