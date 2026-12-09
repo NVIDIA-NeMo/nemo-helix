@@ -1368,7 +1368,13 @@ async def _collect_rollout_results(
     # Published Gym 0.5.0 lacks this API, so keep its existing dispatch path.
     preprocess = getattr(rollout_helper, "preprocess_examples", None)
     if callable(preprocess):
-        examples = preprocess(examples)
+        # Gym numbers rollouts from 0 on every call, and each chunk of a batch is its own call, so keep the
+        # index the caller stamped across the whole batch. ponytail: pairs rows by position, which holds
+        # because this call leaves num_repeats and fan_out at their defaults; strict fails if that changes.
+        examples = [
+            {**row, NG_ROLLOUT_INDEX: example[NG_ROLLOUT_INDEX]} if example.get(NG_ROLLOUT_INDEX) is not None else row
+            for example, row in zip(examples, preprocess(examples), strict=True)
+        ]
     results: list[dict] = []
     remaining = capture_budget
     # Gym's own switch (in Gym 0.7.0): a failed agent `/run` resolves to a failure row rather than raising, which
