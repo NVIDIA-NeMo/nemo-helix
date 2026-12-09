@@ -14,7 +14,7 @@ import {
   getFilesetDetailRoute,
   getWorkspaceJobDetailRoute,
 } from '@studio/routes/utils';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import type { FC } from 'react';
 import { useDebounce } from 'use-debounce';
 
@@ -196,8 +196,12 @@ export const useResourceSearch = (
     enabled,
     staleTime: 30_000,
     retry: false,
-    // Keep the last results on screen while the next keystroke's request is in flight.
-    placeholderData: keepPreviousData,
+    // Keep the last results on screen while the next keystroke's request is in flight, but
+    // not another type's or workspace's: picking one of those would open the wrong page.
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[2] === type?.key && previousQuery?.queryKey[3] === workspace
+        ? previous
+        : undefined,
   });
 
   return {

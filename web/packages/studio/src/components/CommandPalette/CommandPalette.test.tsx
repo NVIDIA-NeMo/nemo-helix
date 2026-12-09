@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { agentsListAgents } from '@nemo/sdk/generated/agents/agents';
+import { modelsListModels } from '@nemo/sdk/generated/platform/models';
 import { CommandPaletteRoot } from '@studio/components/CommandPalette';
 import { getAgentDetailRoute } from '@studio/routes/utils';
 import { LOCATION_DISPLAY_TEST_ID } from '@studio/tests/util/constants';
@@ -122,6 +123,39 @@ describe('CommandPalette', () => {
       expect.objectContaining({ sort: '-updated_at' }),
       expect.anything()
     );
+    await closePalette();
+  });
+
+  it('starts empty after closing with the Ctrl+K toggle', async () => {
+    vi.mocked(agentsListAgents).mockResolvedValue({ data: [] } as never);
+    renderPalette();
+    const input = await openPalette();
+    fireEvent.change(input, { target: { value: '/agents supp' } });
+    await waitFor(() => expect(input).toHaveValue('supp'));
+    await closePalette();
+
+    const reopened = await openPalette();
+    expect(reopened).toHaveValue('');
+    expect(reopened).toHaveAttribute('placeholder', expect.stringContaining('Search or jump'));
+    await closePalette();
+  });
+
+  it("doesn't show the last type's results while another type loads", async () => {
+    vi.mocked(agentsListAgents).mockResolvedValue({ data: [{ name: 'support-bot' }] } as never);
+    vi.mocked(modelsListModels).mockReturnValueOnce(new Promise(() => {}) as never);
+    renderPalette();
+    const input = await openPalette();
+    fireEvent.change(input, { target: { value: '/agents ' } });
+    await screen.findByRole('option', { name: /support-bot/ });
+
+    fireEvent.keyDown(input, { key: 'Backspace' });
+    await waitFor(() => expect(input).toHaveValue('/agents'));
+    fireEvent.change(input, { target: { value: '/models ' } });
+
+    await waitFor(() =>
+      expect(screen.getByRole('listbox')).toHaveAttribute('data-empty-message', 'Searching…')
+    );
+    expect(screen.queryByRole('option', { name: /support-bot/ })).not.toBeInTheDocument();
     await closePalette();
   });
 

@@ -84,14 +84,18 @@ export const CommandPalette: FC = () => {
     setQuery(term);
   }, []);
 
-  const onOpenChange = (open: boolean) => {
-    // Both are controlled here, so KUI does not clear them on close.
-    if (!open) {
+  // Both are controlled here, so KUI does not clear them on close. Clear them on any close,
+  // including the Ctrl+K toggle, which skips onOpenChange.
+  const [wasOpen, setWasOpen] = useState(paletteOpen);
+  if (wasOpen !== paletteOpen) {
+    setWasOpen(paletteOpen);
+    if (!paletteOpen) {
       setQuery('');
       setScope(null);
     }
-    actions?.setPaletteOpen(open);
-  };
+  }
+
+  const onOpenChange = (open: boolean) => actions?.setPaletteOpen(open);
 
   const onFilterChange = (value: string) => {
     const typed = scope === null && workspace ? TYPED_SCOPE.exec(value) : null;
