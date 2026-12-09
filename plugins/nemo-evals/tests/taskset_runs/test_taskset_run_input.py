@@ -556,6 +556,7 @@ def test_to_task_preserves_stored_fields_without_internal_metadata(phase, with_d
             "evaluation_id": "e",
             "trial_count": 2,
             "evaluator_result_count": 0,
+            "agent_trace_count": None,
             "skipped": [],
             "error": None,
         }
