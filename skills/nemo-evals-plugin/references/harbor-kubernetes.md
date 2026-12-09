@@ -10,8 +10,10 @@ commands with `uv run`.
 - The deployment has OpenSandbox and Builder enabled (`sandboxClusterCapable`, `builder.enabled`). If submit
   says Kubernetes runs aren't configured, stop and tell the user to ask their cluster admin.
 - Sandbox profile: omit `--sandbox-profile` for the deployment's default. `nemo evals sandbox-profiles list`
-  shows each profile's name, network rules and resource ceilings (`-f json` for the hostnames); a task's own
-  network policy can narrow those rules further. An empty list means Kubernetes runs aren't configured.
+  shows each profile's name, configured network rules and resource ceilings; a task's own network policy can
+  narrow those rules further. `(not verified)` in NETWORK (`"egress_verified": false` in `-f json`) means
+  nothing enforces the profile's rules: tell the user before using it. An empty list means Kubernetes runs
+  aren't configured.
   Admins define profiles:
   https://docs.nvidia.com/nemo-helix/latest/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles
 

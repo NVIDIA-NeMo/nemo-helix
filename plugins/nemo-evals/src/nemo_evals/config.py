@@ -111,6 +111,17 @@ class HarborSandboxProfileConfig(BaseModel):
         ),
     )
 
+    def storage_request_ceilings(self) -> list[tuple[str, int]]:
+        """The ceilings a request's ``execution.sandbox.storage_mb`` must stay within, each with its key.
+
+        ``max_storage_mb`` when set, and ``max_disk_mb`` while ``enforce_disk_limit`` is on: an override above
+        the enforced disk cap is refused, so the sandbox never gets less disk than the run asked for.
+        """
+        ceilings = [("max_storage_mb", self.max_storage_mb)]
+        if self.enforce_disk_limit:
+            ceilings.append(("max_disk_mb", self.max_disk_mb))
+        return [(name, limit) for name, limit in ceilings if limit is not None]
+
     @field_validator("egress_verification", mode="before")
     @classmethod
     def _bare_off_is_a_yaml_boolean(cls, value: object) -> object:

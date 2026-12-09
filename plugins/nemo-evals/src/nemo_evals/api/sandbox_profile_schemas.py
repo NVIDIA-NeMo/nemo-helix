@@ -7,15 +7,18 @@ A profile's public view is built field by field from the operator's ``HarborSand
 added to that config stays private until it is added here too.
 """
 
+from typing import Annotated
+
 from nemo_evals.config import HarborSandboxProfileConfig, HarborTaskJobsConfig
+from nemo_helix_plugin.schema import NullInSpec
 from pydantic import BaseModel, ConfigDict, Field
 
 
 class SandboxProfile(BaseModel):
     """One sandbox profile a taskset run may name as ``execution.sandbox.profile``.
 
-    It describes the profile's rules. A task's own network policy (``task.toml``) can narrow what its
-    sandbox reaches further, never widen it.
+    It describes the rules the operator configured for the profile. A task's own network policy
+    (``task.toml``) can narrow what its sandbox reaches further, never widen it.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -24,19 +27,37 @@ class SandboxProfile(BaseModel):
     is_default: bool = Field(description="True for the one profile a run gets when it names none.")
     egress_allow: list[str] = Field(
         description=(
-            "Hostnames, IPs or CIDRs the sandbox of a public or allowlist task may reach; everything else is "
-            "denied. An allowlist task reaches only those of its own hosts that these cover."
+            "Configured egress rule: the hostnames, IPs or CIDRs the sandbox of a public or allowlist task is "
+            "allowed to reach, with everything else denied. An allowlist task is allowed only those of its own "
+            "hosts that these cover. Whether the rule is checked on each sandbox is egress_verified."
         )
     )
     agent_channel: list[str] = Field(
         description=(
-            "Hosts the sandbox of a no-network or allowlist task may also reach, so an agent in the sandbox "
-            "can call its model. Empty keeps no-network tasks fully closed."
+            "Configured egress rule: hosts the sandbox of a no-network or allowlist task is also allowed to "
+            "reach, so an agent in the sandbox can call its model. Empty leaves no-network tasks no host."
         )
     )
-    max_cpus: int | None = Field(description="Most CPUs a sandbox may ask for; null means no ceiling.")
-    max_memory_mb: int | None = Field(description="Most memory, in MB, a sandbox may ask for; null means no ceiling.")
-    max_storage_mb: int | None = Field(description="Most storage, in MB, a sandbox may ask for; null means no ceiling.")
+    egress_verified: bool = Field(
+        description=(
+            "True when each sandbox's egress policy is read back after the sandbox is created, and the trial "
+            "fails if it doesn't match. False when the operator turned that check off, for a cluster whose "
+            "sandboxes can't enforce the policy: egress_allow and agent_channel are then not enforced, and a "
+            "sandbox reaches whatever the cluster's network lets it."
+        )
+    )
+    max_cpus: Annotated[int | None, NullInSpec()] = Field(
+        description="Most CPUs a sandbox may ask for; null means no ceiling."
+    )
+    max_memory_mb: Annotated[int | None, NullInSpec()] = Field(
+        description="Most memory, in MB, a sandbox may ask for; null means no ceiling."
+    )
+    max_storage_mb: Annotated[int | None, NullInSpec()] = Field(
+        description=(
+            "Most storage, in MB, a run may request for a sandbox (execution.sandbox.storage_mb): the lower of "
+            "the profile's storage ceiling and its enforced disk cap, as submit checks it. null means no ceiling."
+        )
+    )
 
 
 class SandboxProfileList(BaseModel):
@@ -49,14 +70,16 @@ class SandboxProfileList(BaseModel):
 
 def public_profile(name: str, profile: HarborSandboxProfileConfig, *, is_default: bool) -> SandboxProfile:
     """``profile``'s public view. Every field is named here: nothing else of the config is copied."""
+    storage_ceilings = [limit for _, limit in profile.storage_request_ceilings()]
     return SandboxProfile(
         name=name,
         is_default=is_default,
         egress_allow=list(profile.egress_allow),
         agent_channel=list(profile.agent_channel),
+        egress_verified=profile.egress_verification != "off",
         max_cpus=profile.max_cpus,
         max_memory_mb=profile.max_memory_mb,
-        max_storage_mb=profile.max_storage_mb,
+        max_storage_mb=min(storage_ceilings, default=None),
     )
 
 

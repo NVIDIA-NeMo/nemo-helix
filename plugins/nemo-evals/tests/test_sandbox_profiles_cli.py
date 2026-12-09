@@ -20,7 +20,7 @@ import yaml
 from click.testing import Result
 from nemo_evals.api.sandbox_profile_schemas import SandboxProfile
 from nemo_evals.cli import EvaluatorPluginCLI
-from nemo_evals.sandbox_profiles_cli import RUNS_OFF, network_cell, table_rows
+from nemo_evals.sandbox_profiles_cli import NOT_VERIFIED, RUNS_OFF, network_cell, table_rows
 from nemo_helix_plugin.client.client import NemoClient
 from typer.testing import CliRunner
 
@@ -31,6 +31,7 @@ STANDARD: dict[str, object] = {
     "is_default": True,
     "egress_allow": [API_HOST],
     "agent_channel": [API_HOST],
+    "egress_verified": True,
     "max_cpus": 8,
     "max_memory_mb": 32768,
     "max_storage_mb": 102400,
@@ -40,6 +41,7 @@ WEB: dict[str, object] = {
     "is_default": False,
     "egress_allow": [API_HOST, "*.wikipedia.org"],
     "agent_channel": [API_HOST],
+    "egress_verified": True,
     "max_cpus": None,
     "max_memory_mb": None,
     "max_storage_mb": None,
@@ -149,9 +151,13 @@ def test_the_format_falls_back_to_the_context_preference(app: typer.Typer, api: 
     assert yaml.safe_load(result.stdout) == [STANDARD, WEB]
 
 
-def test_code_output_is_refused_before_any_request(app: typer.Typer, api: _Api) -> None:
-    result = _invoke(app, api, "-f", "code")
-    assert result.exit_code == 2
+def test_code_is_not_an_output_format_choice(app: typer.Typer, api: _Api) -> None:
+    """The flag doesn't offer ``code``, and a ``code`` context preference is refused before any request."""
+    help_text = _invoke(app, api, "--help").stdout
+    assert "json" in help_text
+    assert "code" not in help_text
+    for result in (_invoke(app, api, "-f", "code"), _invoke(app, api, output_format="code")):
+        assert result.exit_code == 2
     assert not api.requests
 
 
@@ -164,7 +170,7 @@ def test_table_rows_show_default_network_and_ceilings() -> None:
         {
             "name": "harbor-standard",
             "default": "yes",
-            "network": "API only",
+            "network": API_HOST,
             "max_cpus": "8",
             "max_memory": "32768 MB",
             "max_storage": "102400 MB",
@@ -172,7 +178,7 @@ def test_table_rows_show_default_network_and_ceilings() -> None:
         {
             "name": "harbor-web",
             "default": "",
-            "network": "API, *.wikipedia.org",
+            "network": f"{API_HOST}, *.wikipedia.org",
             "max_cpus": "-",
             "max_memory": "-",
             "max_storage": "-",
@@ -181,21 +187,21 @@ def test_table_rows_show_default_network_and_ceilings() -> None:
 
 
 @pytest.mark.parametrize(
-    "egress_allow,agent_channel,expected",
+    "egress_allow,agent_channel,verified,expected",
     [
-        ([API_HOST], [API_HOST], "API only"),
-        ([API_HOST, "*.wikipedia.org", "10.0.0.0/8"], [API_HOST], "API, *.wikipedia.org, 10.0.0.0/8"),
-        # The API is named once however many hosts the agent channel has, and before the other hosts.
-        (["pypi.org", "api-a", "api-b"], ["api-a", "api-b"], "API, pypi.org"),
-        # A host is "API" only when the agent channel has it too.
-        ([API_HOST], [], API_HOST),
-        (["pypi.org"], [API_HOST], "pypi.org"),
-        ([], [API_HOST], "none"),
-        ([], [], "none"),
+        ([API_HOST], [API_HOST], True, API_HOST),
+        ([API_HOST, "*.wikipedia.org", "10.0.0.0/8"], [API_HOST], True, f"{API_HOST}, *.wikipedia.org, 10.0.0.0/8"),
+        # Every host is named, whether or not the agent channel has it too.
+        (["gateway.svc", "metrics.svc"], ["gateway.svc", "metrics.svc"], True, "gateway.svc, metrics.svc"),
+        ([], [API_HOST], True, "none"),
+        # Nothing checks an unverified profile's policy, so the hosts aren't shown as a guarantee.
+        ([API_HOST], [API_HOST], False, f"{API_HOST} {NOT_VERIFIED}"),
+        ([], [], False, f"none {NOT_VERIFIED}"),
     ],
 )
-def test_network_cell(egress_allow: list[str], agent_channel: list[str], expected: str) -> None:
-    assert network_cell(_profile(egress_allow=egress_allow, agent_channel=agent_channel)) == expected
+def test_network_cell(egress_allow: list[str], agent_channel: list[str], verified: bool, expected: str) -> None:
+    profile = _profile(egress_allow=egress_allow, agent_channel=agent_channel, egress_verified=verified)
+    assert network_cell(profile) == expected
 
 
 def test_table_output_has_the_columns_and_one_row_per_profile(app: typer.Typer, api: _Api) -> None:
@@ -206,12 +212,19 @@ def test_table_output_has_the_columns_and_one_row_per_profile(app: typer.Typer, 
     lines = result.stdout.splitlines()
     standard = next(line for line in lines if "harbor-standard" in line)
     web = next(line for line in lines if "harbor-web" in line)
-    for cell in ("yes", "API only", "8", "32768 MB", "102400 MB"):
+    for cell in ("yes", API_HOST, "8", "32768 MB", "102400 MB"):
         assert cell in standard
-    assert "API, *.wikipedia.org" in web
+    assert f"{API_HOST}, *.wikipedia.org" in web
     assert "yes" not in web
     assert "MB" not in web
-    assert API_HOST not in result.stdout
+    assert NOT_VERIFIED not in result.stdout
+
+
+def test_table_marks_a_profile_whose_egress_is_not_verified(app: typer.Typer) -> None:
+    api = _Api(profiles=[STANDARD | {"egress_verified": False}])
+    result = _invoke(app, api, "--no-truncate", output_format="table")
+    assert result.exit_code == 0, result.output
+    assert f"{API_HOST} {NOT_VERIFIED}" in result.stdout
 
 
 def test_csv_output_uses_the_table_columns(app: typer.Typer, api: _Api) -> None:
@@ -219,8 +232,8 @@ def test_csv_output_uses_the_table_columns(app: typer.Typer, api: _Api) -> None:
     assert result.exit_code == 0, result.output
     header, standard, web = result.stdout.strip().splitlines()
     assert header == "NAME,DEFAULT,NETWORK,MAX CPUS,MAX MEMORY,MAX STORAGE"
-    assert standard == "harbor-standard,yes,API only,8,32768 MB,102400 MB"
-    assert web == 'harbor-web,,"API, *.wikipedia.org",-,-,-'
+    assert standard == f"harbor-standard,yes,{API_HOST},8,32768 MB,102400 MB"
+    assert web == f'harbor-web,,"{API_HOST}, *.wikipedia.org",-,-,-'
 
 
 # --- Taskset runs off, and errors ---------------------------------------------------------------------------

@@ -64,14 +64,16 @@ With platform auth on, a model-calling agent also needs [Scoped Access Keys](/do
   ```
 
   ```console
-  NAME              DEFAULT  NETWORK                 MAX CPUS  MAX MEMORY  MAX STORAGE
-  harbor-standard   yes      API only                8         32768 MB    102400 MB
-  harbor-web                 API, *.wikipedia.org    -         -           -
+  NAME               DEFAULT  NETWORK                                                        MAX CPUS  MAX MEMORY  MAX STORAGE
+  harbor-standard    yes      nemo-helix-api.nemo-helix.svc.cluster.local                    8         32768 MB    102400 MB
+  harbor-web                  nemo-helix-api.nemo-helix.svc.cluster.local, *.wikipedia.org   -         -           131072 MB
   ```
 
-  - **NETWORK:** the hosts a sandbox may reach under the profile. `API` is the platform API, which hosts the Inference Gateway. Everything else is denied.
-  - **MAX CPUS**, **MAX MEMORY**, **MAX STORAGE:** the most a sandbox may ask for. `-` means no ceiling. See [Size sandboxes and limit concurrency](#size-sandboxes-and-limit-concurrency).
-  - `--output-format json` prints every hostname. In Python, use `Evaluator.sandbox_profiles.list()`.
+  - **NETWORK:** the profile's configured rule: the hosts a sandbox is allowed to reach, with everything else denied. In the example, the first host is the platform API, which hosts the Inference Gateway.
+    - `(not verified)` after the hosts means the deployment doesn't check the rule on its sandboxes. Nothing may enforce it, and a sandbox reaches whatever the cluster's network lets it. Use such a profile only for tasks and agents you trust.
+  - **MAX CPUS**, **MAX MEMORY:** the most a sandbox may ask for. `-` means no ceiling.
+  - **MAX STORAGE:** the most a run may request with `--storage-mb`. See [Size sandboxes and limit concurrency](#size-sandboxes-and-limit-concurrency).
+  - `--output-format json` adds the agent channel hosts and `egress_verified`. In Python, use `Evaluator.sandbox_profiles.list()`.
   - An empty list means taskset runs aren't enabled on the deployment. See the Note above.
 - **Network access:** `harbor-standard` lets the sandbox reach only the platform API.
   - The list shows each profile's rules. A task's own network policy can narrow them further, never widen them: a `no-network` task reaches none of a profile's hosts except the API. See [how they combine](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles#network).

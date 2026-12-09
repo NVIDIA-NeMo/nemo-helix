@@ -10120,10 +10120,12 @@ nemo evals sandbox-profiles [OPTIONS] COMMAND [ARGS]...
 List the deployment's sandbox profiles: their network rules and resource ceilings.
 
 Pass a NAME to `nemo evals runs submit --sandbox-profile`; a run that names none gets the DEFAULT
-profile. NETWORK is what the sandbox of a task with public network access may reach, where API
-stands for the platform API hosts an agent calls its model through; everything else is denied.
-A task's own network policy can narrow that further. The JSON and YAML outputs carry every
-hostname. A ceiling shown as - is not set.
+profile. NETWORK is the profile's configured rule for a task with public network access: the hosts
+its sandbox is allowed to reach, with everything else denied. A task's own network policy can
+narrow that further. (not verified) marks a profile whose rule isn't checked on its sandboxes:
+nothing may enforce it, and a sandbox reaches whatever the cluster's network lets it. MAX STORAGE
+is the most a run may request with `--storage-mb`. A ceiling shown as - is not set. The JSON and
+YAML outputs also carry the hosts of the agent channel.
 
 **Usage:**
 
@@ -10141,7 +10143,7 @@ nemo evals sandbox-profiles list [OPTIONS]
 
 **Output Options:**
 
-* `--output-format, --output, -f <CHOICE>`: Output format for the list of results. [possible values: table, json, yaml, markdown, csv, raw, code]
+* `--output-format, --output, -f <CHOICE>`: Output format for the list of results. [possible values: table, json, yaml, markdown, csv, raw]
 * `--no-truncate`: Don't truncate long values in table/markdown/csv output.
 
 #### nemo evals list-jobs

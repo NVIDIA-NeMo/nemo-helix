@@ -20,7 +20,7 @@ About sandbox profiles:
 - Users pick a profile at submit: `nemo evals runs submit --sandbox-profile <name>`, or `"execution": {"sandbox": {"profile": "<name>"}}` in a `--spec-file` request ([example](/documentation/evaluate-models/agent-eval/harbor-kubernetes#run-with-a-model-calling-agent-openhands)). Without one, a run gets `default_sandbox_profile`.
 - Submit copies the profile into the run's plan. Editing a profile never changes a run that's already accepted.
 - A resubmit with the same idempotency key is checked against the current profiles before it returns the existing run. Keep a profile while its runs may be resubmitted.
-- Users list the profiles with `nemo evals sandbox-profiles list`: each profile's name, whether it is the default, its `egress_allow` and `agent_channel` hosts, and its `max_cpus`, `max_memory_mb` and `max_storage_mb`. Nothing else in a profile is shown. See [What users see](#what-users-see).
+- Users list the profiles with `nemo evals sandbox-profiles list`: each profile's name, whether it is the default, its `egress_allow` and `agent_channel` hosts, whether its egress policy is verified, and its CPU, memory and storage ceilings. Nothing else in a profile is shown. See [What users see](#what-users-see).
 
 ## Before you begin
 
@@ -160,16 +160,18 @@ nemo evals sandbox-profiles list
 ```
 
 ```console
-NAME              DEFAULT  NETWORK                 MAX CPUS  MAX MEMORY  MAX STORAGE
-harbor-standard   yes      API only                8         32768 MB    102400 MB
-harbor-web                 API, *.wikipedia.org    -         -           -
+NAME               DEFAULT  NETWORK                                                        MAX CPUS  MAX MEMORY  MAX STORAGE
+harbor-standard    yes      nemo-helix-api.nemo-helix.svc.cluster.local                    8         32768 MB    102400 MB
+harbor-web                  nemo-helix-api.nemo-helix.svc.cluster.local, *.wikipedia.org   -         -           131072 MB
 ```
 
 - The list is the same in every workspace: profiles belong to the deployment.
-- **NETWORK** is the profile's `egress_allow`. Hosts that are also in `agent_channel` are shown together as `API`. `--output-format json` prints the `egress_allow` and `agent_channel` hostnames.
-- **MAX CPUS**, **MAX MEMORY** and **MAX STORAGE** are the profile's ceilings. `-` means none is set (`null` in JSON).
+- **NETWORK** is the profile's configured `egress_allow`, every host by name. `--output-format json` also prints the `agent_channel` hosts.
+  - A profile with `egress_verification: "off"` shows `(not verified)` after its hosts, and `"egress_verified": false` in JSON: nothing enforces its rules, so users see that before they pick it. See [Clusters without an egress sidecar](#clusters-without-an-egress-sidecar).
+- **MAX CPUS** and **MAX MEMORY** are `max_cpus` and `max_memory_mb`. `-` means none is set (`null` in JSON).
+- **MAX STORAGE** is the most a run may request with `--storage-mb`, as submit checks it: the lower of `max_storage_mb` and, while `enforce_disk_limit` is on, `max_disk_mb`. With the defaults that is `131072 MB`.
 - The list shows each profile's rules. A task's own network policy can narrow what its sandbox reaches further, as in [Network](#network).
-- Hidden from users: `agent_setup_egress`, `egress_verification`, the `connection` settings, the lifetime, and the disk and GPU keys.
+- Hidden from users: `agent_setup_egress`, the `egress_verification` mode beyond on or off, the `connection` settings, the lifetime, and the GPU keys.
 - With taskset runs off (`platformConfig.evals.runs.harbor: null`), the list is empty.
 - The same list is at `GET /apis/evals/v2/workspaces/{workspace}/agent-evaluate/sandbox-profiles` and, in Python, `Evaluator.sandbox_profiles.list()`.
 
@@ -384,9 +386,9 @@ Validate before you apply.
    ```
 
    ```console
-   NAME              DEFAULT  NETWORK                 MAX CPUS  MAX MEMORY  MAX STORAGE
-   harbor-standard   yes      API only                8         32768 MB    102400 MB
-   harbor-web                 API, *.wikipedia.org    -         -           -
+   NAME               DEFAULT  NETWORK                                                        MAX CPUS  MAX MEMORY  MAX STORAGE
+   harbor-standard    yes      nemo-helix-api.nemo-helix.svc.cluster.local                    8         32768 MB    102400 MB
+   harbor-web                  nemo-helix-api.nemo-helix.svc.cluster.local, *.wikipedia.org   -         -           131072 MB
    ```
 
 5. Run one task with a model-calling agent on the profile, as in [Run with a model-calling agent](/documentation/evaluate-models/agent-eval/harbor-kubernetes#run-with-a-model-calling-agent-openhands). `--spec-file` rejects `--sandbox-profile`, so set `"execution": {"sandbox": {"profile": "harbor-web"}}` in `openhands-run.json`. The trial has no install error and non-zero tokens. This checks `agent_setup_egress` and `agent_channel`; `oracle` installs nothing and calls no model.

@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Annotated, Optional
 
 import click
 import typer
@@ -17,13 +18,26 @@ from nemo_evals.api.sandbox_profile_schemas import SandboxProfile
 from nemo_evals.sdk.resources import Evaluator
 from nemo_helix_plugin.cli import create_typer_app
 from nemo_helix_plugin.cli_error_handling import handle_errors
-from nemo_helix_plugin.cli_options import ListOutputFormatOption, NoTruncateOption, WorkspaceOption
+from nemo_helix_plugin.cli_options import OUTPUT_FORMAT_FLAGS, NoTruncateOption, OutputFormat, WorkspaceOption
 from nemo_helix_plugin.cli_output import Column, format_output
 from nemo_helix_plugin.cli_state import cli_state, resolve_cli_workspace, resolve_output_format
 from nemo_helix_plugin.cli_warnings import collect_warnings
 from nemo_helix_plugin.client.client import NemoClient
 
 RUNS_OFF = "Kubernetes taskset runs aren't configured in this deployment, so it offers no sandbox profiles."
+NOT_VERIFIED = "(not verified)"
+
+# The shared list option without ``code``: the listing is an SDK resource method, not a typed client
+# method the snippet generator can name.
+_OutputFormatOption = Annotated[
+    Optional[OutputFormat],
+    typer.Option(
+        *OUTPUT_FORMAT_FLAGS,
+        show_choices=True,
+        help="Output format for the list of results.",
+        rich_help_panel="Output Options",
+    ),
+]
 
 _COLUMNS = [
     Column("name", "NAME"),
@@ -37,16 +51,13 @@ _TABLE_FORMATS = frozenset({"table", "markdown", "csv"})
 
 
 def network_cell(profile: SandboxProfile) -> str:
-    """The NETWORK cell: what a ``public`` task's sandbox may reach, the profile's ``egress_allow``.
+    """The NETWORK cell: the profile's configured ``egress_allow`` hosts, or ``none``.
 
-    Hosts that are also in ``agent_channel`` (the platform API, which agents call their model through) are
-    shown together as ``API``; the JSON and YAML outputs carry the hostnames.
+    A profile whose egress policy isn't checked on its sandboxes is marked, since nothing then enforces
+    the hosts shown.
     """
-    channel = set(profile.agent_channel)
-    others = [host for host in profile.egress_allow if host not in channel]
-    if len(others) == len(profile.egress_allow):
-        return ", ".join(others) or "none"
-    return ", ".join(["API", *others]) if others else "API only"
+    hosts = ", ".join(profile.egress_allow) or "none"
+    return hosts if profile.egress_verified else f"{hosts} {NOT_VERIFIED}"
 
 
 def _megabytes(value: int | None) -> str:
@@ -79,21 +90,23 @@ def add_sandbox_profiles_commands(app: typer.Typer) -> None:
     def list_(
         ctx: typer.Context,
         workspace: WorkspaceOption = None,
-        output_format: ListOutputFormatOption = None,
+        output_format: _OutputFormatOption = None,
         no_truncate: NoTruncateOption = None,
     ) -> None:
         """List the deployment's sandbox profiles: their network rules and resource ceilings.
 
         Pass a NAME to `nemo evals runs submit --sandbox-profile`; a run that names none gets the DEFAULT
-        profile. NETWORK is what the sandbox of a task with public network access may reach, where API
-        stands for the platform API hosts an agent calls its model through; everything else is denied.
-        A task's own network policy can narrow that further. The JSON and YAML outputs carry every
-        hostname. A ceiling shown as - is not set.
+        profile. NETWORK is the profile's configured rule for a task with public network access: the hosts
+        its sandbox is allowed to reach, with everything else denied. A task's own network policy can
+        narrow that further. (not verified) marks a profile whose rule isn't checked on its sandboxes:
+        nothing may enforce it, and a sandbox reaches whatever the cluster's network lets it. MAX STORAGE
+        is the most a run may request with --storage-mb. A ceiling shown as - is not set. The JSON and
+        YAML outputs also carry the hosts of the agent channel.
         """
         state = cli_state(ctx)
         resolved_output_format = resolve_output_format(ctx, output_format)
         if resolved_output_format == "code":
-            raise click.UsageError("sandbox-profiles list has no --output-format code; use json or yaml.")
+            raise click.UsageError("sandbox-profiles list has no code output; pass --output-format json or yaml.")
         evaluator = Evaluator.from_client(state.typed_client(NemoClient))
         profiles = evaluator.sandbox_profiles.list(workspace=resolve_cli_workspace(ctx, workspace))
         if resolved_output_format not in _TABLE_FORMATS:

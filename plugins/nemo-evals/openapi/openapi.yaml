@@ -9338,29 +9338,46 @@ components:
             type: string
           type: array
           title: Egress Allow
-          description: Hostnames, IPs or CIDRs the sandbox of a public or allowlist
-            task may reach; everything else is denied. An allowlist task reaches only
-            those of its own hosts that these cover.
+          description: 'Configured egress rule: the hostnames, IPs or CIDRs the sandbox
+            of a public or allowlist task is allowed to reach, with everything else
+            denied. An allowlist task is allowed only those of its own hosts that
+            these cover. Whether the rule is checked on each sandbox is egress_verified.'
         agent_channel:
           items:
             type: string
           type: array
           title: Agent Channel
-          description: Hosts the sandbox of a no-network or allowlist task may also
-            reach, so an agent in the sandbox can call its model. Empty keeps no-network
-            tasks fully closed.
+          description: 'Configured egress rule: hosts the sandbox of a no-network
+            or allowlist task is also allowed to reach, so an agent in the sandbox
+            can call its model. Empty leaves no-network tasks no host.'
+        egress_verified:
+          type: boolean
+          title: Egress Verified
+          description: 'True when each sandbox''s egress policy is read back after
+            the sandbox is created, and the trial fails if it doesn''t match. False
+            when the operator turned that check off, for a cluster whose sandboxes
+            can''t enforce the policy: egress_allow and agent_channel are then not
+            enforced, and a sandbox reaches whatever the cluster''s network lets it.'
         max_cpus:
+          oneOf:
+          - type: integer
+          - type: 'null'
           title: Max Cpus
           description: Most CPUs a sandbox may ask for; null means no ceiling.
-          type: integer
         max_memory_mb:
+          oneOf:
+          - type: integer
+          - type: 'null'
           title: Max Memory Mb
           description: Most memory, in MB, a sandbox may ask for; null means no ceiling.
-          type: integer
         max_storage_mb:
+          oneOf:
+          - type: integer
+          - type: 'null'
           title: Max Storage Mb
-          description: Most storage, in MB, a sandbox may ask for; null means no ceiling.
-          type: integer
+          description: 'Most storage, in MB, a run may request for a sandbox (execution.sandbox.storage_mb):
+            the lower of the profile''s storage ceiling and its enforced disk cap,
+            as submit checks it. null means no ceiling.'
       additionalProperties: false
       type: object
       required:
@@ -9368,6 +9385,7 @@ components:
       - is_default
       - egress_allow
       - agent_channel
+      - egress_verified
       - max_cpus
       - max_memory_mb
       - max_storage_mb
@@ -9375,10 +9393,10 @@ components:
       description: 'One sandbox profile a taskset run may name as ``execution.sandbox.profile``.
 
 
-        It describes the profile''s rules. A task''s own network policy (``task.toml``)
-        can narrow what its
+        It describes the rules the operator configured for the profile. A task''s
+        own network policy
 
-        sandbox reaches further, never widen it.'
+        (``task.toml``) can narrow what its sandbox reaches further, never widen it.'
     SandboxProfileList:
       properties:
         data:
