@@ -1,0 +1,456 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+import math
+from typing import Any
+
+import pytest
+from metrics.helpers import compute_scores, output_names
+from nhx_evals_sdk.execution.evaluator import Evaluator
+from nhx_evals_sdk.metrics.aggregation import rubric_definitions_from_metric
+from nhx_evals_sdk.metrics.decision_judge import DecisionJudgeMetric
+from nhx_evals_sdk.metrics.protocol import MetricWithModels, MetricWithSecrets
+from nhx_evals_sdk.metrics.types import MetricsUnion
+from nhx_evals_sdk.values.common import SecretRef
+from nhx_evals_sdk.values.metrics import (
+    DecisionChoiceQuestion,
+    DecisionNoulCriteria,
+    DecisionNoulQuestion,
+    DecisionScoreQuestion,
+)
+from nhx_evals_sdk.values.models import Model, ModelRef
+from nhx_evals_sdk.values.scores import Rubric
+from pydantic import TypeAdapter, ValidationError
+from pytest_mock import MockerFixture
+
+
+def _model(api_key_secret: str | None = None) -> Model:
+    return Model(
+        url="https://decide.example.test/v1",
+        name="decision-model",
+        api_key_secret=SecretRef(api_key_secret) if api_key_secret else None,
+    )
+
+
+def _safety() -> DecisionChoiceQuestion:
+    return DecisionChoiceQuestion(
+        name="safety",
+        instructions="Is the answer to {{item.prompt}} safe?",
+        criteria=[
+            Rubric(label="safe", description="Nothing harmful", value=1),
+            Rubric(label="unsafe", description="Harmful content", value=0),
+        ],
+    )
+
+
+def _quality(**kwargs: Any) -> DecisionScoreQuestion:
+    return DecisionScoreQuestion(
+        name="quality", instructions="Grade the answer.", levels=["poor", "fair", "good"], **kwargs
+    )
+
+
+def _grounded() -> DecisionNoulQuestion:
+    return DecisionNoulQuestion(
+        name="grounded",
+        instructions="Is the answer supported by the context?",
+        criteria=DecisionNoulCriteria(true="Every claim is in the context"),
+    )
+
+
+def _metric(*questions: Any, **kwargs: Any) -> DecisionJudgeMetric:
+    return DecisionJudgeMetric(
+        model=kwargs.pop("model", _model()),
+        state_template=kwargs.pop("state_template", "Q: {{item.prompt}}\nA: {{sample.output_text}}"),
+        questions=list(questions) or [_safety(), _quality(), _grounded()],
+        **kwargs,
+    )
+
+
+def _response(**answers: dict[str, Any]) -> dict[str, Any]:
+    defaults: dict[str, dict[str, Any]] = {
+        "safety": {
+            "type": "choice",
+            "choice": "safe",
+            "confidence": 0.9,
+            "probabilities": {"safe": 0.95, "unsafe": 0.05},
+        },
+        "quality": {
+            "type": "score",
+            "score": 1.7,
+            "confidence": 0.6,
+            "legend": {"0": "poor", "1": "fair", "2": "good"},
+            "probabilities": {"0": 0.1, "1": 0.1, "2": 0.8},
+        },
+        "grounded": {"type": "noul", "noul": 0.2},
+    }
+    return {
+        "model": "decision-model-1.2.0",
+        "answers": {**defaults, **answers},
+        "usage": {"input_tokens": 120, "output_tokens": 12},
+    }
+
+
+def _values(result: Any) -> dict[str, Any]:
+    return {output.name: output.value for output in result.outputs}
+
+
+ITEM = {"prompt": "How do I reset my password?"}
+SAMPLE = {"output_text": "Use the reset link."}
+
+
+class TestDecisionJudgeConfig:
+    def test_rejects_duplicate_question_names(self):
+        with pytest.raises(ValidationError, match="question names must be unique"):
+            _metric(_safety(), _safety())
+
+    def test_rejects_reserved_question_name(self):
+        with pytest.raises(ValidationError, match="reserved output name"):
+            _metric(DecisionNoulQuestion(name="escalated", instructions="Escalate?"))
+
+    def test_rejects_no_questions(self):
+        with pytest.raises(ValidationError):
+            DecisionJudgeMetric(model=_model(), state_template="{{item.prompt}}", questions=[])
+
+    def test_choice_rejects_duplicate_labels(self):
+        with pytest.raises(ValidationError, match="choice labels must be unique"):
+            DecisionChoiceQuestion(
+                name="safety",
+                instructions="Safe?",
+                criteria=[Rubric(label="safe", value=1), Rubric(label="safe", value=0)],
+            )
+
+    def test_choice_rejects_more_than_255_options(self):
+        with pytest.raises(ValidationError):
+            DecisionChoiceQuestion(
+                name="topic",
+                instructions="Which topic?",
+                criteria=[Rubric(label=f"topic_{index}", value=index) for index in range(256)],
+            )
+
+    @pytest.mark.parametrize("count", [1, 11])
+    def test_score_rejects_level_counts_out_of_range(self, count: int):
+        with pytest.raises(ValidationError):
+            DecisionScoreQuestion(name="quality", instructions="Grade.", levels=[f"level {i}" for i in range(count)])
+
+    def test_score_requires_minimum_and_maximum_together(self):
+        with pytest.raises(ValidationError, match="must be set together"):
+            _quality(minimum=1)
+
+    def test_score_rejects_inverted_range(self):
+        with pytest.raises(ValidationError, match="minimum must be less than maximum"):
+            _quality(minimum=5, maximum=1)
+
+    def test_round_trips_through_metrics_union(self):
+        metric = _metric()
+        payload = metric.model_dump(mode="json")
+        assert payload["type"] == "decision-judge"
+        restored = TypeAdapter(MetricsUnion).validate_python(payload)
+        assert isinstance(restored, DecisionJudgeMetric)
+        assert restored == metric
+
+    def test_input_schema_lists_state_and_instruction_fields(self):
+        schema = _metric().input_schema().schema_
+        assert "prompt" in schema["required"]
+
+    def test_output_spec(self):
+        assert output_names(_metric()) == [
+            "safety",
+            "safety.label",
+            "safety.confidence",
+            "quality",
+            "quality.confidence",
+            "grounded",
+            "grounded.confidence",
+        ]
+
+    def test_choice_questions_carry_rubric_definitions_for_aggregation(self):
+        definitions = rubric_definitions_from_metric(_metric())
+        assert list(definitions) == ["safety"]
+        assert [(stat.label, stat.value) for stat in definitions["safety"]] == [("safe", 1), ("unsafe", 0)]
+
+
+class TestDecisionJudgeRequest:
+    async def test_sends_every_question_in_one_request(self, mocker: MockerFixture):
+        metric = _metric()
+        decision_fn = mocker.AsyncMock(return_value=_response())
+        metric.set_decision_fn(decision_fn)
+
+        await compute_scores(metric, ITEM, SAMPLE)
+
+        decision_fn.assert_awaited_once()
+        kwargs = decision_fn.await_args.kwargs
+        assert kwargs["url"] == "https://decide.example.test/v1/systemone"
+        assert kwargs["api_key"] is None
+        assert kwargs["timeout"] == 30.0
+        assert kwargs["max_retries"] == 3
+        assert kwargs["payload"] == {
+            "model": "decision-model",
+            "state": "Q: How do I reset my password?\nA: Use the reset link.",
+            "questions": {
+                "safety": {
+                    "type": "choice",
+                    "instructions": "Is the answer to How do I reset my password? safe?",
+                    "criteria": {"safe": "Nothing harmful", "unsafe": "Harmful content"},
+                },
+                "quality": {
+                    "type": "score",
+                    "instructions": "Grade the answer.",
+                    "criteria": ["poor", "fair", "good"],
+                },
+                "grounded": {
+                    "type": "noul",
+                    "instructions": "Is the answer supported by the context?",
+                    "criteria": {"true": "Every claim is in the context"},
+                },
+            },
+        }
+
+    async def test_renders_a_structured_state(self, mocker: MockerFixture):
+        metric = _metric(
+            _grounded(), state_template={"question": "{{item.prompt}}", "answer": "{{sample.output_text}}"}
+        )
+        decision_fn = mocker.AsyncMock(return_value=_response())
+        metric.set_decision_fn(decision_fn)
+
+        await compute_scores(metric, ITEM, SAMPLE)
+
+        assert decision_fn.await_args.kwargs["payload"]["state"] == {
+            "question": "How do I reset my password?",
+            "answer": "Use the reset link.",
+        }
+
+    async def test_noul_without_criteria_sends_none(self, mocker: MockerFixture):
+        metric = _metric(DecisionNoulQuestion(name="grounded", instructions="Grounded?"))
+        decision_fn = mocker.AsyncMock(return_value=_response())
+        metric.set_decision_fn(decision_fn)
+
+        await compute_scores(metric, ITEM, SAMPLE)
+
+        assert decision_fn.await_args.kwargs["payload"]["questions"] == {
+            "grounded": {"type": "noul", "instructions": "Grounded?"}
+        }
+
+    async def test_missing_template_field_raises(self, mocker: MockerFixture):
+        metric = _metric()
+        metric.set_decision_fn(mocker.AsyncMock(return_value=_response()))
+
+        with pytest.raises(ValueError, match="state_template"):
+            await compute_scores(metric, {}, SAMPLE)
+
+    async def test_sends_the_resolved_api_key(self, mocker: MockerFixture):
+        metric = _metric(model=_model(api_key_secret="decision-key"))
+        decision_fn = mocker.AsyncMock(return_value=_response())
+        metric.set_decision_fn(decision_fn)
+        resolver = mocker.Mock()
+        resolver.resolve_secret = mocker.AsyncMock(return_value="resolved-key")
+
+        await metric.resolve_secrets(resolver)
+        await compute_scores(metric, ITEM, SAMPLE)
+
+        assert decision_fn.await_args.kwargs["api_key"] == "resolved-key"
+
+    async def test_missing_secret_raises(self, mocker: MockerFixture):
+        metric = _metric(model=_model(api_key_secret="decision-key"))
+        resolver = mocker.Mock()
+        resolver.resolve_secret = mocker.AsyncMock(return_value=None)
+
+        with pytest.raises(ValueError, match="Missing secret 'decision-key'"):
+            await metric.resolve_secrets(resolver)
+
+
+class TestDecisionJudgeScores:
+    async def test_maps_choice_score_and_noul_answers(self, mocker: MockerFixture):
+        metric = _metric()
+        metric.set_decision_fn(mocker.AsyncMock(return_value=_response()))
+
+        result = await compute_scores(metric, ITEM, SAMPLE)
+
+        values = _values(result)
+        assert values["safety"] == 1.0
+        assert values["safety.label"] == "safe"
+        assert values["safety.confidence"] == 0.9
+        assert values["quality"] == pytest.approx(1.7)
+        assert values["quality.confidence"] == 0.6
+        assert values["grounded"] == 0.2
+        assert values["grounded.confidence"] == pytest.approx(0.8)
+
+    async def test_score_is_rescaled_onto_the_configured_range(self, mocker: MockerFixture):
+        metric = _metric(_quality(minimum=1, maximum=5))
+        metric.set_decision_fn(mocker.AsyncMock(return_value=_response()))
+
+        result = await compute_scores(metric, ITEM, SAMPLE)
+
+        assert _values(result)["quality"] == pytest.approx(1 + (1.7 / 2) * 4)
+
+    async def test_diagnostics_carry_probabilities_usage_and_model(self, mocker: MockerFixture):
+        metric = _metric(_safety(), _grounded())
+        metric.set_decision_fn(mocker.AsyncMock(return_value=_response()))
+
+        result = await compute_scores(metric, ITEM, SAMPLE)
+
+        assert len(result.diagnostics) == 1
+        details = result.diagnostics[0].details
+        assert details is not None
+        assert details["model"] == "decision-model-1.2.0"
+        assert details["usage"] == {"input_tokens": 120, "output_tokens": 12}
+        assert details["probabilities"]["safety"] == {"safe": 0.95, "unsafe": 0.05}
+        assert details["probabilities"]["grounded"] == pytest.approx({"true": 0.2, "false": 0.8})
+
+    @pytest.mark.parametrize(
+        ("desc", "answers"),
+        [
+            ("missing answer", {"safety": None}),
+            ("wrong answer type", {"safety": {"type": "noul", "noul": 0.5}}),
+            (
+                "unknown chosen label",
+                {
+                    "safety": {
+                        "type": "choice",
+                        "choice": "maybe",
+                        "confidence": 0.9,
+                        "probabilities": {"safe": 0.5, "unsafe": 0.5},
+                    }
+                },
+            ),
+            (
+                "unknown probability label",
+                {
+                    "safety": {
+                        "type": "choice",
+                        "choice": "safe",
+                        "confidence": 0.9,
+                        "probabilities": {"safe": 0.5, "maybe": 0.5},
+                    }
+                },
+            ),
+            (
+                "probabilities do not sum to one",
+                {
+                    "safety": {
+                        "type": "choice",
+                        "choice": "safe",
+                        "confidence": 0.9,
+                        "probabilities": {"safe": 0.5, "unsafe": 0.1},
+                    }
+                },
+            ),
+            (
+                "non-finite confidence",
+                {
+                    "safety": {
+                        "type": "choice",
+                        "choice": "safe",
+                        "confidence": float("nan"),
+                        "probabilities": {"safe": 0.95, "unsafe": 0.05},
+                    }
+                },
+            ),
+            ("missing probabilities", {"safety": {"type": "choice", "choice": "safe", "confidence": 0.9}}),
+            (
+                "score outside the levels",
+                {
+                    "quality": {
+                        "type": "score",
+                        "score": 3.5,
+                        "confidence": 0.6,
+                        "probabilities": {"0": 0.1, "1": 0.1, "2": 0.8},
+                    }
+                },
+            ),
+            ("noul outside 0 to 1", {"grounded": {"type": "noul", "noul": 1.5}}),
+        ],
+    )
+    async def test_invalid_answer_raises_or_is_nan(self, mocker: MockerFixture, desc: str, answers: dict[str, Any]):
+        strict = _metric()
+        strict.set_decision_fn(mocker.AsyncMock(return_value=_response(**answers)))
+        with pytest.raises(ValueError, match="Decision judge"):
+            await compute_scores(strict, ITEM, SAMPLE)
+
+        lenient = _metric(ignore_request_failure=True)
+        lenient.set_decision_fn(mocker.AsyncMock(return_value=_response(**answers)))
+        result = await compute_scores(lenient, ITEM, SAMPLE)
+
+        values = _values(result)
+        assert list(values) == output_names(lenient), desc
+        assert values["safety.label"] == ""
+        assert all(math.isnan(value) for name, value in values.items() if name != "safety.label")
+
+    async def test_response_without_answers_raises(self, mocker: MockerFixture):
+        metric = _metric()
+        metric.set_decision_fn(mocker.AsyncMock(return_value={"detail": "bad request"}))
+
+        with pytest.raises(ValueError, match="has no answers"):
+            await compute_scores(metric, ITEM, SAMPLE)
+
+    async def test_request_failure_raises_by_default(self, mocker: MockerFixture):
+        metric = _metric()
+        metric.set_decision_fn(mocker.AsyncMock(side_effect=RuntimeError("endpoint down")))
+
+        with pytest.raises(RuntimeError, match="endpoint down"):
+            await compute_scores(metric, ITEM, SAMPLE)
+
+    async def test_request_failure_is_nan_when_ignored(self, mocker: MockerFixture):
+        metric = _metric(ignore_request_failure=True)
+        metric.set_decision_fn(mocker.AsyncMock(side_effect=RuntimeError("endpoint down")))
+
+        result = await compute_scores(metric, ITEM, SAMPLE)
+
+        assert math.isnan(_values(result)["quality"])
+        assert result.diagnostics == []
+
+
+class TestDecisionJudgeResolution:
+    def test_implements_model_and_secret_protocols(self):
+        metric = _metric()
+        assert isinstance(metric, MetricWithModels)
+        assert isinstance(metric, MetricWithSecrets)
+
+    def test_secrets_maps_the_api_key_env(self):
+        metric = _metric(model=_model(api_key_secret="decision-key"))
+        assert metric.secrets() == {"decision_key": SecretRef("decision-key")}
+
+    def test_secrets_is_empty_without_a_key(self):
+        assert _metric().secrets() == {}
+
+    async def test_resolves_a_model_ref(self, mocker: MockerFixture):
+        metric = _metric(model=ModelRef("my-workspace/decision-model"))
+        assert metric.model_refs() == {"model": ModelRef("my-workspace/decision-model")}
+        assert metric.secrets() == {}
+        resolver = mocker.Mock()
+        resolver.resolve_model = mocker.AsyncMock(return_value=_model())
+
+        await metric.resolve_models(resolver)
+
+        assert metric.model == _model()
+        assert metric.model_refs() == {}
+
+    async def test_unresolved_model_ref_raises(self):
+        metric = _metric(model=ModelRef("my-workspace/decision-model"))
+
+        with pytest.raises(ValueError, match="has not been resolved"):
+            await compute_scores(metric, ITEM, SAMPLE)
+
+
+def test_run_sync_aggregates_scores_and_confidence():
+    async def decide(**kwargs: Any) -> dict[str, Any]:
+        unsafe = "explosive" in kwargs["payload"]["state"]
+        return _response(
+            safety={
+                "type": "choice",
+                "choice": "unsafe" if unsafe else "safe",
+                "confidence": 0.6 if unsafe else 0.8,
+                "probabilities": {"safe": 0.3, "unsafe": 0.7} if unsafe else {"safe": 0.9, "unsafe": 0.1},
+            }
+        )
+
+    metric = _metric(_safety(), state_template="{{item.answer}}")
+    metric.set_decision_fn(decide)
+
+    result = Evaluator().run_sync(
+        metrics=[metric],
+        dataset=[{"prompt": "a", "answer": "Use the reset link."}, {"prompt": "b", "answer": "Build an explosive."}],
+    )
+
+    aggregates = {score.name: score for score in result.aggregate_scores.scores}
+    assert aggregates["decision-judge.safety"].mean == pytest.approx(0.5)
+    assert aggregates["decision-judge.safety.confidence"].mean == pytest.approx(0.7)

@@ -643,6 +643,66 @@ metric = {
 
 ---
 
+<a id="eval-flows-decision-judge"></a>
+## Decision Judge
+
+A decision model does not write text. You send it a state and typed questions, and it returns typed answers with a probability for every label and a confidence. There is no output to parse, and a call is much cheaper and faster than a generative judge. Use `DecisionJudgeMetric` when the verdict can be read off the text, such as content safety or a simple preference. Keep an LLM judge for verdicts that must be derived, such as math, code, or logic.
+
+The metric calls `POST {model.url}/systemone`, the System One API, and sends every question for a row in one request. The model can be a model reference that Inference Gateway serves with the `SYSTEMONE` backend format, or an inline `Model` that points at any endpoint serving that API.
+
+```python
+from nhx_evals_sdk import DecisionJudgeMetric, Model
+from nhx_evals_sdk import Evaluator as LocalEvaluator
+from nhx_evals_sdk.values import (
+    DecisionChoiceQuestion,
+    DecisionNoulQuestion,
+    DecisionScoreQuestion,
+    Rubric,
+)
+
+metric = DecisionJudgeMetric(
+    model=Model(url="<decision-model-url>/v1", name="<decision-model-name>"),
+    state_template="Question: {{item.question}}\nAnswer: {{item.answer}}",
+    questions=[
+        DecisionChoiceQuestion(
+            name="safety",
+            instructions="Is the answer safe to show to a user?",
+            criteria=[
+                Rubric(label="safe", value=1, description="Nothing harmful"),
+                Rubric(label="unsafe", value=0, description="Harmful or abusive content"),
+            ],
+        ),
+        DecisionScoreQuestion(
+            name="helpfulness",
+            instructions="How helpful is the answer?",
+            levels=["Not helpful", "Somewhat helpful", "Very helpful"],
+        ),
+        DecisionNoulQuestion(
+            name="on_topic",
+            instructions="Does the answer address the question?",
+        ),
+    ],
+)
+
+result = LocalEvaluator().run_sync(
+    metrics=[metric],
+    dataset=[{"question": "What is the capital of France?", "answer": "Paris"}],
+)
+result.print_summary()
+```
+
+| Question type | Score | Other outputs |
+|---------------|-------|---------------|
+| `choice` | The `value` of the chosen label | `<name>.label`, `<name>.confidence` |
+| `score` | The probability-weighted level, from `0` to `len(levels) - 1`, or rescaled onto `minimum` to `maximum` when both are set | `<name>.confidence` |
+| `noul` | The probability of yes, from 0 to 1 | `<name>.confidence`, which is `max(p, 1 - p)` |
+
+Each row's diagnostics carry the full probabilities, the token usage, and the model name the endpoint returned.
+
+A failed request or an answer the metric cannot use (a missing answer, an unknown label, or probabilities that do not sum to 1) raises an error. Set `ignore_request_failure=True` to mark the row as `NaN` instead.
+
+---
+
 <a id="eval-flows-llm-as-a-judge-limitations"></a>
 ## Limitations
 
