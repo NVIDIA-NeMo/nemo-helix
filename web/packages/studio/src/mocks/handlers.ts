@@ -118,6 +118,8 @@ export const handlers = [
   http.get(`${PLATFORM_BASE_URL}/apis/auth/discovery`, () =>
     HttpResponse.json({ auth_enabled: false, oidc: null })
   ),
+  // The fileset creation panel reads public HuggingFace card descriptions; none by default.
+  http.get('https://huggingface.co/api/*', () => new HttpResponse(null, { status: 404 })),
 
   // Evaluator V2 — fixtures loaded on first use to keep initial handler graph smaller
   http.get(

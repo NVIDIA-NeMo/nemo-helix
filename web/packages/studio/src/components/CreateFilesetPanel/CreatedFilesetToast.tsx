@@ -12,7 +12,7 @@ interface CreatedFilesetToastProps {
 }
 
 /**
- * Toast body for a dataset that finished creating after its panel closed, so `onCreated` no longer
+ * Toast body for a fileset that finished creating after its panel closed, so `onCreated` no longer
  * applies. A router `Link`: Studio mounts its ToastProvider inside the root layout route, which
  * keeps the toast within the router context and lets the link navigate without a page reload.
  */

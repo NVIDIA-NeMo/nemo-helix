@@ -33,7 +33,7 @@ const droppedFiles = (data: DataTransfer): File[] =>
     .filter((item) => item.kind === 'file' && item.webkitGetAsEntry()?.isDirectory !== true)
     .flatMap((item) => item.getAsFile() ?? []);
 
-/** The Upload tab: stage files or a folder, name the dataset, describe it. Nothing uploads until Create. */
+/** The Upload tab: stage files or a folder, name the fileset, describe it. Nothing uploads until Create. */
 export function UploadTabForm({ draft, errors, dispatch, locked, noun }: UploadTabFormProps) {
   const filesInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement | null>(null);
@@ -150,7 +150,7 @@ export function UploadTabForm({ draft, errors, dispatch, locked, noun }: UploadT
         aria-label="Files to upload"
         multiple
         hidden
-        data-testid="create-dataset-files-input"
+        data-testid="create-fileset-files-input"
         onChange={(event) => pick(event, 'files-picked')}
       />
       <input
@@ -158,7 +158,7 @@ export function UploadTabForm({ draft, errors, dispatch, locked, noun }: UploadT
         type="file"
         aria-label="Folder to upload"
         hidden
-        data-testid="create-dataset-folder-input"
+        data-testid="create-fileset-folder-input"
         onChange={(event) => pick(event, 'folder-picked')}
       />
 
