@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -186,7 +187,8 @@ def test_schedule_registers_a_grant_and_keeps_the_proof_out_of_the_sandbox(backe
     # The launcher reads a placeholder file; no creator identity is placed in the environment.
     assert spec.environment["NHX_ACCESS_TOKEN_FILE"] == "/tmp/nhx-platform-access/token"
     assert not any(key.startswith("NHX_PRINCIPAL") for key in spec.environment)
-    assert spec.environment["NHX_BASE_URL"].startswith("https://host.docker.internal")
+    base_url = urlsplit(spec.environment["NHX_BASE_URL"])
+    assert (base_url.scheme, base_url.hostname) == ("https", "host.docker.internal")
     assert list(spec.command[:2]) == ["/bin/sh", "-c"]
     assert '"$NHX_PLATFORM_ACCESS_TOKEN"' in spec.command[2] and 'exec "$@"' in spec.command[2]
 
