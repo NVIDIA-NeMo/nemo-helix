@@ -17,6 +17,7 @@ from nemo_helix_plugin.models.metadata import (
     MetadataSourceContext,
     MetadataTarget,
     NemoModelMetadataSource,
+    SourceDeclinedError,
     SourceUnavailableError,
 )
 from nemo_helix_plugin.models.refs import served_model_name_for_entity
@@ -92,14 +93,26 @@ class ModelMetadataController:
     def source_names(self) -> list[str]:
         return [*(source.name for source in self._plugin_sources), self._provider_source.name]
 
-    def source_for(self, provider: ModelProvider) -> NemoModelMetadataSource:
+    def sources_for(self, provider: ModelProvider) -> list[NemoModelMetadataSource]:
+        handling: list[NemoModelMetadataSource] = []
         for source in self._plugin_sources:
             try:
                 if source.handles(provider):
-                    return source
+                    handling.append(source)
             except Exception:
                 logger.exception("Metadata source %s failed to check provider %s", source.name, provider.name)
-        return self._provider_source
+        handling.sort(key=lambda source: source.detects_at_fetch)
+        return [*handling, self._provider_source]
+
+    async def _ask_sources(self, target: MetadataTarget) -> tuple[str, ModelMetadata | None]:
+        for source in self.sources_for(target.provider):
+            try:
+                return source.name, await source.fetch(target, self._ctx)
+            except SourceDeclinedError:
+                continue
+            except Exception as exc:
+                raise SourceUnavailableError(f"{source.name} failed for {target.upstream_model_id}: {exc}") from exc
+        return self._provider_source.name, None
 
     async def reconcile(self, on_progress: Callable[[], None] | None = None) -> None:
         for model in await self.list_models_to_refresh():
@@ -191,15 +204,14 @@ class ModelMetadataController:
             provider = self._providers.get(provider_ref)
             if provider is None:
                 continue
-            source = self.source_for(provider)
             target = MetadataTarget(upstream_model_id=upstream_model_id(model, provider), provider=provider)
             try:
-                metadata = await source.fetch(target, self._ctx)
-            except Exception as exc:
-                failure = f"{source.name} failed for {target.upstream_model_id}: {exc}"
+                source_name, metadata = await self._ask_sources(target)
+            except SourceUnavailableError as exc:
+                failure = str(exc)
                 continue
             if metadata is not None and metadata != ModelMetadata():
-                stamped = metadata.model_copy(update={"sources": [source.name], "refreshed_at": refreshed_at})
+                stamped = metadata.model_copy(update={"sources": [source_name], "refreshed_at": refreshed_at})
                 return LookupResult(metadata=with_family_reasoning(stamped, target.upstream_model_id))
             fallback_model_id = target.upstream_model_id
         if failure is None and fallback_model_id is not None and not _has_source_metadata(model.metadata):

@@ -12,6 +12,7 @@ from nemo_helix_plugin.models.metadata import (
     MetadataSourceContext,
     MetadataTarget,
     NemoModelMetadataSource,
+    SourceDeclinedError,
     SourceUnavailableError,
 )
 from nemo_helix_plugin.models.types import (
@@ -51,6 +52,26 @@ class FakeSource(NemoModelMetadataSource):
 class FailingSource(FakeSource):
     async def fetch(self, target: MetadataTarget, ctx: MetadataSourceContext) -> ModelMetadata | None:
         raise SourceUnavailableError("NGC returned HTTP 503")
+
+
+class DecliningSource(FakeSource):
+    name = "declining"
+    detects_at_fetch = True
+
+    def handles(self, provider: ModelProvider) -> bool:
+        return True
+
+    async def fetch(self, target: MetadataTarget, ctx: MetadataSourceContext) -> ModelMetadata | None:
+        self.targets.append(target)
+        raise SourceDeclinedError("not a LiteLLM proxy")
+
+
+class AnsweringSource(FakeSource):
+    name = "answering"
+    detects_at_fetch = True
+
+    def handles(self, provider: ModelProvider) -> bool:
+        return True
 
 
 class BrokenHandlesSource(FakeSource):
@@ -121,18 +142,37 @@ def test_metadata_rejects_naive_refreshed_at():
         ModelMetadata(sources=["ngc"], refreshed_at=datetime(2026, 11, 10))
 
 
-def test_source_for_picks_plugin_that_handles_provider():
+def test_sources_for_asks_the_plugin_that_handles_the_provider_first():
     plugin = FakeSource(None)
     controller, _ = _controller([plugin])
 
-    assert controller.source_for(_provider()) is plugin
+    assert [source.name for source in controller.sources_for(_provider())] == ["fake", "provider"]
+
+
+def test_sources_for_asks_a_source_that_detects_at_fetch_after_the_others():
+    controller, _ = _controller([DecliningSource(None), FakeSource(None)])
+
+    assert [source.name for source in controller.sources_for(_provider())] == ["fake", "declining", "provider"]
+
+
+async def test_look_up_asks_the_next_source_when_one_declines():
+    declining = DecliningSource(None)
+    answering = AnsweringSource(ModelMetadata(context_length=8192))
+    controller, _ = _controller([declining, answering])
+
+    result = await controller.look_up(_model(), refreshed_at=NOW)
+
+    assert result.metadata is not None
+    assert result.metadata.context_length == 8192
+    assert result.metadata.sources == ["answering"]
+    assert len(declining.targets) == 1
 
 
 @pytest.mark.parametrize("plugins", [[], [FakeSource(None, host="https://other")], [BrokenHandlesSource(None)]])
-def test_source_for_falls_back_to_provider_models(plugins: list[NemoModelMetadataSource]):
+def test_sources_for_falls_back_to_provider_models(plugins: list[NemoModelMetadataSource]):
     controller, _ = _controller(plugins)
 
-    assert controller.source_for(_provider()).name == "provider"
+    assert [source.name for source in controller.sources_for(_provider())] == ["provider"]
 
 
 @pytest.mark.parametrize(
