@@ -216,6 +216,27 @@ async def test_get_available_models_from_provider_success(reconciler, mock_clien
 
 
 @pytest.mark.asyncio
+async def test_discover_models_follows_paged_model_lists(reconciler, mock_client, controller_config):
+    mock_client.gateway_provider_client.get_provider_models = AsyncMock(
+        side_effect=[
+            {"data": [{"id": "model-1"}], "has_more": True, "last_id": "model-1"},
+            {"data": [{"id": "model-2"}], "has_more": False, "last_id": "model-2"},
+        ]
+    )
+
+    result = await reconciler._discover_models(_make_discoverable_provider())
+
+    assert isinstance(result, DiscoverySuccess)
+    assert result.model_ids == ["model-1", "model-2"]
+    mock_client.gateway_provider_client.get_provider_models.assert_called_with(
+        workspace="test-ns",
+        name="test-provider",
+        timeout=controller_config.provider_discovery_timeout_seconds,
+        query_params={"after_id": "model-1"},
+    )
+
+
+@pytest.mark.asyncio
 async def test_discover_models_passes_configured_timeout(mock_client):
     """Discovery should honor controller_config.provider_discovery_timeout_seconds."""
     mock_client.gateway_provider_client.get_provider_models = AsyncMock(

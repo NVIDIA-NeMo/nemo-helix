@@ -40,6 +40,7 @@ from nhx.core.models.app import (
 from nhx.core.models.config import ControllerConfig
 from nhx.core.models.controllers.context import ModelContext
 from nhx.core.models.controllers.entity_cache import ModelEntityCache
+from nhx.core.models.metadata.provider_source import MAX_LISTING_PAGES, next_page_cursor
 from nhx.core.models.schemas import BackendFormat
 
 logger = getLogger(__name__)
@@ -894,6 +895,25 @@ class ModelProviderReconciler:
     # Discovery
     # -------------------------------------------------------------------------
 
+    async def _discover_later_pages(self, provider: ModelProvider, first_page: object) -> list[object]:
+        later_models: list[object] = []
+        cursor = next_page_cursor(first_page)
+        for _ in range(MAX_LISTING_PAGES - 1):
+            if cursor is None:
+                break
+            page = await self._gateway_provider_client.get_provider_models(
+                workspace=provider.workspace,
+                name=provider.name,
+                timeout=self._controller_config.provider_discovery_timeout_seconds,
+                query_params={"after_id": cursor},
+            )
+            page_models = page.get("data") if isinstance(page, Mapping) else None
+            if not isinstance(page_models, list):
+                break
+            later_models.extend(page_models)
+            cursor = next_page_cursor(page)
+        return later_models
+
     async def _discover_models(self, provider: ModelProvider) -> DiscoveryResult:
         """Call GET /v1/models through the IGW provider route and return a typed result.
 
@@ -940,6 +960,7 @@ class ModelProviderReconciler:
             if not isinstance(discovered_models, list):
                 logger.warning(f"Non-OpenAI compliant data field from {provider_id}")
                 return DiscoveryNonCompliant()
+            discovered_models = [*discovered_models, *await self._discover_later_pages(provider, models_response)]
 
             models: list[DiscoveredModel] = []
             for model in discovered_models:

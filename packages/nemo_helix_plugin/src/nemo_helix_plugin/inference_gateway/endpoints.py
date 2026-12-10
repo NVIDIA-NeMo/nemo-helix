@@ -63,7 +63,9 @@ def stream_provider(*, workspace: str | None = None, name: str, trailing_uri: st
 
 @get(f"{_BASE}/provider/{{name}}/-/v1/models")
 @abstractmethod
-def get_provider_models_raw(*, workspace: str | None = None, name: str) -> BinaryContent: ...
+def get_provider_models_raw(
+    *, workspace: str | None = None, name: str, query_params: dict[str, str | int | bool | None] | None = None
+) -> BinaryContent: ...
 
 
 @get(f"{_BASE}/provider/{{name}}/ready")

@@ -66,10 +66,11 @@ class InferenceGatewayClient(_InferenceGatewayMethods, NemoClient):
         workspace: str | None = None,
         name: str,
         timeout: float | httpx.Timeout | None = None,
+        query_params: dict[str, str | int | bool | None] | None = None,
     ) -> object:
         """Return the decoded ``GET /v1/models`` payload for a provider."""
         client = self.with_options(timeout=timeout) if timeout is not None else self
-        response = client.get_provider_models_raw(workspace=workspace, name=name)
+        response = client.get_provider_models_raw(workspace=workspace, name=name, query_params=query_params)
         return _decode_provider_proxy_body(response.read())
 
 
@@ -82,10 +83,11 @@ class AsyncInferenceGatewayClient(_InferenceGatewayMethods, AsyncNemoClient):
         workspace: str | None = None,
         name: str,
         timeout: float | httpx.Timeout | None = None,
+        query_params: dict[str, str | int | bool | None] | None = None,
     ) -> object:
         """Return the decoded ``GET /v1/models`` payload for a provider."""
         client = self.with_options(timeout=timeout) if timeout is not None else self
-        response = await client.get_provider_models_raw(workspace=workspace, name=name)
+        response = await client.get_provider_models_raw(workspace=workspace, name=name, query_params=query_params)
         return _decode_provider_proxy_body(await response.read())
 
 

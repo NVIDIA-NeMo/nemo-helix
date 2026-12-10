@@ -94,6 +94,25 @@ async def test_provider_source_lists_models_once_per_cycle_with_platform_headers
     assert missing is None
 
 
+async def test_provider_source_follows_anthropic_pages():
+    pages = {
+        None: {"data": [{"id": "claude-opus-5-5"}], "has_more": True, "last_id": "claude-opus-5-5"},
+        "claude-opus-5-5": {"data": [{"id": "claude-haiku-4-5"}], "has_more": False, "last_id": "claude-haiku-4-5"},
+    }
+    cursors: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        cursor = request.url.params.get("after_id")
+        cursors.append(cursor)
+        return httpx.Response(200, json=pages[cursor])
+
+    source, ctx = _source(handler)
+    found = await source.fetch(MetadataTarget(upstream_model_id="claude-haiku-4-5", provider=_provider()), ctx)
+
+    assert cursors == [None, "claude-opus-5-5"]
+    assert found == ModelMetadata()
+
+
 async def test_provider_source_raises_when_listing_fails_and_retries_next_cycle():
     responses = [httpx.Response(424, json={"detail": "provider not ready"}), httpx.Response(200, json={"data": []})]
 
