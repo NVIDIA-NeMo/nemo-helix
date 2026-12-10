@@ -215,8 +215,10 @@ class ModelMetadataController:
                 return LookupResult(metadata=with_family_reasoning(stamped, target.upstream_model_id))
             fallback_model_id = target.upstream_model_id
         if failure is None and fallback_model_id is not None and not _has_source_metadata(model.metadata):
-            table_only = with_family_reasoning(_without_table_reasoning(model.metadata), fallback_model_id)
-            if table_only is not None and table_only.reasoning is not None:
+            without_table = _without_table_reasoning(model.metadata)
+            table_only = with_family_reasoning(without_table, fallback_model_id)
+            dropped_table_reasoning = without_table is not model.metadata
+            if table_only is not None and (table_only.reasoning is not None or dropped_table_reasoning):
                 return LookupResult(metadata=table_only.model_copy(update={"refreshed_at": refreshed_at}))
         return LookupResult(metadata=None, failure=failure)
 

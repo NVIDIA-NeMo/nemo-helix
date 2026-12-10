@@ -425,6 +425,18 @@ async def test_reconcile_model_replaces_stale_table_reasoning():
     assert _written_metadata(models_client).reasoning == ModelReasoning(thinking_toggle="enable_thinking")
 
 
+async def test_reconcile_model_withdraws_table_reasoning_the_table_no_longer_gives():
+    stale = ModelMetadata(reasoning=ModelReasoning(effort_levels=["low"]), sources=[REASONING_TABLE_SOURCE])
+    controller, models_client = _controller([FakeSource(None)])
+    controller._providers["default/nim"] = _serving("meta/llama-3.1-8b-instruct")
+
+    await controller.reconcile_model(_model(stale))
+
+    metadata = _written_metadata(models_client)
+    assert metadata.reasoning is None
+    assert metadata.sources == []
+
+
 async def test_reconcile_model_does_not_write_table_reasoning_when_another_provider_failed():
     controller, models_client = _controller([FailingSource(None)])
     controller._provider_source.fetch = AsyncMock(return_value=None)
