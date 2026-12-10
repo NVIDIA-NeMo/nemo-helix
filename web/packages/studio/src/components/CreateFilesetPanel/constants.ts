@@ -1,12 +1,61 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// Tab definitions and user-facing copy for the Create Dataset panel. Section numbers refer to the
+// Tab definitions and user-facing copy for the Create Fileset panel. Section numbers refer to the
 // Linear ASTD-896 'Create Dataset — Form Validation and Behavior' handoff.
 
-import type { SourceTab } from '@studio/components/CreateDatasetPanel/parseSource';
+import type { FilesetPickerNoun } from '@nemo/common/src/components/FilesetPicker/types';
+import { FilesetPurpose } from '@nemo/sdk/generated/platform/schema/FilesetPurpose';
+import type { SourceTab } from '@studio/components/CreateFilesetPanel/parseSource';
+import {
+  type FilesetDetailRouteOptions,
+  getDatasetDetailRoute,
+  getFilesetDetailRoute,
+} from '@studio/routes/utils';
 
 export type TabId = SourceTab | 'upload';
+
+export type PanelPurpose = typeof FilesetPurpose.dataset | typeof FilesetPurpose.model;
+
+export interface PanelCopy {
+  /** Capitalized, as it appears mid-sentence in the name errors ("A Dataset named …"). */
+  noun: string;
+  /** How a fileset picker opening this panel names its options. */
+  pickerNoun: FilesetPickerNoun;
+  heading: string;
+  submit: string;
+  urlPlaceholders: Partial<Record<SourceTab, string>>;
+  getDetailRoute: (workspace: string, name: string, options?: FilesetDetailRouteOptions) => string;
+}
+
+export const PANEL_COPY: Record<PanelPurpose, PanelCopy> = {
+  [FilesetPurpose.dataset]: {
+    noun: 'Dataset',
+    pickerNoun: { one: 'dataset', many: 'datasets' },
+    heading: 'New Dataset',
+    submit: 'Create Dataset',
+    urlPlaceholders: {
+      huggingface: 'https://huggingface.co/datasets/tatsu-lab/alpaca',
+      ngc: 'https://catalog.ngc.nvidia.com/orgs/nvidia/teams/nemotron-personas/resources/nemotron-personas-dataset-en_us',
+      github: 'https://github.com/tatsu-lab/stanford_alpaca',
+      s3: 's3://my-bucket/path/to/data',
+    },
+    getDetailRoute: getDatasetDetailRoute,
+  },
+  [FilesetPurpose.model]: {
+    noun: 'Model Fileset',
+    pickerNoun: { one: 'model fileset', many: 'model filesets' },
+    heading: 'New Model Fileset',
+    submit: 'Create Model Fileset',
+    urlPlaceholders: {
+      huggingface: 'https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16',
+      ngc: 'https://catalog.ngc.nvidia.com/orgs/nvidia/teams/nemo/models/nemotron-h-47b-base-8k',
+      github: 'https://github.com/owner/model-repo',
+      s3: 's3://my-bucket/path/to/model',
+    },
+    getDetailRoute: getFilesetDetailRoute,
+  },
+};
 
 /** Tab order (spec 2). The first entry is selected on open and after a reset. */
 export const TAB_ORDER: readonly TabId[] = ['huggingface', 'ngc', 'github', 's3', 'upload'];
@@ -53,7 +102,6 @@ export interface AdvancedField {
 
 export interface SourceTabConfig {
   urlLabel: string;
-  urlPlaceholder: string;
   /** Shown for an empty input, or a recognized URL missing required parts (spec 4.2). */
   urlError: string;
   /** Source-specific fields shown between Name and Description. */
@@ -65,15 +113,12 @@ export interface SourceTabConfig {
 export const SOURCE_TABS: Record<SourceTab, SourceTabConfig> = {
   huggingface: {
     urlLabel: 'HuggingFace URL',
-    urlPlaceholder: 'https://huggingface.co/datasets/tatsu-lab/alpaca',
     urlError: 'Enter a full HuggingFace repository URL',
     basic: [{ kind: 'secret', key: 'token', label: 'Token secret' }],
     advanced: [{ key: 'endpoint', label: 'Endpoint', placeholder: 'https://huggingface.co' }],
   },
   ngc: {
     urlLabel: 'NGC Catalog URL',
-    urlPlaceholder:
-      'https://catalog.ngc.nvidia.com/orgs/nvidia/teams/nemotron-personas/resources/nemotron-personas-dataset-en_us',
     urlError: 'Enter an NGC catalog URL with an organization, team, and asset',
     basic: [
       {
@@ -87,14 +132,12 @@ export const SOURCE_TABS: Record<SourceTab, SourceTabConfig> = {
   },
   github: {
     urlLabel: 'GitHub URL',
-    urlPlaceholder: 'https://github.com/tatsu-lab/stanford_alpaca',
     urlError: 'Enter a full GitHub repository URL',
     basic: [{ kind: 'secret', key: 'token', label: 'Token secret' }],
     advanced: [{ key: 'apiBaseUrl', label: 'API base URL', placeholder: 'https://api.github.com' }],
   },
   s3: {
     urlLabel: 'Location',
-    urlPlaceholder: 's3://my-bucket/path/to/data',
     urlError: 'Enter an s3:// URI or an S3 console URL',
     basic: [
       { kind: 'text', key: 'region', label: 'Region' },

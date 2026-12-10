@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// Submit orchestration for the Create Dataset panel (spec 11.3, 13): create the fileset, upload the
+// Submit orchestration for the Create Fileset panel (spec 11.3, 13): create the fileset, upload the
 // staged files for the Upload tab, and surface failures without losing the user's input. A request
 // is never cancelled: if the panel closes while it runs, it finishes and reports by toast. An
 // upload that fails rolls the new fileset back (deletes it), so a failure leaves nothing behind
-// and a retry starts clean; if the rollback itself fails, the toast says the dataset may remain.
+// and a retry starts clean; if the rollback itself fails, the toast says the fileset may remain.
 
 import { getErrorMessage, isConflictError } from '@nemo/common/src/api/common/utils';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
@@ -17,9 +17,11 @@ import {
   useFilesCreateFileset,
 } from '@nemo/sdk/generated/platform/files';
 import type { CreateFilesetRequest, FilesetOutput } from '@nemo/sdk/generated/platform/schema';
+import { FilesetPurpose } from '@nemo/sdk/generated/platform/schema/FilesetPurpose';
 import type { FilesetEntry } from '@studio/api/files/types';
 import { uploadFilesetEntries } from '@studio/api/files/uploadFilesetEntries';
-import { CreatedDatasetToast } from '@studio/components/CreateDatasetPanel/CreatedDatasetToast';
+import { PANEL_COPY, type PanelPurpose } from '@studio/components/CreateFilesetPanel/constants';
+import { CreatedFilesetToast } from '@studio/components/CreateFilesetPanel/CreatedFilesetToast';
 import { invalidateFilesetNameCheck } from '@studio/components/filesets/hooks/useFilesetNameStatus';
 import { type QueryClient, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -34,7 +36,7 @@ export type SubmitOutcome =
   /** Failed and already reported by toast. */
   | { status: 'failed' };
 
-export interface UseCreateDatasetResult {
+export interface UseCreateFilesetFromDraftResult {
   /** `uploads` is the Upload tab's staged files; omit it for an external source. */
   submit: (
     request: CreateFilesetRequest,
@@ -54,7 +56,12 @@ function resetFilesetCaches(queryClient: QueryClient, fileset: FilesetOutput) {
   void queryClient.resetQueries({ queryKey: getFilesListFilesetFilesQueryKey(workspace, name) });
 }
 
-export function useCreateDataset(workspace: string, open: boolean): UseCreateDatasetResult {
+export function useCreateFilesetFromDraft(
+  workspace: string,
+  open: boolean,
+  purpose: PanelPurpose = FilesetPurpose.dataset
+): UseCreateFilesetFromDraftResult {
+  const noun = PANEL_COPY[purpose].noun.toLowerCase();
   const toast = useToast();
   const queryClient = useQueryClient();
   const { mutateAsync: createFileset } = useFilesCreateFileset();
@@ -71,7 +78,7 @@ export function useCreateDataset(workspace: string, open: boolean): UseCreateDat
     }
   }, [open]);
 
-  const submit = useCallback<UseCreateDatasetResult['submit']>(
+  const submit = useCallback<UseCreateFilesetFromDraftResult['submit']>(
     async (request, uploads) => {
       const startedAt = closes.current;
       const isClosed = () => closes.current !== startedAt;
@@ -88,7 +95,7 @@ export function useCreateDataset(workspace: string, open: boolean): UseCreateDat
               return { status: 'conflict' };
             }
           }
-          toast.error(failureMessage(err, 'Failed to create dataset'));
+          toast.error(failureMessage(err, `Failed to create ${noun}`));
           return { status: 'failed' };
         }
 
@@ -96,7 +103,7 @@ export function useCreateDataset(workspace: string, open: boolean): UseCreateDat
           try {
             await uploadFilesetEntries(workspace, fileset.name, uploads);
           } catch (err) {
-            // Roll back so the failed attempt leaves no half-filled dataset (and the name stays free).
+            // Roll back so the failed attempt leaves no half-filled fileset (and the name stays free).
             const rolledBack = await filesDeleteFileset(workspace, fileset.name).then(
               () => true,
               () => false
@@ -105,7 +112,7 @@ export function useCreateDataset(workspace: string, open: boolean): UseCreateDat
             toast.error(
               rolledBack
                 ? failureMessage(err, 'Failed to upload files')
-                : `Upload failed and the dataset ${fileset.name} may still exist. Delete it manually.`
+                : `Upload failed and the ${noun} ${fileset.name} may still exist. Delete it manually.`
             );
             return { status: 'failed' };
           }
@@ -113,7 +120,9 @@ export function useCreateDataset(workspace: string, open: boolean): UseCreateDat
         resetFilesetCaches(queryClient, fileset);
 
         if (isClosed()) {
-          toast.success(<CreatedDatasetToast workspace={workspace} name={fileset.name} />);
+          toast.success(
+            <CreatedFilesetToast workspace={workspace} name={fileset.name} purpose={purpose} />
+          );
           return { status: 'created-after-close' };
         }
         return { status: 'created', fileset };
@@ -123,7 +132,7 @@ export function useCreateDataset(workspace: string, open: boolean): UseCreateDat
         }
       }
     },
-    [createFileset, queryClient, toast, workspace]
+    [createFileset, noun, purpose, queryClient, toast, workspace]
   );
 
   return { submit, isPending };

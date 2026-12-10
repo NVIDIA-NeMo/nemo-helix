@@ -2,16 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { sanitizeEntityName, toValidEntityName } from '@nemo/common/src/utils/entityName';
-import { FilesetPurpose } from '@nemo/sdk/generated/platform/schema/FilesetPurpose';
 import { FilesCreateFilesetBody } from '@nemo/sdk/generated/platform/zod/files';
 import { z } from 'zod';
-
-export enum StorageMode {
-  Local = 'local',
-  External = 'external',
-}
-
-export type SupportedPurpose = typeof FilesetPurpose.dataset | typeof FilesetPurpose.model;
 
 // Same pattern as the generated zod, but reports which rule the value breaks.
 export const filesetCreateFormSchema = FilesCreateFilesetBody.pick({
@@ -31,19 +23,6 @@ export const filesetCreateFormSchema = FilesCreateFilesetBody.pick({
       }
     })
     .transform((value) => toValidEntityName(value, value)),
-  url: z.string().optional(),
-  secretKey: z.string().optional(),
 });
 
 export type FilesetCreateFormData = z.infer<typeof filesetCreateFormSchema>;
-
-export const PURPOSE_COPY: Record<SupportedPurpose, { title: string; submit: string }> = {
-  [FilesetPurpose.dataset]: {
-    title: 'Create Dataset',
-    submit: 'Create Dataset',
-  },
-  [FilesetPurpose.model]: {
-    title: 'Create Model Fileset',
-    submit: 'Create Model Fileset',
-  },
-};

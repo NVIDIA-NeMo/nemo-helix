@@ -10,11 +10,11 @@ import { FilesetPurpose } from '@nemo/sdk/generated/platform/schema/FilesetPurpo
 import { Button } from '@nvidia/foundations-react-core';
 import { DatasetCreateModal } from '@studio/components/DatasetCreateModal';
 import { DatasetCreateModalMode } from '@studio/components/DatasetCreateModal/constants';
-import { FilesetCreateModal } from '@studio/components/FilesetCreateModal';
 import { makeFilesetsTableColumns } from '@studio/components/FilesetsTable/columns';
 import type { FilesetsTableProps } from '@studio/components/FilesetsTable/types';
 import { useFilesetsTable } from '@studio/components/FilesetsTable/useFilesetsTable';
 import { Loading } from '@studio/components/Layouts/Loading';
+import { NewFilesetPanel } from '@studio/components/NewFilesetPanel';
 import { getDeleteFilesetsDescription } from '@studio/constants/filesets';
 import { DatasetBulkDeleteModal } from '@studio/routes/FilesetListRoute/DatasetBulkDeleteModal';
 import { useBoolean } from '@studio/util/hooks/useBoolean';
@@ -39,7 +39,6 @@ export const FilesetsTable: FC<FilesetsTableProps> = ({
   attributes,
 }) => {
   const {
-    workspace,
     hasSearchOrFilters,
     dataViewState,
     modalDataset,
@@ -69,7 +68,7 @@ export const FilesetsTable: FC<FilesetsTableProps> = ({
     purposeFilter,
   });
 
-  const [createModalOpen, openCreateModal, closeCreateModal] = useBoolean(false);
+  const [createPanelOpen, openCreatePanel, closeCreatePanel] = useBoolean(false);
   // The empty state's create action is labeled "Create Model Fileset", so only offer it when the table can show model filesets.
   const canCreate = purposeFilter === undefined || purposeFilter === FilesetPurpose.model;
 
@@ -85,22 +84,36 @@ export const FilesetsTable: FC<FilesetsTableProps> = ({
     handleDatasetDeleted,
   });
 
-  // Loading state
+  const panel = (
+    <NewFilesetPanel
+      open={createPanelOpen}
+      onClose={closeCreatePanel}
+      purpose={FilesetPurpose.model}
+    />
+  );
+
   if (isPending) {
-    return <Loading description="Loading filesets..." />;
+    return (
+      <>
+        <Loading description="Loading filesets..." />
+        {panel}
+      </>
+    );
   }
 
-  // Error state
   if (error) {
     return (
-      <ErrorMessage
-        message="Failed to fetch filesets"
-        slotFooter={
-          <Button type="button" kind="tertiary" onClick={() => refetch()}>
-            Retry
-          </Button>
-        }
-      />
+      <>
+        <ErrorMessage
+          message="Failed to fetch filesets"
+          slotFooter={
+            <Button type="button" kind="tertiary" onClick={() => refetch()}>
+              Retry
+            </Button>
+          }
+        />
+        {panel}
+      </>
     );
   }
 
@@ -153,7 +166,7 @@ export const FilesetsTable: FC<FilesetsTableProps> = ({
                 <EntityEmptyState
                   entity="filesets"
                   variant="first-use"
-                  onCreate={canCreate ? openCreateModal : undefined}
+                  onCreate={canCreate ? openCreatePanel : undefined}
                 />
               ),
           },
@@ -179,17 +192,13 @@ export const FilesetsTable: FC<FilesetsTableProps> = ({
           open={modalOpen === 'edit'}
         />
       )}
-
-      {createModalOpen && (
-        <FilesetCreateModal
-          open={createModalOpen}
-          onClose={closeCreateModal}
-          workspace={workspace}
-          purpose={FilesetPurpose.model}
-        />
-      )}
     </>
   );
 
-  return tableContent;
+  return (
+    <>
+      {tableContent}
+      {panel}
+    </>
+  );
 };

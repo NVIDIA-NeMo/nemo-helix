@@ -13,8 +13,8 @@ import {
   NO_SECRETS_HELP,
   NO_SECRETS_PLACEHOLDER,
   SECRETS_LOAD_ERROR_MESSAGE,
-} from '@studio/components/CreateDatasetPanel/constants';
-import type { WorkspaceSecrets } from '@studio/components/CreateDatasetPanel/useWorkspaceSecrets';
+} from '@studio/components/CreateFilesetPanel/constants';
+import type { WorkspaceSecrets } from '@studio/components/CreateFilesetPanel/useWorkspaceSecrets';
 import { useState } from 'react';
 
 interface SecretSelectProps {

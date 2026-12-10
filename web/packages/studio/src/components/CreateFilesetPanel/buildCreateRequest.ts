@@ -9,12 +9,13 @@ import {
   FilesetPurpose,
   type S3StorageConfigSignatureVersion,
 } from '@nemo/sdk/generated/platform/schema';
+import type { PanelPurpose } from '@studio/components/CreateFilesetPanel/constants';
 import type {
   GithubFields,
   HuggingFaceFields,
   NgcFields,
   S3Fields,
-} from '@studio/components/CreateDatasetPanel/parseSource';
+} from '@studio/components/CreateFilesetPanel/parseSource';
 import { HF_DEFAULT_ENDPOINT, NGC_DEFAULT_HOST } from '@studio/util/storageConfigFromUrl';
 
 const GITHUB_DEFAULT_API_BASE_URL = 'https://api.github.com';
@@ -60,11 +61,14 @@ function opt<K extends string>(key: K, value: string | undefined): { [P in K]?: 
 // A blank/whitespace advanced override falls back to the default; with no default it is omitted.
 const adv = (value: string | undefined, fallback?: string) => (value?.trim() ? value : fallback);
 
-export function buildCreateRequest(input: BuildCreateRequestInput): CreateFilesetRequest {
+export function buildCreateRequest(
+  input: BuildCreateRequestInput,
+  purpose: PanelPurpose = FilesetPurpose.dataset
+): CreateFilesetRequest {
   const base = {
     name: input.name,
     description: input.description,
-    purpose: FilesetPurpose.dataset,
+    purpose,
   };
 
   switch (input.tab) {

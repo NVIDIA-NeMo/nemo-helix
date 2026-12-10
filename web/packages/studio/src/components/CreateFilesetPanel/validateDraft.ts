@@ -4,7 +4,7 @@
 // Validation of the active tab's draft (spec 3.2, 4.2, 9, 10, 11.3) and its translation into a
 // Create Fileset request. Pure: the caller supplies what only the server or the UI knows.
 
-import type { BuildCreateRequestInput } from '@studio/components/CreateDatasetPanel/buildCreateRequest';
+import type { BuildCreateRequestInput } from '@studio/components/CreateFilesetPanel/buildCreateRequest';
 import {
   getInvalidUrlMessage,
   NO_FILES_MESSAGE,
@@ -12,18 +12,18 @@ import {
   type SecretFieldKey,
   SOURCE_TABS,
   type TabId,
-} from '@studio/components/CreateDatasetPanel/constants';
-import { getDatasetNameError } from '@studio/components/CreateDatasetPanel/datasetName';
+} from '@studio/components/CreateFilesetPanel/constants';
 import {
   type Draft,
   draftEntries,
   type PanelState,
-} from '@studio/components/CreateDatasetPanel/draft';
+} from '@studio/components/CreateFilesetPanel/draft';
+import { getFilesetNameError } from '@studio/components/CreateFilesetPanel/filesetName';
 import {
   type ParseResult,
   parseSource,
   type SourceTab,
-} from '@studio/components/CreateDatasetPanel/parseSource';
+} from '@studio/components/CreateFilesetPanel/parseSource';
 
 /** A wrong-source URL is a link to the right tab, so it cannot be a plain message (spec 4.2). */
 export type SourceError =
@@ -43,6 +43,8 @@ export interface ValidationContext {
   nameTaken: boolean;
   /** The workspace's secret list loaded and is empty. */
   noSecrets: boolean;
+  /** What the name errors call the fileset. Defaults to "Dataset". */
+  noun?: string;
 }
 
 function getSourceError(tab: SourceTab, parsed: ParseResult): SourceError | undefined {
@@ -61,7 +63,11 @@ function getSourceError(tab: SourceTab, parsed: ParseResult): SourceError | unde
 
 export function validateDraft(tab: TabId, draft: Draft, ctx: ValidationContext): DraftErrors {
   const errors: DraftErrors = {
-    name: getDatasetNameError(draft.name, { taken: ctx.nameTaken, workspace: ctx.workspace }),
+    name: getFilesetNameError(draft.name, {
+      taken: ctx.nameTaken,
+      workspace: ctx.workspace,
+      noun: ctx.noun,
+    }),
     secrets: {},
   };
 

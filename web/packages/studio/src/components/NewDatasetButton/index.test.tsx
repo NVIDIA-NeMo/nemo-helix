@@ -119,7 +119,7 @@ describe('NewDatasetButton', () => {
 
     await user.click(screen.getByRole('button', { name: 'Create Dataset' }));
     await user.click(await screen.findByRole('tab', { name: 'Upload' }));
-    fireEvent.change(screen.getByTestId('create-dataset-files-input'), {
+    fireEvent.change(screen.getByTestId('create-fileset-files-input'), {
       target: { files: [new File(['x'], 'train-data.jsonl')] },
     });
     await waitFor(() =>
@@ -163,7 +163,7 @@ describe('NewDatasetButton', () => {
 
     await user.click(screen.getByRole('button', { name: 'Create Dataset' }));
     await user.click(await screen.findByRole('tab', { name: 'Upload' }));
-    fireEvent.change(screen.getByTestId('create-dataset-files-input'), {
+    fireEvent.change(screen.getByTestId('create-fileset-files-input'), {
       target: { files: [new File(['x'], 'train-data.jsonl')] },
     });
     await waitFor(() =>

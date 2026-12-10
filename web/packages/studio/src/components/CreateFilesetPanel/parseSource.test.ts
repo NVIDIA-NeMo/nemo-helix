@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { parseSource } from '@studio/components/CreateDatasetPanel/parseSource';
+import { parseSource } from '@studio/components/CreateFilesetPanel/parseSource';
 
 const NGC_EXAMPLE =
   'https://catalog.ngc.nvidia.com/orgs/nvidia/teams/nemotron-personas/resources/nemotron-personas-dataset-en_us/versions/0.0.2';

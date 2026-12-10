@@ -2,42 +2,50 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { StorageBackend } from '@nemo/common/src/utils/storageBackend';
-import { CreateDatasetPanel } from '@studio/components/CreateDatasetPanel';
+import { FilesetPurpose } from '@nemo/sdk/generated/platform/schema/FilesetPurpose';
+import { CreateFilesetPanel } from '@studio/components/CreateFilesetPanel';
+import { PANEL_COPY, type PanelPurpose } from '@studio/components/CreateFilesetPanel/constants';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { FilesetDetailTab } from '@studio/routes/FilesetDetailRoute/constants';
-import { getDatasetDetailRoute } from '@studio/routes/utils';
 import type { FC } from 'react';
 import { useNavigate } from 'react-router';
 
-// Not isRepositoryBackend: that only covers github/git, but HuggingFace and NGC datasets are external too.
+// Not isRepositoryBackend: that only covers github/git, but HuggingFace, NGC and S3 filesets are external too.
 const EXTERNAL_BACKENDS: ReadonlySet<StorageBackend | null | undefined> = new Set([
   'huggingface',
   'ngc',
   'github',
+  's3',
 ]);
 
-/**
- * The dataset creation panel for the current workspace. After creating, opens the dataset:
- * the Card tab for external-source datasets, the Files tab otherwise.
- */
-interface NewDatasetPanelProps {
+interface NewFilesetPanelProps {
   open: boolean;
   onClose: () => void;
+  purpose?: PanelPurpose;
 }
 
-export const NewDatasetPanel: FC<NewDatasetPanelProps> = ({ open, onClose }) => {
+/**
+ * The fileset creation panel for the current workspace. After creating, opens the fileset:
+ * the Card tab for external-source filesets, the Files tab otherwise.
+ */
+export const NewFilesetPanel: FC<NewFilesetPanelProps> = ({
+  open,
+  onClose,
+  purpose = FilesetPurpose.dataset,
+}) => {
   const workspace = useWorkspaceFromPath();
   const navigate = useNavigate();
 
   return (
-    <CreateDatasetPanel
+    <CreateFilesetPanel
       open={open}
       workspace={workspace}
+      purpose={purpose}
       onClose={onClose}
       onCreated={(fileset) => {
         onClose();
         navigate(
-          getDatasetDetailRoute(fileset.workspace, fileset.name, {
+          PANEL_COPY[purpose].getDetailRoute(fileset.workspace, fileset.name, {
             tab: EXTERNAL_BACKENDS.has(fileset.storage.type)
               ? FilesetDetailTab.Card
               : FilesetDetailTab.Files,

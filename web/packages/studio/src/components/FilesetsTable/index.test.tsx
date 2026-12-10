@@ -74,15 +74,28 @@ vi.mock('@studio/components/DatasetCreateModal', () => ({
   ),
 }));
 
-vi.mock('@studio/components/FilesetCreateModal', () => ({
-  FilesetCreateModal: vi.fn(({ open, purpose }: { open?: boolean; purpose?: string }) =>
-    open ? (
-      <div data-testid="fileset-create-modal">
-        <span data-testid="fileset-modal-purpose">{purpose}</span>
-      </div>
-    ) : null
-  ),
-}));
+const { panelMounted } = vi.hoisted(() => ({ panelMounted: vi.fn() }));
+
+vi.mock('@studio/components/NewFilesetPanel', async () => {
+  const { useEffect } = await import('react');
+  const { useQueryClient } = await import('@tanstack/react-query');
+  return {
+    NewFilesetPanel: ({ open, purpose }: { open?: boolean; purpose?: string }) => {
+      const queryClient = useQueryClient();
+      useEffect(() => {
+        panelMounted();
+      }, []);
+      return open ? (
+        <div data-testid="fileset-create-modal">
+          <span data-testid="fileset-modal-purpose">{purpose}</span>
+          <button type="button" onClick={() => void queryClient.invalidateQueries()}>
+            Refetch list
+          </button>
+        </div>
+      ) : null;
+    },
+  };
+});
 
 const FILESETS_URL = `${PLATFORM_BASE_URL}/apis/files/v2/workspaces/:workspace/filesets`;
 
@@ -566,6 +579,33 @@ describe('FilesetsTable', () => {
       expect(within(modal).getByTestId('fileset-modal-purpose')).toHaveTextContent(
         FilesetPurpose.model
       );
+    });
+
+    it('keeps the panel mounted when a list refetch fails under it', async () => {
+      installListHandler([]);
+      renderTable();
+      await user.click(
+        await screen.findByRole(
+          'button',
+          { name: ENTITY_EMPTY_STATES.filesets.createAction?.label },
+          { timeout: LG_SELECTOR_TIMEOUT }
+        )
+      );
+      const panel = await screen.findByTestId('fileset-create-modal');
+      const mountsBefore = panelMounted.mock.calls.length;
+      server.use(
+        http.get(FILESETS_URL, () => HttpResponse.json({ detail: 'boom' }, { status: 500 }))
+      );
+
+      await user.click(within(panel).getByRole('button', { name: 'Refetch list' }));
+
+      expect(
+        await screen.findByText('Failed to fetch filesets', undefined, {
+          timeout: LG_SELECTOR_TIMEOUT,
+        })
+      ).toBeInTheDocument();
+      expect(screen.getByTestId('fileset-create-modal')).toBeInTheDocument();
+      expect(panelMounted).toHaveBeenCalledTimes(mountsBefore);
     });
 
     it('omits the create action when purposeFilter excludes model filesets', async () => {

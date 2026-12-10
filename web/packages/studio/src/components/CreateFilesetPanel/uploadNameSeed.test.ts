@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { uploadNameSeed } from '@studio/components/CreateDatasetPanel/uploadNameSeed';
+import { uploadNameSeed } from '@studio/components/CreateFilesetPanel/uploadNameSeed';
 
 describe('uploadNameSeed', () => {
   it('derives the seed from the folder, else the first loose file', () => {
