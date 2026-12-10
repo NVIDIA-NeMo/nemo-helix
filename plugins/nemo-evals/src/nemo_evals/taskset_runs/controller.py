@@ -1635,6 +1635,7 @@ async def finalize_run(
             existing = await jobs.get_record(run.name)
             if existing is None or existing.job_id != bundle.name:
                 raise
+            bundle_ref = existing.bundle_ref  # the saved record stands, even if a rerun has since produced another
         ended = await _finish(run, plan, jobs, store, now, ending, ResultState.READY, error=error, members=members)
         return PassOutcome(ending.value, bundle_ref, ended)
     # The newest attempt failed and no further attempt is allowed.
@@ -2071,7 +2072,9 @@ class JobsServiceRunJobs:
         Raises:
             ValueError: ``bundle_ref`` isn't in the run's workspace.
         """
-        workspace, fileset, path = parse_fileset_ref(f"{bundle_ref}/{SUMMARY_FILE_NAME}", workspace_fallback=None)
+        workspace, fileset, path = parse_fileset_ref(
+            f"{bundle_ref.rstrip('/')}/{SUMMARY_FILE_NAME}", workspace_fallback=None
+        )
         if workspace != self._workspace or not fileset:
             raise ValueError(f"result {bundle_ref} isn't in workspace {self._workspace}")
         response = await self._files.download_file(workspace=workspace, name=fileset, path=path)

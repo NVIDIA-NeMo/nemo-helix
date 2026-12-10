@@ -2426,8 +2426,10 @@ async def test_read_summary_reads_one_file_and_only_from_the_runs_workspace():
             await jobs.read_summary("other/job-fileset-x#results/a/agent-eval-results")
         assert not requests
         assert await jobs.read_summary("default/job-fileset-x#results/a/agent-eval-results") == SUMMARY
-    (request,) = requests  # one download, no listing of the bundle first
-    assert request.url.path.endswith("summary.json")
+        assert await jobs.read_summary("default/job-fileset-x#results/a/agent-eval-results/") == SUMMARY
+    first, trailing_slash = requests  # one download each, no listing of the bundle first
+    assert first.url.path == trailing_slash.url.path
+    assert first.url.path.endswith("/results/a/agent-eval-results/summary.json")
 
 
 # ---- the stored progress snapshot ------------------------------------------------------------------------
