@@ -15,7 +15,6 @@ import {
   checkedPurposes,
   DEFAULT_PURPOSE_FILTER,
   isDefaultPurposeFilter,
-  VISIBLE_PURPOSES,
 } from '@studio/components/FilesetsTable/constants';
 import type {
   DatasetWithId,
@@ -108,22 +107,19 @@ export function useFilesetsTable({
     ? (getSortParam(dataViewState.sorting.state) as GenericSortField)
     : undefined;
   // The Purpose column is a multi-select, so its filter value is `{ [purpose]: true }`.
-  const selectedPurposes = checkedPurposes(
-    enableFilters ? dataViewState.apiFilter.filter?.purpose : undefined
-  );
+  const { purpose: purposeValue, ...columnFilters } = enableFilters
+    ? (dataViewState.apiFilter.filter ?? {})
+    : {};
+  const selectedPurposes = checkedPurposes(purposeValue);
   const filter: FilesetFilter = {
-    ...(enableFilters ? dataViewState.apiFilter.filter : undefined),
+    ...columnFilters,
     ...(enableFilters && dataViewState.apiFilter.searchText
       ? withOperators<FilesetFilter>({
           name: { $like: `%${dataViewState.apiFilter.searchText}%` },
         })
       : {}),
-    // Management view only: nothing checked means every purpose except "generic". Pickers
-    // (filters off) list everything unless `purposeFilter` narrows them.
-    ...(enablePurposeFilter
-      ? withOperators<FilesetFilter>({
-          purpose: { $in: selectedPurposes.length > 0 ? selectedPurposes : VISIBLE_PURPOSES },
-        })
+    ...(enablePurposeFilter && selectedPurposes.length > 0
+      ? withOperators<FilesetFilter>({ purpose: { $in: selectedPurposes } })
       : {}),
     ...(purposeFilter !== undefined ? { purpose: purposeFilter } : {}),
   };

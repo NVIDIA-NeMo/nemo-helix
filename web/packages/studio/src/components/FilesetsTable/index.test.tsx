@@ -404,6 +404,46 @@ describe('FilesetsTable', () => {
       );
     });
 
+    it('refetches every purpose when the default Purpose chip is removed', async () => {
+      const state = installListHandler();
+      renderTable({ enableFilters: true });
+      await waitFor(
+        () => {
+          expect(state.lastUrl?.searchParams.getAll('filter[purpose][$in]')).toHaveLength(3);
+        },
+        { timeout: LG_SELECTOR_TIMEOUT }
+      );
+      const requestsBefore = state.requestCount;
+
+      await user.click(screen.getByText('Purpose:', { exact: false, selector: 'b' }));
+
+      await waitFor(
+        () => {
+          expect(state.requestCount).toBeGreaterThan(requestsBefore);
+          expect(state.lastUrl?.searchParams.has('filter[purpose][$in]')).toBe(false);
+        },
+        { timeout: LG_SELECTOR_TIMEOUT }
+      );
+    });
+
+    it('ignores a purpose value with nothing checked', async () => {
+      const state = installListHandler();
+      const filtersParam = encodeURIComponent(
+        JSON.stringify([{ id: 'purpose', value: { dataset: false } }])
+      );
+      render(
+        <TestProviders>
+          <MemoryRouter initialEntries={[`/?filters=${filtersParam}`]}>
+            <FilesetsTable enableFilters />
+          </MemoryRouter>
+        </TestProviders>
+      );
+      await screen.findByText('dataset-1', undefined, { timeout: LG_SELECTOR_TIMEOUT });
+      expect([...state.lastUrl!.searchParams.keys()].some((k) => k.includes('purpose'))).toBe(
+        false
+      );
+    });
+
     it('does not narrow purposes when filters are off (pickers list every purpose)', async () => {
       const state = installListHandler();
       renderTable();
