@@ -58,7 +58,7 @@ from nemo_evals.taskset_runs.identifiers import is_run_name
 from nemo_helix_plugin.auth import RuntimeAuthClient, current_auth_client
 from nemo_helix_plugin.authz import CallerKind, path_rule
 from nemo_helix_plugin.client.client import AsyncNemoClient
-from nemo_helix_plugin.client.errors import NotFoundError, PermissionDeniedError
+from nemo_helix_plugin.client.errors import NemoTransportError, NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.client.types import PLATFORM_DEFAULT_RETRY_POLICY
 from nemo_helix_plugin.dependencies import get_nemo_client
 from nemo_helix_plugin.entities import EntityClient, EntityConflictError, EntityNotFoundError
@@ -406,9 +406,14 @@ async def _own_job(
 
 
 def _jobs_read[T](read: T | BaseException) -> T:
-    """``read``'s value; its error, with a refusal of the submitter as a 403."""
+    """``read``'s value; its error, with a refusal of the submitter as a 403 and an unreachable Jobs as a 503.
+
+    Other Jobs HTTP errors keep their status (``register_sdk_exception_handlers``), so the worker retries a 5xx.
+    """
     if isinstance(read, PermissionDeniedError):
         raise HTTPException(status.HTTP_403_FORBIDDEN, str(read)) from read
+    if isinstance(read, NemoTransportError):
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, f"Jobs unreachable: {read}") from read
     if isinstance(read, BaseException):
         raise read
     return read

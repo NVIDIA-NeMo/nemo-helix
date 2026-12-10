@@ -23,7 +23,7 @@ from nemo_evals.job_sources import AGENT_EVAL_JOB_SOURCE, EVALUATE_JOB_SOURCE, T
 from nemo_evals.jobs.evaluate import EvaluateJob
 from nemo_helix_plugin.auth import current_auth_client
 from nemo_helix_plugin.client.client import AsyncNemoClient
-from nemo_helix_plugin.client.types import PLATFORM_DEFAULT_RETRY_POLICY
+from nemo_helix_plugin.client.types import PLATFORM_DEFAULT_RETRY_POLICY, RetryPolicy
 from nemo_helix_plugin.dependencies import get_nemo_client
 from nemo_helix_plugin.entities import EntityClient
 from nemo_helix_plugin.entities.client import AsyncEntitiesClient
@@ -32,6 +32,7 @@ from nemo_helix_plugin.jobs.routes import _derive_service_name
 from nemo_helix_plugin.jobs.schemas import FileStorageType, HelixJobResultResponse, HelixJobStatus
 from nemo_helix_plugin.jobs.spec import HelixJobSpec, HelixJobStepSpec
 from nemo_helix_plugin.jobs.types import HelixJobResponse
+from nhx.common.errors.sdk_exception_handlers import register_sdk_exception_handlers
 
 _WS = "default"
 _PREFIX = f"/apis/evals/v2/workspaces/{_WS}/job-runtime/jobs"
@@ -90,6 +91,8 @@ class FakeJobs:
         self.jobs: dict[str, HelixJobResponse] = {}
         self.results: dict[tuple[str, str], HelixJobResultResponse] = {}
         self.refused = False
+        #: When set, every Jobs read fails: a response is returned, an exception raised.
+        self.failure: httpx.Response | Exception | None = None
         self.reads: list[str] = []
         #: When set, a result read waits for it after recording its arrival in ``result_read_started``.
         self.result_gate: asyncio.Event | None = None
@@ -131,6 +134,10 @@ class FakeJobs:
         self.reads.append(path)
         if self.refused:
             return httpx.Response(403, json={"detail": "jobs.read refused"})
+        if isinstance(self.failure, Exception):
+            raise self.failure
+        if self.failure is not None:
+            return self.failure
         name, _, rest = path.removeprefix(_JOBS + "/").partition("/")
         if not rest:
             job = self._job(name)
@@ -157,7 +164,9 @@ class ResultRoutes:
         self.auth = job_auth()
         self.writes = 0
         jobs_client = AsyncNemoClient(
-            base_url="http://platform.test", http_client=httpx.AsyncClient(transport=httpx.MockTransport(self.jobs))
+            base_url="http://platform.test",
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(self.jobs)),
+            retry=RetryPolicy(max_retries=0),
         )
 
         original_create = entity_store.create
@@ -168,6 +177,7 @@ class ResultRoutes:
 
         entity_store.create = counted_create
         app = FastAPI()
+        register_sdk_exception_handlers(app)  # as NemoService does: a downstream HTTP error keeps its status
         app.include_router(job_runtime_routes.router, prefix="/apis/evals/v2/workspaces/{workspace}")
         app.dependency_overrides[current_auth_client] = lambda: self.auth
         app.dependency_overrides[get_nemo_client] = lambda: jobs_client
@@ -559,3 +569,23 @@ async def test_evals_entity_client_creates_once_on_a_conflict() -> None:
     assert saved.id == "r-1"
     assert [r.method for r in requests] == ["POST", "GET"]
     assert json.loads(requests[0].content)["name"] == "eval-7"
+
+
+# --- Jobs outages ----------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        pytest.param(httpx.Response(503, json={"detail": "jobs down"}), id="jobs-503"),
+        pytest.param(httpx.ConnectError("refused"), id="jobs-unreachable"),
+    ],
+)
+async def test_a_jobs_outage_answers_a_retryable_503(routes, failure) -> None:
+    job = await _ready(routes, _AGENT)
+    routes.jobs.failure = failure
+
+    response = await routes.write(_AGENT, job.name, bundle_ref=own_ref(job, _AGENT))
+
+    assert response.status_code == 503, response.text  # the worker's record client retries 502/503/504
+    assert routes.writes == 0
