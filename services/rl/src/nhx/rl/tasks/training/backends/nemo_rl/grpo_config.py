@@ -261,11 +261,18 @@ def _read_manifest_config_paths(environment_path: str | None) -> list[str]:
     return list(manifest["config_paths"]) if manifest.get("config_paths") else []
 
 
+def _vllm_image_limit(validator: DatasetValidator, customizer_config: TrainingStepConfig) -> int:
+    """Inline images plus one tool-returned image per turn after the first, or a row's ``tool_images`` if larger."""
+    grpo_hp = customizer_config.training.grpo or GRPOConfig()
+    tool_turns = max(grpo_hp.max_rollout_turns - 1, 0)
+    return max(validator.max_images_per_prompt, validator.max_inline_images_per_prompt + tool_turns)
+
+
 def _resolve_gym_paths(
     customizer_config: TrainingStepConfig,
     workspace_dir: Path,
 ) -> tuple[Path, Path, int, int, int]:
-    """Return train/val paths, sample counts, and the widest prompt's image-part count.
+    """Return train/val paths, sample counts, and the vLLM per-prompt image limit.
 
     The returned paths feed ``cfg["data"]``, which NeMo-RL opens in the *training
     master* (``setup_response_data`` -> ``NemoGymDataset``). They must therefore stay
@@ -293,7 +300,7 @@ def _resolve_gym_paths(
             pvc_val,
             _count_jsonl_rows(pvc_train),
             _count_jsonl_rows(pvc_val),
-            validator.max_images_per_prompt,
+            _vllm_image_limit(validator, customizer_config),
         )
 
     prepared = prepare_dataset(
@@ -309,7 +316,7 @@ def _resolve_gym_paths(
         prepared.validation_file,
         prepared.train_samples,
         prepared.validation_samples,
-        validator.max_images_per_prompt,
+        _vllm_image_limit(validator, customizer_config),
     )
 
 
