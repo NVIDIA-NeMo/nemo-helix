@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import asdict
 from typing import Annotated, Any, Optional
 
@@ -18,6 +19,7 @@ from nemo_helix_plugin.client.types import PreparedRequest
 from nemo_helix_plugin.community_plugins.client import CommunityPluginsClient
 from nemo_helix_plugin.community_plugins.types import (
     EnableRequest,
+    InstalledImagePlugin,
     InstallRequest,
     ManifestSource,
     PluginManifest,
@@ -291,6 +293,28 @@ def install_plugin(
     installed = client.install_plugin(
         body=InstallRequest(url=url, manifest_sha256=preview.manifest_sha256, consent=True)
     ).data()
+    if not isinstance(preview.manifest, PluginManifest):
+        deadline = time.monotonic() + 120
+        while True:
+            row = next((p for p in client.list_installed_plugins().data().plugins if p.name == name), None)
+            if (
+                not isinstance(row, InstalledImagePlugin)
+                or row.manifest_sha256 != installed.manifest_sha256
+                or not row.enabled
+            ):
+                raise click.ClickException(f"Installation of '{name}' changed while waiting for readiness.")
+            if row.status == "ready":
+                installed = installed.model_copy(update={"bundle_url": row.bundle_url})
+                break
+            if row.status == "failed":
+                raise click.ClickException(
+                    f"Plugin '{name}' failed to deploy or verify its bundle. Inspect its deployment in system."
+                )
+            if time.monotonic() >= deadline:
+                raise click.ClickException(
+                    f"Plugin '{name}' is registered but not ready; check `nemo plugins installed`."
+                )
+            time.sleep(1)
     if resolved_output_format in ("json", "yaml"):
         format_output(
             installed.model_dump(mode="json", by_alias=True), is_list=False, output_format=resolved_output_format
@@ -330,6 +354,11 @@ def list_installed_plugins(
             "endpoints": len(plugin.endpoints),
             "bundle_url": plugin.bundle_url,
             "manifest_sha256": plugin.manifest_sha256,
+            **(
+                {"status": plugin.status, "components": plugin.components.model_dump(mode="json", exclude_none=True)}
+                if isinstance(plugin, InstalledImagePlugin)
+                else {}
+            ),
         }
         for plugin in registry.plugins
     ]
@@ -339,6 +368,7 @@ def list_installed_plugins(
             Column("name", None),
             Column("title", None),
             Column("enabled", None),
+            Column("status", None),
             Column("endpoints", None),
         ]
     format_output(

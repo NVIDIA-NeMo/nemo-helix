@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from functools import cache
 from importlib.metadata import Distribution
@@ -15,10 +16,12 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 from fastapi import APIRouter
-from nemo_helix_plugin.community_plugins.registry import RegistryStore
-from nemo_helix_plugin.config import nhx_user_data_dir
+from nemo_helix_plugin.client.errors import NemoClientError
+from nemo_helix_plugin.community_plugins.client import AsyncCommunityPluginsClient
+from nemo_helix_plugin.community_plugins.types import InstalledImagePlugin, InstalledPlugins
 from nemo_helix_plugin.discovery import discover_entry_points, discover_manifests, discover_studio
 from nemo_helix_plugin.interface import StudioSpec
+from nhx.common.client_factory import get_async_nemo_client
 from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
@@ -194,7 +197,15 @@ def discover_plugins() -> list[PluginManifestResponse]:
     return manifests
 
 
-def build_plugins_router(manifests: list[PluginManifestResponse]) -> APIRouter:
+async def community_registrations() -> InstalledPlugins:
+    async with get_async_nemo_client(as_service="studio", internal=True, retry=None) as client:
+        return (await AsyncCommunityPluginsClient.from_client(client).list_installed_plugins()).data()
+
+
+def build_plugins_router(
+    manifests: list[PluginManifestResponse],
+    list_community: Callable[[], Awaitable[InstalledPlugins]] = community_registrations,
+) -> APIRouter:
     """Build the FastAPI router for the /apis/plugins endpoint.
 
     Args:
@@ -209,11 +220,13 @@ def build_plugins_router(manifests: list[PluginManifestResponse]) -> APIRouter:
         """List Python and consented community bundles without exposing credentials."""
         combined = {manifest.name: manifest for manifest in _manifests_out}
         try:
-            community = RegistryStore(nhx_user_data_dir() / "plugins" / "installed.json").load()
+            community = await list_community()
             for plugin in community.plugins:
+                if isinstance(plugin, InstalledImagePlugin) and plugin.status != "ready":
+                    continue
                 if plugin.enabled and (plugin.name not in combined or combined[plugin.name].bundleUrl is None):
                     combined[plugin.name] = _PluginManifestOut(name=plugin.name, bundleUrl=plugin.bundle_url)
-        except (OSError, ValueError):
+        except (OSError, ValueError, NemoClientError):
             # Malformed community state must not hide bundled Python plugins.
             logger.error("Community plugin discovery failed; retaining bundled plugins")
         return list(combined.values())

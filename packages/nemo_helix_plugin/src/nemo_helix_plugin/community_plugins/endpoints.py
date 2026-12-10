@@ -13,10 +13,10 @@ from __future__ import annotations
 from abc import abstractmethod
 
 from nemo_helix_plugin.client.endpoint import delete, get, patch, post
-from nemo_helix_plugin.community_plugins.registry import ExternalPluginRegistry
 from nemo_helix_plugin.community_plugins.types import (
     CatalogResponse,
     EnableRequest,
+    InstalledPlugins,
     InstallRequest,
     InstallResponse,
     ManifestSource,
@@ -41,7 +41,7 @@ def install_plugin(*, body: InstallRequest) -> InstallResponse: ...
 
 @get("/apis/plugins/-/installed")
 @abstractmethod
-def list_installed_plugins() -> ExternalPluginRegistry: ...
+def list_installed_plugins() -> InstalledPlugins: ...
 
 
 @patch("/apis/plugins/-/installed/{name}")

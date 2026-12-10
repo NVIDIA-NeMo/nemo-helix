@@ -147,6 +147,27 @@ def test_install_with_yes_and_matching_digest_pins_the_previewed_manifest() -> N
     assert "Installed 'phoenix'" in result.output
 
 
+@pytest.mark.parametrize("phase", ["ready", "failed"])
+def test_install_image_checks_observed_status_before_reporting_success(phase: str) -> None:
+    plugin = {
+        "name": "phoenix",
+        "title": "Demo",
+        "components": {"api": {"source": {"image": f"demo@sha256:{BUNDLE_SHA}"}, "port": 8080, "health": "/health"}},
+    }
+    review = PREVIEW | {"manifest": {"schema_version": 2, "plugin": plugin}}
+    row = plugin | {"status": phase, "enabled": True, "manifest_sha256": DIGEST, "bundle_url": BUNDLE_URL}
+    recorder = Recorder(
+        [httpx.Response(200, json=review), _installed_response(), httpx.Response(200, json={"plugins": [row]})]
+    )
+    runner, state = make_runner(recorder)
+    result = runner.invoke(
+        app, ["plugins", "install", MANIFEST_URL, "--manifest-sha256", DIGEST, "--yes", "-f", "raw"], obj=state
+    )
+    assert recorder.calls[-1] == ("GET", "/apis/plugins/-/installed")
+    assert (result.exit_code == 0) == (phase == "ready")
+    assert ("✓ Installed" in result.output) == (phase == "ready")
+
+
 def test_install_yes_without_digest_is_refused_before_any_request() -> None:
     recorder = Recorder([])
     runner, state = make_runner(recorder)

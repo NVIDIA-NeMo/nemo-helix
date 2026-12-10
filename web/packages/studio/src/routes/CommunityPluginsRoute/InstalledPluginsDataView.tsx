@@ -17,11 +17,14 @@ import {
   useInstalledApisPluginsInstalledGet,
   useUninstallPluginApisPluginsInstalledNameDelete,
 } from '@nemo/sdk/generated/platform/external-plugins';
-import type { ExternalPlugin } from '@nemo/sdk/generated/platform/schema';
+import type { ExternalPlugin, InstalledImagePlugin } from '@nemo/sdk/generated/platform/schema';
 import { Badge, Button, Stack, Text } from '@nvidia/foundations-react-core';
+import { PLUGINS_MANIFEST_QUERY_KEY } from '@studio/plugins/consts';
 import { invalidatePluginCaches } from '@studio/routes/CommunityPluginsRoute/pluginQueries';
 import { useQueryClient } from '@tanstack/react-query';
-import { type ComponentProps, type FC, useCallback, useMemo, useState } from 'react';
+import { type ComponentProps, type FC, useCallback, useEffect, useMemo, useState } from 'react';
+
+type PluginRow = ExternalPlugin | InstalledImagePlugin;
 
 interface InstalledPluginsDataViewProps {
   onAdd: () => void;
@@ -35,17 +38,33 @@ export const InstalledPluginsDataView: FC<InstalledPluginsDataViewProps> = ({
   const toast = useToast();
   const queryClient = useQueryClient();
   const dataViewState = useStudioDataViewState();
-  const [pluginToRemove, setPluginToRemove] = useState<ExternalPlugin>();
+  const [pluginToRemove, setPluginToRemove] = useState<PluginRow>();
 
-  const { data, error, isFetching } = useInstalledApisPluginsInstalledGet();
+  const { data, error, isFetching } = useInstalledApisPluginsInstalledGet({
+    query: {
+      refetchInterval: ({ state }) =>
+        state.data?.plugins?.some(
+          (plugin) =>
+            'status' in plugin && ['pending', 'deploying', 'stopping'].includes(plugin.status)
+        )
+          ? 2000
+          : false,
+    },
+  });
   const enablePlugin = useEnablePluginApisPluginsInstalledNamePatch();
   const removePlugin = useUninstallPluginApisPluginsInstalledNameDelete();
 
-  // The registry has no paging or search: it returns every registration (at most 256).
+  // The management endpoint returns a redacted view of each registration.
   const plugins = useMemo(() => data?.plugins ?? [], [data?.plugins]);
+  const readyImages = JSON.stringify(
+    plugins.filter((p) => 'status' in p && p.status === 'ready').map((p) => p.name)
+  );
+  useEffect(() => {
+    void queryClient.invalidateQueries({ queryKey: PLUGINS_MANIFEST_QUERY_KEY });
+  }, [queryClient, readyImages]);
 
   const setEnabled = useCallback(
-    async (plugin: ExternalPlugin, enabled: boolean) => {
+    async (plugin: PluginRow, enabled: boolean) => {
       try {
         await enablePlugin.mutateAsync({ name: plugin.name, data: { enabled } });
         await invalidatePluginCaches(queryClient);
@@ -67,68 +86,81 @@ export const InstalledPluginsDataView: FC<InstalledPluginsDataViewProps> = ({
     }
   };
 
-  const makeColumns: ComponentProps<typeof StudioDataView<ExternalPlugin>>['makeColumns'] =
-    useCallback(
-      ({ display }, { rowActionsColumn }) => [
-        display({
-          id: 'plugin',
-          header: 'Plugin',
-          size: 260,
-          cell: ({ row }) => (
-            <Stack gap="density-xs">
-              <Text kind="label/bold/md">{row.original.title}</Text>
-              <Text kind="body/regular/xs" className="text-subtle">
-                {row.original.name}
-              </Text>
-            </Stack>
-          ),
-        }),
-        display({
-          id: 'status',
-          header: 'Status',
-          size: 110,
-          cell: ({ row }) => (
-            <Badge color={row.original.enabled === false ? 'gray' : 'green'} kind="solid">
-              {row.original.enabled === false ? 'Disabled' : 'Enabled'}
-            </Badge>
-          ),
-        }),
-        display({
-          id: 'endpoints',
-          header: 'Endpoints',
-          size: 100,
-          cell: ({ row }) => <Text>{row.original.endpoints.length}</Text>,
-        }),
-        display({
-          id: 'ui',
-          header: 'Studio UI',
-          size: 110,
-          cell: ({ row }) => <Text>{row.original.bundle ? 'Yes' : '—'}</Text>,
-        }),
-        display({
-          id: 'credential',
-          header: 'Secret',
-          size: 180,
-          cell: ({ row }) => <Text>{row.original.credential?.secret_name ?? '—'}</Text>,
-        }),
-        rowActionsColumn({
-          size: ROW_ACTIONS_COLUMN_SIZE,
-          enableResizing: false,
-          cell: ({ row: { original: plugin } }) => (
-            <QuickActionsMenuRoot
-              actions={[
-                {
-                  label: plugin.enabled === false ? 'Enable' : 'Disable',
-                  onSelect: () => void setEnabled(plugin, plugin.enabled === false),
-                },
-              ]}
-              deleteAction={{ label: 'Remove', onSelect: () => setPluginToRemove(plugin) }}
-            />
-          ),
-        }),
-      ],
-      [setEnabled]
-    );
+  const makeColumns: ComponentProps<typeof StudioDataView<PluginRow>>['makeColumns'] = useCallback(
+    ({ display }, { rowActionsColumn }) => [
+      display({
+        id: 'plugin',
+        header: 'Plugin',
+        size: 260,
+        cell: ({ row }) => (
+          <Stack gap="density-xs">
+            <Text kind="label/bold/md">{row.original.title}</Text>
+            <Text kind="body/regular/xs" className="text-subtle">
+              {row.original.name}
+            </Text>
+          </Stack>
+        ),
+      }),
+      display({
+        id: 'status',
+        header: 'Status',
+        size: 110,
+        cell: ({ row }) => (
+          <Badge color={row.original.enabled === false ? 'gray' : 'green'} kind="solid">
+            {'status' in row.original
+              ? row.original.status
+              : row.original.enabled === false
+                ? 'Disabled'
+                : 'Enabled'}
+          </Badge>
+        ),
+      }),
+      display({
+        id: 'components',
+        header: 'Components',
+        size: 110,
+        cell: ({ row }) => (
+          <Text>
+            {'components' in row.original && row.original.components.api ? 'API' : 'External'}
+          </Text>
+        ),
+      }),
+      display({
+        id: 'endpoints',
+        header: 'Endpoints',
+        size: 100,
+        cell: ({ row }) => <Text>{row.original.endpoints?.length ?? 0}</Text>,
+      }),
+      display({
+        id: 'ui',
+        header: 'Studio UI',
+        size: 110,
+        cell: ({ row }) => <Text>{row.original.bundle ? 'Yes' : '—'}</Text>,
+      }),
+      display({
+        id: 'credential',
+        header: 'Secret',
+        size: 180,
+        cell: ({ row }) => <Text>{row.original.credential?.secret_name ?? '—'}</Text>,
+      }),
+      rowActionsColumn({
+        size: ROW_ACTIONS_COLUMN_SIZE,
+        enableResizing: false,
+        cell: ({ row: { original: plugin } }) => (
+          <QuickActionsMenuRoot
+            actions={[
+              {
+                label: plugin.enabled === false ? 'Enable' : 'Disable',
+                onSelect: () => void setEnabled(plugin, plugin.enabled === false),
+              },
+            ]}
+            deleteAction={{ label: 'Remove', onSelect: () => setPluginToRemove(plugin) }}
+          />
+        ),
+      }),
+    ],
+    [setEnabled]
+  );
 
   return (
     <Stack gap="density-2xl" {...attributes?.Stack}>

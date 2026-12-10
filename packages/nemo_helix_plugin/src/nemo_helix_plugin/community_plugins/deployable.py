@@ -155,6 +155,10 @@ class ComponentBundle(Spec):
     sha256: Digest
     sidecar: StudioSidecar
 
+    @property
+    def revision(self) -> str:
+        return hashlib.sha256(self.sha256.encode() + canonical_json(self.sidecar)).hexdigest()
+
 
 class DeployablePlugin[E: EnvName](PluginIdentity):
     components: Components[E]

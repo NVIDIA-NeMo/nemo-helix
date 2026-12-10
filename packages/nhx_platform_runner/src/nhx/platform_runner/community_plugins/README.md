@@ -13,12 +13,16 @@ using any language/runtime/host; registration neither deploys it nor invokes its
 Python entry points. The earlier wheel/virtualenv/subprocess prototype has been
 removed from this implementation.
 
-## Version 2: preview only
+## Version 2: single local Docker API
 
 `schema_version: 2` adds `plugin.components` and requested `permissions` (dotted
 Helix permission IDs, not OAuth scopes). Preview validates declarations only; it
 never pulls an image, builds a context, downloads a wheel, or grants access.
-Install returns HTTP 501 after checking consent. Use v1 for existing installs.
+In local auth-disabled mode, install accepts one API component using an image
+pinned by digest. The deployments service and its Docker controller must be
+running. The API returns a registration while the CLI waits for readiness.
+Controller, task, build, boot, multi-replica and callback-permission installs
+are not supported yet. Use v1 for external services.
 
 ```yaml
 schema_version: 2

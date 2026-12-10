@@ -3,14 +3,16 @@
 
 """Static, authorized gateway to declared external plugin API endpoints.
 
-The registry is manifest-only: no wheel installation, entry-point loading, or
-workload launch. Clients can never choose an upstream URL in a proxy request.
+External URLs come from approved manifests; managed origins come from ready
+Deployments. Clients can never choose an upstream URL in a proxy request.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
+from contextlib import suppress
 from pathlib import Path
 
 import httpx
@@ -18,12 +20,17 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from nemo_helix_plugin.authz import AuthzScope, CallerKind, PermissionSet, path_rule, perm
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NemoClientError, NotFoundError, PermissionDeniedError
-from nemo_helix_plugin.community_plugins.registry import ExternalPluginRegistry, RegistryStore
+from nemo_helix_plugin.community_plugins.assets import AssetStore
+from nemo_helix_plugin.community_plugins.deployable import ComponentMapping
+from nemo_helix_plugin.community_plugins.registry import ExternalPluginRegistry, RegistryStore, resolve_target
+from nemo_helix_plugin.community_plugins.types import InstalledPlugins
 from nemo_helix_plugin.config import nhx_user_data_dir
 from nemo_helix_plugin.dependencies import get_nemo_client
+from nemo_helix_plugin.entities import EntityStoreError
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 from nemo_helix_plugin.service import NemoService, RouterSpec
-from nhx.platform_runner.community_plugins.installation import build_installation_router
+from nhx.platform_runner.community_plugins.installation import build_installation_router, fetch_artifact
+from nhx.platform_runner.community_plugins.runtime import CommunityRuntime, public_registration
 from pydantic import ValidationError
 from starlette.background import BackgroundTask
 from starlette.responses import Response, StreamingResponse
@@ -50,9 +57,16 @@ class PluginGatewayPerms(PermissionSet, namespace="plugins.gateway"):
 
 class ExternalPluginsService(NemoService):
     name = "plugins"
+    dependencies = ["entities"]
 
     def __init__(self, registry_path: Path | None = None) -> None:
         self.store = RegistryStore(registry_path or nhx_user_data_dir() / "plugins" / "installed.json")
+        self.runtime = (
+            CommunityRuntime(AssetStore(self.store), lambda url, limit: fetch_artifact(self._client(), url, limit))
+            if registry_path is None
+            else None
+        )
+        self.worker: asyncio.Task[None] | None = None
         # This client must not use platform auth defaults, netrc, proxy env, or
         # ambient client cookies. Build requests directly rather than merging a
         # shared client's evolving cookie jar into subsequent users' requests.
@@ -65,7 +79,14 @@ class ExternalPluginsService(NemoService):
             timeout=httpx.Timeout(30, read=120),
         )
 
+        if self.runtime is not None:
+            self.worker = asyncio.create_task(self.runtime.run())
+
     async def on_shutdown(self) -> None:
+        if self.worker is not None:
+            self.worker.cancel()
+            with suppress(asyncio.CancelledError):
+                await self.worker
         if self.http_client is not None:
             await self.http_client.aclose()
             self.http_client = None
@@ -85,13 +106,18 @@ class ExternalPluginsService(NemoService):
 
     def get_routers(self) -> list[RouterSpec]:
         router = APIRouter()
-        router.include_router(build_installation_router(self.store, self._client))
+        router.include_router(build_installation_router(self.store, self._client, self.runtime))
 
-        @router.get("/-/installed", response_model=ExternalPluginRegistry)
+        @router.get("/-/installed", response_model=InstalledPlugins)
         @scope.read
         @path_rule(callers=_CALLERS, permissions=[PluginGatewayPerms.READ])
-        async def installed() -> ExternalPluginRegistry:
-            return self._registry()
+        async def installed() -> InstalledPlugins:
+            if self.runtime is None:
+                return InstalledPlugins(plugins=self._registry().plugins)
+            try:
+                return await self.runtime.installed()
+            except (EntityStoreError, NemoClientError, ValueError) as exc:
+                raise HTTPException(503, "Plugin registry is unavailable") from exc
 
         @scope.read
         @path_rule(callers=_CALLERS, permissions=[PluginGatewayPerms.READ])
@@ -153,24 +179,35 @@ class ExternalPluginsService(NemoService):
             # Core wildcard-list semantics must not accidentally authorize an
             # external server's interpretation of '-' (potentially all tenants).
             raise HTTPException(400, "Wildcard workspaces are not supported by the plugin gateway")
-        registry = self._registry()
-        plugin = next((p for p in registry.plugins if p.name == name and p.enabled), None)
-        if plugin is None:
-            raise HTTPException(404, "Plugin is not installed or enabled")
+        base = None
+        if self.runtime is None:
+            registry = self._registry()
+            plugin = next((p for p in registry.plugins if p.name == name and p.enabled), None)
+            if plugin is None:
+                raise HTTPException(404, "Plugin is not installed or enabled")
+        else:
+            try:
+                record, base = await self.runtime.lookup(name)
+                plugin = public_registration(record)
+            except (EntityStoreError, NemoClientError, ValueError) as exc:
+                raise HTTPException(503, "Plugin routing information is unavailable") from exc
         # Use matched path parameters, not query/header context or an assumed
         # deployment root_path. The specific route has consumed the workspace.
         path = f"/{request.path_params['plugin_endpoint']}"
         if workspace := request.path_params.get("workspace"):
             path = f"/v2/workspaces/{workspace}{path}"
-        target = next(
-            (
-                url
-                for endpoint in plugin.endpoints
-                if endpoint.method == request.method
-                if (url := endpoint.resolve(path)) is not None
-            ),
-            None,
-        )
+        target = None
+        for endpoint in plugin.endpoints:
+            if endpoint.method != request.method:
+                continue
+            if isinstance(endpoint, ComponentMapping):
+                suffix = resolve_target(endpoint.path, path, endpoint.upstream.path)
+                if suffix is not None and base is not None:
+                    target = base + suffix
+            else:
+                target = endpoint.resolve(path)
+            if target is not None:
+                break
         if target is None:
             raise HTTPException(404, "Plugin endpoint is not declared")
         if self.http_client is None:

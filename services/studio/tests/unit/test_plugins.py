@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from nemo_helix_plugin.community_plugins.types import InstalledPlugins
 from nemo_helix_plugin.interface import StudioSpec
 from nhx.studio.plugins import PluginManifestResponse, build_plugins_router, discover_plugins
 
@@ -294,10 +295,14 @@ class TestDiscoverPlugins:
         assert "must be named index.js" in caplog.text
 
 
+async def empty_registry() -> InstalledPlugins:
+    return InstalledPlugins()
+
+
 class TestPluginsRouter:
     def test_get_plugins_returns_manifests(self):
         manifests = [PluginManifestResponse(name="example", bundle_url="/plugin-ui/example/index.js")]
-        router = build_plugins_router(manifests)
+        router = build_plugins_router(manifests, empty_registry)
         app = FastAPI()
         app.include_router(router)
         client = TestClient(app)
@@ -309,7 +314,7 @@ class TestPluginsRouter:
 
     def test_get_plugins_returns_null_bundle_url_for_headless_plugin(self):
         manifests = [PluginManifestResponse(name="headless")]
-        router = build_plugins_router(manifests)
+        router = build_plugins_router(manifests, empty_registry)
         app = FastAPI()
         app.include_router(router)
         client = TestClient(app)
@@ -320,7 +325,7 @@ class TestPluginsRouter:
         assert response.json() == [{"name": "headless", "bundleUrl": None}]
 
     def test_get_plugins_returns_empty_list_when_no_plugins(self):
-        router = build_plugins_router([])
+        router = build_plugins_router([], empty_registry)
         app = FastAPI()
         app.include_router(router)
         client = TestClient(app)
