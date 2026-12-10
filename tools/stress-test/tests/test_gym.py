@@ -1159,3 +1159,132 @@ def test_cli_run_reports_config_error_without_traceback(tmp_path: Path, monkeypa
     assert res.exit_code == 1
     assert "gateway model is missing for gym-01" in res.output
     assert "Traceback" not in res.output
+
+
+def test_gym_chart_row_preserves_none_throughput(tmp_path: Path) -> None:
+    from gym_report import gym_chart_row
+
+    step = _gym_step("gym-no-tp", 1)
+    assert gym_chart_row(tmp_path, step) == ("gym-no-tp", None)
+
+
+def test_gym_queue_wait_excludes_unobserved_active_and_handles_early_active(tmp_path: Path) -> None:
+    from gym_results import aggregate_gym_metrics
+
+    step = _gym_step("gym-timing", 2)
+    # Job 1: finishes between polls (no active_at) -> queue wait must not be inflated by execution time.
+    write_json(
+        record_path(tmp_path, step.id, "gym-gym-timing-1"),
+        {
+            "job_name": "gym-gym-timing-1",
+            "submit": "accepted",
+            "status_history": ["completed"],
+            "finalized": True,
+            "result_registered": True,
+            "passed": True,
+            "clock_id": "c1",
+            "terminal_clock_id": "c1",
+            "submit_started_at": 10.0,
+            "submitted_at": 11.0,
+            "terminal_seen_at": 51.0,
+        },
+    )
+    # Job 2: active_at observed before submitted_at returned -> queue_wait=0.0, active=term-active_at.
+    write_json(
+        record_path(tmp_path, step.id, "gym-gym-timing-2"),
+        {
+            "job_name": "gym-gym-timing-2",
+            "submit": "accepted",
+            "status_history": ["active", "completed"],
+            "finalized": True,
+            "result_registered": True,
+            "passed": True,
+            "clock_id": "c1",
+            "terminal_clock_id": "c1",
+            "submit_started_at": 10.0,
+            "submitted_at": 15.0,
+            "active_at": 12.0,
+            "terminal_seen_at": 42.0,
+        },
+    )
+    stats = aggregate_gym_metrics(tmp_path, step)
+    assert stats.queue_p50 == pytest.approx(0.0)
+    assert stats.active_p50 == pytest.approx(30.0)
+
+
+def test_submit_pool_treats_poll_exception_as_abort() -> None:
+    now = [0.0]
+
+    def clock() -> float:
+        now[0] += 1.0
+        return now[0]
+
+    def failing_poll() -> bool:
+        raise RuntimeError("transient 503")
+
+    result = submit_jobs_pool(
+        [("j1", "ws"), ("j2", "ws"), ("j3", "ws")],
+        lambda _name, _ws: True,
+        concurrency=1,
+        clock=clock,
+        on_poll=failing_poll,
+        poll_interval_s=0.5,
+    )
+    assert result.all_accepted is False
+    assert result.accepted == [("j1", "ws")]
+
+
+def test_clean_gym_jobs_deletes_terminal_subset_while_active_remains() -> None:
+    from gym_runner import clean_gym_jobs
+
+    class _StuckActiveCluster(_FakeGymCluster):
+        def cancel_gym_job(self, name: str) -> None:
+            del name
+
+    cluster = _StuckActiveCluster()
+    cluster.jobs_state = {"gym-1": "completed", "gym-2": "active"}
+    now = [0.0]
+
+    def clock() -> float:
+        return now[0]
+
+    def sleep(dt: float) -> None:
+        now[0] += dt
+
+    ok = clean_gym_jobs(cluster, "gym-", concurrency=2, clock=clock, sleep=sleep, budget=1.0, poll_seconds=1.0)
+    assert ok is False
+    assert "gym-1" not in cluster.jobs_state
+    assert "gym-2" in cluster.jobs_state
+
+
+def test_gym_result_collection_error_is_isolated_per_job(tmp_path: Path) -> None:
+    class _OneFailingDownloadCluster(_FakeGymCluster):
+        def read_gym_result(self, name: str) -> bytes | None:
+            if name.endswith("-2"):
+                raise RuntimeError("503 on download")
+            return super().read_gym_result(name)
+
+    step = _gym_step("gym-iso", 2)
+    sweep = Sweep("gym", 1024, {}, (step,))
+    cluster = _OneFailingDownloadCluster()
+    run_dir = tmp_path / "runs"
+    assert _execute_gym(sweep, run_dir, cluster, ttl_before=600, ttl_active=3600) == 1
+    assert "gym-gym-iso-1" not in cluster.jobs_state
+    assert "gym-gym-iso-2" in cluster.jobs_state
+    assert read_json(record_path(run_dir, step.id, "gym-gym-iso-1"))["finalized"] is True
+
+
+def test_report_pod_parameters_align_mixed_gym_measurements(tmp_path: Path) -> None:
+    from config import PodSize
+    from report import _pod_parameters
+
+    step_a = _gym_step("gym-01", 1)
+    step_b = _gym_step("gym-10", 10)
+    pod = PodSize("2", "4Gi", "4", "16Gi")
+    sweep = Sweep("gym", 1024, {"gym": pod}, (step_a, step_b))
+    write_json(tmp_path / "steps" / step_a.id / "measurement.json", {**step_a.measurement(), **pod.measurement()})
+    write_json(tmp_path / "steps" / step_b.id / "measurement.json", step_b.measurement())
+    rows_a = _pod_parameters(sweep, tmp_path, step_a, recorded=True)
+    rows_b = _pod_parameters(sweep, tmp_path, step_b, recorded=True)
+    assert len(rows_a) == len(rows_b) == 4
+    assert all(val == "unrecorded" for _label, val in rows_b)

@@ -110,9 +110,9 @@ def gym_row(run_dir: Path, step: Step, varying: list[str], inputs: dict[str, str
     return "| " + " | ".join(str(cell) for cell in cells) + " |"
 
 
-def gym_chart_row(run_dir: Path, step: Step) -> tuple[str, float]:
+def gym_chart_row(run_dir: Path, step: Step) -> tuple[str, float | None]:
     stats = aggregate_gym_metrics(run_dir, step)
-    return step.id, stats.throughput_jobs_per_s or 0.0
+    return step.id, stats.throughput_jobs_per_s
 
 
 def gym_details(run_dir: Path, step: Step) -> list[str]:

@@ -365,12 +365,10 @@ def aggregate_gym_metrics(run_dir: Path, step: Step) -> GymStepStats:
             window_ends.append(term_at)
             if term_at >= sub_end:
                 total_durations.append(term_at - sub_end)
-            if active_at is not None and active_at >= sub_end:
-                queue_waits.append(active_at - sub_end)
+            if active_at is not None:
+                queue_waits.append(max(0.0, active_at - sub_end))
                 if term_at >= active_at:
                     active_durations.append(term_at - active_at)
-            elif term_at >= sub_end:
-                queue_waits.append(term_at - sub_end)
         elif last in _TERMINAL:
             comparable = False
 

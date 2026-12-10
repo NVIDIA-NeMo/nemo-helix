@@ -34,6 +34,7 @@ from records import (
     step_dir,
     write_json,
 )
+from redact import redact
 from submit_pool import SubmitOutcome, cancel_jobs_pool, delete_jobs_pool, submit_jobs_pool
 
 TERMINAL = frozenset({"completed", "error", "cancelled"})
@@ -129,6 +130,31 @@ def execute_gym_step(
         and _all_gym_finalized(run_dir, sweep, step, workspace_count)
         and _all_gym_passed(run_dir, sweep, step, workspace_count)
     ):
+        expected = _expected_names(sweep, step, workspace_count)
+        unmarked = [name for name in expected if _record(run_dir, step.id, name).get("finalized") is not True]
+        if unmarked:
+            live = _gym_step_jobs(reconcile, prefix, clock)
+            still_listed = [name for name in unmarked if name in live]
+            if still_listed:
+                if not _wait_disappeared(
+                    run_dir,
+                    step,
+                    prefix,
+                    still_listed,
+                    owners=reconcile,
+                    clock=clock,
+                    sleep=sleep,
+                    poll_seconds=step.poll_seconds or poll_seconds,
+                    budget=budget,
+                ):
+                    return False
+            absent = [name for name in unmarked if name not in still_listed]
+            gone_at = clock()
+            for name in absent:
+                payload = _record(run_dir, step.id, name)
+                payload.setdefault("disappeared_at", gone_at)
+                payload["finalized"] = True
+                _save(run_dir, step.id, name, payload)
         return commit_marker_fn(run_dir, step, list(owners.values()), workspace_count)
 
     wipe_fn(run_dir, step.id, list(reconcile.values()))
@@ -327,9 +353,10 @@ def clean_gym_jobs(
                 cancel_jobs_pool(non_terminal, lambda name, _s: cluster.cancel_gym_job(name), concurrency=concurrency)
             )
         live = [job for job in cluster.gym_jobs(prefix) if job.name.startswith(prefix)]
-        if live and all(job.status in TERMINAL for job in live):
+        terminal = [job for job in live if job.status in TERMINAL]
+        if terminal:
             result = delete_jobs_pool(
-                [(job.name, "") for job in live],
+                [(job.name, "") for job in terminal],
                 lambda name, _s: cluster.delete_gym_job(name),
                 concurrency=concurrency,
                 clock=clock,
@@ -393,6 +420,8 @@ def _finalize_gym(
             continue
         workspace, job, _ = listed
         payload["workspace"] = workspace
+        if payload.get("submit") == "submitting":
+            payload["submit"] = "accepted"
         is_terminal = job.status in TERMINAL
         payload["terminal"] = is_terminal
         if is_terminal:
@@ -401,8 +430,9 @@ def _finalize_gym(
         collected.append((name, workspace, job, payload))
 
     cleanup_concurrency = step.cleanup_concurrency or _DEFAULT_CONCURRENCY
+    collection_errors: dict[str, Exception] = {}
     with ThreadPoolExecutor(max_workers=cleanup_concurrency) as pool:
-        futures = [
+        future_map = {
             pool.submit(
                 _collect_gym_result,
                 run_dir,
@@ -413,20 +443,27 @@ def _finalize_gym(
                 payload,
                 expected_trials=expected_trials,
                 require_perfect_reward=require_perfect_reward,
-            )
+            ): name
             for name, workspace, job, payload in collected
-        ]
-        for future in futures:
-            future.result()
+        }
+        for future, name in future_map.items():
+            try:
+                future.result()
+            except Exception as exc:
+                collection_errors[name] = exc
+                log.error("error collecting gym result for %s: %s", name, redact(str(exc)))
 
     delete_targets: list[tuple[str, str]] = []
     for name, workspace, job, payload in collected:
-        _save(run_dir, step.id, name, payload)
+        if name in collection_errors:
+            continue
         if job.status in TERMINAL:
+            payload["deletion_requested"] = True
             delete_targets.append((name, workspace))
+        _save(run_dir, step.id, name, payload)
 
     if not delete_targets:
-        return abort_ok
+        return abort_ok and not collection_errors
 
     delete_result = delete_jobs_pool(
         delete_targets,
@@ -455,7 +492,7 @@ def _finalize_gym(
         poll_seconds=poll_seconds,
         budget=budget,
     )
-    return disappeared and abort_ok
+    return disappeared and abort_ok and not collection_errors
 
 
 def _collect_gym_result(
@@ -578,7 +615,10 @@ def _sample_gym_status(
         workspace, job, observed_at = listed
         previous = payload.copy()
         payload["workspace"] = workspace
-        _note(payload, job.status)
+        if job.status in {"deletion_pending", "deleting"}:
+            payload["deletion_status"] = job.status
+        else:
+            _note(payload, job.status)
         if job.status in _QUEUED_STATUSES and "queued_at" not in payload:
             payload["queued_at"] = observed_at
         if job.status == "pending":
@@ -696,7 +736,10 @@ def _wait_gym(
             abort_deadline = now + min(_ABORT_DRAIN_SECONDS, budget)
             if not pending:
                 return False, abort_reason
-            sleep(poll_seconds)
+            remaining = abort_deadline - clock()
+            if remaining <= 0:
+                return False, abort_reason
+            sleep(min(poll_seconds, remaining))
             continue
 
         if abort_deadline is not None and (not pending or now >= abort_deadline):
@@ -704,7 +747,13 @@ def _wait_gym(
 
         if not pending:
             return True, None
-        sleep(poll_seconds)
+        if abort_deadline is not None:
+            remaining = abort_deadline - clock()
+            if remaining <= 0:
+                return False, abort_reason
+            sleep(min(poll_seconds, remaining))
+        else:
+            sleep(poll_seconds)
 
 
 def _log_cancel_errors(errors: Mapping[str, str]) -> None:
@@ -793,9 +842,13 @@ def _all_gym_finalized(run_dir: Path, sweep: Sweep, step: Step, workspaces: int)
         record = read_json(path)
         if record.get("job_name") != name or record.get("submit") != "accepted":
             return False
-        # Deletion only happens after verification is saved, so a deleted job is done even if the process
-        # stopped before the disappearance check wrote `finalized`; re-running must not replay the workload.
-        if record.get("finalized") is not True and record.get("deleted_at") is None:
+        # Deletion only happens after verification is saved, so a job with deletion requested or recorded
+        # is done once confirmed absent; re-running must not replay the workload.
+        if (
+            record.get("finalized") is not True
+            and record.get("deleted_at") is None
+            and record.get("deletion_requested") is not True
+        ):
             return False
     return True
 
@@ -869,8 +922,6 @@ def _stamp_phase_durations(payload: dict[str, object]) -> None:
         if isinstance(active_at, (int, float)) and not isinstance(active_at, bool):
             payload["queue_wait_s"] = max(0.0, float(active_at) - float(sub_end))
             payload["active_duration_s"] = max(0.0, float(term_at) - float(active_at))
-        else:
-            payload["queue_wait_s"] = max(0.0, float(term_at) - float(sub_end))
 
 
 def _note(payload: dict[str, object], status: str) -> None:

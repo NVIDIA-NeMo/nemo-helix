@@ -347,9 +347,11 @@ def clean_results_command(
     configure_logging(debug)
     try:
         sweep = _sweep(config, run_key, None)
-        only_gym = all(item.kind == "gym" for item in sweep.steps)
-        has_gym = any(item.kind == "gym" for item in sweep.steps)
         run_dir, output_dir = _dirs(sweep.run_key)
+        saved_kinds = _recorded_job_kinds(run_dir)
+        has_gym = any(item.kind == "gym" for item in sweep.steps) or "gym" in saved_kinds
+        has_standard = any(item.kind != "gym" for item in sweep.steps) or bool(saved_kinds - {"gym"})
+        only_gym = has_gym and not has_standard
         spaces = _cleanup_workspaces(sweep, run_dir)
         clusters: list[HelixCluster] = []
         for space in spaces:
@@ -395,6 +397,18 @@ def _verify_bundle_context(run_dir: Path, base_url: str) -> None:
         raise ContextError(f"local bundle {run_dir} belongs to {previous}. Use that cluster or a different run key")
 
 
+def _recorded_job_kinds(run_dir: Path) -> set[str]:
+    steps_dir = run_dir / "steps"
+    if not steps_dir.is_dir():
+        return set()
+    kinds: set[str] = set()
+    for path in steps_dir.glob("*/measurement.json"):
+        kind = read_json(path).get("kind")
+        if isinstance(kind, str) and kind:
+            kinds.add(kind)
+    return kinds
+
+
 def _recorded_workspaces(run_dir: Path, run_key: str) -> list[str]:
     path = run_dir / "meta.json"
     stored = read_json(path).get("workspaces") if path.is_file() else None
@@ -421,14 +435,15 @@ def clean_jobs_command(
     configure_logging(debug)
     try:
         sweep = _sweep(config, run_key, None)
-        only_gym = all(item.kind == "gym" for item in sweep.steps)
-        has_gym = any(item.kind == "gym" for item in sweep.steps)
-        has_standard = any(item.kind != "gym" for item in sweep.steps)
+        run_dir, _ = _dirs(sweep.run_key)
+        saved_kinds = _recorded_job_kinds(run_dir)
+        has_gym = any(item.kind == "gym" for item in sweep.steps) or "gym" in saved_kinds
+        has_standard = any(item.kind != "gym" for item in sweep.steps) or bool(saved_kinds - {"gym"})
+        only_gym = has_gym and not has_standard
         counts = [item.workspaces for item in sweep.steps]
         if workspaces is not None:
             counts.append(_workspace_count(workspaces))
         finished = True
-        run_dir, _ = _dirs(sweep.run_key)
         spaces = list(
             dict.fromkeys([*_cleanup_workspaces(sweep, run_dir), *union_workspace_names(sweep.run_key, counts)])
         )

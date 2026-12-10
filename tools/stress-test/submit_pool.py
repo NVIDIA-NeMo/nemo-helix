@@ -125,7 +125,12 @@ def submit_jobs_pool(
         now = clock()
         if now - last_poll < poll_cadence:
             return False
-        stop = on_poll()
+        try:
+            stop = on_poll()
+        except Exception as exc:
+            log.error("error polling status during submit burst: %s", redact(str(exc)))
+            last_poll = clock()
+            return True
         last_poll = clock()
         return stop
 

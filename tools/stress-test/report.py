@@ -183,8 +183,6 @@ def _pod_parameters(sweep: Sweep, run_dir: Path, step: Step, *, recorded: bool) 
         return []
     if recorded:
         measured = recorded_measurement(run_dir, step.id)
-        if step.kind == "gym" and not any(key in measured for _label, key in _POD_FIELDS):
-            return []
         return [(label, _text(measured.get(key), "unrecorded")) for label, key in _POD_FIELDS]
     pod = sweep.pods.get(step.kind)
     if pod is None:
