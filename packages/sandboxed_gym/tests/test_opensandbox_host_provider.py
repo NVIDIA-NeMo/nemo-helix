@@ -323,13 +323,13 @@ def test_a_server_without_the_bundle_extension_is_refused_before_create(monkeypa
 
         return _urlopen
 
-    monkeypatch.setattr(host, "urlopen", _health({"features": [AGENT_BUNDLE_FEATURE]}))
+    monkeypatch.setattr(host, "urlopen", _health({"features": ["compose-services", "agent-bundle"]}))
     asyncio.run(provider.create_host(_spec()))
     assert len(created) == 1
     assert requests[0].full_url == "http://opensandbox:8080/v1/nemo-ext/health"
     assert requests[0].get_header("Open-sandbox-api-key") == "k"
 
-    for body, found in [({"features": ["compose"]}, "['compose']"), (None, "returned 404")]:
+    for body, found in [({"features": [AGENT_BUNDLE_FEATURE]}, "['agent_bundle']"), (None, "returned 404")]:
         monkeypatch.setattr(host, "urlopen", _health(body))
         with pytest.raises(GymHostBootstrapFailed, match="opensandbox.composeServices.enabled") as excinfo:
             asyncio.run(provider.create_host(_spec()))

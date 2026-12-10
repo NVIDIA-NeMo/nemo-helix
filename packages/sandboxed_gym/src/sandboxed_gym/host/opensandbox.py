@@ -39,6 +39,9 @@ _HEALTH_POLL_S = 2.0
 _DEFAULT_RUNTIME_ENTRYPOINT = ("python", "-I", "-u", "-m", "sandboxed_gym.runtime.gym_host_runtime")
 # Match nhx_sandbox.harbor_opensandbox_services, which this package does not depend on.
 AGENT_BUNDLE_EXTENSION_KEY = "opensandbox.extensions.nemo-agent-bundle"
+# The server extension's name for the feature, as GET /v1/nemo-ext/health lists it; the Gym host's
+# AGENT_BUNDLE_FEATURE spells it differently.
+SERVER_AGENT_BUNDLE_FEATURE = "agent-bundle"
 INSTALLED_AGENT_DIR = "/installed-agent"
 #: The OpenSandbox server's auth header, and the variable the SDK reads its key from when the
 #: connection names none. Spelled out so the provider still imports without the SDK.
@@ -352,7 +355,7 @@ class OpenSandboxGymHostProvider:
             features, found = [], f"GET {url} returned {exc.code}"
         else:
             found = f"GET {url} reports features {features}"
-        if AGENT_BUNDLE_FEATURE in features:
+        if SERVER_AGENT_BUNDLE_FEATURE in features:
             return
         raise GymHostBootstrapFailed(
             "the OpenSandbox server can't install the agent bundle: it doesn't run the NeMo OpenSandbox "
