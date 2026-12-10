@@ -36,5 +36,5 @@ between them is the Relay-attachment line. Read them side by side to see what ea
 of you. The two registered examples share the MCP `ledger` tool server for the same reason.
 
 Each subdirectory has its own README with the exact `nemo` commands. Start from the one that
-matches the agent you actually have; if you are unsure, the `nemo-agent-hardener` skill's
-`references/relay-attachment.md` walks the attachment decision.
+matches the agent you actually have; if you are unsure, Agent Hardener's
+[Relay connection guide](https://github.com/NVIDIA-NeMo/agent-hardener/blob/main/agent_hardener/skills/agent-hardener/references/relay-connection.md) walks the attachment decision.
