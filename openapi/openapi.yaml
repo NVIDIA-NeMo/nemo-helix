@@ -1067,7 +1067,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                $ref: '#/components/schemas/WebSessionErrorResponse'
   /apis/auth/v2/token:
     post:
       tags:
@@ -26188,6 +26188,23 @@ components:
       type: object
       title: VolcanoJobExecutionProfileConfig
       description: Configuration for Volcano Job Execution Profile
+    WebSessionErrorResponse:
+      properties:
+        detail:
+          type: string
+          title: Detail
+          description: A human-readable error message describing what went wrong.
+          example: Error message
+        code:
+          title: Code
+          description: The session error code when Helix requires an explicit sign-in
+            after refresh.
+          type: string
+          const: session_refresh_outcome_unknown
+      type: object
+      required:
+      - detail
+      title: WebSessionErrorResponse
     WebSessionResponse:
       properties:
         id:
