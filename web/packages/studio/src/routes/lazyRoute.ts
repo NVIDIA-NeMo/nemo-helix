@@ -30,8 +30,10 @@ export type PreloadableLazy<T extends LazyPage> = FC<ComponentProps<T>> & {
 /**
  * A route's page, loaded on first render like `React.lazy`, plus `preload()`. The router's render
  * and every preload share one in-flight import, so a prefetch warms exactly the module the router
- * will render. A failed import is forgotten, so the next attempt (another hover, or the router's
- * own render) retries it.
+ * will render. A preload that fails is forgotten, so the next preload, or the router's first
+ * render of the page, tries again. A render that already joined the failed import can't retry:
+ * `React.lazy` keeps a rejected import for good, so the page shows the route's error on that visit
+ * and on later ones, until a preload succeeds or the tab reloads.
  *
  * Once the code is in, the page renders directly instead of through `React.lazy`. `React.lazy`
  * only learns that its import resolved by suspending on its first render, even when the import
