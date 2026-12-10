@@ -169,6 +169,7 @@ describe('listGeneratorSources', () => {
       'web/packages/sdk/orval.config.ts',
       'web/packages/sdk/generateAll.ts',
       'web/packages/sdk/package.json',
+      'web/packages/sdk/tsconfig.json',
       'web/packages/sdk/src/capabilities/types.ts',
       'web/packages/sdk/src/utils/streamFetch.ts',
       'web/packages/sdk/orval/generate.ts',

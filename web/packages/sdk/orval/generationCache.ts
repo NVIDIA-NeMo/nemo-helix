@@ -97,6 +97,8 @@ export const listGeneratorSources = (sdkDir: string): string[] => {
     path.join(sdkDir, 'orval.config.ts'),
     path.join(sdkDir, 'generateAll.ts'),
     path.join(sdkDir, 'package.json'),
+    // Orval reads compilerOptions such as allowImportingTsExtensions to choose import specifiers.
+    path.join(sdkDir, 'tsconfig.json'),
     path.join(sdkDir, 'src', 'capabilities', 'types.ts'),
     path.join(sdkDir, 'src', 'utils', 'streamFetch.ts'),
   ];

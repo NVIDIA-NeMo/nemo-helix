@@ -133,6 +133,19 @@ const main = async () => {
       isWindows ? ['/c', 'pnpm', 'exec', 'orval'] : ['exec', 'orval'],
       { stdio: 'inherit', env: orvalEnv }
     );
+    // Not an Orval afterAllFilesWrite hook: Orval logs a failed hook and still exits 0, which
+    // would let a half-processed tree count as generated.
+    execFileSync(
+      isWindows ? 'cmd.exe' : 'pnpm',
+      [
+        ...(isWindows ? ['/c', 'pnpm'] : []),
+        'exec',
+        'tsx',
+        './orval/format-generated.ts',
+        config.path,
+      ],
+      { stdio: 'inherit' }
+    );
 
     // Post-process Zod files if generating with zod client
     if (client === 'zod') {

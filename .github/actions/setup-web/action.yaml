@@ -28,7 +28,7 @@ runs:
       with:
         path: web/packages/sdk/generated
         restore-keys: web-sdk-${{ runner.os }}-
-        key: web-sdk-${{ runner.os }}-${{ hashFiles('.nvmrc', 'web/pnpm-lock.yaml', 'openapi/openapi.yaml', 'plugins/*/openapi/openapi.yaml', 'web/packages/sdk/orval.config.ts', 'web/packages/sdk/generateAll.ts', 'web/packages/sdk/package.json','web/packages/sdk/orval/**','web/packages/sdk/src/utils/streamFetch.ts') }}
+        key: web-sdk-${{ runner.os }}-${{ hashFiles('.nvmrc', 'web/pnpm-lock.yaml', 'openapi/openapi.yaml', 'plugins/*/openapi/openapi.yaml', 'web/packages/sdk/orval.config.ts', 'web/packages/sdk/generateAll.ts', 'web/packages/sdk/package.json','web/packages/sdk/tsconfig.json','web/packages/sdk/orval/**','web/packages/sdk/src/utils/streamFetch.ts') }}
     - name: Install dependencies
       shell: bash
       working-directory: web
