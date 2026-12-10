@@ -12,7 +12,7 @@ import respx
 from jinja2 import UndefinedError
 from metrics.helpers import compute_scores, output_names
 from nhx_evals_sdk.execution.evaluator import Evaluator
-from nhx_evals_sdk.inference import StreamingNotSupportedError, requests_log_var
+from nhx_evals_sdk.inference import StreamingNotSupportedError, requests_log_var, setup_requests_log_var
 from nhx_evals_sdk.metrics import remote
 from nhx_evals_sdk.metrics.aggregation import rubric_definitions_from_metric
 from nhx_evals_sdk.metrics.decision_judge import DecisionJudgeMetric
@@ -1194,6 +1194,32 @@ class TestDecisionJudgeCascade:
         assert len(row_log) == 2
         assert "questions" in row_log[0]["request"]
         assert row_log[1]["request"] is judge_calls[-1]
+
+    async def test_fallback_probes_go_to_the_setup_log_so_a_job_can_count_them(self, mocker: MockerFixture):
+        metric, _, _ = _cascade(mocker)
+        assert metric.fallback is not None
+        judge_calls: list[dict[str, Any]] = []
+
+        async def judge(model: Any, request: dict[str, Any], *args: Any, **kwargs: Any) -> dict[str, Any]:
+            judge_calls.append(request)
+            requests_log_var.get().append({"request": request})
+            return {"choices": [{"message": {"content": '{"safety": "unsafe", "quality": 2, "grounded": 1}'}}]}
+
+        metric.fallback.set_inference_fn(judge)
+        row_log: list[dict[str, Any]] = []
+        setup_log: list[dict[str, Any]] = []
+        token = requests_log_var.set(row_log)
+        setup_token = setup_requests_log_var.set(setup_log)
+        try:
+            await compute_scores(metric, CASCADE_ITEM, SAMPLE)
+        finally:
+            setup_requests_log_var.reset(setup_token)
+            requests_log_var.reset(token)
+
+        # Every judge call is in exactly one log: the probes in the setup log, the scoring call in the row's.
+        assert len(setup_log) == len(judge_calls) - 1 > 0
+        assert [entry["request"] for entry in setup_log] == judge_calls[:-1]
+        assert len(row_log) == 2
 
 
 class TestDecisionJudgeCascadeResolution:

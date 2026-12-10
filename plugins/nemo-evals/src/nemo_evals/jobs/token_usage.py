@@ -110,12 +110,31 @@ def _add_request_logs(accumulator: _UsageAccumulator, request_logs: Sequence[Map
 def report_row_evaluation_usage(
     result: EvaluationResult | BenchmarkEvaluationResult,
     reporter: JobUsageReporter,
+    *,
+    setup_requests: Sequence[Mapping[str, object]] = (),
 ) -> None:
-    """Report all target and metric calls captured in row-evaluation results."""
+    """Report all target and metric calls captured in row-evaluation results.
+
+    ``setup_requests`` are calls metrics made to set themselves up while scoring, which no row holds.
+    """
     accumulator = _UsageAccumulator()
     for row in result.row_scores:
         _add_request_logs(accumulator, row.requests)
+    _add_request_logs(accumulator, setup_requests)
     accumulator.report(reporter)
+
+
+@contextmanager
+def capture_setup_request_logs() -> Generator[list[dict[str, Any]], None, None]:
+    """Capture the calls metrics make to set themselves up during scoring, which no row's log holds."""
+    from nhx_evals_sdk.inference import setup_requests_log_var
+
+    setup_requests: list[dict[str, Any]] = []
+    token = setup_requests_log_var.set(setup_requests)
+    try:
+        yield setup_requests
+    finally:
+        setup_requests_log_var.reset(token)
 
 
 class _ResultCapture(Generic[T]):
@@ -200,13 +219,16 @@ def capture_agent_evaluation_usage(
 @contextmanager
 def capture_evaluator_request_logs() -> Generator[list[dict[str, Any]], None, None]:
     """Capture evaluator inference calls that are not persisted on agent scores."""
-    from nhx_evals_sdk.inference import requests_log_var
+    from nhx_evals_sdk.inference import requests_log_var, setup_requests_log_var
 
     request_logs: list[dict[str, Any]] = []
     token = requests_log_var.set(request_logs)
+    # Agent scores keep no per-row log, so setup calls are counted in the same job-wide list.
+    setup_token = setup_requests_log_var.set(request_logs)
     try:
         yield request_logs
     finally:
+        setup_requests_log_var.reset(setup_token)
         requests_log_var.reset(token)
 
 

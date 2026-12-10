@@ -27,6 +27,11 @@ from nhx_evals_sdk.values.params import InferenceParams
 # We use a context variable to store the requests log for the current request.
 requests_log_var = ContextVar("requests_log")
 
+#: Collects the calls a metric makes to set itself up while it scores a row, such as the probes
+#: that detect structured-output support. They are not that row's scoring calls, so they stay out
+#: of ``requests_log_var``. A job sets this to count their tokens once; unset, they are not kept.
+setup_requests_log_var: ContextVar[list[dict[str, Any]]] = ContextVar("setup_requests_log")
+
 #: Carries why a logged call failed. A failed call's entry has no response.
 REQUEST_ERROR_KEY = "error"
 
