@@ -47,7 +47,6 @@ from nhx.core.inference_gateway.api.middleware_registry import (
 )
 from nhx.core.inference_gateway.api.model_cache import ModelCache, ModelProviderInfo
 from nhx.core.inference_gateway.api.proxy import (
-    NextRequestInfo,
     UpstreamProviderContext,
     _build_inference_response_with_annotations,
     _parse_sse_stream,
@@ -57,13 +56,13 @@ from nhx.core.inference_gateway.api.proxy import (
     _rewrite_model_field_in_stream,
     _start_post_response_task,
     _uses_named_sse_events,
-    build_next_request,
     fetch_proxy_response,
-    normalize_proxy_url,
     proxy_request,
     stream_response_result,
     virtual_model_proxy,
 )
+from nhx.core.inference_gateway.backends.generic_http import build_next_request, normalize_proxy_url
+from nhx.core.inference_gateway.backends.request import NextRequestInfo
 from pytest_httpserver import HTTPServer
 
 
