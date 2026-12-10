@@ -362,6 +362,20 @@ def login_hint(cluster_url: str, contexts: Mapping[str, str]) -> str:
     )
 
 
+_CYCLE_METRICS = re.compile(r"(created \d+|progress writes \d+|progress behind \d+|cycle [\d.]+s)")
+
+
+def cycle_metrics(line: str) -> str | None:
+    """A run-controller cycle log line reduced to what the evidence needs; None for any other line.
+
+    The line also carries platform-wide state: slots in use, open runs, and every creator's principal with the
+    slots they hold. None of that is kept.
+    """
+    if "Taskset runs: task slots" not in line:
+        return None
+    return ", ".join(_CYCLE_METRICS.findall(line))
+
+
 class Evidence:
     """The evidence JSON: one section per step, rewritten after every write so a killed test still leaves it."""
 
@@ -423,6 +437,7 @@ class RunDriver:
         self._kube_namespace = kube_namespace
         self._kubectl = kubectl
         self._clock = clock
+        self._began = clock()  # controller log lines from before this are another test's, or another user's
         self._sleep = sleep
         self.run_ids: dict[str, str] = {}  # key -> run ID, once submit printed one
         self.unresolved: list[str] = []  # keys submitted without a known run ID yet
@@ -760,6 +775,34 @@ class RunDriver:
         first = failures[0]
         return f"[image-build] {first['job']}: {first['error']}"
 
+    def save_controller_cycles(self, name: str = "controller-cycles.txt", *, end: float | None = None) -> int:
+        """Save what the run controller's cycles during this test did, next to the evidence; how many were saved.
+
+        One line a cycle: its duration, the task Jobs it created and the progress snapshots it wrote or left
+        behind, so the evidence shows how long real cycles take. Only those figures are kept, and only from the
+        cycles since this test began: the controller's line also lists every creator on the platform with the
+        slots they hold, which is not this test's to save. The cluster's log collection keeps only each
+        container's last lines, which a cycle every few seconds soon pushes out. Needs a kube context and
+        namespace; never raises. ``end`` replaces the test's budget, for the finalizer, which runs after it.
+        """
+        if not (self._kube_context and self._kube_namespace):
+            return 0
+        base = ["--context", self._kube_context, "-n", self._kube_namespace]
+        # One fixed cutoff for every call: a relative ``--since`` would move with each slow kubectl call.
+        began = datetime.now(UTC) - timedelta(seconds=int(self._clock() - self._began) + 1)
+        since = f"--since-time={began.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+        try:
+            pods = self._kubectl([*base, "get", "pods", "-o", "name"], self.sec_left(30, end)).stdout.split()
+            lines: list[str] = []
+            for pod in (pod for pod in pods if "core-controller" in pod):
+                log = self._kubectl([*base, "logs", pod, "--all-containers", since], self.sec_left(60, end))
+                lines += [cycle for cycle in map(cycle_metrics, log.stdout.splitlines()) if cycle]
+            if lines:
+                self.evidence.save(name, "\n".join(lines) + "\n")
+            return len(lines)
+        except (subprocess.TimeoutExpired, BudgetExhausted, OSError, ValueError):  # ValueError: undecodable log
+            return 0
+
     # --- Cleanup ---------------------------------------------------------------------------------------------
 
     def cancel_open(self) -> None:
@@ -862,6 +905,8 @@ class RunDriver:
                 except (subprocess.TimeoutExpired, OSError) as exc:
                     errors.append(f"kubectl {name}: {type(exc).__name__}: {exc}")
                     complete = False
+        # A run that never ended is the one whose controller cycles are worth reading.
+        self.save_controller_cycles(end=end)
         return "complete" if complete else "partial"
 
 

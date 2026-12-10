@@ -177,6 +177,9 @@ def test_taskset_run_on_kubernetes(
     task_jobs = {task.name: task.task.job if task.task else None for task in status.tasks}
     driver.evidence.record("test_1", task_jobs=task_jobs, bundle_job=status.bundle)
     record_property("task_jobs", task_jobs)
+    # Before the checks, so a run that ended wrong still leaves its cycles; a run that never ended leaves them
+    # through the finalizer's diagnostics.
+    driver.evidence.record("test_1", controller_cycles=driver.save_controller_cycles())
     check_run(status)
 
     if exchange is not None:
