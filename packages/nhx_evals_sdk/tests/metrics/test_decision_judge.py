@@ -1275,6 +1275,45 @@ class TestDecisionJudgeCascade:
         assert len(row_log) == 2
 
 
+def test_probes_run_before_scoring_by_another_judge_are_counted_once_with_the_cascades_calls(
+    mocker: MockerFixture,
+) -> None:
+    """A top-level judge that shares the fallback's model probes it before any row is scored.
+
+    The fallback then reuses the cached result, so the probes are in no row's log. They must land
+    in the setup log, or a job that sums row logs and the setup log misses them.
+    """
+    judge_calls: list[dict[str, Any]] = []
+
+    async def judge(model: Any, request: dict[str, Any], *args: Any, **kwargs: Any) -> dict[str, Any]:
+        judge_calls.append(request)
+        requests_log_var.get([]).append({"request": request})
+        return {"choices": [{"message": {"content": '{"safety": "unsafe", "quality": 2, "grounded": 1}'}}]}
+
+    # An offline run has no generated sample, so both judges read the row only.
+    prompt = "Judge {{item.prompt}} against {{item.reference}}"
+    top_level = _fallback(prompt_template=prompt)
+    top_level.set_inference_fn(judge)
+    cascade, _, _ = _cascade(mocker, fallback=_fallback(prompt_template=prompt), state_template="{{item.prompt}}")
+    assert cascade.fallback is not None
+    cascade.fallback.set_inference_fn(judge)
+
+    setup_log: list[dict[str, Any]] = []
+    setup_token = setup_requests_log_var.set(setup_log)
+    try:
+        result = Evaluator().run_sync(metrics=[top_level, cascade], dataset=[CASCADE_ITEM])
+    finally:
+        setup_requests_log_var.reset(setup_token)
+
+    row_requests = [entry["request"] for row in result.row_scores for entry in row.requests]
+    setup_requests = [entry["request"] for entry in setup_log]
+    judge_requests_in_rows = [request for request in row_requests if any(request is call for call in judge_calls)]
+    # One scoring call per judge is in the rows; every other judge call was a probe.
+    assert len(judge_requests_in_rows) == 2
+    assert len(setup_requests) == len(judge_calls) - 2 > 0
+    assert all(any(request is call for call in judge_calls) for request in setup_requests)
+
+
 class TestDecisionJudgeCascadeResolution:
     async def test_resolve_secrets_covers_both_judges(self, mocker: MockerFixture):
         metric = _metric(

@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 import httpx
 import openai
 import pytest
+import respx
 from nhx_evals_sdk.inference import (
     AddInferenceParameter,
     ClientInferenceError,
@@ -22,6 +23,7 @@ from nhx_evals_sdk.inference import (
     make_inference_request,
     merge_default_headers,
     new_hooks,
+    new_inference_client,
     process_output,
     redact_request_for_logging,
     requests_log_var,
@@ -795,3 +797,53 @@ async def test_make_inference_request_error_with_empty_details():
         assert not error_message.endswith("Details:"), (
             "Error message should not end with 'Details:' when details are empty"
         )
+
+
+@pytest.mark.parametrize(
+    ("url", "base_url"),
+    [
+        ("https://judge.example.test/v1?api-version=1", "https://judge.example.test/v1/"),
+        ("https://judge.example.test/v1/chat/completions?api-version=1", "https://judge.example.test/v1/"),
+        ("https://judge.example.test/v1/completions?api-version=1", "https://judge.example.test/v1/"),
+        ("https://judge.example.test/v1", "https://judge.example.test/v1/"),
+    ],
+)
+def test_the_client_base_url_carries_no_query_string(url: str, base_url: str) -> None:
+    client = new_inference_client(Model(url=url, name="test/model"))
+
+    assert str(client.base_url) == base_url
+
+
+@respx.mock
+async def test_a_url_query_without_a_route_suffix_still_reaches_the_chat_route(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    route = respx.post("https://judge.example.test/v1/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": "test-id",
+                "object": "chat.completion",
+                "created": 1234567890,
+                "model": "test/model",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+            },
+        )
+    )
+    model = Model(url="https://judge.example.test/v1?api-version=1&sig=secret-token", name="test/model")
+
+    # Another test may have raised these loggers' own levels, so they are set here too.
+    with (
+        caplog.at_level(logging.DEBUG),
+        caplog.at_level(logging.DEBUG, logger="httpx"),
+        caplog.at_level(logging.DEBUG, logger="openai._base_client"),
+    ):
+        await make_inference_request(model, {"messages": [{"role": "user", "content": "test"}]}, max_retries=0)
+
+    # Sent to the chat route with the URL's query, not to the base path.
+    assert route.call_count == 1
+    assert dict(route.calls.last.request.url.params) == {"api-version": "1", "sig": "secret-token"}
+    # HTTPX logs the request URL at INFO and the OpenAI client logs options and URLs at DEBUG.
+    assert "HTTP Request: POST https://judge.example.test/v1/chat/completions?<redacted>" in caplog.text
+    assert "Request options" in caplog.text
+    assert "secret-token" not in caplog.text
