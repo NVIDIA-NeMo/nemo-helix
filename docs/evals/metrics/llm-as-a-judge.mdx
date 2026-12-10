@@ -728,10 +728,23 @@ metric = DecisionJudgeMetric(
     fallback=LLMJudgeMetric(
         model=Model(url="<judge-nim-url>/v1", name="<judge-model-name>"),
         scores=[RubricScore(name="correctness", rubric=verdicts)],
-        prompt_template=(
-            "Question: {{item.question}}\nReference: {{item.reference}}\nAnswer: {{item.answer}}\n"
-            "Is the answer correct?"
-        ),
+        prompt_template={
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        "Decide whether the answer is correct, given the reference. "
+                        'Return JSON only: {"correctness": "correct"} or {"correctness": "incorrect"}.'
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": (
+                        "Question: {{item.question}}\nReference: {{item.reference}}\nAnswer: {{item.answer}}"
+                    ),
+                },
+            ]
+        },
     ),
 )
 ```
