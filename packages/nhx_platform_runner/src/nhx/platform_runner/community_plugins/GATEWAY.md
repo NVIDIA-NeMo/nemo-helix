@@ -83,6 +83,33 @@ and reinstall previous demo images: injecting a token does not make an older
 backend verify it. These are short-lived bearer assertions, **not** one-time-use
 proofs, callback tokens, or a way to authenticate a local user to Helix.
 
+## Plugin → Helix callbacks (authorization foundation; install not enabled)
+
+A callback is a separate credential flow. A managed Docker API must call a
+loopback auth proxy, not forward the incoming gateway JWT or delegate to the
+installer. With workload token exchange enabled, Auth verifies the proxy's opaque
+Docker proof against its active delegation. Only a registry-created API in
+`system` with the `auth-proxy` container role can receive the direct subject
+`service:plugin-<name>` and the installation UUID. The primary container's
+proof does not qualify. No creator identity, groups, or permissions are copied.
+The proxy requires a Docker-reachable HTTPS upstream; it cannot fall back to
+trusted service headers if its proof is missing. Auth-disabled Docker continues
+to inject no proxy.
+
+The embedded PDP uses normal IAM workspace bindings and route permissions. A
+reserved callback role is specific to the plugin, the installation UUID and one
+concrete workspace. It contains only catalog permissions from the matching,
+consented, ready registration; neither token claims nor caller-supplied lists
+can enlarge it. Removal or disable invalidates the role, even if a binding or
+signed token remains. A missing role never grants `ServiceSystem`. This path
+does not grant an IAM role to the human invoking the gateway.
+
+The public installer still rejects authenticated image installs and nonempty
+callback permissions. Issuance and policy checks are tested with a binding in
+one workspace; **install-time workspace grant provisioning is not enabled**.
+Platform-wide gateway registration is not blanket permission to read all
+workspaces' Intake data.
+
 ## YAML manifest (version 1)
 
 ```yaml
