@@ -2376,6 +2376,18 @@ async def test_a_refused_result_under_a_cancel_settles_cancelled_and_the_run_sti
     assert (await harness.run(run)).phase is TasksetRunPhase.CANCELLED  # _stop and _end ran in the same pass
 
 
+async def test_an_own_result_with_a_trailing_slash_is_stored_without_it(harness, harbor_plan, jobs):
+    """The bundle Job appends file names to the stored ref: a trailing ``/`` would make ``…//trials.jsonl``."""
+    run = await harness.submit(sized(harbor_plan, 1), name="run-a")
+    await harness.cycle()
+    own = f"default/job-fileset-{task(run, 0)}#results/a/agent-eval-results"
+    jobs.finish(task(run, 0), "completed")
+    refuse(jobs, task(run, 0), artifact_url=f"{own}/")
+    await harness.cycle()
+    (member,) = await harness.members(run)
+    assert (member.phase, member.bundle_ref) == (MemberPhase.SUCCEEDED, own)
+
+
 async def test_a_job_under_a_tasks_name_writing_to_a_chosen_fileset_is_not_adopted(harness, harbor_plan, jobs):
     run = await harness.submit(sized(harbor_plan, 1), name="run-a")
     jobs.put(chosen_output(await harness.request(run, 0)), "active")

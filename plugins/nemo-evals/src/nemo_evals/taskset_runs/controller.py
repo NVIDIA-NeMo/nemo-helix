@@ -940,7 +940,7 @@ class TasksetRunReconciler:
             await state.update_member(
                 member,
                 phase=MemberPhase.SUCCEEDED,
-                bundle_ref=result.artifact_url,
+                bundle_ref=result.artifact_url.rstrip("/"),  # the bundle Job appends file names to it
                 job_status=job.status,
                 publication=_publication(job),
                 trial_counts=_trial_counts(job) or member.trial_counts,
