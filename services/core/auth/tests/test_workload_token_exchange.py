@@ -951,6 +951,9 @@ def test_opaque_docker_proof_token_mints_delegated_access_token(
         "sub": delegation.name,
         "groups": f"nhx:docker:jobs:{delegation.workload_workspace}",
     }
+    # An opaque Docker proof is bound to no pod, so the token names no Job or attempt, though the row has both.
+    assert delegation.job_uid and delegation.attempt_id
+    assert not {"nhx_workload_job", "nhx_workload_job_uid", "nhx_workload_attempt_id"} & claims.keys()
 
 
 def test_the_exchange_signs_the_jobs_grant_beside_its_own_delegation_id(
@@ -1201,6 +1204,7 @@ def test_kubernetes_reference_row_mints_delegated_access_token(
     assert claims["sub"] == "creator@example.com"
     assert claims["nhx_workload_job"] == delegation.job_id
     assert claims["nhx_workload_job_uid"] == delegation.job_uid
+    assert claims["nhx_workload_attempt_id"] == delegation.attempt_id
     assert claims["nhx_workload_workspace"] == delegation.workload_workspace
     assert claims["nhx_subject_account_id"] == creator.account_id
     resolved = asyncio.run(resolve_workload_access_token(exchange_config, response.json()["access_token"]))
@@ -1250,6 +1254,7 @@ def test_kubernetes_reference_row_mints_delegated_access_token_for_deployment_ro
     }
     assert "nhx_workload_job" not in claims
     assert "nhx_workload_workspace" not in claims
+    assert "nhx_workload_attempt_id" not in claims
 
 
 def test_kubernetes_reference_lookup_retries_missing_row_without_waiting(

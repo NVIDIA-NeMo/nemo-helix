@@ -905,6 +905,9 @@ def _build_delegated_claims(
         claims["nhx_workload_workspace"] = delegation.workload_workspace
         if delegation.job_uid:
             claims["nhx_workload_job_uid"] = delegation.job_uid
+        if delegation.attempt_id:
+            # The Job attempt the pod runs for, so a route can refuse an earlier attempt's unexpired token.
+            claims["nhx_workload_attempt_id"] = delegation.attempt_id
 
     actor_claims: dict[str, Any] = {"sub": verified_subject.subject}
     if verified_subject.groups:
