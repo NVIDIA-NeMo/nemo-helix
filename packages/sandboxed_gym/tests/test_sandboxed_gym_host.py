@@ -455,7 +455,9 @@ def test_a_pushed_environment_replaces_the_pvc_mounts():
     with pytest.raises(ValueError, match="leave the sandbox claims unset"):
         _serve_cfg(environment_source_dir="/stage/env")
     with pytest.raises(ValueError, match="only with the opensandbox host provider"):
-        _serve_cfg(sandbox=local, host_provider="docker", environment_source_dir="/stage/env")
+        _serve_cfg(host_provider="docker", environment_source_dir="/stage/env")
+    with pytest.raises(ValueError, match="sandbox-backend host provider needs the sandbox's PVC claims"):
+        _serve_cfg(sandbox=local, host_provider="sandbox-backend")
 
 
 def test_gym_host_spec_forwards_the_rollout_deadline():

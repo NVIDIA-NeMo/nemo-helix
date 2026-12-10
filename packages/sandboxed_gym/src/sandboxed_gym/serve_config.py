@@ -60,6 +60,9 @@ class SandboxedGymServeConfig(BaseModel):
 
     @model_validator(mode="after")
     def _push_needs_local_storage(self) -> SandboxedGymServeConfig:
+        # Only OpenSandbox runs without the claims; the other providers read the job's files through them.
+        if self.sandbox.environment_pvc_claim is None and self.host_provider != "opensandbox":
+            raise ValueError(f"the {self.host_provider} host provider needs the sandbox's PVC claims")
         if self.environment_source_dir is None:
             return self
         if self.host_provider != "opensandbox":
