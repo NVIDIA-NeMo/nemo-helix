@@ -143,6 +143,8 @@ class TestUpdateProviderTelemetry:
             secret_name="openai-api-key",
             workspace="default",
         )
+        client.models.patch_provider.assert_called_once()
+        client.models.upsert_provider.assert_not_called()
         assert emit.call_count == 1
         event = emit.call_args[0][0]
         assert event.step == "provider_connected"
@@ -152,8 +154,9 @@ class TestUpdateProviderTelemetry:
     @patch(EMIT_TARGET)
     def test_failure_emits_error_and_reraises(self, emit):
         client = _providers_client()
-        client.models.upsert_provider.side_effect = RuntimeError("boom")
-        with pytest.raises(RuntimeError):
+        error = RuntimeError("boom")
+        client.models.patch_provider.side_effect = error
+        with pytest.raises(RuntimeError) as exc_info:
             _update_provider(
                 client,
                 name="team-provider",
@@ -161,6 +164,9 @@ class TestUpdateProviderTelemetry:
                 secret_name="team-provider-api-key",
                 workspace="default",
             )
+        assert exc_info.value is error
+        client.models.patch_provider.assert_called_once()
+        client.models.upsert_provider.assert_not_called()
         assert emit.call_count == 1
         event = emit.call_args[0][0]
         assert event.step == "provider_connected"
