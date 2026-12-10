@@ -265,10 +265,11 @@ class BackendSpec(AutomodelSchema):
         description="MoE expert compute kernel. 'torch_mm' is the grouped-matmul path used by the large MoE "
         "recipes; 'gmm' is a deprecated alias for it.",
     )
-    dispatcher: Literal["torch", "deepep", "hybridep", "uccl_ep"] | None = Field(
+    dispatcher: Literal["torch", "deepep", "hybridep"] | None = Field(
         default=None,
-        description="How MoE tokens are routed between expert-parallel ranks. 'deepep' is the "
-        "high-throughput path and requires the DeepEP library on the node.",
+        description="How MoE tokens are routed between expert-parallel ranks. Defaults to 'torch' for "
+        "MoE models. 'deepep' and 'hybridep' are the high-throughput paths; the training image ships "
+        "both, and they need Hopper or Blackwell GPUs.",
     )
     fake_balanced_gate: bool | None = Field(
         default=None,

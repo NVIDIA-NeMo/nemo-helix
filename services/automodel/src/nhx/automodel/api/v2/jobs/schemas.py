@@ -292,8 +292,10 @@ class BackendParams(BaseModel):
     experts: Optional[Literal["torch", "te", "gmm", "torch_mm", "torch_mm_mxfp8"]] = Field(
         default=None, description="MoE expert compute kernel."
     )
-    dispatcher: Optional[Literal["torch", "deepep", "hybridep", "uccl_ep"]] = Field(
-        default=None, description="MoE token routing between expert-parallel ranks."
+    dispatcher: Optional[Literal["torch", "deepep", "hybridep"]] = Field(
+        default=None,
+        description="MoE token routing between expert-parallel ranks. 'deepep' and 'hybridep' need "
+        "Hopper or Blackwell GPUs.",
     )
     fake_balanced_gate: Optional[bool] = Field(default=None, description="Route tokens evenly; benchmarking aid.")
     enable_hf_state_dict_adapter: Optional[bool] = Field(
