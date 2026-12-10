@@ -200,16 +200,23 @@ class EvaluationReadService:
         """
         # Parse first so a bad metric fails fast, before any store is touched.
         metric = parse_compare_metric(metric_id)
-        await self._get_live_evaluation(workspace=workspace, name=baseline_name)
-        await self._get_live_evaluation(workspace=workspace, name=candidate_name)
+        baseline = await self._get_live_evaluation(workspace=workspace, name=baseline_name)
+        candidate = await self._get_live_evaluation(workspace=workspace, name=candidate_name)
         if self._compare is None:
             raise EvaluationTelemetryUnavailableError(configured=False)
         try:
             sessions = await self._compare.get_metric_sessions(
                 workspace=workspace,
                 evaluation_names=[baseline_name, candidate_name],
+                created_after_by_name={
+                    baseline.name: baseline.created_at,
+                    candidate.name: candidate.created_at,
+                },
                 metric=metric,
             )
+        except MissingCreatedAfterError:
+            # A caller bug, not a ClickHouse outage.
+            raise
         except Exception as exc:
             logger.exception(
                 "Evaluation comparison read failed for workspace=%s baseline=%s candidate=%s",
