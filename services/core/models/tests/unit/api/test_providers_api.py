@@ -88,8 +88,8 @@ def sample_model_provider():
         workspace="default",
         host_url="https://api.openai.com",
         status=ModelProviderStatus.CREATED,
-        created_at=datetime.now(),
-        updated_at=datetime.now(),
+        created_at=datetime(2026, 1, 1),
+        updated_at=datetime(2026, 1, 1),
     )
 
 
@@ -348,8 +348,8 @@ def test_create_provider_with_default_and_required_extra_fields(client, mock_mod
         workspace="default",
         host_url="https://api.example.com/v1",
         status=ModelProviderStatus.CREATED,
-        created_at=datetime.now(),
-        updated_at=datetime.now(),
+        created_at=datetime(2026, 1, 1),
+        updated_at=datetime(2026, 1, 1),
         default_extra_body=default_extra_body,
         default_extra_headers=default_extra_headers,
         required_extra_body=required_extra_body,
@@ -456,8 +456,8 @@ def test_create_provider_without_extra_fields(client, mock_model_provider_servic
         workspace="default",
         host_url="https://api.example.com/v1",
         status=ModelProviderStatus.CREATED,
-        created_at=datetime.now(),
-        updated_at=datetime.now(),
+        created_at=datetime(2026, 1, 1),
+        updated_at=datetime(2026, 1, 1),
     )
 
     mock_model_provider_service.create_model_provider.return_value = expected_provider
@@ -487,8 +487,8 @@ def test_get_provider_returns_extra_fields(client, mock_model_provider_service):
         workspace="default",
         host_url="https://api.example.com/v1",
         status=ModelProviderStatus.CREATED,
-        created_at=datetime.now(),
-        updated_at=datetime.now(),
+        created_at=datetime(2026, 1, 1),
+        updated_at=datetime(2026, 1, 1),
         default_extra_body=default_extra_body,
         default_extra_headers=default_extra_headers,
         required_extra_body=required_extra_body,

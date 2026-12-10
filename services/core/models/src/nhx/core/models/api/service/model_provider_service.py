@@ -81,6 +81,7 @@ def _entity_to_schema(entity: ModelProviderEntity) -> ModelProvider:
     connection = entity.connection_config
     return ModelProvider(
         id=entity.id,
+        db_version=entity.db_version,
         name=entity.name,
         workspace=entity.workspace,
         project=entity.project,
@@ -460,6 +461,11 @@ class ModelProviderService:
                 "Model provider not found for status update", extra={"workspace": workspace, "provider_name": name}
             )
             return None
+
+        # Compare the discovery snapshot before mutation. EntityClient.update then
+        # uses this read's db_version to protect against a change after this check.
+        if request.expected_db_version is not None and request.expected_db_version != entity.db_version:
+            raise EntityConflictError("Provider changed during discovery; discard the stale status update")
 
         if request.model_deployment_id is not None:
             entity.model_deployment_id = request.model_deployment_id
