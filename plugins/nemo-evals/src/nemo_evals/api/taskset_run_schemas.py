@@ -413,6 +413,11 @@ def _as_utc(value: datetime) -> datetime:
     return value if value.utcoffset() is not None else value.replace(tzinfo=timezone.utc)
 
 
+def _older_than(since: datetime | None, seconds: float, now: datetime) -> bool:
+    """Whether ``since`` is set and more than ``seconds`` before ``now``."""
+    return since is not None and (now - _as_utc(since)).total_seconds() > seconds
+
+
 def to_controller_status(
     record: TasksetRunControllerEntity | None, *, workspace: str, now: datetime
 ) -> TasksetRunControllerStatus:
@@ -425,22 +430,19 @@ def to_controller_status(
     started, finished = _as_utc(record.cycle_started_at), _as_utc(record.cycle_finished_at)
     stale_after = STALE_AFTER_INTERVALS * record.interval_seconds
 
-    def too_long(since: datetime | None) -> bool:
-        return since is not None and (now - _as_utc(since)).total_seconds() > stale_after
-
     return TasksetRunControllerStatus(
         cycle_started_at=started,
         cycle_finished_at=finished,
         interval_seconds=record.interval_seconds,
         stale_after_seconds=stale_after,
         as_of=now,
-        stale=too_long(finished) or too_long(record.more_behind_since),
+        stale=_older_than(finished, stale_after, now) or _older_than(record.more_behind_since, stale_after, now),
         # Behind since before this cycle began: a recorded cycle before this one left it behind too. A run this
         # cycle alone left behind is retried by the next, however long this one took.
         stale_runs=sorted(
             name
             for name, since in record.behind.get(workspace, {}).items()
-            if too_long(since) and _as_utc(since) < started
+            if _older_than(since, stale_after, now) and _as_utc(since) < started
         ),
     )
 

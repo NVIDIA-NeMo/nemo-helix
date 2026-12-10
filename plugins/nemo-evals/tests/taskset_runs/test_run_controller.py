@@ -4083,6 +4083,48 @@ async def test_a_restarted_controller_keeps_the_time_the_last_record_names_for_a
     assert status.stale_runs == ["run-a"]
 
 
+async def test_a_restarted_controller_keeps_the_time_of_runs_the_last_record_could_not_name(
+    entity_store, store, jobs, harbor_plan, monkeypatch
+):
+    """More runs are behind than the record names when the controller restarts, and every write keeps
+    failing. The new process can't tell which runs the record left out, so the record's time for them stands:
+    the status stays stale instead of reading current for three intervals. It is dropped with the first
+    record that names every run behind."""
+    monkeypatch.setattr(store_module, "MAX_BEHIND_LISTED", 2)
+    harness = Harness(entity_store, store, jobs, config())
+    runs = [await harness.submit(harbor_plan, name=f"run-{name}") for name in "abc"]
+    await harness.cycle()
+    for run in runs:
+        jobs.finish(task(run, 0), "active")
+    real = store.write_progress
+    monkeypatch.setattr(store, "write_progress", AsyncMock(side_effect=RuntimeError("write failed")))
+    for _ in range(5):
+        await harness.cycle()
+    last = await store.find_controller()
+    assert last is not None and last.more_behind_since is not None
+
+    restarted = Harness(entity_store, store, jobs, config())
+    restarted.plans, restarted.clock.now = harness.plans, harness.clock.now
+    await restarted.cycle()
+
+    record = await store.find_controller()
+    assert record is not None and record.more_behind_since == last.more_behind_since
+    assert to_controller_status(record, workspace="default", now=restarted.clock.now).stale is True
+
+    async def fails_for_one(run, progress):
+        if run.name == "run-c":
+            raise RuntimeError("write failed")
+        return await real(run, progress)
+
+    monkeypatch.setattr(store, "write_progress", fails_for_one)
+    await restarted.cycle()
+
+    record = await store.find_controller()
+    assert record is not None and list(record.behind["default"]) == ["run-c"]
+    assert record.more_behind_since is None
+    monkeypatch.setattr(store, "write_progress", real)
+
+
 async def test_a_run_a_restarted_controller_has_seen_current_starts_its_own_clock(
     entity_store, store, jobs, harbor_plan, monkeypatch
 ):

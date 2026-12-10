@@ -66,7 +66,7 @@ from nemo_evals.taskset_runs.entities import (
 )
 from nemo_evals.taskset_runs.progress import build_progress, progress_snapshot
 from nemo_evals.taskset_runs.specs import TasksetRunPlan
-from nemo_evals.taskset_runs.store import TasksetRunStore
+from nemo_evals.taskset_runs.store import CONTROLLER_RECORD, SYSTEM_WORKSPACE, TasksetRunStore
 from nemo_evals.taskset_runs.trials import TrialCounts, TrialPhase
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import ConflictError
@@ -566,8 +566,15 @@ def controller_over(
         page = await store.list_runs(workspace, active=True, page=1, page_size=1000)
         return sorted(page.data, key=lambda run: run.created_at or run.accepted_at)  # oldest first, as the store lists
 
-    async def no_record(known: TasksetRunControllerEntity | None, **cycle: Any) -> None:
-        return None
+    async def no_record(known: TasksetRunControllerEntity | None, **cycle: Any) -> TasksetRunControllerEntity:
+        # What the controller would have written, handed back unwritten: it reads the record it is given.
+        return TasksetRunControllerEntity(
+            name=CONTROLLER_RECORD,
+            workspace=SYSTEM_WORKSPACE,
+            cycle_started_at=cycle["started_at"],
+            cycle_finished_at=cycle["finished_at"],
+            interval_seconds=cycle["interval_seconds"],
+        )
 
     store.load_plan = load_plan  # ty: ignore[invalid-assignment]
     store.list_open_runs = open_runs  # ty: ignore[invalid-assignment]
