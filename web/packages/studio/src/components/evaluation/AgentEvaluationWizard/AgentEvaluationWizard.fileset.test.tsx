@@ -218,7 +218,9 @@ const uploadConfig = async (user: User, config = EVAL_CONFIG) => {
 };
 
 const clickNextWhenReady = async (user: User) => {
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Next' })).not.toHaveAttribute('aria-disabled')
+  );
   await user.click(screen.getByRole('button', { name: 'Next' }));
 };
 
@@ -234,7 +236,11 @@ const nameAndRun = async (user: User) => {
   const runName = await screen.findByLabelText('Evaluation Run Name');
   await user.clear(runName);
   await user.type(runName, 'run-1');
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Run Evaluation' })).toBeEnabled());
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Run Evaluation' })).not.toHaveAttribute(
+      'aria-disabled'
+    )
+  );
   await user.click(screen.getByRole('button', { name: 'Run Evaluation' }));
 };
 
@@ -433,7 +439,9 @@ describe('AgentEvaluationWizard dataset', () => {
     await uploadConfig(user);
     await leaveConfiguration(user);
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Run Evaluation' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Run Evaluation' })).not.toHaveAttribute(
+        'aria-disabled'
+      )
     );
     await user.click(screen.getByRole('button', { name: 'Run Evaluation' }));
 
@@ -518,7 +526,7 @@ describe('AgentEvaluationWizard dataset', () => {
     await pickDataset(user);
 
     expect(await screen.findByText('Reading the selected file...')).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Next' })).toHaveAttribute('aria-disabled', 'true');
   });
 
   it('shows why the picked file could not be downloaded', async () => {
@@ -843,7 +851,7 @@ describe('AgentEvaluationWizard existing eval config', () => {
     expect(
       await screen.findByText('Reads "missing", which is not a dataset column or a mapped field.')
     ).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Next' })).toHaveAttribute('aria-disabled', 'true');
   });
 
   it('offers only JSON and YAML files outside logs/', async () => {

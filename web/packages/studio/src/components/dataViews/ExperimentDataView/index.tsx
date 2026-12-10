@@ -13,6 +13,7 @@ import {
   StudioDataView,
 } from '@nemo/common/src/components/DataView/StudioDataView';
 import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfirmationModal';
+import { DisabledReasonTooltip } from '@nemo/common/src/components/DisabledReasonTooltip';
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
 import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
@@ -737,43 +738,53 @@ export const ExperimentDataView: FC<ExperimentDataViewProps> = ({
         onRowClick={(row, _index, event) =>
           openRow(event, getEvaluationDetailRoute(workspace, experimentName, row.name))
         }
-        renderBulkActions={({ selectedRows, table }) => (
-          <>
-            <Button
-              kind="tertiary"
-              color="neutral"
-              size="small"
-              disabled={
-                selectedRows.length < MIN_COMPARED_EVALUATIONS ||
-                selectedRows.length > MAX_COMPARED_EVALUATIONS
-              }
-              title={`Select ${MIN_COMPARED_EVALUATIONS} to ${MAX_COMPARED_EVALUATIONS} evaluations to compare`}
-              onClick={() =>
-                setComparison({
-                  evaluations: selectedRows,
-                  clearSelection: () => table.resetRowSelection(),
-                })
-              }
-            >
-              <ChartBar />
-              Compare selected
-            </Button>
-            <Button
-              kind="tertiary"
-              color="neutral"
-              size="small"
-              onClick={() =>
-                setAddToGroupState({
-                  evaluations: selectedRows,
-                  clearSelection: () => table.resetRowSelection(),
-                })
-              }
-            >
-              <FolderClosed />
-              Add to experiment
-            </Button>
-          </>
-        )}
+        renderBulkActions={({ selectedRows, table }) => {
+          const canCompare =
+            selectedRows.length >= MIN_COMPARED_EVALUATIONS &&
+            selectedRows.length <= MAX_COMPARED_EVALUATIONS;
+          return (
+            <>
+              <DisabledReasonTooltip
+                reason={
+                  canCompare
+                    ? undefined
+                    : `Select ${MIN_COMPARED_EVALUATIONS} to ${MAX_COMPARED_EVALUATIONS} evaluations to compare`
+                }
+              >
+                <Button
+                  kind="tertiary"
+                  color="neutral"
+                  size="small"
+                  disabled={!canCompare && 'focusable'}
+                  onClick={() =>
+                    canCompare &&
+                    setComparison({
+                      evaluations: selectedRows,
+                      clearSelection: () => table.resetRowSelection(),
+                    })
+                  }
+                >
+                  <ChartBar />
+                  Compare selected
+                </Button>
+              </DisabledReasonTooltip>
+              <Button
+                kind="tertiary"
+                color="neutral"
+                size="small"
+                onClick={() =>
+                  setAddToGroupState({
+                    evaluations: selectedRows,
+                    clearSelection: () => table.resetRowSelection(),
+                  })
+                }
+              >
+                <FolderClosed />
+                Add to experiment
+              </Button>
+            </>
+          );
+        }}
         toolbarSlotStart={
           columnLayout.hasUnsavedLayout ? (
             <Button
