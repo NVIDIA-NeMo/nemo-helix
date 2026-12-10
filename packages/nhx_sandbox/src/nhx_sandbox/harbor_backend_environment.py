@@ -10,6 +10,7 @@ Harbor loads this class by import path, and its environment kwargs say which bac
       kwargs:
         backend: <registered backend name>
         backend_options: {...}
+        inject_skills: true   # only when the job gives its agent skills
 
 The backend is created through ``nhx_sandbox.backends.registry``, so it can come from any installed
 package. This module never names a provider: it translates between Harbor's environment API and the
@@ -249,10 +250,12 @@ class SandboxBackendEnvironment(BaseEnvironment):
         image_workdirs: Each image's ``WORKDIR``, keyed by image reference, for backends that don't
             start commands there.
         extra_writable_paths: Paths the task writes to beyond Harbor's own.
-        inject_skills: The run gives the agent skills, which Harbor uploads to the task's skills directory,
-            so that directory has to be writable. Without them, Harbor never writes there, and a backend that
-            restricts writes would refuse every task for asking. Harbor passes this to a separate verifier's
-            sandbox too, but uploads skills only to the agent's, so only the agent's sandbox asks.
+        inject_skills: Set this whenever the job gives its agent skills. Harbor uploads them to the task's
+            skills directory, so that directory has to be writable, but the environment can't see the job's
+            skills. Left unset, a backend that restricts writes fails the upload after the sandbox starts. When
+            the job gives no skills, Harbor never writes there, and asking would make such a backend refuse the
+            task. Harbor passes this to a separate verifier's sandbox too, but uploads skills only to the
+            agent's, so only the agent's sandbox asks.
 
     Any other keyword arguments belong to Harbor and are passed on to ``BaseEnvironment``.
     """
