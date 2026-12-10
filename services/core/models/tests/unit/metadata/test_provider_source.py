@@ -6,7 +6,13 @@ import httpx
 import pytest
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.models.metadata import MetadataSourceContext, MetadataTarget, SourceUnavailableError
-from nemo_helix_plugin.models.types import ModelCapability, ModelMetadata, ModelModality, ModelProvider
+from nemo_helix_plugin.models.types import (
+    ModelCapability,
+    ModelMetadata,
+    ModelModality,
+    ModelProvider,
+    ModelReasoning,
+)
 from nhx.core.models.metadata.provider_source import ProviderModelsSource, parse_provider_model
 
 PROVIDER_MODELS_PATH = "/apis/inference-gateway/v2/workspaces/default/provider/spark/-/v1/models"
@@ -44,6 +50,36 @@ def test_parse_provider_model_reads_vllm_max_model_len():
 
 def test_parse_provider_model_returns_empty_metadata_for_bare_openai_entry():
     assert parse_provider_model({"id": "gpt-4o", "object": "model", "owned_by": "openai"}) == ModelMetadata()
+
+
+def test_parse_provider_model_reads_anthropic_reasoning_capabilities():
+    supported = {"supported": True}
+    metadata = parse_provider_model(
+        {
+            "id": "claude-opus-5-5",
+            "type": "model",
+            "capabilities": {
+                "effort": {"supported": True, "low": supported, "medium": supported, "high": supported, "xhigh": None},
+                "thinking": {
+                    "supported": True,
+                    "types": {"adaptive": supported, "disabled": supported, "enabled": {"supported": False}},
+                },
+            },
+        }
+    )
+
+    assert metadata == ModelMetadata(
+        capabilities=[ModelCapability.REASONING],
+        reasoning=ModelReasoning(
+            effort_levels=["low", "medium", "high"], thinking_types=["adaptive", "disabled"], upstream_validates=True
+        ),
+    )
+
+
+def test_parse_provider_model_ignores_anthropic_models_without_thinking():
+    metadata = parse_provider_model({"id": "claude-haiku", "capabilities": {"thinking": {"supported": False}}})
+
+    assert metadata == ModelMetadata()
 
 
 def test_parse_provider_model_truncates_long_text():
