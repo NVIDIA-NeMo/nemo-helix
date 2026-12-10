@@ -32,6 +32,7 @@ from nhx.core.models.controllers.provider_reconciler import (
     _is_valid_served_model_entity_id,
     _resolve_base_backend_model_id,
 )
+from nhx.core.models.metadata.provider_source import MAX_LISTING_PAGES
 
 from .conftest import (
     _AsyncPage,
@@ -247,8 +248,9 @@ async def test_discover_models_follows_paged_model_lists(reconciler, mock_client
         ),
         {"error": "no data"},
         {"data": [{"id": "model-2"}], "has_more": True, "last_id": "model-1"},
+        {"data": [{"id": "model-2"}], "has_more": True},
     ],
-    ids=["continuation-rejected", "continuation-without-data", "repeated-cursor"],
+    ids=["continuation-rejected", "continuation-without-data", "repeated-cursor", "more-without-cursor"],
 )
 async def test_discover_models_incomplete_paged_list_is_transient(reconciler, mock_client, later_page):
     mock_client.gateway_provider_client.get_provider_models = AsyncMock(
@@ -262,6 +264,25 @@ async def test_discover_models_incomplete_paged_list_is_transient(reconciler, mo
     result = await reconciler._discover_models(_make_discoverable_provider())
 
     assert isinstance(result, DiscoveryTransientError)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("last_page_has_more", "complete"), [(False, True), (True, False)])
+async def test_discover_models_page_cap(reconciler, mock_client, last_page_has_more, complete):
+    pages = [
+        {
+            "data": [{"id": f"model-{n}"}],
+            "has_more": n < MAX_LISTING_PAGES or last_page_has_more,
+            "last_id": f"model-{n}",
+        }
+        for n in range(1, MAX_LISTING_PAGES + 1)
+    ]
+    mock_client.gateway_provider_client.get_provider_models = AsyncMock(side_effect=pages)
+
+    result = await reconciler._discover_models(_make_discoverable_provider())
+
+    assert isinstance(result, DiscoverySuccess) is complete
+    assert isinstance(result, DiscoveryTransientError) is not complete
 
 
 @pytest.mark.asyncio

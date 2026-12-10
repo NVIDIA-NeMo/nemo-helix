@@ -128,6 +128,33 @@ async def test_provider_source_raises_when_a_page_cursor_repeats():
     assert calls == 2
 
 
+@pytest.mark.parametrize(
+    "page",
+    [
+        {"data": [{"id": "claude-opus-5-5"}], "has_more": True},
+        {"data": [{"id": "claude-opus-5-5"}], "has_more": True, "last_id": None},
+    ],
+    ids=["missing-last-id", "null-last-id"],
+)
+async def test_provider_source_raises_when_more_pages_have_no_cursor(page):
+    source, ctx = _source(lambda request: httpx.Response(200, json=page))
+
+    with pytest.raises(SourceUnavailableError):
+        await source.fetch(MetadataTarget(upstream_model_id="claude-opus-5-5", provider=_provider()), ctx)
+
+
+async def test_provider_source_raises_when_pages_exceed_the_cap():
+    def handler(request: httpx.Request) -> httpx.Response:
+        cursor = request.url.params.get("after_id") or "0"
+        next_id = str(int(cursor) + 1)
+        return httpx.Response(200, json={"data": [{"id": next_id}], "has_more": True, "last_id": next_id})
+
+    source, ctx = _source(handler)
+
+    with pytest.raises(SourceUnavailableError):
+        await source.fetch(MetadataTarget(upstream_model_id="1", provider=_provider()), ctx)
+
+
 async def test_provider_source_raises_when_listing_fails_and_retries_next_cycle():
     responses = [httpx.Response(424, json={"detail": "provider not ready"}), httpx.Response(200, json={"data": []})]
 

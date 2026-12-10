@@ -104,21 +104,30 @@ class ProviderModelsSource(NemoModelMetadataSource):
             listing.update(
                 (entry["id"], entry) for entry in data if isinstance(entry, dict) and isinstance(entry.get("id"), str)
             )
-            next_cursor = next_page_cursor(body)
+            try:
+                next_cursor = next_page_cursor(body)
+            except MalformedModelListPageError as exc:
+                raise SourceUnavailableError(f"Provider {provider_ref} returned {exc}") from exc
             if next_cursor is None:
-                break
+                return listing
             if next_cursor in used_cursors:
                 raise SourceUnavailableError(f"Provider {provider_ref} repeated model list cursor {next_cursor!r}")
             used_cursors.add(next_cursor)
             query_params = {"after_id": next_cursor}
-        return listing
+        raise SourceUnavailableError(f"Provider {provider_ref} has more than {MAX_LISTING_PAGES} model list pages")
+
+
+class MalformedModelListPageError(ValueError):
+    pass
 
 
 def next_page_cursor(body: object) -> str | None:
     if not isinstance(body, dict) or body.get("has_more") is not True:
         return None
     last_id = body.get("last_id")
-    return last_id if isinstance(last_id, str) and last_id else None
+    if not isinstance(last_id, str) or not last_id:
+        raise MalformedModelListPageError("a model list page with more results but no last_id")
+    return last_id
 
 
 # A 404 from a provider the gateway knows came from an upstream without a model list.
