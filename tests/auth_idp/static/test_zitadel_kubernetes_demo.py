@@ -364,7 +364,7 @@ def test_zitadel_values_use_introspection_for_opaque_tokens() -> None:
             }
         }
     }
-    assert oidc["resolve_opaque_tokens_via_userinfo"] is False
+    assert "resolve_opaque_tokens_via_userinfo" not in oidc
     assert oidc["userinfo_endpoint"] == '{{ include "nemo-helix-zitadel.publicGatewayUrl" . }}/oidc/v1/userinfo'
     assert "__ZITADEL_PROJECT_ID__" in public_client["default_scopes"]
     assert "__ZITADEL_PROJECT_ID__" in confidential_client["default_scopes"]

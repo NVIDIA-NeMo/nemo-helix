@@ -105,9 +105,11 @@ auth:
     jwks_uri:
     # Fall back to RFC 7662 token introspection when a bearer token is not a JWT (some IdPs issue opaque access tokens). Requires introspection_endpoint to be set or discoverable, and typically introspection_client_secret_env_var pointing at a secret-backed environment variable. | default: False
     introspect_opaque_tokens: false
-    # Override RFC 7662 token introspection endpoint (defaults to discovery). Only used when introspect_opaque_tokens is enabled.
+    # Override RFC 7662 token introspection endpoint (defaults to discovery). Used when introspect_opaque_tokens or introspect_jwt_access_tokens is enabled.
     introspection_endpoint:
-    # Client ID used to authenticate RFC 7662 introspection requests. Defaults to the confidential client ID, then the public client ID, when unset.
+    # Use RFC 7662 introspection for signed JWTs without an explicit access-token type. Allows a direct public ID-token profile to coexist with introspected JWT access tokens for separate clients. | default: False
+    introspect_jwt_access_tokens: false
+    # Client ID used to authenticate RFC 7662 introspection requests. For opaque tokens, defaults to the confidential client ID, then the public client ID, when unset.
     introspection_client_id:
     # Environment variable containing the client secret used to authenticate RFC 7662 introspection requests. Required by most IdPs when introspect_opaque_tokens is enabled. Store only the environment variable name here; the secret value must come from the process environment.
     introspection_client_secret_env_var:

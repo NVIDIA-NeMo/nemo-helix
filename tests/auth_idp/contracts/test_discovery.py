@@ -84,7 +84,7 @@ def test_provider_device_authorization_endpoint_issues_user_code(auth_idp_case, 
     assert verification_query.get("code", verification_query.get("user_code")) == [body["user_code"]]
 
 
-def test_provider_device_flow_returns_refresh_token(auth_idp_case, auth_idp_runtime):
+def test_provider_device_flow_authenticates_and_refreshes(auth_idp_case, auth_idp_runtime):
     require_capability(auth_idp_case, "device_flow")
 
     oidc = discover_runtime_nhx_config(auth_idp_runtime)
@@ -103,6 +103,33 @@ def test_provider_device_flow_returns_refresh_token(auth_idp_case, auth_idp_runt
         password=auth_idp_case.provider.interactive_user_password,
         tls_config=tls_config,
     )
+
+    authenticate_url = f"{auth_idp_runtime.gateway_base_url}/apis/auth/authenticate"
+    bearer_token = token_response.get(public_client.bearer_token_source)
+    id_token = token_response.get("id_token")
+    assert isinstance(bearer_token, str) and bearer_token
+    assert isinstance(id_token, str) and id_token
+
+    authenticated = httpx.get(
+        authenticate_url,
+        headers={"Authorization": f"Bearer {bearer_token}"},
+        timeout=10.0,
+        **tls_config,
+    )
+    assert authenticated.status_code == 200, authenticated.text
+    if public_client.bearer_token_source == "access_token":
+        assert authenticated.json()["token_kind"] == "oidc_access_token"
+        assert "openid" in authenticated.json()["scopes"]
+        rejected = httpx.get(
+            authenticate_url,
+            headers={"Authorization": f"Bearer {id_token}"},
+            timeout=10.0,
+            **tls_config,
+        )
+        assert rejected.status_code == 401, rejected.text
+    else:
+        assert authenticated.json()["token_kind"] == "oidc_id_token"
+        assert authenticated.json()["scopes"] == []
 
     refresh_token = token_response.get("refresh_token")
     assert token_response.get("access_token")

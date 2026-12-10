@@ -345,14 +345,13 @@ def auth_idp_workspace(auth_idp_runtime: AuthIdpRuntime) -> Iterator[str]:
     try:
         yield workspace_name
     finally:
-        workspaces.delete_workspace(name=workspace_name).data()
+        WorkspacesClient.from_client(auth_idp_runtime.e2e_setup_client()).delete_workspace(name=workspace_name).data()
 
 
 @pytest.fixture(scope="module")
 def authentik_provider(authentik_docker_runtime: ProviderConfig) -> ProviderConfig:
     provider = authentik_docker_runtime
     assert provider.token_endpoint is not None
-    assert provider.e2e_setup_password_grant is not None
     assert provider.workload_provider_password_grant is not None
     return provider
 
@@ -361,7 +360,6 @@ def authentik_provider(authentik_docker_runtime: ProviderConfig) -> ProviderConf
 def authentik_docker_runtime() -> ProviderConfig:
     provider = get_authentik_docker_test_runtime()
     assert provider.token_endpoint is not None
-    assert provider.e2e_setup_password_grant is not None
     assert provider.workload_provider_password_grant is not None
     return provider
 
@@ -375,17 +373,9 @@ def authentik_stack(
     return replace(
         authentik_provider,
         gateway_base_url=_services,
-        discovery_url=f"{_services}/application/o/nemo/.well-known/openid-configuration",
+        discovery_url=f"{_services}/application/o/nemo-user/.well-known/openid-configuration",
         token_endpoint=f"{_services}/application/o/token/",
     )
-
-
-@pytest.fixture(scope="module")
-def e2e_setup_token(authentik_stack: ProviderConfig) -> str:
-    grant = authentik_stack.e2e_setup_password_grant
-    assert grant is not None
-    assert authentik_stack.token_endpoint is not None
-    return _exchange_token_with_retries(authentik_stack.token_endpoint, grant)
 
 
 @pytest.fixture(scope="module")
@@ -405,11 +395,6 @@ def interactive_user_token(authentik_stack: ProviderConfig) -> str:
 
 
 @pytest.fixture(scope="module")
-def authentik_e2e_setup_client(authentik_stack: ProviderConfig, e2e_setup_token: str) -> NemoClient:
-    return NemoClient(base_url=authentik_stack.gateway_base_url, auth=e2e_setup_token)
-
-
-@pytest.fixture(scope="module")
 def authentik_interactive_user_client(authentik_stack: ProviderConfig, interactive_user_token: str) -> NemoClient:
     return NemoClient(base_url=authentik_stack.gateway_base_url, auth=interactive_user_token)
 
@@ -417,17 +402,3 @@ def authentik_interactive_user_client(authentik_stack: ProviderConfig, interacti
 @pytest.fixture(scope="module")
 def workload_provider_client(authentik_stack: ProviderConfig, workload_provider_token: str) -> NemoClient:
     return NemoClient(base_url=authentik_stack.gateway_base_url, auth=workload_provider_token)
-
-
-@pytest.fixture
-def authentik_workspace(authentik_e2e_setup_client: NemoClient) -> Iterator[str]:
-    workspaces = WorkspacesClient.from_client(authentik_e2e_setup_client)
-    workspace_name = f"authentik-ws-{uuid.uuid4().hex[:8]}"
-    workspaces.create_workspace(
-        query_params=CreateWorkspaceQueryParams(wait_role_propagation=True),
-        body=CreateWorkspaceRequest(name=workspace_name, description="Workspace for Authentik live auth tests"),
-    ).data()
-    try:
-        yield workspace_name
-    finally:
-        workspaces.delete_workspace(name=workspace_name).data()

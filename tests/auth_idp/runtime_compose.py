@@ -10,7 +10,7 @@ from httpx import post as http_post
 from nemo_helix_ext.client.tls import HttpxTLSConfig, httpx_tls_config_from_env
 from nemo_helix_plugin.client.client import NemoClient
 
-from tests.auth_idp.common import jwt_claims
+from tests.auth_idp.common import authentik_setup_login, jwt_claims
 from tests.auth_idp.oidc_test_driver import create_oidc_test_driver
 from tests.auth_idp.runtime_contract import AuthIdpCase, DeploymentWorkloadRuntimeConfig, JsonObject, TokenSet
 from tests.auth_idp.token_acquisition import exchange_token_with_retries
@@ -44,7 +44,7 @@ class ComposeAuthIdpRuntime:
         self.provider = replace(
             case.provider,
             gateway_base_url=gateway_base_url,
-            discovery_url=f"{gateway_base_url}/application/o/nemo/.well-known/openid-configuration",
+            discovery_url=f"{gateway_base_url}/application/o/nemo-user/.well-known/openid-configuration",
             token_endpoint=f"{gateway_base_url}/application/o/token/",
         )
         self.gateway_base_url = self.provider.gateway_base_url
@@ -57,10 +57,7 @@ class ComposeAuthIdpRuntime:
         )
 
     def e2e_setup_token(self) -> TokenSet:
-        assert self.provider.e2e_setup_password_grant is not None
-        assert self.token_endpoint is not None
-        token = self._exchange_token(self.token_endpoint, _grant_with_password(self.provider.e2e_setup_password_grant))
-        return TokenSet(access_token=token, claims=jwt_claims(token))
+        return authentik_setup_login(self)
 
     def interactive_user_token(self) -> TokenSet:
         assert self.provider.interactive_user_password_grant is not None
@@ -118,7 +115,7 @@ class ComposeAuthIdpRuntime:
         )
 
     def e2e_setup_client(self) -> NemoClient:
-        return NemoClient(base_url=self.gateway_base_url, auth=self.e2e_setup_token().access_token)
+        return NemoClient(base_url=self.gateway_base_url, auth=self.e2e_setup_token().bearer_token)
 
     def interactive_user_client(self) -> NemoClient:
         return NemoClient(base_url=self.gateway_base_url, auth=self.interactive_user_token().access_token)

@@ -255,7 +255,9 @@ def _context(
                 if runtime == "compose"
                 else "https://nemo-helix-envoy.nemo-auth.svc.cluster.local:8080"
             ),
-            "provider_discovery_url": ("https://127.0.0.1:19082/application/o/nemo/.well-known/openid-configuration"),
+            "provider_discovery_url": (
+                "https://127.0.0.1:19082/application/o/nemo-user/.well-known/openid-configuration"
+            ),
             "provider_token_endpoint": "https://127.0.0.1:19082/application/o/token/",
             "ca_bundle": tmp_path / "missing-ca.crt",
             "provider_manifest": Path("contrib/auth/authentik/manifest.yaml").resolve(),

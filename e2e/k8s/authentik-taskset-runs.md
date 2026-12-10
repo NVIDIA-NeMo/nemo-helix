@@ -67,7 +67,7 @@ workspace.
 
 The setup is idempotent: rerun it after a code or image change. Set `KIND_CLUSTER_NAME` for a different cluster.
 Secrets go to `~/.cache/nhx-e2e/<cluster>/` (0700) and are never printed; `NHX_E2E_STATE_DIR` changes where.
-These are the builder registry's password, the signing key, app passwords and tokens.
+These are the builder registry's password, the signing key and tokens.
 
 ## 3. Run the test
 
@@ -89,8 +89,7 @@ NHX_BASE_URL="${NHX_E2E_CLUSTER_URL}" NHX_ACCESS_TOKEN="${token}" NHX_E2E_ACCESS
 - **Run time:** about 5 minutes when the image build fails; 10–15 minutes when the run completes.
 - **The cancel test:** the command runs it too, as the nightly does. It builds its own images and adds up to 15
   minutes; drop `taskset_runs_cancel_e2e` from `-m` to skip it.
-- **The token:** it expires after 3 hours, the lifetime the setup gives the `nemo-helix` client, so mint a new
-  one for each run.
+- **The token:** the demo's public client issues a one-hour login token. Run `user_token.sh` again before a new test run.
 - **The platform and the user:** the command sets `NHX_BASE_URL` and `NHX_ACCESS_TOKEN` itself. The E2E fixtures
   keep any your shell already exports, which would run the test on another platform or as another user.
 
@@ -127,10 +126,6 @@ kind delete cluster --name "${KIND_CLUSTER_NAME:-nhx-authentik-reuse}"
 - **`run.sh up k8s` resets the values.** Its `helm upgrade` has no `--reuse-values`, so it drops the taskset
   values. The setup reapplies them right after; never run `run.sh up k8s` alone on this cluster.
 - **`run.sh` registers a NeMo CLI context.** It adds `authentik-k8s` to your `nemo` config.
-- **The password grant rejects a user's own password.** Authentik accepts an app password instead. The token
-  script mints one through the Authentik API, with the bootstrap token, and caches it in the state directory.
-- **No demo user is the platform admin.** The chart sets `auth.admin_email: admin@example.com`, so the setup gives
-  that email to `nemo-setup`. The builder's `system` secrets need a platform admin.
 - **`helm --wait` can hang.** It waits out a hook's whole timeout even when every pod is ready, so the setup waits
   on `kubectl rollout status` instead.
 - **A failed image build is slow to surface.** It looks like a submit timeout, of 240 s or 900 s depending on the

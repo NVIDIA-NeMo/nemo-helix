@@ -5,15 +5,13 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from typing import Literal
 
+from nemo_helix_plugin.auth.types import ResolvedTokenKind as ResolvedTokenKind
 from nhx.common.config import AuthConfig
 
 from .jwt import JWTValidator
 from .models import Principal
 from .token_claims import SUBJECT_ALIASES_CLAIM, TokenClaims
-
-ResolvedTokenKind = Literal["access_key", "oidc_access_token", "workload_access_token", "workload_subject_token"]
 
 
 def _identity_aliases(subject: str, email: str | None) -> list[str]:
@@ -125,6 +123,14 @@ async def resolve_bearer_token(
         return None
 
     validator = jwt_validator or JWTValidator(config)
+    public = config.oidc.public_client
+    if public is not None and public.bearer_token_source == "id_token":
+        claims = await validator.validate_direct_id_token(token, client_id=public.client_id)
+        if claims is not None:
+            return ResolvedBearerToken(claims=claims, token_kind="oidc_id_token")
+        if not config.oidc.introspect_jwt_access_tokens:
+            return None
+
     oidc_claims = await validator.validate_token(token)
     if oidc_claims is None:
         return None

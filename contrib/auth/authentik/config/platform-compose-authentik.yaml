@@ -25,21 +25,19 @@ auth:
   oidc:
     enabled: true
     issuer: "http://authentik-server:9000/application/o/nemo-user/"
-    # Authentik sets aud to the issuing provider's client_id: "nemo-helix" for setup/e2e
-    # tokens, and nemo-helix-user / nemo-helix-cli for browser and CLI logins.
-    audience: "nemo-helix"
+    audience: "nemo-helix-user"
+    introspect_jwt_access_tokens: true
+    introspection_endpoint: 'http://authentik-server:9000/application/o/introspect/'
     additional_audiences:
-      - "nemo-helix-user"
       - "nemo-helix-cli"
     additional_issuers:
-      - "http://authentik-server:9000/application/o/nemo/"
       - "http://authentik-server:9000/application/o/nemo-cli/"
       - "https://127.0.0.1:18080/application/o/nemo-user/"
       - "https://127.0.0.1:18080/application/o/nemo-cli/"
-      - "https://127.0.0.1:18080/application/o/nemo/"
     public_client:
       client_id: "nemo-helix-cli"
       server_side_sessions: false
+      bearer_token_source: id_token
       authorization_endpoint: "https://127.0.0.1:18080/application/o/authorize/"
       token_endpoint: "https://127.0.0.1:18080/application/o/token/"
       device_authorization_endpoint: "https://127.0.0.1:18080/application/o/device/"

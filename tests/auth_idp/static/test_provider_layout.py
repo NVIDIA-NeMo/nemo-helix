@@ -174,6 +174,14 @@ def test_authentik_compose_confidential_client_has_explicit_endpoints():
     oidc = config["auth"]["oidc"]
     confidential_client = oidc["confidential_client"]
 
+    assert oidc["public_client"]["bearer_token_source"] == "id_token"
+    assert oidc["introspect_jwt_access_tokens"] is True
+    assert "introspection_client_id" not in oidc
+    assert "introspection_client_secret_env_var" not in oidc
+    assert oidc["audience"] == confidential_client["client_id"]
+    compose_file = Path("contrib/auth/authentik/compose/docker-compose.yml")
+    compose = yaml.safe_load(compose_file.read_text())
+    assert "AUTHENTIK_SETUP_PASSWORD" not in compose["services"]["nemo"]["environment"]
     assert confidential_client["authorization_endpoint"] == "https://127.0.0.1:18080/application/o/authorize/"
     assert confidential_client["token_endpoint"] == "http://authentik-server:9000/application/o/token/"
 
@@ -233,7 +241,7 @@ def test_authentik_compose_uses_liveness_for_container_health_and_routes_status_
     assert 'gateway_ready_http_call(request_handle, "nemo", "nemo", "/health/ready")' in lua_code
     assert (
         'gateway_ready_http_call(request_handle, "authentik", "authentik-server", '
-        '"/application/o/nemo/.well-known/openid-configuration")'
+        '"/application/o/nemo-user/.well-known/openid-configuration")'
     ) in lua_code
     assert 'headers:remove("x-nhx-authorized")' in lua_code
     assert 'headers:remove("x-nhx-scopes")' in lua_code

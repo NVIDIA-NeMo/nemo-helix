@@ -247,7 +247,7 @@ static_resources:
                           end
 
                           local nemo_ready, nemo_status = gateway_ready_http_call(request_handle, "nemo", {{ $apiServiceName | quote }}, "/health/ready")
-                          local authentik_ready, authentik_status = gateway_ready_http_call(request_handle, "authentik", {{ $authentik.serviceName | quote }}, "/application/o/nemo/.well-known/openid-configuration")
+                          local authentik_ready, authentik_status = gateway_ready_http_call(request_handle, "authentik", {{ $authentik.serviceName | quote }}, "/application/o/nemo-user/.well-known/openid-configuration")
                           if nemo_ready and authentik_ready then
                             request_handle:respond({[":status"] = "200", ["content-type"] = "application/json"}, '{"status":"ready"}')
                             return

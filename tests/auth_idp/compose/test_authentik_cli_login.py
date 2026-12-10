@@ -28,6 +28,7 @@ def test_authentik_discovery_exposes_gateway_reachable_device_flow(authentik_sta
     public_client = select_advertised_client(oidc, "public")
     confidential_client = select_advertised_client(oidc, "confidential")
     assert public_client.client_id == "nemo-helix-cli"
+    assert public_client.bearer_token_source == "id_token"
     assert confidential_client.client_id == "nemo-helix-user"
     assert confidential_client.client_authentication == "client_secret_basic"
     assert public_client.token_endpoint == f"{authentik_stack.gateway_base_url}/application/o/token/"

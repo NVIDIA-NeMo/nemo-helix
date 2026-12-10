@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { useIdTokenStatus } from '@studio/providers/auth/IdTokenStatusContext';
 import { useWebSession } from '@studio/providers/auth/useWebSession';
 import { useMemo } from 'react';
 import { useAuth } from 'react-oidc-context';
@@ -45,6 +46,7 @@ export type AuthTokenStatus = {
 export const useAuthTokenStatus = (): AuthTokenStatus => {
   const auth = useAuth();
   const webSession = useWebSession();
+  const idTokenStatus = useIdTokenStatus();
 
   return useMemo(() => {
     if (webSession.isLoading || webSession.isError) {
@@ -66,6 +68,18 @@ export const useAuthTokenStatus = (): AuthTokenStatus => {
         isTokenActive: webSession.isAuthenticated,
         activeScopes: [],
         expiresAt: undefined,
+      };
+    }
+
+    if (idTokenStatus) {
+      return {
+        isAuthenticated: idTokenStatus.isActive,
+        isLoading: auth.isLoading,
+        isExpired: idTokenStatus.isExpired,
+        isTokenActive: idTokenStatus.isActive,
+        activeScopes: [],
+        expiresAt:
+          idTokenStatus.expiresAtMs === undefined ? undefined : new Date(idTokenStatus.expiresAtMs),
       };
     }
 
@@ -92,6 +106,7 @@ export const useAuthTokenStatus = (): AuthTokenStatus => {
     auth.isAuthenticated,
     auth.isLoading,
     auth.user,
+    idTokenStatus,
     webSession.isAuthenticated,
     webSession.isError,
     webSession.isLoading,

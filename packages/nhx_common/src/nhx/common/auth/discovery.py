@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 DEFAULT_AUTH_DISCOVERY_SCOPES = "openid profile email offline_access"
-BearerTokenSource = Literal["access_token"]
+BearerTokenSource = Literal["access_token", "id_token"]
 
 
 class AuthDiscoveryBearerTokenSourceError(Exception):
@@ -21,7 +21,9 @@ def parse_bearer_token_source(value: object) -> BearerTokenSource:
     """Validate a bearer-token response field received from discovery."""
     if value == "access_token":
         return "access_token"
-    raise ValueError("OIDC bearer_token_source must be 'access_token'; ID-token API bearers are no longer supported")
+    if value == "id_token":
+        return "id_token"
+    raise ValueError("OIDC bearer_token_source must be 'access_token' or 'id_token'")
 
 
 class OidcAdvertisedClientBase(BaseModel):
@@ -65,6 +67,7 @@ class ConfidentialOidcAdvertisedClient(OidcAdvertisedClientBase):
 
     name: Literal["confidential"] = "confidential"
     client_authentication: Literal["client_secret_basic"] = "client_secret_basic"
+    bearer_token_source: Literal["access_token"] = "access_token"
     authorization_start_endpoint: str
     broker_token_endpoint: str
 

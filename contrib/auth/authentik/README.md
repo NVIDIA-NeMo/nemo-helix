@@ -30,6 +30,15 @@ Runtime details live separately:
 - [Compose Implementation Details](compose/implementation-details.md)
 - [Kubernetes Implementation Details](kubernetes/implementation-details.md)
 
+## Sign-In and Setup Tokens
+
+The Compose and Helm examples use the `nemo-helix-cli` public client for
+interactive ID-token login. The `groups` claim maps to Helix role bindings.
+The test harness uses the separate `nemo-helix` client for setup access
+tokens. The test overlays give Helix that client's introspection credentials.
+Helix verifies the JWTs and asks Authentik to confirm the active access grant
+and return its scopes.
+
 ## Test Harness
 
 `run.sh` is the automation entrypoint for CI-style validation and repeatable
@@ -98,25 +107,18 @@ Both runtimes seed these local-only identities:
 - Workload identity: `svc-nemo`
 - Workload group: `nemo-workloads`
 
-The shared blueprint also seeds `nemo-setup` with an app-password for the
-automated auth-idp E2E test harness. That identity is not used by the
-browser/device login flow or by managed workloads. Do not copy `nemo-setup` or
-`e2e_setup_password_grant` into production deployments; production users should
-authenticate interactively through OIDC, and production workloads should use a
-workload identity/token-exchange mechanism instead of an app-password.
+The demo administrator `nemo-setup` signs in through the same public device flow as
+`nemo-user`. The test harness reads its password from `AUTHENTIK_SETUP_PASSWORD`
+and uses that session to create and clean up test resources.
 
 ## Token Lifetimes
 
 The Authentik OAuth provider lifetimes are fixed in the shared checked-in
 blueprint at `helm/files/blueprints/nemo.yaml`: CLI access tokens use
-`minutes=2`, and workload access tokens use `minutes=5`. Kubernetes projected
+`hours=1`, and workload access tokens use `minutes=5`. Kubernetes projected
 service account token expiration defaults to `600` seconds in the jobs backend.
 Override it through the deployment's normal NeMo Helix configuration if you
 need a longer projected token lifetime.
-
-The 2-minute CLI access-token lifetime is a local demo/testing setting so token
-refresh is easy to observe. Do not use it as a production default; use a longer
-value such as `hours=1` outside the refresh demonstration.
 
 In the Docker Compose runtime, Authentik idP authenticates users and controller
 service principals, but managed Docker job OBO uses a NeMo Helix-owned

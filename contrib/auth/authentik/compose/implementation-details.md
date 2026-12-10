@@ -98,9 +98,9 @@ The blueprint reads `AUTHENTIK_WORKLOAD_IDENTITY_PASSWORD` when creating the
 for the lifetime of the Authentik database volume, or recreate the stack with
 `docker compose down -v`.
 
-The `nemo-setup` service account and app-password in the blueprint exist solely
-for automated auth-idp contract tests. They are not part of the browser login
-flow or the workload identity pattern.
+The demo administrator `nemo-setup` signs in through the same public device flow as
+`nemo-user`. The test harness reads its password from `AUTHENTIK_SETUP_PASSWORD`
+and uses that session to create and clean up test resources.
 
 ## NeMo Helix Compose Configuration
 

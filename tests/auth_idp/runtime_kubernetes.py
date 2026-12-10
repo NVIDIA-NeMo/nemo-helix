@@ -32,7 +32,7 @@ from nemo_helix_ext.client.tls import NHX_CLIENT_SSL_CERT_FILE_ENVVAR, HttpxTLSC
 from nemo_helix_plugin.client.client import NemoClient
 from nhx.common.auth.token_claims import groups_from_claim
 
-from tests.auth_idp.common import jwt_claims
+from tests.auth_idp.common import authentik_setup_login, jwt_claims
 from tests.auth_idp.oidc_test_driver import create_oidc_test_driver
 from tests.auth_idp.runtime_contract import AuthIdpCase, DeploymentWorkloadRuntimeConfig, JsonObject, TokenSet
 from tests.auth_idp.token_acquisition import exchange_token_with_retries
@@ -50,7 +50,7 @@ WORKLOAD_CLIENT_ID = "nemo-helix-workload"
 AUTHENTIK_K8S_WORKLOAD_IDENTITY_PASSWORD = "workload-identity-dev-only"
 WORKLOAD_TOKEN_PRIVATE_KEY_FILE_ENV = "NHX_AUTHENTIK_K8S_WORKLOAD_TOKEN_PRIVATE_KEY_FILE"
 GATEWAY_PORT_ENV = "NHX_AUTHENTIK_K8S_GATEWAY_PORT"
-DISCOVERY_PATH = "/application/o/nemo/.well-known/openid-configuration"
+DISCOVERY_PATH = "/application/o/nemo-user/.well-known/openid-configuration"
 GATEWAY_READY_PATH = "/health/gateway/ready"
 TOKEN_EXCHANGE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:token-exchange"
 JWT_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:jwt"
@@ -1241,6 +1241,8 @@ class KubernetesAuthIdpRuntime:
         return str(self.ca_bundle)
 
     def e2e_setup_token(self) -> TokenSet:
+        if self.provider.name == "authentik":
+            return authentik_setup_login(self)
         assert self.provider.e2e_setup_password_grant is not None
         assert self.token_endpoint is not None
         grant = self.provider.e2e_setup_password_grant
@@ -1335,7 +1337,7 @@ class KubernetesAuthIdpRuntime:
         )
 
     def e2e_setup_client(self) -> NemoClient:
-        return self._client_for_token(self.e2e_setup_token().access_token)
+        return self._client_for_token(self.e2e_setup_token().bearer_token)
 
     def interactive_user_client(self) -> NemoClient:
         return self._client_for_token(self.interactive_user_token().access_token)

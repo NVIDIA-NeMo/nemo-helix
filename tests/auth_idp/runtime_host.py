@@ -13,7 +13,7 @@ from nemo_helix_ext.client.tls import NHX_CLIENT_SSL_CERT_FILE_ENVVAR, HttpxTLSC
 from nemo_helix_plugin.client.client import NemoClient
 from nhx.common.auth.token_claims import groups_from_claim
 
-from tests.auth_idp.common import jwt_claims
+from tests.auth_idp.common import authentik_setup_login, jwt_claims
 from tests.auth_idp.deployment_context import AuthIdpDeploymentContext, load_credential_environment
 from tests.auth_idp.oidc_test_driver import create_oidc_test_driver
 from tests.auth_idp.providers import ProviderConfig, load_provider_config
@@ -144,6 +144,8 @@ class HostAuthIdpRuntime:
             )
 
     def e2e_setup_token(self) -> TokenSet:
+        if self.provider.name == "authentik":
+            return authentik_setup_login(self)
         return self._token_for_grant(self.provider.e2e_setup_password_grant, "e2e setup")
 
     def interactive_user_token(self) -> TokenSet:
@@ -212,7 +214,7 @@ class HostAuthIdpRuntime:
         )
 
     def e2e_setup_client(self) -> NemoClient:
-        return self._client_for_token(self.e2e_setup_token().access_token)
+        return self._client_for_token(self.e2e_setup_token().bearer_token)
 
     def interactive_user_client(self) -> NemoClient:
         return self._client_for_token(self.interactive_user_token().access_token)

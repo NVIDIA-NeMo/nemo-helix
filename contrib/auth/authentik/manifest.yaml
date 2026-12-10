@@ -5,8 +5,8 @@ provider: authentik
 mode: compose-ci
 compose_file: compose/docker-compose.yml
 gateway_base_url: https://127.0.0.1:18080
-issuer_url: http://authentik-server:9000/application/o/nemo/
-discovery_url: https://127.0.0.1:18080/application/o/nemo/.well-known/openid-configuration
+issuer_url: http://authentik-server:9000/application/o/nemo-user/
+discovery_url: https://127.0.0.1:18080/application/o/nemo-user/.well-known/openid-configuration
 nemo_config: config/platform-compose-authentik.yaml
 principal_contract:
   subject_claim: sub
@@ -33,17 +33,6 @@ workload_contract:
     principal_groups: X-NHX-Principal-Groups
 token_acquisition:
   token_endpoint: https://127.0.0.1:18080/application/o/token/
-  # E2E TEST HARNESS ONLY. This password grant gives auth-idp contract tests a
-  # setup principal for creating temporary workspaces and role grants. It is not
-  # a user login flow, not a workload identity flow, and must not be copied into
-  # production deployments.
-  e2e_setup_password_grant:
-    grant_type: password
-    client_id: nemo-helix
-    client_secret_env_var: AUTHENTIK_SETUP_CLIENT_SECRET
-    username: nemo-setup
-    password_env_var: AUTHENTIK_SETUP_PASSWORD
-    scope: "openid email groups"
   workload_provider_password_grant:
     grant_type: password
     client_id: nemo-helix-workload
@@ -52,7 +41,7 @@ token_acquisition:
     scope: "openid email groups"
 healthchecks:
   - kind: http
-    url: https://127.0.0.1:18080/application/o/nemo/.well-known/openid-configuration
+    url: https://127.0.0.1:18080/application/o/nemo-user/.well-known/openid-configuration
 startup_timeouts:
   healthchecks_seconds: 600
   gateway_seconds: 30

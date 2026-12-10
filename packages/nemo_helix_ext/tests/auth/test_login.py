@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
 import httpx
 import pytest
 from nemo_helix_ext.auth.confidential_login import (
@@ -11,6 +13,7 @@ from nemo_helix_ext.auth.confidential_login import (
 from nemo_helix_ext.auth.device_flow import TokenResponse
 from nemo_helix_ext.auth.helpers import AdvertisedOidcClient, AuthError, NHXOIDCConfig, generate_unsigned_jwt
 from nemo_helix_ext.auth.login import authenticate_with_oidc
+from nemo_helix_plugin.client.oidc import TokenSet
 
 
 def _confidential_config() -> NHXOIDCConfig:
@@ -276,3 +279,29 @@ def test_explicit_public_client_uses_device_flow_when_platform_client_is_confide
     assert result.flow == "public"
     assert result.requested_scopes[-1].name == "platform:read"
     assert result.requested_scopes[-1].effective_name == "api://nhx/platform:read"
+
+
+def test_public_id_token_login_uses_id_token_without_access_scopes(monkeypatch: pytest.MonkeyPatch) -> None:
+    oidc = _public_config()
+    client = replace(oidc.clients[0], bearer_token_source="id_token", default_scopes="openid roles")
+    token = generate_unsigned_jwt("alice", expires_in_seconds=300)
+
+    async def device_login(**kwargs: object) -> TokenResponse:
+        assert kwargs["scope"] == "openid roles"
+        return TokenResponse(
+            access_token="provider-access-token",
+            id_token=token,
+            refresh_token="refresh-token",
+            token_type="Bearer",
+            expires_in=3600,
+            scope="openid roles platform:read",
+            bearer_token_source="id_token",
+        )
+
+    monkeypatch.setattr("nemo_helix_ext.auth.device_flow.authenticate_with_device_flow", device_login)
+
+    result = authenticate_with_oidc(oidc_config=replace(oidc, clients=(client,)), no_browser=True)
+
+    assert result.access_token == token
+    assert result.display_granted_scopes == ()
+    assert result.expires_at == TokenSet.from_access_token(token).expires_at

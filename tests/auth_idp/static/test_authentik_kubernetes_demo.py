@@ -1031,7 +1031,7 @@ def test_authentik_umbrella_values_configure_nemo_envoy_as_the_only_edge_proxy()
     assert 'gateway_ready_http_call(request_handle, "nemo", "nemo-helix-api", "/health/ready")' in lua_code
     assert (
         'gateway_ready_http_call(request_handle, "authentik", "authentik-server", '
-        '"/application/o/nemo/.well-known/openid-configuration")'
+        '"/application/o/nemo-user/.well-known/openid-configuration")'
     ) in lua_code
     assert 'headers:remove("x-nhx-authorized")' in lua_code
     assert 'headers:remove("x-nhx-scopes")' in lua_code
@@ -1105,13 +1105,19 @@ def test_authentik_umbrella_values_configure_nemo_envoy_as_the_only_edge_proxy()
     confidential_client = oidc["confidential_client"]
     workload = oidc["workload"]
     assert oidc["issuer"] == f"{AUTHENTIK_SERVICE_URL_TEMPLATE}/application/o/nemo-user/"
-    assert oidc["additional_issuers"][0] == f"{AUTHENTIK_SERVICE_URL_TEMPLATE}/application/o/nemo/"
-    assert oidc["additional_issuers"][1] == f"{AUTHENTIK_SERVICE_URL_TEMPLATE}/application/o/nemo-cli/"
-    assert oidc["additional_issuers"][2] == f"{PUBLIC_GATEWAY_URL_TEMPLATE}/application/o/nemo-user/"
-    assert oidc["additional_issuers"][3] == f"{PUBLIC_GATEWAY_URL_TEMPLATE}/application/o/nemo-cli/"
-    assert oidc["additional_issuers"][4] == f"{PUBLIC_GATEWAY_URL_TEMPLATE}/application/o/nemo/"
+    assert oidc["additional_issuers"] == [
+        f"{AUTHENTIK_SERVICE_URL_TEMPLATE}/application/o/nemo-cli/",
+        f"{PUBLIC_GATEWAY_URL_TEMPLATE}/application/o/nemo-user/",
+        f"{PUBLIC_GATEWAY_URL_TEMPLATE}/application/o/nemo-cli/",
+    ]
     assert public_client["client_id"] == "nemo-helix-cli"
     assert public_client["server_side_sessions"] is False
+    assert public_client["bearer_token_source"] == "id_token"
+    assert oidc["audience"] == "nemo-helix-user"
+    assert oidc["introspect_jwt_access_tokens"] is True
+    assert "introspection_client_id" not in oidc
+    assert "introspection_client_secret_env_var" not in oidc
+    assert "AUTHENTIK_SETUP_PASSWORD" not in nemo_values["api"]["env"]
     assert public_client["authorization_endpoint"] == f"{PUBLIC_GATEWAY_URL_TEMPLATE}/application/o/authorize/"
     assert public_client["token_endpoint"] == f"{PUBLIC_GATEWAY_URL_TEMPLATE}/application/o/token/"
     assert public_client["device_authorization_endpoint"] == f"{PUBLIC_GATEWAY_URL_TEMPLATE}/application/o/device/"
@@ -1425,6 +1431,7 @@ def test_authentik_compose_up_starts_reusable_stack_without_pytest() -> None:
     assert "COMPOSE_PROJECT_NAME=authentik-e2e-reuse" in output
     assert "AUTHENTIK_GATEWAY_PORT=18080" in output
     assert "docker compose up -d" in output
+    assert "docker-compose.e2e.yml" not in output
     assert "https://127.0.0.1:18080/health/gateway/ready" in output
     assert "uv run --frozen nemo config set --context authentik-compose" in output
     assert "--certificate-authority" in output
@@ -1455,6 +1462,8 @@ def test_authentik_compose_up_key_derives_managed_instance_names() -> None:
 def test_authentik_compose_test_action_runs_host_contracts() -> None:
     output = _run_authentik_script("test", "compose", "--dry-run")
 
+    assert "docker compose up -d" in output
+    assert "docker-compose.e2e.yml" not in output
     assert "playwright install chromium" in output
     assert "NHX_AUTH_IDP_BROWSER_ARTIFACTS_DIR=" in output
     assert "--group auth-idp-e2e pytest" in output

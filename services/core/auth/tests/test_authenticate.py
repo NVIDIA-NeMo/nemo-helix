@@ -9,12 +9,15 @@ import traceback
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Literal
 from unittest.mock import AsyncMock, patch
 
 import httpx
 import jwt
 import pytest
 import respx
+import yaml
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI
@@ -39,6 +42,8 @@ from nhx.core.auth.api.v2.workload_token_exchange import (
     get_workload_token_exchange_service,
 )
 from nhx.core.auth.app.access_keys import get_access_key_registry
+from nhx.core.auth.app.embedded_pdp import OPAPolicy, evaluate
+from nhx.core.auth.app.scope_families import with_scope_families
 from nhx.core.auth.oidc_broker.routes import get_credential_store
 from nhx.core.auth.oidc_broker.web_session import _principal_from_record
 from nhx.core.entities.app.repository import AccountCredentialRecord, AccountCredentialStore
@@ -548,6 +553,154 @@ def test_ext_authz_fetch_metadata_check_only_applies_to_cookie_only_requests(tmp
     assert response.json()["detail"] == "Invalid bearer token"
 
 
+@pytest.mark.parametrize("source", ["id_token", "access_token"])
+@pytest.mark.parametrize("shared_audience", [False, True])
+def test_direct_public_credentials_preserve_the_configured_authorization_mode(
+    source: Literal["id_token", "access_token"], shared_audience: bool
+) -> None:
+    issuer = "https://sso.example.com"
+    client_id = "helix-public"
+    audience = client_id if shared_audience else "helix-api"
+    jwks_uri = f"{issuer}/jwks"
+    config = AuthConfig(
+        enabled=True,
+        oidc=OIDCConfig(
+            enabled=True,
+            issuer=issuer,
+            audience=audience,
+            jwks_uri=jwks_uri,
+            groups_claim="roles",
+            public_client=OIDCPublicClientConfig(client_id=client_id, bearer_token_source=source),
+        ),
+    )
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk = jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key(), as_dict=True)
+    jwk["kid"] = "provider"
+    now = datetime.now(UTC)
+    claims = {"iss": issuer, "sub": "alice", "iat": now, "exp": now + timedelta(minutes=5), "roles": ["helix-editor"]}
+    id_token = jwt.encode({**claims, "aud": client_id}, key, algorithm="RS256", headers={"kid": "provider"})
+    api_audience_id_token = jwt.encode({**claims, "aud": audience}, key, algorithm="RS256", headers={"kid": "provider"})
+    access_token = jwt.encode(
+        {**claims, "aud": audience, "scope": "platform:read"},
+        key,
+        algorithm="RS256",
+        headers={"kid": "provider", "typ": "at+jwt"},
+    )
+
+    with respx.mock() as provider, _test_client(config) as client:
+        provider.get(jwks_uri).mock(return_value=httpx.Response(200, json={"keys": [jwk]}))
+        id_response = client.get("/authenticate", headers={"Authorization": f"Bearer {id_token}"})
+        access_response = client.get("/authenticate", headers={"Authorization": f"Bearer {access_token}"})
+        login_callout = client.get("/ext-authz", headers={"Authorization": f"Bearer {id_token}"})
+        if source == "access_token":
+            for endpoint in ("/authenticate", "/ext-authz"):
+                response = client.get(endpoint, headers={"Authorization": f"Bearer {api_audience_id_token}"})
+                assert response.status_code == 401
+
+    if source == "id_token":
+        assert id_response.status_code == 200
+        assert id_response.json()["token_kind"] == "oidc_id_token"
+        assert id_response.json()["scopes"] == []
+        assert login_callout.status_code == 200
+        assert access_response.status_code == (200 if shared_audience else 401)
+        if shared_audience:
+            assert access_response.json()["scopes"] == []
+        authenticated = id_response.json()
+    else:
+        assert access_response.status_code == 200
+        assert access_response.json()["scopes"] == ["platform:read"]
+        assert id_response.status_code == 401
+        assert login_callout.status_code == 401
+        authenticated = access_response.json()
+
+    assert authenticated["groups"] == ["helix-editor"]
+    assets = Path(__file__).parent.parent / "src/nhx/core/auth/assets"
+    data = yaml.safe_load((assets / "static-authz.yaml").read_text())
+    data["authz"]["principals"] = {"helix-editor": {"workspaces": {"research": ["Editor"]}}}
+    data["authz"]["workspaces"] = {"research": {}}
+    policy = OPAPolicy(str(assets / "policy.wasm"))
+    policy.set_data(with_scope_families(data))
+    request = {
+        "principal_id": authenticated["principal"],
+        "principal_groups": authenticated["groups"],
+        "scopes": authenticated["scopes"],
+        "path": "/apis/secrets/v2/workspaces/research/secrets",
+    }
+    with patch("nhx.core.auth.app.embedded_pdp.engine.get_policy", return_value=policy):
+        assert evaluate("allow", {**request, "method": "GET"})["allowed"] is True
+        assert evaluate("allow", {**request, "method": "POST"})["allowed"] is (source == "id_token")
+
+
+@pytest.mark.parametrize("source", ["id_token", "access_token"])
+def test_introspection_distinguishes_generic_jwt_access_grants_from_id_tokens(
+    monkeypatch: pytest.MonkeyPatch, source: Literal["id_token", "access_token"]
+) -> None:
+    issuer = "https://idp.example.test/setup"
+    public_issuer = "https://idp.example.test/public"
+    jwks_uri = f"{issuer}/jwks"
+    introspection_endpoint = "https://idp.example.test/introspect"
+    monkeypatch.setenv("TEST_SETUP_INTROSPECTION_SECRET", "test-secret")
+    config = AuthConfig(
+        enabled=True,
+        oidc=OIDCConfig(
+            enabled=True,
+            issuer=issuer,
+            additional_issuers=[public_issuer],
+            audience="setup-client",
+            jwks_uri=jwks_uri,
+            introspect_jwt_access_tokens=True,
+            introspection_endpoint=introspection_endpoint,
+            introspection_client_id="setup-client" if source == "id_token" else "api-client",
+            introspection_client_secret_env_var="TEST_SETUP_INTROSPECTION_SECRET",
+            public_client=OIDCPublicClientConfig(client_id="login-client", bearer_token_source=source),
+        ),
+    )
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk = jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key(), as_dict=True)
+    jwk["kid"] = "provider"
+    now = datetime.now(UTC)
+    setup = {"iss": issuer, "sub": "alice", "aud": "setup-client", "iat": now, "exp": now + timedelta(minutes=5)}
+    headers = {"kid": "provider"}
+    login = jwt.encode({**setup, "iss": public_issuer, "aud": "login-client"}, key, algorithm="RS256", headers=headers)
+    access = jwt.encode({**setup, "scope": "platform:read"}, key, algorithm="RS256", headers=headers)
+    setup_id = jwt.encode(setup, key, algorithm="RS256", headers=headers)
+    typed_access = jwt.encode(
+        {**setup, "scope": "platform:read"}, key, algorithm="RS256", headers={**headers, "typ": "application/at+jwt"}
+    )
+    opaque_refresh = "test-opaque-refresh-handle"
+
+    with respx.mock() as provider, _test_client(config) as client:
+        provider.get(jwks_uri).mock(return_value=httpx.Response(200, json={"keys": [jwk]}))
+        introspection = provider.post(introspection_endpoint).mock(
+            side_effect=[
+                httpx.Response(200, json={**setup, "iat": 0, "exp": 0, "active": True, "scope": "platform:read"}),
+                httpx.Response(200, json={**setup, "iat": 0, "exp": 0, "active": True, "scope": ""}),
+                httpx.Response(200, json={"active": False}),
+            ]
+        )
+        login_response = client.get("/authenticate", headers={"Authorization": f"Bearer {login}"})
+        if source == "id_token":
+            assert login_response.status_code == 200
+            assert login_response.json()["token_kind"] == "oidc_id_token"
+        else:
+            assert login_response.status_code == 401
+
+        typed_response = client.get("/authenticate", headers={"Authorization": f"Bearer {typed_access}"})
+        assert typed_response.status_code == 200
+        assert typed_response.json()["scopes"] == ["platform:read"]
+        assert introspection.call_count == 0
+
+        access_response = client.get("/authenticate", headers={"Authorization": f"Bearer {access}"})
+        assert access_response.status_code == 200
+        assert access_response.json()["token_kind"] == "oidc_access_token"
+        assert access_response.json()["scopes"] == ["platform:read"]
+
+        for token in (access, setup_id, opaque_refresh):
+            assert client.get("/authenticate", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+        assert introspection.call_count == 3
+        assert introspection.calls[0].request.headers["Authorization"].startswith("Basic ")
+
+
 def test_authenticate_oidc_access_token_with_actor_returns_direct_principal_json(tmp_path):
     config = AuthConfig(
         enabled=True,
@@ -1000,6 +1153,7 @@ def test_authenticate_openapi_hides_ext_authz_and_documents_obo_fields(tmp_path)
     assert authenticate_schema["properties"]["token_kind"]["enum"] == [
         "access_key",
         "oidc_access_token",
+        "oidc_id_token",
         "workload_access_token",
         "workload_subject_token",
     ]
