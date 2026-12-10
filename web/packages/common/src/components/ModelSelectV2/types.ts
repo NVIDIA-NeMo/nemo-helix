@@ -4,6 +4,7 @@
 import type { ModelFilterControls } from '@nemo/common/src/api/models/modelFilters';
 import type { ModelWorkspaceGroup } from '@nemo/common/src/api/models/useModels';
 import type { InferenceParametersProps } from '@nemo/common/src/components/ModelSelectV2/InferenceParameters';
+import type { ReasoningSelectProps } from '@nemo/common/src/components/ModelSelectV2/ReasoningSelect';
 import type { InferenceParams, ModelEntity } from '@nemo/sdk/generated/platform/schema';
 
 export interface ModelSelection {
@@ -38,6 +39,8 @@ export interface ModelSelectParamsProps {
   paramsFields?: InferenceParametersProps['fields'];
   /** Show only the icon on the params button, for tight layouts. */
   paramsIconOnly?: boolean;
+  /** Add a reasoning choice to the params control. Omit to leave it out. */
+  paramsReasoning?: Omit<ReasoningSelectProps, 'disabled'>;
 }
 
 export interface ModelSelectProps extends ModelSelectParamsProps {

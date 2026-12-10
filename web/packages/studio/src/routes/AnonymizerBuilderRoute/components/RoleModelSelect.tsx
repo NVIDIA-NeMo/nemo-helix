@@ -5,8 +5,10 @@ import type { ModelWorkspaceGroup } from '@nemo/common/src/api/models/modelPages
 import { useModelSearch } from '@nemo/common/src/api/models/useModelSearch';
 import { ModelSelect } from '@nemo/common/src/components/ModelSelectV2/ModelSelect';
 import type { ModelSelection } from '@nemo/common/src/components/ModelSelectV2/types';
+import { getPartsFromReference } from '@nemo/common/src/namedEntity';
 import { ADAPTERS_INFIX, toInferenceModelEntityId } from '@nemo/common/src/utils/models';
 import { CopyGeneric } from '@nemo/icons/icons';
+import { useModelsGetModel } from '@nemo/sdk/generated/platform/models';
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
 import { Button, Flex, FormField, Tooltip } from '@nvidia/foundations-react-core';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
@@ -66,9 +68,18 @@ export const RoleModelSelect: FC<RoleModelSelectProps> = ({
   const workspace = useWorkspaceFromPath();
   const { field, fieldState } = useController({ control, name: `roleModels.${role}.modelId` });
   const params = useWatch({ control, name: `roleModels.${role}.params` });
+  const reasoning = useWatch({ control, name: `roleModels.${role}.reasoning` });
   const [open, setOpen] = useState(false);
   const value = useMemo(() => toModelSelection(field.value), [field.value]);
   const error = fieldState.error?.message;
+
+  const baseModel = value ? getPartsFromReference(value.model) : undefined;
+  const { data: modelEntity, isLoading: modelEntityLoading } = useModelsGetModel(
+    baseModel?.workspace ?? '',
+    baseModel?.name ?? '',
+    undefined,
+    { query: { enabled: Boolean(baseModel?.name), retry: false } }
+  );
 
   const isServed = useCallback(
     (model: ModelEntity) => servedModelIds.has(toInferenceModelEntityId(model)),
@@ -91,6 +102,7 @@ export const RoleModelSelect: FC<RoleModelSelectProps> = ({
       modelId = toInferenceModelEntityId(selection.entity, adapter);
     }
     field.onChange(modelId);
+    setValue(`roleModels.${role}.reasoning`, undefined);
     applyModel(role, modelId, modelSearch.modelFilters.values.providers);
   };
 
@@ -118,6 +130,12 @@ export const RoleModelSelect: FC<RoleModelSelectProps> = ({
             paramsFieldMetadata={ANONYMIZER_PARAM_METADATA}
             inferenceParams={params}
             onInferenceParamsChange={(next) => setValue(`roleModels.${role}.params`, next)}
+            paramsReasoning={{
+              controls: modelEntity?.metadata?.reasoning,
+              loading: modelEntityLoading,
+              value: reasoning,
+              onChange: (next) => setValue(`roleModels.${role}.reasoning`, next),
+            }}
           />
         </div>
         {onCopyToAllRoles ? (
