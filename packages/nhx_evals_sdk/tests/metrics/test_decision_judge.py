@@ -602,6 +602,80 @@ class TestDecisionJudgeScores:
             await compute_scores(metric, ITEM, SAMPLE)
 
 
+# One response captured from a served Nemotron decision model on 2026-12-10, unedited. It pins the
+# wire shape the parser relies on: `score` answers carry `confidence`, `probabilities` keyed by level
+# position and a `legend`; `noul` answers carry only the probability; the response adds `metrics`.
+LIVE_RESPONSE: dict[str, Any] = {
+    "model": "nemotron-decide",
+    "answers": {
+        "route": {
+            "type": "choice",
+            "probabilities": {
+                "billing": 0.9967078634700195,
+                "technical_support": 0.0010298964956110674,
+                "sales": 0.0011311200171847393,
+                "account_security": 0.0011311200171847393,
+            },
+            "confidence": 0.9967078634700195,
+            "choice": "billing",
+        },
+        "urgent": {"type": "noul", "noul": 0.32082130082460697},
+        "severity": {
+            "type": "score",
+            "probabilities": {
+                "0": 0.002596105264192652,
+                "1": 0.141742544716226,
+                "2": 0.7198280374652309,
+                "3": 0.13315479806284589,
+                "4": 0.002678514491504485,
+            },
+            "confidence": 0.7198280374652309,
+            "score": 1.9915770718012435,
+            "legend": {"0": "Trivial", "1": "Minor", "2": "Moderate", "3": "Major", "4": "Critical"},
+        },
+    },
+    "usage": {"input_tokens": 447, "output_tokens": 1},
+    "metrics": {"seconds": 0.03651170991361141, "questions": 3},
+}
+
+
+async def test_scores_a_response_captured_from_a_served_model(mocker: MockerFixture):
+    metric = _metric(
+        DecisionChoiceQuestion(
+            name="route",
+            instructions="Which team should handle this ticket?",
+            criteria=[
+                Rubric(label="billing", value=0),
+                Rubric(label="technical_support", value=1),
+                Rubric(label="sales", value=2),
+                Rubric(label="account_security", value=3),
+            ],
+        ),
+        DecisionNoulQuestion(name="urgent", instructions="Does this need a response within 1 hour?"),
+        DecisionScoreQuestion(
+            name="severity",
+            instructions="How severe is the customer's problem?",
+            levels=["Trivial", "Minor", "Moderate", "Major", "Critical"],
+        ),
+    )
+    metric.set_decision_fn(mocker.AsyncMock(return_value=LIVE_RESPONSE))
+
+    result = await compute_scores(metric, ITEM, SAMPLE)
+
+    assert _values(result) == {
+        "route": 0.0,
+        "route.label": "billing",
+        "route.confidence": 0.9967078634700195,
+        "urgent": 0.32082130082460697,
+        "urgent.confidence": pytest.approx(1 - 0.32082130082460697),
+        "severity": 1.9915770718012435,
+        "severity.confidence": 0.7198280374652309,
+    }
+    details = result.diagnostics[0].details
+    assert details is not None
+    assert details["usage"] == {"input_tokens": 447, "output_tokens": 1}
+
+
 class TestDecisionJudgeResolution:
     def test_implements_model_and_secret_protocols(self):
         metric = _metric()
