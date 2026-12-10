@@ -176,6 +176,45 @@ _STORED_SPEC_CREATE_RETRY = RetryPolicy(
     resend_after_body_sent=False,
 )
 
+#: Retries for creating a job.
+#: The Jobs service adds ``x-should-retry: false`` when a create fails after it has stored the job, so any other
+#: 5xx means nothing was stored and retrying is safe. A request whose reply was lost (a read timeout or a dropped
+#: connection) is not retried, because the Jobs service may have stored the job before the connection failed.
+_JOB_CREATE_RETRY = RetryPolicy(
+    max_retries=2,
+    retryable_status_codes=(408, 429),
+    retry_all_server_errors=True,
+    respect_retry_decision_headers=True,
+    respect_retry_after_headers=True,
+    resend_after_body_sent=False,
+)
+
+_NO_RETRY_HEADERS = {"x-should-retry": "false"}
+
+
+def _job_may_exist_error(exc: NemoHTTPError | NemoTransportError) -> HTTPException | None:
+    """Return the error to send the submitter when a failed Jobs create may have stored the job.
+
+    Two failures mean the job may exist: the Jobs service replied with ``x-should-retry: false``, or the
+    request was sent but its reply was lost. The returned error carries ``x-should-retry: false`` so the
+    submitter does not retry; each retry would store another job under a new name.
+
+    Returns None when nothing can have been stored, so the original error can be raised and retried.
+    """
+    if isinstance(exc, NemoTransportError):
+        if not body_was_sent(exc.error):
+            return None
+        return HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="The Jobs service did not answer the create request, so the job may or may not exist. "
+            "List the jobs before submitting again.",
+            headers=_NO_RETRY_HEADERS,
+        )
+    if exc.status_code < 500 or exc.http_response.headers.get("x-should-retry") != "false":
+        return None
+    return HTTPException(status_code=exc.status_code, detail=exc.detail, headers=_NO_RETRY_HEADERS)
+
+
 JobConfigT = TypeVar("JobConfigT", bound=BaseModel)
 JobInputT = TypeVar("JobInputT", bound=BaseModel)
 JobOutputT = TypeVar("JobOutputT", bound=BaseModel)
@@ -1534,22 +1573,22 @@ def job_route_factory(
             if request.output_location is not None:
                 create_fields["output_location"] = request.output_location
 
-            jobs = AsyncJobsClient.from_client(async_client)
-            if stored is not None:
-                jobs = jobs.with_retry(_STORED_SPEC_CREATE_RETRY)
+            jobs = AsyncJobsClient.from_client(async_client).with_retry(
+                _STORED_SPEC_CREATE_RETRY if stored is not None else _JOB_CREATE_RETRY
+            )
             try:
                 job_resp = (
                     await jobs.create_job(workspace=workspace, body=CreateHelixJobRequest(**create_fields))
                 ).data()
-            except HTTPClientError:
-                # A refused job owns nothing it stored. A 5xx or a lost reply leaves the job unknown, so those keep it.
+            except (NemoHTTPError, NemoTransportError) as exc:
                 if stored is not None:
-                    await _discard_stored_spec(stored, workspace=workspace, job_name=job_name)
-                raise
-            except NemoTransportError as exc:
-                # A connection that never opened sent nothing, so no job exists to own what the spec stored.
-                if stored is not None and not body_was_sent(exc.error):
-                    await _discard_stored_spec(stored, workspace=workspace, job_name=job_name)
+                    if isinstance(exc, HTTPClientError) or (
+                        isinstance(exc, NemoTransportError) and not body_was_sent(exc.error)
+                    ):
+                        # Only a definite refusal or a connection that never opened can discard the stored spec.
+                        await _discard_stored_spec(stored, workspace=workspace, job_name=job_name)
+                if (reply := _job_may_exist_error(exc)) is not None:
+                    raise reply from exc
                 raise
             return from_response(job_resp)
 

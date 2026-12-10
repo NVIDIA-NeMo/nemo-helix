@@ -15,6 +15,30 @@ from unittest import mock
 
 import pytest
 from nhx.common.observability.otel import initialize_logging, settings
+from nhx.common.observability.tracing import create_otel_resource
+
+
+@pytest.mark.parametrize(
+    ("pod_uid", "expected_uid"),
+    [(None, "configured-uid"), ("", "configured-uid"), ("current-pod-uid", "current-pod-uid")],
+    ids=["unset", "empty", "downward-api"],
+)
+def test_otel_resource_preserves_configured_attributes_with_pod_uid(monkeypatch, pod_uid, expected_uid):
+    monkeypatch.setenv("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment.name=staging,k8s.pod.uid=configured-uid")
+    monkeypatch.setenv("OTEL_SERVICE_NAME", "helix-api")
+    if pod_uid is None:
+        monkeypatch.delenv("NHX_K8S_POD_UID", raising=False)
+    else:
+        monkeypatch.setenv("NHX_K8S_POD_UID", pod_uid)
+
+    attributes = {"service.version": "0.12"}
+    resource = create_otel_resource(attributes)
+
+    assert resource.attributes["k8s.pod.uid"] == expected_uid
+    assert resource.attributes["deployment.environment.name"] == "staging"
+    assert resource.attributes["service.name"] == "helix-api"
+    assert resource.attributes["service.version"] == "0.12"
+    assert attributes == {"service.version": "0.12"}
 
 
 @pytest.fixture

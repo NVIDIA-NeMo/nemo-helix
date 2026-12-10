@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import posixpath
 from typing import Any, ClassVar, Literal, Self
 
 from nemo_evals.harbor.remote.profile import PINNED_IMAGE_REF_PATTERN, OpenSandboxClientSettings
@@ -12,13 +13,16 @@ from nemo_evals.sandbox_quantity import quantity_bytes
 from nemo_helix_plugin.config import NemoConfig, get_platform_config
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+#: Where the sandboxed Gym host finds the job's directories unless the deployment moves them.
+DEFAULT_SANDBOX_JOB_MOUNT_ROOT = "/job"
+
 
 class HarborSandboxProfileConfig(BaseModel):
     """One named OpenSandbox profile for Harbor task Jobs (M2 story 3, trimmed for M2 story 0).
 
     The server address and API key come from the platform's ``sandbox_*`` settings, not from here:
     a profile only tunes the client and sets egress, resource ceilings and lifetimes. The sandbox template
-    is the OpenSandbox server's own: v0.2.1 can't select one per sandbox.
+    is the OpenSandbox server's own: 1.1.1 can't select one per sandbox.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -420,7 +424,14 @@ class EvaluatorConfig(NemoConfig):
     )
     sandbox_job_storage_pvc_claim: str | None = Field(
         default=None,
-        description="PVC claim the sandboxed Gym host mounts for the environment and dataset.",
+        description="PVC claim the sandboxed Gym host mounts for the environment and dataset. Not used by the "
+        "`docker` and `sandbox-backend` host providers, which read the job's files from the job's own storage.",
+    )
+    sandbox_job_mount_root: str = Field(
+        default=DEFAULT_SANDBOX_JOB_MOUNT_ROOT,
+        description="Directory in the Gym host's sandbox that holds the job's `environment`, `dataset` and "
+        "`work` directories. The `sandbox-backend` provider copies these in rather than mounting them, so on a "
+        "sandbox whose image filesystem is read-only, set this to a writable directory such as `/workspace/job`.",
     )
     sandbox_runtime_image: str | None = Field(
         default=None,
@@ -443,11 +454,13 @@ class EvaluatorConfig(NemoConfig):
         default="opensandbox",
         description="Which job-host provider provisions the sandboxed Gym host. `docker` runs it as a "
         "local container for development: it executes the same runtime image contract but is not an "
-        "isolation boundary and enforces no egress policy, so it is not a shared-cluster option.",
+        "isolation boundary and enforces no egress policy, so it is not a shared-cluster option. "
+        "`sandbox-backend` runs it on a registered `nhx_sandbox` backend, named in the provider options.",
     )
     sandbox_host_provider_options: dict[str, Any] = Field(
         default_factory=dict,
-        description="Provider-specific settings, e.g. {'root_dir': '/tmp/nhx-gym-host'} for `docker`.",
+        description="Provider-specific settings, e.g. {'root_dir': '/tmp/nhx-gym-host'} for `docker`, or "
+        "{'backend': 'my-service', 'platform_egress': true} for `sandbox-backend`.",
     )
     sandbox_environment_sub_path: str = Field(
         default="environment",
@@ -503,6 +516,15 @@ class EvaluatorConfig(NemoConfig):
         "`jobs.executor_defaults.<backend>.env` as well. This setting is the access control: submitters "
         "choose their job's executor profile, so opting in only some profiles restricts nothing.",
     )
+
+    @field_validator("sandbox_job_mount_root")
+    @classmethod
+    def _normalize_job_mount_root(cls, value: str) -> str:
+        """Store one spelling of the directory, so `/job/` and `/job` resolve to the same plan."""
+        normalized = posixpath.normpath(value)
+        if not normalized.startswith("/") or normalized in {"/", "//"}:
+            raise ValueError(f"must be an absolute directory other than the filesystem root, got {value!r}")
+        return normalized
 
     def sandboxed_gym_for_profile(self, profile: str | None) -> bool:
         """Resolve administrator policy without changing the shared deployment configuration."""

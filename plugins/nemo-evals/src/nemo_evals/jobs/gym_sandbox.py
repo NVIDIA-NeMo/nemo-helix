@@ -19,16 +19,18 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import importlib.util
 import math
 import os
+import posixpath
 import re
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from nemo_evals.config import EvaluatorConfig, SandboxDockerProfile
+from nemo_evals.config import DEFAULT_SANDBOX_JOB_MOUNT_ROOT, EvaluatorConfig, SandboxDockerProfile
 from nemo_evals.jobs.agent_spec import GymRunnerTarget, RegisteredAgentSource
-from nemo_evals.jobs.environment_stage import ENVIRONMENT_STORAGE_DIR
+from nemo_evals.jobs.environment_stage import ENVIRONMENT_STORAGE_DIR, WORKSPACE_STORAGE_DIR
 from nemo_evals.jobs.gym_environment_package import (
     ENVIRONMENT_MANIFEST_FILENAME,
     EnvironmentFormat,
@@ -63,6 +65,18 @@ _CREDENTIAL_PATTERN = re.compile(r"(API_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDEN
 #: Removed by the Gym host before handing the config to NeMo Gym.
 ENVIRONMENT_COMPONENT_SELECTION_CONFIG_KEY = "_nhx_environment_component_selection"
 GYM_HOST_IMAGE = "nhx-gym-host"
+#: The Gym host providers, by the names `sandboxed_gym` registers them under. Spelled out rather than imported
+#: for the same reason as ROUTE_FAILURES_TO_SIDECAR_ENV_KEY; a test keeps sandbox-backend's equal.
+OPENSANDBOX_PROVIDER = "opensandbox"
+#: A local container, for development only.
+DOCKER_PROVIDER = "docker"
+#: Any registered `nhx_sandbox` backend. It has no volumes: the job's staged files are copied into the sandbox
+#: from the job's own storage.
+SANDBOX_BACKEND_PROVIDER = "sandbox-backend"
+#: Providers that read the job's files from the job's own storage, so they need no job-storage PVC claim.
+_PROVIDERS_WITHOUT_PVC = frozenset({DOCKER_PROVIDER, SANDBOX_BACKEND_PROVIDER})
+#: The staged environment's directory under the sandbox's job mount root.
+ENVIRONMENT_MOUNT_NAME = "environment"
 _MAX_ROLLOUT_POSTS_IN_FLIGHT = 8
 _HOST_DEADLINE_GRACE_S = 30.0
 
@@ -163,8 +177,17 @@ def require_sandbox_available(config: EvaluatorConfig, target: GymRunnerTarget |
             "Set `sandbox_cluster_capable` once the selected host provider is available, or disable "
             "sandboxing for the selected execution profile to run Gym in the job container."
         )
-    if config.sandbox_host_provider != "docker" and not config.sandbox_job_storage_pvc_claim:
+    if config.sandbox_host_provider not in _PROVIDERS_WITHOUT_PVC and not config.sandbox_job_storage_pvc_claim:
         raise SandboxUnavailableError("sandboxed Gym execution needs sandbox_job_storage_pvc_claim configured")
+    if config.sandbox_host_provider == SANDBOX_BACKEND_PROVIDER and not _sandbox_backend_provider_installed():
+        raise SandboxUnavailableError(
+            "`sandbox_host_provider: sandbox-backend` needs a nemo-sandboxed-gym release that includes that "
+            "provider, and the installed one doesn't; upgrade nemo-sandboxed-gym"
+        )
+    if _uses_platform_egress(config):
+        # The sandbox service's own network rules decide what the host reaches, and the allowlist isn't applied,
+        # so requiring one would only demand a setting with no effect.
+        return
     if not config.sandbox_policy_base_urls and not _job_egress_allow(config, target):
         # A sandboxed host denies all egress except the broker. With no model endpoint allowed it
         # comes up healthy and fails at the first rollout, far from the setting that caused it --
@@ -174,6 +197,23 @@ def require_sandbox_available(config: EvaluatorConfig, target: GymRunnerTarget |
             "`sandbox_egress_allow`; a sandboxed host denies all egress except the episode broker, "
             "so an environment would have no route to a model."
         )
+
+
+def _sandbox_backend_provider_installed() -> bool:
+    """Whether the installed nemo-sandboxed-gym has the sandbox-backend host provider.
+
+    The Helix wheel installs nemo-sandboxed-gym from PyPI on its own release line, and releases before the
+    provider don't have it. A subprocess job on such an install would only fail once it started, naming an
+    unknown provider; the job image installs the package from source, so it always has it.
+    """
+    return importlib.util.find_spec("sandboxed_gym.host.sandbox_backend") is not None
+
+
+def _uses_platform_egress(config: EvaluatorConfig) -> bool:
+    """Whether the Gym host gets the sandbox service's network rules instead of the deployment's allowlist."""
+    return config.sandbox_host_provider == SANDBOX_BACKEND_PROVIDER and bool(
+        config.sandbox_host_provider_options.get("platform_egress")
+    )
 
 
 def _job_egress_allow(config: EvaluatorConfig, target: GymRunnerTarget | None) -> tuple[str, ...]:
@@ -220,27 +260,29 @@ class SandboxPlan(BaseModel):
     episode_backend: str
     allow_insecure_memory_backend: bool = False
     approved_images: tuple[str, ...] = ()
-    # Left out of the serialized plan while unset (see `serialized`), so a worker from before they existed
-    # still accepts a plan that does not use them.
+    # Left out of the serialized plan while at their defaults (see `serialized`), so a worker from before they
+    # existed still accepts a plan that does not use them.
     container_storage_bytes: int | None = Field(default=None, gt=0)
     container_storage_discard: bool = False
+    job_mount_root: str = Field(default=DEFAULT_SANDBOX_JOB_MOUNT_ROOT, pattern=r"^/")
 
     def serialized(self) -> str:
-        """The plan as JSON for the job step, without the container storage settings when they are unset."""
-        unset = {
+        """The plan as JSON for the job step, without the newer settings that are at their defaults."""
+        at_default = {
             name
-            for name, value in (
-                ("container_storage_bytes", self.container_storage_bytes),
-                ("container_storage_discard", self.container_storage_discard),
+            for name, is_default in (
+                ("container_storage_bytes", self.container_storage_bytes is None),
+                ("container_storage_discard", not self.container_storage_discard),
+                ("job_mount_root", self.job_mount_root == DEFAULT_SANDBOX_JOB_MOUNT_ROOT),
             )
-            if not value
+            if is_default
         }
-        return self.model_dump_json(exclude=unset)
+        return self.model_dump_json(exclude=at_default)
 
     @model_validator(mode="after")
     def require_provider_storage(self) -> SandboxPlan:
-        if self.host_provider != "docker" and not self.job_storage_pvc_claim:
-            raise ValueError("Non-Docker Gym hosts require job_storage_pvc_claim")
+        if self.host_provider not in _PROVIDERS_WITHOUT_PVC and not self.job_storage_pvc_claim:
+            raise ValueError(f"the {self.host_provider} Gym host provider requires job_storage_pvc_claim")
         return self
 
 
@@ -285,19 +327,19 @@ def resolve_sandbox_plan(
         )
     # In-cluster OpenSandbox speaks http. If we leave this unset, the host probes the
     # sandbox over https and the readiness wait times out.
-    if config.sandbox_host_provider == "opensandbox" and sandbox_server_protocol:
+    if config.sandbox_host_provider == OPENSANDBOX_PROVIDER and sandbox_server_protocol:
         connection = dict(host_provider_options.get("connection") or {})
         connection["protocol"] = sandbox_server_protocol
         host_provider_options["connection"] = connection
     if host_provider_options.get("agent_bundle") is not None:
         # Only the OpenSandbox server runs the agent-bundle init container.
-        if config.sandbox_host_provider != "opensandbox":
+        if config.sandbox_host_provider != OPENSANDBOX_PROVIDER:
             raise SandboxUnavailableError(
                 "`sandbox_host_provider_options.agent_bundle` requires `sandbox_host_provider: opensandbox`."
             )
         bundle = SandboxAgentBundle.model_validate(host_provider_options["agent_bundle"])
         host_provider_options["agent_bundle"] = bundle.model_dump(mode="json")
-    if config.sandbox_host_provider == "opensandbox":
+    if config.sandbox_host_provider == OPENSANDBOX_PROVIDER:
         try:
             host_disk_request_gib(resources, host_provider_options.get("create") or {})
         except ValueError as exc:
@@ -318,6 +360,7 @@ def resolve_sandbox_plan(
         approved_images=tuple(config.sandbox_approved_images),
         container_storage_bytes=container_storage_bytes,
         container_storage_discard=docker is not None and docker.container_storage_discard,
+        job_mount_root=config.sandbox_job_mount_root,
     )
 
 
@@ -327,7 +370,7 @@ def _docker_profile(config: EvaluatorConfig) -> SandboxDockerProfile:
         raise SandboxUnavailableError(
             "`docker: true` needs the deployment's `sandbox_docker_profile`, which this deployment does not set"
         )
-    if config.sandbox_host_provider != "opensandbox":
+    if config.sandbox_host_provider != OPENSANDBOX_PROVIDER:
         raise SandboxUnavailableError(
             f"`docker: true` needs the `opensandbox` host provider with a Kata runtime class; the "
             f"`{config.sandbox_host_provider}` host provider can't run the Docker-enabled Gym host"
@@ -380,7 +423,7 @@ def require_fileset_sandbox_storage_identity(
     execution_profile: BaseExecutionProfile | None,
 ) -> None:
     """Fail when staging would write PVC A and OpenSandbox would mount PVC B."""
-    if not has_staged_environment(target) or config.sandbox_host_provider == "docker":
+    if not has_staged_environment(target) or config.sandbox_host_provider in _PROVIDERS_WITHOUT_PVC:
         return
     job_claim = job_storage_pvc_name(execution_profile) if execution_profile is not None else None
     sandbox_claim = config.sandbox_job_storage_pvc_claim
@@ -430,12 +473,28 @@ def staged_environment_format(persistent_storage_path: Path | None) -> Environme
         return None
 
 
+def job_mount_path(plan: SandboxPlan, name: str) -> str:
+    """Where the job's ``name`` directory (environment, dataset or work) is in the Gym host's sandbox."""
+    return posixpath.join(plan.job_mount_root, name)
+
+
+def staged_environment_mount_path(plan: SandboxPlan | None) -> str | None:
+    """Where the host finds the staged environment, for files written into it that name their own location.
+
+    ``None`` while it is the default, so the stage step's spec stays one that a worker from before this setting
+    accepts.
+    """
+    if plan is None or plan.job_mount_root == DEFAULT_SANDBOX_JOB_MOUNT_ROOT:
+        return None
+    return job_mount_path(plan, ENVIRONMENT_MOUNT_NAME)
+
+
 def environment_offline(plan: SandboxPlan, environment_format: EnvironmentFormat | None) -> bool:
     """Derived, never submitted: ``wheels-v1`` promises no index, an empty allowlist promises no other fetch.
 
     The Docker provider records the allowlist without enforcing it, so emptiness means nothing there.
     """
-    if plan.host_provider == "docker":
+    if plan.host_provider == DOCKER_PROVIDER:
         return False
     return environment_format == EnvironmentFormat.WHEELS_V1 and not plan.egress_allow
 
@@ -486,8 +545,10 @@ def serve_config(
     platform. A name would let a job in one workspace sweep another workspace's job of the same name.
     """
     environment_pvc_claim = plan.job_storage_pvc_claim
-    if plan.host_provider == "docker" and not environment_pvc_claim:
-        # The host resolves this directory under root_dir. Platform job names can repeat across workspaces.
+    if plan.host_provider in _PROVIDERS_WITHOUT_PVC and not environment_pvc_claim:
+        # A Docker host resolves this directory under its configured root_dir; a sandbox-backend host with
+        # nothing staged has no root_dir and ignores it, but the serve config still needs a name. The job's unique
+        # id, because platform job names can repeat across workspaces.
         environment_pvc_claim = sandbox_id
     host_provider_options = dict(plan.host_provider_options)
     fileset_environment = has_staged_environment(target)
@@ -504,19 +565,21 @@ def serve_config(
         # each other's state in one directory.
         workspace_sub_path = f"{plan.workspace_sub_path.rstrip('/')}/{job_id}"
 
-    # The subprocess backend gives both evaluator steps one real host directory. A FileSet-backed
-    # Docker host must bind that directory rather than reconstructing a Kubernetes PVC layout under
-    # its configured root. Keep this trusted runtime path out of the submitted target.
-    if plan.host_provider == "docker" and fileset_environment:
+    # Without a PVC, a staged environment is read from the job's own storage directory: a Docker host binds it,
+    # and a sandbox-backend host copies from it into the sandbox. Point the provider's root_dir there instead of
+    # reconstructing a Kubernetes PVC layout under its configured root, and name the directories the stage step
+    # wrote rather than the deployment's PVC sub-paths. Keep this trusted runtime path out of the submitted target.
+    if fileset_environment and plan.host_provider in _PROVIDERS_WITHOUT_PVC:
         if persistent_storage_path is None:
             raise SandboxUnavailableError(
-                "FileSet-backed Docker Gym execution requires the job's persistent storage path"
+                f"the {plan.host_provider} Gym host provider reads the staged environment from the job's storage, "
+                "but this job has no persistent storage path"
             )
         persistent_storage_path = persistent_storage_path.resolve()
         host_provider_options["root_dir"] = str(persistent_storage_path.parent)
         environment_pvc_claim = persistent_storage_path.name
-        environment_sub_path = plan.environment_sub_path
-        workspace_sub_path = plan.workspace_sub_path
+        environment_sub_path = ENVIRONMENT_STORAGE_DIR
+        workspace_sub_path = WORKSPACE_STORAGE_DIR
 
     chunk_size, max_in_flight = rollout_parallelism(target.concurrency)
     if target.collection_timeout_s is None:
@@ -542,15 +605,19 @@ def serve_config(
     # and the job loses every rollout. Evals' hosts only: GRPO provisions its own, which keep Gym's default.
     env[ROUTE_FAILURES_TO_SIDECAR_ENV_KEY] = "1"
 
+    environment_mount_path = job_mount_path(plan, ENVIRONMENT_MOUNT_NAME)
     return {
         "job_id": sandbox_id,
         "host_provider": plan.host_provider,
-        "environment_path": "/job/environment" if fileset_environment else None,
+        "environment_path": environment_mount_path if fileset_environment else None,
         "environment_offline": offline,
         # GRPO leaves this off: its documented wheels-v1 contract vendors Gym's own closure.
         "reuse_image_gym_install": True,
         "sandbox": {
             "image": plan.runtime_image,
+            "env_mount_path": environment_mount_path,
+            "dataset_mount_path": job_mount_path(plan, "dataset"),
+            "work_mount_path": job_mount_path(plan, "work"),
             # One claim, two sub-paths. The environment mount is read-only and the workspace is not,
             # so they must not resolve to the same directory.
             "environment_pvc_claim": environment_pvc_claim,

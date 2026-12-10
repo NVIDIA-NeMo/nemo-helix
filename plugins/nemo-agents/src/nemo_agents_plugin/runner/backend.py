@@ -120,9 +120,9 @@ class RunnerBackend(ABC):
         platform auth is enabled, container-mode backends delegate inference calls
         through the auth-proxy sidecar with this principal as on-behalf-of.
 
-        ``auth_context`` is the full creator identity snapshot used by container
-        backends that request workload token exchange for direct platform SDK
-        calls from inside the deployed agent.
+        ``auth_context`` is the creator identity used to authorize source reads
+        at staging time. Container backends also use it for workload token
+        exchange for SDK calls from inside the deployed agent.
 
         ``resources`` is the snapshotted compute spec's k8s-style
         requests/limits. Container backends compile it into the execute

@@ -3,6 +3,7 @@
 
 import pytest
 from nhx.core.jobs.controllers.backends.kubernetes import (
+    KubernetesJobExecutionProfileConfig,
     KubernetesJobStorageConfig,
     VolcanoJobExecutionProfile,
     VolcanoJobExecutionProfileConfig,
@@ -18,3 +19,12 @@ def test_volcano_profile_supports_persistent_storage_only_with_pvc(pvc_name: str
     )
 
     assert profile.supports_persistent_storage is expected
+
+
+@pytest.mark.parametrize("config_class", [KubernetesJobExecutionProfileConfig, VolcanoJobExecutionProfileConfig])
+@pytest.mark.parametrize("endpoint", [None, "http://collector.example:4318/v1/logs"])
+def test_task_io_endpoint_is_platform_managed(config_class: type, endpoint: str | None) -> None:
+    config = config_class(task_io_otlp_logs_endpoint=endpoint)
+
+    assert (str(config.task_io_otlp_logs_endpoint) if config.task_io_otlp_logs_endpoint else None) == endpoint
+    assert "task_io_otlp_logs_endpoint" not in config.model_dump()

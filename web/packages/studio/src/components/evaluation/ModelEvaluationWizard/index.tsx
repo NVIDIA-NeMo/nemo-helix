@@ -132,8 +132,8 @@ const StartStep: FC<{
           onValueChange={(value) => {
             onModeChange(value);
             if (value === NEW_CONFIG) {
-              const { model } = getValues();
-              reset({ ...EVALUATION_FORM_DEFAULTS, configSource: NEW_CONFIG, model });
+              const { model, experiment } = getValues();
+              reset({ ...EVALUATION_FORM_DEFAULTS, configSource: NEW_CONFIG, model, experiment });
             } else {
               setValue('configSource', '', { shouldValidate: false });
             }
@@ -184,8 +184,14 @@ const SavedConfigLoader: FC<{
             ...specToFormValues(spec, workspace),
             configSource: filesetName,
             model: current.model,
+            experiment: current.experiment,
           }
-        : { ...EVALUATION_FORM_DEFAULTS, configSource: filesetName, model: current.model }
+        : {
+            ...EVALUATION_FORM_DEFAULTS,
+            configSource: filesetName,
+            model: current.model,
+            experiment: current.experiment,
+          }
     );
   }, [spec, filesetName, workspace, reset, getValues]);
 
@@ -244,7 +250,7 @@ const WizardBody: FC<{
           {reusing && configSource ? (
             <SavedConfigLoader filesetName={configSource} workspace={workspace} saved={saved} />
           ) : null}
-          {!reusing || saved.spec ? <EvaluationStep /> : null}
+          {!reusing || saved.spec ? <EvaluationStep workspace={workspace} /> : null}
         </Stack>
       ) : null}
     </Stack>

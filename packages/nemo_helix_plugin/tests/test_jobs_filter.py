@@ -554,6 +554,7 @@ class _CreateCapturingSdk:
             return SimpleNamespace(data=lambda: job_resp)
 
         self.jobs_client = SimpleNamespace(create_job=_create_job)
+        self.jobs_client.with_retry = lambda _policy: self.jobs_client
 
 
 def _build_create_app() -> tuple[FastAPI, _CreateCapturingSdk]:

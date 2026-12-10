@@ -443,7 +443,8 @@ def test_status_projects_all_domain_fields_without_persistence_details(phase, re
         run.progress = TasksetRunProgress(
             tasks=1, members={MemberPhase.REGISTERED: 1}, queued=0, task_jobs={}, changed_at=execution
         )
-    # The stored snapshot is not served yet: a GET of the run still counts its members.
+    # Only a GET of the run and a run list that asks for progress return the stored snapshot.
+    assert to_status(run, progress=True).progress == run.progress
     status = to_status(run)
     assert status.model_dump() == {
         "run_id": "run-123",
@@ -460,7 +461,7 @@ def test_status_projects_all_domain_fields_without_persistence_details(phase, re
         "cancel_requested_at": execution if populated else None,
         "error": "failed task" if populated else None,
         "created_by": "user:alice" if populated else None,
-        "progress": None,  # set by GET /runs/{id} only
+        "progress": None,  # left out unless the caller asks for it
     }
     wire = json.loads(status.model_dump_json())
     assert wire["accepted_at"] == "2026-10-12T12:00:00Z"
@@ -483,7 +484,7 @@ def test_status_schema_covers_every_run_domain_field():
     domain_fields = set(TasksetRunEntity.model_fields) - TasksetRunEntity.__base_fields__
     assert (
         domain_fields == (set(TasksetRunStatus.model_fields) - {"run_id", "workspace", "created_by"}) | _INTERNAL_FIELDS
-    )  # ``progress`` is on both: the run stores a snapshot the status does not serve yet
+    )
     assert _INTERNAL_FIELDS == {"plan_ref", "plan_fileset_id", "plan_digest", "request_digest"}
 
 

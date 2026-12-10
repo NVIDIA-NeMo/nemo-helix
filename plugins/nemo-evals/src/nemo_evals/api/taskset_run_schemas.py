@@ -5,7 +5,7 @@
 
 import hashlib
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, Self
 
@@ -16,6 +16,7 @@ from nemo_evals.jobs.publication import PublicationOutcome
 from nemo_evals.taskset_runs.entities import (
     MemberPhase,
     ResultState,
+    TasksetRunControllerEntity,
     TasksetRunEntity,
     TasksetRunMemberEntity,
     TasksetRunPhase,
@@ -318,13 +319,132 @@ class TasksetRunStatus(BaseModel):
     progress: TasksetRunProgress | None = Field(
         default=None,
         description=(
-            "Counted from the run's members on each GET of this run, and in run lists that ask for it; None before "
-            "the controller creates them, and in other run lists and submit responses."
+            "The run controller's stored count of the run's tasks, returned by a GET of this run and by run lists "
+            "that ask for it; reading it counts nothing. The controller rewrites it in each cycle that changed "
+            "one of the run's tasks (a create intent, a registration, a Job status, trial counts, a settle), at "
+            "the latest when that cycle's task Job creates are over. It also writes it with the run's first slot "
+            "and, as the final counts, with the run's terminal phase. A change in a task Job shows once the next "
+            "cycle has read that Job and finished: up to one controller interval later, or the length of the "
+            "previous cycle when that ran longer, plus that cycle's own length. A Job read, task write or "
+            "snapshot write that fails is made again in the next cycle. Its changed_at says when the counts last "
+            "changed, not whether they are current: GET .../agent-evaluate/run-controller says that. "
+            "None means no snapshot, not zero progress: an open run whose first snapshot the controller has not "
+            "stored yet (it stores one in the first cycle that reads the run's plan with all of its tasks "
+            "created), one that ended before snapshots were stored, one that ended before any of its tasks was "
+            "created, or one whose final counts could not be taken when it ended (it ends without progress, "
+            "never with counts from before it ended). Also None in other run lists and in submit and cancel "
+            "responses."
         ),
     )
 
 
 _INTERNAL_FIELDS = {"plan_ref", "plan_fileset_id", "plan_digest", "request_digest"}
+
+STALE_AFTER_INTERVALS = 3
+"""Controller intervals without a finished cycle after which open runs' progress may be stale: the same three
+intervals after which the platform reports the controller unhealthy."""
+
+
+class TasksetRunControllerStatus(BaseModel):
+    """Whether the run controller is keeping run progress current, to tell possibly stale progress from current.
+
+    A run's ``progress`` changes only when one of its counts does, so unchanged counts, or an old
+    ``progress.changed_at``, say nothing about the controller. This does. While ``stale`` is false, the
+    controller finished a cycle at ``cycle_finished_at`` that listed every open run's tasks. That confirms a
+    recent cycle, not a stored snapshot for every run: one a cycle could not count or store is retried by each
+    later cycle;
+    a run in this workspace whose stored progress has gone without an update that way for longer than
+    ``stale_after_seconds`` is named in ``stale_runs``. So an open run's stored progress may be behind its
+    tasks when ``stale`` is true or the run is in ``stale_runs``. One limit remains: a task Job the controller
+    could not read keeps the status it last read. A run that has ended needs none of this: its progress no
+    longer changes.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    cycle_started_at: datetime | None = Field(
+        default=None, description="When the controller's last finished cycle began; None when none was recorded."
+    )
+    cycle_finished_at: datetime | None = Field(
+        default=None,
+        description=(
+            "When the controller last finished a cycle, after writing its progress snapshots; None when none was "
+            "recorded."
+        ),
+    )
+    interval_seconds: float | None = Field(
+        default=None, description="The controller's time between cycle starts, as it reported it."
+    )
+    stale_after_seconds: float | None = Field(
+        default=None,
+        description=(
+            "How long without a finished cycle, or without an update a run's progress needed, before progress "
+            "counts as possibly stale: 3 intervals."
+        ),
+    )
+    as_of: datetime = Field(description="The server's time for this answer; compare it with cycle_finished_at.")
+    stale: bool = Field(
+        description=(
+            "True when any open run's progress may be behind its tasks: no cycle finished within "
+            "stale_after_seconds of as_of, or none was ever recorded (the controller is stopped, starting, unable "
+            "to list its runs, or in a cycle longer than that); or more runs than it can name have gone without "
+            "a progress update they needed for that long. False: the controller's cycle record is recent and "
+            "it can name every run it has not kept current. It does not mean that cycle stored every changed "
+            "snapshot: a failed write is retried, and a run is listed in stale_runs only once its failure is "
+            "older than stale_after_seconds and spans more than one cycle."
+        )
+    )
+    stale_runs: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Runs in this workspace, by run_id, that were open in the cycle that finished at cycle_finished_at "
+            "and whose stored progress the controller has failed to bring up to date for longer than "
+            "stale_after_seconds: a snapshot it could not count or store, or had no time left to store, in that "
+            "cycle and the ones before it, counted from the start of the first of them. Their counts may be "
+            "behind their tasks. A run leaves "
+            "the list with the next finished cycle that stored its snapshot or found it ended. Empty when there "
+            "are none. A run with no stored progress is never listed: its progress is unavailable, not stale."
+        ),
+    )
+
+
+def _as_utc(value: datetime) -> datetime:
+    """The Entity Store may hand a timestamp back without a timezone; it is UTC."""
+    return value if value.utcoffset() is not None else value.replace(tzinfo=timezone.utc)
+
+
+def _older_than(since: datetime | None, seconds: float, now: datetime) -> bool:
+    """Whether ``since`` is set and more than ``seconds`` before ``now``."""
+    return since is not None and (now - _as_utc(since)).total_seconds() > seconds
+
+
+def to_controller_status(
+    record: TasksetRunControllerEntity | None, *, workspace: str, now: datetime
+) -> TasksetRunControllerStatus:
+    """Project the controller's cycle record for one workspace, judged at ``now``; a platform with no record is stale.
+
+    The record names runs of every workspace; only those of ``workspace`` are returned.
+    """
+    if record is None:
+        return TasksetRunControllerStatus(as_of=now, stale=True)
+    started, finished = _as_utc(record.cycle_started_at), _as_utc(record.cycle_finished_at)
+    stale_after = STALE_AFTER_INTERVALS * record.interval_seconds
+
+    return TasksetRunControllerStatus(
+        cycle_started_at=started,
+        cycle_finished_at=finished,
+        interval_seconds=record.interval_seconds,
+        stale_after_seconds=stale_after,
+        as_of=now,
+        stale=_older_than(finished, stale_after, now) or _older_than(record.more_behind_since, stale_after, now),
+        # Behind since before this cycle began: a recorded cycle before this one left it behind too. A run this
+        # cycle alone left behind is retried by the next, however long this one took.
+        stale_runs=sorted(
+            name
+            for name, since in record.behind.get(workspace, {}).items()
+            if _older_than(since, stale_after, now) and _as_utc(since) < started
+        ),
+    )
 
 
 class TasksetRunTask(BaseModel):
@@ -430,11 +550,13 @@ class TasksetRunDryRunResponse(BaseModel):
     )
 
 
-def to_status(run: TasksetRunEntity) -> TasksetRunStatus:
+def to_status(run: TasksetRunEntity, *, progress: bool = False) -> TasksetRunStatus:
     """Project stored domain fields into the public run status.
 
     Args:
         run: Stored run, including Entity Store creator metadata when available.
+        progress: Include the run's stored progress snapshot. Only a GET of the run and a run list that asks
+            for progress do; every other response leaves it out.
 
     Returns:
         Public status with name mapped to run_id and persistence details excluded.
@@ -442,8 +564,8 @@ def to_status(run: TasksetRunEntity) -> TasksetRunStatus:
     Raises:
         ValidationError: A domain field has no corresponding public status field or its value is invalid.
     """
-    # The run's stored progress snapshot is not served yet: readers still count the run's members themselves.
-    data = run.model_dump(exclude=run.__base_fields__ | _INTERNAL_FIELDS | {"progress"}, exclude_computed_fields=True)
+    hidden = _INTERNAL_FIELDS if progress else _INTERNAL_FIELDS | {"progress"}
+    data = run.model_dump(exclude=run.__base_fields__ | hidden, exclude_computed_fields=True)
     return TasksetRunStatus.model_validate(
         {**data, "run_id": run.name, "workspace": run.workspace, "created_by": run.created_by}
     )

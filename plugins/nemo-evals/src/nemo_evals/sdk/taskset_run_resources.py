@@ -21,6 +21,7 @@ from uuid import uuid4
 import httpx
 from nemo_evals.api.schemas import AgentEvalResult, Taskset
 from nemo_evals.api.taskset_run_schemas import (
+    TasksetRunControllerStatus,
     TasksetRunInput,
     TasksetRunStatus,
     TasksetRunSubmitResponse,
@@ -206,7 +207,12 @@ class EvaluatorTasksetRunsResource:
             raise TasksetRunSubmitError(exc, key) from exc
 
     def retrieve(self, run_id: str, *, workspace: str | None = None) -> TasksetRunStatus:
-        """Get a run's status, with its progress."""
+        """Get a run's status, with the progress snapshot the run controller stored on it.
+
+        ``progress`` is None while the run has no snapshot: the controller hasn't stored a first one yet, or
+        the run ended without one. It is the controller's last write, not a count made by this request; see
+        ``controller``.
+        """
         request = endpoints.get_run(workspace=self._client.resolve_workspace(workspace), run_id=run_id)
         return self._client.send(request).data()
 
@@ -218,12 +224,27 @@ class EvaluatorTasksetRunsResource:
         mine: bool = False,
         page: int = 1,
         page_size: int = 100,
+        progress: bool = False,
     ) -> Page[TasksetRunStatus]:
-        """One newest-first page of a workspace's runs; ``active`` keeps accepted and running runs only."""
-        request = endpoints.list_runs(
-            workspace=self._client.resolve_workspace(workspace),
-            query_params={"active": active, "mine": mine, "page": page, "page_size": page_size},
-        )
+        """One newest-first page of a workspace's runs; ``active`` keeps accepted and running runs only.
+
+        ``progress`` adds each run's stored progress snapshot, as ``retrieve`` returns it.
+        """
+        query: endpoints.ListRunsQueryParams = {"active": active, "mine": mine, "page": page, "page_size": page_size}
+        if progress:  # left out otherwise, so a server from before the parameter still gets the query it knows
+            query["progress"] = True
+        request = endpoints.list_runs(workspace=self._client.resolve_workspace(workspace), query_params=query)
+        return self._client.send(request).data()
+
+    def controller(self, *, workspace: str | None = None) -> TasksetRunControllerStatus:
+        """Whether the run controller is keeping run progress current.
+
+        While ``stale`` is False, it finished a cycle within three intervals that listed every open run's
+        tasks. That confirms a recent cycle, not that every changed snapshot was stored in it: a failed write
+        is retried. ``stale_runs`` names the runs in this workspace whose progress it has failed to store for
+        longer than three intervals, in more than one cycle: their counts may be behind their tasks.
+        """
+        request = endpoints.get_run_controller(workspace=self._client.resolve_workspace(workspace))
         return self._client.send(request).data()
 
     def tasks(
@@ -354,7 +375,12 @@ class AsyncEvaluatorTasksetRunsResource:
             raise TasksetRunSubmitError(exc, key) from exc
 
     async def retrieve(self, run_id: str, *, workspace: str | None = None) -> TasksetRunStatus:
-        """Get a run's status, with its progress."""
+        """Get a run's status, with the progress snapshot the run controller stored on it.
+
+        ``progress`` is None while the run has no snapshot: the controller hasn't stored a first one yet, or
+        the run ended without one. It is the controller's last write, not a count made by this request; see
+        ``controller``.
+        """
         request = endpoints.get_run(workspace=self._client.resolve_workspace(workspace), run_id=run_id)
         return (await self._client.send(request)).data()
 
@@ -366,12 +392,27 @@ class AsyncEvaluatorTasksetRunsResource:
         mine: bool = False,
         page: int = 1,
         page_size: int = 100,
+        progress: bool = False,
     ) -> Page[TasksetRunStatus]:
-        """One newest-first page of a workspace's runs; ``active`` keeps accepted and running runs only."""
-        request = endpoints.list_runs(
-            workspace=self._client.resolve_workspace(workspace),
-            query_params={"active": active, "mine": mine, "page": page, "page_size": page_size},
-        )
+        """One newest-first page of a workspace's runs; ``active`` keeps accepted and running runs only.
+
+        ``progress`` adds each run's stored progress snapshot, as ``retrieve`` returns it.
+        """
+        query: endpoints.ListRunsQueryParams = {"active": active, "mine": mine, "page": page, "page_size": page_size}
+        if progress:  # left out otherwise, so a server from before the parameter still gets the query it knows
+            query["progress"] = True
+        request = endpoints.list_runs(workspace=self._client.resolve_workspace(workspace), query_params=query)
+        return (await self._client.send(request)).data()
+
+    async def controller(self, *, workspace: str | None = None) -> TasksetRunControllerStatus:
+        """Whether the run controller is keeping run progress current.
+
+        While ``stale`` is False, it finished a cycle within three intervals that listed every open run's
+        tasks. That confirms a recent cycle, not that every changed snapshot was stored in it: a failed write
+        is retried. ``stale_runs`` names the runs in this workspace whose progress it has failed to store for
+        longer than three intervals, in more than one cycle: their counts may be behind their tasks.
+        """
+        request = endpoints.get_run_controller(workspace=self._client.resolve_workspace(workspace))
         return (await self._client.send(request)).data()
 
     async def tasks(

@@ -19,7 +19,7 @@ server:
   replicaCount: 1
   image:
     repository: docker.io/opensandbox/server
-    tag: "v0.2.1"
+    tag: "release-1.1.1"
 
   env:
     - name: OPENSANDBOX_SERVER_API_KEY
@@ -71,7 +71,7 @@ configToml: |
 
   [runtime]
   type = "kubernetes"
-  execd_image = "docker.io/opensandbox/execd:v1.0.21"
+  execd_image = "docker.io/opensandbox/execd:release-1.1.1"
 
   [storage]
   allowed_host_paths = []
@@ -80,7 +80,6 @@ configToml: |
   [kubernetes]
   kubeconfig_path = ""
   namespace = "opensandbox-kata"
-  informer_enabled = true
   informer_resync_seconds = 300
   informer_watch_timeout_seconds = 60
   snapshot_create_timeout_seconds = 900
@@ -89,7 +88,7 @@ configToml: |
   batchsandbox_template_file = "/etc/opensandbox/batchsandbox-template-kata-qemu.yaml"
 
   [egress]
-  image = "docker.io/opensandbox/egress:v1.1.4"
+  image = "docker.io/opensandbox/egress:release-1.1.1"
   mode = "dns+nft"
   # QEMU can run privileged IPv6-disable init, but RFC Phase 1 prefers
   # disable_ipv6=false + dual-stack local/metadata denies.

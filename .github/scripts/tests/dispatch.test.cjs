@@ -24,7 +24,13 @@ function harness({ branch = "release/0.6", pages = [[]], act = "false" } = {}) {
       assert.equal(method, listTags);
       assert.deepEqual(parameters, { ...SOURCE, per_page: 100 });
       tagReads.push(parameters);
-      return pages.flat().map((name) => ({ name }));
+      return pages
+        .flat()
+        .map((tag) =>
+          typeof tag === "string"
+            ? { name: tag, commit: { sha: "b".repeat(40) } }
+            : tag,
+        );
     },
   };
   return {
@@ -79,6 +85,23 @@ for (const [pages, expected] of [
     ]);
   });
 }
+
+test("a rerun of a tagged SHA retains its own release, not the latest or next patch", async () => {
+  const tag = (name) => ({ name, commit: { sha: SHA } });
+  const { args, requests } = harness({
+    pages: [["0.6.4", tag("0.7.0"), tag("0.6.3-rc1")], [tag("0.6.2")]],
+  });
+  await dispatchCiConsumer(args);
+  assert.equal(requests[0].client_payload.release_version, "0.6.2");
+});
+
+test("multiple stable tags in the series on the same SHA are ambiguous", async () => {
+  const { args, requests } = harness({
+    pages: [["0.6.1", "0.6.2"].map((name) => ({ name, commit: { sha: SHA } }))],
+  });
+  await assert.rejects(dispatchCiConsumer(args), /Multiple stable/);
+  assert.deepEqual(requests, []);
+});
 
 for (const branch of ["main", "release/0.6"]) {
   test(`ACT validates and displays ${branch} without dispatching`, async () => {

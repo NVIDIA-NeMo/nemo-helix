@@ -30,6 +30,7 @@ The embedded PDP uses a WASM-compiled Rego policy engine built into the auth ser
 - Rego policy files are compiled into the `policy.wasm` artifact loaded by the auth service
 - Policy data (role bindings, workspace visibility, endpoint permissions) is served by the auth service
 - Data is refreshed on a configurable interval (default: 30 seconds)
+- When a workspace-scoped check is denied, the auth service reloads that workspace's role bindings from the database and evaluates once more, so a grant written by another auth replica takes effect before the next refresh. Reloads per workspace are limited by `deny_refresh_min_interval_seconds` (default: 1 second); set `deny_refresh_enabled: false` to turn this off
 
 ### Configuration
 

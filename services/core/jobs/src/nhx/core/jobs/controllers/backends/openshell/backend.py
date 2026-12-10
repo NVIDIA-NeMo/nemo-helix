@@ -33,7 +33,10 @@ from nemo_helix_plugin.auth import AuthContext as PluginAuthContext
 from nemo_helix_plugin.auth import platform_auth_enabled
 from nemo_helix_plugin.capabilities import CapabilityUnavailableError
 from nemo_helix_plugin.client_provider import get_async_nemo_client
-from nemo_helix_plugin.jobs.constants import OPENSHELL_JOB_TASK_IMAGE
+from nemo_helix_plugin.jobs.constants import (
+    NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
+    OPENSHELL_JOB_TASK_IMAGE,
+)
 from nemo_helix_plugin.jobs.execution_profiles import (
     OpenShellJobEgressConfig,
 )
@@ -113,7 +116,7 @@ logger = logging.getLogger(__name__)
 
 _OPENSHELL_INSTALL_HINT = (
     "The 'openshell' package is required for the OpenShell job backend. "
-    'Install it with: uv pip install "openshell>=0.1.6" "grpcio>=1.78.0" "protobuf>=6.31.1"'
+    'Install it with: uv pip install "openshell>=0.1.12" "grpcio>=1.78.0" "protobuf>=6.31.1"'
 )
 
 # OpenShell 0.1.0 broke the gateway API. An older gateway still accepts the connection but serves none
@@ -376,6 +379,8 @@ class OpenShellJobBackend(JobBackend[OpenShellExecutionProvider, PluginOpenShell
                     step.fileset,
                     loopback_address=loopback_address,
                 ),
+                # Prevent an image ENV from enabling the Kubernetes task I/O exporter here.
+                NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR: "",
                 NEMO_JOB_SECRETS_ENVVAR: self.get_secrets_environment_variable_for_injection(step),
             }
         )

@@ -98,7 +98,7 @@ def claimed_owner_kind(provider: str) -> OwnerKind:
 
 
 def owner_kind(owner: ProviderOwner) -> OwnerKind:
-    """Classify an owner sent by OpenShell 0.1.6 through 0.1.10 and validate internal owner shapes."""
+    """Classify an owner sent by OpenShell 0.1.6 through 0.1.12 and validate internal owner shapes."""
     kind = claimed_owner_kind(owner.provider)
     if kind == "provider":
         return kind

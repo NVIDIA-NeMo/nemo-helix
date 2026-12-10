@@ -3,8 +3,9 @@
 
 """Atomic run acceptance and reads over Entity Store and Files."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Protocol, Self, cast
 
 from nemo_evals._fileset_receipt import FilesetReceipt
@@ -13,6 +14,7 @@ from nemo_evals.taskset_runs.entities import (
     TERMINAL_RUN_PHASES,
     MemberPhase,
     ResultState,
+    TasksetRunControllerEntity,
     TasksetRunEntity,
     TasksetRunMemberEntity,
     TasksetRunPhase,
@@ -28,6 +30,7 @@ from nemo_evals.taskset_runs.specs import TasksetRunPlan
 from nemo_evals.taskset_runs.submission import resolve_deadlines
 from nemo_evals.taskset_runs.trials import TrialCounts, TrialPhase
 from nemo_helix_plugin.auth import AuthContext
+from nemo_helix_plugin.auth.workload_delegations import SYSTEM_WORKSPACE
 from nemo_helix_plugin.client.types import PLATFORM_DEFAULT_RETRY_POLICY, RetryPolicy
 from nemo_helix_plugin.entities import EntityBase, EntityClient, EntityClientProtocol, ListResponse
 from nemo_helix_plugin.entities.base import EntityUpdateClientProtocol
@@ -143,6 +146,35 @@ class RunRequestConflict(RuntimeError):
     def __init__(self, run_id: str) -> None:
         self.run_id = run_id
         super().__init__(f"run {run_id!r} already exists with a different request digest")
+
+
+CONTROLLER_RECORD = "evals-taskset-runs"
+"""Name of the run controller's one cycle record (``TasksetRunControllerEntity``), in the system workspace."""
+MAX_BEHIND_LISTED = 200
+"""Runs the cycle record names as behind. Past it the record only says since when the rest may have been, so its
+size stays bounded however many runs a wide failure leaves behind."""
+
+
+def _named_behind(
+    behind: Mapping[tuple[str, str], datetime],
+) -> tuple[dict[str, dict[str, datetime]], datetime | None]:
+    """``behind`` as the record keeps it: the longest behind named, and since when the earliest of the rest.
+
+    ``behind`` maps (workspace, run name) to when the controller first failed to bring that run's stored
+    snapshot up to date, as the controller itself observed it. Up to ``MAX_BEHIND_LISTED`` are named, by
+    workspace then run name. The time kept for the rest is theirs alone: it says some unnamed run has been
+    behind since then, and is never lent to a run named later.
+    """
+    since = sorted((_utc(when), workspace, name) for (workspace, name), when in behind.items())
+    named: dict[str, dict[str, datetime]] = {}
+    for when, workspace, name in since[:MAX_BEHIND_LISTED]:
+        named.setdefault(workspace, {})[name] = when
+    return named, since[MAX_BEHIND_LISTED][0] if len(since) > MAX_BEHIND_LISTED else None
+
+
+def _utc(value: datetime) -> datetime:
+    """The Entity Store may hand a timestamp back without a timezone; it is UTC."""
+    return value if value.utcoffset() is not None else value.replace(tzinfo=timezone.utc)
 
 
 CANCEL_WRITE_ATTEMPTS = 3
@@ -555,6 +587,67 @@ class TasksetRunStore:
         if run.phase in TERMINAL_RUN_PHASES or progress == run.progress:
             return run
         return await self._update_run(run.model_copy(update={"progress": progress}))
+
+    async def find_controller(self) -> TasksetRunControllerEntity | None:
+        """The run controller's cycle record; None until a controller has finished a cycle on this platform.
+
+        One read by name in the system workspace, so the store must act as the evals service.
+        """
+        client = cast(EntityClientProtocol[TasksetRunControllerEntity], self.entity_client)
+        try:
+            return await client.get(TasksetRunControllerEntity, name=CONTROLLER_RECORD, workspace=SYSTEM_WORKSPACE)
+        except NemoEntityNotFoundError:
+            return None
+
+    async def record_cycle(
+        self,
+        known: TasksetRunControllerEntity | None,
+        *,
+        started_at: datetime,
+        finished_at: datetime,
+        interval_seconds: float,
+        behind: Mapping[tuple[str, str], datetime] | None = None,
+        more_behind_since: datetime | None = None,
+    ) -> TasksetRunControllerEntity:
+        """Record that a controller cycle finished: one versioned write of the cycle record, whatever ran in it.
+
+        ``known`` is the record as this controller last wrote it; with None it is read first, and created when
+        the platform has none. ``behind`` is every open run whose stored snapshot the controller has not been
+        able to bring up to date, as (workspace, run name), with when that began; the record is rebuilt from
+        it, so a run that is current again drops out (``_named_behind``). ``more_behind_since`` is a time an earlier
+        record kept for runs it could not name: when this record leaves runs unnamed too, it keeps the earlier
+        of that and their own; when it names every run, the time is dropped. Returns the record at its new
+        version, to pass back next cycle.
+
+        Raises:
+            NemoEntityConflictError: Another controller wrote the record first (two overlap during a restart);
+                pass None next cycle to read it again.
+        """
+        known = known or await self.find_controller()
+        named, unnamed_since = _named_behind(behind or {})
+        if unnamed_since is not None and more_behind_since is not None:
+            unnamed_since = min(unnamed_since, _utc(more_behind_since))
+        more_behind_since = unnamed_since
+        if known is None:
+            record = TasksetRunControllerEntity(
+                name=CONTROLLER_RECORD,
+                workspace=SYSTEM_WORKSPACE,
+                cycle_started_at=started_at,
+                cycle_finished_at=finished_at,
+                interval_seconds=interval_seconds,
+                behind=named,
+                more_behind_since=more_behind_since,
+            )
+            return await cast(EntityClientProtocol[TasksetRunControllerEntity], self.entity_client).create(record)
+        fields = {
+            "cycle_started_at": started_at,
+            "cycle_finished_at": finished_at,
+            "interval_seconds": interval_seconds,
+            "behind": named,
+            "more_behind_since": more_behind_since,
+        }
+        client = cast(EntityUpdateClientProtocol[TasksetRunControllerEntity], self.entity_client)
+        return await client.update(known.model_copy(update=fields))
 
     async def start(
         self, run: TasksetRunEntity, *, now: datetime, progress: TasksetRunProgress | None = None

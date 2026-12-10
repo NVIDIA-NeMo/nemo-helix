@@ -199,6 +199,27 @@ class PackageAgentSpec(PackageAgentInput):
                 )
         return self
 
+    @model_validator(mode="after")
+    def _base_image_stays_in_the_workspace_namespace(self) -> PackageAgentSpec:
+        if not self.base_image_url or not self.workspace:
+            return self
+        segments = self.base_image_url.split("/")
+        i = 0
+        while i < len(segments):
+            if segments[i] != TAG_NAMESPACE:
+                i += 1
+                continue
+            if i + 2 >= len(segments) or segments[i + 1] != self.workspace:
+                raise ValueError(
+                    f"Base image '{self.base_image_url}' is under another workspace's '{TAG_NAMESPACE}/' "
+                    f"namespace. Use an image under '{TAG_NAMESPACE}/{self.workspace}/' or one outside "
+                    f"'{TAG_NAMESPACE}/'."
+                )
+            if i + 3 == len(segments):
+                break
+            i += 2
+        return self
+
 
 class PackageAgentJob(NemoJob):
     """Build a container image for a platform-resident agent."""
@@ -400,6 +421,7 @@ class PackageAgentJob(NemoJob):
                 agent_version=cfg.agent_version,
                 agent_author=cfg.agent_author,
                 tag_namespace=f"{TAG_NAMESPACE}/{cfg.workspace}",
+                cache_scope=cfg.workspace,
                 skip_validation=cfg.skip_validation,
                 on_progress=logger.info,
             )

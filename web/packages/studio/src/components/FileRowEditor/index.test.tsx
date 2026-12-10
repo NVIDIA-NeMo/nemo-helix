@@ -169,7 +169,9 @@ describe('FileRowEditor', () => {
       />
     );
 
-    expect(screen.getByRole('button', { name: 'Save File' })).toBeDisabled();
+    const save = screen.getByRole('button', { name: 'Save File' });
+    expect(save).toHaveAttribute('aria-disabled', 'true');
+    expect(save).toHaveAccessibleDescription('File too large');
   });
 
   it('filters rows by the search query', async () => {

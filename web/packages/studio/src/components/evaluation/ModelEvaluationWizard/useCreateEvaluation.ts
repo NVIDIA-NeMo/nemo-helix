@@ -1,13 +1,20 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { getErrorMessage, isConflictError } from '@nemo/common/src/api/common/utils';
+import {
+  getErrorMessage,
+  isConflictError,
+  isNotFoundError,
+} from '@nemo/common/src/api/common/utils';
 import { useModelEntity } from '@nemo/common/src/api/models/useModelEntity';
+import { parseFilesetLocation } from '@nemo/common/src/components/DatasetFileSelect/parseFilesetLocation';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { logger } from '@nemo/common/src/utils/logger';
 import { toInferenceModelName } from '@nemo/common/src/utils/models';
 import { useEvalsCreateEvaluateJob } from '@nemo/sdk/generated/evals/evals-plugin-jobs-routes';
 import type { EvaluateJobRequest, MetricInline } from '@nemo/sdk/generated/evals/schema';
+import { deleteEvaluation } from '@nemo/sdk/generated/platform/evaluations';
+import { getExperiment } from '@nemo/sdk/generated/platform/experiments';
 import { getGatewayProxyGetQueryKey } from '@nemo/sdk/generated/platform/inference-gateway';
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
 import { createEvalConfigFileset } from '@studio/api/evaluation/eval-config-fileset';
@@ -17,7 +24,10 @@ import {
   type EvaluationFormValues,
   NEW_CONFIG,
 } from '@studio/components/evaluation/EvalWizard/types';
-import { evalConfigFilename } from '@studio/components/evaluation/experimentEvalConfig';
+import {
+  createRunEvaluation,
+  evalConfigFilename,
+} from '@studio/components/evaluation/experimentEvalConfig';
 import {
   buildEvalJobName,
   MODEL_EVAL_CONFIG_DESCRIPTION,
@@ -28,7 +38,34 @@ import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { getEvaluationResultDetailsRoute } from '@studio/routes/utils';
 import { parseEvaluationModelValue } from '@studio/util/evaluations';
 import { toWorkspaceModelRef } from '@studio/util/models';
+import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
+
+/** The dataset's name for the Intake Evaluation: its fileset, qualified by workspace only when that
+ *  is not the current one, the same label the agent evaluation form records. A dataset that is not
+ *  a fileset reference falls back to the configuration's own name, which is stable per config. */
+export const evaluationDatasetName = (
+  dataset: string | null,
+  workspace: string,
+  fallback: string
+): string => {
+  const location = dataset ? parseFilesetLocation(dataset, workspace) : null;
+  if (!location) {
+    return fallback;
+  }
+  return location.workspace === workspace
+    ? location.name
+    : `${location.workspace}/${location.name}`;
+};
+
+/** Whether the server answered the request with a client error (4xx), which means it refused it and
+ *  created nothing. A transport failure has no response and a 5xx may follow a partial success, so
+ *  neither proves that. A 409 does not either: the job's name is unique to this submit, so a conflict
+ *  on it means the job already exists (for example a retry after a lost response, further along). */
+const wasRejectedByServer = (error: unknown): boolean => {
+  const status = (error as { response?: { status?: number } } | null)?.response?.status ?? 0;
+  return status >= 400 && status < 500 && status !== 409;
+};
 
 /**
  * @param selectedModel The current `model` form value, watched by the caller. An
@@ -41,6 +78,8 @@ export function useCreateEvaluation(selectedModel: string = '') {
   const navigate = useNavigate();
   const toast = useToast();
   const { mutateAsync: createEvaluateJob, isPending } = useEvalsCreateEvaluateJob();
+  const [submitting, setSubmitting] = useState(false);
+  const inFlight = useRef(false);
 
   const { modelUrn, adapterName } = parseEvaluationModelValue(selectedModel);
   const parentModel = useModelEntity(modelUrn, { enabled: Boolean(adapterName) });
@@ -97,6 +136,46 @@ export function useCreateEvaluation(selectedModel: string = '') {
     };
   };
 
+  /** Creates the Intake Evaluation this run publishes under, in the experiment the user chose, and
+   *  returns its name. Failures are re-raised as plain errors naming the experiment: this runs
+   *  inside the submit's `try`, where any 409 is read as "that configuration name is taken", and an
+   *  Evaluation conflict is not that. */
+  const createRunEvaluationIn = async (
+    experimentName: string,
+    fileset: string,
+    dataset: string | null,
+    claim: (name: string | undefined) => void
+  ): Promise<string> => {
+    try {
+      const experiment = await getExperiment(workspace, experimentName);
+      // Chosen here rather than inside `createRunEvaluation`, and handed to `claim` before the
+      // request goes out: Intake can store the Evaluation and still fail the response, and the
+      // caller can only remove an Evaluation whose name it already knows.
+      const name = buildEvalJobName(experiment.name);
+      claim(name);
+      try {
+        return await createRunEvaluation(workspace, {
+          experimentIds: [experiment.id],
+          name,
+          nameStem: experiment.name,
+          filesetName: fileset,
+          datasetName: evaluationDatasetName(dataset, workspace, fileset),
+        });
+      } catch (createError) {
+        // A conflict means an Evaluation of that name already existed, so it is not ours to remove.
+        if (isConflictError(createError)) {
+          claim(undefined);
+        }
+        throw createError;
+      }
+    } catch (error) {
+      throw new Error(
+        `Could not add the run to experiment "${experimentName}": ${getErrorMessage(error as Error, 'request failed')}`,
+        { cause: error }
+      );
+    }
+  };
+
   const createEvaluation = async (
     values: EvaluationFormValues,
     bindings: DatasetBindings,
@@ -117,7 +196,31 @@ export function useCreateEvaluation(selectedModel: string = '') {
       return;
     }
 
+    // One submit at a time. The job mutation's own pending flag only starts once the job request
+    // goes out, after the Evaluation and configuration have been written, so a second click before
+    // that would create a second Evaluation (or run).
+    if (inFlight.current) {
+      return;
+    }
+    inFlight.current = true;
+    setSubmitting(true);
+
+    // Set once the run's Evaluation exists, so a failure after that point can remove it.
+    let evaluationName: string | undefined;
+    // Set just before the job request goes out: from then on the server may have created the job
+    // even though this call fails, and that job publishes into the Evaluation.
+    let jobRequested = false;
     try {
+      // First, before anything is persisted: an experiment that has gone missing then fails here,
+      // and the user can clear it and retry without the configuration already being saved (a retry
+      // would otherwise hit a 409 on the fileset). Any later failure removes the Evaluation again.
+      // The experiment is optional: with none chosen the run publishes nowhere, as it always has.
+      if (values.experiment) {
+        await createRunEvaluationIn(values.experiment, fileset, values.dataset, (name) => {
+          evaluationName = name;
+        });
+      }
+
       if (!reusing) {
         // Persist first: a config that cannot be stored is not worth running, and
         // this way a failed upload leaves no orphan job behind.
@@ -160,9 +263,12 @@ export function useCreateEvaluation(selectedModel: string = '') {
           target,
           prompt_template: spec.prompt_template,
           ...(spec.field_mapping ? { field_mapping: spec.field_mapping } : {}),
+          // A model target needs no agent name: it publishes under its model name alone.
+          ...(evaluationName ? { publication: { intake: { evaluation_id: evaluationName } } } : {}),
         },
       };
 
+      jobRequested = true;
       const job = await createEvaluateJob({ workspace, data: request });
       toast.success('Evaluation job created');
       navigate(getEvaluationResultDetailsRoute(workspace, job.name), {
@@ -170,6 +276,22 @@ export function useCreateEvaluation(selectedModel: string = '') {
         replace: true,
       });
     } catch (error) {
+      // The run never started, so an Evaluation made for it would sit in the experiment forever.
+      // But once the job was requested, only a clean HTTP rejection proves there is no job: after a
+      // lost response or a 5xx the job may exist, and deleting its Evaluation would fail it at
+      // publication. Then the Evaluation stays; an empty one is the lesser harm.
+      const jobMayExist = jobRequested && !wasRejectedByServer(error);
+      if (evaluationName && !jobMayExist) {
+        await deleteEvaluation(workspace, evaluationName).catch((cleanupError: unknown) => {
+          // Not found: the create request failed before Intake stored anything, so there is nothing to remove.
+          if (!isNotFoundError(cleanupError)) {
+            logger.warn(
+              `ModelEvaluationWizard: could not remove evaluation "${evaluationName}"`,
+              cleanupError
+            );
+          }
+        });
+      }
       if (!reusing && isConflictError(error)) {
         onNameConflict?.(fileset);
         return;
@@ -177,8 +299,11 @@ export function useCreateEvaluation(selectedModel: string = '') {
       const message = getErrorMessage(error as Error, 'Failed to create evaluation');
       logger.error(`ModelEvaluationWizard: ${message}`);
       toast.error(message);
+    } finally {
+      inFlight.current = false;
+      setSubmitting(false);
     }
   };
 
-  return { createEvaluation, isPending };
+  return { createEvaluation, isPending: isPending || submitting };
 }

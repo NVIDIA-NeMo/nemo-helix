@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -21,13 +22,16 @@ import sandboxed_gym.host.opensandbox as gym_host_opensandbox
 from nemo_evals.api.schemas import AgentRef
 from nemo_evals.config import EvaluatorConfig
 from nemo_evals.filesets import FilesetRef
+from nemo_evals.jobs.agent_compiler import _staged_fileset
 from nemo_evals.jobs.agent_spec import (
+    AgentEvalSpec,
     GymAgentSource,
     GymRunnerTarget,
     RegisteredAgentSource,
 )
 from nemo_evals.jobs.gym_sandbox import (
     ENVIRONMENT_COMPONENT_SELECTION_CONFIG_KEY,
+    SANDBOX_BACKEND_PROVIDER,
     CollectionTimeoutError,
     SandboxPlan,
     SandboxUnavailableError,
@@ -49,6 +53,7 @@ from nemo_helix_plugin.jobs.execution_profiles import (
     KubernetesJobStorageConfig,
 )
 from nhx_sandbox import harbor_opensandbox_services as opensandbox_services
+from sandboxed_gym.runtime.gym_host_runtime import ENVIRONMENT_PACKAGE_REQUIRED_ENV_KEY
 
 
 def target(**overrides: Any) -> GymRunnerTarget:
@@ -561,6 +566,261 @@ def test_fileset_backed_docker_requires_the_trusted_persistent_storage_path() ->
             job_id="job-9",
             sandbox_id="job-9",
         )
+
+
+# --------------------------------------------------------------------------------------------
+# sandbox-backend host provider
+# --------------------------------------------------------------------------------------------
+
+
+def backend_plan(**overrides: Any) -> SandboxPlan:
+    """The plan a deployment running Gym hosts on a registered sandbox backend resolves to."""
+    fields: dict[str, Any] = {
+        "sandbox_host_provider": "sandbox-backend",
+        "sandbox_host_provider_options": {"backend": "managed", "platform_egress": True},
+        "sandbox_job_storage_pvc_claim": None,
+        "sandbox_job_mount_root": "/workspace/job",
+    }
+    fields.update(overrides)
+    return capable_plan(**fields)
+
+
+def test_a_sandbox_backend_host_needs_no_job_storage_pvc() -> None:
+    """It copies the job's files in from the job's own storage, so there is no claim to configure."""
+    plan = backend_plan()
+
+    assert plan.host_provider == "sandbox-backend"
+    assert plan.job_storage_pvc_claim is None
+
+
+def test_a_sandbox_backend_host_skips_the_pvc_identity_check() -> None:
+    profile = KubernetesJobExecutionProfile(
+        config=KubernetesJobExecutionProfileConfig(storage=KubernetesJobStorageConfig(pvc_name="jobs-pvc"))
+    )
+    require_fileset_sandbox_storage_identity(
+        target(environment=FilesetRef(root="default/custom-gym")),
+        capable_config(sandbox_host_provider="sandbox-backend", sandbox_job_storage_pvc_claim="other-pvc"),
+        execution_profile=profile,
+    )
+
+
+def test_a_sandbox_backend_host_is_refused_where_the_provider_isnt_installed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Helix wheel can install a nemo-sandboxed-gym release from before the provider; refuse at submission."""
+    from nemo_evals.jobs import gym_sandbox
+
+    config = capable_config(
+        sandbox_host_provider="sandbox-backend",
+        sandbox_host_provider_options={"backend": "managed", "platform_egress": True},
+        sandbox_job_storage_pvc_claim=None,
+    )
+    gym_sandbox.require_sandbox_available(config)
+
+    monkeypatch.setattr(gym_sandbox, "_sandbox_backend_provider_installed", lambda: False)
+    with pytest.raises(SandboxUnavailableError, match="upgrade nemo-sandboxed-gym"):
+        gym_sandbox.require_sandbox_available(config)
+
+
+def sandbox_backend_host(
+    plan: SandboxPlan, gym_target: GymRunnerTarget, persistent_storage_path: Path | None
+) -> tuple[Any, Any]:
+    """The real provider and host spec a job's serve config produces, as the orchestrator builds them."""
+    from sandboxed_gym import SandboxedGymServeConfig
+    from sandboxed_gym.config import BrokerEndpoint
+    from sandboxed_gym.host.provider import get_host_provider
+    from sandboxed_gym.orchestrator import build_gym_host_spec
+
+    payload = serve_config(
+        gym_target, plan, job_id="job-9", sandbox_id="uid-9", persistent_storage_path=persistent_storage_path
+    )
+    serve = SandboxedGymServeConfig.model_validate(payload)
+    broker = BrokerEndpoint(url="http://10.0.0.5:51234", host="10.0.0.5", port=51234, token="tok")
+    provider = get_host_provider(serve.host_provider, serve.sandbox.host_provider_options)
+    return provider, build_gym_host_spec(serve, broker)
+
+
+async def test_a_sandbox_backend_host_copies_the_staged_environment_from_the_jobs_storage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End to end into the provider: it reads the tree the stage step wrote, and may write where it copies it."""
+    import sandboxed_gym.host.sandbox_backend as sandbox_backend
+    from nhx_sandbox.core.backend import PlatformEgress
+
+    persistent = stage_manifest(tmp_path / "default" / "job-9" / "1" / "job-storage", NATIVE_V1_MANIFEST)
+    copied: list[tuple[Path, str]] = []
+
+    async def upload_dir(backend: Any, ref: Any, source: Path, destination: str) -> None:
+        copied.append((source, destination))
+
+    monkeypatch.setattr(sandbox_backend, "upload_dir", upload_dir)
+    provider, spec = sandbox_backend_host(
+        backend_plan(), target(environment=FilesetRef(root="default/custom-gym")), persistent
+    )
+
+    await provider._copy_in(None, None, spec.environment_mount)
+
+    assert copied == [(persistent.resolve() / "environment", "/workspace/job/environment")]
+    sandbox_spec = provider._sandbox_spec(spec)
+    assert {"/workspace/job/environment", "/workspace/job/work"} <= set(sandbox_spec.writable_paths)
+    assert isinstance(sandbox_spec.egress, PlatformEgress)
+
+
+async def test_a_sandbox_backend_host_with_nothing_staged_copies_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No FileSet means no job storage to read: the host runs the environment its image bundles."""
+    import sandboxed_gym.host.sandbox_backend as sandbox_backend
+
+    async def upload_dir(*args: Any) -> None:
+        raise AssertionError("nothing should be copied")
+
+    monkeypatch.setattr(sandbox_backend, "upload_dir", upload_dir)
+    provider, spec = sandbox_backend_host(backend_plan(), target(), persistent_storage_path=None)
+    written: list[str] = []
+
+    class Backend:
+        async def write_file(self, ref: Any, path: str, data: bytes, **kwargs: Any) -> None:
+            written.append(path)
+
+    await provider._upload_inputs(Backend(), None, spec)
+
+    # Only the mailbox's helper program goes in.
+    assert [Path(path).name for path in written] == ["mailbox_guest.py"]
+    assert ENVIRONMENT_PACKAGE_REQUIRED_ENV_KEY not in spec.bootstrap_env
+
+
+def test_a_sandbox_backend_host_with_a_fileset_requires_the_jobs_persistent_storage_path() -> None:
+    with pytest.raises(SandboxUnavailableError, match="sandbox-backend.*persistent storage path"):
+        serve_config(
+            target(environment=FilesetRef(root="default/custom-gym")),
+            backend_plan(),
+            job_id="job-9",
+            sandbox_id="uid-9",
+        )
+
+
+def test_a_sandbox_backend_host_reads_the_directory_the_stage_step_wrote(tmp_path: Path) -> None:
+    """Not the deployment's PVC sub-path, which the stage step never uses."""
+    persistent = tmp_path / "job-storage"
+    persistent.mkdir()
+
+    payload = serve_config(
+        target(environment=FilesetRef(root="default/custom-gym")),
+        backend_plan(sandbox_environment_sub_path="shared-envs", sandbox_workspace_sub_path="scratch"),
+        job_id="job-9",
+        sandbox_id="uid-9",
+        persistent_storage_path=persistent,
+    )
+
+    assert (payload["sandbox"]["environment_sub_path"], payload["sandbox"]["workspace_sub_path"]) == (
+        "environment",
+        "workspace",
+    )
+
+
+def test_platform_egress_lifts_the_egress_allowlist_requirement() -> None:
+    """The service's own network rules apply, so an allowlist would have no effect."""
+    plan = backend_plan(sandbox_policy_base_urls=(), sandbox_egress_allow=())
+
+    assert plan.egress_allow == ()
+    with pytest.raises(SandboxUnavailableError, match="sandbox_policy_base_urls"):
+        backend_plan(
+            sandbox_host_provider_options={"backend": "managed"}, sandbox_policy_base_urls=(), sandbox_egress_allow=()
+        )
+
+
+def test_a_sandbox_backend_wheels_v1_host_runs_offline_until_an_egress_entry_is_added(tmp_path: Path) -> None:
+    persistent = stage_manifest(tmp_path, WHEELS_V1_MANIFEST)
+
+    def offline(plan: SandboxPlan) -> bool:
+        return serve_config(
+            target(environment=FilesetRef(root="default/custom-gym")),
+            plan,
+            job_id="job-9",
+            sandbox_id="uid-9",
+            persistent_storage_path=persistent,
+        )["environment_offline"]
+
+    assert offline(backend_plan(sandbox_egress_allow=())) is True
+    assert offline(backend_plan(sandbox_egress_allow=("pypi.org:443",))) is False
+
+
+@pytest.mark.parametrize("plan", [backend_plan, capable_plan], ids=["sandbox-backend", "opensandbox"])
+def test_the_job_mount_root_places_every_job_directory_in_the_sandbox(
+    tmp_path: Path, plan: Callable[..., SandboxPlan]
+) -> None:
+    spec = built_host_spec(
+        plan(sandbox_job_mount_root="/workspace/job"),
+        target(environment=FilesetRef(root="default/custom-gym")),
+        persistent_storage_path=tmp_path / "job-storage",
+    )
+
+    assert spec.environment_mount.mount_path == "/workspace/job/environment"
+    assert spec.workspace_mount.mount_path == "/workspace/job/work"
+    assert spec.bootstrap_env["NHX_ENVIRONMENT_PATH"] == "/workspace/job/environment"
+    assert spec.bootstrap_env["NHX_WORK_PATH"] == "/workspace/job/work"
+
+
+def test_the_default_job_mount_root_keeps_the_existing_paths() -> None:
+    payload = serve_config(target(), capable_plan(), job_id="job-9", sandbox_id="job-9")
+
+    sandbox = payload["sandbox"]
+    assert (sandbox["env_mount_path"], sandbox["dataset_mount_path"], sandbox["work_mount_path"]) == (
+        "/job/environment",
+        "/job/dataset",
+        "/job/work",
+    )
+
+
+@pytest.mark.parametrize("root", ["workspace/job", "/", "/job/../.."])
+def test_a_job_mount_root_that_is_relative_or_the_filesystem_root_is_a_config_error(root: str) -> None:
+    with pytest.raises(ValueError, match="sandbox_job_mount_root"):
+        EvaluatorConfig(sandbox_job_mount_root=root)
+
+
+@pytest.mark.parametrize("root", ["/workspace/job/", "/workspace//job", "/workspace/x/../job"])
+def test_a_job_mount_root_is_stored_in_one_spelling(root: str) -> None:
+    assert EvaluatorConfig(sandbox_job_mount_root=root).sandbox_job_mount_root == "/workspace/job"
+    assert EvaluatorConfig(sandbox_job_mount_root="/job/").sandbox_job_mount_root == "/job"
+
+
+def test_the_provider_names_are_the_ones_sandboxed_gym_registers() -> None:
+    from sandboxed_gym.host.sandbox_backend import PROVIDER_NAME
+
+    assert SANDBOX_BACKEND_PROVIDER == PROVIDER_NAME
+
+
+def test_a_registered_agents_package_names_the_moved_environment() -> None:
+    """The package writes the host path of the agent's files into its own config, so it must follow the root."""
+    gym_target = _registered_target(resolved_config={"harness": {"adapter_id": "nvidia.fabric.langchain.deepagents"}})
+    spec = AgentEvalSpec.model_validate(
+        {
+            "tasks": [{"id": "t", "spec": {"kind": "evaluator", "intent": "x", "inputs": {}, "metrics": []}}],
+            "target": gym_target.model_dump(mode="json"),
+        }
+    )
+
+    def stage_config(plan: SandboxPlan) -> dict[str, Any]:
+        staged = _staged_fileset(spec, sandbox_plan=plan)
+        assert staged is not None
+        return staged.model_dump(mode="json", exclude_none=True)["gym_registered_agent"]
+
+    assert stage_config(backend_plan())["environment_mount_path"] == "/workspace/job/environment"
+    # Left out at the default, so a stage worker from before the setting still accepts the spec.
+    assert "environment_mount_path" not in stage_config(capable_plan())
+
+
+def test_a_plan_with_a_job_mount_root_round_trips() -> None:
+    plan = backend_plan()
+
+    assert SandboxPlan.model_validate_json(plan.serialized()) == plan
+
+
+def test_a_sandbox_backend_host_refuses_an_agent_bundle() -> None:
+    """Only the OpenSandbox server can deliver a bundle so far."""
+    bundle = {"image": "nvcr.io/x/codex:1", "installer": "/install", "entrypoint": "bin/codex"}
+
+    with pytest.raises(SandboxUnavailableError, match="agent_bundle"):
+        backend_plan(sandbox_host_provider_options={"backend": "managed", "agent_bundle": bundle})
 
 
 def stage_manifest(persistent: Path, manifest: str) -> Path:
@@ -1343,6 +1603,7 @@ def test_a_plan_without_container_storage_settings_serializes_as_before() -> Non
     serialized = capable_plan().serialized()
 
     assert "container_storage" not in serialized
+    assert "job_mount_root" not in serialized
     assert SandboxPlan.model_validate_json(serialized) == capable_plan()
 
 

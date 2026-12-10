@@ -1458,6 +1458,14 @@ def test_provider_refresh_claim_after_failure(
             record.public_metadata["provider_refresh_claim_until"] = int(time.time()) - 1
             retry = client.request(method, path, **args)
             assert retry.status_code == 401, retry.text
+            if flow == "browser":
+                assert retry.json() == {
+                    "detail": "Sign-in refresh outcome is unknown; sign in again",
+                    "code": "session_refresh_outcome_unknown",
+                }
+                assert retry.headers["Cache-Control"] == "no-store"
+            else:
+                assert retry.json() == {"detail": "Sign-in refresh outcome is unknown; sign in again"}
             assert provider.call_count == 2
         else:
             assert record.status == "ACTIVE"

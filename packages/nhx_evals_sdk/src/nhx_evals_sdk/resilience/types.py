@@ -68,6 +68,9 @@ class EndpointState:
     queued: int = 0
     inflight: int = 0
     max_inflight_seen: int = 0
+    # Operations between entering and leaving ``run_with_resilience`` (queued, in flight, or waiting
+    # to retry). Eviction skips endpoints with any, since they still hold this state's limiter.
+    active_operations: int = 0
     saw_failure: bool = False
     counters: OperationCounters = field(default_factory=OperationCounters)
 

@@ -199,6 +199,23 @@ WHEEL_LATEST = "LATEST"
 #: ``WORKDIR`` of every rendered agent image.
 _IMAGE_WORKDIR = "/workspace"
 
+UV_CACHE_ID = "uv_cache"
+_CACHE_SCOPE = re.compile(r"[a-z0-9][a-z0-9._-]*")
+
+
+def uv_cache_id(scope: str | None = None) -> str:
+    """Return the uv cache mount id for *scope*, or the shared id when unscoped.
+
+    BuildKit cache mounts are daemon-global, so a build that runs untrusted
+    install code could otherwise poison every later build sharing the id.
+    """
+    if not scope:
+        return UV_CACHE_ID
+    if not _CACHE_SCOPE.fullmatch(scope):
+        raise ValueError(f"cache scope {scope!r} is not a Docker-safe path component")
+    return f"{UV_CACHE_ID}_{scope}"
+
+
 # Hermes v0.22.5 requires Relay 0.10 in its isolated environment.
 PINNED_HERMES_COMMIT = "bf0203a794a07aac3ff764972ab9087baa4e4f4e"
 
@@ -319,13 +336,13 @@ COPY ./ /workspace
 # ``uv sync`` is deliberately not used because it honors
 # ``[tool.uv.sources]`` path overrides pointing at sibling workspace
 # packages that typically do not exist inside the build context.
-RUN --mount=type=cache,id=uv_cache,target=/root/.cache/uv,sharing=locked \\
+RUN --mount=type=cache,id={{ cache_id }},target=/root/.cache/uv,sharing=locked \\
     uv venv --python ${PYTHON_VERSION} /workspace/.venv && \\
     . /workspace/.venv/bin/activate && \\
     uv pip install . && \\
     chmod -R a+rX /opt/uv /workspace/.venv
 {% else %}
-RUN --mount=type=cache,id=uv_cache,target=/root/.cache/uv,sharing=locked \\
+RUN --mount=type=cache,id={{ cache_id }},target=/root/.cache/uv,sharing=locked \\
     uv venv --python ${PYTHON_VERSION} /workspace/.venv && \\
     . /workspace/.venv/bin/activate && \\
     test -n "${NAT_VERSION}" || { echo "NAT_VERSION build-arg is required" >&2; exit 1; } && \\
@@ -420,14 +437,14 @@ COPY ./ /workspace
 {% if has_pyproject %}
 # Install the release-matched NeMo Agents runtime and the packaged project in
 # one resolution so incompatible project constraints fail during image build.
-RUN --mount=type=cache,id=uv_cache,target=/root/.cache/uv,sharing=locked \\
+RUN --mount=type=cache,id={{ cache_id }},target=/root/.cache/uv,sharing=locked \\
     uv venv --python ${PYTHON_VERSION} /workspace/.venv && \\
     . /workspace/.venv/bin/activate && \\
     uv pip install --no-sources --prerelease=allow {% if wheel_filename %}"/workspace/{{ wheel_filename }}[{{ platform_extra }}]"{% else %}"nemo-helix[{{ platform_extra }}]=={{ contract_version }}"{% endif %} . && \\
     chmod -R a+rX /opt/uv /workspace/.venv
 {% else %}
 # Install the release-matched NeMo Agents runtime and selected harness.
-RUN --mount=type=cache,id=uv_cache,target=/root/.cache/uv,sharing=locked \\
+RUN --mount=type=cache,id={{ cache_id }},target=/root/.cache/uv,sharing=locked \\
     uv venv --python ${PYTHON_VERSION} /workspace/.venv && \\
     . /workspace/.venv/bin/activate && \\
     uv pip install --no-sources --prerelease=allow {% if wheel_filename %}"/workspace/{{ wheel_filename }}[{{ platform_extra }}]"{% else %}"nemo-helix[{{ platform_extra }}]=={{ contract_version }}"{% endif %} && \\
@@ -437,7 +454,7 @@ RUN --mount=type=cache,id=uv_cache,target=/root/.cache/uv,sharing=locked \\
 # Hermes Agent cannot share the Platform environment. Install the pinned source
 # and matching Fabric adapter in Python 3.14, then let Fabric launch that adapter
 # through its isolated interpreter.
-RUN --mount=type=cache,id=uv_cache,target=/root/.cache/uv,sharing=locked \\
+RUN --mount=type=cache,id={{ cache_id }},target=/root/.cache/uv,sharing=locked \\
     uv venv --python 3.14 /opt/hermes-venv && \\
     git init --quiet /opt/hermes-agent && \\
     git -C /opt/hermes-agent remote add origin https://github.com/NousResearch/hermes-agent.git && \\
@@ -452,7 +469,7 @@ ENV ADAPTER_PYTHON=/opt/hermes-venv/bin/python
 # Pi is a Node adapter (Fabric spawns `node dist/cli.js`), so install Node + the npm
 # adapter + Pi SDK peers additively, and link the descriptor into the Fabric share/
 # tree for `preinstalled` discovery to resolve `nvidia.fabric.pi`.
-RUN --mount=type=cache,id=uv_cache,target=/root/.cache/uv,sharing=locked \\
+RUN --mount=type=cache,id={{ cache_id }},target=/root/.cache/uv,sharing=locked \\
     curl -fsSL https://deb.nodesource.com/setup_{{ pinned_node_major }}.x | bash - && \\
     apt-get install -y --no-install-recommends nodejs && \\
     rm -rf /var/lib/apt/lists/* && \\
@@ -562,6 +579,7 @@ class SharedRenderParams:
     uv_version: str = ""
     has_pyproject: bool = False
     config_file_path: str = "/workspace/config.yaml"
+    cache_id: str = UV_CACHE_ID
     allow_root: bool = False
     sandbox_runtime: str = ""
     sandbox_apt_packages: str = ""
@@ -703,11 +721,14 @@ def resolve_shared_render_params(
     agent_author: str | None = None,
     metadata: dict[str, str] | None = None,
     contract_version: str | None = None,
+    cache_scope: str | None = None,
 ) -> SharedRenderParams:
     """Resolve image, project, sandbox, and metadata fields shared by runtimes.
 
     *contract_version* overrides the installed nemo-helix version, so the
     sandbox image tag default follows the version the image pins.
+
+    *cache_scope* gives the build its own uv cache mount (see :func:`uv_cache_id`).
     """
     from nemo_agents_plugin.container.metadata import extract_agent_metadata
 
@@ -767,6 +788,7 @@ def resolve_shared_render_params(
         uv_version=resolve_value("uv_version", uv_version),
         has_pyproject=has_pyproject,
         config_file_path=config_file_path,
+        cache_id=uv_cache_id(cache_scope),
         allow_root=allow_root,
         sandbox_runtime=sandbox_runtime_name,
         sandbox_apt_packages=sandbox_apt_packages,
@@ -895,11 +917,14 @@ def render_fabric_dockerfile(
     metadata: dict[str, str] | None = None,
     wheel_filename: str = "",
     contract_version: str | None = None,
+    cache_scope: str | None = None,
 ) -> str:
     """Render a Dockerfile string for a Fabric-backed agent.
 
     *wheel_filename* names a wheel already copied into the build context; when
     set the image installs it instead of resolving ``contract_version``.
+
+    *cache_scope* gives the build its own uv cache mount (see :func:`uv_cache_id`).
     """
     shared = resolve_shared_render_params(
         agent_config,
@@ -916,6 +941,7 @@ def render_fabric_dockerfile(
         # With a wheel, the version the image installs comes from the wheel, not the
         # build host, so labels and the agent id describe what is actually inside.
         contract_version=contract_version,
+        cache_scope=cache_scope,
     )
 
     # A wheel is installed from the build context, so the version never has to

@@ -123,6 +123,12 @@ class TestBuildCSP:
         assert _directive(csp, "script-src") == "'self'"
         assert _directive(csp, "frame-src") == "'none'"
 
+    def test_media_allows_authenticated_blob_playback(self):
+        csp = build_csp()
+        assert _directive(csp, "media-src") == "'self' blob:"
+        assert _directive(csp, "object-src") == "'none'"
+        assert _directive(csp, "frame-ancestors") == "'none'"
+
     def test_connect_src_url_contributes_origin(self):
         csp = build_csp(connect_src_urls=("https://api.example.com",))
         assert _directive(csp, "connect-src") == "'self' https://api.example.com"

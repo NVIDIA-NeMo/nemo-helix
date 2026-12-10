@@ -99,7 +99,7 @@ const toOperation = <T extends readonly string[]>(
 export const specToFormValues = (
   spec: DatasetEvalSpec,
   workspace: string
-): Omit<EvaluationFormValues, 'configSource' | 'name' | 'model'> => {
+): Omit<EvaluationFormValues, 'configSource' | 'name' | 'model' | 'experiment'> => {
   const judge = findMetric(spec, 'llm-judge');
   const stringCheck = findMetric(spec, 'string-check');
   const numberCheck = findMetric(spec, 'number-check');

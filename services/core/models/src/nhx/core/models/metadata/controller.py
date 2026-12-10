@@ -56,10 +56,6 @@ def upstream_model_id(model: ModelEntity, provider: ModelProvider) -> str:
     return model.name
 
 
-def is_hand_set(metadata: ModelMetadata | None) -> bool:
-    return metadata is not None and not metadata.sources
-
-
 @dataclass(frozen=True)
 class LookupResult:
     metadata: ModelMetadata | None
@@ -124,8 +120,6 @@ class ModelMetadataController:
         if not model.model_providers:
             return False
         metadata = model.metadata
-        if is_hand_set(metadata):
-            return False
         refresh_interval = timedelta(seconds=self._config.refresh_interval_seconds)
         if (
             metadata is not None
@@ -154,9 +148,6 @@ class ModelMetadataController:
             return
         self._retry_after.pop(model_key, None)
         try:
-            current = (await self._models_client.get_model(workspace=model.workspace, name=model.name)).data()
-            if is_hand_set(current.metadata):
-                return
             await self._models_client.update_model(
                 workspace=model.workspace, name=model.name, body=UpdateModelEntityRequest(metadata=result.metadata)
             )

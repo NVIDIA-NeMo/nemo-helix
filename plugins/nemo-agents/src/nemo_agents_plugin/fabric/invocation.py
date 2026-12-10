@@ -90,6 +90,9 @@ def _local_environment_path(base_dir: Path, configured_path: str, *, field: str)
 async def invoke_agent_config_request_once(request: AgentConfigInvocationRequest) -> FabricRuntimeResult:
     """Translate a Platform agent config and run one input through Fabric once."""
     fabric_config = translate_agent_config(request.agent_config, proxy_origin=request.proxy_origin)
+    agent_timeout = fabric_config.runtime.timeout_seconds
+    if request.timeout_seconds is not None and (agent_timeout is None or request.timeout_seconds < agent_timeout):
+        fabric_config.runtime.timeout_seconds = request.timeout_seconds
     await asyncio.to_thread(ensure_local_workspace_dir, request.agent_config, request.base_dir)
     if request.agent_config.environment.provider == "local":
         artifacts_dir = _local_environment_path(

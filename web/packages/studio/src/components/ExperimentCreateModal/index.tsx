@@ -25,6 +25,7 @@ import { queryClient } from '@studio/api/queryClient';
 import {
   EXPERIMENT_SETTINGS_NAMES,
   experimentSettingsPayload,
+  type ExperimentTypeValue,
 } from '@studio/components/evaluation/experimentSettings';
 import { ExperimentSettingsFields } from '@studio/components/evaluation/ExperimentSettingsFields';
 import {
@@ -33,11 +34,15 @@ import {
   type ExperimentCreateFormFields,
 } from '@studio/components/ExperimentCreateModal/constants';
 import { AxiosError } from 'axios';
-import type { FC } from 'react';
+import { type FC, useMemo } from 'react';
 import { useController, useForm, type SubmitHandler } from 'react-hook-form';
 
 export interface ExperimentCreateModalProps extends Pick<FormModalProps, 'open' | 'onClose'> {
   workspace: string;
+  /** Type the modal opens with, for a caller that already knows what the experiment is for — the
+   *  model evaluation form creating a model experiment. Still changeable before saving. */
+  defaultType?: ExperimentTypeValue;
+  /** Called with the experiment once it exists, before the modal closes. */
   onCreated?: (experiment: ExperimentResponse) => void;
   collapseAdvanced?: boolean;
 }
@@ -46,9 +51,14 @@ export const ExperimentCreateModal: FC<ExperimentCreateModalProps> = ({
   open,
   onClose,
   workspace,
+  defaultType = '',
   onCreated,
   collapseAdvanced,
 }) => {
+  const defaults = useMemo(
+    () => ({ ...experimentCreateDefaults, type: defaultType }),
+    [defaultType]
+  );
   const {
     reset,
     handleSubmit,
@@ -58,7 +68,7 @@ export const ExperimentCreateModal: FC<ExperimentCreateModalProps> = ({
   } = useForm<ExperimentCreateFormFields>({
     resolver: zodResolver(experimentCreateSchema),
     mode: 'onTouched',
-    defaultValues: experimentCreateDefaults,
+    defaultValues: defaults,
   });
 
   const {
@@ -81,17 +91,17 @@ export const ExperimentCreateModal: FC<ExperimentCreateModalProps> = ({
   });
 
   const resetAndClose = () => {
-    reset(experimentCreateDefaults);
+    reset(defaults);
     onClose();
   };
 
   const onSubmit: SubmitHandler<ExperimentCreateFormFields> = async (data) => {
     try {
-      const experiment = await createExperiment({
+      const created = await createExperiment({
         workspace,
         data: { name: data.name, ...experimentSettingsPayload(data) },
       });
-      onCreated?.(experiment);
+      onCreated?.(created);
       resetAndClose();
     } catch (error) {
       const errorDetail =

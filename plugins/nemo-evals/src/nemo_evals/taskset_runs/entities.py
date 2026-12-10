@@ -232,6 +232,43 @@ class TasksetRunEntity(EntityBase):
         return self
 
 
+class TasksetRunControllerEntity(EntityBase):
+    """The run controller's last finished cycle: one record for the whole platform, written once a cycle.
+
+    A run's progress snapshot is rewritten only when a count changes, so it can't show whether the controller is
+    still watching the run. This record can: the controller finished a cycle at ``cycle_finished_at`` that
+    listed every open run's members and stored the snapshots that had changed, except for the runs it names in
+    ``behind``. A run whose snapshot write keeps failing can't be marked on the run, since that is the write
+    that fails, so it is named here. One write a cycle, whatever the number of runs.
+    """
+
+    __entity_type__: ClassVar[str] = "taskset_run_controller"
+
+    cycle_started_at: datetime = Field(description="When the controller's last finished cycle began.")
+    cycle_finished_at: datetime = Field(
+        description="When that cycle finished, after its progress snapshots were written."
+    )
+    interval_seconds: float = Field(
+        gt=0, description="The controller's own time between cycle starts; the API's configuration may differ."
+    )
+    behind: dict[str, dict[str, datetime]] = Field(
+        default_factory=dict,
+        description=(
+            "Open runs whose stored progress snapshot the controller has not been able to bring up to date, by "
+            "workspace then run name, each with the start of the first cycle that left it behind, recorded "
+            "or not. The longest behind first, up to a fixed number; empty when none is behind. A run with no "
+            "stored snapshot is never here: it reads as unavailable, not stale."
+        ),
+    )
+    more_behind_since: datetime | None = Field(
+        default=None,
+        description=(
+            "Set when more runs are behind than ``behind`` names: since when the earliest of the unnamed ones "
+            "has been. None when every run that is behind is named."
+        ),
+    )
+
+
 class TasksetRunMemberEntity(EntityBase):
     """Persist one task's progress beneath its run's inherited parent entity ID.
 

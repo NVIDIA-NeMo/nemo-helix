@@ -34,6 +34,11 @@ class StorageImpl(ABC):
     @abstractmethod
     async def list_files(self, path: str | None = None) -> list[FileInfo]: ...
 
+    async def iter_files(self, path: str | None = None) -> AsyncIterator[FileInfo]:
+        """Yield file metadata, allowing backends to stream large inventories."""
+        for file in await self.list_files(path):
+            yield file
+
     @abstractmethod
     async def download(self, path: str, byte_range: ByteRange | None) -> AsyncIterator[bytes]: ...
 
