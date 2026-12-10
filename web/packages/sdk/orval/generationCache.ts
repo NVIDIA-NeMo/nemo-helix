@@ -14,6 +14,13 @@ import path from 'path';
 
 export const SENTINEL = '.input-hash';
 
+export interface ServiceExpectation {
+  /** Hash of everything the service's output is generated from. */
+  readonly hash: string;
+  /** Files or directories, relative to the service's output directory, that generation always writes. */
+  readonly outputs: readonly string[];
+}
+
 export interface GenerationPlan {
   /** Service paths whose output is missing or was built from different inputs. */
   stale: string[];
@@ -29,13 +36,25 @@ const readSentinel = (dir: string): string | undefined => {
   return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim() : undefined;
 };
 
-const isFresh = (generatedDir: string, servicePath: string, hash: string): boolean => {
-  const dir = path.join(generatedDir, servicePath);
-  if (readSentinel(dir) !== hash) {
+/** A file, or a directory with at least one entry. */
+export const hasOutput = (target: string): boolean => {
+  if (!fs.existsSync(target)) {
     return false;
   }
-  const outputs = fs.readdirSync(dir).filter((name) => name !== SENTINEL);
-  return outputs.length > 0 && fs.existsSync(fetcherFile(generatedDir, servicePath));
+  return !fs.statSync(target).isDirectory() || fs.readdirSync(target).length > 0;
+};
+
+const isFresh = (
+  generatedDir: string,
+  servicePath: string,
+  expected: ServiceExpectation
+): boolean => {
+  const dir = path.join(generatedDir, servicePath);
+  return (
+    readSentinel(dir) === expected.hash &&
+    expected.outputs.every((output) => hasOutput(path.join(dir, output))) &&
+    fs.existsSync(fetcherFile(generatedDir, servicePath))
+  );
 };
 
 const listFiles = (dir: string): string[] =>
@@ -71,11 +90,11 @@ export const listGeneratorSources = (sdkDir: string): string[] => {
 /** Decide which services to regenerate, given each configured service path's expected hash. */
 export const planGeneration = (
   generatedDir: string,
-  expected: Record<string, string>,
+  expected: Record<string, ServiceExpectation>,
   force = false
 ): GenerationPlan => {
   const stale = Object.entries(expected)
-    .filter(([servicePath, hash]) => force || !isFresh(generatedDir, servicePath, hash))
+    .filter(([servicePath, service]) => force || !isFresh(generatedDir, servicePath, service))
     .map(([servicePath]) => servicePath);
 
   // Only directories with a sentinel are service output; capabilities, fetchers and

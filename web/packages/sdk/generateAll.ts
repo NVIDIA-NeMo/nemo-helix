@@ -20,20 +20,26 @@ import path from 'path';
 import { serviceConfigs } from './orval/constants';
 import {
   clearServiceOutput,
+  hasOutput,
   listGeneratorSources,
   markServiceFresh,
   planGeneration,
+  type ServiceExpectation,
 } from './orval/generationCache';
 
 const FORCE = process.argv.includes('--force');
 const GENERATED_DIR = path.join(__dirname, 'generated');
 const CAPABILITIES_REGISTRY = path.join(GENERATED_DIR, 'capabilities', 'registry.ts');
+const SCHEMA_EXTENSIONS_DIR = path.join(GENERATED_DIR, 'schema-extensions');
 const ORVAL_DIR = path.join(__dirname, 'orval');
 const MIN_SERVICE_PIPELINES = 4;
 const MAX_PROCESSES_ENV = 'WEB_SDK_GEN_MAX_PROCESSES';
 const MAX_PROCESSES_PATTERN = /^(\d+)(%)?$/;
 
 const services = Object.keys(serviceConfigs) as Array<keyof typeof serviceConfigs>;
+const USES_SCHEMA_EXTENSIONS = services.some(
+  (service) => (serviceConfigs[service].schemaExtensions?.length ?? 0) > 0
+);
 
 const availableParallelism = (): number =>
   typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
@@ -107,8 +113,11 @@ const computeSharedHash = (): string => {
   return hash.digest('hex');
 };
 
-/** Hash one service's inputs: the shared hash plus its spec. Keyed by output path. */
-const computeServiceHashes = (sharedHash: string): Record<string, string> =>
+/**
+ * Each service's expected state, keyed by output path: a hash of the shared hash plus its spec,
+ * and the outputs its generation always writes.
+ */
+const computeServiceExpectations = (sharedHash: string): Record<string, ServiceExpectation> =>
   Object.fromEntries(
     generationConfigs.map(({ service }) => {
       const config = serviceConfigs[service];
@@ -121,15 +130,23 @@ const computeServiceHashes = (sharedHash: string): Record<string, string> =>
       } else {
         hash.update(fs.readFileSync(path.resolve(ORVAL_DIR, config.url)));
       }
-      return [config.path, hash.digest('hex')];
+      const outputs = ['index.ts', 'schema', ...(config.zod ? ['zod'] : [])];
+      return [config.path, { hash: hash.digest('hex'), outputs }];
     })
   );
 
 const main = async () => {
-  const serviceHashes = computeServiceHashes(computeSharedHash());
-  const { stale, orphaned } = planGeneration(GENERATED_DIR, serviceHashes, FORCE);
+  const expectations = computeServiceExpectations(computeSharedHash());
+  const { stale, orphaned } = planGeneration(GENERATED_DIR, expectations, FORCE);
+  // Shared outputs: a service's own pipeline writes these, so a fresh service doesn't rebuild them.
+  const missingSchemaExtensions = () => USES_SCHEMA_EXTENSIONS && !hasOutput(SCHEMA_EXTENSIONS_DIR);
 
-  if (stale.length === 0 && orphaned.length === 0 && fs.existsSync(CAPABILITIES_REGISTRY)) {
+  if (
+    stale.length === 0 &&
+    orphaned.length === 0 &&
+    hasOutput(CAPABILITIES_REGISTRY) &&
+    !missingSchemaExtensions()
+  ) {
     console.log('✓ SDK is up to date (input hashes match). Skipping generation.');
     console.log('  Pass --force to regenerate anyway.');
     return;
@@ -193,10 +210,14 @@ const main = async () => {
 
       execSync(concurrentlyCommand, { stdio: 'inherit' });
     }
+    if (missingSchemaExtensions()) {
+      console.log('\n🧩 Generating schema extension modules...');
+      execSync('pnpm run gen:schema-extensions', { stdio: 'inherit' });
+    }
     console.log('\n🧰 Generating LLM capability registry...');
     execSync('pnpm run gen:capabilities', { stdio: 'inherit' });
     for (const servicePath of stale) {
-      markServiceFresh(GENERATED_DIR, servicePath, serviceHashes[servicePath]);
+      markServiceFresh(GENERATED_DIR, servicePath, expectations[servicePath].hash);
     }
     console.log('\n🎉 All type generation completed successfully!');
   } catch {

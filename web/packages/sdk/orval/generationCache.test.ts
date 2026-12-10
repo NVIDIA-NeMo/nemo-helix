@@ -9,17 +9,23 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import {
   clearServiceOutput,
+  hasOutput,
   listGeneratorSources,
   markServiceFresh,
   planGeneration,
   SENTINEL,
+  type ServiceExpectation,
 } from './generationCache';
 
 let generated: string;
 
+const OUTPUTS = ['index.ts', 'schema'];
+const expect1 = (hash: string): ServiceExpectation => ({ hash, outputs: OUTPUTS });
+
 const writeService = (servicePath: string, hash?: string) => {
-  fs.mkdirSync(path.join(generated, servicePath), { recursive: true });
-  fs.writeFileSync(path.join(generated, servicePath, 'api.ts'), 'export {};');
+  fs.mkdirSync(path.join(generated, servicePath, 'schema'), { recursive: true });
+  fs.writeFileSync(path.join(generated, servicePath, 'index.ts'), 'export {};');
+  fs.writeFileSync(path.join(generated, servicePath, 'schema', 'model.ts'), 'export {};');
   fs.mkdirSync(path.join(generated, 'fetchers'), { recursive: true });
   fs.writeFileSync(path.join(generated, 'fetchers', `${servicePath}.ts`), 'export {};');
   if (hash) {
@@ -39,7 +45,7 @@ describe('planGeneration', () => {
   it('regenerates every service when nothing was generated', () => {
     fs.rmSync(generated, { recursive: true });
 
-    expect(planGeneration(generated, { platform: 'a', agents: 'b' })).toEqual({
+    expect(planGeneration(generated, { platform: expect1('a'), agents: expect1('b') })).toEqual({
       stale: ['platform', 'agents'],
       orphaned: [],
     });
@@ -49,32 +55,50 @@ describe('planGeneration', () => {
     writeService('platform', 'a');
     writeService('agents', 'old');
 
-    expect(planGeneration(generated, { platform: 'a', agents: 'b' }).stale).toEqual(['agents']);
+    expect(
+      planGeneration(generated, { platform: expect1('a'), agents: expect1('b') }).stale
+    ).toEqual(['agents']);
   });
 
   it('regenerates a service built before per-service hashes existed', () => {
     writeService('platform');
 
-    expect(planGeneration(generated, { platform: 'a' }).stale).toEqual(['platform']);
+    expect(planGeneration(generated, { platform: expect1('a') }).stale).toEqual(['platform']);
   });
 
   it('regenerates a service whose output is gone but whose sentinel remains', () => {
     markServiceFresh(generated, 'platform', 'a');
 
-    expect(planGeneration(generated, { platform: 'a' }).stale).toEqual(['platform']);
+    expect(planGeneration(generated, { platform: expect1('a') }).stale).toEqual(['platform']);
   });
 
   it('regenerates a service whose fetcher is missing', () => {
     writeService('platform', 'a');
     fs.rmSync(path.join(generated, 'fetchers', 'platform.ts'));
 
-    expect(planGeneration(generated, { platform: 'a' }).stale).toEqual(['platform']);
+    expect(planGeneration(generated, { platform: expect1('a') }).stale).toEqual(['platform']);
+  });
+
+  it('regenerates a service missing one of its expected outputs', () => {
+    writeService('platform', 'a');
+    fs.rmSync(path.join(generated, 'platform', 'schema'), { recursive: true });
+
+    expect(planGeneration(generated, { platform: expect1('a') }).stale).toEqual(['platform']);
+  });
+
+  it('regenerates a service whose expected output directory is empty', () => {
+    writeService('platform', 'a');
+    fs.mkdirSync(path.join(generated, 'platform', 'zod'));
+
+    const expected = { platform: { hash: 'a', outputs: [...OUTPUTS, 'zod'] } };
+
+    expect(planGeneration(generated, expected).stale).toEqual(['platform']);
   });
 
   it('regenerates everything when forced', () => {
     writeService('platform', 'a');
 
-    expect(planGeneration(generated, { platform: 'a' }, true).stale).toEqual(['platform']);
+    expect(planGeneration(generated, { platform: expect1('a') }, true).stale).toEqual(['platform']);
   });
 
   it('reports service output that no configured service owns', () => {
@@ -82,7 +106,21 @@ describe('planGeneration', () => {
     writeService('retired', 'z');
     fs.mkdirSync(path.join(generated, 'capabilities'));
 
-    expect(planGeneration(generated, { platform: 'a' }).orphaned).toEqual(['retired']);
+    expect(planGeneration(generated, { platform: expect1('a') }).orphaned).toEqual(['retired']);
+  });
+});
+
+describe('hasOutput', () => {
+  it('is true for a file or a non-empty directory only', () => {
+    fs.writeFileSync(path.join(generated, 'file.ts'), '');
+    fs.mkdirSync(path.join(generated, 'empty'));
+    fs.mkdirSync(path.join(generated, 'full'));
+    fs.writeFileSync(path.join(generated, 'full', 'a.ts'), '');
+
+    expect(hasOutput(path.join(generated, 'file.ts'))).toBe(true);
+    expect(hasOutput(path.join(generated, 'full'))).toBe(true);
+    expect(hasOutput(path.join(generated, 'empty'))).toBe(false);
+    expect(hasOutput(path.join(generated, 'missing'))).toBe(false);
   });
 });
 
