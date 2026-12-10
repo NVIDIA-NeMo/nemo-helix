@@ -41,6 +41,7 @@ from nhx.core.entities.api.dependencies import (
 from nhx.core.entities.api.v2.entities.schemas import EntityCreateInput, EntityUpdate
 from nhx.core.entities.api.v2.entity_access import (
     get_control_entity_list_workspaces,
+    registry_request_context,
     require_control_entity_access,
     require_entity_read_access,
     require_relationship_access,
@@ -72,7 +73,7 @@ class EntityRoute(AuthorizationTargetRoute):
         return None
 
 
-router = APIRouter(route_class=EntityRoute)
+router = APIRouter(route_class=EntityRoute, dependencies=[Depends(registry_request_context)])
 API_TAG = "Entity Store"
 logger = logging.getLogger(__name__)
 
