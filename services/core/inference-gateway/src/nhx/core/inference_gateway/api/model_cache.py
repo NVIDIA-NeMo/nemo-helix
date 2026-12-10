@@ -137,6 +137,20 @@ class ModelCache:
             return None
         return base.metadata
 
+    def metadata_for_served_model(self, provider: ModelProvider, served_model_name: str) -> ModelMetadata | None:
+        for served_model in provider.served_models or []:
+            if served_model.served_model_name != served_model_name:
+                continue
+            try:
+                ref = parse_model_entity_ref(served_model.model_entity_id)
+            except ValueError:
+                continue
+            entity = self.get_from_model_entity(ref.workspace, ref.name)
+            metadata = self.metadata_for(entity) if entity is not None else None
+            if metadata is not None:
+                return metadata
+        return None
+
     def update_model_info(self, model_info: ModelProviderInfo):
         self.workspace_name_provider_map[(model_info.model_provider.workspace, model_info.model_provider.name)] = (
             model_info
