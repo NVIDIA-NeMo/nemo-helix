@@ -16,6 +16,7 @@ from botocore.credentials import Credentials
 from botocore.exceptions import CredentialRetrievalError, NoRegionError
 from multidict import CIMultiDict
 from nemo_helix_plugin.models.backends import BedrockMantleBackendConfig, ModelProviderBackendType
+from nemo_helix_plugin.models.request_path_rewrite import RequestPathRewriteRules
 from nemo_helix_plugin.models.types import ModelProvider
 from nhx.common.auth.headers import TRUSTED_IDENTITY_HEADERS
 from nhx.common.observability import INTERNAL_REQUEST_HEADER
@@ -130,6 +131,8 @@ def test_routes_sign_explicit_caller_path_final_body_and_custom_region(
         region="cn-north-1",  # Explicit override bypasses the default-partition restriction.
     )
     p = model_cache.get_from_provider("default", "ollama").model_provider
+    # Explicit paths with an unknown model opt out of the new curated prefixes.
+    p.request_path_rewrite_rules = RequestPathRewriteRules()
     p.required_extra_body = {"temperature": 0.25}
     p.required_extra_headers = {"X-Final": "required", "X-Amz-Security-Token": "stale"}
     model = "unregistered-model" if route == "provider" else p.served_models[0].model_entity_id
@@ -405,6 +408,9 @@ def test_static_judge_target_fails_closed(model_cache):
 
 def test_openai_models_path_is_not_mantle_discovery(client, model_cache, mock_proxy_client, aws):
     url = proxy_route(model_cache, "provider", "openai/v1/models")
+    model_cache.get_from_provider(
+        "default", "ollama"
+    ).model_provider.request_path_rewrite_rules = RequestPathRewriteRules()
     result = client.get(url)
     assert result.status_code == 200
     assert (

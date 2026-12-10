@@ -133,6 +133,7 @@ export const EditInferenceProviderModal: FC<EditInferenceProviderModalProps> = (
           description: provider.description,
           calls_back_as_caller: provider.calls_back_as_caller,
           enabled_models: provider.enabled_models,
+          request_path_rewrite_rules: provider.request_path_rewrite_rules,
           default_extra_body: provider.default_extra_body,
           default_extra_headers: provider.default_extra_headers,
           required_extra_body: provider.required_extra_body,
