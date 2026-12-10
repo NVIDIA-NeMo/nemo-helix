@@ -21604,8 +21604,7 @@ components:
             type: string
           type: array
           title: Sources
-          description: Metadata sources that contributed these values. Empty means
-            the metadata was set by hand, and automatic enrichment leaves it unchanged.
+          description: Metadata sources that contributed these values.
         refreshed_at:
           title: Refreshed At
           description: When the metadata was last fetched.

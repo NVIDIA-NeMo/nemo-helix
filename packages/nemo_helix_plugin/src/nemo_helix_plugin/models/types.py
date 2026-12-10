@@ -327,10 +327,7 @@ class ModelMetadata(BaseModel):
     max_output_tokens: int | None = Field(default=None, ge=0, description="Maximum tokens in a single response.")
     sources: list[str] = Field(
         default_factory=list,
-        description=(
-            "Metadata sources that contributed these values. Empty means the metadata was set by hand, "
-            "and automatic enrichment leaves it unchanged."
-        ),
+        description="Metadata sources that contributed these values.",
     )
     refreshed_at: AwareDatetime | None = Field(default=None, description="When the metadata was last fetched.")
 
