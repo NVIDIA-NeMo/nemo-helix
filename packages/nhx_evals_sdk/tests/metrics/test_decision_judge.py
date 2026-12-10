@@ -1340,6 +1340,39 @@ def test_probes_run_before_scoring_by_another_judge_are_counted_once_with_the_ca
     assert all(any(request is call for call in judge_calls) for request in setup_requests)
 
 
+@respx.mock
+@pytest.mark.parametrize("ignore_request_failure", [True, False], ids=["ignored", "strict"])
+async def test_a_failed_fallback_request_keeps_its_url_query_out_of_the_serialized_row(
+    ignore_request_failure: bool, mocker: MockerFixture
+) -> None:
+    # An apostrophe is valid in a query, and the provider echoes the URL it was called with.
+    query = "name=o'brien&sig=secret-token"
+    # The probes go to the chat route; with none honoured, a string prompt is scored on the completions route.
+    respx.post(url__startswith="https://judge.example.test/v1/").mock(
+        return_value=httpx.Response(
+            401,
+            json={"error": {"message": f"bad signature for https://judge.example.test/v1/chat/completions?{query}"}},
+        )
+    )
+    fallback = _fallback(model=Model(url=f"https://judge.example.test/v1?{query}", name="judge-model"))
+    metric = _metric(fallback=fallback, confidence_threshold=0.99, ignore_request_failure=ignore_request_failure)
+    metric.set_decision_fn(mocker.AsyncMock(return_value=_response()))
+
+    # A run that continues after scoring failures: a strict failure is saved in `metric_errors`,
+    # an ignored one in the diagnostics, and the failed fallback call in the row's request log.
+    _, _, row = await score_row(
+        metric, CASCADE_ITEM, SAMPLE, index=0, metric_key="decision-judge", fail_fast=False, generation_requests=[]
+    )
+
+    saved = row.model_dump_json()
+    assert "secret-token" not in saved
+    assert "o'brien" not in saved
+    assert "401" in saved
+    assert (row.metric_errors is not None) is not ignore_request_failure
+    # The decision request and the fallback's failed scoring call.
+    assert [entry.get("response") is None for entry in row.requests] == [False, True]
+
+
 class TestDecisionJudgeCascadeResolution:
     async def test_resolve_secrets_covers_both_judges(self, mocker: MockerFixture):
         metric = _metric(
