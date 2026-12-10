@@ -4713,7 +4713,7 @@ requires-dist = [
     { name = "kubernetes", marker = "extra == 'k8s'", specifier = ">=30.1.0" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
     { name = "opensandbox", marker = "extra == 'opensandbox'", specifier = ">=1.2.0" },
-    { name = "openshell", marker = "extra == 'openshell'", specifier = ">=0.1.10" },
+    { name = "openshell", marker = "extra == 'openshell'", specifier = ">=0.1.12" },
     { name = "protobuf", marker = "extra == 'openshell'", specifier = ">=6.31.1" },
     { name = "pydantic", specifier = ">=2.10.6" },
     { name = "pyyaml", specifier = ">=6.0" },
@@ -9226,7 +9226,7 @@ requires-dist = [
     { name = "kubernetes", specifier = ">=30.1.0,<37" },
     { name = "nemo-helix-plugin", editable = "packages/nemo_helix_plugin" },
     { name = "nhx-common", editable = "packages/nhx_common" },
-    { name = "openshell", marker = "extra == 'openshell'", specifier = ">=0.1.10" },
+    { name = "openshell", marker = "extra == 'openshell'", specifier = ">=0.1.12" },
     { name = "pandas", specifier = ">=1.5.3" },
     { name = "protobuf", marker = "extra == 'openshell'", specifier = ">=6.31.1" },
     { name = "pydantic", specifier = ">=2.10.6" },
@@ -10229,7 +10229,7 @@ wheels = [
 
 [[package]]
 name = "openshell"
-version = "0.1.10"
+version = "0.1.12"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cloudpickle" },
@@ -10238,9 +10238,9 @@ dependencies = [
     { name = "httpx" },
     { name = "protobuf" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/20/ec/88e3c60c855242675bcc1700379534667609a7901e8b76577e577f046867/openshell-0.1.10.tar.gz", hash = "sha256:dbdb552fdd3ebb01aee345f5d0937edc2007a68adc9c00b9339d727d007169d4", size = 236988, upload-time = "2026-11-24T17:08:53.437Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/73/1b/4e4a5fdcd9a5de43b603a5a245a1f8f1a49f96e78784d893274cc8500cbf/openshell-0.1.12.tar.gz", hash = "sha256:d36a64dd0cf4dac7e8cff1ae44bdac6d919dfa11454c2cc2c5cfe7120c9d8bfb", size = 240583, upload-time = "2026-12-09T18:01:03.342Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7e/51/cc3a7dccec15c666b07161b0faeddb315ff103353f8ecd6533c81806d3a5/openshell-0.1.10-py3-none-any.whl", hash = "sha256:a4fa6ca54570f0f65ef0d8107f86c7121556db3d25262ab7a4974595d74547dc", size = 140165, upload-time = "2026-11-24T17:08:51.949Z" },
+    { url = "https://files.pythonhosted.org/packages/5c/2e/66ab58a5f72737c45459d074fca07ce400fcb3de154f99202d5087dcad01/openshell-0.1.12-py3-none-any.whl", hash = "sha256:5cee2a70ce7f38a0aeef24e9fb0b7cfd4e7268dc382a5b8cafb6fb80f560ce4b", size = 141949, upload-time = "2026-12-09T18:01:01.605Z" },
 ]
 
 [[package]]

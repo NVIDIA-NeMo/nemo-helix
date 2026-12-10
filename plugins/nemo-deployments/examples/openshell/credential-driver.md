@@ -3,7 +3,7 @@
 
 # Connect a local OpenShell gateway to Helix secrets
 
-The NeMo credential driver lets OpenShell retrieve Helix secrets for agents and store its own SSH keys and launch material. This example runs it alongside an OpenShell 0.1.10 gateway (`quay.io/ai-openshell/*:0.1.10`) whose providers are registered by Helix.
+The NeMo credential driver lets OpenShell retrieve Helix secrets for agents and store its own SSH keys and launch material. This example runs it alongside an OpenShell 0.1.12 gateway (`quay.io/ai-openshell/*:0.1.12`) whose providers are registered by Helix.
 
 OpenShell workspace secrets are not supported with this driver. Keep `enable_workspace_secrets` off on the gateway; the driver refuses `workspace-secret-*` owners with `FAILED_PRECONDITION`, so OpenShell's workspace Secrets API fails cleanly instead of storing those values.
 
@@ -59,7 +59,7 @@ The Helix controller registers workload providers with the driver using the shar
 
 The controller reads the key from any regular file of 32 to 65536 bytes and follows symlinks, like the token-signing key. On Kubernetes, store the key in a Secret, mount it read-only on the controller through `core.controller.extraVolumes` and `core.controller.extraVolumeMounts`, and point `gateway_credentials.registration_key_file` at the mounted file.
 
-Install each injection profile on the gateway with the OpenShell CLI. A profile for the bearer token slot `API_TOKEN` looks like this; OpenShell 0.1.10 requires `header_name` for `auth_style: bearer`, and Helix renewal requires `stable_placeholder: true`:
+Install each injection profile on the gateway with the OpenShell CLI. A profile for the bearer token slot `API_TOKEN` looks like this; OpenShell 0.1.10+ requires `header_name` for `auth_style: bearer`, and Helix renewal requires `stable_placeholder: true`:
 
 ```yaml
 id: service-read
