@@ -54,6 +54,7 @@ from nhx.core.inference_gateway.api.middleware_registry import (
 )
 from nhx.core.inference_gateway.api.mock_provider import handle_mock_request, is_mock_provider
 from nhx.core.inference_gateway.api.provider_request import render_auth_header
+from nhx.core.inference_gateway.api.reasoning import reasoning_note_headers, translate_reasoning
 from nhx.core.inference_gateway.api.request_metrics_middleware import TYPED_SSE_OBSERVATION, ParsedSSEBody
 from nhx.core.inference_gateway.api.typed_request import build_inference_request
 from pydantic import BaseModel
@@ -1314,6 +1315,14 @@ async def virtual_model_proxy(
             purpose=f"proxying {proxy_path!r}",
             workspace=workspace,
         )
+        reasoning_notes = translate_reasoning(
+            json_body,
+            proxy_path,
+            model_cache.metadata_for(resolved_model_entity),
+            restored_model_id,
+            resolved_model_provider_info.model_provider.default_extra_body,
+            resolved_model_provider_info.model_provider.host_url,
+        )
 
         if (
             resolved_model_provider_info.model_provider.api_key_secret_name
@@ -1445,7 +1454,7 @@ async def virtual_model_proxy(
 
         inference_response = InferenceResponse(
             result=proxy_response_result,
-            headers=dict(response_headers),
+            headers=dict(response_headers) | reasoning_note_headers(reasoning_notes),
             response_body_annotations=dict(ctx.response_body_annotations),
         )
 

@@ -19,11 +19,13 @@ from nemo_helix_plugin.models.types import (
     ModelEntity,
     ModelMetadata,
     ModelProvider,
+    ModelReasoning,
     ServedModelMapping,
 )
 from nhx.core.models.config import MetadataControllerConfig
 from nhx.core.models.metadata import controller as controller_module
 from nhx.core.models.metadata.controller import ModelMetadataController, build_http_client, upstream_model_id
+from nhx.core.models.metadata.reasoning_table import REASONING_TABLE_SOURCE
 from pydantic import ValidationError
 
 NOW = datetime(2026, 11, 10, tzinfo=timezone.utc)
@@ -319,6 +321,63 @@ async def test_provider_api_key_failure_makes_the_source_unavailable():
 
     with pytest.raises(SourceUnavailableError):
         await controller._ctx.provider_api_key(provider)
+
+
+def _serving(served_model_name: str) -> ModelProvider:
+    mapping = ServedModelMapping(model_entity_id="default/llama", served_model_name=served_model_name)
+    return _provider().model_copy(update={"served_models": [mapping]})
+
+
+async def test_reconcile_model_fills_reasoning_gaps_from_the_family_table():
+    source = FakeSource(ModelMetadata(reasoning=ModelReasoning(effort_levels=["none", "low", "high"])))
+    controller, models_client = _controller([source])
+    controller._providers["default/nim"] = _serving("nvidia/nemotron-3.5-super-vl-120b-a12b")
+
+    await controller.reconcile_model(_model())
+
+    metadata = _written_metadata(models_client)
+    assert metadata.reasoning == ModelReasoning(
+        effort_levels=["none", "low", "high"],
+        thinking_toggle="enable_thinking",
+    )
+    assert metadata.sources == ["fake", REASONING_TABLE_SOURCE]
+
+
+async def test_reconcile_model_writes_table_reasoning_when_no_source_answers():
+    controller, models_client = _controller([FakeSource(None)])
+    controller._providers["default/nim"] = _serving("nemotron3-5-lightning")
+
+    await controller.reconcile_model(_model())
+
+    metadata = _written_metadata(models_client)
+    assert metadata.reasoning == ModelReasoning(thinking_toggle="enable_thinking")
+    assert metadata.sources == [REASONING_TABLE_SOURCE]
+    assert metadata.refreshed_at is not None
+
+
+async def test_reconcile_model_does_not_write_table_reasoning_while_a_source_is_failing():
+    controller, models_client = _controller([FailingSource(None)])
+    controller._providers["default/nim"] = _serving("nemotron3-5-lightning")
+
+    await controller.reconcile_model(_model())
+
+    models_client.update_model.assert_not_awaited()
+
+
+def _vllm_serving(served_model_name: str) -> ModelProvider:
+    return _serving(served_model_name).model_copy(update={"name": "vllm", "host_url": "http://vllm:8000/v1"})
+
+
+@pytest.mark.parametrize("nim_source", [FailingSource(None), FakeSource(None)], ids=["source-failing", "source-miss"])
+async def test_reconcile_model_keeps_source_metadata_when_only_the_table_answers(nim_source: FakeSource):
+    stored = ModelMetadata(context_length=131072, sources=["fake"], refreshed_at=NOW - timedelta(days=2))
+    controller, models_client = _controller([nim_source])
+    controller._provider_source.fetch = AsyncMock(return_value=None)
+    controller._providers["default/vllm"] = _vllm_serving("nemotron3-5-lightning")
+
+    await controller.reconcile_model(_model(stored, providers=["default/nim", "default/vllm"]))
+
+    models_client.update_model.assert_not_awaited()
 
 
 async def test_reconcile_model_treats_empty_metadata_as_a_miss():

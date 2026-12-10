@@ -20,10 +20,16 @@ from nemo_helix_plugin.models.metadata import (
     SourceUnavailableError,
 )
 from nemo_helix_plugin.models.refs import served_model_name_for_entity
-from nemo_helix_plugin.models.types import ModelEntity, ModelMetadata, ModelProvider, UpdateModelEntityRequest
+from nemo_helix_plugin.models.types import (
+    ModelEntity,
+    ModelMetadata,
+    ModelProvider,
+    UpdateModelEntityRequest,
+)
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 from nhx.core.models.config import MetadataControllerConfig
 from nhx.core.models.metadata.provider_source import ProviderModelsSource
+from nhx.core.models.metadata.reasoning_table import REASONING_TABLE_SOURCE, with_family_reasoning
 
 logger = logging.getLogger(__name__)
 
@@ -180,6 +186,7 @@ class ModelMetadataController:
 
     async def look_up(self, model: ModelEntity, refreshed_at: datetime) -> LookupResult:
         failure: str | None = None
+        fallback_model_id: str | None = None
         for provider_ref in model.model_providers:
             provider = self._providers.get(provider_ref)
             if provider is None:
@@ -193,7 +200,12 @@ class ModelMetadataController:
                 continue
             if metadata is not None and metadata != ModelMetadata():
                 stamped = metadata.model_copy(update={"sources": [source.name], "refreshed_at": refreshed_at})
-                return LookupResult(metadata=stamped)
+                return LookupResult(metadata=with_family_reasoning(stamped, target.upstream_model_id))
+            fallback_model_id = target.upstream_model_id
+        if fallback_model_id is not None and not _has_source_metadata(model.metadata):
+            table_only = with_family_reasoning(None, fallback_model_id)
+            if table_only is not None:
+                return LookupResult(metadata=table_only.model_copy(update={"refreshed_at": refreshed_at}))
         return LookupResult(metadata=None, failure=failure)
 
     async def _list_providers(self) -> dict[str, ModelProvider]:
@@ -205,3 +217,7 @@ class ModelMetadataController:
             workspace="-", query_params={"page_size": _PAGE_SIZE, "verbose": False}
         )
         return [model async for model in page.items()]
+
+
+def _has_source_metadata(metadata: ModelMetadata | None) -> bool:
+    return metadata is not None and any(source != REASONING_TABLE_SOURCE for source in metadata.sources)

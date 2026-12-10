@@ -14,8 +14,8 @@ from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NemoHTTPError, NemoTransportError
 from nemo_helix_plugin.inference_middleware import BackendFormat
 from nemo_helix_plugin.models.client import AsyncModelsClient
-from nemo_helix_plugin.models.types import ModelEntity, ModelProvider, ServedModelMapping
-from nhx.common.entities.utils import parse_model_entity_ref
+from nemo_helix_plugin.models.types import ModelEntity, ModelMetadata, ModelProvider, ServedModelMapping
+from nhx.common.entities.utils import parse_adapters_suffix, parse_model_entity_ref
 from nhx.common.observability import MARK_INTERNAL_REQUEST_HEADERS
 from nhx.core.inference_gateway.api.proxy import retrieve_secret_value
 from nhx.core.inference_gateway.api.virtual_model_cache import (
@@ -81,6 +81,9 @@ class ModelEntityInfo:
     backend_format: BackendFormat | None = None
     """Inference API wire format expected by the backend, or ``None`` if unset."""
 
+    metadata: ModelMetadata | None = None
+    """Descriptive metadata, including how the model's reasoning is controlled."""
+
     @property
     def providers(self) -> list:
         """All provider objects serving this entity (satisfies the ``ModelEntity``
@@ -125,6 +128,15 @@ class ModelCache:
     def get_from_model_entity(self, workspace: str, model_entity_name: str) -> ModelEntityInfo | None:
         return self.model_entity_info_map.get((workspace, model_entity_name))
 
+    def metadata_for(self, entity: ModelEntityInfo) -> ModelMetadata | None:
+        adapter_parts = parse_adapters_suffix(entity.name)
+        if entity.metadata is not None or adapter_parts is None:
+            return entity.metadata
+        base = self.get_from_model_entity(entity.workspace, adapter_parts[0])
+        if base is None:
+            return None
+        return base.metadata
+
     def update_model_info(self, model_info: ModelProviderInfo):
         self.workspace_name_provider_map[(model_info.model_provider.workspace, model_info.model_provider.name)] = (
             model_info
@@ -163,6 +175,7 @@ class ModelCache:
                         backend_format=_to_plugin_backend_format(previous.backend_format)
                         if previous is not None
                         else None,
+                        metadata=previous.metadata if previous is not None else None,
                     )
                 model_entity_info.model_providers.append((served_model.served_model_name, model_provider_info))
                 rebuilt_map[key] = model_entity_info
@@ -217,12 +230,15 @@ class ModelCache:
                 model_entity_info.finetuning_type = model_entity.finetuning_type
             if _field_is_present(model_entity, "backend_format"):
                 model_entity_info.backend_format = _to_plugin_backend_format(model_entity.backend_format)
+            if _field_is_present(model_entity, "metadata"):
+                model_entity_info.metadata = model_entity.metadata
 
         for key in set(self.model_entity_info_map) - incoming_keys:
             model_entity_info = self.model_entity_info_map[key]
             model_entity_info.spec = None
             model_entity_info.finetuning_type = None
             model_entity_info.backend_format = None
+            model_entity_info.metadata = None
 
 
 def _field_is_present(model_entity: object, field: str) -> bool:

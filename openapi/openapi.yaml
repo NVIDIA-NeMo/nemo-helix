@@ -21599,6 +21599,11 @@ components:
           description: Maximum tokens in a single response.
           type: integer
           minimum: 0.0
+        reasoning:
+          allOf:
+          - $ref: '#/components/schemas/ModelReasoning'
+          description: How the model's reasoning is controlled, when the source describes
+            it.
         sources:
           items:
             type: string
@@ -21919,6 +21924,52 @@ components:
       required:
       - data
       title: ModelProvidersPage
+    ModelReasoning:
+      properties:
+        effort_levels:
+          items:
+            type: string
+          type: array
+          title: Effort Levels
+          description: Values the model accepts in the top-level `reasoning_effort`
+            field.
+        thinking_toggle:
+          title: Thinking Toggle
+          description: Key under `chat_template_kwargs` that turns reasoning on or
+            off.
+          type: string
+        effort_flags:
+          additionalProperties:
+            type: string
+            nullable: true
+          type: object
+          title: Effort Flags
+          description: 'Reasoning efforts selected through `chat_template_kwargs`
+            flags, keyed by effort. A null flag means the effort is the model''s default
+            when reasoning is on, such as `{"low": "low_effort", "high": null}`.'
+        system_prompt_switch:
+          allOf:
+          - $ref: '#/components/schemas/SystemPromptSwitch'
+          description: System-prompt text that turns reasoning on or off, for models
+            without a toggle.
+        budget:
+          allOf:
+          - $ref: '#/components/schemas/ReasoningBudget'
+          description: Request field that caps reasoning tokens.
+        always_on:
+          title: Always On
+          description: Whether the model reasons on every request.
+          type: boolean
+        upstream_validates:
+          title: Upstream Validates
+          description: Whether the provider rejects reasoning values it does not support.
+            When true, values outside `effort_levels` are passed through instead of
+            dropped.
+          type: boolean
+      type: object
+      title: ModelReasoning
+      description: How a model's reasoning is controlled through its OpenAI-compatible
+        chat completions API.
     ModelSpec:
       properties:
         context_size:
@@ -23546,6 +23597,30 @@ components:
       type: object
       title: RailsConfigData
       description: Configuration data for specific rails that are supported out-of-the-box.
+    ReasoningBudget:
+      properties:
+        field:
+          type: string
+          title: Field
+          description: Request field that carries the budget, such as `reasoning_budget`.
+        minimum:
+          title: Minimum
+          description: Smallest accepted budget.
+          type: integer
+        maximum:
+          title: Maximum
+          description: Largest accepted budget.
+          type: integer
+        in_chat_template:
+          title: In Chat Template
+          description: Whether the field goes under `chat_template_kwargs` instead
+            of the request body.
+          type: boolean
+      type: object
+      required:
+      - field
+      title: ReasoningBudget
+      description: A request field that caps how many tokens a model spends reasoning.
     ReasoningConfig:
       properties:
         enabled:
@@ -24655,6 +24730,22 @@ components:
           default: 10
       type: object
       title: SubprocessJobExecutionProfileConfig
+    SystemPromptSwitch:
+      properties:
+        'on':
+          type: string
+          title: 'On'
+          description: Text that turns reasoning on, such as `/think`.
+        'off':
+          type: string
+          title: 'Off'
+          description: Text that turns reasoning off, such as `/no_think`.
+      type: object
+      required:
+      - 'on'
+      - 'off'
+      title: SystemPromptSwitch
+      description: System-prompt text that turns a model's reasoning on or off.
     TaskPrompt:
       properties:
         task:
