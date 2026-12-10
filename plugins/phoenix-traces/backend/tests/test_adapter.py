@@ -6,14 +6,18 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import time
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
+import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
+from jwt.algorithms import RSAAlgorithm
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.intake.client import AsyncIntakeClient
 from nemo_phoenix_traces.app import Settings, create_app, next_cursor, page_number, plugin_manifest
@@ -72,6 +76,48 @@ def adapter(tmp_path: Path, handler: Callable[[httpx.Request], httpx.Response]) 
             yield browser
     finally:
         asyncio.run(client.aclose())
+
+
+def test_managed_adapter_requires_gateway_jwt_even_if_legacy_key_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NHX_PLUGIN_AUDIENCE", "nhx-plugin:phoenix")
+    monkeypatch.setenv("NHX_PLUGIN_ISSUER", "demo-issuer")
+    monkeypatch.setenv("NHX_PLUGIN_JWKS_URL", "http://localhost/jwks")
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk = jwt.PyJWK.from_dict(RSAAlgorithm.to_jwk(key.public_key(), as_dict=True) | {"kid": "test", "alg": "RS256"})
+    monkeypatch.setattr(jwt.PyJWKClient, "get_signing_key_from_jwt", lambda self, token: jwk)
+    now = int(time.time())
+    token = jwt.encode(
+        {
+            "iss": "demo-issuer",
+            "aud": "nhx-plugin:phoenix",
+            "sub": "user",
+            "workspace": "default",
+            "access": "read",
+            "iat": now,
+            "exp": now + 60,
+            "jti": "test",
+        },
+        key,
+        algorithm="RS256",
+        headers={"kid": "test", "typ": "nhx-plugin-request+jwt"},
+    )
+    seen = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        assert request.headers["authorization"] == "Bearer intake-test-token"
+        return httpx.Response(200, json=envelope([]))
+
+    with adapter(tmp_path, upstream) as browser:
+        assert browser.get(f"{BASE}/spans", headers=HEADERS).status_code == 401
+        assert not seen
+        response = browser.get(
+            f"{BASE}/spans", params={"project": "demo"}, headers={"Authorization": f"Bearer {token}"}
+        )
+        assert response.status_code == 200, response.text
+        assert len(seen) == 1
 
 
 def test_ingest_uses_typed_intake_and_not_caller_credentials(tmp_path: Path):
