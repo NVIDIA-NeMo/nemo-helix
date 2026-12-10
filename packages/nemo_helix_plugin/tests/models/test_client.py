@@ -465,12 +465,29 @@ def test_wait_for_deployment_status_reaches_ready() -> None:
     assert client.wait_for_deployment_status("my-deploy", "READY", poll_interval=0.0) is True
 
 
-def test_wait_for_deployment_status_deleted_on_404() -> None:
+def _error_then_404() -> list[httpx.Response]:
+    """A failed deployment being deleted: it reads ERROR until it is gone."""
+    return [
+        httpx.Response(200, request=httpx.Request("GET", BASE), json=_deployment_json("ERROR", status_message="boom")),
+        httpx.Response(404, request=httpx.Request("GET", BASE), json={"detail": "x"}),
+    ]
+
+
+def test_wait_for_deployment_status_deleted_on_404_even_after_error() -> None:
     http = MagicMock(spec=httpx.Client)
-    http.request.return_value = httpx.Response(404, request=httpx.Request("GET", BASE), json={"detail": "x"})
+    http.request.side_effect = _error_then_404()
     client = ModelsClient(base_url=BASE, workspace="default", http_client=http)
 
     assert client.wait_for_deployment_status("my-deploy", "DELETED", poll_interval=0.0) is True
+
+
+@pytest.mark.asyncio
+async def test_async_wait_for_deployment_status_deleted_on_404_even_after_error() -> None:
+    http = AsyncMock(spec=httpx.AsyncClient)
+    http.request.side_effect = _error_then_404()
+    client = AsyncModelsClient(base_url=BASE, workspace="default", http_client=http)
+
+    assert await client.wait_for_deployment_status("my-deploy", "DELETED", poll_interval=0.0) is True
 
 
 def test_wait_for_deployment_status_error_returns_false() -> None:
