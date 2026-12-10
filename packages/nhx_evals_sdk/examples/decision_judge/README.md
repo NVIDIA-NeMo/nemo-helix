@@ -21,7 +21,7 @@ The fallback must be able to stand in for the decision model, so it defines a sc
 
 - An endpoint that serves the System One API for a decision model. The metric posts to `<decision-url>/systemone`.
 - An OpenAI-compatible chat endpoint for the fallback judge.
-- An API key for each endpoint that needs one, each in its own environment variable. `--decision-api-key-env` and `--judge-api-key-env` name those variables. Omit an option to send no key to that endpoint, for example a local decision model.
+- An API key for each endpoint that needs one, each in its own environment variable. `--decision-api-key-env` and `--judge-api-key-env` name those variables. Omit an option for an endpoint that needs no key, for example a local decision model. Without `--decision-api-key-env` the decision request has no `Authorization` header. Without `--judge-api-key-env` the judge request carries a placeholder bearer token, not a real key, because the SDK's chat client always sends one.
 
 ## Run
 
