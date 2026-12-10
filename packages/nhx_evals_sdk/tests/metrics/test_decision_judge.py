@@ -10,6 +10,7 @@ import respx
 from jinja2 import UndefinedError
 from metrics.helpers import compute_scores, output_names
 from nhx_evals_sdk.execution.evaluator import Evaluator
+from nhx_evals_sdk.execution.scoring import score_row
 from nhx_evals_sdk.inference import StreamingNotSupportedError, requests_log_var
 from nhx_evals_sdk.metrics.aggregation import rubric_definitions_from_metric
 from nhx_evals_sdk.metrics.decision_judge import DecisionJudgeMetric
@@ -636,6 +637,22 @@ class TestDecisionJudgeScores:
         assert details == {"reason": "request_failed", "error": "HTTPStatusError: 401 Unauthorized"}
         assert row_log[0]["error"] == "HTTPStatusError: 401 Unauthorized"
         assert row_log[0]["response"] is None
+
+    @respx.mock
+    async def test_a_strict_http_failure_is_raised_by_its_status_and_not_its_url(self):
+        respx.post("https://decide.example.test/v1/systemone").mock(return_value=httpx.Response(401))
+        model = Model(url="https://decide.example.test/v1?sig=secret-token", name="decision-model")
+        metric = _metric(_grounded(), model=model, max_retries=0)
+
+        # A run that continues after a scoring failure saves `str(error)` in the row's `metric_errors`.
+        _, _, row = await score_row(
+            metric, ITEM, SAMPLE, index=0, metric_key="decision-judge", fail_fast=False, generation_requests=[]
+        )
+
+        assert row.metric_errors == {
+            "decision-judge": "Decision judge request failed: HTTPStatusError: 401 Unauthorized"
+        }
+        assert "secret-token" not in row.model_dump_json()
 
     async def test_request_failure_is_nan_when_ignored(self, mocker: MockerFixture):
         metric = _metric(ignore_request_failure=True)
