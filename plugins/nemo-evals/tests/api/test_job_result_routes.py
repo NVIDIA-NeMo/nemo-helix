@@ -16,13 +16,15 @@ from typing import Any
 
 import httpx
 import pytest
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from nemo_evals.api.v2 import job_runtime as job_runtime_routes
 from nemo_evals.entities import AgentEvalResultEntity, EvaluateResultEntity
 from nemo_evals.job_sources import AGENT_EVAL_JOB_SOURCE, EVALUATE_JOB_SOURCE, TASK_JOB_SOURCE
 from nemo_evals.jobs.evaluate import EvaluateJob
 from nemo_helix_plugin.auth import current_auth_client
 from nemo_helix_plugin.client.client import AsyncNemoClient
+from nemo_helix_plugin.client.errors import NemoHTTPError
 from nemo_helix_plugin.client.types import PLATFORM_DEFAULT_RETRY_POLICY, RetryPolicy
 from nemo_helix_plugin.dependencies import get_nemo_client
 from nemo_helix_plugin.entities import EntityClient
@@ -32,7 +34,6 @@ from nemo_helix_plugin.jobs.routes import _derive_service_name
 from nemo_helix_plugin.jobs.schemas import FileStorageType, HelixJobResultResponse, HelixJobStatus
 from nemo_helix_plugin.jobs.spec import HelixJobSpec, HelixJobStepSpec
 from nemo_helix_plugin.jobs.types import HelixJobResponse
-from nhx.common.errors.sdk_exception_handlers import register_sdk_exception_handlers
 
 _WS = "default"
 _PREFIX = f"/apis/evals/v2/workspaces/{_WS}/job-runtime/jobs"
@@ -155,6 +156,11 @@ def own_ref(job: HelixJobResponse, kind: _Kind, *, attempt: str | None = None) -
     return f"{_WS}/{job.fileset}#{base}results/{attempt or job.attempt_id}/{kind.result_name}"
 
 
+async def _keep_downstream_status(request: Request, exc: NemoHTTPError) -> JSONResponse:
+    """What NemoService's SDK exception handlers do: a downstream HTTP error keeps its status."""
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
+
 class ResultRoutes:
     """The result routes over ``FakeJobs`` and ``entity_store``, and the client a Job calls them with."""
 
@@ -177,7 +183,7 @@ class ResultRoutes:
 
         entity_store.create = counted_create
         app = FastAPI()
-        register_sdk_exception_handlers(app)  # as NemoService does: a downstream HTTP error keeps its status
+        app.add_exception_handler(NemoHTTPError, _keep_downstream_status)  # ty: ignore[invalid-argument-type]
         app.include_router(job_runtime_routes.router, prefix="/apis/evals/v2/workspaces/{workspace}")
         app.dependency_overrides[current_auth_client] = lambda: self.auth
         app.dependency_overrides[get_nemo_client] = lambda: jobs_client
