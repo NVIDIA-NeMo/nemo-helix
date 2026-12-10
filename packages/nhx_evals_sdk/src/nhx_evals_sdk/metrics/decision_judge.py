@@ -5,7 +5,6 @@
 
 import logging
 import math
-import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -19,7 +18,7 @@ from nhx_evals_sdk.metrics.protocol import (
     MetricOutputSpec,
     MetricResult,
 )
-from nhx_evals_sdk.metrics.remote import _post_to_remote_endpoint
+from nhx_evals_sdk.metrics.remote import _post_to_remote_endpoint, redact_url_queries, without_url_queries
 from nhx_evals_sdk.metrics.resolution import collect_model_refs, resolve_model_refs
 from nhx_evals_sdk.metrics.template_rendering import (
     build_template_context,
@@ -161,7 +160,11 @@ class DecisionJudgeMetric(DecisionJudge):
 
     def _handle_failure(self, error: Exception, message: str, reason: str) -> MetricResult:
         if not self.ignore_request_failure:
-            raise error
+            # A run that continues after metric errors saves this error's text on the row.
+            safe_error = without_url_queries(error)
+            if safe_error is error:
+                raise error
+            raise safe_error from None
         cause = _describe_error(error)
         _logger.warning("%s: %s", message, cause)
         # The row is saved with NaN scores, so it carries why: the log line is gone by then.
@@ -253,14 +256,12 @@ class DecisionJudgeMetric(DecisionJudge):
         )
 
 
-# Only a query string that follows a URL: a bare `?` in an echoed answer or label is left as it is.
-_URL_QUERY = re.compile(r"(https?://[^\s'\"<>)?]+)\?[^\s'\"<>)]*")
 _MAX_ERROR_LENGTH = 500
 
 
 def _describe_error(error: Exception) -> str:
     """Return an error as text that is safe to save on a row: no URL query string, bounded length."""
-    text = _URL_QUERY.sub(r"\1?<redacted>", f"{type(error).__name__}: {error}")
+    text = redact_url_queries(f"{type(error).__name__}: {error}")
     return text if len(text) <= _MAX_ERROR_LENGTH else f"{text[:_MAX_ERROR_LENGTH]}..."
 
 

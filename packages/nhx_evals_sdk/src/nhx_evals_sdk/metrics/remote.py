@@ -5,6 +5,7 @@
 
 import logging
 import os
+import re
 from abc import ABC, abstractmethod
 from typing import Any, cast
 from urllib.parse import urlsplit
@@ -22,6 +23,7 @@ from nhx_evals_sdk.metrics.template_rendering import (
 )
 from nhx_evals_sdk.resilience.api import run_with_resilience
 from nhx_evals_sdk.resilience.classifier import endpoint_identity
+from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
 from nhx_evals_sdk.resolver_protocols import SecretResolver
 from nhx_evals_sdk.values.common import SecretRef
 from nhx_evals_sdk.values.metrics import NemoAgentToolkitRemote, Remote, _RemoteBase
@@ -31,6 +33,24 @@ from pydantic import Field, SecretStr, field_validator
 __all__ = ["RemoteMetric", "NemoAgentToolkitRemoteMetric", "SecretRef"]
 
 _logger = logging.getLogger(__name__)
+
+
+# Only a query string that follows a URL: a bare `?` in an echoed answer or label is left as it is.
+_URL_QUERY = re.compile(r"(https?://[^\s'\"<>)?]+)\?[^\s'\"<>)]*")
+
+
+def redact_url_queries(text: str) -> str:
+    """Return text with the query string of every URL in it replaced, since a signed URL keeps a credential there."""
+    return _URL_QUERY.sub(r"\1?<redacted>", text)
+
+
+def without_url_queries(error: Exception) -> Exception:
+    """Return the error itself, or a `RuntimeError` with URL query strings removed when its text has one."""
+    text = str(error)
+    safe_text = redact_url_queries(text)
+    if safe_text == text:
+        return error
+    return RuntimeError(f"{type(error).__name__}: {safe_text}")
 
 
 async def _post_to_remote_endpoint(
@@ -71,9 +91,17 @@ async def _post_to_remote_endpoint(
 
         try:
             return await run_with_resilience(endpoint_key, _invoke_post, max_attempts=max_attempts)
-        except Exception:
-            log.exception("Remote metric request failed after %d attempts", max_attempts)
+        except ResilienceCancelledError:
             raise
+        except Exception as error:
+            safe_error = without_url_queries(error)
+            if safe_error is error:
+                log.exception("Remote metric request failed after %d attempts", max_attempts)
+                raise
+            # The error names the full URL. Its text reaches logs and saved row errors, so the query
+            # string is removed first, and the original is not chained: a traceback would print it.
+            log.error("Remote metric request failed after %d attempts: %s", max_attempts, safe_error)  # noqa: TRY400
+            raise safe_error from None
 
 
 class _RemoteMetricBase(_RemoteBase, ABC):
