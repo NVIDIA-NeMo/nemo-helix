@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { formatFileSize } from '@nemo/common/src/components/UploadModal/utils';
 import { useFilesDownloadFile } from '@nemo/sdk/generated/platform/files';
-import { Button, Flex, Text } from '@nvidia/foundations-react-core';
+import { Button, Flex, Stack, Text } from '@nvidia/foundations-react-core';
 import { MediaPreviewState } from '@studio/components/FilesetFilePreviewPanel/MediaPreviewState';
 import { getFileNameFromPath } from '@studio/util/files';
 import { useEffect, useState, type FC } from 'react';
@@ -32,7 +33,7 @@ const VideoPreview: FC<Omit<FilesetVideoPreviewProps, 'enabled' | 'size'>> = ({
     error,
     isLoading,
   } = useFilesDownloadFile(workspace, filesetName, filePath, {
-    query: { gcTime: 0, staleTime: Infinity },
+    query: { gcTime: 0, staleTime: Infinity, retry: false },
   });
   const [source, setSource] = useState<VideoSource>();
   const [failedUrl, setFailedUrl] = useState<string>();
@@ -58,7 +59,18 @@ const VideoPreview: FC<Omit<FilesetVideoPreviewProps, 'enabled' | 'size'>> = ({
     return <MediaPreviewState />;
   }
   if (failedUrl === source.url) {
-    return <MediaPreviewState error="This video could not be played in this browser." />;
+    return (
+      <MediaPreviewState>
+        <Stack align="center" gap="density-sm">
+          <Text className="text-danger-base">This video could not be played in this browser.</Text>
+          <Button asChild>
+            <a href={source.url} download={getFileNameFromPath(filePath)}>
+              Download video
+            </a>
+          </Button>
+        </Stack>
+      </MediaPreviewState>
+    );
   }
 
   return (
@@ -81,14 +93,18 @@ const AUTO_PREVIEW_LIMIT = 16 * 1024 * 1024;
 
 function VideoSelection({ size, ...file }: Omit<FilesetVideoPreviewProps, 'enabled'>) {
   const [requested, setRequested] = useState(false);
-  const canAutoPreview = size !== undefined && size >= 0 && size <= AUTO_PREVIEW_LIMIT;
+  const knownSize = typeof size === 'number' && Number.isFinite(size) && size >= 0;
+  const canAutoPreview = knownSize && size <= AUTO_PREVIEW_LIMIT;
   if (!requested && !canAutoPreview) {
     return (
       <MediaPreviewState>
-        <div className="flex flex-col items-center gap-2">
-          <Text>Previewing this video downloads the entire file into your browser.</Text>
+        <Stack align="center" gap="density-sm">
+          <Text>
+            Previewing this video downloads the entire file
+            {knownSize ? ` (${formatFileSize(size)})` : ''} into your browser.
+          </Text>
           <Button onClick={() => setRequested(true)}>Load video preview</Button>
-        </div>
+        </Stack>
       </MediaPreviewState>
     );
   }
@@ -96,10 +112,14 @@ function VideoSelection({ size, ...file }: Omit<FilesetVideoPreviewProps, 'enabl
 }
 
 /** Downloads video through the authenticated API; bytes are retained only while selected. */
-export const FilesetVideoPreview: FC<FilesetVideoPreviewProps> = ({ enabled, ...file }) =>
-  enabled ? (
+export const FilesetVideoPreview: FC<FilesetVideoPreviewProps> = ({ enabled, ...file }) => {
+  if (!enabled) {
+    return null;
+  }
+  return (
     <VideoSelection
       key={JSON.stringify([file.workspace, file.filesetName, file.filePath])}
       {...file}
     />
-  ) : null;
+  );
+};

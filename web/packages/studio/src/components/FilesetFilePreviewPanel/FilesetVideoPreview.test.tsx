@@ -71,6 +71,9 @@ describe('FilesetVideoPreview', () => {
     );
     fireEvent.error(await screen.findByLabelText('episode_00.mp4'));
     expect(screen.getByText(/This video could not be played/)).toBeInTheDocument();
+    const download = screen.getByRole('link', { name: 'Download video' });
+    expect(download).toHaveAttribute('href', 'blob:episode-00');
+    expect(download).toHaveAttribute('download', 'episode_00.mp4');
     createObjectURL.mockReturnValue('blob:episode-01');
     downloadResult(new Blob(['next video']));
     rerender(
@@ -113,6 +116,9 @@ describe('FilesetVideoPreview', () => {
       );
       const { rerender } = render(preview('a.mp4'));
       expect(useFilesDownloadFile).not.toHaveBeenCalled();
+      if (size !== undefined) {
+        expect(screen.getByText(/entire file \(16 MB\)/)).toBeInTheDocument();
+      }
       fireEvent.click(screen.getByRole('button', { name: 'Load video preview' }));
       expect(await screen.findByLabelText('a.mp4')).toBeInTheDocument();
       vi.mocked(useFilesDownloadFile).mockClear();

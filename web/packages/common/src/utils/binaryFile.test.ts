@@ -30,6 +30,14 @@ describe('video classification', () => {
     expect(isBinaryExtension(path)).toBe(true);
   });
 
+  it.each(['mp4', 'mov', 'dir.with.dots/webm'])(
+    'keeps extensionless file %s eligible for text preview',
+    (path) => {
+      expect(getVideoMimeType(path)).toBeUndefined();
+      expect(isBinaryExtension(path)).toBe(false);
+    }
+  );
+
   it.each(['episode.avi', 'episode.mkv', 'episode.mov'])(
     'keeps unsupported container %s out of the text viewer',
     (path) => {

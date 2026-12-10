@@ -39,7 +39,11 @@ export const BINARY_FILE_EXTENSIONS = new Set([
 ]);
 
 function getExtension(path: string): string | undefined {
-  return path.split('.').at(-1)?.toLowerCase();
+  const dot = path.lastIndexOf('.');
+  if (dot <= path.lastIndexOf('/')) {
+    return undefined;
+  }
+  return path.slice(dot + 1).toLowerCase();
 }
 
 export function isBinaryExtension(path: string): boolean {
