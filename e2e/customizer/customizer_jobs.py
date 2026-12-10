@@ -726,10 +726,20 @@ def _find_model_deployment(
         time.sleep(poll_interval)
 
 
+# The question every served smoke model must answer, and what a correct answer contains: every
+# model that trained correctly answers "2 + 2 = 4", while broken weights answer with noise.
+SMOKE_QUESTION = "What is 2 + 2?"
+# The same question as plain text, for a model trained from a Base checkpoint. A few steps cannot teach
+# a Base model the chat format, so through a chat template it answers with noise even untrained;
+# as plain text it answers " 4".
+SMOKE_TEXT_PROMPT = f"Question: {SMOKE_QUESTION}\nAnswer:"
+_SMOKE_ANSWER_RE = re.compile(r"\b(4|four)\b", re.IGNORECASE)
+
+
 def provider_chat(client: NemoClient, workspace: str, deployment_name: str, **body: Any) -> dict[str, Any]:
     """Send one chat completion on a deployment's gateway provider route and return the response."""
     request = {
-        "messages": [{"role": "user", "content": "What is 2 + 2?"}],
+        "messages": [{"role": "user", "content": SMOKE_QUESTION}],
         "max_tokens": 32,
         "temperature": 0,
         "chat_template_kwargs": {"enable_thinking": False},
@@ -746,11 +756,34 @@ def provider_chat(client: NemoClient, workspace: str, deployment_name: str, **bo
 
 
 def assert_chat_completion(client: NemoClient, workspace: str, deployment_name: str, model_field: str) -> None:
-    """Send one chat completion through the inference gateway and assert it returns text."""
+    """Ask :data:`SMOKE_QUESTION` through the inference gateway and assert the answer contains 4."""
     response = provider_chat(client, workspace, deployment_name, model=model_field)
     content = response["choices"][0]["message"]["content"]
-    assert isinstance(content, str) and content.strip(), f"{model_field} returned no text: {response}"
     logger.info("%s answered: %r", model_field, content)
+    assert isinstance(content, str) and _SMOKE_ANSWER_RE.search(content), (
+        f"{model_field} answered {content!r} to {SMOKE_QUESTION!r}, which does not contain 4: {response}"
+    )
+
+
+def assert_text_completion(client: NemoClient, workspace: str, deployment_name: str, model_field: str) -> None:
+    """Complete :data:`SMOKE_TEXT_PROMPT` through the inference gateway, with no chat template, and assert the
+    answer contains 4."""
+    response = cast(
+        dict[str, Any],
+        InferenceGatewayClient.from_client(client)
+        .provider_post(
+            trailing_uri="v1/completions",
+            name=deployment_name,
+            workspace=workspace,
+            body=JsonBody({"model": model_field, "prompt": SMOKE_TEXT_PROMPT, "max_tokens": 8, "temperature": 0}),
+        )
+        .data(),
+    )
+    text = response["choices"][0]["text"]
+    logger.info("%s completed: %r", model_field, text)
+    assert isinstance(text, str) and _SMOKE_ANSWER_RE.search(text), (
+        f"{model_field} completed {SMOKE_TEXT_PROMPT!r} with {text!r}, which does not contain 4: {response}"
+    )
 
 
 def assert_embeddings(client: NemoClient, workspace: str, deployment_name: str, model_field: str) -> None:

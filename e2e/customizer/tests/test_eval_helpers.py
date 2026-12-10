@@ -5,7 +5,7 @@
 
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
@@ -14,6 +14,38 @@ from e2e.customizer import customizer_eval as ceval
 from e2e.customizer import customizer_jobs as jobs
 
 ROW = {"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]}
+
+
+@pytest.mark.parametrize(
+    ("check", "response", "answer", "passes"),
+    [
+        (check, response, answer, passes)
+        for check, response in (
+            (jobs.assert_chat_completion, lambda text: {"choices": [{"message": {"content": text}}]}),
+            (jobs.assert_text_completion, lambda text: {"choices": [{"text": text}]}),
+        )
+        for answer, passes in (
+            ("2 + 2 = 4.", True),
+            (" 4", True),
+            ("Four", True),
+            (" \u2687 \u2687 \u2687", False),  # what an untrained Base model answers through the chat template
+            ("14", False),
+            ("", False),
+        )
+    ],
+)
+def test_smoke_answer_must_contain_4(check, response, answer: str, passes: bool) -> None:
+    gateway = MagicMock()
+    gateway.provider_post.return_value.data.return_value = response(answer)
+    with (
+        patch.object(jobs, "provider_chat", return_value=response(answer)),
+        patch.object(jobs.InferenceGatewayClient, "from_client", return_value=gateway),
+    ):
+        if passes:
+            check(MagicMock(), "ws", "deployment", "model")
+        else:
+            with pytest.raises(AssertionError, match="does not contain 4"):
+                check(MagicMock(), "ws", "deployment", "model")
 
 
 @pytest.mark.parametrize(

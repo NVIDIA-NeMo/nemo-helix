@@ -68,24 +68,7 @@ def test_services_readiness_allows_slow_plugin_startup(monkeypatch) -> None:
     assert services_pool._wait_for_healthy("http://localhost:8080", proc)
 
 
-@pytest.mark.parametrize(
-    ("worker", "gpus_per_worker", "expected_gpus"),
-    [
-        (None, None, None),
-        (None, "2", None),  # not an xdist worker
-        ("gw1", None, None),  # GPUs not split
-        ("gw0", "2", "0,1"),
-        ("gw3", "2", "6,7"),
-    ],
-)
-def test_render_e2e_config_for_docker_preserves_container_paths(
-    tmp_path, monkeypatch, worker, gpus_per_worker, expected_gpus
-) -> None:
-    for name, value in (("PYTEST_XDIST_WORKER", worker), ("NHX_E2E_GPUS_PER_WORKER", gpus_per_worker)):
-        if value is None:
-            monkeypatch.delenv(name, raising=False)
-        else:
-            monkeypatch.setenv(name, value)
+def test_render_e2e_config_for_docker_preserves_container_paths(tmp_path) -> None:
     config = {
         "jobs": {
             "executors": [
@@ -102,8 +85,6 @@ def test_render_e2e_config_for_docker_preserves_container_paths(
 
     assert rendered["jobs"]["executors"][0]["config"]["working_directory"] == "/data/subprocess-jobs"
     assert rendered["files"]["default_storage_config"]["path"] == "/data/files"
-    assert rendered.get("platform", {}).get("docker", {}).get("reserved_gpu_device_ids") == expected_gpus
-    assert "platform" not in config
 
 
 def test_render_e2e_config_for_subprocess_rewrites_instance_paths(tmp_path) -> None:
@@ -671,3 +652,40 @@ def test_register_services_pool_items_groups_tests_by_pool_for_xdist() -> None:
 
     groups = [item.markers[0].kwargs["name"] for item in items]
     assert groups == ["e2e-pool-aaa", "e2e-pool-aaa", "e2e-pool-ccc", "e2e/test_d.py"]
+
+
+def test_xdist_workers_share_one_docker_platform(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    closed: list[str] = []
+    started: list[str] = []
+
+    def start() -> services_pool.RunningServices:
+        started.append("platform")
+        return services_pool.RunningServices(
+            url="http://localhost:9000",
+            log_path=None,
+            proc=None,
+            config_path=tmp_path / "platform.yaml",
+            close=lambda: closed.append("platform"),
+            docker_network_name="e2e-net",
+        )
+
+    monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)
+    assert services_pool._shares_platform_across_workers({"backend": "docker"}) is False
+    monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw0")
+    assert services_pool._shares_platform_across_workers({"backend": "docker"}) is True
+    assert services_pool._shares_platform_across_workers({"backend": "subprocess"}) is False
+    owner = services_pool._acquire_shared_platform(tmp_path, "abc123", start)
+    monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw1")
+    attached = services_pool._acquire_shared_platform(tmp_path, "abc123", start)
+
+    # The second worker attaches to the first worker's platform instead of starting its own.
+    assert started == ["platform"]
+    assert attached.url == owner.url
+    assert attached.docker_network_name == "e2e-net"
+    assert attached.close is None
+
+    services_pool._release_shared_platform(attached)
+    assert closed == []
+    services_pool._release_shared_platform(owner)
+    assert closed == ["platform"]
+    assert not (tmp_path / "e2e-platform-abc123.json").exists()

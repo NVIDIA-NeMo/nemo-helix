@@ -138,7 +138,8 @@ def test_automodel_sft_base_checkpoint_smoke(
 
     The job must size its packs from the real token lengths of the data, and the merged export must stop at the
     chat template's end-of-turn token, which a Base checkpoint's own metadata does not list. A few steps cannot
-    teach the model to emit that token, so whether it stops in practice is checked by the uplift tests.
+    teach the model to emit that token, so whether it stops in practice is checked by the uplift tests. They cannot
+    teach it the chat format either, so the served model is asked the question as plain text.
     """
     ws = customizer_workspace
     output = unique_name("qwen3-base-smoke-lora-merged")
@@ -156,7 +157,14 @@ def test_automodel_sft_base_checkpoint_smoke(
         }
     )
     job_name = _train_and_serve(
-        client, ws, "automodel", spec, base_entity=automodel_base_ckpt_entity, output=output, lora=False
+        client,
+        ws,
+        "automodel",
+        spec,
+        base_entity=automodel_base_ckpt_entity,
+        output=output,
+        lora=False,
+        check=jobs.assert_text_completion,
     )
 
     jobs.assert_pack_size_matches_dataset(
