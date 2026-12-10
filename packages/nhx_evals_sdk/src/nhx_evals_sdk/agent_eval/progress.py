@@ -12,8 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Coroutine, Iterable, Sequence
-from typing import Any, Protocol, TypeVar
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Sequence
+from typing import Any, Protocol, TypeVar, cast
 
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial
 
@@ -45,6 +45,7 @@ async def tell(update: Awaitable[None]) -> None:
 
 
 T = TypeVar("T")
+U = TypeVar("U")
 
 
 async def gather_or_cancel(coroutines: Iterable[Coroutine[Any, Any, T]]) -> list[T]:
@@ -61,3 +62,20 @@ async def gather_or_cancel(coroutines: Iterable[Coroutine[Any, Any, T]]) -> list
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         raise
+
+
+async def map_bounded(fn: Callable[[int, U], Awaitable[T]], items: Sequence[U], limit: int) -> list[T]:
+    """Await ``fn(index, item)`` for every item, at most ``limit`` at a time, and return the results in order.
+
+    Only ``limit`` worker tasks exist, however many items there are, rather than one task per item waiting
+    its turn. When one call raises, the other workers are cancelled and awaited before it re-raises.
+    """
+    results: list[T | None] = [None] * len(items)
+    remaining = iter(enumerate(items))
+
+    async def work() -> None:
+        for index, item in remaining:
+            results[index] = await fn(index, item)
+
+    await gather_or_cancel(work() for _ in range(min(max(1, limit), len(items))))
+    return cast(list[T], results)
