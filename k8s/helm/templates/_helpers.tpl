@@ -44,7 +44,8 @@ The chart's own Jobs execution profiles (nemo-helix.chartExecutors) are added af
 merged, a user's jobs.executors would drop them. A user's profile with the same provider and profile replaces the chart's.
 */}}
 {{- define "nemo-helix.calculatedConfig" -}}
-{{- $config := mergeOverwrite (include "nemo-helix.unstructuredConfig" . | fromYaml) (include "nemo-helix.builder.platformConfig" . | fromYaml) (deepCopy .Values.platformConfig) -}}
+{{- $platformConfig := default (dict) .Values.platformConfig -}}
+{{- $config := mergeOverwrite (include "nemo-helix.unstructuredConfig" . | fromYaml) (include "nemo-helix.builder.platformConfig" . | fromYaml) (deepCopy $platformConfig) -}}
 {{- if and (kindIs "map" $config.models) (hasKey $config.models "huggingface_model_puller") -}}
 {{- fail "models.huggingface_model_puller was removed. Delete it to use the platform's nhx-api image." -}}
 {{- end -}}
@@ -65,6 +66,15 @@ merged, a user's jobs.executors would drop them. A user's profile with the same 
 {{- $_ := set $config "jobs" $jobs -}}
 {{- end -}}
 {{- $auth := default (dict) $config.auth -}}
+{{- /* Each role supplied in platformConfig replaces that role's entire base definition. */ -}}
+{{- $roleOverrides := get (default (dict) $platformConfig.auth) "roles" -}}
+{{- if kindIs "map" $roleOverrides -}}
+{{- $roles := default (dict) $auth.roles -}}
+{{- range $name, $definition := $roleOverrides -}}
+{{- $_ := set $roles $name $definition -}}
+{{- end -}}
+{{- $_ := set $auth "roles" $roles -}}
+{{- end -}}
 {{- if empty (get $auth "policy_decision_point_base_url") -}}
 {{- $_ := set $auth "policy_decision_point_base_url" (get $config.platform "base_url") -}}
 {{- $_ := set $config "auth" $auth -}}

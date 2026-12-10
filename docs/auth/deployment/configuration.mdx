@@ -54,7 +54,7 @@ Use `auth.roles` in the platform configuration to define workspace roles by name
 
 The chart's `values.yaml` lists the core Viewer, Editor, and Admin definitions in a commented **Generated workspace roles** block. Use [`helm show values`](/documentation/kubernetes-deployment/setup/helm/install) for the chart version you deploy and copy the role entries you want to replace into your own values file under `platformConfig.auth.roles`. Deployments without overrides continue to use the bundled roles.
 
-Each entry replaces the role's core definition. `permissions` is required and may be empty. Use registered permission names, such as `jobs.create`. The optional `includes` list names workspace roles to inherit from. When it is omitted, the role has no inherited grants. For permission names, see [Roles and Permissions](/documentation/access-control/authorization/roles-and-permissions).
+Each entry replaces the role's core definition. When a role appears in both `baseHelixConfig` and `platformConfig`, Helm uses the entire `platformConfig` role entry. Roles defined only in `baseHelixConfig` still apply. `permissions` is required and may be empty. Use registered permission names, such as `jobs.create`. The optional `includes` list names workspace roles to inherit from. When it is omitted, the role has no inherited grants. For permission names, see [Roles and Permissions](/documentation/access-control/authorization/roles-and-permissions).
 
 By default, an overridden role keeps the direct grants added by installed plugins, including grants added by plugins you install later. Set `preserve_plugin_grants: false` on a role to use its configured direct permissions exactly. This setting applies to the role's own grants. Included roles can still supply inherited plugin permissions.
 
@@ -71,6 +71,8 @@ Apply the updated Helm values and restart the API deployment that runs Auth. Rol
 ### Retire or reuse a role name
 
 Once the revised policy is active, a removed custom role no longer grants permissions. Its workspace bindings remain in storage. Reintroducing that name, including through a rollback, makes those bindings effective again. Before retiring or reusing a name, review active bindings in every affected workspace, including assignments to groups or `*`. Remove or replace the bindings that should lose access, and verify the resulting access after rollout. If an explicit binding restricts a service principal’s default access, put the replacement binding in place before removing it. See [Managing Access](/documentation/access-control/authorization/managing-access).
+
+Use a new role name when changing who should receive access. If you reuse a name with different grants, coordinate with workspace administrators and pause changes to assignments for that role before auditing them. Keep those changes paused until the new policy is active on every evaluator. Recheck assignments and access before resuming membership changes.
 
 ### Inspect a role before replacing it
 
