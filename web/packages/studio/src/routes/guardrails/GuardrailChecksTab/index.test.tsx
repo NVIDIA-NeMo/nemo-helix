@@ -312,9 +312,8 @@ describe('GuardrailChecksTab', () => {
       await screen.findByText('Guardrail Test Cases', undefined, { timeout: XL_SELECTOR_TIMEOUT });
 
       const run = screen.getByRole('button', { name: /Run 2 Tests/ });
-      expect(run).toBeDisabled();
-      expect(run).toHaveAttribute(
-        'title',
+      expect(run).toHaveAttribute('aria-disabled', 'true');
+      expect(run).toHaveAccessibleDescription(
         'Set a main model on the Configuration tab to run tests'
       );
     });
@@ -325,7 +324,7 @@ describe('GuardrailChecksTab', () => {
 
       const run = screen.getByRole('button', { name: /Run 2 Tests/ });
       expect(run).toBeEnabled();
-      expect(run).not.toHaveAttribute('title');
+      expect(run).not.toHaveAttribute('aria-disabled');
     });
 
     // The gate reads whichever config the target names, so an edit that leaves the model
