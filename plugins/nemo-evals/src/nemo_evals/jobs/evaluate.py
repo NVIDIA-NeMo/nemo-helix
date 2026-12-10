@@ -36,7 +36,7 @@ from nemo_evals.jobs.publication import publish_row_eval_result
 from nemo_evals.jobs.publication_spec import RowPublicationSpec
 from nemo_evals.jobs.result_persistence import persist_evaluate_result
 from nemo_evals.jobs.run_outcome import STATUS_DETAILS_KEY, RunOutcome, report_run_outcome, row_eval_outcome
-from nemo_evals.jobs.token_usage import capture_setup_request_logs, report_row_evaluation_usage
+from nemo_evals.jobs.token_usage import capture_row_evaluation_requests, report_row_evaluation_usage
 from nemo_evals.jobs.utils import async_client_from_sync_client, run_with_isolated_async_client
 from nemo_evals.metric_refs import MetricRefOrInline
 from nemo_evals.shared.metric_bundles.bundles import unbundle_metric
@@ -418,7 +418,7 @@ class _EvaluateJobBase(NemoJob):
         require_resolved_model_refs(metrics, subject="EvaluateSpec")
         with (
             gateway_models_as_job(metrics, spec.target) as called_target,
-            capture_setup_request_logs() as setup_requests,
+            capture_row_evaluation_requests(ctx.usage) as setup_requests,
         ):
             # Generation goes to the proxied copy when there is one; the spec's target stays as
             # resolved, so results and publication record that rather than the proxy.

@@ -32,6 +32,21 @@ requests_log_var = ContextVar("requests_log")
 #: of ``requests_log_var``. A job sets this to count their tokens once; unset, they are not kept.
 setup_requests_log_var: ContextVar[list[dict[str, Any]]] = ContextVar("setup_requests_log")
 
+#: Every row request log started while it is set, so a job can count the calls that completed
+#: when a run raises before it returns its rows.
+row_request_logs_var: ContextVar[list[list[dict[str, Any]]]] = ContextVar("row_request_logs")
+
+
+def start_row_requests_log() -> list[dict[str, Any]]:
+    """Start the request log for one row's generation or scoring and make it the current log."""
+    row_requests: list[dict[str, Any]] = []
+    requests_log_var.set(row_requests)
+    started = row_request_logs_var.get(None)
+    if started is not None:
+        started.append(row_requests)
+    return row_requests
+
+
 #: Carries why a logged call failed. A failed call's entry has no response.
 REQUEST_ERROR_KEY = "error"
 
@@ -69,6 +84,9 @@ def redact_request_for_logging(request_body: dict[str, Any]) -> dict[str, Any]:
             redacted_request["extra_headers"] = filtered_headers
         else:
             redacted_request.pop("extra_headers")
+    # The model URL's query string travels as `extra_query`. A signed URL keeps its credential
+    # there, so the outbound request carries it and the logged copy does not.
+    redacted_request.pop("extra_query", None)
     return redacted_request
 
 
@@ -360,7 +378,9 @@ async def make_inference_request(
         inference_client = client
     else:
         inference_client = new_inference_client(model, api_key=api_key)
-    base_url = str(inference_client.base_url)
+    # Used in logs, error text and the retry key only, so it carries no query string: a signed URL
+    # keeps its credential there. The request itself sends the query as `extra_query`.
+    base_url = str(inference_client.base_url).split("?", 1)[0]
 
     # To distinguish between completions and chat completions, we look at the request body.
     # TODO: add typing for the request.

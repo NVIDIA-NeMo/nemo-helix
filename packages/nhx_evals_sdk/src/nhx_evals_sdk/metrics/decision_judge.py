@@ -19,12 +19,12 @@ from nhx_evals_sdk.metrics.protocol import (
     MetricOutputSpec,
     MetricResult,
 )
-from nhx_evals_sdk.metrics.remote import _post_to_remote_endpoint, redact_url_queries, without_url_queries
+from nhx_evals_sdk.metrics.redaction import redact_url_queries, without_url_queries
+from nhx_evals_sdk.metrics.remote import _post_to_remote_endpoint
 from nhx_evals_sdk.metrics.resolution import collect_model_refs, resolve_model_refs
 from nhx_evals_sdk.metrics.template_rendering import (
     build_template_context,
     render_template_or_raise,
-    template_metric_repr,
 )
 from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
 from nhx_evals_sdk.resolver_protocols import ModelResolver, SecretResolver
@@ -227,7 +227,9 @@ class DecisionJudgeMetric(DecisionJudge):
         item = input.row.data
         sample = input.candidate
         context = build_template_context(item, sample)
-        metric_repr = template_metric_repr(self)
+        # Names the metric by its questions. The full config would put the model URL, and any
+        # credential in its query string, into an error that is saved on the row.
+        metric_repr = f"{type(self).__name__}(questions={[question.name for question in self.questions]})"
 
         def render(template_name: str, template: str | dict[str, Any] | list[Any]) -> object:
             return render_template_or_raise(
