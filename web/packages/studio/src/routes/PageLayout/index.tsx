@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
+import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { IconError, Enter, Refresh } from '@nemo/icons/icons';
 import { Button, Flex, Spinner, Text } from '@nvidia/foundations-react-core';
 import { CommandPaletteRoot } from '@studio/components/CommandPalette';
@@ -9,12 +10,12 @@ import { GlobalNav } from '@studio/components/Layouts/GlobalNav';
 import { SuspenseOutlet } from '@studio/components/Layouts/SuspenseOutlet';
 import { ASSISTANT_STUDIO_ENABLED, COMMAND_PALETTE_ENABLED } from '@studio/constants/environment';
 import { useWorkspaceFromPathIfExists } from '@studio/hooks/useWorkspaceFromPath';
-import { useAuthAutoLogin } from '@studio/providers/auth';
+import { useAuthAutoLogin, useAuthSignOut } from '@studio/providers/auth';
 import { useAuthTokenStatus } from '@studio/providers/auth/useAuthTokenStatus';
 import { useSelectedWorkspace } from '@studio/providers/workspace';
 import { AssistantChatProvider } from '@studio/routes/agents/AssistantChatRoute/context/AssistantChatProvider';
 import { WorkspaceGuard } from '@studio/routes/RootLayout/WorkspaceGuard';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 
 const SignedOutView = ({ onSignIn }: { onSignIn: () => void }) => (
   <main className="flex min-h-screen items-center justify-center bg-surface-sunken px-6 text-primary">
@@ -33,22 +34,66 @@ const SignedOutView = ({ onSignIn }: { onSignIn: () => void }) => (
   </main>
 );
 
-const AuthErrorView = () => (
-  <main className="min-h-screen bg-surface-sunken text-primary">
-    <ErrorMessage
-      height="100vh"
-      header="Unable to verify session"
-      message="Studio couldn't check your sign-in status. Refresh the page to try again."
-      slotMedia={<IconError className="size-16 stroke-2 text-feedback-danger" />}
-      slotFooter={
-        <Button color="brand" onClick={() => window.location.reload()}>
-          <Refresh size="16" />
-          Refresh Page
-        </Button>
-      }
-    />
-  </main>
-);
+const AuthErrorView = ({
+  canSignIn,
+  canSignOut,
+  onSignIn,
+}: {
+  canSignIn: boolean;
+  canSignOut: boolean;
+  onSignIn: () => void;
+}) => {
+  const signOut = useAuthSignOut();
+  const [isSigningOut, setIsSigningOut] = useState(false);
+
+  const handleSignOut = async () => {
+    setIsSigningOut(true);
+    try {
+      await signOut();
+    } finally {
+      setIsSigningOut(false);
+    }
+  };
+
+  return (
+    <main className="min-h-screen bg-surface-sunken text-primary">
+      <ErrorMessage
+        height="100vh"
+        header="Unable to verify session"
+        message={
+          canSignIn
+            ? "Studio couldn't check your sign-in status. Refresh the page to try again, or sign in again."
+            : "Studio couldn't check your sign-in status. Refresh the page to try again."
+        }
+        slotMedia={<IconError className="size-16 stroke-2 text-feedback-danger" />}
+        slotFooter={
+          <Flex gap="density-sm" justify="center" className="flex-wrap">
+            <Button color="brand" disabled={isSigningOut} onClick={() => window.location.reload()}>
+              <Refresh size="16" />
+              Refresh Page
+            </Button>
+            {canSignIn && (
+              <Button color="neutral" kind="secondary" disabled={isSigningOut} onClick={onSignIn}>
+                <Enter size="16" />
+                Sign in
+              </Button>
+            )}
+            {canSignOut && (
+              <LoadingButton
+                color="neutral"
+                kind="secondary"
+                loading={isSigningOut}
+                onClick={handleSignOut}
+              >
+                {isSigningOut ? 'Signing out…' : 'Sign out'}
+              </LoadingButton>
+            )}
+          </Flex>
+        }
+      />
+    </main>
+  );
+};
 
 const AuthPendingView = () => (
   <main
@@ -60,7 +105,8 @@ const AuthPendingView = () => (
 );
 
 export const PageLayout = ({ sideNav }: { sideNav?: (collapsed: boolean) => ReactNode }) => {
-  const { isAuthError, isAuthPending, isSignedOut, signIn } = useAuthAutoLogin();
+  const { canSignIn, canSignOut, isAuthError, isAuthPending, isSignedOut, signIn } =
+    useAuthAutoLogin();
   const { isTokenActive } = useAuthTokenStatus();
   const { selectedWorkspace, isWorkspaceUnauthorized, isWorkspaceLoading } = useSelectedWorkspace();
   const workspace = useWorkspaceFromPathIfExists();
@@ -70,7 +116,7 @@ export const PageLayout = ({ sideNav }: { sideNav?: (collapsed: boolean) => Reac
   }
 
   if (isAuthError) {
-    return <AuthErrorView />;
+    return <AuthErrorView canSignIn={canSignIn} canSignOut={canSignOut} onSignIn={signIn} />;
   }
 
   if (isAuthPending) {

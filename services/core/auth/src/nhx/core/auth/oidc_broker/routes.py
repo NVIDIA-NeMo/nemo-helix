@@ -23,7 +23,7 @@ from urllib.parse import urlparse
 
 import httpx
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, status
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from nemo_helix_plugin.client.oidc import build_effective_scope, strip_scope_prefix
 from nhx.common.api.common import ErrorResponse
 from nhx.common.auth.broker_tokens import BROKER_ACCESS_TOKEN_TTL_SECONDS, mint_broker_access_token
@@ -732,14 +732,27 @@ async def logout(request: Request, credential_store: CredentialStore) -> Respons
     return response
 
 
+class WebSessionErrorResponse(ErrorResponse):
+    code: Literal["session_refresh_outcome_unknown"] | None = Field(
+        default=None,
+        description="The session error code when Helix requires an explicit sign-in after refresh.",
+    )
+
+
 @router.get(
     "/v2/session",
     response_model=WebSessionResponse,
-    responses={401: {"model": ErrorResponse, "description": "Missing or invalid web session"}},
+    responses={401: {"model": WebSessionErrorResponse, "description": "Missing or invalid web session"}},
 )
-async def web_session(request: Request, response: Response, credential_store: CredentialStore) -> WebSessionResponse:
+async def web_session(
+    request: Request, response: Response, credential_store: CredentialStore
+) -> WebSessionResponse | JSONResponse:
     response.headers["Cache-Control"] = "no-store"
-    session = await resolve_web_session(request, credential_store)
+    try:
+        session = await resolve_web_session(request, credential_store)
+    except _ProviderRefreshOutcomeUnknown as exc:
+        error = WebSessionErrorResponse(detail=exc.detail, code="session_refresh_outcome_unknown")
+        return JSONResponse(error.model_dump(), status_code=exc.status_code, headers={"Cache-Control": "no-store"})
     if session is None or session.principal.account_id is None:
         raise HTTPException(status_code=401, detail="Missing session", headers={"Cache-Control": "no-store"})
     return WebSessionResponse(
@@ -855,6 +868,11 @@ class _ProviderRefreshConflict(HTTPException):
         super().__init__(status_code=409, detail="Refresh already in progress")
 
 
+class _ProviderRefreshOutcomeUnknown(HTTPException):
+    def __init__(self) -> None:
+        super().__init__(status_code=401, detail="Sign-in refresh outcome is unknown; sign in again")
+
+
 async def _claim_provider_refresh(
     record: AccountCredentialRecord, credential_store: AccountCredentialStore
 ) -> AccountCredentialRecord:
@@ -864,7 +882,7 @@ async def _claim_provider_refresh(
         if type(deadline) is int and deadline > now:
             raise _ProviderRefreshConflict()
         if record.public_metadata.get("provider_refresh_sent") is not False:
-            raise HTTPException(status_code=401, detail="Sign-in refresh outcome is unknown; sign in again")
+            raise _ProviderRefreshOutcomeUnknown()
     return await _update_provider_refresh(
         credential_store,
         replace(

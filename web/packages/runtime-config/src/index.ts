@@ -49,28 +49,35 @@ export const parseRuntimeConfig = (text: string | null | undefined): Record<stri
   );
 };
 
-let runtimeConfig: Record<string, string> | undefined;
+let pageRuntimeConfig: Record<string, string> | undefined;
+let workerRuntimeConfig: Record<string, string> | undefined;
 
-/** The deployment's settings, read from the page once. Empty outside a Studio-served page. */
-export const getRuntimeConfig = (): Readonly<Record<string, string>> => {
-  runtimeConfig ??=
+const getPageRuntimeConfig = (): Readonly<Record<string, string>> => {
+  pageRuntimeConfig ??=
     typeof document === 'undefined'
       ? {}
       : parseRuntimeConfig(document.getElementById(RUNTIME_CONFIG_ELEMENT_ID)?.textContent);
-  return runtimeConfig;
+  return pageRuntimeConfig;
 };
 
-/**
- * Installs the deployment's settings directly. For web workers, which receive
- * them from the page that started them instead of reading the element.
- */
+export const getRuntimeConfig = (): Readonly<Record<string, string>> =>
+  workerRuntimeConfig ?? getPageRuntimeConfig();
+
+/** Installs the settings sent to a web worker by the page that started it. */
 export const setRuntimeConfig = (config: Readonly<Record<string, string>>): void => {
-  runtimeConfig = { ...config };
+  workerRuntimeConfig = { ...config };
 };
 
-/** Forgets the cached runtime config so the next read sees the current page. For tests. */
+/** Forgets the cached runtime settings so the next read sees the current page. For tests. */
 export const resetRuntimeConfig = (): void => {
-  runtimeConfig = undefined;
+  pageRuntimeConfig = undefined;
+  workerRuntimeConfig = undefined;
+};
+
+/** Reads a setting from the page or its build environment. */
+export const readPageEnv = (key: string): string | undefined => {
+  const config = getPageRuntimeConfig();
+  return Object.hasOwn(config, key) ? config[key] : (import.meta.env as EnvValues)[key];
 };
 
 /** A setting's value: the deployment's when it sets one, else the build env's. */

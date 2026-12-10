@@ -10,6 +10,7 @@ import {
   readAllEnv,
   readBaseUrl,
   readEnv,
+  readPageEnv,
   resetRuntimeConfig,
   setRuntimeConfig,
 } from '@nemo/runtime-config';
@@ -82,6 +83,24 @@ describe('readEnv', () => {
     expect(readEnv('VITE_TEST_SETTING')).toBe('first');
     writeRuntimeConfig('{"VITE_TEST_SETTING":"second"}');
     expect(readEnv('VITE_TEST_SETTING')).toBe('first');
+  });
+});
+
+describe('readPageEnv', () => {
+  it('uses the page setting even when worker settings have been installed', () => {
+    vi.stubEnv('VITE_PLATFORM_BASE_URL', 'https://build.example.test');
+    writeRuntimeConfig('{"VITE_PLATFORM_BASE_URL":"https://page.example.test"}');
+    setRuntimeConfig({ VITE_PLATFORM_BASE_URL: 'https://worker.example.test' });
+
+    expect(readPageEnv('VITE_PLATFORM_BASE_URL')).toBe('https://page.example.test');
+    expect(readEnv('VITE_PLATFORM_BASE_URL')).toBe('https://worker.example.test');
+  });
+
+  it('uses the build setting when the page does not provide one', () => {
+    vi.stubEnv('VITE_PLATFORM_BASE_URL', 'https://build.example.test');
+    setRuntimeConfig({ VITE_PLATFORM_BASE_URL: 'https://worker.example.test' });
+
+    expect(readPageEnv('VITE_PLATFORM_BASE_URL')).toBe('https://build.example.test');
   });
 });
 
