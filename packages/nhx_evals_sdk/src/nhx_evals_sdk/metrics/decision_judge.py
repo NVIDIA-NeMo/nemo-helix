@@ -252,6 +252,9 @@ class DecisionJudgeMetric(DecisionJudge):
     async def compute_scores(self, input: MetricInput) -> MetricResult:
         """Ask every question about one item/sample pair in a single request."""
         model = self._require_model()
+        if self.fallback is not None:
+            # Fail on an unresolved fallback model now, not on whichever row first escalates.
+            self.fallback._require_model()
         payload = self._render_payload(input, model)
 
         try:
@@ -289,7 +292,10 @@ class DecisionJudgeMetric(DecisionJudge):
                 fallback_result = await self.fallback.compute_scores(input)
             except ResilienceCancelledError:
                 raise
-            except Exception as error:
+            except RuntimeError as error:
+                # The inference layer reports a failed request as a RuntimeError. Anything else is a
+                # fault in the fallback's own config or this row's data (an unrendered prompt, a
+                # streaming request), which must surface instead of becoming a NaN row.
                 if not self.ignore_request_failure:
                     raise
                 # The row did escalate, and the decision model's verdict was not trusted, so it has no score.

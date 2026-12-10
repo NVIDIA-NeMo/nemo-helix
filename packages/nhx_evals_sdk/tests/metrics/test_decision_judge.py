@@ -7,9 +7,10 @@ from typing import Any
 import httpx
 import pytest
 import respx
+from jinja2 import UndefinedError
 from metrics.helpers import compute_scores, output_names
 from nhx_evals_sdk.execution.evaluator import Evaluator
-from nhx_evals_sdk.inference import requests_log_var
+from nhx_evals_sdk.inference import StreamingNotSupportedError, requests_log_var
 from nhx_evals_sdk.metrics.aggregation import rubric_definitions_from_metric
 from nhx_evals_sdk.metrics.decision_judge import DecisionJudgeMetric
 from nhx_evals_sdk.metrics.llm_judge import LLMJudgeMetric
@@ -919,6 +920,30 @@ class TestDecisionJudgeCascade:
         details = result.diagnostics[0].details
         assert details is not None
         assert details["decision"]["safety"]["label"] == "safe"
+
+    async def test_fallback_prompt_that_cannot_render_raises_even_when_ignored(self, mocker: MockerFixture):
+        metric, _, _ = _cascade(mocker, ignore_request_failure=True)
+
+        # ITEM has no `reference`, which the fallback prompt names.
+        with pytest.raises(UndefinedError):
+            await compute_scores(metric, ITEM, SAMPLE)
+
+    async def test_fallback_streaming_request_raises_even_when_ignored(self, mocker: MockerFixture):
+        metric, _, judge_fn = _cascade(mocker, ignore_request_failure=True)
+        judge_fn.side_effect = StreamingNotSupportedError("streaming is not supported")
+
+        with pytest.raises(StreamingNotSupportedError):
+            await compute_scores(metric, CASCADE_ITEM, SAMPLE)
+
+    async def test_unresolved_fallback_model_raises_before_any_request(self, mocker: MockerFixture):
+        metric, decision_fn, _ = _cascade(
+            mocker, fallback=_fallback(model=ModelRef("my-workspace/judge-model")), ignore_request_failure=True
+        )
+        metric.confidence_threshold = 0.1
+
+        with pytest.raises(ValueError, match="'my-workspace/judge-model' has not been resolved"):
+            await compute_scores(metric, CASCADE_ITEM, SAMPLE)
+        decision_fn.assert_not_awaited()
 
     async def test_fallback_cancellation_is_not_a_nan_row(self, mocker: MockerFixture):
         metric, _, judge_fn = _cascade(mocker, ignore_request_failure=True)
