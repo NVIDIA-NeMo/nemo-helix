@@ -38,8 +38,9 @@ setting under `evals:` and verify it before accepting untrusted evaluation jobs.
 **Feature-flag overrides must be renamed, keeping their existing values.** Old names
 are no longer read. An old override disabling evaluations can therefore fall back
 to the new default, which enables evaluations. Update deployed platform and Helm
-configuration and Studio environment files. Restart Studio, or rebuild it if you
-build your own, then verify the intended evaluation routes are enabled or disabled.
+configuration and Studio environment files. Restart Studio, then verify the
+intended evaluation routes are enabled or disabled. Studio reads these settings
+once, at startup, so rebuilding a UI it serves is not enough on its own.
 </Warning>
 
 | Previous setting | New setting |
