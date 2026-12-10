@@ -5,16 +5,16 @@
 
 import logging
 import os
-import re
 from abc import ABC, abstractmethod
 from typing import Any, cast
 from urllib.parse import urlsplit
 
-from httpx import AsyncClient, Headers, Timeout
+from httpx import URL, AsyncClient, Headers, Timeout
 from jsonpath_ng import parse as jsonpath_parse
 from jsonpath_ng.exceptions import JsonPathParserError
 from nhx_evals_sdk.inference import requests_log_var
 from nhx_evals_sdk.metrics.protocol import MetricInput, MetricOutput, MetricOutputSpec, MetricResult
+from nhx_evals_sdk.metrics.redaction import redact_url_queries, without_url_queries
 from nhx_evals_sdk.metrics.template_rendering import (
     TemplateSample,
     build_template_context,
@@ -35,22 +35,18 @@ __all__ = ["RemoteMetric", "NemoAgentToolkitRemoteMetric", "SecretRef"]
 _logger = logging.getLogger(__name__)
 
 
-# Only a query string that follows a URL: a bare `?` in an echoed answer or label is left as it is.
-_URL_QUERY = re.compile(r"(https?://[^\s'\"<>)?]+)\?[^\s'\"<>)]*")
+class _RedactRequestUrlQuery(logging.Filter):
+    """Remove URL query strings from HTTPX's own request log lines."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(
+                redact_url_queries(str(arg)) if isinstance(arg, (URL, str)) else arg for arg in record.args
+            )
+        return True
 
 
-def redact_url_queries(text: str) -> str:
-    """Return text with the query string of every URL in it replaced, since a signed URL keeps a credential there."""
-    return _URL_QUERY.sub(r"\1?<redacted>", text)
-
-
-def without_url_queries(error: Exception) -> Exception:
-    """Return the error itself, or a `RuntimeError` with URL query strings removed when its text has one."""
-    text = str(error)
-    safe_text = redact_url_queries(text)
-    if safe_text == text:
-        return error
-    return RuntimeError(f"{type(error).__name__}: {safe_text}")
+_HTTPX_LOG_FILTER = _RedactRequestUrlQuery()
 
 
 async def _post_to_remote_endpoint(
@@ -77,6 +73,9 @@ async def _post_to_remote_endpoint(
     # A signed URL keeps its credential in the query string, so neither the debug log nor the key
     # that the resilience summary logs carries it. The request itself still goes to the full URL.
     loggable_url = urlsplit(url)._replace(query="", fragment="").geturl()
+    if loggable_url != url:
+        # HTTPX logs every request URL at INFO. Adding the same filter again is a no-op.
+        logging.getLogger("httpx").addFilter(_HTTPX_LOG_FILTER)
     log.debug("Calling remote metric url: %r", loggable_url)
 
     endpoint_key = endpoint_identity(loggable_url, model_id=model_id, auth_identity=api_key)

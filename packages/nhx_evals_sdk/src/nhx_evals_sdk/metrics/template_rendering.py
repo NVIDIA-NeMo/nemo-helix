@@ -9,6 +9,7 @@ from typing import Any
 
 from jinja2 import UndefinedError
 from nhx_evals_sdk.metrics.protocol import CandidateOutput
+from nhx_evals_sdk.metrics.redaction import redact_url_queries
 from nhx_evals_sdk.templates import render_template
 from pydantic import BaseModel
 
@@ -45,7 +46,8 @@ def template_metric_repr(metric: BaseModel | object) -> str:
         return class_name
 
     args = ", ".join(f"{name}={value!r}" for name, value in public_fields.items())
-    return f"{class_name}({args})"
+    # The repr lands in errors saved on rows, and a model URL may carry a credential in its query string.
+    return redact_url_queries(f"{class_name}({args})")
 
 
 def extract_missing_template_key(template: TemplateValue, exc: UndefinedError) -> str | None:

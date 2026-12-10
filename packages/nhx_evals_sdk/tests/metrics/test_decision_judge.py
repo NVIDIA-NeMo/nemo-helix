@@ -399,6 +399,28 @@ class TestDecisionJudgeRequest:
         assert "https://decide.example.test/v1/systemone" in caplog.text
         assert "secret-token" not in caplog.text
 
+    @pytest.mark.parametrize(
+        ("overrides", "item"),
+        [
+            pytest.param({}, {}, id="missing-field"),
+            pytest.param({"state_template": "{{item.count}}"}, {"count": 3}, id="state-of-the-wrong-type"),
+        ],
+    )
+    async def test_template_errors_name_the_metric_without_its_model_url(
+        self, overrides: dict[str, Any], item: dict[str, Any], mocker: MockerFixture
+    ):
+        model = Model(url="https://decide.example.test/v1?sig=secret-token", name="decision-model")
+        metric = _metric(_grounded(), model=model, **overrides)
+        metric.set_decision_fn(mocker.AsyncMock(return_value=_response()))
+
+        # A run that continues after scoring failures saves this text on the row.
+        with pytest.raises(ValueError, match="state_template") as raised:
+            await compute_scores(metric, item, SAMPLE)
+
+        assert "DecisionJudgeMetric(questions=['grounded'])" in str(raised.value)
+        assert "decide.example.test" not in str(raised.value)
+        assert "secret-token" not in str(raised.value)
+
     async def test_missing_template_field_raises(self, mocker: MockerFixture):
         metric = _metric()
         metric.set_decision_fn(mocker.AsyncMock(return_value=_response()))
@@ -679,12 +701,33 @@ class TestDecisionJudgeScores:
 
         # A run that continues after metric errors saves `str(error)` on the row, and one that stops
         # logs the traceback, so neither the text nor the chain may carry the query string.
-        # httpx logs each request URL itself at INFO; that logger is the application's to configure.
-        sdk_log = "\n".join(record.getMessage() for record in caplog.records if record.name.startswith("nhx_evals_sdk"))
-        assert "Remote metric request failed" in sdk_log
-        assert "secret-token" not in sdk_log
+        # The captured text holds every logger at DEBUG, HTTPX's own request line included.
+        assert "Remote metric request failed" in caplog.text
+        assert "HTTP Request: POST https://decide.example.test/v1/systemone?<redacted>" in caplog.text
+        assert "secret-token" not in caplog.text
         assert "secret-token" not in "".join(traceback.format_exception(raised.value))
         assert "401" in str(raised.value)
+        assert "?<redacted>" in str(raised.value)
+
+    @respx.mock
+    @pytest.mark.parametrize("status", [429, 503])
+    async def test_exhausted_retries_keep_the_url_query_out_of_the_log_and_the_error(
+        self, status: int, caplog: pytest.LogCaptureFixture
+    ):
+        route = respx.post("https://decide.example.test/v1/systemone").mock(return_value=httpx.Response(status))
+        model = Model(url="https://decide.example.test/v1?sig=secret-token", name="decision-model")
+        metric = _metric(_grounded(), model=model, max_retries=1)
+
+        with caplog.at_level(logging.DEBUG), pytest.raises(RuntimeError) as raised:
+            await compute_scores(metric, ITEM, SAMPLE)
+
+        # The error raised once retries run out has a generic message of its own; the HTTP error
+        # that names the URL is its cause, and a traceback prints causes too.
+        assert route.call_count == 2
+        assert "Remote metric request failed" in caplog.text
+        assert "secret-token" not in caplog.text
+        assert "secret-token" not in "".join(traceback.format_exception(raised.value))
+        assert str(status) in str(raised.value)
         assert "?<redacted>" in str(raised.value)
 
     async def test_a_question_mark_outside_a_url_is_kept_in_the_saved_error(self, mocker: MockerFixture):
