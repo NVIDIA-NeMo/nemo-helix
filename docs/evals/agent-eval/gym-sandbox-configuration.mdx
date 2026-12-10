@@ -300,8 +300,9 @@ into the host. The host puts the directory containing `entrypoint` first on `PAT
   for another architecture or C library.
 - The host image predates agent bundle support.
 
-The bundle applies to every Gym job on the deployment. It needs the OpenSandbox provider; Evaluator
-rejects `agent_bundle` with the `docker` provider. A custom host image must start with its default
+The bundle applies to every Gym job on the deployment. It needs the OpenSandbox provider, the default;
+Evaluator rejects `agent_bundle` with any other `sandbox_host_provider`, including `docker` and
+[`sandbox-backend`](#sandbox-backend-provider). A custom host image must start with its default
 command or with `gym_host.sh`; otherwise it gets neither the `--version` check nor the `PATH` change.
 
 ## Run Docker in Gym servers
