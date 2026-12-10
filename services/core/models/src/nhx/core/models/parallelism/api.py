@@ -200,8 +200,10 @@ def infer_model_cfg_from_hf(
     n_layers = basic_config["num_layers"]
 
     # Detect architecture-specific features. MoE walks the root so thinker/language
-    # configs are visible; the rest describe the language stack.
-    moe_config = detect_moe_config_from_cfg(root_cfg)
+    # configs are visible; the rest describe the language stack. MoE detection runs
+    # only when the checkpoint declares experts: the loaded config's class defaults
+    # (e.g. NemotronHConfig's n_routed_experts=8) would make a dense model look MoE.
+    moe_config = detect_moe_config_from_cfg(root_cfg) if inspected.expert_count is not None else None
     mamba_config = detect_mamba_config_from_cfg(cfg, basic_config["family"], n_layers, is_trusted)
     gated_mlp = detect_gated_mlp_from_cfg(cfg)
     sliding_window_config = detect_sliding_window_from_cfg(cfg)

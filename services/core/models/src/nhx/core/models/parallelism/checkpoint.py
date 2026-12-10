@@ -68,27 +68,27 @@ def read_processor_keys(pretrained_or_path: str) -> list[str] | None:
 
 
 def read_config_json(pretrained_or_path: str) -> dict[str, Any] | None:
-    """The ``config.json`` of a local directory or hub id as written; ``None`` when it cannot be read."""
-    from transformers.utils import cached_file
+    """The config file of a local directory or hub id as written; ``None`` when it cannot be read.
+
+    Reads the file ``AutoConfig`` would, following ``configuration_files`` to a versioned
+    ``config.<version>.json``, but without the config class's defaults.
+    """
+    from transformers import PretrainedConfig
 
     try:
-        path = cached_file(pretrained_or_path, "config.json", _raise_exceptions_for_missing_entries=False)
-        if not path:
-            return None
-        with open(path, encoding="utf-8") as handle:
-            config = json.load(handle)
+        config, _ = PretrainedConfig.get_config_dict(pretrained_or_path)
     except (OSError, ValueError):
         return None
-    return config if isinstance(config, dict) else None
+    return config if isinstance(config, dict) and config else None
 
 
 def inspect_checkpoint(config: Any, config_json: dict[str, Any] | None = None) -> CheckpointInspection:
     """Inspect a config object or a ``config.json`` dict.
 
     A config object fills in its class defaults: transformers' own ``NemotronHConfig``
-    reports ``num_nextn_predict_layers=0`` for a checkpoint that never sets it. When
-    ``config_json`` is given, the MTP depth is read from it, so the spec records only
-    what the checkpoint declares.
+    reports ``num_nextn_predict_layers=0`` and ``n_routed_experts=8`` for a dense checkpoint
+    that sets neither. When ``config_json`` is given, the MTP depth and expert count are
+    read from it, so the spec records only what the checkpoint declares.
     """
     if not config:
         return CheckpointInspection()
@@ -97,7 +97,7 @@ def inspect_checkpoint(config: Any, config_json: dict[str, Any] | None = None) -
     return CheckpointInspection(
         has_vision_tower=any(_is_present_block(_get(block, "vision_config")) for block in blocks),
         has_audio_tower=any(_is_present_block(_get(block, "audio_config")) for block in blocks),
-        expert_count=_expert_count(blocks),
+        expert_count=_expert_count(declared),
         num_nextn_predict_layers=_nextn_predict_layers(declared),
         vision_patch_size=_vision_patch_size(blocks),
     )

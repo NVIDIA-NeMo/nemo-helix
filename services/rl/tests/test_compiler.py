@@ -512,6 +512,15 @@ def test_grpo_training_step_copies_recorded_vision_traits(sandbox_capable: None)
     assert sc.model.num_nextn_predict_layers == 1
     assert sc.model.checkpoint_model_name == "NemotronH_Omni"
 
+    # NeMo-RL rejects context parallelism for a VLM policy at startup; fail at submit instead.
+    cp2 = GRPOTraining(type="grpo", parallelism=ParallelismParams(num_gpus_per_node=2, context_parallel_size=2))
+    with pytest.raises(HelixJobCompilationError, match=r"context_parallel_size \(2\) > 1 is not supported"):
+        _build_training_step_config(
+            _make_job_output(cp2, environment="default/env"),
+            trust_remote_code=False,
+            traits=traits_from_model_spec(spec),
+        )
+
 
 @pytest.mark.parametrize(
     ("tool_call_config", "expected"),

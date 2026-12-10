@@ -487,6 +487,13 @@ def _build_grpo_training_step_config(
         )
 
     recorded = traits or CheckpointTraits()
+    # GRPO trains a vision-tower checkpoint as a VLM, even on text-only rows, and
+    # NeMo-RL's Automodel worker rejects context parallelism for VLMs at startup.
+    if recorded.has_vision_tower and p.context_parallel_size > 1:
+        raise HelixJobCompilationError(
+            f"context_parallel_size ({p.context_parallel_size}) > 1 is not supported for GRPO on a "
+            "vision-language checkpoint. Set context_parallel_size to 1."
+        )
     if t.processor_arguments:
         if not recorded.has_vision_tower:
             raise HelixJobCompilationError("processor_arguments applies only to vision-language checkpoints.")
