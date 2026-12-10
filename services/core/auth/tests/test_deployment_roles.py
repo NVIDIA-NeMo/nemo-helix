@@ -8,6 +8,7 @@ import shutil
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
+from textwrap import indent
 from typing import Any
 
 import pytest
@@ -40,7 +41,18 @@ def authorization_data(tmp_path_factory: pytest.TempPathFactory, editor_replaced
         pytest.skip("helm is required to render the NeMo Helix chart")
 
     auth = {"enabled": True, "roles": {"Editor": EDITOR_ROLE}} if editor_replaced else {"enabled": True}
-    values = {"platformConfig": {"auth": auth}}
+    values: dict[str, Any] = {"platformConfig": {"auth": auth}}
+    base_reader = {"permissions": ["jobs.read"]}
+    if editor_replaced:
+        base_roles = {
+            "Editor": {"permissions": ["jobs.update"], "includes": ["Viewer"], "preserve_plugin_grants": False},
+            "BaseReader": base_reader,
+        }
+        base_config = yaml.safe_load((CHART / "values.yaml").read_text())["baseHelixConfig"]
+        assert base_config.count("\nauth:\n") == 1
+        values["baseHelixConfig"] = base_config.replace(
+            "\nauth:\n", "\nauth:\n" + indent(yaml.safe_dump({"roles": base_roles}), "  ")
+        )
     rendered = subprocess.run(
         [helm, "template", "nemo-helix", str(CHART), "--show-only", "templates/platform-configmap.yaml", "-f", "-"],
         input=yaml.safe_dump(values),
@@ -54,6 +66,7 @@ def authorization_data(tmp_path_factory: pytest.TempPathFactory, editor_replaced
     settings = Configuration.get_global_settings_from_file(str(config_path))
     if editor_replaced:
         assert settings["auth"]["roles"]["Editor"] == EDITOR_ROLE
+        assert settings["auth"]["roles"]["BaseReader"] == base_reader
     else:
         assert "roles" not in settings["auth"]
 
