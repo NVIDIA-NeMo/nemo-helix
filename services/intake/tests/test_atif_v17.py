@@ -1784,15 +1784,26 @@ def test_agent_extra_evaluation_context_is_promoted() -> None:
     assert request.evaluation_context.test_case_name == EVALUATION_CONTEXT["test_case_name"]
 
 
-def test_extra_and_agent_extra_evaluation_contexts_must_agree() -> None:
+@pytest.mark.parametrize("stated_in", ["extra", "evaluation_context"])
+def test_an_agent_evaluation_context_that_disagrees_with_the_requests_is_dropped(
+    stated_in: str, caplog: pytest.LogCaptureFixture
+) -> None:
     other = {**EVALUATION_CONTEXT, "test_case_name": "another-case"}
     body = _ingest_body(
-        extra={"evaluation_context": EVALUATION_CONTEXT},
+        **(
+            {"extra": {"evaluation_context": EVALUATION_CONTEXT}}
+            if stated_in == "extra"
+            else {stated_in: EVALUATION_CONTEXT}
+        ),
         agent={"name": "deep-agent", "version": "1.0", "extra": {"evaluation_context": other}},
     )
 
-    with pytest.raises(ValidationError, match="agent.extra.evaluation_context"):
-        AtifIngestRequest.model_validate(body)
+    request = AtifIngestRequest.model_validate(body)
+
+    assert request.evaluation_context is not None
+    assert request.evaluation_context.model_dump() == EvaluationContext.model_validate(EVALUATION_CONTEXT).model_dump()
+    assert not request.evaluation_context_from_agent
+    assert "Ignoring agent.extra.evaluation_context" in caplog.text
 
 
 @pytest.mark.parametrize(

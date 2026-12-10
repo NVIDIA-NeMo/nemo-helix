@@ -119,34 +119,35 @@ class AtifIngestRequest(BaseModel):
         side is ignored.
 
         NeMo Relay writes its configured ATIF ``extra`` onto ``agent.extra``, so an
-        ``agent.extra.evaluation_context`` is honored too, under the same rule.
+        ``agent.extra.evaluation_context`` is honored too when the request states none of its own.
+        The agent copies it from the request that invoked it and cannot check it, so a copy that
+        disagrees with the one the request states is dropped with a warning rather than failing the
+        trace.
         """
         from_extra = _evaluation_context_from_extra(self.extra)
         from_agent = _evaluation_context_from_extra(self.agent.extra)
-        if from_extra is not None and from_agent is not None and from_extra.model_dump() != from_agent.model_dump():
-            raise ValueError(
-                "extra.evaluation_context "
-                f"({from_extra.evaluation_name!r}, {from_extra.test_case_name!r}) "
-                "and agent.extra.evaluation_context "
-                f"({from_agent.evaluation_name!r}, {from_agent.test_case_name!r}) must match"
-            )
-        from_extra = from_extra or from_agent
         top_level = (
             self.evaluation_context
             if self.evaluation_context is not None and self.evaluation_context.has_values()
             else None
         )
-        if top_level is not None and from_extra is not None:
-            if top_level.model_dump() != from_extra.model_dump():
-                raise ValueError(
-                    "evaluation_context "
-                    f"({top_level.evaluation_name!r}, {top_level.test_case_name!r}) "
-                    "and extra.evaluation_context "
-                    f"({from_extra.evaluation_name!r}, {from_extra.test_case_name!r}) must match"
-                )
-        elif from_extra is not None:
-            self.evaluation_context = from_extra
-            self._evaluation_context_from_agent = from_extra is from_agent
+        if top_level is not None and from_extra is not None and top_level.model_dump() != from_extra.model_dump():
+            raise ValueError(
+                "evaluation_context "
+                f"({top_level.evaluation_name!r}, {top_level.test_case_name!r}) "
+                "and extra.evaluation_context "
+                f"({from_extra.evaluation_name!r}, {from_extra.test_case_name!r}) must match"
+            )
+        stated = top_level or from_extra
+        if stated is not None and from_agent is not None and stated.model_dump() != from_agent.model_dump():
+            logger.warning(
+                "Ignoring agent.extra.evaluation_context: it disagrees with the evaluation context the request states."
+            )
+        if stated is not None:
+            self.evaluation_context = stated
+        elif from_agent is not None:
+            self.evaluation_context = from_agent
+            self._evaluation_context_from_agent = True
         return self
 
     def to_trajectory(self) -> AtifTrajectory:
