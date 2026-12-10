@@ -7,14 +7,12 @@ import logging
 import os
 from abc import ABC, abstractmethod
 from typing import Any, cast
-from urllib.parse import urlsplit
 
 from httpx import AsyncClient, Headers, Timeout
 from jsonpath_ng import parse as jsonpath_parse
 from jsonpath_ng.exceptions import JsonPathParserError
 from nhx_evals_sdk.inference import requests_log_var
 from nhx_evals_sdk.metrics.protocol import MetricInput, MetricOutput, MetricOutputSpec, MetricResult
-from nhx_evals_sdk.metrics.redaction import redact_url_queries_in_http_logs, safe_error
 from nhx_evals_sdk.metrics.template_rendering import (
     TemplateSample,
     build_template_context,
@@ -23,7 +21,6 @@ from nhx_evals_sdk.metrics.template_rendering import (
 )
 from nhx_evals_sdk.resilience.api import run_with_resilience
 from nhx_evals_sdk.resilience.classifier import endpoint_identity
-from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
 from nhx_evals_sdk.resolver_protocols import SecretResolver
 from nhx_evals_sdk.values.common import SecretRef
 from nhx_evals_sdk.values.metrics import NemoAgentToolkitRemote, Remote, _RemoteBase
@@ -56,14 +53,9 @@ async def _post_to_remote_endpoint(
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
-    # A signed URL keeps its credential in the query string, so neither the debug log nor the key
-    # that the resilience summary logs carries it. The request itself still goes to the full URL.
-    loggable_url = urlsplit(url)._replace(query="", fragment="").geturl()
-    if loggable_url != url:
-        redact_url_queries_in_http_logs(log)
-    log.debug("Calling remote metric url: %r", loggable_url)
+    log.debug("Calling remote metric url: %r", url)
 
-    endpoint_key = endpoint_identity(loggable_url, model_id=model_id, auth_identity=api_key)
+    endpoint_key = endpoint_identity(url, model_id=model_id, auth_identity=api_key)
     max_attempts = max(1, max_retries + 1)
 
     async with AsyncClient(timeout=Timeout(timeout)) as client:
@@ -75,17 +67,9 @@ async def _post_to_remote_endpoint(
 
         try:
             return await run_with_resilience(endpoint_key, _invoke_post, max_attempts=max_attempts)
-        except ResilienceCancelledError:
+        except Exception:
+            log.exception("Remote metric request failed after %d attempts", max_attempts)
             raise
-        except Exception as error:
-            redacted_error = safe_error(error, urls=[url])
-            if redacted_error is error:
-                log.exception("Remote metric request failed after %d attempts", max_attempts)
-                raise
-            # The error names the full URL. Its text reaches logs and saved row errors, so the query
-            # string is removed first, and the original is not chained: a traceback would print it.
-            log.error("Remote metric request failed after %d attempts: %s", max_attempts, redacted_error)  # noqa: TRY400
-            raise redacted_error from None
 
 
 class _RemoteMetricBase(_RemoteBase, ABC):

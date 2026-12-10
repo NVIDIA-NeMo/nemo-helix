@@ -18,12 +18,12 @@ from nhx_evals_sdk.metrics.protocol import (
     MetricOutputSpec,
     MetricResult,
 )
-from nhx_evals_sdk.metrics.redaction import describe_error, safe_error
 from nhx_evals_sdk.metrics.remote import _post_to_remote_endpoint
 from nhx_evals_sdk.metrics.resolution import collect_model_refs, resolve_model_refs
 from nhx_evals_sdk.metrics.template_rendering import (
     build_template_context,
     render_template_or_raise,
+    template_metric_repr,
 )
 from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
 from nhx_evals_sdk.resolver_protocols import ModelResolver, SecretResolver
@@ -158,23 +158,10 @@ class DecisionJudgeMetric(DecisionJudge):
             outputs.extend(_question_outputs(question, float("nan"), float("nan"), label))
         return MetricResult(outputs=outputs, diagnostics=diagnostics or [])
 
-    def _called_urls(self) -> list[str]:
-        """Return the URL this metric calls, so its query string is removed from errors exactly."""
-        return [_systemone_url(self.model.url)] if isinstance(self.model, Model) else []
-
-    def _describe_error(self, error: Exception) -> str:
-        """Return an error as text that is safe to save on a row: no URL query string, bounded length."""
-        text = describe_error(error, urls=self._called_urls())
-        return text if len(text) <= _MAX_ERROR_LENGTH else f"{text[:_MAX_ERROR_LENGTH]}..."
-
     def _handle_failure(self, error: Exception, message: str, reason: str) -> MetricResult:
         if not self.ignore_request_failure:
-            # A run that continues after metric errors saves this error's text on the row.
-            redacted_error = safe_error(error, urls=self._called_urls())
-            if redacted_error is error:
-                raise error
-            raise redacted_error from None
-        cause = self._describe_error(error)
+            raise error
+        cause = _describe_error(error)
         _logger.warning("%s: %s", message, cause)
         # The row is saved with NaN scores, so it carries why: the log line is gone by then.
         return self._nan_result([MetricDiagnostic(message=message, details={REASON_DETAIL: reason, "error": cause})])
@@ -183,9 +170,7 @@ class DecisionJudgeMetric(DecisionJudge):
         item = input.row.data
         sample = input.candidate
         context = build_template_context(item, sample)
-        # Names the metric by its questions. The full config would put the model URL, and any
-        # credential in its query string, into an error that is saved on the row.
-        metric_repr = f"{type(self).__name__}(questions={[question.name for question in self.questions]})"
+        metric_repr = template_metric_repr(self)
 
         def render(template_name: str, template: str | dict[str, Any] | list[Any]) -> object:
             return render_template_or_raise(
@@ -240,23 +225,17 @@ class DecisionJudgeMetric(DecisionJudge):
             raise
         except Exception as error:
             requests_log_var.get([]).append(
-                {"request": payload, "response": None, REQUEST_ERROR_KEY: self._describe_error(error)}
+                {"request": payload, "response": None, REQUEST_ERROR_KEY: _describe_error(error)}
             )
             return self._handle_failure(error, "Decision judge request failed, marking as NaN", "request_failed")
+        requests_log_var.get([]).append({"request": payload, "response": response})
 
-        # Validated before it is saved: a 200 can carry an error body instead of answers, and such
-        # a body can echo the URL that was called. A response without usable answers is saved as a
-        # failed call, described safely, and its body is not kept.
         try:
             verdicts = _parse_response(self.questions, response)
         except ValueError as error:
-            requests_log_var.get([]).append(
-                {"request": payload, "response": None, REQUEST_ERROR_KEY: self._describe_error(error)}
-            )
             return self._handle_failure(
                 error, "Decision judge returned an invalid answer, marking as NaN", "invalid_answer"
             )
-        requests_log_var.get([]).append({"request": payload, "response": response})
 
         outputs: list[MetricOutput] = []
         for question in self.questions:
@@ -274,6 +253,12 @@ class DecisionJudgeMetric(DecisionJudge):
 
 
 _MAX_ERROR_LENGTH = 500
+
+
+def _describe_error(error: Exception) -> str:
+    """Return an error as bounded text to save on a row."""
+    text = f"{type(error).__name__}: {error}"
+    return text if len(text) <= _MAX_ERROR_LENGTH else f"{text[:_MAX_ERROR_LENGTH]}..."
 
 
 def _systemone_url(model_url: str) -> str:
