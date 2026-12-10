@@ -229,3 +229,40 @@ def test_inline_captures_metric_secrets() -> None:
     restored = MetricBundle.model_validate_json(bundle.model_dump_json())
 
     assert restored.secrets == {"judge_secret": SecretRef(root="judge-secret")}
+
+
+def _keyed_decision_judge() -> DecisionJudgeMetric:
+    return DecisionJudgeMetric(
+        model=Model(
+            url="https://decide.example.test/v1",
+            name="decision-model",
+            api_key_secret=SecretRef(root="decision-secret"),
+        ),
+        state_template="{{item.answer}}",
+        questions=[DecisionNoulQuestion(name="grounded", instructions="Is the answer grounded?")],
+    )
+
+
+def test_a_bundle_that_drops_a_secret_its_metric_needs_is_rejected() -> None:
+    bundle = bundle_metric(_keyed_decision_judge(), InlineMetricBundlePackager())
+    # A job injects only declared secrets. Without this one the metric would read its key from
+    # whatever the worker already has under that variable name.
+    tampered = bundle.model_copy(update={"secrets": {}})
+
+    with pytest.raises(MetricBundlingError, match="decision_secret"):
+        unbundle_metric(tampered)
+
+
+def test_a_bundle_that_binds_a_metric_secret_to_another_secret_is_rejected() -> None:
+    bundle = bundle_metric(_keyed_decision_judge(), InlineMetricBundlePackager())
+    tampered = bundle.model_copy(update={"secrets": {"decision_secret": SecretRef(root="another-secret")}})
+
+    with pytest.raises(MetricBundlingError, match="decision_secret"):
+        unbundle_metric(tampered)
+
+
+def test_a_bundle_may_declare_more_secrets_than_its_metric_needs() -> None:
+    bundle = bundle_metric(_keyed_decision_judge(), InlineMetricBundlePackager())
+    widened = bundle.model_copy(update={"secrets": {**bundle.secrets, "extra_secret": SecretRef(root="extra-secret")}})
+
+    assert isinstance(unbundle_metric(widened), DecisionJudgeMetric)

@@ -229,6 +229,16 @@ def _validate_metric_matches_bundle(metric: object, bundle: MetricBundle) -> Non
         raise MetricBundlingError(f"unbundled metric output spec does not match bundle metadata{suffix}")
     if validate_metric_type(metric) != bundle.metric_type:
         raise MetricBundlingError("unbundled metric type does not match bundle metadata")
+    # Jobs inject only the secrets a bundle declares, under the names it declares. A metric reads its
+    # key from the environment variable its own config names, so a secret it needs but the bundle
+    # does not declare would be read from whatever the worker already has under that name.
+    undeclared = sorted(
+        env_name for env_name, secret in metric_secrets(metric).items() if bundle.secrets.get(env_name) != secret
+    )
+    if undeclared:
+        raise MetricBundlingError(
+            f"unbundled metric needs secrets the bundle does not declare for: {', '.join(undeclared)}"
+        )
 
 
 def validate_metric_type(metric: Metric) -> str:
