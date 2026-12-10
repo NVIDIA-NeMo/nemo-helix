@@ -150,8 +150,9 @@ def validate_job_environment(job_spec: HelixJobSpec, workspace: str) -> None:
             for env_var in step.environment or []:
                 if env_var.from_secret:
                     parse_entity_ref(env_var.from_secret.name, default_workspace=workspace)
-            for ref in step.gateway_read_filesets:
-                parse_entity_ref(ref, default_workspace=workspace)
+            if step.gateway_providers:
+                for ref in step.gateway_read_filesets:
+                    parse_entity_ref(ref, default_workspace=workspace)
         except ValueError as exc:
             raise JobEnvironmentValidationError(str(exc)) from exc
 
