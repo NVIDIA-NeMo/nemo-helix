@@ -452,7 +452,7 @@ def test_sdk_submit_sends_the_overrides_and_benign_suite_to_the_platform(
     )
     suite = _write_suite(tmp_path / "suite.csv")
 
-    platform = NemoClient(base_url="http://platform.test/", default_headers={"Authorization": "Bearer user-token"})
+    platform = NemoClient(base_url="https://platform.test/", default_headers={"Authorization": "Bearer user-token"})
     result = sdk_module.AgentHardenerPluginResource(platform).submit(
         manifest_id="finance",
         workspace="ws1",
@@ -465,7 +465,7 @@ def test_sdk_submit_sends_the_overrides_and_benign_suite_to_the_platform(
     assert result == {"name": "job-x"}
     assert captured["job"] is sdk_module.AgentHardenerRunJob
     assert captured["workspace"] == "ws1"
-    assert captured["base_url"] == "http://platform.test"
+    assert captured["base_url"] == "https://platform.test"
     # The job is submitted as the caller, over the client's own transport (and so its CA bundle).
     assert captured["headers"]["Authorization"] == "Bearer user-token"
     assert captured["http_client"] is platform.http_client
@@ -475,6 +475,18 @@ def test_sdk_submit_sends_the_overrides_and_benign_suite_to_the_platform(
     assert spec["benign_suite_fileset"] == "ws1/suite.csv"
     assert spec["models"]["attack"]["model"] == "atk/model"
     assert "driver" not in spec
+
+
+def test_sdk_submit_refuses_to_send_a_token_over_cleartext_http(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nemo_agent_hardener_plugin import sdk as sdk_module
+
+    submitted: list[Any] = []
+    monkeypatch.setattr(sdk_module.NemoJobScheduler, "submit_remote", lambda *args, **kwargs: submitted.append(args))
+
+    platform = NemoClient(base_url="http://remote.example", default_headers={"Authorization": "Bearer user-token"})
+    with pytest.raises(ValueError, match="cleartext"):
+        sdk_module.AgentHardenerPluginResource(platform).submit(manifest_id="finance")
+    assert submitted == []
 
 
 def test_follow_job_detaches_on_ctrl_c_and_leaves_the_job_running(

@@ -409,14 +409,16 @@ class AgentHardenerPluginResource:
         platform = self._platform
         if not isinstance(platform, NemoClient):
             raise TypeError(f"Submitting a job needs a NemoClient, not {type(platform).__name__}")
+        base_url = str(platform.base_url).rstrip("/")
         return _to_json_map(
             NemoJobScheduler().submit_remote(
                 job,
                 spec,
-                base_url=str(platform.base_url).rstrip("/"),
+                base_url=base_url,
                 workspace=workspace,
                 profile=profile,
-                headers=platform.request_headers(),
+                # Passing the URL keeps the client's check that a token is never sent over cleartext HTTP.
+                headers=platform.request_headers(url=base_url),
                 http_client=platform.http_client,
             )
         )
