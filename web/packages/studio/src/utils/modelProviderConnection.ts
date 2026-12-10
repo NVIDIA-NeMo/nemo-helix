@@ -11,9 +11,13 @@ export function isHTTPModelProvider(provider: ModelProvider): boolean {
 export function modelProviderConnection(
   provider: ModelProvider
 ): Pick<ModelProvider, 'host_url' | 'api_key_secret_name' | 'auth_header_format'> {
-  if (!isHTTPModelProvider(provider)) return {};
+  if (!isHTTPModelProvider(provider)) {
+    return {};
+  }
   const config = provider.backend_config;
-  if (config && 'host_url' in config) return config;
+  if (config && 'host_url' in config) {
+    return config;
+  }
   return {
     host_url: provider.host_url,
     api_key_secret_name: provider.api_key_secret_name,

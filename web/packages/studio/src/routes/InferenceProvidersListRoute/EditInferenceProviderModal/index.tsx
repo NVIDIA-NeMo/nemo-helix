@@ -115,7 +115,9 @@ export const EditInferenceProviderModal: FC<EditInferenceProviderModalProps> = (
   };
 
   const onSubmit: SubmitHandler<EditProviderFormData> = async (formData) => {
-    if (!isHTTP) return;
+    if (!isHTTP) {
+      return;
+    }
     try {
       await upsertProvider({
         workspace,
@@ -147,7 +149,9 @@ export const EditInferenceProviderModal: FC<EditInferenceProviderModalProps> = (
     }
   };
 
-  if (!isHTTP) return null;
+  if (!isHTTP) {
+    return null;
+  }
 
   return (
     <>
