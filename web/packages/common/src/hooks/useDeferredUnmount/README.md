@@ -14,9 +14,9 @@ When closing a panel that displays dynamic content, the content typically disapp
 const [selectedItem, setSelectedItem] = useState<Item | null>(null);
 const isOpen = selectedItem !== null;
 
-<Sheet open={isOpen} onOpenChange={(open) => !open && setSelectedItem(null)}>
+<SidePanel open={isOpen} onOpenChange={(open) => !open && setSelectedItem(null)}>
   {selectedItem && <ItemDetails item={selectedItem} />}
-</Sheet>;
+</SidePanel>;
 ```
 
 ## The Solution
@@ -27,9 +27,9 @@ const isOpen = selectedItem !== null;
 // ✅ Solution: content persists during exit animation
 const { isOpen, value, open, close } = useDeferredUnmount<Item>();
 
-<Sheet open={isOpen} onOpenChange={(open) => !open && close()}>
+<SidePanel open={isOpen} onOpenChange={(open) => !open && close()}>
   {value && <ItemDetails item={value} />}
-</Sheet>;
+</SidePanel>;
 ```
 
 ## Installation
@@ -37,7 +37,7 @@ const { isOpen, value, open, close } = useDeferredUnmount<Item>();
 This hook is part of `@nemo/common`:
 
 ```tsx
-import { useDeferredUnmount } from '@nemo/common/hooks/useDeferredUnmount';
+import { useDeferredUnmount } from '@nemo/common/src/hooks/useDeferredUnmount';
 ```
 
 ## API
@@ -60,11 +60,11 @@ import { useDeferredUnmount } from '@nemo/common/hooks/useDeferredUnmount';
 
 ## Usage Examples
 
-### Basic Usage with KUI Sheet
+### Basic Usage with KUI SidePanel
 
 ```tsx
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@kui/react';
-import { useDeferredUnmount } from '@nemo/common/hooks/useDeferredUnmount';
+import { SidePanel } from '@nvidia/foundations-react-core';
+import { useDeferredUnmount } from '@nemo/common/src/hooks/useDeferredUnmount';
 
 interface Thread {
   id: string;
@@ -79,14 +79,13 @@ function ThreadPanel() {
     <>
       <ThreadList onSelectThread={open} />
 
-      <Sheet open={isOpen} onOpenChange={(open) => !open && close()}>
-        <SheetContent>
-          <SheetHeader>
-            <SheetTitle>{thread?.title ?? 'Loading...'}</SheetTitle>
-          </SheetHeader>
-          {thread && <ThreadDetails thread={thread} />}
-        </SheetContent>
-      </Sheet>
+      <SidePanel
+        open={isOpen}
+        onOpenChange={(open) => !open && close()}
+        slotHeading={thread?.title ?? 'Loading...'}
+      >
+        {thread && <ThreadDetails thread={thread} />}
+      </SidePanel>
     </>
   );
 }
@@ -101,9 +100,9 @@ function DetailPanel() {
   const panel = useDeferredUnmount<string>({ delay: 400 });
 
   return (
-    <Sheet open={panel.isOpen} onOpenChange={panel.onOpenChange}>
-      <SheetContent>{panel.value && <Details id={panel.value} />}</SheetContent>
-    </Sheet>
+    <SidePanel open={panel.isOpen} onOpenChange={panel.onOpenChange}>
+      {panel.value && <Details id={panel.value} />}
+    </SidePanel>
   );
 }
 ```
@@ -136,9 +135,9 @@ function ItemList({ items }: { items: Item[] }) {
         />
       ))}
 
-      <Sheet open={isOpen} onOpenChange={onOpenChange}>
-        <SheetContent>{value && <ItemDetails item={value} />}</SheetContent>
-      </Sheet>
+      <SidePanel open={isOpen} onOpenChange={onOpenChange}>
+        {value && <ItemDetails item={value} />}
+      </SidePanel>
     </>
   );
 }
