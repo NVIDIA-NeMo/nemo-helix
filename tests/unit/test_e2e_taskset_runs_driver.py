@@ -632,6 +632,14 @@ def status_body(
             "timeout_seconds": 86400,
             "execution_deadline_at": "2026-11-10T08:32:10Z",
             "finalization_deadline_at": "2026-11-10T09:02:10Z",
+            # The controller's final snapshot, written with the terminal phase.
+            "progress": {
+                "tasks": len(task_phases),
+                "members": {phase: task_phases.count(phase) for phase in set(task_phases)},
+                "queued": 0,
+                "task_jobs": {},
+                "changed_at": STAMP,
+            },
         },
         "bundle": {"job": f"{RUN}-bundle-1", "attempt": 1, "status": "completed", "error": None},
         "tasks": [
@@ -840,6 +848,30 @@ def test_check_run_accepts_a_green_run() -> None:
     check_run(parse_status(status_body()))
 
 
+def test_check_run_rejects_an_ended_run_without_its_final_progress() -> None:
+    body = status_body()
+    del body["run"]["progress"]
+    with pytest.raises(AssertionError, match=r"\[progress\].*without a progress snapshot"):
+        check_run(parse_status(body))
+
+
+@pytest.mark.parametrize(
+    "progress,message",
+    [
+        ({"members": {"succeeded": 1, "registered": 1}}, "final progress counts"),
+        ({"tasks": 3}, "counts 3 tasks of 2"),
+        ({"queued": 1}, "still shows 1 queued"),
+        ({"task_jobs": {"active": 1}}, "still shows 0 queued tasks and task Jobs"),
+        ({"changed_at": None}, "no changed_at"),
+    ],
+)
+def test_check_run_rejects_progress_that_is_not_the_final_counts(progress: dict[str, Any], message: str) -> None:
+    body = status_body()
+    body["run"]["progress"].update(progress)
+    with pytest.raises(AssertionError, match=rf"\[progress\].*{message}"):
+        check_run(parse_status(body))
+
+
 def test_check_run_rejects_a_failed_task() -> None:
     body = status_body()
     body["tasks"][1]["task"].update(phase="failed", error="job_failed")
@@ -993,6 +1025,13 @@ def test_pause_refuses_to_outlive_the_budget(tmp_path: Path) -> None:
 def _queued_cancelled() -> dict[str, Any]:
     """``runs status --json`` of a one-task run cancelled while it waited for a slot."""
     body = status_body(phase="cancelled", result_state="none")
+    body["run"]["progress"] = {
+        "tasks": 1,
+        "members": {"cancelled": 1},
+        "queued": 0,
+        "task_jobs": {},
+        "changed_at": STAMP,
+    }
     body["bundle"] = None
     body["tasks"] = [
         {

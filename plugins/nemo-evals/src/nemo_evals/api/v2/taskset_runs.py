@@ -20,12 +20,14 @@ from nemo_evals.api.service.taskset_run_service import (
     utc_now,
 )
 from nemo_evals.api.taskset_run_schemas import (
+    TasksetRunControllerStatus,
     TasksetRunDryRunResponse,
     TasksetRunInput,
     TasksetRunStatus,
     TasksetRunSubmitResponse,
     TasksetRunTask,
     TasksetRunTaskDetail,
+    to_controller_status,
     to_status,
 )
 from nemo_evals.authz import scope
@@ -60,6 +62,10 @@ class TasksetRunPerms(PermissionSet, namespace="evaluator.taskset-runs"):
 
 
 router = APIRouter()
+
+ALL_WORKSPACES = "-"
+"""The cross-workspace wildcard. The platform admits any authenticated GET on it and leaves the filtering to the
+handler, so a handler that answers the same for every workspace must refuse it itself."""
 
 _DRY_RUN_DESCRIPTION = (
     "Check the submission without accepting it. Every check submit runs is run, and nothing is written: no run, "
@@ -245,7 +251,10 @@ async def list_taskset_runs(
     page_params: PageParams = Depends(make_page_dep()),
     progress: bool = Query(
         default=False,
-        description="Include each run's progress (task and trial counts), the same as getting a single run does.",
+        description=(
+            "Include each run's progress (task and trial counts), the same as getting a single run does. "
+            "It is the snapshot stored on each run, so it adds no reads to the request."
+        ),
     ),
     caller: str = Depends(get_effective_principal_id),
     service: TasksetRunService = Depends(get_taskset_run_service),
@@ -309,7 +318,7 @@ async def get_taskset_run(
     run_id: str,
     service: TasksetRunService = Depends(get_taskset_run_service),
 ) -> TasksetRunStatus:
-    """Read one stored run and its progress, counted from its members, without loading its plan or reading Jobs.
+    """Read one stored run and its stored progress snapshot, without reading its members, its plan or Jobs.
 
     Args:
         workspace: Workspace that scopes the record lookup.
@@ -317,7 +326,7 @@ async def get_taskset_run(
         service: Shared request-scoped run service.
 
     Returns:
-        Current stored status with ``progress`` (omitted while the run has no members), excluding null
+        Current stored status with ``progress`` (omitted while the run has no snapshot), excluding null
         optionals and internal metadata.
 
     Raises:
@@ -341,6 +350,56 @@ async def get_taskset_run(
     if result is None:
         raise HTTPException(status_code=404, detail="Taskset run not found")
     return result
+
+
+@router.get(
+    "/agent-evaluate/run-controller",
+    summary="Get Taskset Run Controller Status",
+    response_model=TasksetRunControllerStatus,
+    response_model_exclude_none=True,
+    responses={
+        403: {
+            "description": (
+                "Caller lacks permission to list runs in this workspace, or asked for the all-workspaces wildcard."
+            )
+        }
+    },
+)
+@scope.read
+@path_rule(callers=[CallerKind.PRINCIPAL], permissions=[TasksetRunPerms.LIST])
+async def get_taskset_run_controller(
+    workspace: str,
+    store: TasksetRunStore = Depends(get_service_run_store),
+) -> TasksetRunControllerStatus:
+    """Say whether the run controller is keeping run progress current, so a client can tell when it may be stale.
+
+    A run's ``progress`` is rewritten only when one of its counts changes, so it can't show a controller that
+    stopped, or one that can no longer store that run's snapshot. Poll this beside the run list: an open run's
+    progress may be behind its tasks when ``stale`` is true or the run is in ``stale_runs``. One record read;
+    it lists no run and no task.
+
+    Args:
+        workspace: A workspace whose runs the caller may list. The cycle fields and ``stale`` are the same for
+            every workspace; ``stale_runs`` names this workspace's runs only. The all-workspaces wildcard is
+            refused: no permission is checked for it, and it names no workspace whose runs could be returned.
+        store: Run store acting as the evals service, which owns the controller's record.
+
+    Returns:
+        The controller's last finished cycle, whether it is recent enough, and this workspace's runs whose
+        progress it could not keep current, excluding null optionals.
+
+    Raises:
+        HTTPException: Permission denied or the wildcard workspace (403), or an unexpected storage failure
+            (sanitized 500).
+    """
+    if workspace == ALL_WORKSPACES:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    try:
+        record = await store.find_controller()
+        return to_controller_status(record, workspace=workspace, now=utc_now())
+    except Exception:
+        logger.exception("Failed to read the taskset run controller's status for %s", sanitize_for_log(workspace))
+        raise HTTPException(status_code=500, detail="Internal server error") from None
 
 
 @router.post(

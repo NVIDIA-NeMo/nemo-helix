@@ -899,6 +899,26 @@ def check_run(status: StatusView) -> None:
         row = task.task
         phase, error = (_value(row.phase), row.error) if row else ("not created", None)
         assert phase == "succeeded" and not error, f"[dispatch] task {task.name} is {phase}: {error}"
+    check_final_progress(status, {"succeeded": len(EXPECTED_REWARDS)})
+
+
+def check_final_progress(status: StatusView, expected: Mapping[str, int]) -> None:
+    """An ended run carries its final progress snapshot: ``expected`` members by phase, none queued or running.
+
+    The controller writes the snapshot in the same write as the terminal phase, so the first read that shows the
+    run ended must already show these counts; the run is never reconciled again to add them.
+    """
+    progress = status.run.progress
+    assert progress is not None, f"[progress] run {status.run.run_id} ended without a progress snapshot"
+    members = {_value(phase): count for phase, count in progress.members.items()}
+    assert members == dict(expected), f"[progress] the run's final progress counts {members}, expected {dict(expected)}"
+    assert progress.tasks == len(status.tasks), (
+        f"[progress] progress counts {progress.tasks} tasks of {len(status.tasks)}"
+    )
+    assert not progress.queued and not progress.task_jobs, (
+        f"[progress] an ended run still shows {progress.queued} queued tasks and task Jobs {progress.task_jobs}"
+    )
+    assert progress.changed_at is not None, "[progress] the final progress snapshot has no changed_at"
 
 
 def check_task_jobs(status: StatusView, jobs: Sequence[JobView], attempts: Mapping[str, int]) -> None:
@@ -1104,6 +1124,7 @@ def check_cancelled_while_queued(status: StatusView, jobs: Sequence[JobView]) ->
     phase, error = (_value(row.phase), row.error) if row else ("not created", None)
     assert phase == "cancelled", f"[cancel] its task is {phase}: {error}"
     assert not jobs, f"[cancel] a task Job was created for the queued run: {[job.name for job in jobs]}"
+    check_final_progress(status, {"cancelled": 1})
 
 
 def check_foreign_job_cancel(results: TasksetRunResults, cancelled_job: str) -> None:

@@ -1365,6 +1365,36 @@ def test_an_active_run_without_rows_shows_every_task_waiting(command):
     rows = [line.split() for line in result.output.splitlines() if line[:3].strip().isdigit()]
     assert [(r[1], r[2]) for r in rows] == [("greet", "waiting"), ("sum", "waiting"), ("sort", "waiting")]
     assert ("0/3 done" if command == "status" else "0/3 tasks with results") in result.output
+    if command == "status":  # the taskset names its tasks, but the controller has created none of their records
+        assert "progress  no tasks yet; the run controller creates them on its next pass" in result.output
+
+
+def test_status_of_an_open_run_with_task_rows_but_no_snapshot_says_it_is_coming():
+    """Its tasks exist, so "no tasks yet" would be wrong: the controller just hasn't stored the snapshot."""
+    result = invoke_on(results_platform(), "status")
+    assert result.exit_code == 0, result.output
+    assert "progress  unavailable: the run controller has not stored it yet" in result.output
+
+
+def test_status_of_an_ended_run_without_a_snapshot_says_none_was_stored():
+    """A run that ended before snapshots were stored never gets one; its task rows still show what happened."""
+    result = invoke_on(results_platform(run=RUN | {"phase": "completed", "result_state": "ready"}), "status")
+    assert result.exit_code == 0, result.output
+    assert "progress  unavailable: this run has no final progress snapshot" in result.output
+    assert "no tasks yet" not in result.output
+
+
+@pytest.mark.parametrize("command", ["status", "results"])
+def test_an_ended_run_without_rows_or_a_readable_taskset_is_not_said_to_have_tasks_coming(command):
+    """A failed run with no task rows, whose pinned taskset can't be read: nothing more will appear, so neither
+    the progress line nor the last line may tell the reader to wait."""
+    ended = RUN | {"phase": "failed", "result_state": "none", "error": "plan_unreadable: the plan is gone"}
+    result = invoke_on(results_platform(run=ended, rows=[], taskset_status=403), command)
+    assert result.exit_code == 0, result.output
+    if command == "status":
+        assert "progress  unavailable: this run has no final progress snapshot" in result.output
+    assert result.output.splitlines()[-1] == "no tasks: the run ended before any was created"
+    assert "yet" not in result.output
 
 
 @pytest.mark.parametrize("command", ["status", "results"])
@@ -1495,6 +1525,20 @@ def test_task_state_names_the_queue_and_the_jobs_status(task, state):
 )
 def test_progress_line_counts_queued_creating_running_and_settled(progress, line):
     assert _progress_line(progress and TasksetRunProgress.model_validate(progress)) == line
+
+
+@pytest.mark.parametrize(
+    "ended,has_tasks,line",
+    [
+        (False, False, "no tasks yet; the run controller creates them on its next pass"),
+        (False, True, "unavailable: the run controller has not stored it yet"),
+        # A run that ended before snapshots were stored, or before its tasks were created (an unreadable plan).
+        (True, True, "unavailable: this run has no final progress snapshot"),
+        (True, False, "unavailable: this run has no final progress snapshot"),
+    ],
+)
+def test_progress_line_without_a_snapshot_never_says_an_ended_or_populated_run_has_no_tasks(ended, has_tasks, line):
+    assert _progress_line(None, ended=ended, has_tasks=has_tasks) == line
 
 
 def results_of(*tasks: TaskResult, record: AgentEvalResult | None = None) -> TasksetRunResults:
