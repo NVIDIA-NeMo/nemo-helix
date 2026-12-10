@@ -138,7 +138,7 @@ def test_source_for_falls_back_to_provider_models(plugins: list[NemoModelMetadat
     [
         (_model(), True),
         (_model(providers=[]), False),
-        (_model(ModelMetadata(display_name="hand written")), True),
+        (_model(ModelMetadata(display_name="unsourced")), True),
         (_model(ModelMetadata(sources=["ngc"], refreshed_at=NOW - timedelta(hours=1))), False),
         (_model(ModelMetadata(sources=["ngc"], refreshed_at=NOW - timedelta(days=2))), True),
         (_model(ModelMetadata(sources=["ngc"])), True),
@@ -188,7 +188,7 @@ async def test_reconcile_model_skips_retry_after_a_miss():
 async def test_reconcile_model_overwrites_metadata_with_empty_sources():
     controller, models_client = _controller([FakeSource(ModelMetadata(context_length=8192))])
 
-    await controller.reconcile_model(_model(ModelMetadata(display_name="hand written")))
+    await controller.reconcile_model(_model(ModelMetadata(display_name="unsourced")))
 
     metadata = _written_metadata(models_client)
     assert metadata.context_length == 8192
