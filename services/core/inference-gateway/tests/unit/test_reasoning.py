@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from collections.abc import AsyncIterator
 from typing import Any
 from unittest.mock import Mock
 
 import pytest
 from fastapi import HTTPException, Request
+from multidict import CIMultiDict, CIMultiDictProxy
 from nemo_helix_plugin.inference_middleware_models import VirtualModel
 from nemo_helix_plugin.models.types import ModelMetadata, ModelReasoning, ReasoningBudget, SystemPromptSwitch
 from nhx.core.inference_gateway.api.middleware_registry import MiddlewareRegistry
@@ -27,6 +29,14 @@ SUPER = ModelReasoning(thinking_toggle="enable_thinking", effort_flags={"low": "
 
 def _metadata(**reasoning: Any) -> ModelMetadata:
     return ModelMetadata(reasoning=ModelReasoning(**reasoning))
+
+
+def _answer_with_a_stream(upstream_response: Mock) -> None:
+    async def _chunks() -> AsyncIterator[bytes]:
+        yield b'data: {"id":"chunk","choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n'
+
+    upstream_response.headers = CIMultiDictProxy(CIMultiDict([("content-type", "text/event-stream")]))
+    upstream_response.content.iter_any = Mock(return_value=_chunks())
 
 
 @pytest.mark.asyncio
@@ -105,6 +115,7 @@ def _metadata(**reasoning: Any) -> ModelMetadata:
 async def test_proxy_forwards_the_models_own_reasoning_controls(
     model_cache: ModelCache,
     mock_proxy_client: Mock,
+    mock_proxy_response: Mock,
     metadata: ModelMetadata,
     request_fields: dict[str, Any],
     provider: dict[str, Any],
@@ -120,6 +131,9 @@ async def test_proxy_forwards_the_models_own_reasoning_controls(
     virtual_model = VirtualModel(
         name=ENTITY_NAME, workspace=WORKSPACE, default_model_entity=f"{WORKSPACE}/{ENTITY_NAME}"
     )
+    streams = request_fields.get("stream") is True
+    if streams:
+        _answer_with_a_stream(mock_proxy_response)
 
     response = await virtual_model_proxy(
         request=Mock(spec=Request, method="POST", headers={"content-type": "application/json"}, query_params={}),
@@ -137,6 +151,7 @@ async def test_proxy_forwards_the_models_own_reasoning_controls(
     del forwarded["model"]
     assert forwarded == {"messages": [USER_MESSAGE], **expected_forwarded}
     assert response.headers.get(REASONING_NOTES_HEADER) == expected_notes
+    assert response.headers["content-type"].startswith("text/event-stream") is streams
 
 
 def test_reasoning_is_left_alone_outside_chat_completions() -> None:
