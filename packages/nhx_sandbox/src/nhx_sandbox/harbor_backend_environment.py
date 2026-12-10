@@ -251,7 +251,8 @@ class SandboxBackendEnvironment(BaseEnvironment):
         extra_writable_paths: Paths the task writes to beyond Harbor's own.
         inject_skills: The run gives the agent skills, which Harbor uploads to the task's skills directory,
             so that directory has to be writable. Without them, Harbor never writes there, and a backend that
-            restricts writes would refuse every task for asking.
+            restricts writes would refuse every task for asking. Harbor passes this to a separate verifier's
+            sandbox too, but uploads skills only to the agent's, so only the agent's sandbox asks.
 
     Any other keyword arguments belong to Harbor and are passed on to ``BaseEnvironment``.
     """
@@ -535,8 +536,8 @@ class SandboxBackendEnvironment(BaseEnvironment):
         """Every path Harbor writes to, plus any the runner added.
 
         That's the log directories, the tests and solution Harbor uploads, where it installs agents,
-        where it uploads skills when the run gives any, and the working directory. Backends that restrict the filesystem make these
-        writable or refuse the task.
+        where it uploads skills when the run gives the agent any, and the working directory. Backends that
+        restrict the filesystem make these writable or refuse the task.
         """
         paths = [
             *self._log_dirs(),
@@ -544,7 +545,9 @@ class SandboxBackendEnvironment(BaseEnvironment):
             str(EnvironmentPaths.solution_dir),
             INSTALLED_AGENT_DIR,
         ]
-        if self._inject_skills:
+        # Harbor uploads skills only to the agent's sandbox. A separate verifier gets the same kwargs, and its
+        # config usually names no skills directory, so it would ask for Harbor's default, which it never uses.
+        if self._inject_skills and sandbox_role(self.session_id, self.trial_paths.trial_dir.name) == "agent":
             paths.append(self._skills_dir())
         if self._workdir and self._workdir != "/":
             paths.append(self._workdir)

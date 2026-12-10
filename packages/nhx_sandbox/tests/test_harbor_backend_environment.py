@@ -305,6 +305,15 @@ async def test_the_skills_directory_is_writable_only_when_the_run_injects_skills
     assert writable & {"/harbor/skills", "/skills"} == expected
 
 
+async def test_a_separate_verifier_never_asks_for_the_skills_directory(tmp_path: Path, backend: FakeBackend) -> None:
+    """Harbor passes the job's kwargs to a separate verifier too, but uploads skills only to the agent's sandbox."""
+    verifier = _environment(tmp_path, session_id=f"{TRIAL}__verifier__grade", inject_skills=True)
+
+    await verifier.start(force_build=False)
+
+    assert "/harbor/skills" not in backend.specs[0].writable_paths
+
+
 async def test_task_env_goes_with_each_command_never_into_the_spec(tmp_path: Path, backend: FakeBackend) -> None:
     """Specs can end up in records others read, and task env vars may hold keys."""
     backend.capabilities = MANAGED.model_copy(update={"confidential_exec_env": True})
