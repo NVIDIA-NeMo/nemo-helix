@@ -110,6 +110,8 @@ class FakeRunJobs:
         self.created: list[CreateHelixJobRequest] = []
         self.creates: list[str] = []  # every create call's name, including refused ones
         self.records: list[AgentEvalResultEntity] = []
+        self.workspaces: dict[str, str] = {}  # run name -> its workspace, set by ``Harness.submit``
+        self.summaries: list[str] = []  # every bundle ref whose summary was read
         self.cancelled: list[str] = []
         self.stepless: set[str] = set()
         self.stepless_attempts: set[str] = set()
@@ -117,6 +119,11 @@ class FakeRunJobs:
         self.scripted: dict[str, list[Any]] = {}
         self.broken: dict[str, Exception] = {}  # Job name -> what every get of it raises
         self.evaluations: Any = None  # a FakeRunEvaluations, for runs that publish to Intake
+
+    def workspace_of(self, name: str) -> str:
+        """The workspace of Job ``name``: its run's (``<run>-task-<i>``, ``<run>-bundle-<n>``), else ``default``."""
+        runs = [run for run in self.workspaces if name.startswith(f"{run}-")]
+        return self.workspaces[max(runs, key=len)] if runs else "default"
 
     def script(self, op: str, *outcomes: Any) -> None:
         self.scripted.setdefault(op, []).extend(outcomes)
@@ -140,11 +147,12 @@ class FakeRunJobs:
             id=f"id-{request.name}-{self.saved}",
             attempt_id="a",
             name=request.name,
-            workspace="default",
+            workspace=self.workspace_of(request.name),
             source=request.source,
             spec=request.spec,
             platform_spec=request.platform_spec,
-            fileset=f"default/job-fileset-{request.name}",
+            fileset=f"job-fileset-{request.name}",
+            output_location=request.output_location,
             status=HelixJobStatus(status),
         )
         return self.jobs[request.name]
@@ -157,9 +165,9 @@ class FakeRunJobs:
             self.results[(name, "agent-eval-results")] = HelixJobResultResponse(
                 name="agent-eval-results",
                 job=self.jobs[name].id,
-                workspace="default",
+                workspace=self.jobs[name].workspace,
                 attempt_id="a",
-                artifact_url=f"default/job-fileset-{name}#results/a/agent-eval-results",
+                artifact_url=f"{self.jobs[name].workspace}/job-fileset-{name}#results/a/agent-eval-results",
                 artifact_storage_type=FileStorageType.FILESET,
             )
 
@@ -216,6 +224,7 @@ class FakeRunJobs:
         return attempt_id not in self.stepless_attempts and await self.has_job_steps(job_id)
 
     async def read_summary(self, bundle_ref):
+        self.summaries.append(bundle_ref)
         return SUMMARY
 
     async def save_record(self, entity):
@@ -283,6 +292,7 @@ class Harness:
     ) -> TasksetRunEntity:
         accepted = run.pop("accepted_at", datetime(2026, 10, 15, 12, tzinfo=timezone.utc))
         self.entity_store.caller = creator
+        self.jobs.workspaces[name] = workspace
         record = TasksetRunEntity(
             name=name,
             workspace=workspace,
@@ -563,14 +573,20 @@ def tampered(request: CreateHelixJobRequest) -> CreateHelixJobRequest:
     return request.model_copy(update={"platform_spec": platform_spec})
 
 
-async def test_a_foreign_job_under_the_bundle_name_is_never_adopted(harness, harbor_plan, jobs):
+def chosen_output(request: CreateHelixJobRequest) -> CreateHelixJobRequest:
+    """``request`` with its results sent to a fileset its creator chose: the same work, but not ours."""
+    return request.model_copy(update={"output_location": "chosen-fileset"})
+
+
+@pytest.mark.parametrize("squat", [tampered, chosen_output])
+async def test_a_foreign_job_under_the_bundle_name_is_never_adopted(harness, harbor_plan, jobs, squat):
     run = await harness.submit(harbor_plan, name="run-a")
     await harness.cycle()
     jobs.finish_all()
     await harness.cycle()
     await harness.cycle()
     bundle = jobs.created[-1]
-    jobs.put(tampered(bundle), "completed")
+    jobs.put(squat(bundle), "completed")
     jobs.finish(bundle.name, "completed")
     await harness.cycle()
     assert not jobs.records and (await harness.run(run)).result_state is ResultState.PENDING
@@ -2291,6 +2307,127 @@ async def test_job_step_lookup_uses_only_id_and_preserves_attempt_history(harbor
             assert await jobs.has_job_steps(job.id) is (outcome == "history")
     assert seen
     assert all(f"/jobs/{job.id}/attempts" in path for path in seen)
+
+
+# ---- the result checks ---------------------------------------------------------------------------------
+
+
+def refuse(jobs: FakeRunJobs, name: str, **changes: Any) -> None:
+    """Job ``name``'s result with ``changes``: what a ``jobs:write`` caller can post for one of its attempts."""
+    key = (name, "agent-eval-results")
+    jobs.results[key] = jobs.results[key].model_copy(update=changes)
+
+
+def _refusals(name: str) -> list[tuple[dict[str, Any], str]]:
+    own = f"job-fileset-{name}"
+    return [
+        ({"attempt_id": "older"}, "stale_result"),
+        ({"attempt_id": None}, "stale_result"),
+        ({"artifact_url": f"other/{own}#results/a/agent-eval-results"}, "foreign_result"),
+        ({"artifact_url": "default/another-fileset#results/a/agent-eval-results"}, "foreign_result"),
+        ({"artifact_url": f"default/{own}#base/results/a/agent-eval-results"}, "foreign_result"),
+        ({"artifact_url": f"default/{own}#results/older/agent-eval-results"}, "foreign_result"),
+        ({"artifact_url": f"default/{own}#results/a/other-result"}, "foreign_result"),
+        ({"artifact_url": f"{own}#results/a/agent-eval-results"}, "invalid_result"),
+        ({"artifact_url": ""}, "invalid_result"),
+    ]
+
+
+@pytest.mark.parametrize("case", range(len(_refusals("x"))))
+async def test_a_refused_task_result_fails_the_task_without_its_bundle(harness, harbor_plan, jobs, case):
+    run = await harness.submit(sized(harbor_plan, 1), name="run-a")
+    await harness.cycle()
+    changes, refusal = _refusals(task(run, 0))[case]
+    jobs.finish(task(run, 0), "completed")
+    refuse(jobs, task(run, 0), **changes)
+    await harness.cycle()
+    (member,) = await harness.members(run)
+    assert (member.phase, member.error) == (MemberPhase.FAILED, refusal)
+    assert member.bundle_ref is None
+    run = await harness.run(run)
+    assert run.phase is TasksetRunPhase.FAILED and run.result_state is ResultState.NONE  # no task to bundle
+    assert not jobs.summaries
+
+
+async def test_a_rerun_completed_before_the_error_was_read_is_a_stale_result(harness, harbor_plan, jobs):
+    """Attempt ``a`` saved its result, then errored; a rerun completed before the controller read the error.
+
+    Jobs returns attempt ``a``'s result under its Job-wide name, so the task fails rather than taking it.
+    """
+    run = await harness.submit(sized(harbor_plan, 1), name="run-a")
+    await harness.cycle()
+    jobs.finish(task(run, 0), "completed")  # attempt a's result
+    rerun = jobs.jobs[task(run, 0)].model_copy(update={"attempt_id": "b"})
+    jobs.jobs[task(run, 0)] = rerun
+    await harness.cycle()
+    (member,) = await harness.members(run)
+    assert (member.phase, member.error, member.bundle_ref) == (MemberPhase.FAILED, "stale_result", None)
+
+
+async def test_a_refused_result_under_a_cancel_settles_cancelled_and_the_run_still_ends(harness, harbor_plan, jobs):
+    run = await harness.submit(sized(harbor_plan, 1), name="run-a")
+    await harness.cycle()
+    await harness.cancel(run, BEFORE_DEADLINE)
+    jobs.finish(task(run, 0), "completed")
+    refuse(jobs, task(run, 0), attempt_id="older")
+    await harness.cycle(at=BEFORE_DEADLINE)
+    (member,) = await harness.members(run)
+    assert (member.phase, member.error) == (MemberPhase.CANCELLED, "stale_result")
+    assert (await harness.run(run)).phase is TasksetRunPhase.CANCELLED  # _stop and _end ran in the same pass
+
+
+async def test_a_job_under_a_tasks_name_writing_to_a_chosen_fileset_is_not_adopted(harness, harbor_plan, jobs):
+    run = await harness.submit(sized(harbor_plan, 1), name="run-a")
+    jobs.put(chosen_output(await harness.request(run, 0)), "active")
+    await harness.cycle()
+    await harness.cycle()
+    (member,) = await harness.members(run)
+    assert member.phase is MemberPhase.FAILED and (member.error or "").startswith("job_name_conflict")
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"artifact_url": "other/job-fileset-{bundle}#results/a/agent-eval-results"},
+        {"artifact_url": "default/another-fileset#results/a/agent-eval-results"},
+        {"attempt_id": "older"},
+    ],
+    ids=["another workspace", "another fileset", "earlier attempt"],
+)
+async def test_a_refused_bundle_result_fails_the_runs_result_without_reading_it(harness, harbor_plan, jobs, changes):
+    run = await harness.submit(harbor_plan, name="run-a")
+    await harness.cycle()
+    jobs.finish_all()
+    await harness.cycle()
+    await harness.cycle()
+    bundle = jobs.created[-1].name
+    assert bundle is not None
+    jobs.finish(bundle, "completed")
+    refuse(jobs, bundle, **{k: v.format(bundle=bundle) if isinstance(v, str) else v for k, v in changes.items()})
+    await harness.cycle()
+    run = await harness.run(run)
+    assert run.phase is TasksetRunPhase.COMPLETED and run.result_state is ResultState.FAILED
+    assert "was refused" in (run.error or "")
+    assert not jobs.summaries and not jobs.records
+
+
+async def test_read_summary_reads_one_file_and_only_from_the_runs_workspace():
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, content=SUMMARY.model_dump_json().encode())
+
+    async with AsyncNemoClient(
+        base_url="http://platform.test", http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    ) as client:
+        jobs = JobsServiceRunJobs(client, None, "default")
+        with pytest.raises(ValueError, match="isn't in workspace default"):
+            await jobs.read_summary("other/job-fileset-x#results/a/agent-eval-results")
+        assert not requests
+        assert await jobs.read_summary("default/job-fileset-x#results/a/agent-eval-results") == SUMMARY
+    (request,) = requests  # one download, no listing of the bundle first
+    assert request.url.path.endswith("summary.json")
 
 
 # ---- the stored progress snapshot ------------------------------------------------------------------------
