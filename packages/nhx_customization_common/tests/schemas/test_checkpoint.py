@@ -95,8 +95,11 @@ def test_a_recorded_spec_is_trusted() -> None:
     assert traits.has_vision_tower
     assert traits.has_audio_tower
     assert traits.expert_count == 16
-    assert traits.declares_nextn_predict_layers
+    assert traits.has_mtp_layers
     assert traits.num_nextn_predict_layers == 1
+    # A recorded depth of 0 has no MTP layer to turn off.
+    assert not CheckpointTraits(num_nextn_predict_layers=0).has_mtp_layers
+    assert not CheckpointTraits().has_mtp_layers
     assert traits.vision_patch_size == 32
     assert traits.vision_processor_keys == ("max_num_patches", "min_num_patches", "patch_size")
 

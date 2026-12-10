@@ -67,16 +67,38 @@ def read_processor_keys(pretrained_or_path: str) -> list[str] | None:
     return sorted(keys) or None
 
 
-def inspect_checkpoint(config: Any) -> CheckpointInspection:
-    """Inspect a config object or a ``config.json`` dict."""
+def read_config_json(pretrained_or_path: str) -> dict[str, Any] | None:
+    """The config file of a local directory or hub id as written; ``None`` when it cannot be read.
+
+    Reads the file ``AutoConfig`` would, following ``configuration_files`` to a versioned
+    ``config.<version>.json``, but without the config class's defaults.
+    """
+    from transformers import PretrainedConfig
+
+    try:
+        config, _ = PretrainedConfig.get_config_dict(pretrained_or_path)
+    except (OSError, ValueError):
+        return None
+    return config if isinstance(config, dict) and config else None
+
+
+def inspect_checkpoint(config: Any, config_json: dict[str, Any] | None = None) -> CheckpointInspection:
+    """Inspect a config object or a ``config.json`` dict.
+
+    A config object fills in its class defaults: transformers' own ``NemotronHConfig``
+    reports ``num_nextn_predict_layers=0`` and ``n_routed_experts=8`` for a dense checkpoint
+    that sets neither. When ``config_json`` is given, the MTP depth and expert count are
+    read from it, so the spec records only what the checkpoint declares.
+    """
     if not config:
         return CheckpointInspection()
     blocks = iter_config_blocks(config)
+    declared = iter_config_blocks(config_json) if config_json is not None else blocks
     return CheckpointInspection(
         has_vision_tower=any(_is_present_block(_get(block, "vision_config")) for block in blocks),
         has_audio_tower=any(_is_present_block(_get(block, "audio_config")) for block in blocks),
-        expert_count=_expert_count(blocks),
-        num_nextn_predict_layers=_nextn_predict_layers(blocks),
+        expert_count=_expert_count(declared),
+        num_nextn_predict_layers=_nextn_predict_layers(declared),
         vision_patch_size=_vision_patch_size(blocks),
     )
 
