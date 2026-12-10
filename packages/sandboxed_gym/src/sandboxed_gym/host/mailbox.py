@@ -44,6 +44,10 @@ DEFAULT_INLINE_LIMIT = 64 * 1024
 #: Failed rounds in a row, such as during a brief outage of the service, before waiting requests fail.
 _MAX_FAILED_ROUNDS = 5
 _RETRY_BACKOFF_S = 5.0
+#: Pause after a round that delivered responses, before the next one. A caller often answers a response with its
+#: next request (the orchestrator refills a rollout slot), and without the pause the next round would start just
+#: before that request arrives, so it would wait a whole round, several seconds on a managed service.
+_FOLLOW_UP_S = 0.25
 #: Headers that describe one HTTP connection rather than the request, so they're never passed on.
 _HOP_BY_HOP = frozenset(
     {
@@ -216,6 +220,9 @@ class SandboxMailbox:
 
             failed_rounds = 0
             await self._round_succeeded(order, result)
+            # With nothing left waiting, the pump sleeps until the next request anyway.
+            if result.get("done") and self._pending:
+                await asyncio.sleep(_FOLLOW_UP_S)
 
     def _next_order(self) -> dict[str, Any]:
         """What the next round sends: new requests, the ids still awaited, and the responses to confirm."""
