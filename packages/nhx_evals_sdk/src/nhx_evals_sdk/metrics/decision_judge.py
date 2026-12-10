@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
+from httpx import HTTPStatusError
 from nhx_evals_sdk.inference import REQUEST_ERROR_KEY, requests_log_var
 from nhx_evals_sdk.metrics.llm_judge import LLMJudgeMetric
 from nhx_evals_sdk.metrics.protocol import (
@@ -24,7 +25,6 @@ from nhx_evals_sdk.metrics.resolution import collect_model_refs, resolve_model_r
 from nhx_evals_sdk.metrics.template_rendering import (
     build_template_context,
     render_template_or_raise,
-    template_metric_repr,
 )
 from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
 from nhx_evals_sdk.resolver_protocols import ModelResolver, SecretResolver
@@ -79,6 +79,8 @@ class DecisionJudgeMetric(DecisionJudge):
     )
 
     _api_key: SecretStr | None = PrivateAttr(default=None)
+    #: The endpoint and secret that `_api_key` was resolved for.
+    _api_key_for: tuple[str, str | None] | None = PrivateAttr(default=None)
     _decision_fn: DecisionFn | None = PrivateAttr(default=None)
 
     def set_decision_fn(self, decision_fn: DecisionFn) -> None:
@@ -165,9 +167,12 @@ class DecisionJudgeMetric(DecisionJudge):
                     f"Missing secret '{model.api_key_secret.root}' for API key authentication with decision judge."
                 )
             self._api_key = SecretStr(api_key)
+            self._api_key_for = _key_binding(model)
 
     def _resolved_api_key(self, model: Model) -> str | None:
-        if self._api_key is not None:
+        # A resolved key belongs to the model it was resolved for. If the model has been replaced
+        # since, for example on a copy of a prepared metric, the key is not sent to the new endpoint.
+        if self._api_key is not None and self._api_key_for == _key_binding(model):
             return self._api_key.get_secret_value()
         return model.api_key
 
@@ -223,7 +228,9 @@ class DecisionJudgeMetric(DecisionJudge):
         item = input.row.data
         sample = input.candidate
         context = build_template_context(item, sample)
-        metric_repr = template_metric_repr(self)
+        # Names the metric by its questions. The full config includes the model URL, and this text
+        # ends up in an error that is saved on the row.
+        metric_repr = f"{type(self).__name__}(questions={[question.name for question in self.questions]})"
 
         def render(template_name: str, template: str | dict[str, Any] | list[Any]) -> object:
             return render_template_or_raise(
@@ -380,9 +387,19 @@ def _adopt_fallback_score(question: _Question, value: object, label: object) -> 
 _MAX_ERROR_LENGTH = 500
 
 
+def _key_binding(model: Model) -> tuple[str, str | None]:
+    """Return what a resolved API key is bound to: the endpoint and the secret it was resolved from."""
+    return (model.url, model.api_key_secret.root if model.api_key_secret else None)
+
+
 def _describe_error(error: Exception) -> str:
     """Return an error as bounded text to save on a row."""
-    text = f"{type(error).__name__}: {error}"
+    if isinstance(error, HTTPStatusError):
+        # The status says what happened. The error's own message also names the request URL,
+        # which is not kept on the row.
+        text = f"{type(error).__name__}: {error.response.status_code} {error.response.reason_phrase}"
+    else:
+        text = f"{type(error).__name__}: {error}"
     return text if len(text) <= _MAX_ERROR_LENGTH else f"{text[:_MAX_ERROR_LENGTH]}..."
 
 
