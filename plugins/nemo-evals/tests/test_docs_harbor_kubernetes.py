@@ -81,7 +81,14 @@ def test_commands_use_supported_subcommands_and_flags(path: Path) -> None:
         commands = root.commands[group]
         assert isinstance(commands, Group)
         assert command in commands.commands, f"{path.name}: nemo evals {group} {command} doesn't exist"
-        options = {opt for param in commands.commands[command].params for opt in param.opts}
+        target = commands.commands[command]
+        if isinstance(target, Group):  # a nested group, such as `runs sandbox-profiles list`
+            subcommand = arguments.split()[0]
+            assert subcommand in target.commands, (
+                f"{path.name}: nemo evals {group} {command} {subcommand} doesn't exist"
+            )
+            target = target.commands[subcommand]
+        options = {opt for param in target.params for opt in param.opts}
         unsupported = set(re.findall(r"(?<!\S)--[a-z][a-z-]*", arguments)) - options
         assert not unsupported, f"{path.name}: nemo evals {group} {command} has no {sorted(unsupported)}"
 

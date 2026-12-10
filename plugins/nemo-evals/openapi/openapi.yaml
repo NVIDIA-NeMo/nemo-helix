@@ -1229,6 +1229,67 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /apis/evals/v2/workspaces/{workspace}/agent-evaluate/sandbox-profiles:
+    get:
+      tags:
+      - Evals Plugin Sandbox Profile Routes
+      summary: List Sandbox Profiles
+      description: 'List the sandbox profiles a taskset run may name as `execution.sandbox.profile`,
+        in name order.
+
+
+        Profiles belong to the deployment, not to a workspace: every workspace gets
+        the same list, and the
+
+        workspace only decides who may read it. Exactly one profile has `is_default`:
+        the one a run gets when
+
+        it names none. A ceiling the operator left unset is `null`.
+
+
+        Each profile shows its rules, not what one task gets: a task''s own network
+        policy can narrow its
+
+        sandbox''s access further. Only a profile''s public fields are returned.
+
+
+        The cross-workspace path (`-` as the workspace) is refused with 400: the caller''s
+        permission is
+
+        checked in the workspace the path names.
+
+
+        When Kubernetes taskset runs aren''t configured in this deployment, `data`
+        is empty. A deployment that
+
+        has them on always offers at least one profile, so an empty list means submit
+        would be refused.'
+      operationId: list_sandbox_profiles_apis_evals_v2_workspaces__workspace__agent_evaluate_sandbox_profiles_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarborSandboxProfileList'
+        '400':
+          description: 'The workspace is `-`: name the workspace to list the profiles
+            in.'
+        '403':
+          description: Caller lacks permission to list sandbox profiles in this workspace.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /apis/evals/v2/workspaces/{workspace}/eval-results:
     get:
       tags:
@@ -6627,6 +6688,136 @@ components:
 
         injected from the job''s storage at run time; only the harness-selection and
         run knobs live here.'
+    HarborSandboxProfile:
+      properties:
+        name:
+          type: string
+          title: Name
+          description: The name to pass as execution.sandbox.profile (`--sandbox-profile`).
+        is_default:
+          type: boolean
+          title: Is Default
+          description: True for the one profile a run gets when it names none.
+        egress_allow:
+          items:
+            type: string
+          type: array
+          title: Egress Allow
+          description: 'Configured egress rule: the hostnames, IPs or CIDRs the sandbox
+            of a public task is allowed to reach, with everything else denied. An
+            allowlist task is allowed its own hosts instead, and every one of them
+            must be covered by an entry here or the trial fails; the agent_channel
+            hosts are added on top. How far the rules are checked on each sandbox
+            is egress_verification.'
+        agent_channel:
+          items:
+            type: string
+          type: array
+          title: Agent Channel
+          description: 'Configured egress rule: hosts the sandbox of a no-network
+            or allowlist task is also allowed to reach, so an agent in the sandbox
+            can call its model. Empty leaves no-network tasks no host.'
+        agent_setup_egress:
+          items:
+            type: string
+          type: array
+          title: Agent Setup Egress
+          description: 'Configured egress rule: hosts opened in the sandbox only while
+            the agent installs itself, such as package registries, in any network
+            mode, and removed before the agent runs. They aren''t opened when the
+            agent is already installed on the task''s image, or when egress_verification
+            is off.'
+        egress_verification:
+          type: string
+          enum:
+          - strict
+          - default_action
+          - 'off'
+          title: Egress Verification
+          description: 'How the egress rules are checked on each sandbox after it
+            is created. With strict and default_action the sandbox''s egress policy
+            is read back, and the trial fails if it can''t be read or its default
+            isn''t deny. strict also fails the trial if a requested rule is missing
+            or the sandbox allows a host that wasn''t requested; an extra deny rule
+            is accepted. default_action only logs those two differences. off: the
+            rules are still sent to the sandbox, but its policy is never read back,
+            so nothing confirms the sandbox enforces them; it is for a cluster whose
+            sandboxes can''t run the egress sidecar. Treat such a profile''s rules
+            as unenforced.'
+        max_cpus:
+          oneOf:
+          - type: integer
+          - type: 'null'
+          title: Max Cpus
+          description: Most CPUs a sandbox may ask for; null means no ceiling.
+        max_memory_mb:
+          oneOf:
+          - type: integer
+          - type: 'null'
+          title: Max Memory Mb
+          description: Most memory, in MB, a sandbox may ask for; null means no ceiling.
+        max_storage_mb:
+          oneOf:
+          - type: integer
+          - type: 'null'
+          title: Max Storage Mb
+          description: 'Most storage, in MB, a run may request for a sandbox (execution.sandbox.storage_mb):
+            the lower of the profile''s storage ceiling and its enforced disk cap,
+            as submit checks it. null means no ceiling.'
+        max_gpus:
+          type: integer
+          title: Max Gpus
+          description: Most GPUs a task's sandbox may ask for (task.toml gpus); 0
+            means the profile refuses GPU tasks.
+        gpu_types:
+          items:
+            type: string
+          type: array
+          title: Gpu Types
+          description: GPU types the profile's sandboxes get, as tasks name them in
+            gpu_types. A task that accepts only other types is refused; a task that
+            names no type accepts any.
+        max_sandbox_lifetime_s:
+          type: integer
+          title: Max Sandbox Lifetime S
+          description: Longest a sandbox lives, in seconds; it is deleted after that,
+            whatever is still running in it.
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      - is_default
+      - egress_allow
+      - agent_channel
+      - agent_setup_egress
+      - egress_verification
+      - max_cpus
+      - max_memory_mb
+      - max_storage_mb
+      - max_gpus
+      - gpu_types
+      - max_sandbox_lifetime_s
+      title: HarborSandboxProfile
+      description: 'One sandbox profile a taskset run may name as `execution.sandbox.profile`:
+        the rules the operator configured.
+
+
+        A task''s own network policy (`task.toml`) can narrow what its sandbox reaches
+        further, never widen it.'
+    HarborSandboxProfileList:
+      properties:
+        data:
+          items:
+            $ref: '#/components/schemas/HarborSandboxProfile'
+          type: array
+          title: Data
+      additionalProperties: false
+      type: object
+      required:
+      - data
+      title: HarborSandboxProfileList
+      description: Every sandbox profile the deployment offers, by name; empty when
+        Kubernetes taskset runs are off.
     HarborSkillRef:
       properties:
         skill:

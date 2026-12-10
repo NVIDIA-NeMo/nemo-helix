@@ -9,8 +9,16 @@ commands with `uv run`.
 - A CLI context for the deployment; `WS` names a workspace the user can write to.
 - The deployment has OpenSandbox and Builder enabled (`sandboxClusterCapable`, `builder.enabled`). If submit
   says Kubernetes runs aren't configured, stop and tell the user to ask their cluster admin.
-- Sandbox profile: omit `--sandbox-profile` for the deployment's default. An unknown name returns a 422 that
-  lists the valid names. There is no command that lists profiles. Admins define profiles:
+- Sandbox profile: omit `--sandbox-profile` for the deployment's default. `nemo evals runs sandbox-profiles list`
+  shows each profile's name, configured network rules and resource ceilings, GPUs included (MAX GPUS `0`
+  refuses GPU tasks); a task's own network policy can
+  narrow those rules further. NETWORK is the rule for `public` tasks only: `no-network` and `allowlist`
+  tasks reach the agent channel, listed as `agent_channel` in `-f json`, next to the hosts configured
+  for agent setup (`agent_setup_egress`, not opened with EGRESS CHECK `off` or a preinstalled agent) and the
+  sandbox lifetime. EGRESS CHECK `off` means the
+  rules are sent to the sandbox but never read back, so nothing confirms they are enforced, and `default_action` means a missing rule or an unrequested allowed host is
+  logged without failing the trial: tell the user before using such a profile. An empty list means Kubernetes runs aren't configured.
+  Admins define profiles:
   https://docs.nvidia.com/nemo-helix/latest/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles
 
 ## Oracle smoke run

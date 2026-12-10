@@ -79,16 +79,17 @@ def _check_overrides(overrides: ResourceOverrides, profile: HarborSandboxProfile
     A storage override is also capped by an enforced ``max_disk_mb``, so the sandbox never gets less
     disk than the run asked for.
     """
-    storage_ceilings = [("max_storage_mb", profile.max_storage_mb)]
-    if profile.enforce_disk_limit:
-        storage_ceilings.append(("max_disk_mb", profile.max_disk_mb))
-    checks = [
-        ("cpus", overrides.cpus, [("max_cpus", profile.max_cpus)]),
-        ("memory_mb", overrides.memory_mb, [("max_memory_mb", profile.max_memory_mb)]),
-        ("storage_mb", overrides.storage_mb, storage_ceilings),
+    checks: list[tuple[str, int | None, list[tuple[str, int]]]] = [
+        ("cpus", overrides.cpus, [("max_cpus", profile.max_cpus)] if profile.max_cpus is not None else []),
+        (
+            "memory_mb",
+            overrides.memory_mb,
+            [("max_memory_mb", profile.max_memory_mb)] if profile.max_memory_mb is not None else [],
+        ),
+        # The sandbox profiles listing reports the same ceiling, from the same rule.
+        ("storage_mb", overrides.storage_mb, profile.storage_request_ceilings()),
     ]
-    for field, value, ceilings in checks:
-        limits = [(name, limit) for name, limit in ceilings if limit is not None]
+    for field, value, limits in checks:
         if value is None or not limits:
             continue
         name, limit = min(limits, key=lambda item: item[1])

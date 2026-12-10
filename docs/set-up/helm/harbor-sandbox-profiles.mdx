@@ -20,7 +20,7 @@ About sandbox profiles:
 - Users pick a profile at submit: `nemo evals runs submit --sandbox-profile <name>`, or `"execution": {"sandbox": {"profile": "<name>"}}` in a `--spec-file` request ([example](/documentation/evaluate-models/agent-eval/harbor-kubernetes#run-with-a-model-calling-agent-openhands)). Without one, a run gets `default_sandbox_profile`.
 - Submit copies the profile into the run's plan. Editing a profile never changes a run that's already accepted.
 - A resubmit with the same idempotency key is checked against the current profiles before it returns the existing run. Keep a profile while its runs may be resubmitted.
-- Users can't list profile names. An unknown name returns a 422 that lists them, so tell your users which names exist.
+- Users list the profiles with `nemo evals runs sandbox-profiles list`: each profile's name, whether it is the default, its `egress_allow`, `agent_channel` and `agent_setup_egress` hosts, its `egress_verification` mode, its CPU, memory, storage and GPU ceilings, and its sandbox lifetime. Nothing else in a profile is shown. See [What users see](#what-users-see).
 
 ## Before you begin
 
@@ -82,7 +82,7 @@ Host format: hostname, `*.` wildcard hostname, IP or CIDR. No port.
 | `egress_allow` | `[]` | Hosts the sandbox of a `public` or `allowlist` task may reach. Everything else is denied |
 | `agent_channel` | `[]` | Hosts the sandbox of a `no-network` or `allowlist` task may also reach, so its agent can call a model through the Inference Gateway. Empty: `no-network` tasks reach nothing; `allowlist` tasks reach only their own hosts |
 | `agent_setup_egress` | `[]` | Hosts added to the sandbox's policy only while the agent installs itself. Removed before the agent runs; processes started during setup that still hold an outside connection are killed |
-| `egress_verification` | `strict` | After creating a sandbox, evals reads back its egress policy. `strict`: any missing rule fails the trial. `default_action`: only a wrong default (allow instead of deny) fails it. Use `default_action` only if `strict` fails on rules the sandbox reformatted. `"off"`, in quotes: nothing is read back; see [Clusters without an egress sidecar](#clusters-without-an-egress-sidecar) |
+| `egress_verification` | `strict` | After creating a sandbox, evals reads back its egress policy. `strict` and `default_action`: the trial fails if the policy can't be read or its default isn't deny. `strict` also fails it if a requested rule is missing or the sandbox allows a host that wasn't requested. `default_action` only logs those. Use `default_action` only if `strict` fails on rules the sandbox reformatted. `"off"`, in quotes: nothing is read back; see [Clusters without an egress sidecar](#clusters-without-an-egress-sidecar) |
 
 How the profile combines with the network mode in the task's `task.toml`:
 
@@ -150,6 +150,26 @@ A run is accepted with the mode and the task image it had at submit. One accepte
 | `connection.use_server_proxy` | `true` | Reach each sandbox through the OpenSandbox server. Leave it on: Job pods can't reach sandbox pod IPs |
 
 - The server address and API key aren't profile keys. They come from the `opensandbox` Helm values.
+
+## What users see
+
+Anyone who can read a workspace can list the deployment's profiles with `nemo evals runs sandbox-profiles list`, so you don't have to share names. The user guide [explains the output](/documentation/evaluate-models/agent-eval/harbor-kubernetes#before-you-begin). Each column comes from these profile keys:
+
+| Column or JSON field | Profile key |
+| --- | --- |
+| EGRESS CHECK | `egress_verification`, as you set it |
+| NETWORK | `egress_allow` |
+| `agent_channel`, `agent_setup_egress` (JSON only) | The same keys |
+| MAX CPUS, MAX MEMORY | `max_cpus`, `max_memory_mb` |
+| MAX STORAGE | The lower of `max_storage_mb` and, while `enforce_disk_limit` is on, `max_disk_mb`: the ceiling submit checks |
+| MAX GPUS | `max_gpus`, followed by `gpu_types` when the profile lists any |
+| `max_sandbox_lifetime_s` (JSON only) | The same key |
+
+- Hidden from users: the `connection` settings, the disk-limit keys, and the timing keys other than the lifetime.
+- The list is the same in every workspace: profiles belong to the deployment.
+- The cross-workspace path, `-` as the workspace, returns 400: a caller's permission is checked in the workspace the path names.
+- With taskset runs off (`platformConfig.evals.runs.harbor: null`), the list is empty.
+- The same list is at `GET /apis/evals/v2/workspaces/{workspace}/agent-evaluate/sandbox-profiles` and, in Python, `Evaluator.taskset_runs.sandbox_profiles.list()`.
 
 ## Run limits and controller
 
@@ -355,14 +375,16 @@ Validate before you apply.
    TASKSET='default/hello-world-suite-…#…'  # the --taskset value in "Rerun these tasks: …"
    ```
 
-4. Check the profile is offered. The 422 lists every profile name:
+4. Check the profile is offered, with the network rules and ceilings you set:
 
    ```bash
-   nemo evals runs submit --workspace default --taskset "$TASKSET" --agent oracle --sandbox-profile does-not-exist
+   nemo evals runs sandbox-profiles list --no-truncate
    ```
 
    ```console
-   Error: submit failed (422): "unknown execution.sandbox.profile 'does-not-exist'; this deployment offers: harbor-standard, harbor-web"
+   NAME               DEFAULT  EGRESS CHECK  NETWORK                                                        MAX CPUS  MAX MEMORY  MAX STORAGE  MAX GPUS
+   harbor-standard    yes      strict        nemo-helix-api.nemo-helix.svc.cluster.local                    8         32768 MB    102400 MB    2 (A100)
+   harbor-web         no       strict        nemo-helix-api.nemo-helix.svc.cluster.local, *.wikipedia.org   -         -           131072 MB    0
    ```
 
 5. Run one task with a model-calling agent on the profile, as in [Run with a model-calling agent](/documentation/evaluate-models/agent-eval/harbor-kubernetes#run-with-a-model-calling-agent-openhands). `--spec-file` rejects `--sandbox-profile`, so set `"execution": {"sandbox": {"profile": "harbor-web"}}` in `openhands-run.json`. The trial has no install error and non-zero tokens. This checks `agent_setup_egress` and `agent_channel`; `oracle` installs nothing and calls no model.
