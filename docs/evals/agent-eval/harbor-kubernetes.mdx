@@ -76,7 +76,7 @@ With platform auth on, a model-calling agent also needs [Scoped Access Keys](/do
     - `strict` and `default_action` read each sandbox's policy back. A trial fails if the policy can't be read or doesn't deny by default.
     - `strict` also fails a trial if a requested rule is missing or the sandbox allows a host that wasn't requested. Extra deny rules are accepted: they only narrow access.
     - `default_action` logs a missing rule or an unrequested allowed host and doesn't fail the trial.
-    - `off`: nothing is checked and nothing may enforce the rules. A sandbox reaches whatever the cluster's network lets it. Use such a profile only for tasks and agents you trust.
+    - `off`: the rules are still sent to the sandbox, but its policy is never read back, so nothing confirms the sandbox enforces them. Treat the rules as unenforced, and use such a profile only for tasks and agents you trust.
   - **MAX CPUS**, **MAX MEMORY:** the most a sandbox may ask for. `-` means no ceiling.
   - **MAX STORAGE:** the most a run may request with `--storage-mb`. See [Size sandboxes and limit concurrency](#size-sandboxes-and-limit-concurrency).
   - **MAX GPUS:** the most GPUs a task's sandbox may ask for, with the GPU types the profile offers. `0` means the profile refuses GPU tasks.

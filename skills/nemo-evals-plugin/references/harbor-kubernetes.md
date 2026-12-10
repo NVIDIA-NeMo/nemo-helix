@@ -14,8 +14,8 @@ commands with `uv run`.
   refuses GPU tasks); a task's own network policy can
   narrow those rules further. NETWORK is the rule for `public` tasks only: `no-network` and `allowlist`
   tasks reach the agent channel, listed as `agent_channel` in `-f json`, next to the agent install hosts
-  (`agent_setup_egress`) and the sandbox lifetime. EGRESS CHECK `off` means nothing
-  is checked and nothing may enforce the profile's rules, and `default_action` means a missing rule or an unrequested allowed host is
+  (`agent_setup_egress`) and the sandbox lifetime. EGRESS CHECK `off` means the
+  rules are sent to the sandbox but never read back, so nothing confirms they are enforced, and `default_action` means a missing rule or an unrequested allowed host is
   logged without failing the trial: tell the user before using such a profile. An empty list means Kubernetes runs aren't configured.
   Admins define profiles:
   https://docs.nvidia.com/nemo-helix/latest/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles

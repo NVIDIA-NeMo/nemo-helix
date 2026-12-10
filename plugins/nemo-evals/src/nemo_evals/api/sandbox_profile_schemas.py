@@ -50,9 +50,9 @@ class HarborSandboxProfile(BaseModel):
             "and default_action the sandbox's egress policy is read back, and the trial fails if it can't be "
             "read or its default isn't deny. strict also fails the trial if a requested rule is missing or "
             "the sandbox allows a host that wasn't requested; an extra deny rule is accepted. default_action "
-            "only logs those two differences. off: nothing is read back, for a cluster whose sandboxes can't "
-            "enforce the policy; the hosts are then not enforced, and a sandbox reaches whatever the "
-            "cluster's network lets it."
+            "only logs those two differences. off: the rules are still sent to the sandbox, but its "
+            "policy is never read back, so nothing confirms the sandbox enforces them; it is for a cluster "
+            "whose sandboxes can't run the egress sidecar. Treat such a profile's rules as unenforced."
         )
     )
     max_cpus: Annotated[int | None, NullInSpec()] = Field(

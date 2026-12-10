@@ -153,28 +153,20 @@ A run is accepted with the mode and the task image it had at submit. One accepte
 
 ## What users see
 
-Anyone who can read a workspace can list the deployment's profiles, so you don't have to share names:
+Anyone who can read a workspace can list the deployment's profiles with `nemo evals runs sandbox-profiles list`, so you don't have to share names. The user guide [explains the output](/documentation/evaluate-models/agent-eval/harbor-kubernetes#before-you-begin). Each column comes from these profile keys:
 
-```bash
-nemo evals runs sandbox-profiles list --no-truncate
-```
+| Column or JSON field | Profile key |
+| --- | --- |
+| EGRESS CHECK | `egress_verification`, as you set it |
+| NETWORK | `egress_allow` |
+| `agent_channel`, `agent_setup_egress` (JSON only) | The same keys |
+| MAX CPUS, MAX MEMORY | `max_cpus`, `max_memory_mb` |
+| MAX STORAGE | The lower of `max_storage_mb` and, while `enforce_disk_limit` is on, `max_disk_mb`: the ceiling submit checks |
+| MAX GPUS | `max_gpus`, followed by `gpu_types` when the profile lists any |
+| `max_sandbox_lifetime_s` (JSON only) | The same key |
 
-```console
-NAME               DEFAULT  EGRESS CHECK  NETWORK                                                        MAX CPUS  MAX MEMORY  MAX STORAGE  MAX GPUS
-harbor-standard    yes      strict        nemo-helix-api.nemo-helix.svc.cluster.local                    8         32768 MB    102400 MB    2 (A100)
-harbor-web         no       strict        nemo-helix-api.nemo-helix.svc.cluster.local, *.wikipedia.org   -         -           131072 MB    0
-```
-
-- The list is the same in every workspace: profiles belong to the deployment.
-- **EGRESS CHECK** is the profile's `egress_verification`, as you set it: `strict`, `default_action` or `off`. Users see before they pick a profile whether a missing rule or an unrequested allowed host fails a trial (`strict` only) and whether the rules are checked at all (with `off` nothing is checked and nothing may enforce them). See [Clusters without an egress sidecar](#clusters-without-an-egress-sidecar).
-- **NETWORK** is the profile's configured `egress_allow`, every host by name: the rule for `public` tasks. Without `--no-truncate` the table clips a long list.
-  - `agent_channel` and `agent_setup_egress` aren't in the table. `--output-format json` prints all three lists, so a user can see what `no-network` and `allowlist` tasks reach and which hosts an agent install can use.
-- **MAX CPUS** and **MAX MEMORY** are `max_cpus` and `max_memory_mb`. `-` means none is set (`null` in JSON).
-- **MAX STORAGE** is the most a run may request with `--storage-mb`, as submit checks it: the lower of `max_storage_mb` and, while `enforce_disk_limit` is on, `max_disk_mb`. With the defaults that is `131072 MB`.
-- The list shows each profile's rules. A task's own network policy can narrow what its sandbox reaches further, as in [Network](#network).
-- **MAX GPUS** is `max_gpus`, followed by `gpu_types` when the profile lists any. `0` means the profile refuses GPU tasks.
-- `max_sandbox_lifetime_s` is in the JSON output only.
 - Hidden from users: the `connection` settings, the disk-limit keys, and the timing keys other than the lifetime.
+- The list is the same in every workspace: profiles belong to the deployment.
 - The cross-workspace path, `-` as the workspace, returns 400: a caller's permission is checked in the workspace the path names.
 - With taskset runs off (`platformConfig.evals.runs.harbor: null`), the list is empty.
 - The same list is at `GET /apis/evals/v2/workspaces/{workspace}/agent-evaluate/sandbox-profiles` and, in Python, `Evaluator.taskset_runs.sandbox_profiles.list()`.

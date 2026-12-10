@@ -104,8 +104,8 @@ def add_sandbox_profiles_commands(runs: typer.Typer, client_factory: Callable[[]
     ) -> None:
         """List the deployment's sandbox profiles: their network rules and resource ceilings.
 
-        Pass a NAME to `nemo evals runs submit --sandbox-profile`; a run that names none gets the DEFAULT
-        profile.
+        Pass a NAME to `nemo evals runs submit --sandbox-profile <PROFILE_NAME>`; a run that names none
+        gets the DEFAULT profile.
 
         NETWORK is the profile's configured rule for tasks with public network access: the hosts their
         sandbox is allowed to reach, with everything else denied. It is not every host a sandbox can
@@ -116,9 +116,9 @@ def add_sandbox_profiles_commands(runs: typer.Typer, client_factory: Callable[[]
         EGRESS CHECK is how those rules are checked on each sandbox. strict and default_action read
         the sandbox's policy back, and a trial fails if it can't be read or doesn't deny by default.
         strict also fails a trial if a requested rule is missing or the sandbox allows a host that
-        wasn't requested; extra deny rules are accepted. default_action only logs those. off: nothing
-        is checked and nothing may enforce the rules, so a sandbox reaches whatever the cluster's
-        network lets it.
+        wasn't requested; extra deny rules are accepted. default_action only logs those. off: the
+        rules are still sent to the sandbox, but its policy is never read back, so nothing confirms
+        the sandbox enforces them. Treat such a profile's rules as unenforced.
 
         MAX STORAGE is the most a run may request with --storage-mb. A ceiling shown as - is not set.
         MAX GPUS is the most GPUs a task's sandbox may ask for, with the GPU types the profile offers;
