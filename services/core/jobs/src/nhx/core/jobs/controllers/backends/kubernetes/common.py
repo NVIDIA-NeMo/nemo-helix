@@ -503,6 +503,16 @@ def list_pod_status(core_v1: client.CoreV1Api, namespace: str, labels: dict[str,
     return [map_pod_to_pod_status(pod) for pod in list_pods_by_labels(core_v1, namespace, labels)]
 
 
+def step_pod_has_started(core_v1: client.CoreV1Api, namespace: str, step: HelixJobStepWithContext) -> bool:
+    """Whether a pod of ``step`` has run, so the pre-start timeouts no longer apply to it.
+
+    The reconciler can reach a step long after its pod started or finished while its record still says
+    PENDING; timing it out then would delete a workload that is running or done.
+    """
+    pods = list_pods_by_labels(core_v1, namespace, common_labels_for_step(step))
+    return any(pod.status is not None and pod.status.phase in ("Running", "Succeeded", "Failed") for pod in pods)
+
+
 def classify_task_containers(pods: list[V1Pod]) -> tuple[bool, int | None]:
     """Classify task containers while a step is pausing.
 

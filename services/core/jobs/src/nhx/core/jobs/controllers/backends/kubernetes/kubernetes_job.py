@@ -66,6 +66,7 @@ from nhx.core.jobs.controllers.backends.kubernetes.common import (
     load_kubernetes_config,
     name_for_step,
     reclaim_job_persistent_storage,
+    step_pod_has_started,
     task_never_started,
     update_all_tasks,
     update_tasks_with_pause_outcome,
@@ -354,17 +355,16 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
                 )
             return self.sync_active(step, k8s_job)
         elif step.status == HelixJobStatus.PENDING:
-            if k8s_job is not None and (result := self.enforce_image_pull_ttl(step, k8s_job)):
-                return result
-            if k8s_job is not None and (
-                result := self.enforce_sync_ttl(
+            if k8s_job is not None and not step_pod_has_started(self._core_v1, self.namespace, step):
+                if result := self.enforce_image_pull_ttl(step, k8s_job):
+                    return result
+                if result := self.enforce_sync_ttl(
                     step,
                     self._execution_profile_config.ttl_seconds_before_active,
                     k8s_job,
                     before_active=True,
-                )
-            ):
-                return result
+                ):
+                    return result
             return self.sync_pending(step, k8s_job)
         elif step.status == HelixJobStatus.CANCELLING:
             return self.sync_terminate_job(step, k8s_job)

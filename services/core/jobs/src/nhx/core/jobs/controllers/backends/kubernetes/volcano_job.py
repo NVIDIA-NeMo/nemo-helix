@@ -66,6 +66,7 @@ from nhx.core.jobs.controllers.backends.kubernetes.common import (
     load_kubernetes_config,
     name_for_step,
     reclaim_job_persistent_storage,
+    step_pod_has_started,
     task_never_started,
     update_all_tasks,
     update_tasks_with_pause_outcome,
@@ -467,17 +468,16 @@ class VolcanoJobBackend(
                 )
             return self.sync_active(step, volcano_job)
         elif step.status == HelixJobStatus.PENDING:
-            if volcano_job is not None and (result := self.enforce_image_pull_ttl(step, volcano_job)):
-                return result
-            if volcano_job is not None and (
-                result := self.enforce_sync_ttl(
+            if volcano_job is not None and not step_pod_has_started(self._core_v1, self.namespace, step):
+                if result := self.enforce_image_pull_ttl(step, volcano_job):
+                    return result
+                if result := self.enforce_sync_ttl(
                     step,
                     self._execution_profile_config.ttl_seconds_before_active,
                     volcano_job,
                     before_active=True,
-                )
-            ):
-                return result
+                ):
+                    return result
             return self.sync_pending(step, volcano_job)
         elif step.status == HelixJobStatus.CANCELLING:
             return self.sync_remove_job_with_status(step, HelixJobStatus.CANCELLED, volcano_job)
