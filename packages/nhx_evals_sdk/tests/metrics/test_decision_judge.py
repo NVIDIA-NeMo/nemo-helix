@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 import logging
 import math
 import traceback
@@ -770,6 +771,29 @@ class TestDecisionJudgeScores:
         assert (row.metric_errors is not None) is not ignore_request_failure
         assert len(row.requests) == 1
 
+    @pytest.mark.parametrize("ignore_request_failure", [True, False], ids=["ignored", "strict"])
+    async def test_an_error_body_returned_with_a_200_is_not_saved_on_the_row(
+        self, ignore_request_failure: bool, mocker: MockerFixture
+    ):
+        signed_url = "https://decide.example.test/v1/systemone?name=o'brien&sig=secret-token"
+        model = Model(url="https://decide.example.test/v1?name=o'brien&sig=secret-token", name="decision-model")
+        metric = _metric(_grounded(), model=model, ignore_request_failure=ignore_request_failure)
+        # The provider answers 200 with an error body that echoes the URL it was called with.
+        metric.set_decision_fn(mocker.AsyncMock(return_value={"error": f"bad signature for {signed_url}"}))
+
+        _, _, row = await score_row(
+            metric, ITEM, SAMPLE, index=0, metric_key="decision-judge", fail_fast=False, generation_requests=[]
+        )
+
+        saved = row.model_dump_json()
+        assert "secret-token" not in saved
+        assert "o'brien" not in saved
+        # Saved as a failed call: the request that was made, why it failed, and no response body.
+        assert len(row.requests) == 1
+        assert row.requests[0]["response"] is None
+        assert "error" in row.requests[0]
+        assert row.requests[0]["request"]["questions"]["grounded"]["type"] == "noul"
+
     async def test_a_question_mark_outside_a_url_is_kept_in_the_saved_error(self, mocker: MockerFixture):
         metric = _metric(_grounded(), ignore_request_failure=True)
         metric.set_decision_fn(mocker.AsyncMock(side_effect=RuntimeError("unexpected answer: is this grounded? no")))
@@ -1395,6 +1419,71 @@ class TestDecisionJudgeCascadeResolution:
 
         assert decision_fn.await_args.kwargs["api_key"] == "decision-secret"
         assert metric.fallback.client.api_key == "judge-secret"
+
+    async def test_a_resolved_key_does_not_follow_the_decision_judge_to_another_model(self, mocker: MockerFixture):
+        metric = _metric(_grounded(), model=_model(api_key_secret="decision-key"))
+        resolver = mocker.Mock()
+        resolver.resolve_secret = mocker.AsyncMock(return_value="decision-secret")
+        decision_fn = mocker.AsyncMock(return_value=_response())
+        metric.set_decision_fn(decision_fn)
+        await metric.resolve_secrets(resolver)
+
+        # Replaced with an endpoint that takes no key.
+        metric.model = Model(url="https://local.example.test/v1", name="local-decision-model")
+        await compute_scores(metric, ITEM, SAMPLE)
+
+        assert decision_fn.await_args.kwargs["url"] == "https://local.example.test/v1/systemone"
+        assert decision_fn.await_args.kwargs["api_key"] is None
+
+    async def test_a_resolved_key_stays_with_the_model_it_was_resolved_for(self, mocker: MockerFixture):
+        metric = _metric(_grounded(), model=_model(api_key_secret="decision-key"))
+        resolver = mocker.Mock()
+        resolver.resolve_secret = mocker.AsyncMock(return_value="decision-secret")
+        decision_fn = mocker.AsyncMock(return_value=_response())
+        metric.set_decision_fn(decision_fn)
+        await metric.resolve_secrets(resolver)
+
+        # An equal model is the same endpoint and the same secret.
+        metric.model = _model(api_key_secret="decision-key")
+        await compute_scores(metric, ITEM, SAMPLE)
+
+        assert decision_fn.await_args.kwargs["api_key"] == "decision-secret"
+
+    @pytest.mark.parametrize("replace", ["copy-with-another-model", "assign-another-model"])
+    async def test_a_fallback_moved_to_another_model_drops_its_key_and_probes_again(
+        self, replace: str, mocker: MockerFixture
+    ):
+        probed: list[str] = []
+
+        async def judge(model: Model, request: dict[str, Any], *args: Any, **kwargs: Any) -> dict[str, Any]:
+            if "__nhx_probe_score" in json.dumps(request):
+                probed.append(model.url)
+                return {"choices": [{"message": {"content": '{"__nhx_probe_score": 1}'}}]}
+            return {"choices": [{"message": {"content": '{"safety": "unsafe", "quality": 2, "grounded": 1}'}}]}
+
+        fallback = _fallback(model=_judge_model(api_key_secret="judge-key"))
+        fallback.set_inference_fn(judge)
+        resolver = mocker.Mock()
+        resolver.resolve_secret = mocker.AsyncMock(return_value="judge-secret")
+        await fallback.resolve_secrets(resolver)
+        await fallback.preflight()
+        assert probed == ["https://judge.example.test/v1"]
+        assert fallback.client.api_key == "judge-secret"
+
+        # Moved to an endpoint with no key, which may not support what the first one did.
+        replacement = Model(url="https://other-judge.example.test/v1", name="other-judge-model")
+        if replace == "copy-with-another-model":
+            moved = fallback.model_copy(update={"model": replacement})
+        else:
+            moved = fallback
+            moved.model = replacement
+        metric = _metric(fallback=moved, confidence_threshold=0.99)
+        metric.set_decision_fn(mocker.AsyncMock(return_value=_response()))
+        await compute_scores(metric, CASCADE_ITEM, SAMPLE)
+
+        assert probed == ["https://judge.example.test/v1", "https://other-judge.example.test/v1"]
+        assert moved.client.api_key != "judge-secret"
+        assert str(moved.client.base_url) == "https://other-judge.example.test/v1/"
 
     async def test_missing_fallback_secret_raises(self, mocker: MockerFixture):
         metric = _metric(fallback=_fallback(model=_judge_model(api_key_secret="judge-key")), confidence_threshold=0.7)

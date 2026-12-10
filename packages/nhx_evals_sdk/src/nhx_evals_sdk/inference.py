@@ -3,15 +3,14 @@
 
 import logging
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Iterable
 from contextvars import ContextVar
 from typing import Any, Dict, Optional, Protocol, runtime_checkable
-from urllib.parse import parse_qsl, urlparse, urlunparse
-from weakref import WeakSet
+from urllib.parse import quote, urlparse, urlunparse
 
 import httpx
 import openai
-from openai import AsyncOpenAI, DefaultAsyncHttpxClient
+from openai import AsyncOpenAI
 from openai.types import Completion
 from openai.types.chat import ChatCompletion
 from pydantic import BaseModel, PrivateAttr
@@ -19,7 +18,12 @@ from pydantic import BaseModel, PrivateAttr
 from nhx_evals_sdk.constants import PLACEHOLDER_INFERENCE_API_KEY
 from nhx_evals_sdk.enums import ModelFormat
 from nhx_evals_sdk.logging_utils import escape_log_value
-from nhx_evals_sdk.metrics.redaction import describe_error, redact_url_queries_in_http_logs, safe_error
+from nhx_evals_sdk.metrics.redaction import (
+    describe_error,
+    redact_url_queries,
+    redact_url_queries_in_http_logs,
+    safe_error,
+)
 from nhx_evals_sdk.resilience.api import run_with_resilience
 from nhx_evals_sdk.resilience.classifier import endpoint_identity
 from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
@@ -115,6 +119,16 @@ class ClientInferenceError(RuntimeError):
         if error_detail and error_detail.strip():
             message = f"{message} Details: {error_detail}"
         super().__init__(message)
+
+    def with_message(self, message: str) -> "ClientInferenceError":
+        """Return the same kind of error with another message and the same status code.
+
+        Callers branch on this type and its status, so a message made safe to log keeps both.
+        """
+        replacement = ClientInferenceError.__new__(ClientInferenceError)
+        RuntimeError.__init__(replacement, message)
+        replacement.status_code = self.status_code
+        return replacement
 
 
 @runtime_checkable
@@ -331,8 +345,8 @@ def new_inference_client(model: Model, api_key: str | None = None) -> AsyncOpenA
     """
 
     # The client appends the route to its base URL, so the base carries no query string: with one,
-    # the request would go to the base path itself. `make_inference_request` sends the query as
-    # `extra_query`.
+    # the request would go to the base path itself. `make_inference_request` puts the query on
+    # each request.
     parsed_url = urlparse(model.url)._replace(query="", fragment="")
     if urlparse(model.url).query:
         # The HTTP libraries log request URLs and query parameters themselves.
@@ -343,39 +357,48 @@ def new_inference_client(model: Model, api_key: str | None = None) -> AsyncOpenA
             parsed_url = parsed_url._replace(path=parsed_url.path[: -1 * len(suffix)])
     base_url = urlunparse(parsed_url)
 
-    raw_query = urlparse(model.url).query
-    client = AsyncOpenAI(
+    return AsyncOpenAI(
         base_url=base_url,
         # Sometimes, a fake key is still required for the OpenAI client to work.
         api_key=api_key or model.api_key or PLACEHOLDER_INFERENCE_API_KEY,
         # Defer retry to resilience
         max_retries=0,
-        http_client=(
-            DefaultAsyncHttpxClient(event_hooks={"request": [_send_raw_query(raw_query)]}) if raw_query else None
-        ),
     )
-    if raw_query:
-        _RAW_QUERY_CLIENTS.add(client)
-    return client
 
 
-#: Clients that send their model URL's query string themselves, so it is not also passed as `extra_query`.
-_RAW_QUERY_CLIENTS: WeakSet[AsyncOpenAI] = WeakSet()
+def _sendable_query(raw_query: str) -> bytes:
+    """Return a URL's query string as it goes on the wire: unchanged, with non-ASCII and spaces encoded.
+
+    Existing escapes, repeated names and empty values stay exactly as written, since a signature
+    can cover the encoded query. Only characters that cannot appear in a URL are percent-encoded.
+    """
+    return "".join(
+        character if character.isascii() and not character.isspace() else quote(character) for character in raw_query
+    ).encode("ascii")
 
 
-def _send_raw_query(raw_query: str) -> Callable[[httpx.Request], Awaitable[None]]:
-    """Return a request hook that puts a model URL's query string on each request as it was written.
+def _sending_url_query(client: AsyncOpenAI, raw_query: str) -> AsyncOpenAI:
+    """Return a copy of a client that puts a model URL's query string on each request it starts.
 
     The OpenAI client takes query parameters as a mapping, which drops a repeated name and an
-    empty value and encodes the rest again. A signature can cover the encoded query, so the
-    original text is sent unchanged, ahead of any parameters the request adds itself.
+    empty value and encodes the rest again, so the query is put on the request itself. This is
+    the one place it is added, for a client built here and for one the caller supplied alike.
+
+    The copy shares the original's HTTP client. The query is added when the OpenAI client has
+    built a request and before it is sent, so it goes to the configured endpoint only: a
+    redirect is followed inside the HTTP client, to the URL the redirect names.
     """
+    sending_client = client.copy()
+    prepare_request = sending_client._prepare_request
+    query = _sendable_query(raw_query)
 
-    async def send_raw_query(request: httpx.Request) -> None:
-        added = request.url.query.decode()
-        request.url = request.url.copy_with(query=(f"{raw_query}&{added}" if added else raw_query).encode())
+    async def prepare_request_with_query(request: httpx.Request) -> None:
+        await prepare_request(request)
+        # Ahead of any parameters the request adds itself.
+        request.url = request.url.copy_with(query=query + b"&" + request.url.query if request.url.query else query)
 
-    return send_raw_query
+    sending_client._prepare_request = prepare_request_with_query  # ty: ignore[invalid-assignment]
+    return sending_client
 
 
 async def make_inference_request(
@@ -420,6 +443,10 @@ async def make_inference_request(
         redacted_error = safe_error(error, urls=[model.url])
         if redacted_error is error:
             raise
+        if isinstance(error, ClientInferenceError):
+            # Callers branch on this type and its status: a judge retries a 400 with another
+            # token parameter, and `ignore_request_failure` covers it.
+            redacted_error = error.with_message(redact_url_queries(str(error), urls=[model.url]))
         raise redacted_error from None
 
 
@@ -456,18 +483,24 @@ async def _make_inference_request(
     model_id = model.name
     extra_headers = merge_default_headers(model, default_headers)
 
-    parsed_url = urlparse(model.url)
-    extra_query = dict(parse_qsl(parsed_url.query))
-    if extra_query:
+    raw_query = urlparse(model.url).query
+    if raw_query:
         # Before the first request, and also when the caller supplies its own client. This
         # function's own logger is covered too: it logs provider error bodies and tracebacks.
         redact_url_queries_in_http_logs(log)
+
+    def safe_text(text: str) -> str:
+        """Return text for a log line or an error, without this model URL's query string."""
+        return redact_url_queries(text, urls=[model.url]) if raw_query else text
+
     if client:
         inference_client = client
     else:
         inference_client = new_inference_client(model, api_key=api_key)
+    # Requests go through a copy that adds the URL's query string, whoever built the client.
+    sending_client = _sending_url_query(inference_client, raw_query) if raw_query else inference_client
     # Used in logs, error text and the retry key only, so it carries no query string: a signed URL
-    # keeps its credential there. The request itself sends the query as `extra_query`.
+    # keeps its credential there.
     base_url = str(inference_client.base_url).split("?", 1)[0]
 
     # To distinguish between completions and chat completions, we look at the request body.
@@ -487,14 +520,10 @@ async def _make_inference_request(
         )
 
         requests_log = requests_log_var.get([])
-        if extra_query and inference_client not in _RAW_QUERY_CLIENTS:
-            # A client from `new_inference_client` sends the query string itself, unchanged. Any
-            # other client gets it as parameters, which is the most that client's API allows.
-            request_body["extra_query"] = extra_query
         if extra_headers:
             request_body["extra_headers"] = extra_headers
 
-        fn = inference_client.chat.completions.create if "messages" in request else inference_client.completions.create
+        fn = sending_client.chat.completions.create if "messages" in request else sending_client.completions.create
         # ty cannot bind `fn`'s ParamSpec because `fn` is selected at runtime
         # (chat vs text completions), so the spread body cannot be validated here.
         try:
@@ -521,7 +550,7 @@ async def _make_inference_request(
         log.warning(
             "Error connecting to inference server at %s, cause: %s",
             escape_log_value(base_url),
-            escape_log_value(str(e.__cause__)),
+            escape_log_value(safe_text(str(e.__cause__))),
         )
         raise RuntimeError(f"Error connecting to inference server at {base_url}") from e
     except openai.RateLimitError as e:
@@ -533,7 +562,8 @@ async def _make_inference_request(
         raise ClientInferenceError(e, f"base_url: {base_url}, model_id: {model_id}")
     except openai.APIStatusError as e:
         exception = ClientInferenceError(e, f"base_url: {base_url}, model_id: {model_id}")
-        log.warning("%s", escape_log_value(str(exception)))
+        # The provider's error body is in this message, and it can echo the query it was sent.
+        log.warning("%s", escape_log_value(safe_text(str(exception))))
         raise exception
     except (ResilienceCancelledError, StreamingNotSupportedError):
         # Preserve cancellation semantics for callers coordinating task/group shutdown, and the
@@ -543,7 +573,15 @@ async def _make_inference_request(
         # TODO: it maybe is sharing too much information to expose this error if it
         # ends up propagating back to the user
         # RRA: Better to err on sharing too much information than too little.
-        log.exception("Unexpected error making completion request to %s", escape_log_value(model_id))
+        if raw_query:
+            # No traceback: it would print every error in the chain as it was raised.
+            log.error(  # noqa: TRY400
+                "Unexpected error making completion request to %s: %s",
+                escape_log_value(model_id),
+                escape_log_value(str(safe_error(e, urls=[model.url]))),
+            )
+        else:
+            log.exception("Unexpected error making completion request to %s", escape_log_value(model_id))
         raise RuntimeError(f"Unexpected error making completion request to {model_id}") from e
     finally:
         if not client:
