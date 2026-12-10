@@ -160,6 +160,11 @@ class DecisionJudgeMetric(DecisionJudge):
 
     def _handle_failure(self, error: Exception, message: str, reason: str) -> MetricResult:
         if not self.ignore_request_failure:
+            if isinstance(error, HTTPStatusError):
+                # A run that continues after a scoring failure saves the raised error's text on the
+                # row, so it gets the same status-only description as an ignored failure. Not
+                # chained: the original's message names the request URL.
+                raise RuntimeError(f"{message.partition(',')[0]}: {_describe_error(error)}") from None
             raise error
         cause = _describe_error(error)
         _logger.warning("%s: %s", message, cause)
