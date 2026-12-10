@@ -951,9 +951,13 @@ def test_opaque_docker_proof_token_mints_delegated_access_token(
         "sub": delegation.name,
         "groups": f"nhx:docker:jobs:{delegation.workload_workspace}",
     }
-    # An opaque Docker proof is bound to no pod, so the token names no Job or attempt, though the row has both.
-    assert delegation.job_uid and delegation.attempt_id
-    assert not {"nhx_workload_job", "nhx_workload_job_uid", "nhx_workload_attempt_id"} & claims.keys()
+    # The proof is bound to its delegation by hash, not to a pod: the token names the Job's ID and attempt, but not
+    # the Job's name or workspace, which other checks trust.
+    assert (claims["nhx_workload_job_uid"], claims["nhx_workload_attempt_id"]) == (
+        delegation.job_uid,
+        delegation.attempt_id,
+    )
+    assert not {"nhx_workload_job", "nhx_workload_workspace"} & claims.keys()
 
 
 def test_the_exchange_signs_the_jobs_grant_beside_its_own_delegation_id(
@@ -1004,6 +1008,7 @@ def test_opaque_docker_proof_token_mints_delegated_access_token_for_deployment_r
     assert claims["nhx_service_attributes"] == {"auth": {"delegation_id": delegation.id}}
     assert claims["sub"] == "creator@example.com"
     assert claims["act"] == {"sub": delegation.name}
+    assert not [claim for claim in claims if claim.startswith("nhx_workload_")]  # not a Job
 
 
 def test_a_deployment_token_carries_no_grant_its_record_holds(

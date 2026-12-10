@@ -221,6 +221,12 @@ def _workload_exchange(platform: Platform) -> Generator[AuthConfig]:
         yield auth
 
 
+POD_ACTOR = {"sub": "system:serviceaccount:jobs:runner"}
+#: A Docker Job's actor: its delegation, in the group Auth gives a live Docker Job delegation.
+DOCKER_ACTOR = {"sub": "nhx:docker:jobs:default:eval-own:att-2:step-1", "groups": "nhx:docker:jobs:default"}
+_ACTORS = pytest.mark.parametrize("actor", [POD_ACTOR, DOCKER_ACTOR], ids=["pod", "docker"])
+
+
 def _pod_token(
     auth: AuthConfig,
     attributes: Attributes | None,
@@ -228,10 +234,11 @@ def _pod_token(
     *,
     job_uid: str | None = None,
     attempt_id: str | None = None,
+    actor: dict | None = None,
 ) -> str:
     """The shape of a token exchanged for a Kubernetes or Docker Job's delegation, naming its Job when ``job_uid``
-    and its attempt when ``attempt_id``."""
-    claims: dict = {"sub": subject.id, "email": subject.email, "act": {"sub": "system:serviceaccount:jobs:runner"}}
+    and its attempt when ``attempt_id``. A pod's service account acts unless ``actor`` says otherwise."""
+    claims: dict = {"sub": subject.id, "email": subject.email, "act": actor or POD_ACTOR}
     if attributes is not None:
         claims[SERVICE_ATTRIBUTES_CLAIM] = attributes
     if job_uid is not None:
@@ -544,10 +551,13 @@ def _result_path(name: str, workspace: str = "default") -> str:
     return f"/apis/evals/v2/workspaces/{workspace}/job-runtime/jobs/{name}/agent-eval-result"
 
 
-def test_a_jobs_pod_writes_its_own_result_record_as_evals_for_the_submitter(platform: Platform, result_job) -> None:
-    job, ref = result_job("eval-own")
+@_ACTORS
+def test_a_jobs_pod_writes_its_own_result_record_as_evals_for_the_submitter(
+    platform: Platform, result_job, actor: dict
+) -> None:
+    job, ref = result_job("eval-own-docker" if actor is DOCKER_ACTOR else "eval-own-pod")  # one record per Job name
     with _workload_exchange(platform) as auth:
-        token = _pod_token(auth, None, job_uid=job.id, attempt_id=job.attempt_id)
+        token = _pod_token(auth, None, job_uid=job.id, attempt_id=job.attempt_id, actor=actor)
         response = platform.ctx.test_client.put(_result_path(job.name), headers=_bearer(token), json=_report(ref))
 
     assert response.status_code == 200, response.text
@@ -557,16 +567,21 @@ def test_a_jobs_pod_writes_its_own_result_record_as_evals_for_the_submitter(plat
     assert record.created_by is not None and CREATOR.id in record.created_by
 
 
+@_ACTORS
 @pytest.mark.parametrize("token", ["another-job", "earlier-attempt", "no-attempt-claim", "subprocess"])
-def test_any_other_workload_is_refused_on_the_result_route(platform: Platform, result_job, token: str) -> None:
-    """Another Job's pod, an earlier attempt's unexpired token, a token from an Auth that doesn't name the attempt,
-    and a subprocess Job's token, which names no Job."""
+def test_any_other_workload_is_refused_on_the_result_route(
+    platform: Platform, result_job, token: str, actor: dict
+) -> None:
+    """Another Job's pod or container, an earlier attempt's unexpired token, a token from an Auth that doesn't name
+    the attempt, and a subprocess Job's token, which names no Job."""
     job, ref = result_job("eval-refused")
     with _workload_exchange(platform) as auth:
         bearer = {
-            "another-job": lambda: _pod_token(auth, None, job_uid="id-eval-other", attempt_id=job.attempt_id),
-            "earlier-attempt": lambda: _pod_token(auth, None, job_uid=job.id, attempt_id="att-1"),
-            "no-attempt-claim": lambda: _pod_token(auth, None, job_uid=job.id),
+            "another-job": lambda: _pod_token(
+                auth, None, job_uid="id-eval-other", attempt_id=job.attempt_id, actor=actor
+            ),
+            "earlier-attempt": lambda: _pod_token(auth, None, job_uid=job.id, attempt_id="att-1", actor=actor),
+            "no-attempt-claim": lambda: _pod_token(auth, None, job_uid=job.id, actor=actor),
             "subprocess": lambda: _subprocess_token(auth, None),
         }[token]()
         response = platform.ctx.test_client.put(_result_path(job.name), headers=_bearer(bearer), json=_report(ref))

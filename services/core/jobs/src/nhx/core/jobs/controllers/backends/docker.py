@@ -325,6 +325,7 @@ class DockerJobBackend(JobBackend[ProviderT, DockerJobExecutionProfileConfig], G
             workload_audience=get_workload_delegation_audience(),
             workload_generation=f"{step.attempt_id}/{step.id}",
             job_id=step.job,
+            job_uid=step.job_id,  # as the Kubernetes backend sets it
             attempt_id=step.attempt_id,
             step_id=step.id,
             auth_context=auth_context,
