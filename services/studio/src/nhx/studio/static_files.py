@@ -105,6 +105,7 @@ def build_csp(
         "style-src 'self' 'unsafe-inline'; "
         "font-src 'self' https://brand-assets.cne.ngc.nvidia.com data:; "
         "img-src 'self' data: blob: https:; "
+        "media-src 'self' blob:; "
         f"connect-src {connect_src}; "
         f"frame-src {frame_src}; "
         "frame-ancestors 'none'; "
