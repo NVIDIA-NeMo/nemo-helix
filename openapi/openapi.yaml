@@ -16416,6 +16416,8 @@ components:
           type: integer
           title: Evaluation Count
           description: Number of live (non-soft-deleted) evaluations in this experiment.
+            Reported as 0 when the list request passes `include_evaluation_count=false`,
+            which skips the count.
           default: 0
       type: object
       required:

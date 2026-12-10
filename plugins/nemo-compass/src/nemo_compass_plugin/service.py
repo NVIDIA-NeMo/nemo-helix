@@ -71,33 +71,40 @@ def _to_list_item(insight: Insight) -> InsightListItem:
     return item
 
 
+# Upper bound on in-flight Intake requests while counting Experiments for one page of insights.
+_MAX_CONCURRENT_COUNT_REQUESTS = 8
+
+
 async def _count_experiments_by_insight(
     client: AsyncNemoClient, *, workspace: str, insight_ids: list[str]
 ) -> dict[str, int]:
-    """Count the live Intake Experiments each insight seeded, through the Intake API.
+    """Count live Intake Experiments per insight, using the caller's credentials.
 
-    Intake's ``insight_id`` filter matches one value, so this makes one request per insight, run
-    concurrently (at most one list page, so at most 100). ``page_size=1`` because only
-    ``pagination.total_results`` is read, and ``include_evaluation_count=False`` because Intake would
-    otherwise read every evaluation in the returned experiment to fill in a count nobody uses here.
-    Any failure raises, so callers get all counts or none.
-
-    This runs as the caller, not as Compass: the counts describe Intake data, so they need the caller's
-    own Intake read access, the same rule as ``resolved_by_evaluation``. A caller who may list Insights
-    but not read Intake experiments gets an otherwise normal page with the counts left unset. Compass
-    deliberately does not read them with its own identity, which would show Intake data to callers
-    Intake would refuse.
+    Makes one ``page_size=1``, ``include_evaluation_count=False`` ``list_experiments`` request per insight
+    (Intake's ``insight_id`` filter takes one value) and reads ``total_results``. At most
+    ``_MAX_CONCURRENT_COUNT_REQUESTS`` run at once, and the rest are cancelled on the first failure. Raises
+    on any failure, so callers get all counts or none. Needs the caller's Intake read access.
     """
     intake = AsyncIntakeClient.from_client(client)
+    semaphore = asyncio.Semaphore(_MAX_CONCURRENT_COUNT_REQUESTS)
 
     async def count(insight_id: str) -> tuple[str, int]:
-        response = await intake.list_experiments(
-            workspace=workspace,
-            query_params={"page_size": 1, "include_evaluation_count": False, "filter": {"insight_id": insight_id}},
-        )
+        async with semaphore:
+            response = await intake.list_experiments(
+                workspace=workspace,
+                query_params={"page_size": 1, "include_evaluation_count": False, "filter": {"insight_id": insight_id}},
+            )
         return insight_id, int(response.page().metadata["total_results"])
 
-    return dict(await asyncio.gather(*(count(insight_id) for insight_id in insight_ids)))
+    tasks = [asyncio.create_task(count(insight_id)) for insight_id in insight_ids]
+    try:
+        return dict(await asyncio.gather(*tasks))
+    except BaseException:
+        # gather() re-raises the first failure but leaves its siblings running; stop them.
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
 
 
 class CompassService(NemoService):

@@ -12,15 +12,16 @@ nothing outside ``services/intake`` may import it. Plugins and other services us
 from __future__ import annotations
 
 import ast
+import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 _PRIVATE_MODULE = "nhx.intake.entities"
 _REPO_ROOT = Path(__file__).resolve().parents[3]
-_SCANNED_ROOTS = ("services", "plugins", "packages")
 _INTAKE_SERVICE = _REPO_ROOT / "services" / "intake"
-_SKIPPED_DIRS = {".venv", "node_modules", "__pycache__", "site-packages", "dist", "build"}
+_VENDORED_DIRS = {".git", ".venv", "node_modules", "__pycache__", "site-packages"}
 
 
 def _imports_private_entities(source: str) -> list[int]:
@@ -67,17 +68,30 @@ def test_matcher_ignores_other_imports(source: str) -> None:
     assert not _imports_private_entities(source)
 
 
+def _python_files() -> Iterator[Path]:
+    """Every Python file in the repo: the tracked ones when git is available, else a filesystem walk."""
+    try:
+        listed = subprocess.run(
+            ["git", "ls-files", "-z", "--", "*.py"], cwd=_REPO_ROOT, capture_output=True, check=True
+        ).stdout.decode()
+        yield from (_REPO_ROOT / name for name in listed.split("\0") if name)
+    except (OSError, subprocess.CalledProcessError):
+        yield from (
+            path
+            for path in _REPO_ROOT.rglob("*.py")
+            if not _VENDORED_DIRS.intersection(path.relative_to(_REPO_ROOT).parts)
+        )
+
+
 def test_nothing_outside_intake_imports_its_stored_entities() -> None:
     offenders: list[str] = []
-    for root in _SCANNED_ROOTS:
-        for path in (_REPO_ROOT / root).rglob("*.py"):
-            relative_parts = path.relative_to(_REPO_ROOT).parts
-            if _SKIPPED_DIRS.intersection(relative_parts) or _INTAKE_SERVICE in path.parents:
-                continue
-            source = path.read_text(encoding="utf-8", errors="ignore")
-            if _PRIVATE_MODULE not in source and "nhx.intake" not in source:
-                continue
-            offenders.extend(f"{path.relative_to(_REPO_ROOT)}:{line}" for line in _imports_private_entities(source))
+    for path in _python_files():
+        if _INTAKE_SERVICE in path.parents or not path.is_file():
+            continue
+        source = path.read_text(encoding="utf-8", errors="ignore")
+        if "nhx.intake" not in source:
+            continue
+        offenders.extend(f"{path.relative_to(_REPO_ROOT)}:{line}" for line in _imports_private_entities(source))
 
     assert not offenders, (
         f"{_PRIVATE_MODULE} is private to services/intake. Import the typed client from "

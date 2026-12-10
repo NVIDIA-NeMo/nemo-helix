@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -14,8 +16,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from nemo_compass_plugin.entities import Insight
 from nemo_compass_plugin.evidence import TraceEvidence
-from nemo_compass_plugin.service import CompassService
+from nemo_compass_plugin.service import _MAX_CONCURRENT_COUNT_REQUESTS, CompassService, _count_experiments_by_insight
 from nemo_helix_plugin.client.client import AsyncNemoClient
+from nemo_helix_plugin.client.errors import NemoHTTPError
 from nemo_helix_plugin.dependencies import get_nemo_client
 from nemo_helix_plugin.entity_client import NemoPaginationInfo, get_entity_client
 from nhx.intake.spans.api.dependencies import get_spans_service
@@ -263,6 +266,7 @@ def test_list_insights_enriches_the_page_with_counts_and_last_seen_at() -> None:
     ],
 )
 def test_list_insights_leaves_counts_unset_when_intake_cannot_count(upstream_status, expect_error_log, caplog) -> None:
+    caplog.set_level(logging.INFO)
     entity_client = AsyncMock()
     entity_client.list.return_value = _insights_page([_insight("first", "insight-a"), _insight("second", "insight-b")])
     spans_service = AsyncMock()
@@ -284,6 +288,50 @@ def test_list_insights_leaves_counts_unset_when_intake_cannot_count(upstream_sta
     assert [item["experiment_group_count"] for item in response.json()["data"]] == [None, None]
     failed = [record for record in caplog.records if "Failed to count experiments" in record.message]
     assert bool(failed) is expect_error_log
+    # A 403 is the expected no-entitlement outcome and is logged as such, not as an error.
+    no_access = [record for record in caplog.records if "Caller cannot read Intake experiments" in record.message]
+    assert bool(no_access) is (upstream_status == 403)
+
+
+def test_counting_bounds_the_in_flight_requests() -> None:
+    in_flight = peak = 0
+
+    async def intake(request: httpx.Request) -> httpx.Response:
+        nonlocal in_flight, peak
+        in_flight += 1
+        peak = max(peak, in_flight)
+        await asyncio.sleep(0.01)
+        in_flight -= 1
+        return _experiments_page(1)
+
+    insight_ids = [f"insight-{index}" for index in range(_MAX_CONCURRENT_COUNT_REQUESTS * 4)]
+    counts = asyncio.run(
+        _count_experiments_by_insight(_intake_client(intake), workspace="default", insight_ids=insight_ids)
+    )
+
+    assert counts == dict.fromkeys(insight_ids, 1)
+    assert peak == _MAX_CONCURRENT_COUNT_REQUESTS
+
+
+def test_counting_stops_issuing_requests_after_the_first_failure() -> None:
+    started: list[str] = []
+
+    async def intake(request: httpx.Request) -> httpx.Response:
+        started.append(_insight_id_filter(request))
+        if len(started) == 1:
+            return httpx.Response(403, json={})
+        await asyncio.sleep(0.01)
+        return _experiments_page(1)
+
+    insight_ids = [f"insight-{index}" for index in range(_MAX_CONCURRENT_COUNT_REQUESTS * 4)]
+    with pytest.raises(NemoHTTPError) as excinfo:
+        asyncio.run(_count_experiments_by_insight(_intake_client(intake), workspace="default", insight_ids=insight_ids))
+
+    assert excinfo.value.status_code == 403
+    # Cancellation is best-effort (a request queued behind the failed one can slip in before it lands), but
+    # the queue must be dropped rather than run to completion.
+    assert len(started) <= _MAX_CONCURRENT_COUNT_REQUESTS + 2
+    assert len(started) < len(insight_ids)
 
 
 def test_normalized_openapi_preserves_nullable_insight_fields():

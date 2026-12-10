@@ -242,7 +242,10 @@ class ExperimentResponse(BaseModel):
     updated_at: datetime | None = None
     evaluation_count: int = Field(
         default=0,
-        description="Number of live (non-soft-deleted) evaluations in this experiment.",
+        description=(
+            "Number of live (non-soft-deleted) evaluations in this experiment. Reported as 0 when the list "
+            "request passes `include_evaluation_count=false`, which skips the count."
+        ),
     )
 
     @classmethod
