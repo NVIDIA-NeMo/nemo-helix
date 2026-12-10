@@ -7,6 +7,8 @@
 //! pins the UI bundle served at `/index.js`, and then proxies
 //! `/apis/plugins/is-it-christmas/...` requests to the endpoint below.
 
+pub mod gateway;
+
 use std::{
     cell::RefCell,
     panic,
@@ -348,11 +350,8 @@ async fn bundle(State(config): State<Arc<Config>>) -> Response {
     }
 }
 
-pub fn router(config: Config) -> Router {
-    Router::new()
-        .route("/health", get(|| async { Json(json!({ "status": "ok" })) }))
-        .route("/plugin.json", get(plugin_manifest))
-        .route("/index.js", get(bundle))
+pub fn router(config: Config, verifier: Option<Arc<gateway::Verifier>>) -> Router {
+    let api = Router::new()
         .route(
             "/v1/workspaces/{workspace}/is-it-christmas",
             get(is_it_christmas),
@@ -362,7 +361,13 @@ pub fn router(config: Config) -> Router {
         .route(
             "/v1/workspaces/{workspace}/stefan-animated",
             get(stefan_animated_endpoint),
-        )
+        );
+    let api = match verifier {
+        Some(v) => api.route_layer(axum::middleware::from_fn_with_state(v, gateway::verify)),
+        None => api.route("/plugin.json", get(plugin_manifest)),
+    };
+    api.route("/health", get(|| async { Json(json!({ "status": "ok" })) }))
+        .route("/index.js", get(bundle))
         .with_state(Arc::new(config))
 }
 
@@ -427,11 +432,14 @@ mod tests {
     }
 
     fn app_with(dir: PathBuf, answer_override: Override) -> Router {
-        router(Config {
-            public_url: "http://127.0.0.1:6010/".into(),
-            bundle_dir: dir,
-            answer_override,
-        })
+        router(
+            Config {
+                public_url: "http://127.0.0.1:6010/".into(),
+                bundle_dir: dir,
+                answer_override,
+            },
+            None,
+        )
     }
 
     fn app(dir: PathBuf) -> Router {

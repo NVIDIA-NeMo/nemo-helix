@@ -11,6 +11,11 @@ use is_it_christmas::{router, Config, Override};
 
 #[tokio::main]
 async fn main() {
+    let required = env::args().skip(1).any(|a| a == "--require-gateway-token");
+    let verifier = is_it_christmas::gateway::Verifier::from_env(required).unwrap_or_else(|err| {
+        eprintln!("{err}");
+        std::process::exit(2)
+    });
     let port: u16 = env::var("PORT")
         .ok()
         .and_then(|p| p.parse().ok())
@@ -39,14 +44,19 @@ async fn main() {
         .await
         .expect("bind listener");
     println!("is-it-christmas listening on http://{addr} (answer override: {answer_override:?})");
-    println!("register with: nemo plugins install {public_url}/plugin.json");
+    if verifier.is_none() {
+        println!("register with: nemo plugins install {public_url}/plugin.json");
+    }
     axum::serve(
         listener,
-        router(Config {
-            public_url,
-            bundle_dir,
-            answer_override,
-        }),
+        router(
+            Config {
+                public_url,
+                bundle_dir,
+                answer_override,
+            },
+            verifier,
+        ),
     )
     .await
     .expect("serve");

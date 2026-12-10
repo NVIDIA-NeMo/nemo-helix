@@ -15,4 +15,4 @@ COPY --chmod=0444 dist/index.js dist/plugin.manifest.json /opt/plugin/ui/
 ENV LISTEN_HOST=0.0.0.0 BUNDLE_DIR=/opt/plugin/ui
 EXPOSE 6010
 USER 65532:65532
-ENTRYPOINT ["/usr/local/bin/is-it-christmas"]
+ENTRYPOINT ["/usr/local/bin/is-it-christmas", "--require-gateway-token"]
