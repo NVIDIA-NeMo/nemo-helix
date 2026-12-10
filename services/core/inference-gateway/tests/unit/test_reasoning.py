@@ -3,6 +3,7 @@
 
 import json
 from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
 from typing import Any
 from unittest.mock import Mock
 
@@ -39,99 +40,95 @@ def _answer_with_a_stream(upstream_response: Mock) -> None:
     upstream_response.content.iter_any = Mock(return_value=_chunks())
 
 
+@dataclass(frozen=True)
+class ForwardingCase:
+    id: str
+    metadata: ModelMetadata
+    request_fields: dict[str, Any]
+    expected_forwarded: dict[str, Any]
+    provider: dict[str, Any] = field(default_factory=dict)
+    expected_notes: str | None = None
+
+
+FORWARDING_CASES = [
+    ForwardingCase(
+        id="toggle",
+        metadata=TOGGLE_METADATA,
+        request_fields={"reasoning": {"enabled": False}},
+        expected_forwarded={"chat_template_kwargs": {"enable_thinking": False}},
+    ),
+    ForwardingCase(
+        id="effort-level",
+        metadata=_metadata(effort_levels=["none", "low", "high"]),
+        request_fields={"reasoning": {"effort": "low"}},
+        expected_forwarded={"reasoning_effort": "low"},
+    ),
+    ForwardingCase(
+        id="effort-flag-overrides-provider-default",
+        metadata=ModelMetadata(reasoning=SUPER),
+        request_fields={"reasoning": {"effort": "high"}},
+        provider={"default_extra_body": {"chat_template_kwargs": {"low_effort": True, "add_generation_prompt": True}}},
+        expected_forwarded={
+            "chat_template_kwargs": {"add_generation_prompt": True, "enable_thinking": True, "low_effort": False}
+        },
+    ),
+    ForwardingCase(
+        id="caller-kwargs-replace-provider-defaults",
+        metadata=TOGGLE_METADATA,
+        request_fields={"reasoning": {"enabled": True}, "chat_template_kwargs": {"custom": 1}},
+        provider={"default_extra_body": {"chat_template_kwargs": {"add_generation_prompt": True}}},
+        expected_forwarded={"chat_template_kwargs": {"custom": 1, "enable_thinking": True}},
+    ),
+    ForwardingCase(
+        id="system-prompt-switch",
+        metadata=_metadata(system_prompt_switch=SystemPromptSwitch(on="/think", off="/no_think")),
+        request_fields={"reasoning": {"enabled": False}},
+        expected_forwarded={"messages": [{"role": "system", "content": "/no_think"}, USER_MESSAGE]},
+    ),
+    ForwardingCase(
+        id="budget-in-chat-template",
+        metadata=_metadata(
+            thinking_toggle="enable_thinking",
+            budget=ReasoningBudget(field="reasoning_budget", in_chat_template=True),
+        ),
+        request_fields={"reasoning": {"max_tokens": 2048}},
+        expected_forwarded={"chat_template_kwargs": {"enable_thinking": True, "reasoning_budget": 2048}},
+    ),
+    ForwardingCase(
+        id="unsupported-effort-is-reported",
+        metadata=TOGGLE_METADATA,
+        request_fields={"reasoning": {"effort": "medium"}, "stream": True},
+        expected_forwarded={"chat_template_kwargs": {"enable_thinking": True}, "stream": True},
+        expected_notes="the model does not accept reasoning effort 'medium' (supported: none)",
+    ),
+    ForwardingCase(
+        id="openrouter-keeps-the-field",
+        metadata=TOGGLE_METADATA,
+        request_fields={"reasoning": {"enabled": False}},
+        provider={"host_url": "https://openrouter.ai/api/v1"},
+        expected_forwarded={"reasoning": {"enabled": False}},
+    ),
+]
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("metadata", "request_fields", "provider", "expected_forwarded", "expected_notes"),
-    [
-        pytest.param(
-            TOGGLE_METADATA,
-            {"reasoning": {"enabled": False}},
-            {},
-            {"chat_template_kwargs": {"enable_thinking": False}},
-            None,
-            id="toggle",
-        ),
-        pytest.param(
-            _metadata(effort_levels=["none", "low", "high"]),
-            {"reasoning": {"effort": "low"}},
-            {},
-            {"reasoning_effort": "low"},
-            None,
-            id="effort-level",
-        ),
-        pytest.param(
-            ModelMetadata(reasoning=SUPER),
-            {"reasoning": {"effort": "high"}},
-            {"default_extra_body": {"chat_template_kwargs": {"low_effort": True, "add_generation_prompt": True}}},
-            {"chat_template_kwargs": {"add_generation_prompt": True, "enable_thinking": True, "low_effort": False}},
-            None,
-            id="effort-flag-overrides-provider-default",
-        ),
-        pytest.param(
-            TOGGLE_METADATA,
-            {"reasoning": {"enabled": True}, "chat_template_kwargs": {"custom": 1}},
-            {"default_extra_body": {"chat_template_kwargs": {"add_generation_prompt": True}}},
-            {"chat_template_kwargs": {"custom": 1, "enable_thinking": True}},
-            None,
-            id="caller-kwargs-replace-provider-defaults",
-        ),
-        pytest.param(
-            _metadata(system_prompt_switch=SystemPromptSwitch(on="/think", off="/no_think")),
-            {"reasoning": {"enabled": False}},
-            {},
-            {"messages": [{"role": "system", "content": "/no_think"}, USER_MESSAGE]},
-            None,
-            id="system-prompt-switch",
-        ),
-        pytest.param(
-            _metadata(
-                thinking_toggle="enable_thinking",
-                budget=ReasoningBudget(field="reasoning_budget", in_chat_template=True),
-            ),
-            {"reasoning": {"max_tokens": 2048}},
-            {},
-            {"chat_template_kwargs": {"enable_thinking": True, "reasoning_budget": 2048}},
-            None,
-            id="budget-in-chat-template",
-        ),
-        pytest.param(
-            TOGGLE_METADATA,
-            {"reasoning": {"effort": "medium"}, "stream": True},
-            {},
-            {"chat_template_kwargs": {"enable_thinking": True}, "stream": True},
-            "the model does not accept reasoning effort 'medium' (supported: none)",
-            id="unsupported-effort-is-reported",
-        ),
-        pytest.param(
-            TOGGLE_METADATA,
-            {"reasoning": {"enabled": False}},
-            {"host_url": "https://openrouter.ai/api/v1"},
-            {"reasoning": {"enabled": False}},
-            None,
-            id="openrouter-keeps-the-field",
-        ),
-    ],
-)
+@pytest.mark.parametrize("case", FORWARDING_CASES, ids=lambda case: case.id)
 async def test_proxy_forwards_the_models_own_reasoning_controls(
     model_cache: ModelCache,
     mock_proxy_client: Mock,
     mock_proxy_response: Mock,
-    metadata: ModelMetadata,
-    request_fields: dict[str, Any],
-    provider: dict[str, Any],
-    expected_forwarded: dict[str, Any],
-    expected_notes: str | None,
+    case: ForwardingCase,
 ) -> None:
     entity = model_cache.get_from_model_entity(WORKSPACE, ENTITY_NAME)
     assert entity is not None
-    entity.metadata = metadata
+    entity.metadata = case.metadata
     routed_provider = entity.model_providers[0][1].model_provider
-    for field, value in provider.items():
-        setattr(routed_provider, field, value)
+    for name, value in case.provider.items():
+        setattr(routed_provider, name, value)
     virtual_model = VirtualModel(
         name=ENTITY_NAME, workspace=WORKSPACE, default_model_entity=f"{WORKSPACE}/{ENTITY_NAME}"
     )
-    streams = request_fields.get("stream") is True
+    streams = case.request_fields.get("stream") is True
     if streams:
         _answer_with_a_stream(mock_proxy_response)
 
@@ -141,7 +138,7 @@ async def test_proxy_forwards_the_models_own_reasoning_controls(
         vm_name=ENTITY_NAME,
         virtual_model=virtual_model,
         trailing_uri="v1/chat/completions",
-        json_body={"model": ENTITY_NAME, "messages": [USER_MESSAGE], **request_fields},
+        json_body={"model": ENTITY_NAME, "messages": [USER_MESSAGE], **case.request_fields},
         http_client=mock_proxy_client,
         model_cache=model_cache,
         registry=MiddlewareRegistry(plugins={}),
@@ -149,8 +146,8 @@ async def test_proxy_forwards_the_models_own_reasoning_controls(
 
     forwarded = json.loads(mock_proxy_client.request.call_args.kwargs["data"])
     del forwarded["model"]
-    assert forwarded == {"messages": [USER_MESSAGE], **expected_forwarded}
-    assert response.headers.get(REASONING_NOTES_HEADER) == expected_notes
+    assert forwarded == {"messages": [USER_MESSAGE], **case.expected_forwarded}
+    assert response.headers.get(REASONING_NOTES_HEADER) == case.expected_notes
     assert response.headers["content-type"].startswith("text/event-stream") is streams
 
 
