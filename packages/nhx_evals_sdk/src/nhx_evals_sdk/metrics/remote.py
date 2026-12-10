@@ -14,7 +14,7 @@ from jsonpath_ng import parse as jsonpath_parse
 from jsonpath_ng.exceptions import JsonPathParserError
 from nhx_evals_sdk.inference import requests_log_var
 from nhx_evals_sdk.metrics.protocol import MetricInput, MetricOutput, MetricOutputSpec, MetricResult
-from nhx_evals_sdk.metrics.redaction import redact_url_queries_in_http_logs, without_url_queries
+from nhx_evals_sdk.metrics.redaction import redact_url_queries_in_http_logs, safe_error
 from nhx_evals_sdk.metrics.template_rendering import (
     TemplateSample,
     build_template_context,
@@ -60,7 +60,7 @@ async def _post_to_remote_endpoint(
     # that the resilience summary logs carries it. The request itself still goes to the full URL.
     loggable_url = urlsplit(url)._replace(query="", fragment="").geturl()
     if loggable_url != url:
-        redact_url_queries_in_http_logs()
+        redact_url_queries_in_http_logs(log)
     log.debug("Calling remote metric url: %r", loggable_url)
 
     endpoint_key = endpoint_identity(loggable_url, model_id=model_id, auth_identity=api_key)
@@ -78,14 +78,14 @@ async def _post_to_remote_endpoint(
         except ResilienceCancelledError:
             raise
         except Exception as error:
-            safe_error = without_url_queries(error)
-            if safe_error is error:
+            redacted_error = safe_error(error, urls=[url])
+            if redacted_error is error:
                 log.exception("Remote metric request failed after %d attempts", max_attempts)
                 raise
             # The error names the full URL. Its text reaches logs and saved row errors, so the query
             # string is removed first, and the original is not chained: a traceback would print it.
-            log.error("Remote metric request failed after %d attempts: %s", max_attempts, safe_error)  # noqa: TRY400
-            raise safe_error from None
+            log.error("Remote metric request failed after %d attempts: %s", max_attempts, redacted_error)  # noqa: TRY400
+            raise redacted_error from None
 
 
 class _RemoteMetricBase(_RemoteBase, ABC):

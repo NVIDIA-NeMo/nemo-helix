@@ -1,72 +1,59 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Keep URL query strings out of text that is logged or saved: a signed URL keeps a credential there."""
+"""Keep URL query strings out of text that is logged or saved: a signed URL keeps a credential there.
+
+Two kinds of knowledge are used, strongest first:
+
+* What was sent. The caller knows the URL it called and its query string, and an HTTP error
+  carries the request it failed on. Those exact strings, and the long values in the query, are
+  removed wherever they appear, whatever surrounds them.
+* What a URL looks like. Any other ``http(s)://...?...`` in the text loses its query string. A URL
+  in running text has no marked end, so the match runs to the next space, double quote or angle
+  bracket; apostrophes and parentheses are valid in a URL and do not end it. This can remove a
+  closing quote or bracket that follows a URL, which is the safe direction to be wrong in.
+"""
 
 import logging
 import re
-from collections.abc import Mapping
+import traceback
+from collections.abc import Iterable
+from urllib.parse import parse_qsl, quote, quote_plus, urlsplit
 
 from httpx import URL
 
 REDACTED = "<redacted>"
 
-# Only a query string that follows a URL: a bare `?` in an echoed answer or label is left as it is.
-# A URL in running text has no marked end, so it runs to the next space, quote or angle bracket.
-# Parentheses are valid in a path and a query, so they do not end it: stopping at one would leave
-# the rest of a signature in place.
-_URL_QUERY = re.compile(r"(https?://[^\s'\"<>?]+)\?[^\s'\"<>]*")
+# The lookahead skips a query that is already redacted, so redacting twice changes nothing.
+_URL_QUERY = re.compile(rf"(https?://[^\s\"<>?]+)\?(?!{re.escape(REDACTED)})[^\s\"<>]*")
 
 #: Loggers of the HTTP libraries that print a request's URL or query parameters themselves.
 _HTTP_LIBRARY_LOGGERS = ("httpx", "openai._base_client")
 #: Keys under which those libraries log a request's query parameters.
 _QUERY_KEYS = frozenset({"params", "extra_query"})
+#: A query value shorter than this is not treated as a secret of its own: removing every
+#: occurrence of a value such as ``1`` would wreck the text and protect nothing.
+_MIN_SECRET_VALUE_LENGTH = 8
 
 
-def redact_url_queries(text: str) -> str:
-    """Return text with the query string of every URL in it replaced, since a signed URL keeps a credential there."""
-    return _URL_QUERY.sub(rf"\1?{REDACTED}", text)
+def redact_url_queries(text: str, *, urls: Iterable[str] = (), query: str = "") -> str:
+    """Return text without URL query strings.
 
-
-def _redact_log_argument(argument: object) -> object:
-    """Return one log argument without URL query strings or query parameters."""
-    if isinstance(argument, URL):
-        # A parsed URL has its query as a field, so nothing has to be guessed from text.
-        return f"{argument.copy_with(query=None)}?{REDACTED}" if argument.query else argument
-    if isinstance(argument, str):
-        return redact_url_queries(argument)
-    if isinstance(argument, Mapping):
-        return {
-            key: REDACTED if key in _QUERY_KEYS and value else _redact_log_argument(value)
-            for key, value in argument.items()
-        }
-    return argument
-
-
-class _RedactUrlQueries(logging.Filter):
-    """Remove URL query strings and query parameters from an HTTP library's own log lines."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        if isinstance(record.args, tuple):
-            record.args = tuple(_redact_log_argument(argument) for argument in record.args)
-        elif isinstance(record.args, Mapping):
-            # Logging unwraps a single mapping argument; wrap the copy again so `%s` still formats it.
-            record.args = (_redact_log_argument(record.args),)
-        return True
-
-
-_LOG_FILTER = _RedactUrlQueries()
-
-
-def redact_url_queries_in_http_logs() -> None:
-    """Keep URL query strings out of the HTTP libraries' own logs, from now on and for the whole process.
-
-    HTTPX logs every request URL at INFO, and the OpenAI client logs request options and URLs at
-    DEBUG. Call this before the first request to a URL that has a query string. Calling it again
-    does nothing.
+    ``urls`` are URLs known to have been called and ``query`` a query string known to have been
+    sent. They are removed as exact strings before any URL is looked for by its shape.
     """
-    for name in _HTTP_LIBRARY_LOGGERS:
-        logging.getLogger(name).addFilter(_LOG_FILTER)
+    queries = {query, *(urlsplit(url).query for url in urls)} - {""}
+    for url in urls:
+        base, separator, _ = url.partition("?")
+        if separator:
+            text = text.replace(url, f"{base}?{REDACTED}")
+    for known_query in sorted(queries, key=len, reverse=True):
+        text = text.replace(known_query, REDACTED)
+        for _, value in parse_qsl(known_query, keep_blank_values=True):
+            if len(value) >= _MIN_SECRET_VALUE_LENGTH:
+                for spelling in {value, quote(value, safe=""), quote_plus(value)}:
+                    text = text.replace(spelling, REDACTED)
+    return _URL_QUERY.sub(rf"\1?{REDACTED}", text)
 
 
 def _error_chain(error: BaseException) -> list[BaseException]:
@@ -79,16 +66,92 @@ def _error_chain(error: BaseException) -> list[BaseException]:
     return chain
 
 
-def without_url_queries(error: Exception) -> Exception:
+def _request_urls(chain: Iterable[BaseException]) -> list[str]:
+    """Return the URLs of the HTTP requests the errors in a chain failed on."""
+    urls: list[str] = []
+    for link in chain:
+        try:
+            # HTTPX and OpenAI errors carry their request. HTTPX raises when none was attached.
+            request = getattr(link, "request", None)
+        except RuntimeError:
+            continue
+        url = getattr(request, "url", None)
+        if isinstance(url, (URL, str)):
+            urls.append(str(url))
+    return urls
+
+
+def describe_error(error: BaseException, *, urls: Iterable[str] = (), query: str = "") -> str:
+    """Return ``Type: message`` for an error, safe to log or to save on a row.
+
+    The URL of the request an HTTP error failed on is taken from the error itself, so its query
+    string is removed exactly, whatever characters it contains.
+    """
+    known_urls = [*urls, *_request_urls(_error_chain(error))]
+    return redact_url_queries(f"{type(error).__name__}: {error}", urls=known_urls, query=query)
+
+
+def safe_error(error: Exception, *, urls: Iterable[str] = (), query: str = "") -> Exception:
     """Return the error itself, or a `RuntimeError` without URL query strings when its chain has one.
 
     The whole chain is checked, since a traceback prints every link: an error raised after retries
     run out has a generic message of its own and the HTTP error, with the URL, as its cause.
-    The replacement names each link and is raised unchained.
+    The replacement names each link. Raise it unchained (``from None``).
     """
     chain = _error_chain(error)
-    texts = [str(link) for link in chain]
-    if all(redact_url_queries(text) == text for text in texts):
+    known_urls = [*urls, *_request_urls(chain)]
+    originals = [f"{type(link).__name__}: {link}" for link in chain]
+    described = [redact_url_queries(original, urls=known_urls, query=query) for original in originals]
+    if described == originals:
         return error
-    described = [f"{type(link).__name__}: {redact_url_queries(text)}" for link, text in zip(chain, texts, strict=True)]
     return RuntimeError(" (caused by ".join(described) + ")" * (len(described) - 1))
+
+
+def _redact_log_argument(argument: object) -> object:
+    """Return one log argument without URL query strings or query parameters."""
+    if isinstance(argument, URL):
+        # A parsed URL has its query as a field, so nothing has to be guessed from text.
+        return f"{argument.copy_with(query=None)}?{REDACTED}" if argument.query else argument
+    if isinstance(argument, str):
+        return redact_url_queries(argument)
+    # Plain dicts only. Other mappings format themselves: `httpx.Headers` masks authorization
+    # values in its own repr, and copying it into a dict would print them.
+    if type(argument) is dict:
+        return {
+            key: REDACTED if key in _QUERY_KEYS and value else _redact_log_argument(value)
+            for key, value in argument.items()
+        }
+    return argument
+
+
+class _RedactUrlQueries(logging.Filter):
+    """Remove URL query strings and query parameters from a logger's lines and tracebacks."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(_redact_log_argument(argument) for argument in record.args)
+        elif type(record.args) is dict:
+            # Logging unwraps a single dict argument; wrap the copy again so `%s` still formats it.
+            record.args = (_redact_log_argument(record.args),)
+        if record.exc_info and record.exc_info[1] is not None:
+            # A traceback prints each error's message, and an HTTP error names its full URL. The
+            # formatted text replaces the exception, so no handler formats the original again.
+            error = record.exc_info[1]
+            formatted = "".join(traceback.format_exception(*record.exc_info)).rstrip("\n")
+            record.exc_text = redact_url_queries(formatted, urls=_request_urls(_error_chain(error)))
+            record.exc_info = None
+        return True
+
+
+_LOG_FILTER = _RedactUrlQueries()
+
+
+def redact_url_queries_in_http_logs(*loggers: logging.Logger) -> None:
+    """Keep URL query strings out of the HTTP libraries' own logs, from now on and for the whole process.
+
+    HTTPX logs every request URL at INFO, and the OpenAI client logs request options, URLs and
+    failed requests' tracebacks at DEBUG. Call this before the first request to a URL that has a
+    query string. ``loggers`` are further loggers to cover. Calling it again does nothing.
+    """
+    for http_logger in (*(logging.getLogger(name) for name in _HTTP_LIBRARY_LOGGERS), *loggers):
+        http_logger.addFilter(_LOG_FILTER)
