@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useFilesDownloadFile } from '@nemo/sdk/generated/platform/files';
-import { Flex, Spinner, Text } from '@nvidia/foundations-react-core';
+import { Flex } from '@nvidia/foundations-react-core';
+import { MediaPreviewState } from '@studio/components/FilesetFilePreviewPanel/MediaPreviewState';
+import { getFileNameFromPath } from '@studio/util/files';
 import { useEffect, useState, type FC } from 'react';
 
 interface FilesetImagePreviewProps {
@@ -11,8 +13,6 @@ interface FilesetImagePreviewProps {
   filePath: string;
   enabled: boolean;
 }
-
-const getFileName = (filePath: string): string => filePath.split('/').at(-1) ?? filePath;
 
 interface ImagePreviewProps {
   imageUrl: string;
@@ -29,18 +29,14 @@ const ImagePreview: FC<ImagePreviewProps> = ({ imageUrl, filePath }) => {
   }, [imageUrl]);
 
   if (imageLoadError) {
-    return (
-      <Flex align="center" justify="center" className="h-full">
-        <Text className="text-danger-base">Error: Image could not be displayed.</Text>
-      </Flex>
-    );
+    return <MediaPreviewState error="Error: Image could not be displayed." />;
   }
 
   return (
     <Flex className="h-full items-center justify-center overflow-auto rounded-lg border border-base bg-surface-raised p-4">
       <img
         src={imageUrl}
-        alt={getFileName(filePath)}
+        alt={getFileNameFromPath(filePath)}
         className="max-h-full max-w-full object-contain"
         onLoad={revokeImageUrl}
         onError={() => {
@@ -68,27 +64,13 @@ export const FilesetImagePreview: FC<FilesetImagePreviewProps> = ({
   });
 
   if (isLoading) {
-    return (
-      <Flex align="center" justify="center" className="h-full">
-        <Spinner size="medium" aria-label="Loading..." />
-      </Flex>
-    );
+    return <MediaPreviewState loadingLabel="Loading..." />;
   }
-
   if (error) {
-    return (
-      <Flex align="center" justify="center" className="h-full">
-        <Text className="text-danger-base">Error: {error.message ?? 'Failed to load image'}</Text>
-      </Flex>
-    );
+    return <MediaPreviewState error={`Error: ${error.message ?? 'Failed to load image'}`} />;
   }
-
   if (!imageUrl) {
-    return (
-      <Flex align="center" justify="center" className="h-full">
-        <Text>No content available</Text>
-      </Flex>
-    );
+    return <MediaPreviewState />;
   }
 
   return <ImagePreview key={imageUrl} imageUrl={imageUrl} filePath={filePath} />;

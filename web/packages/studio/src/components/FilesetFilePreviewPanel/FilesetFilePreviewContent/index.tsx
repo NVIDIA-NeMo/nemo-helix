@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { FileContentPreview } from '@nemo/common/src/components/FileContentPreview';
-import { isImageExtension, isVideoExtension } from '@nemo/common/src/utils/binaryFile';
+import { isImageExtension, getVideoMimeType } from '@nemo/common/src/utils/binaryFile';
 import { useFilesListFilesetFiles } from '@nemo/sdk/generated/platform/files';
 import { Flex, Stack, Text } from '@nvidia/foundations-react-core';
 import { useDatasetFileContent } from '@studio/api/datasets/useDatasetFileContent';
@@ -11,7 +11,7 @@ import { FilesetImagePreview } from '@studio/components/FilesetFilePreviewPanel/
 import { FilesetVideoPreview } from '@studio/components/FilesetFilePreviewPanel/FilesetVideoPreview';
 import { useIsBinaryFile } from '@studio/components/filesets/hooks/useIsBinaryFile';
 import type { FileSystemFile } from '@studio/components/FilesTable/utils';
-import { useMemo, type FC } from 'react';
+import type { FC } from 'react';
 
 export interface FilesetFilePreviewContentProps {
   // Fileset context
@@ -71,7 +71,7 @@ export const FilesetFilePreviewContent: FC<FilesetFilePreviewContentProps> = ({
 }) => {
   const { isBinary: binary, isLoading: isBinaryLoading } = useIsBinaryFile(filePath);
   const isImage = isImageExtension(filePath);
-  const isVideo = isVideoExtension(filePath);
+  const videoMimeType = getVideoMimeType(filePath);
 
   const {
     data: internalContent,
@@ -86,7 +86,7 @@ export const FilesetFilePreviewContent: FC<FilesetFilePreviewContentProps> = ({
       enabled &&
       !binary &&
       !isImage &&
-      !isVideo &&
+      !videoMimeType &&
       !isBinaryLoading,
   });
 
@@ -101,50 +101,39 @@ export const FilesetFilePreviewContent: FC<FilesetFilePreviewContentProps> = ({
   const file =
     externalFile ?? (allFiles?.find((f) => f.path === filePath) as FileSystemFile | undefined);
 
-  const body = useMemo(
-    () =>
-      isImage ? (
-        <FilesetImagePreview
-          workspace={workspace}
-          filesetName={filesetName}
-          filePath={filePath}
-          enabled={enabled}
-        />
-      ) : isVideo ? (
+  const renderBody = () => {
+    const selection = { workspace, filesetName, filePath, enabled };
+    if (isImage) {
+      return <FilesetImagePreview {...selection} />;
+    }
+    if (videoMimeType) {
+      return (
         <FilesetVideoPreview
-          workspace={workspace}
-          filesetName={filesetName}
-          filePath={filePath}
-          enabled={enabled}
+          {...selection}
+          mimeType={videoMimeType}
+          size={file?.path === filePath ? file.size : undefined}
         />
-      ) : binary ? (
+      );
+    }
+    if (binary) {
+      return (
         <Flex align="center" justify="center" className="h-full">
           <Text kind="body/regular/md" className="text-fg-subdued">
             Text preview not available for binary files.
           </Text>
         </Flex>
-      ) : (
-        <FileContentPreview
-          file={{ path: filePath }}
-          content={fileContent}
-          isLoading={isBinaryLoading || isLoading}
-          error={error ?? null}
-        />
-      ),
-    [
-      binary,
-      enabled,
-      error,
-      fileContent,
-      filePath,
-      filesetName,
-      isBinaryLoading,
-      isImage,
-      isVideo,
-      isLoading,
-      workspace,
-    ]
-  );
+      );
+    }
+    return (
+      <FileContentPreview
+        file={{ path: filePath }}
+        content={fileContent}
+        isLoading={isBinaryLoading || isLoading}
+        error={error ?? null}
+      />
+    );
+  };
+  const body = renderBody();
 
   if (hideHeader) {
     return body;

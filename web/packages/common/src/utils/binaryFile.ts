@@ -13,11 +13,14 @@ export const IMAGE_FILE_EXTENSIONS = new Set([
   'webp',
 ]);
 
-const VIDEO_FILE_EXTENSIONS = new Set(['mp4', 'webm']);
+const VIDEO_MIME_TYPES = new Map([
+  ['mp4', 'video/mp4'],
+  ['webm', 'video/webm'],
+]);
 
 export const BINARY_FILE_EXTENSIONS = new Set([
   ...IMAGE_FILE_EXTENSIONS,
-  ...VIDEO_FILE_EXTENSIONS,
+  ...VIDEO_MIME_TYPES.keys(),
   'avi',
   'mkv',
   'mov',
@@ -49,7 +52,7 @@ export function isImageExtension(path: string): boolean {
   return ext !== undefined && IMAGE_FILE_EXTENSIONS.has(ext);
 }
 
-export function isVideoExtension(path: string): boolean {
+export function getVideoMimeType(path: string): string | undefined {
   const ext = getExtension(path);
-  return ext !== undefined && VIDEO_FILE_EXTENSIONS.has(ext);
+  return ext === undefined ? undefined : VIDEO_MIME_TYPES.get(ext);
 }

@@ -16,6 +16,8 @@ const props = {
   filesetName: 'videos',
   filePath: 'episodes/episode_00.mp4',
   enabled: true,
+  size: 16 * 1024 * 1024,
+  mimeType: 'video/mp4',
 };
 const createObjectURL = vi.fn();
 const revokeObjectURL = vi.fn();
@@ -44,7 +46,7 @@ describe('FilesetVideoPreview', () => {
   ])('renders %s with controls and keeps its URL valid for seeking', async (filePath, mimeType) => {
     const { unmount } = render(
       <TestProviders>
-        <FilesetVideoPreview {...props} filePath={filePath} />
+        <FilesetVideoPreview {...props} filePath={filePath} mimeType={mimeType} />
       </TestProviders>
     );
     const video = await screen.findByLabelText(filePath.split('/').at(-1)!);
@@ -100,6 +102,25 @@ describe('FilesetVideoPreview', () => {
     expect(screen.queryByLabelText('episode_00.mp4')).not.toBeInTheDocument();
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:episode-00');
   });
+
+  it.each([16 * 1024 * 1024 + 1, undefined])(
+    'waits for a click when the size is %s and resets on selection',
+    async (size) => {
+      const preview = (filePath: string) => (
+        <TestProviders>
+          <FilesetVideoPreview {...props} filePath={filePath} size={size} />
+        </TestProviders>
+      );
+      const { rerender } = render(preview('a.mp4'));
+      expect(useFilesDownloadFile).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'Load video preview' }));
+      expect(await screen.findByLabelText('a.mp4')).toBeInTheDocument();
+      vi.mocked(useFilesDownloadFile).mockClear();
+      rerender(preview('b.mp4'));
+      expect(screen.getByRole('button', { name: 'Load video preview' })).toBeInTheDocument();
+      expect(useFilesDownloadFile).not.toHaveBeenCalled();
+    }
+  );
 
   it('shows download progress', () => {
     downloadResult(undefined, null, true);
