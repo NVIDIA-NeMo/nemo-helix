@@ -21,7 +21,11 @@ from nemo_deployments_plugin.backends.k8s.config import K8sExecutorConfig
 from nemo_deployments_plugin.backends.labels import deployment_identity_labels
 from nemo_deployments_plugin.deployment_auth import resolve_deployment_auth_config
 from nemo_deployments_plugin.entities import Deployment, DeploymentConfig
-from nemo_deployments_plugin.secrets import SecretResolutionError, resolve_deployment_secret_env
+from nemo_deployments_plugin.secrets import (
+    SecretResolutionError,
+    creator_secrets_client,
+    resolve_deployment_secret_env,
+)
 from nemo_helix_plugin.auth import AuthContext
 from nemo_helix_plugin.auth.workload_delegations import WorkloadDelegationStore
 from nemo_helix_plugin.entities.client import AsyncEntitiesClient
@@ -123,7 +127,8 @@ class K8sDeploymentBackend(DeploymentBackend):
             # k8s keeps secret_ref env vars intact and mounts their resolved
             # values through a single per-deployment Secret via envFrom, so the
             # plaintext never lands in the pod manifest.
-            secret_env = await resolve_deployment_secret_env(self._nemo_client, config)
+            async with creator_secrets_client(self._nemo_client, auth_context) as secrets_client:
+                secret_env = await resolve_deployment_secret_env(secrets_client, config)
         except NemoEntityNotFoundError:
             return BackendStatusUpdate(
                 status="FAILED",

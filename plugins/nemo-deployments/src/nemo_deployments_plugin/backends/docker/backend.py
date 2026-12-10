@@ -87,6 +87,7 @@ from nemo_deployments_plugin.entities import (
 from nemo_deployments_plugin.quantity import quantity_bytes
 from nemo_deployments_plugin.secrets import (
     SecretResolutionError,
+    creator_secrets_client,
     resolve_deployment_config_secrets,
 )
 from nemo_deployments_plugin.types import NON_TERMINAL_DEPLOYMENT_STATUSES, Endpoint, RestartPolicy
@@ -292,7 +293,8 @@ class DockerDeploymentBackend(DeploymentBackend):
 
         try:
             config = await self._load_deployment_config(workspace, config_name)
-            config = await resolve_deployment_config_secrets(self._nemo_client, config)
+            async with creator_secrets_client(self._nemo_client, auth_context) as secrets_client:
+                config = await resolve_deployment_config_secrets(secrets_client, config)
             plan = build_docker_plan(config, auth_context=auth_context)
         except DeploymentConfigError as exc:
             return BackendStatusUpdate(status="FAILED", status_message=str(exc))

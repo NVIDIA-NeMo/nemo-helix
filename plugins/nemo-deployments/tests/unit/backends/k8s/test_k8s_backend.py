@@ -10,6 +10,7 @@ from nemo_deployments_plugin.backends.base import BackendStatusUpdate
 from nemo_deployments_plugin.backends.k8s.backend import K8sDeploymentBackend
 from nemo_deployments_plugin.backends.k8s.config import K8sExecutorConfig
 from nemo_deployments_plugin.entities import Container, DeploymentConfig
+from nemo_helix_plugin.auth import AuthContext
 from nemo_helix_plugin.entity_client import NemoEntityNotFoundError
 
 
@@ -209,3 +210,52 @@ async def test_delete_deployment_revokes_delegations_when_context_missing(
         workspace="default",
         deployment_name="server",
     )
+
+
+def _delegated_client() -> MagicMock:
+    delegated = MagicMock()
+    delegated.__aenter__ = AsyncMock(return_value=delegated)
+    delegated.__aexit__ = AsyncMock(return_value=None)
+    return delegated
+
+
+@pytest.mark.asyncio
+async def test_create_resolves_secrets_as_the_deployment_creator(
+    k8s_backend: K8sDeploymentBackend,
+    mock_entities: AsyncMock,
+) -> None:
+    mock_entities.get.return_value = DeploymentConfig(
+        name="cfg",
+        workspace="default",
+        containers=[Container(name="server", image="example:latest")],
+    )
+    delegated = _delegated_client()
+    auth_context = AuthContext(principal_id="user:alice")
+
+    with (
+        patch("nemo_deployments_plugin.secrets.platform_auth_enabled", return_value=True),
+        patch("nemo_deployments_plugin.secrets.get_async_nemo_client", return_value=delegated) as factory,
+        patch(
+            "nemo_deployments_plugin.backends.k8s.backend.resolve_deployment_secret_env",
+            AsyncMock(return_value={}),
+        ) as resolve,
+        patch.object(
+            k8s_backend._deployment_ops,
+            "create_deployment",
+            AsyncMock(return_value=BackendStatusUpdate(status="STARTING")),
+        ),
+    ):
+        await k8s_backend.create_deployment(
+            workspace="default",
+            name="server",
+            config_name="cfg",
+            labels={},
+            backend_config={},
+            auth_context=auth_context,
+        )
+
+    assert factory.call_args.kwargs["as_service"] == "deployments"
+    assert factory.call_args.kwargs["on_behalf_of"] == auth_context.to_principal()
+    resolve.assert_awaited_once()
+    assert resolve.await_args is not None
+    assert resolve.await_args.args[0] is delegated

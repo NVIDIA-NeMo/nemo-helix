@@ -858,6 +858,10 @@ secrets:
           address:
           # Authentication token for Vault. If not specified, the value of the VAULT_TOKEN env variable or the content of the file located at ~/.vault-token will be used.
           token:
+  # Internal service principals that may read secret values through the access endpoint without acting on behalf of a user, such as background readers of model-provider API keys. Every other caller needs an on-behalf-of user or service account with `secrets.read` on the secret's workspace. These services can read any workspace's secret values, so list only services that need it. Add the OpenShell credential driver's service principal here when it stores owned credentials.
+  services_reading_secrets_without_delegation:
+  - service:inference-gateway
+  - service:model-metadata
 ```
 
 ### `automodel`

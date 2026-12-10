@@ -520,6 +520,16 @@ async def test_an_auth_proxy_request_fails_when_platform_auth_is_on(
     assert (await _create(_backend(osb, monkeypatch, config))).status == "STARTING"
 
 
+async def test_a_secret_reference_fails_create_when_platform_auth_is_on(
+    osb: FakeOpenSandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(backend_module, "platform_auth_enabled", lambda: True)
+    update = await _create(_backend(osb, monkeypatch, _config()))
+    assert update.status == "FAILED"
+    assert "secret references" in update.status_message
+    assert osb.create_bodies == []
+
+
 async def test_a_missing_config_fails_create(osb: FakeOpenSandbox, monkeypatch: pytest.MonkeyPatch) -> None:
     backend = _backend(osb, monkeypatch)
     backend._entities.get = AsyncMock(side_effect=NemoEntityNotFoundError("gone"))
