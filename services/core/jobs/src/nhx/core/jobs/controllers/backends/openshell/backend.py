@@ -218,13 +218,14 @@ def _platform_access_command(command: list[str]) -> list[str]:
 
     The wrapper execs, so the launcher remains the sandbox's main process and its
     exit code is the job's. A missing placeholder fails the step before it runs.
+    The restrictive umask is confined to a subshell so the step keeps its own.
     """
     placeholder = f'"${PLATFORM_ACCESS_TOKEN_ENV}"'
     token_file = shlex.quote(_PLATFORM_ACCESS_TOKEN_FILE)
     script = (
         f"[ -n {placeholder} ] || {{ echo 'Platform access placeholder is missing' >&2; exit 1; }}; "
-        f"umask 077 && mkdir -p {shlex.quote(os.path.dirname(_PLATFORM_ACCESS_TOKEN_FILE))} "
-        f'&& printf %s {placeholder} > {token_file} && exec "$@"'
+        f"( umask 077 && mkdir -p {shlex.quote(os.path.dirname(_PLATFORM_ACCESS_TOKEN_FILE))} "
+        f'&& printf %s {placeholder} > {token_file} ) && exec "$@"'
     )
     return ["/bin/sh", "-c", script, "nhx-platform-access", *command]
 

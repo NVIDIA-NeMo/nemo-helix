@@ -5,6 +5,9 @@
 
 from __future__ import annotations
 
+import stat
+import subprocess
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import urlsplit
@@ -30,6 +33,7 @@ from nhx.core.jobs.controllers.backends.openshell import backend as backend_modu
 from nhx.core.jobs.controllers.backends.openshell.backend import (
     WORKLOAD_DELEGATION_ID_LABEL,
     OpenShellJobBackend,
+    _platform_access_command,
     _sandbox_name,
 )
 from openshell import SandboxRef, SandboxStatusRef
@@ -191,6 +195,28 @@ def test_schedule_registers_a_grant_and_keeps_the_proof_out_of_the_sandbox(backe
     assert (base_url.scheme, base_url.hostname) == ("https", "host.docker.internal")
     assert list(spec.command[:2]) == ["/bin/sh", "-c"]
     assert '"$NHX_PLATFORM_ACCESS_TOKEN"' in spec.command[2] and 'exec "$@"' in spec.command[2]
+
+
+def test_platform_access_wrapper_keeps_the_token_private_without_changing_the_step_umask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token_file = tmp_path / "access" / "token"
+    monkeypatch.setattr(backend_module, "_PLATFORM_ACCESS_TOKEN_FILE", str(token_file))
+
+    step = subprocess.run(
+        _platform_access_command(["/bin/sh", "-c", "umask"]),
+        env={"NHX_PLATFORM_ACCESS_TOKEN": "placeholder", "PATH": "/usr/bin:/bin"},
+        umask=0o022,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert token_file.read_text() == "placeholder"
+    assert stat.S_IMODE(token_file.stat().st_mode) == 0o600
+    assert stat.S_IMODE(token_file.parent.stat().st_mode) == 0o700
+    # The step's own files keep the image's default permissions.
+    assert step.stdout.strip() == "0022"
 
 
 @pytest.mark.parametrize(
