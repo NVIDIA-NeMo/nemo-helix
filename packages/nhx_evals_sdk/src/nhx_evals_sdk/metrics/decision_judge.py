@@ -127,6 +127,11 @@ class DecisionJudgeMetric(DecisionJudge):
             self._api_key = None
         if self.fallback is not None and self.fallback.model_refs():
             await self.fallback.resolve_models(model_resolver)
+            # Resolving fills in the judge's default prompt for the job type it has now. A metric
+            # resolved at submission is saved before the job says whether it is online or offline, so
+            # a default is left unset for the job to choose.
+            if self.fallback._prompt_template_is_default:
+                self.fallback.prompt_template = None
 
     def secrets(self) -> dict[str, SecretRef]:
         """Return secret env mappings required by this metric and by its fallback judge."""
@@ -308,8 +313,15 @@ class DecisionJudgeMetric(DecisionJudge):
                 if not self.ignore_request_failure:
                     raise
                 # The row did escalate, and the decision model's verdict was not trusted, so it has no score.
-                _logger.warning("Fallback judge failed on an escalated row, marking as NaN: %s", str(error))
-                fallback_result = MetricResult(outputs=[])
+                message = "Fallback judge failed on an escalated row, marking as NaN"
+                cause = _describe_error(error)
+                _logger.warning("%s: %s", message, cause)
+                fallback_result = MetricResult(
+                    outputs=[],
+                    diagnostics=[
+                        MetricDiagnostic(message=message, details={REASON_DETAIL: "fallback_failed", "error": cause})
+                    ],
+                )
             fallback_outputs = {output.name: output.value for output in fallback_result.outputs}
             # The decision model's own verdicts stay on record, since the fallback's replace them below.
             details["decision"] = {

@@ -27,7 +27,7 @@ from nhx_evals_sdk.values.metrics import (
     DecisionScoreQuestion,
 )
 from nhx_evals_sdk.values.models import Model, ModelRef
-from nhx_evals_sdk.values.params import RunConfigOnline
+from nhx_evals_sdk.values.params import RunConfig, RunConfigOnline
 from nhx_evals_sdk.values.results import diagnostics_records
 from nhx_evals_sdk.values.scores import RangeScore, Rubric, RubricScore
 from pydantic import TypeAdapter, ValidationError
@@ -1079,6 +1079,7 @@ class TestDecisionJudgeCascade:
         details = result.diagnostics[0].details
         assert details is not None
         assert details["decision"]["safety"]["label"] == "safe"
+        assert result.diagnostics[1].details == {"reason": "fallback_failed", "error": "RuntimeError: judge down"}
 
     async def test_fallback_prompt_that_cannot_render_raises_even_when_ignored(self, mocker: MockerFixture):
         metric, _, _ = _cascade(mocker, ignore_request_failure=True)
@@ -1202,6 +1203,37 @@ class TestDecisionJudgeCascadeResolution:
         assert metric.model == _model()
         assert metric.fallback is not None
         assert metric.fallback.model == _judge_model()
+
+    async def test_resolving_keeps_a_default_fallback_prompt_unset_for_the_job_to_choose(self, mocker: MockerFixture):
+        fallback = LLMJudgeMetric(
+            model=ModelRef("my-workspace/judge-model"), scores=[RangeScore(name="grounded", minimum=0, maximum=1)]
+        )
+        metric = _metric(_grounded(), fallback=fallback, confidence_threshold=0.7)
+        resolver = mocker.Mock()
+        resolver.resolve_model = mocker.AsyncMock(return_value=_judge_model())
+
+        await metric.resolve_models(resolver)
+        saved = metric.model_dump(mode="json")
+
+        assert saved["fallback"]["prompt_template"] is None
+        # The job that loads the saved metric is offline: it must get the offline default, which
+        # reads the row and never `sample.output_text`.
+        restored = TypeAdapter(MetricsUnion).validate_python(saved)
+        assert isinstance(restored, DecisionJudgeMetric) and restored.fallback is not None
+        restored.fallback.job_type = SupportedJobTypes.OFFLINE
+        restored.apply_evaluation_job_params(RunConfig())
+        assert restored.fallback.prompt_template == default_judge_prompt_template_chat(SupportedJobTypes.OFFLINE)
+
+    async def test_resolving_keeps_an_explicit_fallback_prompt(self, mocker: MockerFixture):
+        metric = _metric(fallback=_fallback(model=ModelRef("my-workspace/judge-model")), confidence_threshold=0.7)
+        assert metric.fallback is not None
+        prompt = metric.fallback.prompt_template
+        resolver = mocker.Mock()
+        resolver.resolve_model = mocker.AsyncMock(return_value=_judge_model())
+
+        await metric.resolve_models(resolver)
+
+        assert metric.fallback.prompt_template == prompt
 
     async def test_resolving_one_model_leaves_the_other_judge_alone(self, mocker: MockerFixture):
         metric = _metric(model=ModelRef("my-workspace/decision-model"), fallback=_fallback(), confidence_threshold=0.9)

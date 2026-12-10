@@ -367,7 +367,7 @@ def _gateway_models(metric: MetricWithModels) -> dict[str, Model]:
     }
 
 
-def _with_nested_metrics(metrics: Sequence[Metric]) -> list[Metric]:
+def with_nested_metrics(metrics: Sequence[Metric]) -> list[Metric]:
     """The metrics, each followed by the model-backed metrics it holds in its own fields.
 
     A metric can carry another one, as a decision judge carries its fallback LLM judge. The nested
@@ -461,7 +461,7 @@ def gateway_models_via_proxy[TargetT: Model | AgentBase](
     """
     bound = [
         (metric, models)
-        for metric in _with_nested_metrics(metrics)
+        for metric in with_nested_metrics(metrics)
         if isinstance(metric, MetricWithModels) and (models := _gateway_models(metric))
     ]
     platform_target = target if target is not None and _calls_platform_unkeyed(target) else None
