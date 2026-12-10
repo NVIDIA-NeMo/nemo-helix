@@ -2,14 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { FilesetOutput } from '@nemo/sdk/generated/platform/schema';
-import { CreateModelModal } from '@studio/components/CreateModelModal';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
+import { ROUTES } from '@studio/constants/routes';
 import { server } from '@studio/mocks/node';
-import { getWorkspaceBaseModelsRoute } from '@studio/routes/utils';
+import { NewModelRoute } from '@studio/routes/NewModelRoute';
+import { getWorkspaceBaseModelsRoute, getWorkspaceNewModelRoute } from '@studio/routes/utils';
 import { renderRoute, screen } from '@studio/tests/util/render';
 import { waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
+import { useLocation, useNavigate } from 'react-router';
 
 const WS = 'default';
 const FILESETS_URL = `${PLATFORM_BASE_URL}/apis/files/v2/workspaces/:workspace/filesets`;
@@ -43,30 +45,42 @@ const page = (data: unknown[]) =>
     },
   });
 
-const renderModal = (modelName = FILESET_NAME) => {
-  const onClose = vi.fn();
+const VisitedPage = ({ label }: { label: string }) => {
+  const location = useLocation();
+  const navigate = useNavigate();
+  return (
+    <>
+      <p>{label}</p>
+      <p data-testid="visited-search">{location.search}</p>
+      <button type="button" onClick={() => navigate(-1)}>
+        Back
+      </button>
+    </>
+  );
+};
+
+const renderPage = (
+  modelName = FILESET_NAME,
+  history: string | string[] = getWorkspaceNewModelRoute(WS)
+) =>
   renderRoute(undefined, {
-    history: '/start',
+    history,
     routes: [
-      {
-        path: '/start',
-        element: <CreateModelModal open workspace={WS} onClose={onClose} />,
-      },
+      { path: ROUTES.workspace.baseModelsNew, element: <NewModelRoute /> },
+      { path: getWorkspaceBaseModelsRoute(WS), element: <VisitedPage label="model catalog" /> },
       {
         path: getWorkspaceBaseModelsRoute(WS, { model: modelName }),
-        element: <p>model page</p>,
+        element: <VisitedPage label="model page" />,
       },
     ],
   });
-  return { onClose };
-};
 
 const pickFileset = async (user: ReturnType<typeof userEvent.setup>) => {
   await user.click(screen.getByRole('combobox', { name: 'Model fileset (optional)' }));
   await user.click(await screen.findByRole('option', { name: new RegExp(FILESET_NAME) }));
 };
 
-describe('CreateModelModal', () => {
+describe('NewModelRoute', () => {
   let createBodies: Record<string, unknown>[] = [];
 
   beforeEach(() => {
@@ -85,7 +99,7 @@ describe('CreateModelModal', () => {
 
   it('creates a model from a name alone and opens it', async () => {
     const user = userEvent.setup();
-    renderModal('my-model');
+    renderPage('my-model');
 
     await user.type(screen.getByRole('textbox', { name: 'Name' }), 'my-model');
     await user.click(screen.getByRole('button', { name: 'Create Model' }));
@@ -96,7 +110,7 @@ describe('CreateModelModal', () => {
 
   it('names the model after the picked fileset', async () => {
     const user = userEvent.setup();
-    renderModal();
+    renderPage();
 
     await pickFileset(user);
 
@@ -111,13 +125,47 @@ describe('CreateModelModal', () => {
 
   it('explains that blank metadata is filled in once the model is served', async () => {
     const user = userEvent.setup();
-    renderModal();
+    renderPage();
 
-    await user.click(screen.getByText('Advanced'));
+    await user.click(screen.getByText('Show Advanced Settings'));
 
     expect(
       screen.getByText(/filled in automatically once the model is served/)
     ).toBeInTheDocument();
+    expect(screen.getByText('Hide Advanced Settings')).toBeInTheDocument();
+  });
+
+  it('returns to the catalog on cancel without creating anything', async () => {
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    expect(await screen.findByText('model catalog')).toBeInTheDocument();
+    expect(createBodies).toEqual([]);
+  });
+
+  it("returns to the catalog with the catalog's search and filters", async () => {
+    const user = userEvent.setup();
+    const catalogSearch = new URLSearchParams({ search: 'llama', capability: 'chat' });
+    renderPage(FILESET_NAME, getWorkspaceNewModelRoute(WS, catalogSearch));
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    expect(await screen.findByText('model catalog')).toBeInTheDocument();
+    expect(screen.getByTestId('visited-search')).toHaveTextContent(`?${catalogSearch}`);
+  });
+
+  it('does not return to the form on Back after the model is created', async () => {
+    const user = userEvent.setup();
+    renderPage('my-model', [getWorkspaceBaseModelsRoute(WS), getWorkspaceNewModelRoute(WS)]);
+
+    await user.type(screen.getByRole('textbox', { name: 'Name' }), 'my-model');
+    await user.click(screen.getByRole('button', { name: 'Create Model' }));
+    await user.click(await screen.findByRole('button', { name: 'Back' }));
+
+    expect(await screen.findByText('model catalog')).toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Name' })).not.toBeInTheDocument();
   });
 
   it('creates a model fileset in the panel, then a model that uses it', async () => {
@@ -131,7 +179,7 @@ describe('CreateModelModal', () => {
       http.get(`${FILESETS_URL}/:name`, () => HttpResponse.json(created))
     );
     const user = userEvent.setup();
-    renderModal(created.name);
+    renderPage(created.name);
 
     await user.click(screen.getByRole('combobox', { name: 'Model fileset (optional)' }));
     await user.click(await screen.findByRole('option', { name: 'New model fileset' }));
@@ -151,7 +199,7 @@ describe('CreateModelModal', () => {
 
   it('keeps a name the user typed when a fileset is picked', async () => {
     const user = userEvent.setup();
-    renderModal();
+    renderPage();
 
     await user.type(screen.getByRole('textbox', { name: 'Name' }), 'custom-name');
     await pickFileset(user);
@@ -164,7 +212,7 @@ describe('CreateModelModal', () => {
       http.post(MODELS_URL, () => HttpResponse.json({ detail: 'already exists' }, { status: 409 }))
     );
     const user = userEvent.setup();
-    renderModal();
+    renderPage();
 
     await user.type(screen.getByRole('textbox', { name: 'Name' }), 'taken');
     await user.click(screen.getByRole('button', { name: 'Create Model' }));
@@ -182,7 +230,7 @@ describe('CreateModelModal', () => {
       )
     );
     const user = userEvent.setup();
-    renderModal();
+    renderPage();
 
     await pickFileset(user);
     await user.click(screen.getByRole('button', { name: 'Create Model' }));
@@ -201,7 +249,7 @@ describe('CreateModelModal', () => {
       )
     );
     const user = userEvent.setup();
-    renderModal();
+    renderPage();
 
     await pickFileset(user);
     await user.click(screen.getByRole('button', { name: 'Create Model' }));

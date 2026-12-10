@@ -6,7 +6,7 @@ import {
   CREATE_MODEL_DEFAULT_VALUES,
   createModelFormSchema,
   type CreateModelFormOutput,
-} from '@studio/components/CreateModelModal/schema';
+} from '@studio/routes/NewModelRoute/schema';
 
 const values = (overrides: Partial<CreateModelFormOutput>): CreateModelFormOutput => ({
   ...(CREATE_MODEL_DEFAULT_VALUES as CreateModelFormOutput),

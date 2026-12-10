@@ -77,6 +77,8 @@ export const ROUTES = {
      */
     newCustomizationJobScratch: `/workspaces/:${P.workspace}/fine-tune/new/scratch`,
     baseModels: `/workspaces/:${P.workspace}/base-models`,
+    /** Create Model form; `~new` so it can't collide with a model named `new`. */
+    baseModelsNew: `/workspaces/:${P.workspace}/base-models/~new`,
     /** Model detail page; with model details off, the catalog with that model's panel open */
     baseModelsModel: `/workspaces/:${P.workspace}/base-models/:${P.modelName}/:${P.modelTab}?`,
     evaluation: `/workspaces/:${P.workspace}/evaluation`,
