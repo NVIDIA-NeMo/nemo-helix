@@ -895,21 +895,30 @@ class ModelProviderReconciler:
     # Discovery
     # -------------------------------------------------------------------------
 
-    async def _discover_later_pages(self, provider: ModelProvider, first_page: object) -> list[object]:
+    async def _discover_later_pages(
+        self, provider: ModelProvider, first_page: object
+    ) -> list[object] | DiscoveryTransientError:
         later_models: list[object] = []
+        used_cursors: set[str] = set()
         cursor = next_page_cursor(first_page)
         for _ in range(MAX_LISTING_PAGES - 1):
             if cursor is None:
                 break
-            page = await self._gateway_provider_client.get_provider_models(
-                workspace=provider.workspace,
-                name=provider.name,
-                timeout=self._controller_config.provider_discovery_timeout_seconds,
-                query_params={"after_id": cursor},
-            )
+            if cursor in used_cursors:
+                return DiscoveryTransientError(f"Model list repeated page cursor {cursor!r}")
+            used_cursors.add(cursor)
+            try:
+                page = await self._gateway_provider_client.get_provider_models(
+                    workspace=provider.workspace,
+                    name=provider.name,
+                    timeout=self._controller_config.provider_discovery_timeout_seconds,
+                    query_params={"after_id": cursor},
+                )
+            except NemoHTTPError as e:
+                return DiscoveryTransientError(f"Gateway error reading a later model list page (HTTP {e.status_code})")
             page_models = page.get("data") if isinstance(page, Mapping) else None
             if not isinstance(page_models, list):
-                break
+                return DiscoveryTransientError("A later model list page had no data array")
             later_models.extend(page_models)
             cursor = next_page_cursor(page)
         return later_models
@@ -960,7 +969,11 @@ class ModelProviderReconciler:
             if not isinstance(discovered_models, list):
                 logger.warning(f"Non-OpenAI compliant data field from {provider_id}")
                 return DiscoveryNonCompliant()
-            discovered_models = [*discovered_models, *await self._discover_later_pages(provider, models_response)]
+            later_models = await self._discover_later_pages(provider, models_response)
+            if isinstance(later_models, DiscoveryTransientError):
+                logger.warning(f"Incomplete model list from {provider_id}: {later_models.message}")
+                return later_models
+            discovered_models = [*discovered_models, *later_models]
 
             models: list[DiscoveredModel] = []
             for model in discovered_models:

@@ -237,6 +237,34 @@ async def test_discover_models_follows_paged_model_lists(reconciler, mock_client
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "later_page",
+    [
+        _status_error(
+            424,
+            "Model provider 'p' at upstream 'https://x' rejected the request for model 'ws/m' "
+            "with HTTP status 404. This is a client-side error and will not resolve by retrying.",
+        ),
+        {"error": "no data"},
+        {"data": [{"id": "model-2"}], "has_more": True, "last_id": "model-1"},
+    ],
+    ids=["continuation-rejected", "continuation-without-data", "repeated-cursor"],
+)
+async def test_discover_models_incomplete_paged_list_is_transient(reconciler, mock_client, later_page):
+    mock_client.gateway_provider_client.get_provider_models = AsyncMock(
+        side_effect=[
+            {"data": [{"id": "model-1"}], "has_more": True, "last_id": "model-1"},
+            later_page,
+            {"data": [], "has_more": False},
+        ]
+    )
+
+    result = await reconciler._discover_models(_make_discoverable_provider())
+
+    assert isinstance(result, DiscoveryTransientError)
+
+
+@pytest.mark.asyncio
 async def test_discover_models_passes_configured_timeout(mock_client):
     """Discovery should honor controller_config.provider_discovery_timeout_seconds."""
     mock_client.gateway_provider_client.get_provider_models = AsyncMock(

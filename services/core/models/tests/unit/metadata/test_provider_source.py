@@ -113,6 +113,21 @@ async def test_provider_source_follows_anthropic_pages():
     assert found == ModelMetadata()
 
 
+async def test_provider_source_raises_when_a_page_cursor_repeats():
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json={"data": [{"id": "claude-opus-5-5"}], "has_more": True, "last_id": "same"})
+
+    source, ctx = _source(handler)
+
+    with pytest.raises(SourceUnavailableError):
+        await source.fetch(MetadataTarget(upstream_model_id="claude-opus-5-5", provider=_provider()), ctx)
+    assert calls == 2
+
+
 async def test_provider_source_raises_when_listing_fails_and_retries_next_cycle():
     responses = [httpx.Response(424, json={"detail": "provider not ready"}), httpx.Response(200, json={"data": []})]
 

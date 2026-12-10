@@ -21,7 +21,7 @@ from nemo_helix_plugin.models.metadata import (
 )
 from nemo_helix_plugin.models.types import ModelCapability, ModelMetadata, ModelProvider
 
-# Anthropic pages its model list with has_more/last_id; other providers return everything in one response.
+# Followed via has_more/last_id, as Anthropic pages its model list.
 MAX_LISTING_PAGES = 20
 
 _CAPABILITY_PARAMETERS: dict[str, ModelCapability] = {
@@ -86,6 +86,7 @@ class ProviderModelsSource(NemoModelMetadataSource):
         provider_ref = f"{provider.workspace}/{provider.name}"
         listing: dict[str, dict[str, Any]] = {}
         query_params: ProviderModelsQueryParams | None = None
+        used_cursors: set[str] = set()
         for _ in range(MAX_LISTING_PAGES):
             try:
                 body = await self._gateway_client.get_provider_models(
@@ -94,7 +95,7 @@ class ProviderModelsSource(NemoModelMetadataSource):
             except NotFoundError as exc:
                 if not listing and await _gateway_routes(provider, self._gateway_client):
                     return {}
-                raise SourceUnavailableError(f"Could not list models for provider {provider_ref}: {exc}") from exc
+                raise SourceUnavailableError(f"No model list found for provider {provider_ref}: {exc}") from exc
             except NemoClientError as exc:
                 raise SourceUnavailableError(f"Could not list models for provider {provider_ref}: {exc}") from exc
             data = body.get("data") if isinstance(body, dict) else None
@@ -106,6 +107,9 @@ class ProviderModelsSource(NemoModelMetadataSource):
             next_cursor = next_page_cursor(body)
             if next_cursor is None:
                 break
+            if next_cursor in used_cursors:
+                raise SourceUnavailableError(f"Provider {provider_ref} repeated model list cursor {next_cursor!r}")
+            used_cursors.add(next_cursor)
             query_params = {"after_id": next_cursor}
         return listing
 
