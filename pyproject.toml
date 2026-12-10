@@ -69,6 +69,8 @@ version = "0.0.0"
 
 [dependency-groups]
 compass = ["nemo-compass-plugin"]
+# Opt-in: helix-operator runs in its own pod, so it stays out of `enabled-plugins`.
+helix-operator = ["nemo-helix-operator-plugin"]
 typecheck = ["transformers>=5.5.0,<5.9.0"]
 # The OpenSandbox server that nhx-sandbox's server extension (packages/nhx_sandbox/opensandbox_ext) is
 # tested and type-checked against; match the server image in k8s/helm/examples/opensandbox. Opt-in, so
@@ -485,6 +487,7 @@ nemo-agent-optimization-plugin = { workspace = true }
 nemo-unsloth-plugin = { workspace = true }
 nemo-rl-plugin = { workspace = true }
 nemo-builder-plugin = { workspace = true }
+nemo-helix-operator-plugin = { workspace = true }
 nhx-automodel = { workspace = true }
 nhx-unsloth = { workspace = true }
 nhx-rl = { workspace = true }
@@ -548,6 +551,7 @@ members = [
   "plugins/nemo-unsloth",
   "plugins/nemo-rl",
   "plugins/nemo-builder",
+  "plugins/nemo-helix-operator",
   "services/automodel",
   "services/unsloth",
   "services/rl",
