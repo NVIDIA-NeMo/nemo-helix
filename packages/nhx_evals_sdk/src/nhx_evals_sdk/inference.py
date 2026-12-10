@@ -17,6 +17,7 @@ from pydantic import BaseModel, PrivateAttr
 from nhx_evals_sdk.constants import PLACEHOLDER_INFERENCE_API_KEY
 from nhx_evals_sdk.enums import ModelFormat
 from nhx_evals_sdk.logging_utils import escape_log_value
+from nhx_evals_sdk.metrics.redaction import redact_url_queries_in_http_logs
 from nhx_evals_sdk.resilience.api import run_with_resilience
 from nhx_evals_sdk.resilience.classifier import endpoint_identity
 from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
@@ -322,13 +323,18 @@ def new_inference_client(model: Model, api_key: str | None = None) -> AsyncOpenA
     Initialize a new client for inference
     """
 
+    # The client appends the route to its base URL, so the base carries no query string: with one,
+    # the request would go to the base path itself. `make_inference_request` sends the query as
+    # `extra_query`.
+    parsed_url = urlparse(model.url)._replace(query="", fragment="")
+    if urlparse(model.url).query:
+        # The HTTP libraries log request URLs and query parameters themselves.
+        redact_url_queries_in_http_logs()
     # Make sure the base_url does not end in /completions or /chat/completions
-    base_url = model.url
-    parsed_url = urlparse(model.url)
     for suffix in ["/chat/completions", "/completions"]:
         if parsed_url.path.endswith(suffix):
-            base_url = urlunparse(parsed_url._replace(path=parsed_url.path[: -1 * len(suffix)], query=""))
-            parsed_url = urlparse(base_url)
+            parsed_url = parsed_url._replace(path=parsed_url.path[: -1 * len(suffix)])
+    base_url = urlunparse(parsed_url)
 
     return AsyncOpenAI(
         base_url=base_url,
@@ -374,6 +380,9 @@ async def make_inference_request(
 
     parsed_url = urlparse(model.url)
     extra_query = dict(parse_qsl(parsed_url.query))
+    if extra_query:
+        # Before the first request, and also when the caller supplies its own client.
+        redact_url_queries_in_http_logs()
     if client:
         inference_client = client
     else:

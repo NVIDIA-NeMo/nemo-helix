@@ -10,7 +10,13 @@ from jsonschema.exceptions import SchemaError
 from jsonschema.validators import validator_for
 from pydantic import BaseModel, Field, field_validator
 
-from nhx_evals_sdk.inference import InferenceFn, PreprocessRequest, deep_merge
+from nhx_evals_sdk.inference import (
+    InferenceFn,
+    PreprocessRequest,
+    deep_merge,
+    requests_log_var,
+    setup_requests_log_var,
+)
 from nhx_evals_sdk.logging_utils import escape_log_value
 from nhx_evals_sdk.session import session_cache, session_lock
 from nhx_evals_sdk.values import Model
@@ -248,6 +254,28 @@ async def detect_structured_output_mode(
 
 
 async def _probe_structured_output_mode(
+    *,
+    model: Model,
+    inference_fn: InferenceFn,
+    api_key: str | None,
+    probe_schema: dict | None,
+) -> StructuredOutputMode:
+    """Probe an endpoint, logging the probe calls as setup calls and not as any row's calls.
+
+    Probes are setup whenever they run: before row scoring starts, or on the first row that needs
+    the endpoint. They go to the job's setup log, which counts their tokens once, so they are
+    counted the same way whichever metric happens to run them first.
+    """
+    token = requests_log_var.set(setup_requests_log_var.get([]))
+    try:
+        return await _run_structured_output_probes(
+            model=model, inference_fn=inference_fn, api_key=api_key, probe_schema=probe_schema
+        )
+    finally:
+        requests_log_var.reset(token)
+
+
+async def _run_structured_output_probes(
     *,
     model: Model,
     inference_fn: InferenceFn,
