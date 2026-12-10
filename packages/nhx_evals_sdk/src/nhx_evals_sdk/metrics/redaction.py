@@ -20,12 +20,16 @@ import traceback
 from collections.abc import Iterable
 from urllib.parse import parse_qsl, quote, quote_plus, urlsplit
 
-from httpx import URL
+from httpx import URL, Headers
 
 REDACTED = "<redacted>"
 
 # The lookahead skips a query that is already redacted, so redacting twice changes nothing.
 _URL_QUERY = re.compile(rf"(https?://[^\s\"<>?]+)\?(?!{re.escape(REDACTED)})[^\s\"<>]*")
+
+#: Response headers whose value is a URL. `Link` holds several, each in angle brackets.
+_URL_HEADERS = frozenset({"location", "content-location", "link", "refresh"})
+_ANY_QUERY = re.compile(rf"\?(?!{re.escape(REDACTED)})[^\s\"<>,;]*")
 
 #: Loggers of the HTTP libraries that print a request's URL or query parameters themselves.
 _HTTP_LIBRARY_LOGGERS = ("httpx", "openai._base_client")
@@ -107,6 +111,14 @@ def safe_error(error: Exception, *, urls: Iterable[str] = (), query: str = "") -
     return RuntimeError(" (caused by ".join(described) + ")" * (len(described) - 1))
 
 
+def _redact_header_value(name: str, value: str) -> str:
+    """Return a response header's value without URL query strings."""
+    if name.lower() in _URL_HEADERS:
+        # These hold a URL, which may be relative, so there is no scheme to recognise it by.
+        return _ANY_QUERY.sub(f"?{REDACTED}", value)
+    return redact_url_queries(value)
+
+
 def _redact_log_argument(argument: object) -> object:
     """Return one log argument without URL query strings or query parameters."""
     if isinstance(argument, URL):
@@ -114,8 +126,14 @@ def _redact_log_argument(argument: object) -> object:
         return f"{argument.copy_with(query=None)}?{REDACTED}" if argument.query else argument
     if isinstance(argument, str):
         return redact_url_queries(argument)
-    # Plain dicts only. Other mappings format themselves: `httpx.Headers` masks authorization
-    # values in its own repr, and copying it into a dict would print them.
+    if isinstance(argument, Headers):
+        # Still `httpx.Headers`, so its own repr goes on masking authorization values.
+        return Headers(
+            [(name, _redact_header_value(name, value)) for name, value in argument.multi_items()],
+            encoding=argument.encoding,
+        )
+    # Plain dicts only. Other mappings format themselves, and copying one into a dict would lose
+    # whatever masking its own repr does.
     if type(argument) is dict:
         return {
             key: REDACTED if key in _QUERY_KEYS and value else _redact_log_argument(value)

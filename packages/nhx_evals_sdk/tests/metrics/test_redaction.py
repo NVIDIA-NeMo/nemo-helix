@@ -174,3 +174,30 @@ class TestHttpLogFilter:
 
         assert "[secure]" in caplog.text
         assert "secret-token" not in caplog.text
+
+    def test_logged_response_headers_lose_url_queries_and_keep_their_masking(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        headers = httpx.Headers(
+            [
+                ("Authorization", "Bearer bearer-secret"),
+                ("Content-Location", "/v1/results/7?sig=secret-token"),
+                ("Location", "https://other.example.test/v1?sig=secret-token"),
+                ("Link", '<https://judge.example.test/v1?page=2&sig=secret-token>; rel="next"'),
+                ("X-Echo", "called https://judge.example.test/v1?sig=secret-token"),
+                ("Content-Type", "application/json"),
+            ]
+        )
+
+        # How the OpenAI client logs a response.
+        logging.getLogger("openai._base_client").debug(
+            'HTTP Response: %s %s "%i %s" %s', "POST", httpx.URL("https://judge.example.test/v1"), 200, "OK", headers
+        )
+
+        assert "secret-token" not in caplog.text
+        assert "bearer-secret" not in caplog.text
+        assert "'content-location': '/v1/results/7?<redacted>'" in caplog.text
+        assert "'content-type': 'application/json'" in caplog.text
+        assert "[secure]" in caplog.text
+        # The response's own headers are not changed.
+        assert headers["Content-Location"] == "/v1/results/7?sig=secret-token"
