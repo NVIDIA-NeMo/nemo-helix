@@ -84,11 +84,13 @@ export const toAssistantToolArgs = (input: unknown): AssistantToolArgs => {
 export const createAssistantToolCallPart = ({
   argsText,
   input,
+  isError,
   toolCallId,
   toolName,
 }: {
   argsText?: string;
   input: unknown;
+  isError?: boolean;
   toolCallId: string;
   toolName: string;
 }): ThreadAssistantMessagePart => {
@@ -99,6 +101,7 @@ export const createAssistantToolCallPart = ({
     toolName,
     args,
     argsText: argsText ?? JSON.stringify(args),
+    ...(isError ? { isError } : {}),
   };
 };
 

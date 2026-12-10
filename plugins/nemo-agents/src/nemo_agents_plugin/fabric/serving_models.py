@@ -87,6 +87,16 @@ class ChatCompletionStreamResponse(BaseModel):
     choices: list[ChatCompletionStreamChoice]
 
 
+class ExecutedToolStep(BaseModel):
+    """A tool the agent already ran server-side, unlike OpenAI ``tool_calls`` that ask the client to run one."""
+
+    id: str
+    scope_uuid: str
+    name: str
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    status: Literal["succeeded", "failed"]
+
+
 class ChatCompletionStreamError(BaseModel):
     """OpenAI-compatible streaming error payload."""
 
