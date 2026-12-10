@@ -20,6 +20,7 @@ import { AgentSource, agentSourceLabels } from '@studio/api/agents/agentSource';
 import { claimFileset, rollbackFileset } from '@studio/api/agents/agentSpecFileset';
 import {
   AGENT_CONFIG_FILENAME,
+  AGENT_SPEC_DIR_FIELD,
   MAX_DISCOVERED_CONFIG_READS,
 } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/const';
 import {
@@ -83,6 +84,17 @@ export class AgentConfigNotFoundError extends Error {
 }
 
 type ReadText = (path: string) => Promise<string>;
+
+const joinPath = (...parts: string[]): string => parts.filter(Boolean).join('/');
+
+/** The listed paths inside `directory`, relative to it. */
+const pathsWithin = (directory: string, paths: readonly string[]): string[] => {
+  if (!directory) {
+    return [...paths];
+  }
+  const prefix = `${directory}/`;
+  return paths.filter((path) => path.startsWith(prefix)).map((path) => path.slice(prefix.length));
+};
 
 // isIgnoredPath keeps dotfiles and .github, whose YAML is tooling config, not agents.
 const isHiddenPath = (path: string): boolean =>
@@ -149,13 +161,21 @@ const discoverAgentConfig = async (
   workspace: string,
   filesetName: string,
   sourceLabel: string,
+  specDir: string,
   readText: ReadText,
   notFound: unknown
 ): Promise<RegisterAgentRequestConfig> => {
   let listed: string[];
   try {
-    const { data } = await filesListFilesetFiles(workspace, filesetName);
-    listed = data.map((file) => file.path);
+    const { data } = await filesListFilesetFiles(
+      workspace,
+      filesetName,
+      specDir ? { path: specDir } : undefined
+    );
+    listed = pathsWithin(
+      specDir,
+      data.map((file) => file.path)
+    );
   } catch (error) {
     throw new Error(`Could not list the files in ${sourceLabel}. ${await responseDetail(error)}`, {
       cause: error,
@@ -226,6 +246,11 @@ export interface CreateAgentFromRepositoryParams {
   sourceLabel: string;
   configPath?: string;
   defaultModel?: string;
+  /**
+   * The directory holding the agent config when the fileset is rooted above it, so the agent can
+   * include files from elsewhere in the repository. Omit when the fileset is the agent's directory.
+   */
+  specDir?: string;
   replaceOrphanedFileset?: boolean;
 }
 
@@ -237,6 +262,7 @@ export const createAgentFromRepository = async ({
   sourceLabel,
   configPath = AGENT_CONFIG_FILENAME,
   defaultModel,
+  specDir,
   replaceOrphanedFileset = false,
 }: CreateAgentFromRepositoryParams): Promise<Agent> => {
   const filesetName = agentSpecFilesetName(name);
@@ -248,6 +274,7 @@ export const createAgentFromRepository = async ({
       name: filesetName,
       description: `Agent spec for ${name}, from ${sourceLabel}`,
       storage,
+      ...(specDir ? { custom_fields: { [AGENT_SPEC_DIR_FIELD]: specDir } } : {}),
     });
   } catch (error) {
     if (!isBadRequestError(error)) {
@@ -260,7 +287,7 @@ export const createAgentFromRepository = async ({
 
   try {
     const config = bindDefaultModel(
-      await readAgentConfig(workspace, filesetName, sourceLabel, configPath),
+      await readAgentConfig(workspace, filesetName, sourceLabel, configPath, specDir ?? ''),
       defaultModel
     );
 
@@ -290,10 +317,11 @@ const readAgentConfig = async (
   workspace: string,
   filesetName: string,
   sourceLabel: string,
-  configPath: string
+  configPath: string,
+  specDir: string
 ): Promise<RegisterAgentRequestConfig> => {
   const download: ReadText = async (path) =>
-    (await filesDownloadFile(workspace, filesetName, path)).text();
+    (await filesDownloadFile(workspace, filesetName, joinPath(specDir, path))).text();
 
   let text: string;
   try {
@@ -309,7 +337,7 @@ const readAgentConfig = async (
         throw await readFailure(path, sourceLabel, readError);
       }
     };
-    return discoverAgentConfig(workspace, filesetName, sourceLabel, readText, error);
+    return discoverAgentConfig(workspace, filesetName, sourceLabel, specDir, readText, error);
   }
   return parseAgentConfig(text, configPath);
 };

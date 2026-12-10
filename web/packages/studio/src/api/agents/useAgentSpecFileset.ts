@@ -12,6 +12,7 @@ import type {
   GitStorageConfig,
   GithubStorageConfig,
 } from '@nemo/sdk/generated/platform/schema';
+import { AGENT_SPEC_DIR_FIELD } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/const';
 import { agentSpecFilesetName } from '@studio/routes/agents/AgentsListRoute/NewAgentModal/utils';
 import {
   type UseMutationResult,
@@ -72,8 +73,10 @@ export const agentSpecSource = (
   }
   if (isGitStorage(fileset.storage)) {
     const { url, path, revision = 'HEAD', original_revision: tracked } = fileset.storage;
+    const specDir = fileset.custom_fields?.[AGENT_SPEC_DIR_FIELD];
+    const directory = typeof specDir === 'string' && specDir ? specDir : path;
     return {
-      repository: path ? `${url}#${path}` : url,
+      repository: directory ? `${url}#${directory}` : url,
       trackedRevision: trackedRevisionOf(tracked, revision),
       revision,
     };
