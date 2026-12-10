@@ -13,6 +13,7 @@ from nemo_agent_hardener_plugin.cli._shared import (
     ATTACK_INTENSITIES,
     api_errors,
     command_context,
+    follow_job,
     models_from_flags,
     validated_defenders,
     validated_intensity,
@@ -37,6 +38,12 @@ def register(app: typer.Typer) -> None:
         ),
         env_file: str | None = typer.Option(None, "--env-file", help="Dotenv with the agent's secrets."),
         workspace: str | None = typer.Option(None, "--workspace", help="Workspace for the run."),
+        local: bool = typer.Option(
+            False,
+            "--local",
+            help="Run a saved manifest in this process instead of as a platform job. The run then does not "
+            "appear in Studio and stops when this command does. --config always runs locally.",
+        ),
         benign_suite: str | None = typer.Option(
             None,
             "--benign-suite",
@@ -102,6 +109,10 @@ def register(app: typer.Typer) -> None:
     ) -> None:
         """Run the attack/defend/validate war-game against a local manifest or a saved manifest.
 
+        A saved manifest (--manifest-id) runs as a platform job that Studio shows, and this command
+        follows it to the end; Ctrl-C stops following and leaves the job running. A local manifest
+        (--config) runs in this process.
+
         The override flags apply to this launch only — they never edit the saved manifest, so a run
         can deviate from the frozen baseline without breaking comparability. Use
         `nemo agent-hardener manifest set` to change the stored defaults instead.
@@ -134,11 +145,20 @@ def register(app: typer.Typer) -> None:
                 )
                 raise typer.Exit(code=1)
 
+        # A saved manifest runs as a platform job, so Studio shows it and it outlives this terminal.
+        # A local --config file exists only on this machine, so it always runs in-process.
+        submitted = bool(manifest_id) and not local
+        # The job would read --env-file on its executor, not this machine, so a local-only file would be lost.
+        if submitted and env_file:
+            typer.secho("--env-file is read on this machine only: add --local to run in this process.", fg="red")
+            raise typer.Exit(code=1)
+        launch = ctx.agent_hardener.submit if submitted else ctx.agent_hardener.run
+
         # Validate before launching: an unknown preset or defender key is silently absorbed
         # downstream (unknown intensity reads as "standard", an unknown defender leaves the full
         # default set in place), so a typo would otherwise war-game the wrong configuration.
         try:
-            result = ctx.agent_hardener.run(
+            result = launch(
                 config=config_file,
                 manifest_id=manifest_id,
                 env_file=env_file,
@@ -165,6 +185,8 @@ def register(app: typer.Typer) -> None:
             typer.secho(f"Error: {exc}", fg="red")
             raise typer.Exit(code=1) from exc
         typer.echo(json.dumps(result, indent=2, default=str))
+        if submitted:
+            raise typer.Exit(code=follow_job(ctx.sdk, ctx.workspace, str(result["name"])).value)
         raise typer.Exit(code=0 if result.get("status") == "completed" else 1)
 
     @app.command(name="synth-benign")
@@ -264,5 +286,5 @@ def register(app: typer.Typer) -> None:
             workspace=ctx.workspace,
         )
         typer.echo(json.dumps(result, indent=2, default=str))
-        if wait and not wait_for_job(ctx.base_url, ctx.workspace, str(result["name"])):
+        if wait and not wait_for_job(ctx.sdk, ctx.workspace, str(result["name"])):
             raise typer.Exit(code=1)
