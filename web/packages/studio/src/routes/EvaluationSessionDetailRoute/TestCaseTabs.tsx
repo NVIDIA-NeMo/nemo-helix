@@ -37,10 +37,12 @@ const spanDuration = (span: Span): string | undefined => {
   return formatDurationMs(Date.parse(span.ended_at) - Date.parse(span.started_at));
 };
 
-const AgentReply: FC<{ workspace: string; candidates: readonly Span[] }> = ({
-  workspace,
-  candidates,
-}) => {
+interface AgentReplyProps {
+  workspace: string;
+  candidates: readonly Span[];
+}
+
+const AgentReply: FC<AgentReplyProps> = ({ workspace, candidates }) => {
   const [replySummary, ...ancestors] = candidates;
   const {
     data: replySpan,
@@ -52,14 +54,17 @@ const AgentReply: FC<{ workspace: string; candidates: readonly Span[] }> = ({
     { session_id: replySummary?.session_id },
     { query: { enabled: Boolean(replySummary) } }
   );
-  const replyError = error
-    ? getErrorMessage(error)
-    : replySpan &&
-        (replySpan.session_id !== replySummary?.session_id ||
-          replySpan.trace_id !== replySummary?.trace_id ||
-          replySpan.span_id !== replySummary?.span_id)
-      ? 'The reply does not belong to this session or trace.'
-      : undefined;
+  let replyError: string | undefined;
+  if (error && !replySpan) {
+    replyError = getErrorMessage(error);
+  } else if (
+    replySpan &&
+    (replySpan.session_id !== replySummary?.session_id ||
+      replySpan.trace_id !== replySummary?.trace_id ||
+      replySpan.span_id !== replySummary?.span_id)
+  ) {
+    replyError = 'The reply does not belong to this session or trace.';
+  }
   const outputFormat = useSpanPayloadFormat(replyError ? undefined : replySpan?.output);
 
   if (!isLoading && !replyError && replySpan && !replySpan.output?.trim() && ancestors.length > 0) {

@@ -11,6 +11,7 @@ import { server } from '@studio/mocks/node';
 import { TestCaseTabs } from '@studio/routes/EvaluationSessionDetailRoute/TestCaseTabs';
 import { render, screen, waitFor } from '@studio/tests/util/render';
 import { buildSpanTree, type SessionTrajectory } from '@studio/util/intakeTelemetry';
+import { QueryCache } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { useState } from 'react';
@@ -400,6 +401,37 @@ describe('TestCaseTabs', () => {
     expect(
       await screen.findByText('No tool calls were recorded for this test.')
     ).toBeInTheDocument();
+  });
+
+  it('keeps the recorded reply visible after a background refresh fails', async () => {
+    const onError = vi.fn();
+    const queryCache = new QueryCache({ onError });
+    const user = userEvent.setup();
+    mockReply('Recorded answer.');
+    render(
+      <TestCaseTabs
+        workspace="default"
+        trajectories={trajectoryOf([span({ span_id: 'agent', kind: SpanKind.AGENT })])}
+        traceView={null}
+      />,
+      {
+        queryClientConfig: {
+          queryCache,
+          defaultOptions: { queries: { retry: false, staleTime: 0 } },
+        },
+      }
+    );
+    expect(await screen.findByText('Recorded answer.')).toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: 'Trace' }));
+    server.use(
+      http.get(mockApiUrl(getGetSpanQueryKey, ':workspace', ':spanId'), () =>
+        HttpResponse.json({ detail: 'Span store unavailable' }, { status: 500 })
+      )
+    );
+    await user.click(screen.getByRole('tab', { name: 'Agent reply' }));
+    await waitFor(() => expect(onError).toHaveBeenCalled());
+    expect(screen.getByText('Recorded answer.')).toBeInTheDocument();
+    expect(screen.queryByText(/The reply couldn't be loaded/)).not.toBeInTheDocument();
   });
 
   it('reports a failed reply fetch instead of a missing reply', async () => {
