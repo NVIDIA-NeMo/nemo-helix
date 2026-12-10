@@ -24,6 +24,7 @@ import httpx
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from httpx import AsyncClient
+from nemo_helix_plugin.asyncio_tasks import cancel_and_wait
 from nemo_helix_plugin.authz import CallerKind, path_rule
 from nhx.common.entities.client import EntityClient, EntityConflictError, EntityNotFoundError, EntityStoreError
 from nhx.common.entities.constants import NAME_PATTERN
@@ -1144,11 +1145,7 @@ async def _stream_mcp_tool_result(
         yield _sse(json.dumps(payload, separators=(",", ":")), event="message")
     finally:
         if not task.done():
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
+            await cancel_and_wait(task)
 
 
 async def _blocking_mcp_tool_response(

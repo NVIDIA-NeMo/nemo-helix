@@ -17,6 +17,7 @@ import httpx
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.openapi.utils import get_openapi
 from fastapi.routing import APIRoute, iter_route_contexts
+from nemo_helix_plugin.asyncio_tasks import cancel_and_wait
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nhx.common.api.utils import register_query_param_schemas
 from nhx.common.auth import Principal
@@ -526,11 +527,7 @@ class Service(ABC, Generic[TConfig]):
             yield
 
             if not startup_task.done():
-                startup_task.cancel()
-                try:
-                    await startup_task
-                except asyncio.CancelledError:
-                    pass
+                await cancel_and_wait(startup_task)
 
             # Run service-specific shutdown cleanup
             logger.info("Shutting down service...", extra={"service": self.name})
