@@ -8,6 +8,8 @@ import future.keywords.if
 
 # Test data
 multi_principal_mock_principals := {
+    # Mirrors the platform seed: wildcard Viewer on "system" (see seeding.py)
+    "*": {"workspaces": {"system": ["Viewer"]}},
     "user-id-123": {
         "workspaces": {
             "workspace-a": ["Viewer"]

@@ -37,6 +37,8 @@ wildcard_workspace_test_data := {
         "other-workspace": {}
     },
     "principals": {
+        # Mirrors the platform seed: wildcard Viewer on "system" (see seeding.py)
+        "*": {"workspaces": {"system": ["Viewer"]}},
         "viewer@test.com": {
             "workspaces": {"test-workspace": ["Viewer"]}
         },
@@ -53,7 +55,7 @@ wildcard_workspace_test_data := {
 }
 
 # ============================================================================
-# Test: Wildcard workspace "-" in path - should work for authenticated users
+# Test: Wildcard workspace "-" in path - allowed via the seeded "*" Viewer on "system"
 # ============================================================================
 
 test_wildcard_workspace_get_authenticated if {
@@ -105,8 +107,8 @@ test_wildcard_workspace_get_unauthenticated if {
 }
 
 test_wildcard_workspace_get_authenticated_no_roles if {
-    # User with principal_id but no role bindings CAN still use wildcard workspace
-    # This is by design - they'll get an empty result filtered by the service
+    # A user with no role bindings is allowed only through the seeded "*" Viewer on "system"
+    # (see wildcard_workspace_test_data); the service then filters the result.
     result := data.authz.allow
         with input as {
             "principal_id": "no-access@test.com",
@@ -342,6 +344,116 @@ test_wildcard_not_confused_with_real_workspace if {
         with data.authz.workspaces as wildcard_workspace_test_data.workspaces
         with data.authz.principals as wildcard_workspace_test_data.principals
 
-    # Allowed via wildcard GET/HEAD rule for authenticated users
+    # Allowed via the seeded "*" Viewer on "system" (direct caller, route permission satisfied)
+    result.allowed == true
+}
+
+
+# ============================================================================
+# Test: "-" GET/HEAD enforces the route's declared permissions (checked in "system")
+# ============================================================================
+
+# Without the seeded wildcard binding, nobody holds models.list in "system" by default.
+wildcard_unseeded_principals := object.remove(wildcard_workspace_test_data.principals, ["*"])
+
+wildcard_enforcement_roles := object.union(wildcard_workspace_test_data.roles, {
+    "NoList": {"permissions": ["models.read"]}
+})
+
+wildcard_enforcement_principals := object.union(wildcard_unseeded_principals, {
+    "limited@test.com": {"workspaces": {"system": ["NoList"], "test-workspace": ["Viewer"]}},
+    "system-lister@test.com": {"workspaces": {"system": ["Viewer"]}},
+    "service:no-list": {"workspaces": {"system": ["NoList"]}},
+    "service:lister": {"workspaces": {"system": ["Viewer"]}}
+})
+
+wildcard_get_allowed(principal_id, method, principals) := result.allowed if {
+    result := data.authz.allow
+        with input as {
+            "principal_id": principal_id,
+            "method": method,
+            "path": "/apis/models/v2/workspaces/-/models"
+        }
+        with data.authz.roles as wildcard_enforcement_roles
+        with data.authz.endpoints as wildcard_workspace_test_data.endpoints
+        with data.authz.workspaces as wildcard_workspace_test_data.workspaces
+        with data.authz.principals as principals
+}
+
+# Rego has no parameterized tests; this helper runs one case for both methods.
+wildcard_methods_allowed(principal_id, principals) := {method |
+    some method in ["GET", "HEAD"]
+    wildcard_get_allowed(principal_id, method, principals) == true
+}
+
+test_wildcard_get_and_head_denied_for_user_without_list_permission_in_system if {
+    wildcard_methods_allowed("viewer@test.com", wildcard_enforcement_principals) == set()
+}
+
+test_wildcard_get_denied_for_user_with_system_role_lacking_list_permission if {
+    wildcard_get_allowed("limited@test.com", "GET", wildcard_enforcement_principals) == false
+}
+
+test_wildcard_get_allowed_for_user_with_list_permission_in_system if {
+    wildcard_get_allowed("system-lister@test.com", "GET", wildcard_enforcement_principals) == true
+}
+
+test_wildcard_get_allowed_for_role_less_user_when_wildcard_viewer_seeded if {
+    wildcard_get_allowed("no-access@test.com", "GET", wildcard_workspace_test_data.principals) == true
+}
+
+test_wildcard_get_and_head_denied_for_service_principal_lacking_list_permission if {
+    wildcard_methods_allowed("service:no-list", wildcard_enforcement_principals) == set()
+}
+
+test_wildcard_get_allowed_for_service_principal_with_list_permission if {
+    wildcard_get_allowed("service:lister", "GET", wildcard_enforcement_principals) == true
+}
+
+test_wildcard_get_allowed_for_service_principal_with_default_role if {
+    # No explicit bindings means ServiceSystem ("*"), so existing internal callers keep working.
+    wildcard_get_allowed("service:entity-store", "GET", wildcard_enforcement_principals) == true
+}
+
+test_wildcard_get_allowed_for_platform_admin_without_seeded_binding if {
+    admins := object.union(wildcard_unseeded_principals, {"admin@test.com": {"workspaces": {"system": ["HelixAdmin"]}}})
+    wildcard_get_allowed("admin@test.com", "GET", admins) == true
+}
+
+test_wildcard_get_allowed_without_declared_permissions if {
+    # Control: a route with empty permissions is admitted by the separate `req_permissions == []`
+    # rule, not by wildcard_list_permitted. The denial cases above cover routes that declare permissions.
+    result := data.authz.allow
+        with input as {
+            "principal_id": "viewer@test.com",
+            "method": "GET",
+            "path": "/apis/open/v2/workspaces/-/things"
+        }
+        with data.authz.roles as wildcard_enforcement_roles
+        with data.authz.endpoints as {
+            "/apis/open/v2/workspaces/{workspace}/things": {
+                "get": {"direct": {"actor_perms": []}, "delegated": {"actor_perms": [], "subject_perms": []}}
+            }
+        }
+        with data.authz.workspaces as wildcard_workspace_test_data.workspaces
+        with data.authz.principals as wildcard_enforcement_principals
+
+    result.allowed == true
+}
+
+test_wildcard_get_delegated_request_unchanged if {
+    # Delegated requests are gated by selected_route_permissions_passed (actor permissions only).
+    result := data.authz.allow
+        with input as {
+            "principal_id": "service:no-list",
+            "on_behalf_of_principal_id": "viewer@test.com",
+            "method": "GET",
+            "path": "/apis/models/v2/workspaces/-/models"
+        }
+        with data.authz.roles as wildcard_enforcement_roles
+        with data.authz.endpoints as wildcard_workspace_test_data.endpoints
+        with data.authz.workspaces as wildcard_workspace_test_data.workspaces
+        with data.authz.principals as wildcard_enforcement_principals
+
     result.allowed == true
 }

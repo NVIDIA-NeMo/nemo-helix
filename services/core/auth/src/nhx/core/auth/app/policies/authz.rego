@@ -192,7 +192,8 @@ req_has_permissions if {
 	count(req_permissions) > 0
 }
 
-# Allow cross-workspace LIST operations with "-" wildcard workspace
+# Allow cross-workspace GET/HEAD with the "-" wildcard workspace. Nobody has bindings on "-", so
+# wildcard_list_permitted checks the route's permissions in "system". Handlers filter the rows.
 allow_request if {
 	applicable_principals := get_route_principals
 	count(applicable_principals) > 0
@@ -208,6 +209,20 @@ allow_request if {
 	workspace_scan != ""
 	workspace := workspace_scan
 	workspace == "-"
+
+	wildcard_list_permitted
+}
+
+# Delegated requests skip the "system" check; selected_route_permissions_passed gates them.
+wildcard_list_permitted if {
+	extract_on_behalf_of_principal_id != ""
+}
+
+# Direct callers need the route's permissions in "system": the seeded wildcard Viewer covers the
+# list routes, and service principals without bindings there default to ServiceSystem.
+wildcard_list_permitted if {
+	extract_on_behalf_of_principal_id == ""
+	route_permissions_satisfied("system")
 }
 
 # Allow if endpoint explicitly has no required permissions

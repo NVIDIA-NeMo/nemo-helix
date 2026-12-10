@@ -32,6 +32,8 @@ mock_authz_data := {
         "public-ns": {}
     },
     "principals": {
+        # Mirrors the platform seed: wildcard Viewer on "system" (see seeding.py)
+        "*": {"workspaces": {"system": ["Viewer"]}},
         "viewer@test.com": {
             "workspaces": {"test-ns": ["Viewer"]}
         },
