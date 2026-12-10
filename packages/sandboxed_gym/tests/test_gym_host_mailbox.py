@@ -291,6 +291,8 @@ class ScriptedBackend(LocalProcessBackend):
         self.body_failures = 0
         #: Whether rounds report the host as running.
         self.host_alive = True
+        #: Each round's order, and whether that round reported responses.
+        self.rounds: list[tuple[dict[str, Any], bool]] = []
 
     async def exec(self, ref: SandboxRef, request: ExecRequest) -> ExecResult:
         """Report the scripted responses, counting how many commands run at once."""
@@ -299,6 +301,7 @@ class ScriptedBackend(LocalProcessBackend):
         try:
             await asyncio.sleep(self.round_s)
             done, self.done = self.done, {}
+            self.rounds.append((json.loads(request.stdin or b"{}"), bool(done)))
             host = {"alive": self.host_alive, "started": True, "log_tail": ["the host's last line"]}
             return ExecResult(exit_code=0, stdout=json.dumps({"host": host, "done": done}), stderr="")
         finally:
@@ -349,6 +352,35 @@ async def _answered(box: SandboxMailbox, backend: ScriptedBackend, earlier: str)
         await asyncio.sleep(0.01)
     backend.done = {new[0]: {"status": 200, "headers": [], "body_b64": base64.b64encode(b"small body").decode()}}
     return await task
+
+
+async def test_a_request_sent_in_answer_to_a_response_rides_the_next_round(tmp_path: Path) -> None:
+    """The orchestrator refills a rollout slot as soon as one returns; missing the next round costs a whole round."""
+    backend, box = await _scripted_mailbox(tmp_path)
+    backend.round_s = 0.01
+    first = asyncio.ensure_future(box.request("POST", "/rollouts/run"))
+    second = asyncio.ensure_future(box.request("POST", "/rollouts/run"))
+    waiting = [second]
+    try:
+        while len(box._pending) < 2:
+            await asyncio.sleep(0)
+        first_id, second_id = box._pending
+        backend.done = {first_id: {"status": 200, "headers": [], "body_b64": ""}}
+
+        await asyncio.wait_for(first, timeout=5)
+        waiting.append(asyncio.ensure_future(box.request("POST", "/rollouts/run")))
+        while not (new := [request_id for request_id in box._pending if request_id not in (first_id, second_id)]):
+            await asyncio.sleep(0)
+        while not any(item["id"] == new[0] for order, _ in backend.rounds for item in order["submit"]):
+            await asyncio.sleep(0.01)
+
+        delivered = next(index for index, (_, reported) in enumerate(backend.rounds) if reported)
+        assert [item["id"] for item in backend.rounds[delivered + 1][0]["submit"]] == new
+    finally:
+        await box.aclose()
+        for task in waiting:
+            with contextlib.suppress(mailbox.MailboxError):
+                await task
 
 
 async def test_closing_while_a_body_is_read_fails_the_request(tmp_path: Path) -> None:

@@ -173,8 +173,9 @@ def require_sandbox_available(config: EvaluatorConfig, target: GymRunnerTarget |
     """
     if not config.sandbox_cluster_capable:
         raise SandboxUnavailableError(
-            "sandboxed Gym execution is enabled but this cluster is not marked sandbox-capable. "
-            "Set `sandbox_cluster_capable` once the selected host provider is available, or disable "
+            "sandboxed Gym execution is enabled but this cluster is not marked sandbox-capable for evaluations. "
+            "Set `evals.sandbox_cluster_capable` once the selected host provider is available; it is separate "
+            "from the platform's `sandbox_cluster_capable`, so setting only that one isn't enough. Or disable "
             "sandboxing for the selected execution profile to run Gym in the job container."
         )
     if config.sandbox_host_provider not in _PROVIDERS_WITHOUT_PVC and not config.sandbox_job_storage_pvc_claim:
