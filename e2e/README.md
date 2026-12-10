@@ -390,7 +390,9 @@ install is the one the taskset-runs nightly uses, pointed at the Gym lane's temp
 without it.
 
 **CI.** The `kind-gym-sandbox-e2e` job in `.github/workflows/e2e.yaml` runs these tests on a kind
-cluster of its own, and fails if any of them skips or if its report does not hold exactly two tests
+cluster of its own, including `test_gym_agent_scores_rollout_without_resources_server`, which uploads
+`e2e/data/gym_self_scoring_env/` and checks the reward returned by the agent itself. The job
+fails if any test skips or if its report does not hold exactly three tests
 (`.github/scripts/check_junit_no_skips.py`). Its `setup-kind-cluster` step creates the cluster
 (`setup_local_kind_cpu.sh`), pulls OpenSandbox's images onto the node, installs
 OpenSandbox (`install_opensandbox_minikube.sh` with `batchsandbox-kind-gym-template.yaml`, which ends

@@ -6159,9 +6159,11 @@ components:
           additionalProperties: true
           type: object
         resources_server:
-          type: string
           title: Resources Server
-          description: Resources-server (environment) name, e.g. 'mcqa' (--resources-server).
+          description: Resources server to select, e.g. 'mcqa'. Omit for a self-scoring
+            Gym agent; required for registered agents.
+          type: string
+          minLength: 1
         model_type:
           type: string
           title: Model Type
@@ -6255,7 +6257,6 @@ components:
       type: object
       required:
       - source
-      - resources_server
       title: GymRunnerTarget
       description: "Generate trials by driving a NeMo Gym environment through the\
         \ SDK's :class:`GymAgentTaskRunner`.\n\nThe deployment chooses colocated execution\

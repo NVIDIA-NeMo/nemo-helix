@@ -1464,6 +1464,13 @@ def _config(**kwargs: Any) -> GymRuntimeConfig:
     return GymRuntimeConfig(agent="simple_agent", agent_config="cfg.yaml", resources_server="mcqa", **kwargs)
 
 
+def test_selection_without_resources_server(tmp_path: Path) -> None:
+    config = GymRuntimeConfig(agent="self_scoring", agent_config="self_scoring.yaml")
+    args = selection_args(config, tmp_path)
+    assert "--resources-server" not in args
+    assert not any("resources_server.name=" in arg for arg in args)
+
+
 def test_selection_binds_the_resources_server_by_default(tmp_path: Path) -> None:
     selection = selection_args(_config(), tmp_path)
     assert "--resources-server" in selection and "mcqa" in selection

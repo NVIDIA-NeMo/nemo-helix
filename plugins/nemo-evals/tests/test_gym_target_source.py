@@ -103,6 +103,11 @@ def test_a_registered_agent_is_a_gym_source_and_excludes_the_gym_agent_keys() ->
     assert target.agent_config is not None  # no `source.config` needed: the staging step generates it
 
 
+def test_a_registered_gym_source_requires_a_resources_server_for_verification() -> None:
+    with pytest.raises(ValidationError, match="resources_server.*required"):
+        GymRunnerTarget(source=RegisteredAgentSource(agent=AgentRef(root="dev/calc")))
+
+
 def test_a_registered_gym_source_implies_the_platform_component_and_a_generated_instance() -> None:
     target = GymRunnerTarget(
         source=RegisteredAgentSource(agent=AgentRef(root="dev/Calc-Agent.v2")), resources_server="mcqa"
