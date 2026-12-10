@@ -1,11 +1,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import json
+import logging
 from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
+import httpx
 import openai
 import pytest
 from nhx_evals_sdk.inference import (
@@ -68,6 +71,13 @@ class TestInferenceHelpers:
             "messages": [{"role": "user", "content": "hi"}],
             "extra_headers": {"X-Trace-Id": "trace-123"},
         }
+
+    def test_redact_request_for_logging_drops_the_url_query(self):
+        request = {"model": "judge-model", "extra_query": {"sig": "secret-token"}}
+
+        assert redact_request_for_logging(request) == {"model": "judge-model"}
+        # The outbound request keeps it.
+        assert request["extra_query"] == {"sig": "secret-token"}
 
     def test_redact_request_for_logging_omits_extra_headers_when_all_are_filtered(self):
         assert redact_request_for_logging(
@@ -571,6 +581,51 @@ async def test_make_inference_request_with_query_params():
         # Verify the base fields are also present
         assert request_body["model"] == "test/model"
         assert "messages" in request_body
+
+
+async def test_a_signed_url_query_is_sent_but_not_saved_in_the_request_log():
+    model = Model(url="https://judge.example.test/v1/chat/completions?sig=secret-token", name="test/model")
+    completion = ChatCompletion(
+        id="test-id",
+        object="chat.completion",
+        created=1234567890,
+        model="test/model",
+        choices=[Choice(index=0, message=ChatCompletionMessage(role="assistant", content="ok"), finish_reason="stop")],
+    )
+    row_log: list[dict] = []
+    token = requests_log_var.set(row_log)
+    try:
+        with _patched_chat() as mock_chat:
+            mock_chat.completions.create = AsyncMock(return_value=completion)
+            await make_inference_request(model, {"messages": [{"role": "user", "content": "test"}]})
+            sent = get_mock_args(mock_chat.completions.create)
+    finally:
+        requests_log_var.reset(token)
+
+    assert sent["extra_query"] == {"sig": "secret-token"}
+    assert len(row_log) == 1
+    assert "secret-token" not in json.dumps(row_log)
+
+
+async def test_a_signed_url_query_stays_out_of_a_failed_requests_error_and_log(caplog: pytest.LogCaptureFixture):
+    # No completions suffix, so the client's base URL keeps the query string.
+    model = Model(url="https://judge.example.test/v1?sig=secret-token", name="test/model")
+    request = httpx.Request("POST", "https://judge.example.test/v1/chat/completions")
+    # A rejected request is not retried, and its error names the base URL.
+    status_error = openai.BadRequestError("boom", response=httpx.Response(400, request=request), body=None)
+    row_log: list[dict] = []
+    token = requests_log_var.set(row_log)
+    try:
+        with _patched_chat() as mock_chat, caplog.at_level(logging.DEBUG), pytest.raises(RuntimeError) as raised:
+            mock_chat.completions.create = AsyncMock(side_effect=status_error)
+            await make_inference_request(model, {"messages": [{"role": "user", "content": "test"}]})
+    finally:
+        requests_log_var.reset(token)
+
+    assert "judge.example.test" in str(raised.value)
+    assert "secret-token" not in str(raised.value)
+    assert "secret-token" not in caplog.text
+    assert "secret-token" not in json.dumps(row_log)
 
 
 @pytest.mark.asyncio

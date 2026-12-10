@@ -790,8 +790,7 @@ class ComputeMetricPipeline:
 async def _generate_pipeline_item(index: int, runtime: PipelineRuntime) -> None:
     """Run the producer half of the shared queue pipeline for one row index."""
     row = runtime.pipeline.rows[index]
-    generation_requests: list[dict[str, Any]] = []
-    inference.requests_log_var.set(generation_requests)
+    generation_requests = inference.start_row_requests_log()
 
     with measure_target_runtime() as target_runtime:
         try:
