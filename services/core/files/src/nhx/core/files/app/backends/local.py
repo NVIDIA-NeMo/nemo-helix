@@ -138,17 +138,22 @@ class LocalStorageImpl(StorageImpl):
         otherwise read as missing. On a miss, the parent directory is revalidated
         and the open is retried once, because NFS can keep a cached miss for a
         while after the file appears. Opens nonblocking so a FIFO with no writer
-        does not hang before ``fstat`` sees it is not a regular file.
+        does not hang before ``fstat`` sees it is not a regular file. A file that is
+        stat-able but not readable by this process falls back to the metadata-only
+        listing, so an unreadable local cache entry cannot hide its size.
         """
         file_path = await self._validate_local_path(path)
 
-        def _open_and_fstat() -> os.stat_result:
+        def _open_and_fstat() -> os.stat_result | None:
             flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
             try:
-                fd = _os_open(file_path, flags)
-            except FileNotFoundError:
-                _revalidate_parent_dir(file_path)
-                fd = _os_open(file_path, flags)
+                try:
+                    fd = _os_open(file_path, flags)
+                except FileNotFoundError:
+                    _revalidate_parent_dir(file_path)
+                    fd = _os_open(file_path, flags)
+            except PermissionError:
+                return None
             try:
                 return os.fstat(fd)
             finally:
@@ -160,7 +165,7 @@ class LocalStorageImpl(StorageImpl):
             raise NotFoundError(f"File not found for path: {path}") from exc
         except IsADirectoryError:
             return await super().get_file(path)
-        if not self._is_file(stat):
+        if stat is None or not self._is_file(stat):
             return await super().get_file(path)
         root = await self._path.resolve()
         return FileInfo(path=str(file_path.relative_to(root)), size=stat.st_size)

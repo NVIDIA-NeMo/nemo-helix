@@ -255,6 +255,27 @@ async def test_get_file_still_not_found_after_retry(
     assert opened == ["absent.txt", "absent.txt"]
 
 
+async def test_get_file_falls_back_to_metadata_when_read_is_denied(
+    storage_impl: LocalStorageImpl, storage_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """An unreadable local cache entry is still stat-able. Its metadata must still be
+    returned, instead of a PermissionError that would block the origin fallback."""
+    (storage_path / "unreadable.txt").write_bytes(b"cached but not readable")
+    real_open = os.open
+
+    def denied_open(path, flags, *args, **kwargs):
+        if os.path.basename(os.fspath(path)) == "unreadable.txt":
+            raise PermissionError(errno.EACCES, "permission denied", os.fspath(path))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(local_module, "_os_open", denied_open)
+
+    file_info = await storage_impl.get_file("unreadable.txt")
+
+    assert file_info.path == "unreadable.txt"
+    assert file_info.size == len(b"cached but not readable")
+
+
 async def test_list_files_with_path(storage_impl: LocalStorageImpl, storage_path: Path):
     """Test list_files with specific path filters results."""
     # Create files in different directories
