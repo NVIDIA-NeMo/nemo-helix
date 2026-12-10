@@ -253,7 +253,7 @@ async def test_bundle_rejects_endpoint_shorthand_instead_of_converting_it(monkey
     from nhx.core.auth.app.bundle import _build_authorization_data_internal
 
     shorthand = {"authz": {"endpoints": {"/apis/example/v2/items": {"get": {"permissions": []}}}}}
-    monkeypatch.setattr("nhx.core.auth.app.bundle.merge_plugin_authz_contributions", lambda data: shorthand)
+    monkeypatch.setattr("nhx.core.auth.app.bundle._merge_plugin_authz_contributions", lambda _data: (shorthand, set()))
     with pytest.raises(ValueError, match="shorthand"):
         await _build_authorization_data_internal(None)
     assert shorthand["authz"]["endpoints"]["/apis/example/v2/items"]["get"] == {"permissions": []}
