@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -17,7 +18,6 @@ from nemo_compass_plugin.service import CompassService
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.dependencies import get_nemo_client
 from nemo_helix_plugin.entity_client import NemoPaginationInfo, get_entity_client
-from nhx.intake.entities.experiments import ExperimentGroup
 from nhx.intake.spans.api.dependencies import get_spans_service
 
 
@@ -161,6 +161,47 @@ def test_unreadable_or_missing_evaluation_does_not_resolve(upstream_status, stat
         assert any("resolution evidence" in record.message for record in caplog.records)
 
 
+def _intake_client(handler) -> AsyncNemoClient:
+    return AsyncNemoClient(
+        base_url="https://test",
+        default_headers={"Authorization": "Bearer caller"},
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+
+
+def _insight_id_filter(request: httpx.Request) -> str:
+    return json.loads(request.url.params["filter"])["insight_id"]
+
+
+def _experiments_page(total_results: int) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "data": [],
+            "pagination": {
+                "page": 1,
+                "page_size": 1,
+                "current_page_size": 0,
+                "total_pages": total_results,
+                "total_results": total_results,
+            },
+        },
+    )
+
+
+def _insights_page(insights: list[Insight]) -> SimpleNamespace:
+    return SimpleNamespace(
+        data=insights,
+        pagination=NemoPaginationInfo(
+            page=1,
+            page_size=20,
+            current_page_size=len(insights),
+            total_pages=1,
+            total_results=len(insights),
+        ),
+    )
+
+
 def test_list_insights_enriches_the_page_with_counts_and_last_seen_at() -> None:
     entity_client = AsyncMock()
     spans_service = AsyncMock()
@@ -171,21 +212,22 @@ def test_list_insights_enriches_the_page_with_counts_and_last_seen_at() -> None:
     ]
     insights[0].evidence = [TraceEvidence(trace_id=ref) for ref in ["trace-old", "trace-new"]]
     insights[1].evidence = [TraceEvidence(trace_id="trace-missing")]
-    entity_client.list.return_value = SimpleNamespace(
-        data=insights,
-        pagination=NemoPaginationInfo(
-            page=1,
-            page_size=20,
-            current_page_size=len(insights),
-            total_pages=1,
-            total_results=len(insights),
-        ),
-    )
-    entity_client.count_by.return_value = {"insight-a": 3}
+    entity_client.list.return_value = _insights_page(insights)
     latest = datetime(2026, 1, 2, tzinfo=timezone.utc)
     spans_service.latest_trace_started_at_by_group.return_value = {"insight-a": latest}
+    requests: list[httpx.Request] = []
 
-    response = TestClient(_app(entity_client, spans_service)).get("/v2/workspaces/default/insights")
+    def intake(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        assert request.url.path == "/apis/intake/v2/workspaces/default/experiments"
+        assert request.headers["Authorization"] == "Bearer caller"
+        assert request.url.params["page_size"] == "1"
+        return _experiments_page({"insight-a": 3}.get(_insight_id_filter(request), 0))
+
+    app = _app(entity_client, spans_service)
+    app.dependency_overrides[get_nemo_client] = lambda: _intake_client(intake)
+
+    response = TestClient(app).get("/v2/workspaces/default/insights")
 
     assert response.status_code == 200
     assert [(item["id"], item["experiment_group_count"], item["last_seen_at"]) for item in response.json()["data"]] == [
@@ -193,15 +235,12 @@ def test_list_insights_enriches_the_page_with_counts_and_last_seen_at() -> None:
         ("insight-b", 0, None),
         ("insight-c", 0, None),
     ]
-    entity_client.count_by.assert_awaited_once_with(
-        ExperimentGroup,
-        "insight_id",
-        workspace="default",
-        filter_obj={
-            "insight_id": {"$in": ["insight-a", "insight-b", "insight-c"]},
-            "is_deleted": False,
-        },
-    )
+    # Intake's insight_id filter is exact-match, so each insight on the page gets its own request.
+    assert sorted(_insight_id_filter(request) for request in requests) == [
+        "insight-a",
+        "insight-b",
+        "insight-c",
+    ]
     spans_service.latest_trace_started_at_by_group.assert_awaited_once_with(
         workspace="default",
         trace_refs_by_group={
@@ -210,6 +249,28 @@ def test_list_insights_enriches_the_page_with_counts_and_last_seen_at() -> None:
             "insight-c": [],
         },
     )
+
+
+def test_list_insights_leaves_counts_unset_when_intake_cannot_count(caplog) -> None:
+    entity_client = AsyncMock()
+    entity_client.list.return_value = _insights_page([_insight("first", "insight-a"), _insight("second", "insight-b")])
+    spans_service = AsyncMock()
+    spans_service.latest_trace_started_at_by_group.return_value = {}
+
+    def intake(request: httpx.Request) -> httpx.Response:
+        if _insight_id_filter(request) == "insight-b":
+            return httpx.Response(500, json={})
+        return _experiments_page(2)
+
+    app = _app(entity_client, spans_service)
+    app.dependency_overrides[get_nemo_client] = lambda: _intake_client(intake)
+
+    response = TestClient(app).get("/v2/workspaces/default/insights")
+
+    # All counts or none: a partial set would read as zero for the insights that failed.
+    assert response.status_code == 200
+    assert [item["experiment_group_count"] for item in response.json()["data"]] == [None, None]
+    assert any("Failed to count experiments" in record.message for record in caplog.records)
 
 
 def test_normalized_openapi_preserves_nullable_insight_fields():

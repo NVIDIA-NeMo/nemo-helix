@@ -7,6 +7,7 @@ Mounts Insight CRUD routes under ``/apis/compass/v2/workspaces/{workspace}/``.
 Discovered by the platform via the ``nemo.services`` entry-point.
 """
 
+import asyncio
 import logging
 import re
 from typing import ClassVar
@@ -58,7 +59,6 @@ from nemo_helix_plugin.intake.client import AsyncIntakeClient
 from nemo_helix_plugin.log_utils import sanitize_for_log
 from nemo_helix_plugin.schema import PaginationData
 from nemo_helix_plugin.service import NemoService, RouterSpec
-from nhx.intake.entities.experiments import ExperimentGroup
 from nhx.intake.spans.api.dependencies import SpansServiceDep
 
 logger = logging.getLogger(__name__)
@@ -69,6 +69,26 @@ def _to_list_item(insight: Insight) -> InsightListItem:
     if insight.__pydantic_private__ is not None:
         item.__pydantic_private__ = insight.__pydantic_private__.copy()
     return item
+
+
+async def _count_experiments_by_insight(
+    client: AsyncNemoClient, *, workspace: str, insight_ids: list[str]
+) -> dict[str, int]:
+    """Count the live Intake Experiments each insight seeded, through the Intake API.
+
+    Intake's ``insight_id`` filter matches one value, so this makes one request per insight, run
+    concurrently (at most one list page, so at most 100). ``page_size=1`` because only
+    ``pagination.total_results`` is read. Any failure raises, so callers get all counts or none.
+    """
+    intake = AsyncIntakeClient.from_client(client)
+
+    async def count(insight_id: str) -> tuple[str, int]:
+        response = await intake.list_experiments(
+            workspace=workspace, query_params={"page_size": 1, "filter": {"insight_id": insight_id}}
+        )
+        return insight_id, int(response.page().metadata["total_results"])
+
+    return dict(await asyncio.gather(*(count(insight_id) for insight_id in insight_ids)))
 
 
 class CompassService(NemoService):
@@ -225,6 +245,7 @@ def _build_insights_router() -> APIRouter:
         ),
         agent: str | None = Query(default=None, description="Filter by agent name."),
         status: InsightStatus | None = Query(default=None, description="Filter by lifecycle status."),
+        client: AsyncNemoClient = Depends(get_nemo_client),
         entity_client: NemoEntitiesClient = Depends(get_entity_client),
     ) -> InsightPage:
         """List Insights with pagination, sort, and basic filters."""
@@ -251,17 +272,9 @@ def _build_insights_router() -> APIRouter:
         if items:
             insight_ids = [item.id for item in items]
             try:
-                counts = await entity_client.count_by(
-                    ExperimentGroup,
-                    "insight_id",
-                    workspace=workspace,
-                    filter_obj={
-                        "insight_id": {"$in": insight_ids},
-                        "is_deleted": False,
-                    },
-                )
+                counts = await _count_experiments_by_insight(client, workspace=workspace, insight_ids=insight_ids)
             except Exception:
-                logger.exception("Failed to count experiment groups for insights")
+                logger.exception("Failed to count experiments for insights")
             else:
                 for item in items:
                     item.experiment_group_count = counts.get(item.id, 0)
