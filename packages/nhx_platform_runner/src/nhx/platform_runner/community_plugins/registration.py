@@ -1,0 +1,87 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Durable desired state for an installed plugin, separate from ephemeral workloads."""
+
+import hmac
+from typing import Literal, Self
+from uuid import uuid4
+
+from nemo_helix_plugin.auth.workload_delegations import SYSTEM_WORKSPACE
+from nemo_helix_plugin.community_plugins.deployable import DeploymentManifest, EnvSetting, review_manifest
+from nemo_helix_plugin.community_plugins.types import PluginManifest
+from nemo_helix_plugin.deployments.client import AsyncDeploymentsClient
+from nemo_helix_plugin.entity import NemoEntity
+from nemo_helix_plugin.entity_client import NemoEntitiesClient
+from nhx.platform_runner.community_plugins.image_deployment import plan_image_api
+from nhx.platform_runner.community_plugins.image_lifecycle import ComponentResources, reconcile_image_api
+from pydantic import Field, model_validator
+
+
+class PluginInstallation(NemoEntity, entity_type="plugins_installation"):
+    """Private registry entity. Never serialize this directly to a gateway caller."""
+
+    snapshot: PluginManifest | DeploymentManifest[EnvSetting]
+    consent_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    approved_by: str = Field(min_length=1)
+    desired: Literal["enabled", "disabled", "removed"] = "enabled"
+    resources: ComponentResources = Field(default_factory=lambda: ComponentResources(installation_id=uuid4()))
+    phase: Literal["pending", "deploying", "ready", "failed", "stopping", "disabled"] = "pending"
+
+    @model_validator(mode="after")
+    def check_snapshot(self) -> Self:
+        if self.workspace != SYSTEM_WORKSPACE or self.snapshot.plugin.name != self.name:
+            raise ValueError("Plugin installation must match its name in the system workspace")
+        digest = (
+            self.snapshot.plugin.manifest_sha256
+            if isinstance(self.snapshot, PluginManifest)
+            else review_manifest(self.snapshot)[1]
+        )
+        if not hmac.compare_digest(digest, self.consent_sha256):
+            raise ValueError("Plugin snapshot does not match its consent digest")
+        return self
+
+    @property
+    def allows_traffic(self) -> bool:
+        return self.desired == "enabled" and self.phase == "ready"
+
+
+async def set_desired_state(
+    entities_client: NemoEntitiesClient, name: str, desired: Literal["enabled", "disabled", "removed"]
+) -> PluginInstallation:
+    """Commit the routing decision before touching deployments. Removal is terminal."""
+    record = await entities_client.get(PluginInstallation, name=name, workspace=SYSTEM_WORKSPACE)
+    if record.desired == desired:
+        return record
+    if record.desired == "removed":
+        raise ValueError("Plugin is uninstalling")
+    record.desired = desired
+    record.phase = "pending" if desired == "enabled" else "stopping"
+    return await entities_client.update(record)
+
+
+async def reconcile_registration(
+    entities_client: NemoEntitiesClient, deployments_client: AsyncDeploymentsClient, name: str
+) -> PluginInstallation | None:
+    """One pass against persisted intent; retry conflicts by re-reading, never by writing stale state."""
+    record = await entities_client.get(PluginInstallation, name=name, workspace=SYSTEM_WORKSPACE)
+    if isinstance(record.snapshot, PluginManifest):
+        if record.desired == "removed":
+            await entities_client.delete_by_id(PluginInstallation, record.id, expected_db_version=record.db_version)
+            return None
+        external_phase = "ready" if record.desired == "enabled" else "disabled"
+        if record.phase == external_phase:
+            return record
+        record.phase = external_phase
+        return await entities_client.update(record)
+    observation = await reconcile_image_api(
+        deployments_client, plan_image_api(record.snapshot), record.desired, record.resources
+    )
+    if observation.phase == "removed":
+        await entities_client.delete_by_id(PluginInstallation, record.id, expected_db_version=record.db_version)
+        return None
+    if record.resources == observation.resources and record.phase == observation.phase:
+        return record
+    record.resources = observation.resources
+    record.phase = observation.phase
+    return await entities_client.update(record)
