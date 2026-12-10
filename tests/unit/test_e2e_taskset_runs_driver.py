@@ -894,10 +894,15 @@ def test_save_controller_cycles_keeps_this_tests_cycles_and_only_their_figures(t
         tmp_path, lambda args, timeout: done(), clock, kube_context="kind-e2e", kube_namespace="ns", kubectl=kubectl
     )
     clock.now += 90
+    asked_at = datetime.now(UTC)
 
     assert driver.save_controller_cycles() == 2
     assert [call[4] for call in calls] == ["get", "logs"] and "pod/nemo-helix-core-controller-abc" in calls[1]
-    assert "--since=91s" in calls[1] and "--tail=-1" not in calls[1]  # nothing from before the test began
+    # Nothing from before the test began, by a fixed time: a slow pod listing must not move the cutoff.
+    since = next(arg for arg in calls[1] if arg.startswith("--since-time="))
+    cutoff = datetime.strptime(since.removeprefix("--since-time="), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    assert timedelta(seconds=90) <= asked_at - cutoff <= timedelta(seconds=93)
+    assert "--tail=-1" not in calls[1] and not any(arg.startswith("--since=") for arg in calls[1])
     saved = (tmp_path / "evidence" / "taskset-runs-e2e-inv-controller-cycles.txt").read_text()
     figures = "created 2, progress writes 1, progress behind 0, cycle 6.2s"
     assert saved == f"{figures}\n{figures}\n"

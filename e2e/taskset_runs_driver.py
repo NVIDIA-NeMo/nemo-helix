@@ -788,7 +788,9 @@ class RunDriver:
         if not (self._kube_context and self._kube_namespace):
             return 0
         base = ["--context", self._kube_context, "-n", self._kube_namespace]
-        since = f"--since={int(self._clock() - self._began) + 1}s"
+        # One fixed cutoff for every call: a relative ``--since`` would move with each slow kubectl call.
+        began = datetime.now(UTC) - timedelta(seconds=int(self._clock() - self._began) + 1)
+        since = f"--since-time={began.strftime('%Y-%m-%dT%H:%M:%SZ')}"
         try:
             pods = self._kubectl([*base, "get", "pods", "-o", "name"], self.sec_left(30, end)).stdout.split()
             lines: list[str] = []

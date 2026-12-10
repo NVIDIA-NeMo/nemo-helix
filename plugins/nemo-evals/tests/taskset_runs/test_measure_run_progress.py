@@ -50,3 +50,31 @@ async def test_more_runs_than_one_page_holds_are_refused_before_the_platform_is_
 
     assert refused.value.code == 2
     assert f"--runs takes at most {script.RUN_PAGE}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("flags", "refusal"),
+    [
+        (["--polling", "--polls", "0"], "--polls takes 1 or more"),
+        (["--freshness", "--tasks", "0"], "--tasks takes 1 or more"),
+        (["--load", "--load-runs", "1001", "--members", "1"], "--load-runs takes at most 1000"),
+        (["--load", "--load-runs", "1"], "no cycle would be a steady one"),
+    ],
+)
+async def test_settings_that_can_measure_nothing_are_refused_before_the_platform_is_touched(
+    script, monkeypatch, capsys, flags: list[str], refusal: str
+):
+    """A count of zero leaves nothing to measure, a load seed past the controller's page leaves runs out, and
+    one too small to fill the cluster never reaches a steady cycle. None may create fixtures first."""
+
+    async def touched(base_url: str) -> None:
+        raise AssertionError("the platform was read")
+
+    monkeypatch.setattr(script, "check_platform", touched)
+    monkeypatch.setattr(sys, "argv", ["measure_run_progress.py", "--base-url", "http://x", *flags])
+
+    with pytest.raises(SystemExit) as refused:
+        await script.main()
+
+    assert refused.value.code == 2
+    assert refusal in capsys.readouterr().err

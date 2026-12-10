@@ -82,6 +82,8 @@ from nemo_helix_plugin.workspaces.types import CreateWorkspaceRequest
 RUN_CONTROLLER = "evals-taskset-runs"
 ADMIN = "service:platform"
 RUN_PAGE = 100
+OPEN_RUNS_PAGE = 1000
+"""Open runs the measurement's controller lists in one cycle; a load seed past it would leave runs out."""
 """Runs on the page every poll here asks for; a seed larger than a page would never be listed whole."""
 #: Runs whose members the removed read path listed at once (``MAX_CONCURRENT_PROGRESS_READS``).
 BEFORE_CONCURRENT_RUNS = 10
@@ -353,13 +355,15 @@ class SlowJobs:
         self.jobs: dict[str, HelixJobResponse] = {}
         self.results: dict[str, HelixJobResultResponse] = {}
         self.first_create: float | None = None  # when this cycle's first create was sent
+        self.last_create: float | None = None  # when this cycle's last create returned
         self.evaluations: Any = None
 
     def running(self, prefix: str = "") -> list[str]:
+        """Task Jobs that have not ended. A run's bundle Job holds no task slot and is never one of them."""
         return [
             name
             for name, job in self.jobs.items()
-            if name.startswith(prefix) and job.status.value not in TERMINAL_JOB_STATUSES
+            if name.startswith(prefix) and "-bundle-" not in name and job.status.value not in TERMINAL_JOB_STATUSES
         ]
 
     def set_status(self, status: HelixJobStatus, names: Sequence[str]) -> None:
@@ -396,6 +400,7 @@ class SlowJobs:
         assert request.name is not None
         self.first_create = self.first_create or time.monotonic()
         await asyncio.sleep(self.create_seconds)
+        self.last_create = time.monotonic()
         if request.name in self.jobs:
             raise ConflictError(
                 httpx.Response(409, json={"detail": "exists"}, request=httpx.Request("POST", "http://jobs.invalid"))
@@ -457,6 +462,7 @@ class CycleLog:
     started: float = 0.0
     ended: float = 0.0
     first_create: float | None = None
+    last_create: float | None = None
     member_writes: list[tuple[str, float]] = field(default_factory=list)  # (run id, when stored)
     snapshots: list[tuple[str, float]] = field(default_factory=list)  # (run id, when a write carrying one returned)
     failed: int = 0
@@ -476,7 +482,7 @@ class Recorder:
 
     def __init__(self, store: TasksetRunStore) -> None:
         self.cycle = CycleLog()
-        self.fail_snapshots = 0  # snapshot-only writes still to fail
+        self.fail_snapshot_of: str | None = None  # run ID whose next snapshot-only write fails, once
         update_member, create_member = store.update_member, store.create_member
         write_progress, start, set_state = store.write_progress, store.start, store.set_state
 
@@ -491,8 +497,8 @@ class Recorder:
             return created
 
         async def timed_snapshot(run: TasksetRunEntity, progress: TasksetRunProgress) -> TasksetRunEntity:
-            if self.fail_snapshots:
-                self.fail_snapshots -= 1
+            if run.id == self.fail_snapshot_of:
+                self.fail_snapshot_of = None
                 self.cycle.failed += 1
                 raise httpx.ReadTimeout("injected: the snapshot write timed out")
             written = await write_progress(run, progress)
@@ -563,7 +569,7 @@ def controller_over(
         return plans[run.name]
 
     async def open_runs() -> list[TasksetRunEntity]:
-        page = await store.list_runs(workspace, active=True, page=1, page_size=1000)
+        page = await store.list_runs(workspace, active=True, page=1, page_size=OPEN_RUNS_PAGE)
         return sorted(page.data, key=lambda run: run.created_at or run.accepted_at)  # oldest first, as the store lists
 
     async def no_record(known: TasksetRunControllerEntity | None, **cycle: Any) -> TasksetRunControllerEntity:
@@ -629,10 +635,14 @@ async def measure_freshness(base_url: str, tasks: int, create_seconds: float, co
                 number += 1
                 if changed is not None and next_cycle is None:
                     next_cycle = time.monotonic()
-                jobs.first_create = None
+                jobs.first_create = jobs.last_create = None
                 recorder.cycle = cycle = CycleLog(started=time.monotonic())
                 await reconciler.reconcile()
-                cycle.ended, cycle.first_create = time.monotonic(), jobs.first_create
+                cycle.ended, cycle.first_create, cycle.last_create = (
+                    time.monotonic(),
+                    jobs.first_create,
+                    jobs.last_create,
+                )
                 stored = await store.find(workspace, run.name)
                 other = await store.find(workspace, steady.name)
                 assert stored is not None and other is not None
@@ -651,7 +661,8 @@ async def measure_freshness(base_url: str, tasks: int, create_seconds: float, co
                     before_creates = [when for name, when in cycle.snapshots if name == steady.id]
                     line += (
                         f"; the running run's stored {max(steady_waits):.1f} s after its writes, "
-                        f"{cycle.ended - min(before_creates):.1f} s before the cycle's creates ended"
+                        f"{(cycle.last_create or cycle.ended) - min(before_creates):.1f} s before the cycle's "
+                        "creates ended"
                     )
                 print(
                     f"  {line}; progress {stored.progress and {p.value: n for p, n in stored.progress.members.items()}}"
@@ -675,7 +686,7 @@ async def measure_freshness(base_url: str, tasks: int, create_seconds: float, co
                 if not granting and changed is None and stored.phase not in TERMINAL_RUN_PHASES:
                     step = next(script)
                     if step == "fail":
-                        recorder.fail_snapshots = 1
+                        recorder.fail_snapshot_of = run.id
                         jobs.set_status(HelixJobStatus.PENDING, jobs.running(run.name))
                         changed = ("a Job status change whose first snapshot write failed", time.monotonic())
                     elif step == "active":
@@ -783,9 +794,24 @@ async def main() -> None:
     args = parser.parse_args()
     if max(args.runs) > RUN_PAGE:
         parser.error(f"--runs takes at most {RUN_PAGE}: that is the run page every poll here asks for")
-    run_cap = RunControllerConfig().default_max_concurrent_task_jobs
+    counts = ("runs", "members", "viewers", "polls", "tasks", "load_runs", "load_cycles")
+    for name in counts:
+        value = getattr(args, name)
+        if min(value if isinstance(value, list) else [value]) < 1:
+            parser.error(f"--{name.replace('_', '-')} takes 1 or more: with none there is nothing to measure")
+    config = RunControllerConfig()
+    run_cap = config.default_max_concurrent_task_jobs
     if run_cap is not None and args.tasks > run_cap:
         parser.error(f"--tasks {args.tasks} is more than a run may hold at once ({run_cap}): its tasks never all start")
+    if not args.poll_route and (args.load or not (args.polling or args.freshness)):
+        if args.load_runs > OPEN_RUNS_PAGE:
+            parser.error(f"--load-runs takes at most {OPEN_RUNS_PAGE}: the controller here lists that many open runs")
+        held = args.load_runs * (args.members if run_cap is None else min(args.members, run_cap))
+        if held < config.max_cluster_concurrent_jobs:
+            parser.error(
+                f"--load-runs {args.load_runs} with --members {args.members} can hold {held} task Jobs at once, fewer "
+                f"than the cluster's {config.max_cluster_concurrent_jobs}: no cycle would be a steady one"
+            )
     base_url = args.base_url.rstrip("/")
     await check_platform(base_url)
     if args.poll_route:
