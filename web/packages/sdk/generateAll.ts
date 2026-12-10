@@ -152,6 +152,10 @@ const main = async () => {
     return;
   }
 
+  // The schema-extension modules merge every opted-in service, and their generator never deletes a
+  // module it no longer writes. Rebuild them from scratch whenever anything is regenerated.
+  fs.rmSync(SCHEMA_EXTENSIONS_DIR, { recursive: true, force: true });
+
   for (const servicePath of orphaned) {
     console.log(`🧹 Removing output of unconfigured service: ${servicePath}`);
     clearServiceOutput(GENERATED_DIR, servicePath);
