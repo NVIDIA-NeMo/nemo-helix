@@ -120,6 +120,7 @@ def test_docker_backend_starts_clickhouse_sidecar_on_api_network(
         assert clickhouse_container.env["CLICKHOUSE_SKIP_USER_SETUP"] == "1"
 
         assert api_container.network is backend.network
+        assert api_container.container_kwargs["user"] == "0:0"
         assert api_container.env["NHX_INTAKE_CLICKHOUSE_URL"] == docker_backend._clickhouse_api_url()
         assert api_container.env["NEMO_JOBS_DEFAULT_DOCKER_NETWORK"] == "nhx-e2e-test-network"
         assert api_container.env["NEMO_DEPLOYMENTS_DOCKER_NETWORK"] == "nhx-e2e-test-network"

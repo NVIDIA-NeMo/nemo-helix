@@ -144,6 +144,25 @@ if grep -Fq 'ingress:' <<<"${model_adapters_disabled}"; then
   exit 1
 fi
 
+# An explicit global runAsUser / runAsGroup wins over the chart's component defaults (1000, or 101 for Envoy).
+for template in \
+  api/api-deployment.yaml \
+  core/controller-deployment.yaml \
+  proxy/envoy-deployment.yaml \
+  platform-seed-job.yaml \
+  api-env-secret-generator.yaml; do
+  global_ids_output=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+    -f "${HELM_FOLDER}/ci/38-global-run-as-ids.yaml" \
+    --set platformConfig.auth.enabled=true \
+    --show-only "templates/${template}")
+  grep -Fq 'runAsUser: 2000' <<<"${global_ids_output}"
+  grep -Fq 'runAsGroup: 2000' <<<"${global_ids_output}"
+  if grep -Eq 'run(AsUser|AsGroup): (1000|101)$' <<<"${global_ids_output}"; then
+    echo "${template} ignores the global runAsUser / runAsGroup" >&2
+    exit 1
+  fi
+done
+
 validate_rendered_envoy_config
 
 # StatefulSet volumeClaimTemplates are immutable, so chart metadata must not change them.
