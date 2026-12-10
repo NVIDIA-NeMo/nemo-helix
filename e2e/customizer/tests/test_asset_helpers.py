@@ -16,6 +16,7 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 from filelock import FileLock, Timeout
+from nemo_helix_plugin.client.errors import NotFoundError
 from nhx_evals_sdk.metrics.number_check import _parse_number_answer
 
 from e2e.customizer import customizer_jobs, mine_embedding_data, stage_assets
@@ -647,7 +648,26 @@ def test_log_write_failure_preserves_readiness_error_and_teardown(auto: bool) ->
         else:
             customizer_jobs._deploy_and_wait(client, "ws", "dep", "cfg", ready_timeout=1, gateway_timeout=1)
     assert caught.value is error
-    delete.assert_called_once_with(client, "ws", "dep", "cfg", wait_seconds=0)
+    delete.assert_called_once_with(client, "ws", "dep", "cfg")
+
+
+@pytest.mark.parametrize("gone", ["DELETED", "not_found"])
+def test_delete_deployment_deletes_config_only_after_deployment_is_gone(gone: str) -> None:
+    models = MagicMock()
+    calls: list[str] = []
+    models.delete_deployment.side_effect = lambda **_: calls.append("delete_deployment")
+    final = (
+        NotFoundError(httpx.Response(404, request=httpx.Request("GET", "http://x")))
+        if gone == "not_found"
+        else MagicMock(**{"data.return_value.status": "DELETED"})
+    )
+    models.get_deployment.side_effect = [MagicMock(**{"data.return_value.status": "DELETING"}), final]
+    models.delete_deployment_config.side_effect = lambda **_: calls.append(
+        f"delete_config after {models.get_deployment.call_count} polls"
+    )
+    with patch.object(customizer_jobs.ModelsClient, "from_client", return_value=models):
+        customizer_jobs.delete_deployment(MagicMock(), "ws", "dep", "cfg", poll_interval=0)
+    assert calls == ["delete_deployment", "delete_config after 2 polls"]
 
 
 def test_collect_substrate_k8s_logs_reports_no_pods_without_kubeconfig(tmp_path: Path) -> None:

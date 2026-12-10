@@ -563,7 +563,7 @@ def _deploy_and_wait(
         # leaking a GPU deployment on every readiness failure.
         logger.warning("Deployment %s failed to become ready; tearing it down", deployment_name)
         _collect_substrate_logs(workspace, deployment_name)
-        delete_deployment(client, workspace, deployment_name, deployment_config_name, wait_seconds=0)
+        delete_deployment(client, workspace, deployment_name, deployment_config_name)
         raise
     logger.info("Deployment %s ready and routable", deployment_name)
     return deployment_name, deployment_config_name
@@ -622,15 +622,19 @@ def delete_deployment(
     deployment_name: str,
     deployment_config_name: str | None = None,
     *,
-    wait_seconds: int = 30,
+    timeout: float = 300,
+    poll_interval: float = 5,
 ) -> None:
-    """Best-effort teardown of a deployment and its config."""
+    """Best-effort teardown of a deployment and its config.
+
+    The platform refuses to delete a config while a deployment that uses it is not yet DELETED,
+    so wait up to ``timeout`` seconds for the deployment to reach DELETED before deleting the config.
+    """
     models = ModelsClient.from_client(client)
     try:
         models.delete_deployment(name=deployment_name, workspace=workspace)
         logger.info("Deleted deployment %s", deployment_name)
-        if wait_seconds:
-            time.sleep(wait_seconds)
+        _wait_for_deployment_deleted(models, workspace, deployment_name, timeout=timeout, poll_interval=poll_interval)
     except Exception as exc:
         logger.warning("Failed to delete deployment %s: %s", deployment_name, exc)
     if deployment_config_name:
@@ -639,6 +643,24 @@ def delete_deployment(
             logger.info("Deleted deployment config %s", deployment_config_name)
         except Exception as exc:
             logger.warning("Failed to delete deployment config %s: %s", deployment_config_name, exc)
+
+
+def _wait_for_deployment_deleted(
+    models: ModelsClient, workspace: str, deployment_name: str, *, timeout: float, poll_interval: float
+) -> None:
+    """Wait until the deployment is DELETED or gone; log and return if it is not by ``timeout``."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            status = models.get_deployment(name=deployment_name, workspace=workspace).data().status
+        except NotFoundError:
+            return
+        if status == "DELETED":
+            return
+        if time.monotonic() >= deadline:
+            logger.warning("Deployment %s still %s after %.0fs", deployment_name, status, timeout)
+            return
+        time.sleep(poll_interval)
 
 
 def create_vllm_deployment_template(
@@ -695,7 +717,7 @@ def wait_for_auto_deployment(
     except BaseException:
         logger.warning("Deployment %s failed to become ready; tearing it down", deployment_name)
         _collect_substrate_logs(workspace, deployment_name)
-        delete_deployment(client, workspace, deployment_name, config_name, wait_seconds=0)
+        delete_deployment(client, workspace, deployment_name, config_name)
         raise
     logger.info("Deployment %s ready and routable", deployment_name)
     return deployment_name, config_name
