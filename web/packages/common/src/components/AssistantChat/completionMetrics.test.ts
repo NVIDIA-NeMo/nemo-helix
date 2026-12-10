@@ -3,6 +3,7 @@
 
 import {
   computeCompletionMetrics,
+  getProgressDelta,
   getReasoningDelta,
   getUsageCompletionTokens,
 } from '@nemo/common/src/components/AssistantChat/completionMetrics';
@@ -20,6 +21,23 @@ describe('getReasoningDelta', () => {
     expect(getReasoningDelta({ choices: [{ delta: { content: 'hi' } }] })).toBe('');
     expect(getReasoningDelta({ choices: [] })).toBe('');
     expect(getReasoningDelta(null)).toBe('');
+  });
+});
+
+describe('getProgressDelta', () => {
+  it('reads the nemo_progress extension', () => {
+    const progress = { id: 't1', name: 'search', status: 'running', arguments: '{}' };
+    expect(getProgressDelta({ choices: [{ delta: { nemo_progress: progress } }] })).toEqual(
+      progress
+    );
+  });
+
+  it.each([
+    { delta: { content: 'hi' } },
+    { delta: { nemo_progress: { id: 't1', name: 'search', status: 'paused' } } },
+    { delta: { nemo_progress: { name: 'search', status: 'running' } } },
+  ])('ignores deltas without valid progress: %j', (choice) => {
+    expect(getProgressDelta({ choices: [choice] })).toBeUndefined();
   });
 });
 

@@ -15,7 +15,9 @@ import {
   getWorkedForLabel,
   getWorkGroupLabel,
   getWorkGroupOrdinal,
+  getSubagentGroupName,
   groupWorkParts,
+  isSubagentGroupKey,
 } from '@nemo/common/src/components/AssistantChat/work/workParts';
 
 const collapsedDetails = (label: unknown) => ({
@@ -32,6 +34,21 @@ describe('groupWorkParts', () => {
     expect(
       groupWorkParts({ type: 'tool-call', toolName: ASSISTANT_JOB_PROGRESS_TOOL_NAME })
     ).toBeNull();
+  });
+
+  it('nests a subagent run under its own group inside the work group', () => {
+    const key = groupWorkParts({
+      type: 'tool-call',
+      toolName: 'lookup',
+      parentId: 'run-1',
+      artifact: { agent: 'research:web' },
+    })?.[1];
+
+    expect(key).toBe('group-subagent:run-1:research:web');
+    expect(key && isSubagentGroupKey(key) && getSubagentGroupName(key)).toBe('research:web');
+    expect(
+      groupWorkParts({ type: 'tool-call', toolName: 'task', artifact: { durationMs: 5 } })
+    ).toEqual(['group-work']);
   });
 });
 

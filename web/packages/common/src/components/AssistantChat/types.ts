@@ -182,3 +182,19 @@ export interface AssistantMessageCompletion {
    */
   responseModel?: string;
 }
+
+export interface AgentToolProgress {
+  readonly id: string;
+  readonly name: string;
+  readonly status: 'running' | 'succeeded' | 'failed';
+  readonly agent?: string;
+  readonly agent_id?: string;
+  readonly arguments?: string;
+  readonly result?: string;
+  readonly duration_ms?: number;
+}
+
+export interface AgentToolProgressArtifact {
+  readonly agent?: string;
+  readonly durationMs?: number;
+}

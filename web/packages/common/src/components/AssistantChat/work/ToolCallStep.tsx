@@ -23,6 +23,7 @@ import { WorkCodeSnippet } from '@nemo/common/src/components/AssistantChat/work/
 import { formatToolPayload } from '@nemo/common/src/components/AssistantChat/work/workParts';
 import { WORK_ICON_SIZE, WorkStep } from '@nemo/common/src/components/AssistantChat/work/WorkStep';
 import { getLanguageFromFilePath } from '@nemo/common/src/utils/codeSnippet';
+import { formatDurationMs } from '@nemo/common/src/utils/date';
 import { DocumentNew, Pencil } from '@nemo/icons/icons';
 import { Stack, Text } from '@nvidia/foundations-react-core';
 
@@ -46,11 +47,15 @@ interface ToolCallStepProps {
   readonly args?: unknown;
   readonly argsText?: string;
   readonly defaultOpen?: boolean;
+  readonly durationMs?: number;
   readonly isError?: boolean;
   readonly result?: unknown;
   readonly running?: boolean;
   readonly toolName: string;
 }
+
+const formatStepDuration = (ms: number): string =>
+  formatDurationMs(ms < 1000 ? ms : Math.round(ms / 1000) * 1000);
 
 interface TitleParts {
   readonly action: string;
@@ -102,6 +107,7 @@ export const ToolCallStep = ({
   args,
   argsText,
   defaultOpen,
+  durationMs,
   isError,
   result,
   running,
@@ -142,6 +148,12 @@ export const ToolCallStep = ({
             <span className="ml-density-xs tabular-nums" data-testid="assistant-work-edit-stats">
               <span className="text-feedback-success">+{fileChange.additions}</span>{' '}
               <span className="text-feedback-danger">−{fileChange.deletions}</span>
+            </span>
+          ) : null}
+          {durationMs !== undefined && !running ? (
+            <span className={DETAIL_CLASS} data-testid="assistant-work-step-duration">
+              {' · '}
+              {formatStepDuration(durationMs)}
             </span>
           ) : null}
           {isError && !running ? (

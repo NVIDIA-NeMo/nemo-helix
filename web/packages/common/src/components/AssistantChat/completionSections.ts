@@ -2,13 +2,21 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { ThreadAssistantMessagePart } from '@assistant-ui/react';
-import { createAssistantToolCallPart } from '@nemo/common/src/components/AssistantChat/toolParts';
+import {
+  createAssistantToolCallPart,
+  toAssistantToolArgs,
+} from '@nemo/common/src/components/AssistantChat/toolParts';
+import type {
+  AgentToolProgress,
+  AgentToolProgressArtifact,
+} from '@nemo/common/src/components/AssistantChat/types';
 import type { ChatCompletionChunk } from 'openai/resources/index.mjs';
 
 type ToolCallDelta = ChatCompletionChunk.Choice.Delta.ToolCall;
 type ToolCallPart = Extract<ThreadAssistantMessagePart, { type: 'tool-call' }>;
 
 export interface CompletionDeltaParts {
+  readonly progress?: AgentToolProgress;
   readonly reasoning?: string;
   readonly text?: string;
   readonly toolCalls?: readonly ToolCallDelta[];
@@ -80,12 +88,49 @@ const appendToolCall = (
   return parts;
 };
 
+const EMPTY_TOOL_RESULT = '(no output)';
+
+const appendProgress = (
+  parts: ThreadAssistantMessagePart[],
+  progress: AgentToolProgress
+): ThreadAssistantMessagePart[] => {
+  const index = parts.findIndex((part) => isToolCallPart(part) && part.toolCallId === progress.id);
+  const existing = index >= 0 ? parts[index] : undefined;
+  const argsText =
+    (existing?.type === 'tool-call' ? existing.argsText : undefined) ?? progress.arguments ?? '';
+  const artifact: AgentToolProgressArtifact = {
+    agent: progress.agent,
+    durationMs: progress.duration_ms,
+  };
+  const part: ToolCallPart = {
+    type: 'tool-call',
+    toolCallId: progress.id,
+    toolName: progress.name,
+    args: toAssistantToolArgs(parseToolArgs(argsText)),
+    argsText,
+    artifact,
+    parentId: progress.agent_id,
+    ...(progress.status !== 'running' && {
+      result: progress.result || EMPTY_TOOL_RESULT,
+      isError: progress.status === 'failed',
+    }),
+  };
+  if (!existing) {
+    return [...parts, part];
+  }
+  parts[index] = part;
+  return parts;
+};
+
 /** Folds one chat-completion delta into the assistant message parts, in stream order. */
 export const appendCompletionDeltaParts = (
   parts: readonly ThreadAssistantMessagePart[],
-  { reasoning, text, toolCalls = [] }: CompletionDeltaParts
+  { progress, reasoning, text, toolCalls = [] }: CompletionDeltaParts
 ): readonly ThreadAssistantMessagePart[] => {
   let next = [...parts];
+  if (progress) {
+    next = appendProgress(next, progress);
+  }
   if (reasoning) {
     next = appendReasoning(next, reasoning);
   }

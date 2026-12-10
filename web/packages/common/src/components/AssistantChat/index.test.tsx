@@ -503,6 +503,42 @@ describe('AssistantChat', { timeout: interactionTimeoutMs }, () => {
     );
   });
 
+  it('renders agent tool progress with subagent calls nested in their own group', async () => {
+    const progressChunk = (progress: Record<string, unknown>) =>
+      ({
+        ...createCompletionChunk(''),
+        choices: [{ index: 0, delta: { nemo_progress: progress }, finish_reason: null }],
+      }) as unknown as ChatCompletionChunk;
+    const sub = { agent: 'researcher', agent_id: 'run-1' };
+    mocks.createChatCompletion.mockResolvedValueOnce(
+      createStream(
+        progressChunk({ id: 't1', name: 'task', status: 'running', arguments: '{}' }),
+        progressChunk({ id: 't2', name: 'lookup', status: 'running', ...sub }),
+        progressChunk({ id: 't2', name: 'lookup', status: 'failed', result: 'kaboom', ...sub }),
+        progressChunk({ id: 't1', name: 'task', status: 'succeeded', duration_ms: 42_000 }),
+        createCompletionChunk('Found it.'),
+        createFinishChunk('stop')
+      )
+    );
+
+    renderAssistantChat(<AssistantChat model="test-model" workspace="default" />);
+
+    await userEvent.type(screen.getByRole('textbox', { name: /Task prompt/i }), 'Research');
+    await userEvent.click(screen.getByRole('button', { name: /Submit/i }));
+
+    expect(await screen.findByText('Found it.')).toBeInTheDocument();
+    const group = screen.getByTestId('assistant-work-group');
+    expect(within(group).getByTestId('assistant-work-group-label')).toHaveTextContent(
+      'Ran 2 tool calls'
+    );
+    expect(within(group).getByTestId('assistant-work-step-duration')).toHaveTextContent('42s');
+    const subagent = within(group).getByTestId('assistant-work-subagent');
+    expect(within(subagent).getAllByTestId('nv-collapsible-trigger')[0]).toHaveTextContent(
+      'researcher · Ran 1 tool call'
+    );
+    expect(within(subagent).getByTestId('assistant-work-step-failed')).toBeInTheDocument();
+  });
+
   it('keeps the work group open while the reply runs, then collapses it', async () => {
     const finish = createDeferred();
     mocks.createChatCompletion.mockResolvedValueOnce(createWorkStream(finish.promise));

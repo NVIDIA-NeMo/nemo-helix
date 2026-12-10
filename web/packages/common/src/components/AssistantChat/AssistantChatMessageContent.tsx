@@ -6,11 +6,15 @@ import { ChatErrorBanner } from '@nemo/common/src/components/AssistantChat/ChatE
 import { StoppedEarlyBanner } from '@nemo/common/src/components/AssistantChat/StoppedEarlyBanner';
 import type { MessageRenderProps } from '@nemo/common/src/components/AssistantChat/types';
 import { useIsFailedReplyExplanationPart } from '@nemo/common/src/components/AssistantChat/useMessageError';
+import { SubagentGroup } from '@nemo/common/src/components/AssistantChat/work/SubagentGroup';
 import { ThoughtStep } from '@nemo/common/src/components/AssistantChat/work/ThoughtStep';
 import { ToolCallStep } from '@nemo/common/src/components/AssistantChat/work/ToolCallStep';
 import { WorkGroup } from '@nemo/common/src/components/AssistantChat/work/WorkGroup';
 import {
+  getProgressArtifact,
+  getSubagentGroupName,
   groupWorkParts,
+  isSubagentGroupKey,
   WORK_GROUP_KEY,
 } from '@nemo/common/src/components/AssistantChat/work/workParts';
 import { MessageContent } from '@nemo/common/src/components/Chat/MessageContent';
@@ -72,6 +76,13 @@ export const AssistantChatMessageContent = ({
     <>
       <MessagePrimitive.GroupedParts groupBy={groupWorkParts}>
         {({ part, children }) => {
+          if ('indices' in part && isSubagentGroupKey(part.type)) {
+            return (
+              <SubagentGroup agent={getSubagentGroupName(part.type)} indices={part.indices}>
+                {children}
+              </SubagentGroup>
+            );
+          }
           switch (part.type) {
             case WORK_GROUP_KEY:
               return (
@@ -111,6 +122,7 @@ export const AssistantChatMessageContent = ({
                 <ToolCallStep
                   args={part.args}
                   argsText={part.argsText}
+                  durationMs={getProgressArtifact(part.artifact).durationMs}
                   isError={part.isError}
                   result={part.result}
                   running={part.status.type === 'running'}

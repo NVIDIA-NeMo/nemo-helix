@@ -1,7 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import type { AgentToolProgress } from '@nemo/common/src/components/AssistantChat/types';
+import { isPlainObject } from '@nemo/common/src/utils/isPlainObject';
+
 const AVG_CHARS_PER_TOKEN = 4;
+const PROGRESS_STATUSES = new Set<unknown>(['running', 'succeeded', 'failed']);
 const MIN_GENERATION_WINDOW_MS = 100;
 
 interface CompletionMetricsInput {
@@ -36,6 +40,22 @@ export const getReasoningDelta = (chunk: unknown): string => {
     return delta.reasoning;
   }
   return '';
+};
+
+export const getProgressDelta = (chunk: unknown): AgentToolProgress | undefined => {
+  const choice: unknown =
+    isPlainObject(chunk) && Array.isArray(chunk.choices) ? chunk.choices[0] : undefined;
+  const progress =
+    isPlainObject(choice) && isPlainObject(choice.delta) ? choice.delta.nemo_progress : undefined;
+  if (
+    !isPlainObject(progress) ||
+    typeof progress.id !== 'string' ||
+    typeof progress.name !== 'string' ||
+    !PROGRESS_STATUSES.has(progress.status)
+  ) {
+    return undefined;
+  }
+  return progress as unknown as AgentToolProgress;
 };
 
 export const getUsageCompletionTokens = (completion: unknown): number | undefined => {

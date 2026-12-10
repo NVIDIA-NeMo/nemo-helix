@@ -11,6 +11,7 @@ import {
 } from '@assistant-ui/react';
 import {
   computeCompletionMetrics,
+  getProgressDelta,
   getReasoningDelta,
   getUsageCompletionTokens,
 } from '@nemo/common/src/components/AssistantChat/completionMetrics';
@@ -231,6 +232,16 @@ export const useAssistantChatRuntime = ({
             const reasoningDelta = getReasoningDelta(chunk);
             const toolCalls = chunk.choices[0]?.delta.tool_calls ?? [];
             const images = getCompletionImages(chunk);
+            const progress = getProgressDelta(chunk);
+            if (progress) {
+              responseParts = appendCompletionDeltaParts(responseParts, { progress });
+              updateAssistantMessage(
+                assistantMessage.id!,
+                responseParts,
+                responseImages,
+                RUNNING_STATUS
+              );
+            }
             if (!reasoningDelta && !delta && !toolCalls.length && !images.length) {
               continue;
             }

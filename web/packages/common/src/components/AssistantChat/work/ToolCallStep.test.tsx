@@ -314,6 +314,22 @@ describe('ToolCallStep', () => {
     expect(screen.getByTestId('assistant-work-step-failed')).toHaveClass('text-feedback-danger');
   });
 
+  it.each([
+    { durationMs: 340, expected: 'Used lookup · 340ms' },
+    { durationMs: 42_400, expected: 'Used lookup · 42s' },
+    { durationMs: 65_600, expected: 'Used lookup · 1m 6s' },
+  ])('shows a finished call’s duration of $durationMs ms', async ({ durationMs, expected }) => {
+    await renderStep({ args: {}, durationMs, result: 'ok', toolName: 'lookup' });
+
+    expect(getStepTitle()).toBe(expected);
+  });
+
+  it('hides the duration while the call runs', async () => {
+    await renderStep({ args: {}, durationMs: 340, running: true, toolName: 'lookup' });
+
+    expect(screen.queryByTestId('assistant-work-step-duration')).not.toBeInTheDocument();
+  });
+
   it('shows the arguments as sent rather than the parsed, rounded args', async () => {
     const user = userEvent.setup();
     await renderStep({

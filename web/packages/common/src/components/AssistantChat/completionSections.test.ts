@@ -56,4 +56,56 @@ describe('appendCompletionDeltaParts', () => {
 
     expect(part).toEqual(expect.objectContaining({ args: {}, argsText: '{"a' }));
   });
+
+  it('folds agent tool progress into one tool-call part per call', () => {
+    const parts = fold([
+      { progress: { id: 't1', name: 'task', status: 'running', arguments: '{"q":"x"}' } },
+      {
+        progress: {
+          id: 't2',
+          name: 'lookup',
+          status: 'running',
+          agent: 'researcher',
+          agent_id: 'sub',
+        },
+      },
+      {
+        progress: {
+          id: 't2',
+          name: 'lookup',
+          status: 'failed',
+          agent: 'researcher',
+          agent_id: 'sub',
+          result: 'kaboom',
+          duration_ms: 1200,
+        },
+      },
+      { progress: { id: 't1', name: 'task', status: 'succeeded', duration_ms: 42000 } },
+    ]);
+
+    expect(parts).toEqual([
+      {
+        type: 'tool-call',
+        toolCallId: 't1',
+        toolName: 'task',
+        args: { q: 'x' },
+        argsText: '{"q":"x"}',
+        artifact: { agent: undefined, durationMs: 42000 },
+        parentId: undefined,
+        result: '(no output)',
+        isError: false,
+      },
+      {
+        type: 'tool-call',
+        toolCallId: 't2',
+        toolName: 'lookup',
+        args: {},
+        argsText: '',
+        artifact: { agent: 'researcher', durationMs: 1200 },
+        parentId: 'sub',
+        result: 'kaboom',
+        isError: true,
+      },
+    ]);
+  });
 });
