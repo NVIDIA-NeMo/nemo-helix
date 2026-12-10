@@ -124,8 +124,10 @@ def add_sandbox_profiles_commands(runs: typer.Typer, client_factory: Callable[[]
         MAX GPUS is the most GPUs a task's sandbox may ask for, with the GPU types the profile offers;
         0 means the profile refuses GPU tasks.
 
-        The JSON and YAML outputs also list the hosts open while the agent installs itself
-        (agent_setup_egress) and how long a sandbox may live (max_sandbox_lifetime_s).
+        The JSON and YAML outputs also list the hosts the profile configures for agent setup
+        (agent_setup_egress) and how long a sandbox may live (max_sandbox_lifetime_s). The setup
+        hosts are opened only while an agent installs itself in the sandbox: not when the agent is
+        already installed on the task's image, and not when EGRESS CHECK is off.
         """
         state = cli_state(ctx)
         resolved_output_format = resolve_output_format(ctx, output_format)

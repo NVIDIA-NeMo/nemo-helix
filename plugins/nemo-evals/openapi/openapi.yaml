@@ -6674,9 +6674,11 @@ components:
             type: string
           type: array
           title: Agent Setup Egress
-          description: 'Configured egress rule: hosts the sandbox may also reach while
+          description: 'Configured egress rule: hosts opened in the sandbox only while
             the agent installs itself, such as package registries, in any network
-            mode. They are removed before the agent runs.'
+            mode, and removed before the agent runs. They aren''t opened when the
+            agent is already installed on the task''s image, or when egress_verification
+            is off.'
         egress_verification:
           type: string
           enum:

@@ -40,8 +40,9 @@ class HarborSandboxProfile(BaseModel):
     )
     agent_setup_egress: list[str] = Field(
         description=(
-            "Configured egress rule: hosts the sandbox may also reach while the agent installs itself, such as "
-            "package registries, in any network mode. They are removed before the agent runs."
+            "Configured egress rule: hosts opened in the sandbox only while the agent installs itself, such as "
+            "package registries, in any network mode, and removed before the agent runs. They aren't opened "
+            "when the agent is already installed on the task's image, or when egress_verification is off."
         )
     )
     egress_verification: Literal["strict", "default_action", "off"] = Field(

@@ -13,8 +13,9 @@ commands with `uv run`.
   shows each profile's name, configured network rules and resource ceilings, GPUs included (MAX GPUS `0`
   refuses GPU tasks); a task's own network policy can
   narrow those rules further. NETWORK is the rule for `public` tasks only: `no-network` and `allowlist`
-  tasks reach the agent channel, listed as `agent_channel` in `-f json`, next to the agent install hosts
-  (`agent_setup_egress`) and the sandbox lifetime. EGRESS CHECK `off` means the
+  tasks reach the agent channel, listed as `agent_channel` in `-f json`, next to the hosts configured
+  for agent setup (`agent_setup_egress`, not opened with EGRESS CHECK `off` or a preinstalled agent) and the
+  sandbox lifetime. EGRESS CHECK `off` means the
   rules are sent to the sandbox but never read back, so nothing confirms they are enforced, and `default_action` means a missing rule or an unrequested allowed host is
   logged without failing the trial: tell the user before using such a profile. An empty list means Kubernetes runs aren't configured.
   Admins define profiles:
