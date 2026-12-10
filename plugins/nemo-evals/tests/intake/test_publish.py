@@ -1941,6 +1941,11 @@ def fast_agent_trace_polls(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("nemo_evals.intake.publish._AGENT_TRACE_POLL_SEC", 0.01)
 
 
+@pytest.fixture
+def short_agent_trace_grace(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("nemo_evals.intake.publish._AGENT_TRACE_GRACE_SEC", 0.02)
+
+
 async def test_a_trial_the_agent_traced_is_scored_on_that_trace_and_publishes_none() -> None:
     intake = InMemoryIntakeService()
     agent_span = intake.add_agent_trace(eval_session_id="run-1:t-1", evaluation_name="exp-1", session_id="agent-s1")
@@ -1973,7 +1978,9 @@ async def test_only_the_trials_the_agent_traced_skip_their_own_trace(fast_agent_
     assert report.agent_trace_count == 1
 
 
-async def test_an_agent_trace_that_lands_late_is_still_found(fast_agent_trace_polls: None) -> None:
+async def test_an_agent_trace_that_lands_late_is_still_found(
+    fast_agent_trace_polls: None, short_agent_trace_grace: None
+) -> None:
     intake = InMemoryIntakeService()
     intake.add_agent_trace(eval_session_id="run-1:t-1", evaluation_name="exp-1", session_id="agent-s1")
     asyncio.get_running_loop().call_later(
@@ -2011,6 +2018,24 @@ async def test_with_no_agent_trace_the_wait_ends_and_the_eval_publishes_its_own(
     assert report.published_trials[0].source == "fallback"
     assert report.agent_trace_count == 0
     assert "No agent trace" in caplog.text
+
+
+async def test_an_agent_that_tags_no_trace_is_given_up_on_after_the_grace_period(
+    fast_agent_trace_polls: None, short_agent_trace_grace: None
+) -> None:
+    intake = InMemoryIntakeService()
+
+    started = asyncio.get_running_loop().time()
+    report = await publish_to_intake(
+        _result([_trial("t-1"), _trial("t-2")], []),
+        client=intake.client(),
+        experiment_id="exp-1",
+        find_agent_traces=True,
+        agent_trace_wait_sec=5,
+    )
+
+    assert asyncio.get_running_loop().time() - started < 2
+    assert [trial.source for trial in report.published_trials] == ["fallback", "fallback"]
 
 
 async def test_of_several_agent_traces_for_a_trial_the_latest_is_scored() -> None:

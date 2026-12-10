@@ -56,6 +56,10 @@ DEFAULT_MAX_OTLP_REQUEST_BYTES = 4 * 1024 * 1024
 AGENT_TRACE_WAIT_SEC = 30.0
 
 _AGENT_TRACE_POLL_SEC = 2.0
+#: How long to keep looking while no row's agent trace has turned up. Every row has finished by the time
+#: publish runs, so an agent that tags has usually exported the first rows' traces already: finding none
+#: after this long means it does not tag, and waiting out ``AGENT_TRACE_WAIT_SEC`` would gain nothing.
+_AGENT_TRACE_GRACE_SEC = 10.0
 
 
 class PublishError(RuntimeError):
@@ -232,8 +236,8 @@ async def publish_to_intake(
 
     ``find_agent_traces`` says the agent was told each trial's session id and may have tagged its
     own trace with it (``nemo.eval.session_id``). Those trials are looked up first, waiting up to
-    ``agent_trace_wait_sec`` in all, and a trial whose agent trace is found gets its scores on that
-    trace and no trace of its own. The others are published as usual. A trial an earlier publish
+    ``agent_trace_wait_sec`` in all (about 10 s when none turns up), and a trial whose agent trace
+    is found gets its scores on that trace and no trace of its own. The others are published as usual. A trial an earlier publish
     already gave a trace of its own keeps it, so a re-publish never moves its scores.
     """
     if max_otlp_request_bytes <= 0:
@@ -493,8 +497,10 @@ async def _find_agent_traces(
     """Return the agent trace tagged with each eval session id, keyed by that id.
 
     Polls until every id is found or ``wait_sec`` passes, then returns what it found, cutting off
-    lookups still running. An id with several traces, such as an agent retry, gets the latest. A
-    failed lookup counts as not found: those trials fall back to the eval's own trace.
+    lookups still running. While none has been found it stops after ``_AGENT_TRACE_GRACE_SEC``
+    instead: the agent is taken not to tag its traces at all. An id with several traces, such as an
+    agent retry, gets the latest. A failed lookup counts as not found: those trials fall back to the
+    eval's own trace.
     """
     semaphore = asyncio.Semaphore(max_concurrency)
     found: dict[str, Trace] = {}
@@ -518,9 +524,13 @@ async def _find_agent_traces(
                 errors.append(error)
 
     try:
-        async with asyncio.timeout(wait_sec):
+        async with asyncio.timeout(wait_sec) as scope:
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + wait_sec
+            grace_deadline = min(deadline, loop.time() + _AGENT_TRACE_GRACE_SEC)
             while len(found) < len(session_ids):
                 await asyncio.gather(*(lookup(session_id) for session_id in session_ids if session_id not in found))
+                scope.reschedule(deadline if found else grace_deadline)
                 if len(found) < len(session_ids):
                     await asyncio.sleep(_AGENT_TRACE_POLL_SEC)
     except TimeoutError:

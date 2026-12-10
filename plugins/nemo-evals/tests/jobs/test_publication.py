@@ -921,12 +921,15 @@ def test_evaluate_job_forwards_the_otlp_request_budget(
 # --- the agent's own trace ---------------------------------------------------
 
 
+_PLATFORM_AGENT_URL = "http://agent.test/apis/agents/v2/workspaces/default/agents/triage/-/v1/chat/completions"
+
+
 def _agent_row_spec(dataset: list[dict[str, Any]], **intake: Any) -> EvaluateSpec:
     return EvaluateSpec(
         metrics=[_INLINE_METRIC],
         dataset=dataset,
         target=GenericAgent(
-            url="http://agent.test/v1/chat/completions",
+            url=_PLATFORM_AGENT_URL,
             name="triage",
             format=AgentFormat.GENERIC,
             body={"messages": [{"role": "user", "content": "{{question}}"}]},
@@ -1014,6 +1017,31 @@ def test_rows_sent_to_a_model_carry_no_eval_headers(
     assert backend.row_headers is None
     assert "agent_trace_count" not in result["publication"]
     assert intake.agent_trace_lookups == []
+
+
+@pytest.mark.parametrize(
+    "target_update",
+    [{"url": "http://agent.test/v1/chat/completions"}, {"api_key_secret": "agent-key"}],
+    ids=["outside-the-platform", "own-credential"],
+)
+def test_agents_not_called_through_the_platform_route_get_no_eval_headers_and_no_lookup(
+    tmp_path: Path,
+    agent_and_intake: tuple[InMemoryIntakeService, list[httpx.Headers]],
+    target_update: dict[str, Any],
+) -> None:
+    service, headers = agent_and_intake
+    spec = _agent_row_spec([{"question": "2+2?"}])
+    assert spec.target is not None
+    spec.target = spec.target.model_copy(update=target_update)
+
+    result = AsyncEvaluateJob().run(
+        spec.model_dump(), ctx=_job_context(tmp_path, job_id="job-1"), async_client=service.client()
+    )
+
+    assert len(headers) == 1
+    assert EVAL_SESSION_HEADER not in headers[0]
+    assert service.agent_trace_lookups == []
+    assert "agent_trace_count" not in result["publication"]
 
 
 @pytest.mark.parametrize(("job_id", "publish"), [(None, True), ("job-1", False)])

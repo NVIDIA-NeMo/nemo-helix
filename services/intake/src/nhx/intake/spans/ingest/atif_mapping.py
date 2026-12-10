@@ -880,12 +880,24 @@ def _sole_delegate(trajectory: AtifTrajectory) -> AtifTrajectory | None:
     """Return the one embedded subagent a trajectory hands its whole turn to, if it does.
 
     Some harnesses (DeepAgents through Relay) wrap the run in a root that only delegates: it has no
-    user step and a single embedded subagent that holds the request and the answer.
+    user step, says nothing of its own, and every tool call it makes hands off to a single embedded
+    subagent that holds the request and the answer.
     """
     subagents = trajectory.subagent_trajectories or []
     if len(subagents) != 1 or any(step.source == "user" for step in trajectory.steps):
         return None
-    return subagents[0]
+    delegate = subagents[0]
+    for step in trajectory.steps:
+        if not isinstance(step, AtifStepAgent):
+            continue
+        if step.message != "":
+            return None
+        for tool_call in step.tool_calls or []:
+            result = _observation_result_for_tool_call(step, tool_call.tool_call_id)
+            refs = result.subagent_trajectory_ref if result is not None else None
+            if not refs or any(ref.trajectory_id != delegate.trajectory_id for ref in refs):
+                return None
+    return delegate
 
 
 def _trajectory_input(trajectory: AtifTrajectory) -> str | None:

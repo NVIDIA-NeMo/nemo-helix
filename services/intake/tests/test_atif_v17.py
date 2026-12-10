@@ -1721,6 +1721,28 @@ def test_a_root_that_does_not_only_delegate_keeps_its_own_summary(
     assert json.loads(root.output)["tool_calls"][0]["function_name"] == "DeepAgent"
 
 
+@pytest.mark.parametrize("own_work", ["own-message", "another-tool-call", "another-subagent"])
+def test_a_root_that_does_work_of_its_own_is_not_read_as_its_subagents(own_work: str) -> None:
+    data = _delegating_trajectory().model_dump(mode="json", exclude_none=True)
+    root_step = data["steps"][0]
+    if own_work == "own-message":
+        root_step["message"] = "checked the sender first"
+    elif own_work == "another-tool-call":
+        root_step["tool_calls"].append({"tool_call_id": "call-1", "function_name": "lookup_sender", "arguments": {}})
+    else:
+        root_step["tool_calls"].append({"tool_call_id": "subagent:other", "function_name": "Other", "arguments": {}})
+        root_step["observation"]["results"].append(
+            {
+                "source_call_id": "subagent:other",
+                "subagent_trajectory_ref": [{"trajectory_id": "other", "trajectory_path": "other.json"}],
+            }
+        )
+
+    root = _root_span(AtifTrajectory.model_validate(data))
+
+    assert root.input == ""
+
+
 @pytest.mark.parametrize("in_an_evaluation", [True, False])
 def test_the_eval_session_id_in_agent_extra_lands_on_a_tagged_root_span_only(in_an_evaluation: bool) -> None:
     trajectory = _delegating_trajectory()

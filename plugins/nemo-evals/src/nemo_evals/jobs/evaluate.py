@@ -25,6 +25,7 @@ from nemo_evals.filesets import FilesetRef, download_dataset, download_dataset_s
 from nemo_evals.jobs.agent_spec import target_agent_identity
 from nemo_evals.jobs.metric_resolution import (
     caller_model_read_authorizer,
+    calls_platform_agent_route,
     gateway_models_as_job,
     require_resolved_model_refs,
     resolve_metrics_to_inline,
@@ -425,7 +426,10 @@ class _EvaluateJobBase(NemoJob):
         publication = spec.publication.intake if spec.publication is not None else None
         row_headers = (
             EvalRowHeaders(run_id=ctx.job_id, spec=publication, workspace=ctx.workspace)
-            if isinstance(spec.target, AgentBase) and ctx.job_id and publication is not None
+            if isinstance(spec.target, AgentBase)
+            and calls_platform_agent_route(spec.target)
+            and ctx.job_id
+            and publication is not None
             else None
         )
         evaluator = job_evaluator(evaluate_secret_refs(spec), row_headers=row_headers)
