@@ -384,6 +384,30 @@ class TestFabricBuilderValidationHook:
         assert not (tmp_path / "Dockerfile.generated").exists()
         assert not (tmp_path / ".dockerignore").exists()
 
+    def test_scoped_build_inspects_and_builds_the_same_platform(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agent_config_path = _write_package_config(tmp_path / "agent.yaml")
+        pin = MagicMock(return_value="release@sha256:amd")
+        docker_build = MagicMock(return_value="fabric-agent:test")
+        monkeypatch.setattr(metadata, "extract_agent_metadata", lambda *args, **kwargs: _image_metadata())
+        monkeypatch.setattr(builder, "_daemon_platform", lambda: "linux/amd64")
+        monkeypatch.setattr(builder, "pin_base_image", pin)
+        monkeypatch.setattr(builder, "docker_build", docker_build)
+
+        build_fabric_agent_image(
+            agent_config_path,
+            tag="fabric-agent:test",
+            base_image_url="registry.example/base",
+            base_image_tag="release",
+            skip_validation=True,
+            cache_scope="team-a",
+        )
+
+        pin.assert_called_once_with("registry.example/base", "release", ["linux/amd64"])
+        assert docker_build.call_args.kwargs["platforms"] == ["linux/amd64"]
+        assert docker_build.call_args.kwargs["build_args"]["BASE_IMAGE_TAG"] == "release@sha256:amd"
+
     def test_packages_nested_config_and_skill(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         agent_config_path = _write_package_config(tmp_path / "configs" / "agent.yaml", "../skills/review")
         skill = _skill(tmp_path / "skills" / "review")

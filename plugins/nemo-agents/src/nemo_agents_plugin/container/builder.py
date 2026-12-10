@@ -127,8 +127,12 @@ def _onbuild_triggers(ref: str) -> list[str]:
 
 def _daemon_platform() -> str:
     from python_on_whales import docker
+    from python_on_whales.exceptions import DockerException
 
-    info = docker.system.info()
+    try:
+        info = docker.system.info()
+    except DockerException as exc:
+        raise ImageBuildError(f"could not read the Docker daemon platform: {exc}") from exc
     return f"{info.os_type}/{_DAEMON_ARCHITECTURES.get(info.architecture, info.architecture)}"
 
 
@@ -149,15 +153,19 @@ def _platform_digests(index: dict[str, Any], platforms: list[str]) -> list[str]:
     return digests
 
 
-def pin_base_image(url: str, tag: str, platforms: list[str] | None = None) -> str:
-    """Return *tag* pinned to the registry digest of ``url:tag``, rejecting ONBUILD triggers.
+def pin_base_image(url: str, tag: str, platforms: list[str]) -> str:
+    """Return *tag* pinned to the inspected registry digest of ``url:tag``, rejecting ONBUILD triggers.
 
     BuildKit runs a base image's ONBUILD triggers in the child build, and a
     trigger can mount any cache id on the shared daemon. The manifest is read
     from the registry once and its digest is what gets checked and returned, so
     neither a daemon-local tag nor a retagged registry image can stand in for
-    the checked base. Each built platform's image is pulled by digest because
-    registry config views drop ``OnBuild``; only ``docker image inspect`` keeps it.
+    the checked base. Each of *platforms* is pulled by digest because registry
+    config views drop ``OnBuild``; only ``docker image inspect`` keeps it.
+
+    The build must receive the same explicit *platforms*. For one platform the
+    platform-specific digest is returned, so no builder default can select an
+    uninspected image from the index.
     """
     from python_on_whales.exceptions import DockerException
 
@@ -166,13 +174,13 @@ def pin_base_image(url: str, tag: str, platforms: list[str] | None = None) -> st
         raw = _registry_manifest(ref)
         digest = f"sha256:{hashlib.sha256(raw).hexdigest()}"
         manifest = json.loads(raw)
-        images = _platform_digests(manifest, platforms or [_daemon_platform()]) if "manifests" in manifest else [digest]
+        images = _platform_digests(manifest, platforms) if "manifests" in manifest else [digest]
         triggers = [trigger for image in images for trigger in _onbuild_triggers(f"{url}@{image}")]
     except (OSError, SubprocessError, DockerException, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise ImageBuildError(f"could not inspect base image {ref}: {exc}") from exc
     if triggers:
         raise ValueError(f"base image {ref} declares ONBUILD triggers, which builds on a shared daemon don't allow")
-    return f"{tag}@{digest}"
+    return f"{tag}@{images[0] if len(images) == 1 else digest}"
 
 
 def resolve_image_id(tag: str) -> str:
@@ -460,7 +468,9 @@ def build_fabric_agent_image(
 
     *cache_scope* gives the rendered Dockerfile its own uv cache mount and pins a
     base image free of ONBUILD triggers (see :func:`pin_base_image`), so builds
-    sharing a daemon cannot reach each other's cached packages.
+    sharing a daemon cannot reach each other's cached packages. Without
+    *platforms*, the daemon's platform is resolved once and passed explicitly to
+    both the inspection and the build.
     """
     if pyproject is not None and pyproject.exists():
         context_dir = pyproject.resolve().parent
@@ -588,9 +598,10 @@ def build_fabric_agent_image(
         if tag_namespace:
             tag = f"{tag_namespace}/{tag}"
 
-        build_base_tag = (
-            pin_base_image(resolved_base_url, resolved_base_tag, platforms) if cache_scope else resolved_base_tag
-        )
+        build_base_tag = resolved_base_tag
+        if cache_scope:
+            platforms = platforms or [_daemon_platform()]
+            build_base_tag = pin_base_image(resolved_base_url, resolved_base_tag, platforms)
         build_args = {
             "BASE_IMAGE_URL": resolved_base_url,
             "BASE_IMAGE_TAG": build_base_tag,
