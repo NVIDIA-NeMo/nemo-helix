@@ -11,7 +11,7 @@ set -euo pipefail
 #   5. Copyright headers (after generated files are in place)
 #   6. License update (may change after metadata refresh)
 #   7. Config reference docs (independent, but run after structural changes)
-#   8. Auth docs (regenerate permissions reference from static-authz.yaml)
+#   8. Auth references (regenerate the permissions docs and Helm role reference from static-authz.yaml)
 #   9. Verification (optional) — run the same checks as CI (tools/lint/lint-all.sh)
 #      Enable with LINT_FIX_VERIFY=1.
 #
@@ -34,6 +34,7 @@ declare -a steps=(
   "auth-config:uv run python services/core/auth/scripts/auth-tools.py update"
   "generate-config-docs:uv run generate-config-docs"
   "generate-auth-docs:uv run python services/core/auth/scripts/auth-tools.py generate-docs"
+  "generate-helm-roles:uv run python services/core/auth/scripts/auth-tools.py generate-helm-roles"
 )
 
 declare -a failed=()

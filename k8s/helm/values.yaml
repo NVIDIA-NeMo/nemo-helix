@@ -630,7 +630,7 @@ externalClickhouse:
 # Applied after the base platform config is evaluated for templates. Enables adding / overriding YAML-based elements in the evaluated platform config.
 # It is usually recommended to use this config section instead of `baseHelixConfig` unless you need to use templating features.
 # For example, you can set the NIM default StorageClass via models.controller.backends.deployments_plugin.default_storage_class.
-# For full configuration reference, see https://docs.nvidia.com/nemo-helix
+# For full configuration reference, see https://docs.nvidia.com/nemo-helix. See the generated workspace roles at the end of `values.yaml` for role overrides.
 platformConfig: {}
 
 # -- Base platform configuration settings
@@ -1599,3 +1599,128 @@ envoyProxy:
     labels: {}
     # -- Additional annotations to add to the ServiceMonitor
     annotations: {}
+
+# Copy the core role definitions you intend to customize into your own values file.
+# Plugin grants are preserved by default. Set preserve_plugin_grants: false
+# on a role to use its configured direct permissions exactly.
+# Use your deployment's Auth bundle to inspect active grants and overrides.
+# BEGIN GENERATED WORKSPACE ROLES
+# platformConfig:
+#   auth:
+#     roles:
+#       Admin:
+#         permissions:
+#           - iam.create
+#           - iam.read
+#           - iam.delete
+#           - iam.list
+#           - workspaces.update
+#           - workspaces.delete
+#           - workspaces.members.list
+#           - workspaces.members.create
+#           - workspaces.members.update
+#           - workspaces.members.delete
+#           - models.trust-remote-code.set
+#           - models.tool-call-plugin.set
+#         includes:
+#           - Editor
+#         description: Full workspace management capabilities
+#       Editor:
+#         permissions:
+#           - filesets.create
+#           - filesets.delete
+#           - filesets.update
+#           - guardrails.checks.exec
+#           - guardrails.configs.create
+#           - guardrails.configs.delete
+#           - guardrails.configs.update
+#           - inference.deployment-configs.create
+#           - inference.deployment-configs.delete
+#           - inference.deployments.create
+#           - inference.deployments.delete
+#           - inference.deployments.update
+#           - inference.gateway.model.exec
+#           - inference.gateway.openai.exec
+#           - inference.gateway.provider.exec
+#           - inference.providers.create
+#           - inference.providers.delete
+#           - inference.providers.update
+#           - inference.virtual-models.create
+#           - inference.virtual-models.delete
+#           - inference.virtual-models.update
+#           - intake.annotations.create
+#           - intake.annotations.delete
+#           - intake.evaluations.create
+#           - intake.evaluations.delete
+#           - intake.evaluations.update
+#           - intake.evaluator-results.create
+#           - intake.experiments.create
+#           - intake.experiments.delete
+#           - intake.experiments.update
+#           - intake.ingest.create
+#           - jobs.cancel
+#           - jobs.create
+#           - jobs.delete
+#           - jobs.update
+#           - models.adapters.create
+#           - models.adapters.delete
+#           - models.adapters.update
+#           - models.create
+#           - models.delete
+#           - models.prompts.create
+#           - models.prompts.delete
+#           - models.prompts.update
+#           - models.update
+#           - projects.create
+#           - projects.delete
+#           - projects.update
+#           - secrets.create
+#           - secrets.delete
+#           - secrets.update
+#           - workspaces.update
+#         includes:
+#           - Viewer
+#         description: Read and write access to workspace resources
+#       Viewer:
+#         permissions:
+#           - filesets.list
+#           - filesets.read
+#           - guardrails.configs.list
+#           - guardrails.configs.read
+#           - inference.deployment-configs.list
+#           - inference.deployment-configs.read
+#           - inference.deployments.list
+#           - inference.deployments.read
+#           - inference.gateway.model.exec
+#           - inference.gateway.openai.exec
+#           - inference.gateway.provider.exec
+#           - inference.providers.list
+#           - inference.providers.read
+#           - inference.virtual-models.list
+#           - inference.virtual-models.read
+#           - intake.annotations.list
+#           - intake.annotations.read
+#           - intake.evaluations.read
+#           - intake.evaluator-results.list
+#           - intake.evaluator-results.read
+#           - intake.experiments.read
+#           - intake.sessions.read
+#           - intake.spans.list
+#           - intake.spans.read
+#           - intake.trace-metrics.read
+#           - intake.traces.read
+#           - jobs.list
+#           - jobs.read
+#           - models.adapters.list
+#           - models.adapters.read
+#           - models.list
+#           - models.prompts.read
+#           - models.read
+#           - projects.list
+#           - projects.read
+#           - secrets.list
+#           - secrets.read
+#           - workspaces.list
+#           - workspaces.read
+#         description: Read-only access to workspace resources
+# END GENERATED WORKSPACE ROLES

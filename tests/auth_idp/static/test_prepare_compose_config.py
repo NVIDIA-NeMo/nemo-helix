@@ -5,7 +5,7 @@ from pathlib import Path
 
 import yaml
 
-from tests.auth_idp.prepare_compose_config import render_authentik_compose_e2e_config
+from tests.auth_idp.prepare_compose_config import E2E_WORKSPACE_READER_ROLE, render_authentik_compose_e2e_config
 
 
 def test_render_authentik_compose_e2e_config_sets_dynamic_docker_resources(tmp_path: Path) -> None:
@@ -34,6 +34,7 @@ def test_render_authentik_compose_e2e_config_sets_dynamic_docker_resources(tmp_p
     assert config["platform"]["advertised_base_url"] == "https://127.0.0.1:19080"
     assert config["auth"]["oidc"]["public_client"]["token_endpoint"] == ("https://127.0.0.1:19080/application/o/token/")
     assert config["auth"]["oidc"]["public_client"]["server_side_sessions"] is False
+    assert config["auth"]["roles"][E2E_WORKSPACE_READER_ROLE]["permissions"] == ["workspaces.read"]
     assert config["auth"]["oidc"]["server_sessions"] == {"encryption_key_env_var": "NHX_AUTH_SESSION_ENCRYPTION_KEY"}
     assert config["auth"]["oidc"]["confidential_client"]["token_endpoint"] == (
         "http://authentik-server:9000/application/o/token/"

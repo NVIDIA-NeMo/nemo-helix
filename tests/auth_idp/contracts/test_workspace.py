@@ -4,11 +4,13 @@
 import httpx
 import pytest
 from nemo_helix_ext.auth.helpers import select_advertised_client
+from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.client.errors import PermissionDeniedError
 from nemo_helix_plugin.workspaces.client import WorkspacesClient
 from nhx.testing import grant_workspace_role
 
 from tests.auth_idp.common import discover_runtime_nhx_config, jwt_claims, require_capability, runtime_tls_config
+from tests.auth_idp.prepare_compose_config import E2E_WORKSPACE_READER_ROLE
 from tests.auth_idp.runtime_contract import AuthIdpCase, AuthIdpRuntime, TokenSet
 
 pytestmark = [
@@ -132,6 +134,44 @@ def test_provider_interactive_user_is_allowed_by_email_alias_binding(
 
     assert response.status_code == 200, response.text
     assert response.json()["name"] == auth_idp_workspace
+
+
+@pytest.mark.auth_idp_docker
+@pytest.mark.auth_idp_runtime("authentik-compose")
+def test_authentik_interactive_user_can_use_a_configured_workspace_role(
+    auth_idp_case: AuthIdpCase,
+    auth_idp_runtime: AuthIdpRuntime,
+    auth_idp_workspace: str,
+) -> None:
+    if auth_idp_case.id != "authentik-compose":
+        pytest.skip("The custom role fixture is configured in Authentik Compose")
+
+    access_token = _interactive_user_access_token(auth_idp_case, auth_idp_runtime)
+    email = jwt_claims(access_token).get("email")
+    assert email == auth_idp_case.provider.interactive_user_expected_email
+    assert isinstance(email, str)
+
+    with httpx.Client(**runtime_tls_config(auth_idp_runtime)) as http_client:
+        client = NemoClient(
+            base_url=auth_idp_runtime.gateway_base_url,
+            auth=access_token,
+            timeout=REQUEST_TIMEOUT_SECONDS,
+            http_client=http_client,
+        )
+        workspaces = WorkspacesClient.from_client(client)
+        with pytest.raises(PermissionDeniedError):
+            workspaces.get_workspace(name=auth_idp_workspace).data()
+
+        member = grant_workspace_role(
+            auth_idp_runtime.e2e_setup_client(),
+            workspace=auth_idp_workspace,
+            principal=email,
+            roles=[E2E_WORKSPACE_READER_ROLE],
+        )
+        assert member.roles == [E2E_WORKSPACE_READER_ROLE]
+        assert workspaces.get_workspace(name=auth_idp_workspace).data().name == auth_idp_workspace
+        with pytest.raises(PermissionDeniedError):
+            workspaces.list_workspace_members(workspace=auth_idp_workspace).data()
 
 
 def test_provider_workload_identity_returns_to_denied_after_revoke(
