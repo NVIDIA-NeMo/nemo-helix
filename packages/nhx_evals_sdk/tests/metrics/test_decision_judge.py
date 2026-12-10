@@ -1242,7 +1242,6 @@ class TestDecisionJudgeCascadeResolution:
         # reads the row and never `sample.output_text`.
         restored = TypeAdapter(MetricsUnion).validate_python(saved)
         assert isinstance(restored, DecisionJudgeMetric) and restored.fallback is not None
-        restored.fallback.job_type = SupportedJobTypes.OFFLINE
         restored.apply_evaluation_job_params(RunConfig())
         assert restored.fallback.prompt_template == default_judge_prompt_template_chat(SupportedJobTypes.OFFLINE)
 
