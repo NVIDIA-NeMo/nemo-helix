@@ -168,7 +168,7 @@ export const InferenceProvidersDataView: FC<InferenceProvidersDataViewProps> = (
           cell({ row }) {
             const url = row.original.host_url;
             return (
-              <Text className="truncate max-w-[280px]" title={url}>
+              <Text className="truncate max-w-[280px]" title={url ?? undefined}>
                 {url || '-'}
               </Text>
             );

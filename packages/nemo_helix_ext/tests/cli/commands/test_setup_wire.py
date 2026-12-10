@@ -207,9 +207,11 @@ class TestAutoSetupWire:
         assert body_of(recorder.requests[1]) == {"value": "sk-ant"}
         # The legacy required_extra_headers auth path is explicitly cleared as JSON null.
         assert body_of(recorder.requests[3]) == {
-            "host_url": "https://api.anthropic.com",
-            "api_key_secret_name": "anthropic-api-key",
-            "auth_header_format": "X-Api-Key: <auth_secret>",
+            "backend_config": {
+                "host_url": "https://api.anthropic.com",
+                "api_key_secret_name": "anthropic-api-key",
+                "auth_header_format": "X-Api-Key: <auth_secret>",
+            },
             "required_extra_headers": None,
             "default_extra_headers": {"anthropic-version": "2023-06-01"},
         }
