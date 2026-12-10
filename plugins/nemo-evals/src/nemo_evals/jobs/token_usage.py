@@ -110,50 +110,12 @@ def _add_request_logs(accumulator: _UsageAccumulator, request_logs: Sequence[Map
 def report_row_evaluation_usage(
     result: EvaluationResult | BenchmarkEvaluationResult,
     reporter: JobUsageReporter,
-    *,
-    setup_requests: Sequence[Mapping[str, object]] = (),
 ) -> None:
-    """Report all target and metric calls captured in row-evaluation results.
-
-    ``setup_requests`` are calls metrics made to set themselves up while scoring, which no row holds.
-    """
+    """Report all target and metric calls captured in row-evaluation results."""
     accumulator = _UsageAccumulator()
     for row in result.row_scores:
         _add_request_logs(accumulator, row.requests)
-    _add_request_logs(accumulator, setup_requests)
     accumulator.report(reporter)
-
-
-@contextmanager
-def capture_row_evaluation_requests(reporter: JobUsageReporter) -> Generator[list[dict[str, Any]], None, None]:
-    """Capture the calls of a row evaluation that its result does not hold, and report an aborted run.
-
-    Yields the setup calls metrics make while scoring, such as structured-output probes, which no
-    row's log holds; pass them to ``report_row_evaluation_usage`` with the result. If the run raises
-    instead, there are no rows to report from, so the calls that completed before it raised are
-    reported here: every row log the run started, plus the setup calls.
-    """
-    from nhx_evals_sdk.inference import row_request_logs_var, setup_requests_log_var
-
-    setup_requests: list[dict[str, Any]] = []
-    row_logs: list[list[dict[str, Any]]] = []
-    setup_token = setup_requests_log_var.set(setup_requests)
-    rows_token = row_request_logs_var.set(row_logs)
-    try:
-        yield setup_requests
-    except BaseException:
-        try:
-            accumulator = _UsageAccumulator()
-            for row_log in row_logs:
-                _add_request_logs(accumulator, row_log)
-            _add_request_logs(accumulator, setup_requests)
-            accumulator.report(reporter)
-        except Exception:
-            logger.warning("Failed to report token usage of an aborted row evaluation", exc_info=True)
-        raise
-    finally:
-        row_request_logs_var.reset(rows_token)
-        setup_requests_log_var.reset(setup_token)
 
 
 class _ResultCapture(Generic[T]):
@@ -238,16 +200,13 @@ def capture_agent_evaluation_usage(
 @contextmanager
 def capture_evaluator_request_logs() -> Generator[list[dict[str, Any]], None, None]:
     """Capture evaluator inference calls that are not persisted on agent scores."""
-    from nhx_evals_sdk.inference import requests_log_var, setup_requests_log_var
+    from nhx_evals_sdk.inference import requests_log_var
 
     request_logs: list[dict[str, Any]] = []
     token = requests_log_var.set(request_logs)
-    # Agent scores keep no per-row log, so setup calls are counted in the same job-wide list.
-    setup_token = setup_requests_log_var.set(request_logs)
     try:
         yield request_logs
     finally:
-        setup_requests_log_var.reset(setup_token)
         requests_log_var.reset(token)
 
 

@@ -48,7 +48,7 @@ from nhx_evals_sdk.inference import (
     PreprocessRequest,
     make_inference_request,
     new_inference_client,
-    start_row_requests_log,
+    requests_log_var,
 )
 from nhx_evals_sdk.metrics.aggregation import (
     add_corpus_scores,
@@ -328,7 +328,8 @@ async def _run_producer_workers(
                 return
 
             item = items[idx]
-            requests_log = start_row_requests_log()
+            requests_log: list[dict] = []
+            requests_log_var.set(requests_log)
             try:
                 with measure_target_runtime() as target_runtime:
                     if isinstance(target, Retrieval):
@@ -429,7 +430,8 @@ async def _metric_worker(
             raise ValueError(f"Expected _SampleEvent, got: {type(queued_event).__name__}")
 
         event = queued_event
-        requests_log = start_row_requests_log()
+        requests_log: list[dict] = []
+        requests_log_var.set(requests_log)
         try:
             metric_result = _normalize_metric_result(
                 await pipeline.metric.compute_scores(

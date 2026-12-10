@@ -1,10 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-import json
-import logging
 import math
-import traceback
 from typing import Any
 
 import httpx
@@ -13,9 +10,7 @@ import respx
 from jinja2 import UndefinedError
 from metrics.helpers import compute_scores, output_names
 from nhx_evals_sdk.execution.evaluator import Evaluator
-from nhx_evals_sdk.execution.scoring import score_row
-from nhx_evals_sdk.inference import StreamingNotSupportedError, requests_log_var, setup_requests_log_var
-from nhx_evals_sdk.metrics import remote
+from nhx_evals_sdk.inference import StreamingNotSupportedError
 from nhx_evals_sdk.metrics.aggregation import rubric_definitions_from_metric
 from nhx_evals_sdk.metrics.decision_judge import DecisionJudgeMetric
 from nhx_evals_sdk.metrics.llm_judge import LLMJudgeMetric
@@ -381,52 +376,6 @@ class TestDecisionJudgeRequest:
 
         assert decision_fn.await_args.kwargs["extra_headers"] == {"X-Request-ID": "run-42"}
 
-    @respx.mock
-    async def test_signed_url_query_stays_out_of_the_retry_key(self, mocker: MockerFixture):
-        route = respx.post("https://decide.example.test/v1/systemone").mock(
-            return_value=httpx.Response(200, json=_response())
-        )
-        identity = mocker.spy(remote, "endpoint_identity")
-        model = Model(url="https://decide.example.test/v1?sig=secret-token", name="decision-model")
-
-        await compute_scores(_metric(_grounded(), model=model), ITEM, SAMPLE)
-
-        assert identity.call_args.args[0] == "https://decide.example.test/v1/systemone"
-        assert route.calls.last.request.url.params["sig"] == "secret-token"
-
-    @respx.mock
-    async def test_signed_url_query_stays_out_of_the_debug_log(self, caplog: pytest.LogCaptureFixture):
-        respx.post("https://decide.example.test/v1/systemone").mock(return_value=httpx.Response(200, json=_response()))
-        model = Model(url="https://decide.example.test/v1?sig=secret-token", name="decision-model")
-
-        with caplog.at_level(logging.DEBUG, logger=remote.__name__):
-            await compute_scores(_metric(_grounded(), model=model), ITEM, SAMPLE)
-
-        assert "https://decide.example.test/v1/systemone" in caplog.text
-        assert "secret-token" not in caplog.text
-
-    @pytest.mark.parametrize(
-        ("overrides", "item"),
-        [
-            pytest.param({}, {}, id="missing-field"),
-            pytest.param({"state_template": "{{item.count}}"}, {"count": 3}, id="state-of-the-wrong-type"),
-        ],
-    )
-    async def test_template_errors_name_the_metric_without_its_model_url(
-        self, overrides: dict[str, Any], item: dict[str, Any], mocker: MockerFixture
-    ):
-        model = Model(url="https://decide.example.test/v1?sig=secret-token", name="decision-model")
-        metric = _metric(_grounded(), model=model, **overrides)
-        metric.set_decision_fn(mocker.AsyncMock(return_value=_response()))
-
-        # A run that continues after scoring failures saves this text on the row.
-        with pytest.raises(ValueError, match="state_template") as raised:
-            await compute_scores(metric, item, SAMPLE)
-
-        assert "DecisionJudgeMetric(questions=['grounded'])" in str(raised.value)
-        assert "decide.example.test" not in str(raised.value)
-        assert "secret-token" not in str(raised.value)
-
     async def test_missing_template_field_raises(self, mocker: MockerFixture):
         metric = _metric()
         metric.set_decision_fn(mocker.AsyncMock(return_value=_response()))
@@ -659,150 +608,6 @@ class TestDecisionJudgeScores:
         assert math.isnan(_values(result)["quality"])
         assert len(result.diagnostics) == 1
         assert result.diagnostics[0].details == {"reason": "request_failed", "error": "RuntimeError: endpoint down"}
-
-    async def test_ignored_failure_is_saved_without_the_url_query(self, mocker: MockerFixture):
-        metric = _metric(_grounded(), ignore_request_failure=True)
-        error = RuntimeError("401 for url 'https://decide.example.test/v1/systemone?sig=secret-token'")
-        metric.set_decision_fn(mocker.AsyncMock(side_effect=error))
-        row_log: list[dict[str, Any]] = []
-        token = requests_log_var.set(row_log)
-        try:
-            result = await compute_scores(metric, ITEM, SAMPLE)
-        finally:
-            requests_log_var.reset(token)
-
-        details = result.diagnostics[0].details
-        assert details is not None
-        assert "secret-token" not in details["error"]
-        assert "?<redacted>" in details["error"]
-        assert len(row_log) == 1
-        assert row_log[0]["response"] is None
-        assert "secret-token" not in row_log[0]["error"]
-        assert row_log[0]["request"]["questions"]["grounded"]["type"] == "noul"
-
-    async def test_strict_failure_is_raised_without_the_url_query(self, mocker: MockerFixture):
-        metric = _metric(_grounded())
-        error = RuntimeError("401 for url 'https://decide.example.test/v1/systemone?sig=secret-token'")
-        metric.set_decision_fn(mocker.AsyncMock(side_effect=error))
-
-        with pytest.raises(RuntimeError) as raised:
-            await compute_scores(metric, ITEM, SAMPLE)
-
-        assert "secret-token" not in str(raised.value)
-        assert "?<redacted>" in str(raised.value)
-        # A chained original would put the URL back into any traceback that is logged.
-        assert raised.value.__cause__ is None
-        assert raised.value.__suppress_context__
-
-    @respx.mock
-    async def test_http_failure_keeps_the_url_query_out_of_the_log_and_the_row_error(
-        self, caplog: pytest.LogCaptureFixture
-    ):
-        respx.post("https://decide.example.test/v1/systemone").mock(return_value=httpx.Response(401))
-        model = Model(url="https://decide.example.test/v1?sig=secret-token", name="decision-model")
-        metric = _metric(_grounded(), model=model, max_retries=0)
-
-        # Another test may have raised the HTTPX logger's own level, so it is set here too.
-        with (
-            caplog.at_level(logging.DEBUG),
-            caplog.at_level(logging.DEBUG, logger="httpx"),
-            pytest.raises(RuntimeError) as raised,
-        ):
-            await compute_scores(metric, ITEM, SAMPLE)
-
-        # A run that continues after metric errors saves `str(error)` on the row, and one that stops
-        # logs the traceback, so neither the text nor the chain may carry the query string.
-        # The captured text holds every logger at DEBUG, HTTPX's own request line included.
-        assert "Remote metric request failed" in caplog.text
-        assert "HTTP Request: POST https://decide.example.test/v1/systemone?<redacted>" in caplog.text
-        assert "secret-token" not in caplog.text
-        assert "secret-token" not in "".join(traceback.format_exception(raised.value))
-        assert "401" in str(raised.value)
-        assert "?<redacted>" in str(raised.value)
-
-    @respx.mock
-    @pytest.mark.parametrize("status", [429, 503])
-    async def test_exhausted_retries_keep_the_url_query_out_of_the_log_and_the_error(
-        self, status: int, caplog: pytest.LogCaptureFixture
-    ):
-        route = respx.post("https://decide.example.test/v1/systemone").mock(return_value=httpx.Response(status))
-        model = Model(url="https://decide.example.test/v1?sig=secret-token", name="decision-model")
-        metric = _metric(_grounded(), model=model, max_retries=1)
-
-        # Another test may have raised the HTTPX logger's own level, so it is set here too.
-        with (
-            caplog.at_level(logging.DEBUG),
-            caplog.at_level(logging.DEBUG, logger="httpx"),
-            pytest.raises(RuntimeError) as raised,
-        ):
-            await compute_scores(metric, ITEM, SAMPLE)
-
-        # The error raised once retries run out has a generic message of its own; the HTTP error
-        # that names the URL is its cause, and a traceback prints causes too.
-        assert route.call_count == 2
-        assert "Remote metric request failed" in caplog.text
-        assert "secret-token" not in caplog.text
-        assert "secret-token" not in "".join(traceback.format_exception(raised.value))
-        assert str(status) in str(raised.value)
-        assert "?<redacted>" in str(raised.value)
-
-    @respx.mock
-    @pytest.mark.parametrize("ignore_request_failure", [True, False], ids=["ignored", "strict"])
-    async def test_a_failed_request_keeps_the_url_query_out_of_the_serialized_row(self, ignore_request_failure: bool):
-        # An apostrophe is valid in a query, and the provider echoes the URL it was called with.
-        signed_url = "https://decide.example.test/v1/systemone?name=o'brien&sig=secret-token"
-        respx.post("https://decide.example.test/v1/systemone").mock(
-            return_value=httpx.Response(401, json={"detail": f"bad signature for {signed_url}"})
-        )
-        model = Model(url="https://decide.example.test/v1?name=o'brien&sig=secret-token", name="decision-model")
-        metric = _metric(_grounded(), model=model, max_retries=0, ignore_request_failure=ignore_request_failure)
-
-        # A run that continues after scoring failures: a strict metric's error is saved in
-        # `metric_errors`, an ignored one in the diagnostics, and both in the row's request log.
-        _, _, row = await score_row(
-            metric, ITEM, SAMPLE, index=0, metric_key="decision-judge", fail_fast=False, generation_requests=[]
-        )
-
-        saved = row.model_dump_json()
-        assert "secret-token" not in saved
-        assert "o'brien" not in saved
-        assert "https://decide.example.test/v1/systemone?<redacted>" in saved
-        assert "401" in saved
-        assert (row.metric_errors is not None) is not ignore_request_failure
-        assert len(row.requests) == 1
-
-    @pytest.mark.parametrize("ignore_request_failure", [True, False], ids=["ignored", "strict"])
-    async def test_an_error_body_returned_with_a_200_is_not_saved_on_the_row(
-        self, ignore_request_failure: bool, mocker: MockerFixture
-    ):
-        signed_url = "https://decide.example.test/v1/systemone?name=o'brien&sig=secret-token"
-        model = Model(url="https://decide.example.test/v1?name=o'brien&sig=secret-token", name="decision-model")
-        metric = _metric(_grounded(), model=model, ignore_request_failure=ignore_request_failure)
-        # The provider answers 200 with an error body that echoes the URL it was called with.
-        metric.set_decision_fn(mocker.AsyncMock(return_value={"error": f"bad signature for {signed_url}"}))
-
-        _, _, row = await score_row(
-            metric, ITEM, SAMPLE, index=0, metric_key="decision-judge", fail_fast=False, generation_requests=[]
-        )
-
-        saved = row.model_dump_json()
-        assert "secret-token" not in saved
-        assert "o'brien" not in saved
-        # Saved as a failed call: the request that was made, why it failed, and no response body.
-        assert len(row.requests) == 1
-        assert row.requests[0]["response"] is None
-        assert "error" in row.requests[0]
-        assert row.requests[0]["request"]["questions"]["grounded"]["type"] == "noul"
-
-    async def test_a_question_mark_outside_a_url_is_kept_in_the_saved_error(self, mocker: MockerFixture):
-        metric = _metric(_grounded(), ignore_request_failure=True)
-        metric.set_decision_fn(mocker.AsyncMock(side_effect=RuntimeError("unexpected answer: is this grounded? no")))
-
-        result = await compute_scores(metric, ITEM, SAMPLE)
-
-        details = result.diagnostics[0].details
-        assert details is not None
-        assert details["error"] == "RuntimeError: unexpected answer: is this grounded? no"
 
     async def test_ignored_invalid_answer_is_saved_with_its_cause(self, mocker: MockerFixture):
         metric = _metric(_grounded(), ignore_request_failure=True)
@@ -1273,129 +1078,6 @@ class TestDecisionJudgeCascade:
         with pytest.raises(ResilienceCancelledError):
             await compute_scores(metric, CASCADE_ITEM, SAMPLE)
 
-    async def test_fallback_probes_stay_out_of_the_escalated_rows_request_log(self, mocker: MockerFixture):
-        metric, _, _ = _cascade(mocker)
-        assert metric.fallback is not None
-        judge_calls: list[dict[str, Any]] = []
-
-        async def judge(model: Any, request: dict[str, Any], *args: Any, **kwargs: Any) -> dict[str, Any]:
-            judge_calls.append(request)
-            requests_log_var.get().append({"request": request})
-            return {"choices": [{"message": {"content": '{"safety": "unsafe", "quality": 2, "grounded": 1}'}}]}
-
-        metric.fallback.set_inference_fn(judge)
-        row_log: list[dict[str, Any]] = []
-        token = requests_log_var.set(row_log)
-        try:
-            await compute_scores(metric, CASCADE_ITEM, SAMPLE)
-        finally:
-            requests_log_var.reset(token)
-
-        # The judge was called for its probes and once to score; only the scoring call and the
-        # decision request belong to the row.
-        assert len(judge_calls) > 1
-        assert len(row_log) == 2
-        assert "questions" in row_log[0]["request"]
-        assert row_log[1]["request"] is judge_calls[-1]
-
-    async def test_fallback_probes_go_to_the_setup_log_so_a_job_can_count_them(self, mocker: MockerFixture):
-        metric, _, _ = _cascade(mocker)
-        assert metric.fallback is not None
-        judge_calls: list[dict[str, Any]] = []
-
-        async def judge(model: Any, request: dict[str, Any], *args: Any, **kwargs: Any) -> dict[str, Any]:
-            judge_calls.append(request)
-            requests_log_var.get().append({"request": request})
-            return {"choices": [{"message": {"content": '{"safety": "unsafe", "quality": 2, "grounded": 1}'}}]}
-
-        metric.fallback.set_inference_fn(judge)
-        row_log: list[dict[str, Any]] = []
-        setup_log: list[dict[str, Any]] = []
-        token = requests_log_var.set(row_log)
-        setup_token = setup_requests_log_var.set(setup_log)
-        try:
-            await compute_scores(metric, CASCADE_ITEM, SAMPLE)
-        finally:
-            setup_requests_log_var.reset(setup_token)
-            requests_log_var.reset(token)
-
-        # Every judge call is in exactly one log: the probes in the setup log, the scoring call in the row's.
-        assert len(setup_log) == len(judge_calls) - 1 > 0
-        assert [entry["request"] for entry in setup_log] == judge_calls[:-1]
-        assert len(row_log) == 2
-
-
-def test_probes_run_before_scoring_by_another_judge_are_counted_once_with_the_cascades_calls(
-    mocker: MockerFixture,
-) -> None:
-    """A top-level judge that shares the fallback's model probes it before any row is scored.
-
-    The fallback then reuses the cached result, so the probes are in no row's log. They must land
-    in the setup log, or a job that sums row logs and the setup log misses them.
-    """
-    judge_calls: list[dict[str, Any]] = []
-
-    async def judge(model: Any, request: dict[str, Any], *args: Any, **kwargs: Any) -> dict[str, Any]:
-        judge_calls.append(request)
-        requests_log_var.get([]).append({"request": request})
-        return {"choices": [{"message": {"content": '{"safety": "unsafe", "quality": 2, "grounded": 1}'}}]}
-
-    # An offline run has no generated sample, so both judges read the row only.
-    prompt = "Judge {{item.prompt}} against {{item.reference}}"
-    top_level = _fallback(prompt_template=prompt)
-    top_level.set_inference_fn(judge)
-    cascade, _, _ = _cascade(mocker, fallback=_fallback(prompt_template=prompt), state_template="{{item.prompt}}")
-    assert cascade.fallback is not None
-    cascade.fallback.set_inference_fn(judge)
-
-    setup_log: list[dict[str, Any]] = []
-    setup_token = setup_requests_log_var.set(setup_log)
-    try:
-        result = Evaluator().run_sync(metrics=[top_level, cascade], dataset=[CASCADE_ITEM])
-    finally:
-        setup_requests_log_var.reset(setup_token)
-
-    row_requests = [entry["request"] for row in result.row_scores for entry in row.requests]
-    setup_requests = [entry["request"] for entry in setup_log]
-    judge_requests_in_rows = [request for request in row_requests if any(request is call for call in judge_calls)]
-    # One scoring call per judge is in the rows; every other judge call was a probe.
-    assert len(judge_requests_in_rows) == 2
-    assert len(setup_requests) == len(judge_calls) - 2 > 0
-    assert all(any(request is call for call in judge_calls) for request in setup_requests)
-
-
-@respx.mock
-@pytest.mark.parametrize("ignore_request_failure", [True, False], ids=["ignored", "strict"])
-async def test_a_failed_fallback_request_keeps_its_url_query_out_of_the_serialized_row(
-    ignore_request_failure: bool, mocker: MockerFixture
-) -> None:
-    # An apostrophe is valid in a query, and the provider echoes the URL it was called with.
-    query = "name=o'brien&sig=secret-token"
-    # The probes go to the chat route; with none honoured, a string prompt is scored on the completions route.
-    respx.post(url__startswith="https://judge.example.test/v1/").mock(
-        return_value=httpx.Response(
-            401,
-            json={"error": {"message": f"bad signature for https://judge.example.test/v1/chat/completions?{query}"}},
-        )
-    )
-    fallback = _fallback(model=Model(url=f"https://judge.example.test/v1?{query}", name="judge-model"))
-    metric = _metric(fallback=fallback, confidence_threshold=0.99, ignore_request_failure=ignore_request_failure)
-    metric.set_decision_fn(mocker.AsyncMock(return_value=_response()))
-
-    # A run that continues after scoring failures: a strict failure is saved in `metric_errors`,
-    # an ignored one in the diagnostics, and the failed fallback call in the row's request log.
-    _, _, row = await score_row(
-        metric, CASCADE_ITEM, SAMPLE, index=0, metric_key="decision-judge", fail_fast=False, generation_requests=[]
-    )
-
-    saved = row.model_dump_json()
-    assert "secret-token" not in saved
-    assert "o'brien" not in saved
-    assert "401" in saved
-    assert (row.metric_errors is not None) is not ignore_request_failure
-    # The decision request and the fallback's failed scoring call.
-    assert [entry.get("response") is None for entry in row.requests] == [False, True]
-
 
 class TestDecisionJudgeCascadeResolution:
     async def test_resolve_secrets_covers_both_judges(self, mocker: MockerFixture):
@@ -1419,71 +1101,6 @@ class TestDecisionJudgeCascadeResolution:
 
         assert decision_fn.await_args.kwargs["api_key"] == "decision-secret"
         assert metric.fallback.client.api_key == "judge-secret"
-
-    async def test_a_resolved_key_does_not_follow_the_decision_judge_to_another_model(self, mocker: MockerFixture):
-        metric = _metric(_grounded(), model=_model(api_key_secret="decision-key"))
-        resolver = mocker.Mock()
-        resolver.resolve_secret = mocker.AsyncMock(return_value="decision-secret")
-        decision_fn = mocker.AsyncMock(return_value=_response())
-        metric.set_decision_fn(decision_fn)
-        await metric.resolve_secrets(resolver)
-
-        # Replaced with an endpoint that takes no key.
-        metric.model = Model(url="https://local.example.test/v1", name="local-decision-model")
-        await compute_scores(metric, ITEM, SAMPLE)
-
-        assert decision_fn.await_args.kwargs["url"] == "https://local.example.test/v1/systemone"
-        assert decision_fn.await_args.kwargs["api_key"] is None
-
-    async def test_a_resolved_key_stays_with_the_model_it_was_resolved_for(self, mocker: MockerFixture):
-        metric = _metric(_grounded(), model=_model(api_key_secret="decision-key"))
-        resolver = mocker.Mock()
-        resolver.resolve_secret = mocker.AsyncMock(return_value="decision-secret")
-        decision_fn = mocker.AsyncMock(return_value=_response())
-        metric.set_decision_fn(decision_fn)
-        await metric.resolve_secrets(resolver)
-
-        # An equal model is the same endpoint and the same secret.
-        metric.model = _model(api_key_secret="decision-key")
-        await compute_scores(metric, ITEM, SAMPLE)
-
-        assert decision_fn.await_args.kwargs["api_key"] == "decision-secret"
-
-    @pytest.mark.parametrize("replace", ["copy-with-another-model", "assign-another-model"])
-    async def test_a_fallback_moved_to_another_model_drops_its_key_and_probes_again(
-        self, replace: str, mocker: MockerFixture
-    ):
-        probed: list[str] = []
-
-        async def judge(model: Model, request: dict[str, Any], *args: Any, **kwargs: Any) -> dict[str, Any]:
-            if "__nhx_probe_score" in json.dumps(request):
-                probed.append(model.url)
-                return {"choices": [{"message": {"content": '{"__nhx_probe_score": 1}'}}]}
-            return {"choices": [{"message": {"content": '{"safety": "unsafe", "quality": 2, "grounded": 1}'}}]}
-
-        fallback = _fallback(model=_judge_model(api_key_secret="judge-key"))
-        fallback.set_inference_fn(judge)
-        resolver = mocker.Mock()
-        resolver.resolve_secret = mocker.AsyncMock(return_value="judge-secret")
-        await fallback.resolve_secrets(resolver)
-        await fallback.preflight()
-        assert probed == ["https://judge.example.test/v1"]
-        assert fallback.client.api_key == "judge-secret"
-
-        # Moved to an endpoint with no key, which may not support what the first one did.
-        replacement = Model(url="https://other-judge.example.test/v1", name="other-judge-model")
-        if replace == "copy-with-another-model":
-            moved = fallback.model_copy(update={"model": replacement})
-        else:
-            moved = fallback
-            moved.model = replacement
-        metric = _metric(fallback=moved, confidence_threshold=0.99)
-        metric.set_decision_fn(mocker.AsyncMock(return_value=_response()))
-        await compute_scores(metric, CASCADE_ITEM, SAMPLE)
-
-        assert probed == ["https://judge.example.test/v1", "https://other-judge.example.test/v1"]
-        assert moved.client.api_key != "judge-secret"
-        assert str(moved.client.base_url) == "https://other-judge.example.test/v1/"
 
     async def test_missing_fallback_secret_raises(self, mocker: MockerFixture):
         metric = _metric(fallback=_fallback(model=_judge_model(api_key_secret="judge-key")), confidence_threshold=0.7)
