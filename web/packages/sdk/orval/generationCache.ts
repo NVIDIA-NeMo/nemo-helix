@@ -38,6 +38,36 @@ const isFresh = (generatedDir: string, servicePath: string, hash: string): boole
   return outputs.length > 0 && fs.existsSync(fetcherFile(generatedDir, servicePath));
 };
 
+const listFiles = (dir: string): string[] =>
+  fs.existsSync(dir)
+    ? fs
+        .readdirSync(dir, { withFileTypes: true })
+        .flatMap((entry) =>
+          entry.isDirectory() ? listFiles(path.join(dir, entry.name)) : [path.join(dir, entry.name)]
+        )
+    : [];
+
+/**
+ * Every file whose content can change the generated output of any service, given the SDK package
+ * directory. It mirrors the CI cache key, so a tree restored from an older key is never reused
+ * when that key would have changed for anything but a spec.
+ */
+export const listGeneratorSources = (sdkDir: string): string[] => {
+  const webDir = path.resolve(sdkDir, '..', '..');
+  const fixed = [
+    path.join(webDir, '..', '.nvmrc'),
+    path.join(webDir, 'pnpm-lock.yaml'),
+    path.join(webDir, '.prettierrc.js'),
+    path.join(sdkDir, 'orval.config.ts'),
+    path.join(sdkDir, 'generateAll.ts'),
+    path.join(sdkDir, 'package.json'),
+    path.join(sdkDir, 'src', 'capabilities', 'types.ts'),
+    path.join(sdkDir, 'src', 'utils', 'streamFetch.ts'),
+  ];
+  const orval = listFiles(path.join(sdkDir, 'orval')).filter((file) => !file.endsWith('.test.ts'));
+  return [...fixed.filter((file) => fs.existsSync(file)), ...orval].sort();
+};
+
 /** Decide which services to regenerate, given each configured service path's expected hash. */
 export const planGeneration = (
   generatedDir: string,

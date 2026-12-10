@@ -1730,8 +1730,8 @@ jobs:
           persist-credentials: false
       - name: Set up web dependencies
         uses: ./.github/actions/setup-web
-      # Covers @nemo/sdk too. Its generated tree is built fresh, or restored only when
-      # generated/.input-hash matches the current specs and generator.
+      # Covers @nemo/sdk too. Each service in its generated tree is either regenerated or
+      # restored with a per-service input hash that matches the current spec and generator.
       - name: Typecheck web packages
         run: pnpm run --recursive --parallel --if-present typecheck
 
