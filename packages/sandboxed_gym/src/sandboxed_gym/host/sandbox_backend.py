@@ -132,8 +132,8 @@ class SandboxBackendGymHostProvider:
         backend_options: Options for that backend. They shape sandboxes only: a backend reads its endpoint and
             credentials from operator config, never from options.
         root_dir: The local directory the job's storage is under. A mount's ``pvc_claim`` and ``sub_path``
-            become ``<root_dir>/<pvc_claim>/<sub_path>``, as in the Docker provider. Required when the host has
-            an environment or dataset to copy in.
+            become ``<root_dir>/<pvc_claim>/<sub_path>``, as in the Docker provider. Unset when the job staged
+            nothing, and then nothing is copied in.
         state_dir: Where the provider keeps its files in the sandbox: the mailbox's helper program, its
             request and response files, and the host's log. Must be writable.
         platform_egress: Use the platform's network rules for the host instead of its egress allowlist.
@@ -298,7 +298,12 @@ class SandboxBackendGymHostProvider:
         come from the same release, whatever version the host image has.
         """
         await backend.write_file(ref, self._guest_path, GUEST_SOURCE.read_bytes())
-        await self._copy_in(backend, ref, spec.environment_mount)
+
+        # Without root_dir the job staged no environment, so there's nothing to copy. The host then runs the
+        # environment its image bundles, and a job that needed a staged package fails at startup naming the missing
+        # manifest. A dataset has no such fallback, so _copy_in refuses one without root_dir.
+        if self._root is not None:
+            await self._copy_in(backend, ref, spec.environment_mount)
         if spec.dataset_mount is not None:
             await self._copy_in(backend, ref, spec.dataset_mount)
 

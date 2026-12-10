@@ -200,6 +200,35 @@ async def test_a_host_that_exits_fails_readiness_with_its_output(
             await provider.wait_ready(handle, timeout_s=60)
 
 
+async def test_a_job_that_staged_nothing_starts_without_job_storage(
+    tmp_path: Path, backend: RecordingBackend, state_dir: Path
+) -> None:
+    """With no root_dir there is nothing to copy in, and the host runs the environment its image bundles."""
+    provider = SandboxBackendGymHostProvider(
+        backend="local-test", state_dir=str(state_dir), python=sys.executable, mailbox_wait_s=2.0
+    )
+    async with _running_host(provider, _spec(tmp_path)) as handle:
+        await provider.wait_ready(handle, timeout_s=60)
+
+    assert not (tmp_path / "in-sandbox" / "environment" / "nemo-environment.yaml").exists()
+
+
+async def test_a_dataset_without_job_storage_is_refused_and_leaves_no_sandbox(
+    tmp_path: Path, backend: RecordingBackend, state_dir: Path
+) -> None:
+    """Unlike the environment, a dataset has no image fallback: the host would be told of one that never arrived."""
+    provider = SandboxBackendGymHostProvider(
+        backend="local-test", state_dir=str(state_dir), python=sys.executable, mailbox_wait_s=2.0
+    )
+    dataset = GymHostVolumeMount(
+        pvc_claim="claim", sub_path="jobs/data", mount_path=str(tmp_path / "in-sandbox" / "dataset"), read_only=True
+    )
+
+    with pytest.raises(ValueError, match="needs root_dir"):
+        await provider.create_host(_spec(tmp_path, dataset_mount=dataset))
+    assert await backend.list_sandboxes({JOB_ID_METADATA_KEY: "job-1"}) == []
+
+
 async def test_sweeps_a_jobs_sandboxes_from_another_provider(
     tmp_path: Path, backend: RecordingBackend, state_dir: Path
 ) -> None:
