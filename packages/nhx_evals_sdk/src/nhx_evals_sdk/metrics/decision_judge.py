@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
+from httpx import HTTPStatusError
 from nhx_evals_sdk.inference import REQUEST_ERROR_KEY, requests_log_var
 from nhx_evals_sdk.metrics.protocol import (
     MetricDiagnostic,
@@ -23,7 +24,6 @@ from nhx_evals_sdk.metrics.resolution import collect_model_refs, resolve_model_r
 from nhx_evals_sdk.metrics.template_rendering import (
     build_template_context,
     render_template_or_raise,
-    template_metric_repr,
 )
 from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
 from nhx_evals_sdk.resolver_protocols import ModelResolver, SecretResolver
@@ -170,7 +170,9 @@ class DecisionJudgeMetric(DecisionJudge):
         item = input.row.data
         sample = input.candidate
         context = build_template_context(item, sample)
-        metric_repr = template_metric_repr(self)
+        # Names the metric by its questions. The full config includes the model URL, and this text
+        # ends up in an error that is saved on the row.
+        metric_repr = f"{type(self).__name__}(questions={[question.name for question in self.questions]})"
 
         def render(template_name: str, template: str | dict[str, Any] | list[Any]) -> object:
             return render_template_or_raise(
@@ -257,7 +259,12 @@ _MAX_ERROR_LENGTH = 500
 
 def _describe_error(error: Exception) -> str:
     """Return an error as bounded text to save on a row."""
-    text = f"{type(error).__name__}: {error}"
+    if isinstance(error, HTTPStatusError):
+        # The status says what happened. The error's own message also names the request URL,
+        # which is not kept on the row.
+        text = f"{type(error).__name__}: {error.response.status_code} {error.response.reason_phrase}"
+    else:
+        text = f"{type(error).__name__}: {error}"
     return text if len(text) <= _MAX_ERROR_LENGTH else f"{text[:_MAX_ERROR_LENGTH]}..."
 
 
