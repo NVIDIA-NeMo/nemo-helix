@@ -253,7 +253,16 @@ def test_list_insights_enriches_the_page_with_counts_and_last_seen_at() -> None:
     )
 
 
-def test_list_insights_leaves_counts_unset_when_intake_cannot_count(caplog) -> None:
+@pytest.mark.parametrize(
+    "upstream_status, expect_error_log",
+    [
+        # An Insights reader without Intake read access is an expected outcome, not an error.
+        (403, False),
+        (401, True),
+        (500, True),
+    ],
+)
+def test_list_insights_leaves_counts_unset_when_intake_cannot_count(upstream_status, expect_error_log, caplog) -> None:
     entity_client = AsyncMock()
     entity_client.list.return_value = _insights_page([_insight("first", "insight-a"), _insight("second", "insight-b")])
     spans_service = AsyncMock()
@@ -261,7 +270,7 @@ def test_list_insights_leaves_counts_unset_when_intake_cannot_count(caplog) -> N
 
     def intake(request: httpx.Request) -> httpx.Response:
         if _insight_id_filter(request) == "insight-b":
-            return httpx.Response(500, json={})
+            return httpx.Response(upstream_status, json={})
         return _experiments_page(2)
 
     app = _app(entity_client, spans_service)
@@ -269,10 +278,12 @@ def test_list_insights_leaves_counts_unset_when_intake_cannot_count(caplog) -> N
 
     response = TestClient(app).get("/v2/workspaces/default/insights")
 
-    # All counts or none: a partial set would read as zero for the insights that failed.
+    # The page still succeeds, with all counts or none: a partial set would read as zero for the insights
+    # that failed.
     assert response.status_code == 200
     assert [item["experiment_group_count"] for item in response.json()["data"]] == [None, None]
-    assert any("Failed to count experiments" in record.message for record in caplog.records)
+    failed = [record for record in caplog.records if "Failed to count experiments" in record.message]
+    assert bool(failed) is expect_error_log
 
 
 def test_normalized_openapi_preserves_nullable_insight_fields():

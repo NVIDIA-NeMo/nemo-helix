@@ -81,6 +81,12 @@ async def _count_experiments_by_insight(
     ``pagination.total_results`` is read, and ``include_evaluation_count=False`` because Intake would
     otherwise read every evaluation in the returned experiment to fill in a count nobody uses here.
     Any failure raises, so callers get all counts or none.
+
+    This runs as the caller, not as Compass: the counts describe Intake data, so they need the caller's
+    own Intake read access, the same rule as ``resolved_by_evaluation``. A caller who may list Insights
+    but not read Intake experiments gets an otherwise normal page with the counts left unset. Compass
+    deliberately does not read them with its own identity, which would show Intake data to callers
+    Intake would refuse.
     """
     intake = AsyncIntakeClient.from_client(client)
 
@@ -276,6 +282,15 @@ def _build_insights_router() -> APIRouter:
             insight_ids = [item.id for item in items]
             try:
                 counts = await _count_experiments_by_insight(client, workspace=workspace, insight_ids=insight_ids)
+            except NemoHTTPError as exc:
+                if exc.status_code == 403:
+                    # Expected for callers without Intake read access: not an error, just no counts.
+                    logger.info(
+                        "Caller cannot read Intake experiments in workspace '%s'; leaving insight counts unset",
+                        sanitize_for_log(workspace),
+                    )
+                else:
+                    logger.exception("Failed to count experiments for insights")
             except Exception:
                 logger.exception("Failed to count experiments for insights")
             else:
