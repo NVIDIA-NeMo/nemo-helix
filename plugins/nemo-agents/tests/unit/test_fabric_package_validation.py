@@ -329,7 +329,7 @@ class TestFabricBuilderValidationHook:
         monkeypatch.setattr(metadata, "extract_agent_metadata", lambda *args, **kwargs: image_metadata)
         monkeypatch.setattr(template, "render_fabric_dockerfile", render)
         monkeypatch.setattr(builder, "docker_build", docker_build)
-        monkeypatch.setattr(builder, "pin_base_image", lambda url, tag: f"{tag}@sha256:abc")
+        monkeypatch.setattr(builder, "pin_base_image", lambda url, tag, platforms: f"{tag}@sha256:abc")
 
         result = build_fabric_agent_image(
             agent_config_path,

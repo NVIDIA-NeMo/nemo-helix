@@ -21,6 +21,7 @@ import re
 from collections.abc import Callable
 from pathlib import Path
 from subprocess import SubprocessError, run
+from typing import Any
 
 import yaml
 from nemo_agents_plugin.container.errors import (
@@ -35,6 +36,8 @@ from nemo_agents_plugin.entities import (
 )
 
 logger = logging.getLogger(__name__)
+
+_DAEMON_ARCHITECTURES = {"x86_64": "amd64", "aarch64": "arm64"}
 
 ProgressCallback = Callable[[str], None]
 """Sink for human-facing build progress. The CLI passes ``typer.echo``."""
@@ -109,30 +112,65 @@ def docker_build(
     return tag
 
 
-def pin_base_image(url: str, tag: str) -> str:
+def _registry_manifest(ref: str) -> bytes:
+    return run(
+        ["docker", "buildx", "imagetools", "inspect", ref, "--raw"], capture_output=True, check=True, timeout=120
+    ).stdout
+
+
+def _onbuild_triggers(ref: str) -> list[str]:
+    from python_on_whales import docker
+
+    docker.image.pull(ref, quiet=True)
+    return docker.image.inspect(ref).config.on_build or []
+
+
+def _daemon_platform() -> str:
+    from python_on_whales import docker
+
+    info = docker.system.info()
+    return f"{info.os_type}/{_DAEMON_ARCHITECTURES.get(info.architecture, info.architecture)}"
+
+
+def _platform_digests(index: dict[str, Any], platforms: list[str]) -> list[str]:
+    digests = []
+    for platform in platforms:
+        os_name, architecture, *variant = platform.split("/")
+        matches = [
+            entry["digest"]
+            for entry in index["manifests"]
+            if (spec := entry.get("platform") or {}).get("os") == os_name
+            and spec.get("architecture") == architecture
+            and (not variant or spec.get("variant") == variant[0])
+        ]
+        if not matches:
+            raise ValueError(f"no manifest for platform {platform}")
+        digests += matches
+    return digests
+
+
+def pin_base_image(url: str, tag: str, platforms: list[str] | None = None) -> str:
     """Return *tag* pinned to the registry digest of ``url:tag``, rejecting ONBUILD triggers.
 
     BuildKit runs a base image's ONBUILD triggers in the child build, and a
-    trigger can mount any cache id on the shared daemon. Reading the registry,
-    not the local store, keeps a daemon-local tag from standing in for the base,
-    and the digest keeps the tag from being swapped after the check.
+    trigger can mount any cache id on the shared daemon. The manifest is read
+    from the registry once and its digest is what gets checked and returned, so
+    neither a daemon-local tag nor a retagged registry image can stand in for
+    the checked base. Each built platform's image is pulled by digest because
+    registry config views drop ``OnBuild``; only ``docker image inspect`` keeps it.
     """
+    from python_on_whales.exceptions import DockerException
+
     ref = f"{url}:{tag}"
     try:
-        result = run(
-            ["docker", "buildx", "imagetools", "inspect", ref, "--format", "{{json .}}"],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=120,
-        )
-        payload = json.loads(result.stdout)
-        digest = payload["manifest"]["digest"]
-        images = payload["image"]
-        configs = [images] if "config" in images else list(images.values())
-    except (OSError, SubprocessError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raw = _registry_manifest(ref)
+        digest = f"sha256:{hashlib.sha256(raw).hexdigest()}"
+        manifest = json.loads(raw)
+        images = _platform_digests(manifest, platforms or [_daemon_platform()]) if "manifests" in manifest else [digest]
+        triggers = [trigger for image in images for trigger in _onbuild_triggers(f"{url}@{image}")]
+    except (OSError, SubprocessError, DockerException, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise ImageBuildError(f"could not inspect base image {ref}: {exc}") from exc
-    if any((image.get("config") or {}).get("OnBuild") for image in configs):
+    if triggers:
         raise ValueError(f"base image {ref} declares ONBUILD triggers, which builds on a shared daemon don't allow")
     return f"{tag}@{digest}"
 
@@ -550,7 +588,9 @@ def build_fabric_agent_image(
         if tag_namespace:
             tag = f"{tag_namespace}/{tag}"
 
-        build_base_tag = pin_base_image(resolved_base_url, resolved_base_tag) if cache_scope else resolved_base_tag
+        build_base_tag = (
+            pin_base_image(resolved_base_url, resolved_base_tag, platforms) if cache_scope else resolved_base_tag
+        )
         build_args = {
             "BASE_IMAGE_URL": resolved_base_url,
             "BASE_IMAGE_TAG": build_base_tag,

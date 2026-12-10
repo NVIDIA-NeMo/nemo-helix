@@ -3986,57 +3986,93 @@ class TestFabricContractVersionPin:
 
 
 class TestPinBaseImage:
+    INDEX = {
+        "manifests": [
+            {"digest": "sha256:amd", "platform": {"os": "linux", "architecture": "amd64"}},
+            {"digest": "sha256:arm", "platform": {"os": "linux", "architecture": "arm64", "variant": "v8"}},
+            {"digest": "sha256:att", "platform": {"os": "unknown", "architecture": "unknown"}},
+        ]
+    }
+
     @staticmethod
-    def _inspect(monkeypatch: pytest.MonkeyPatch, payload: object) -> list[list[str]]:
+    def _registry(
+        monkeypatch: pytest.MonkeyPatch, manifest: object, triggers: dict[str, list[str]] | None = None
+    ) -> tuple[bytes, list[str]]:
         import json
-        import subprocess
 
         import nemo_agents_plugin.container.builder as builder
 
-        calls: list[list[str]] = []
+        raw = manifest if isinstance(manifest, bytes) else json.dumps(manifest).encode()
+        pulled: list[str] = []
 
-        def _run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-            calls.append(args)
-            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(payload))
+        def _onbuild(ref: str) -> list[str]:
+            pulled.append(ref)
+            return (triggers or {}).get(ref.rpartition("@")[2], [])
 
-        monkeypatch.setattr(builder, "run", _run)
-        return calls
+        monkeypatch.setattr(builder, "_registry_manifest", lambda ref: raw)
+        monkeypatch.setattr(builder, "_onbuild_triggers", _onbuild)
+        monkeypatch.setattr(builder, "_daemon_platform", lambda: "linux/arm64")
+        return raw, pulled
 
-    @pytest.mark.parametrize(
-        "image",
-        [
-            {"config": {"Env": ["A=1"]}},
-            {"linux/amd64": {"config": {"Cmd": ["bash"]}}, "linux/arm64": {"config": {}}},
-        ],
-    )
-    def test_pins_the_registry_digest(self, monkeypatch: pytest.MonkeyPatch, image: dict[str, Any]) -> None:
+    def test_pins_the_digest_of_the_bytes_it_read(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import hashlib
+
         from nemo_agents_plugin.container.builder import pin_base_image
 
-        calls = self._inspect(monkeypatch, {"manifest": {"digest": "sha256:abc"}, "image": image})
+        raw, pulled = self._registry(monkeypatch, {"config": {"digest": "sha256:cfg"}, "layers": []})
+        digest = f"sha256:{hashlib.sha256(raw).hexdigest()}"
 
-        assert pin_base_image("registry.example/base", "release") == "release@sha256:abc"
-        assert calls[0][:5] == ["docker", "buildx", "imagetools", "inspect", "registry.example/base:release"]
+        assert pin_base_image("registry.example/base", "release") == f"release@{digest}"
+        assert pulled == [f"registry.example/base@{digest}"]
 
     @pytest.mark.parametrize(
-        "image",
+        ("platforms", "expected"),
         [
-            {"config": {"OnBuild": ["RUN --mount=type=cache,id=uv_cache_victim,target=/c true"]}},
-            {"linux/amd64": {"config": {}}, "linux/arm64": {"config": {"OnBuild": ["RUN true"]}}},
+            (None, ["sha256:arm"]),
+            (["linux/amd64"], ["sha256:amd"]),
+            (["linux/amd64", "linux/arm64/v8"], ["sha256:amd", "sha256:arm"]),
         ],
     )
-    def test_rejects_onbuild_triggers(self, monkeypatch: pytest.MonkeyPatch, image: dict[str, Any]) -> None:
+    def test_checks_each_built_platform_by_digest(
+        self, monkeypatch: pytest.MonkeyPatch, platforms: list[str] | None, expected: list[str]
+    ) -> None:
         from nemo_agents_plugin.container.builder import pin_base_image
 
-        self._inspect(monkeypatch, {"manifest": {"digest": "sha256:abc"}, "image": image})
+        _, pulled = self._registry(monkeypatch, self.INDEX)
+
+        pin_base_image("registry.example/base", "release", platforms)
+
+        assert pulled == [f"registry.example/base@{digest}" for digest in expected]
+
+    @pytest.mark.parametrize(
+        ("manifest", "platforms"),
+        [({"config": {}, "layers": []}, None), (INDEX, ["linux/amd64", "linux/arm64"])],
+    )
+    def test_rejects_onbuild_triggers(
+        self, monkeypatch: pytest.MonkeyPatch, manifest: dict[str, Any], platforms: list[str] | None
+    ) -> None:
+        import hashlib
+        import json
+
+        from nemo_agents_plugin.container.builder import pin_base_image
+
+        own = f"sha256:{hashlib.sha256(json.dumps(manifest).encode()).hexdigest()}"
+        self._registry(monkeypatch, manifest, {own: ["RUN true"], "sha256:arm": ["RUN true"]})
 
         with pytest.raises(ValueError, match="ONBUILD"):
-            pin_base_image("registry.example/base", "release")
+            pin_base_image("registry.example/base", "release", platforms)
 
-    def test_uninspectable_base_fails_the_build(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.parametrize(
+        ("manifest", "platforms"),
+        [(b"not json", None), ({"manifests": [{"platform": {}}]}, None), (INDEX, ["linux/s390x"])],
+    )
+    def test_uninspectable_base_fails_the_build(
+        self, monkeypatch: pytest.MonkeyPatch, manifest: object, platforms: list[str] | None
+    ) -> None:
         from nemo_agents_plugin.container.builder import pin_base_image
         from nemo_agents_plugin.container.errors import ImageBuildError
 
-        self._inspect(monkeypatch, {"unexpected": True})
+        self._registry(monkeypatch, manifest)
 
         with pytest.raises(ImageBuildError, match="could not inspect"):
-            pin_base_image("registry.example/base", "release")
+            pin_base_image("registry.example/base", "release", platforms)
