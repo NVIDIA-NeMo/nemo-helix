@@ -1,11 +1,10 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-import subprocess
-import sys
 from importlib.metadata import EntryPoint, distribution
 
 import pytest
+from nhx.testing.import_probe import ProbeOutcome, entry_point_id, entry_point_probe, probe_imports
 
 HEAVY_MODULES = ["data_designer.interface.data_designer", "data_designer_retrieval_sdg.chunking", "nltk"]
 
@@ -15,12 +14,17 @@ PLATFORM_ENTRY_POINTS = [
     if entry_point.group.startswith("nemo.")
 ]
 
+SERVICE_ROUTERS = "DataDesignerService().get_routers()"
 
-def _loaded_heavy_modules(setup: str) -> str:
-    probe = f"import sys\n{setup}\nprint(','.join(m for m in {HEAVY_MODULES!r} if m in sys.modules))"
-    result = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr
-    return result.stdout.strip()
+
+@pytest.fixture(scope="module")
+def heavy_import_probes() -> dict[str, ProbeOutcome]:
+    """Which heavy modules each entry point, and the service's routers, import in a fresh interpreter."""
+    probes = {entry_point_id(entry_point): entry_point_probe(entry_point) for entry_point in PLATFORM_ENTRY_POINTS}
+    probes[SERVICE_ROUTERS] = (
+        "from nemo_data_designer_plugin.service import DataDesignerService\nDataDesignerService().get_routers()\n"
+    )
+    return probe_imports(probes, HEAVY_MODULES)
 
 
 def test_plugin_registers_platform_entry_points() -> None:
@@ -32,16 +36,14 @@ def test_plugin_registers_platform_entry_points() -> None:
     }
 
 
-@pytest.mark.parametrize(
-    "entry_point",
-    PLATFORM_ENTRY_POINTS,
-    ids=lambda entry_point: f"{entry_point.group}:{entry_point.name}",
-)
-def test_loading_entry_point_skips_heavy_imports(entry_point: EntryPoint) -> None:
-    setup = f"from importlib.metadata import EntryPoint\nEntryPoint({entry_point.name!r}, {entry_point.value!r}, {entry_point.group!r}).load()"
-    assert _loaded_heavy_modules(setup) == ""
+@pytest.mark.parametrize("entry_point", PLATFORM_ENTRY_POINTS, ids=entry_point_id)
+def test_loading_entry_point_skips_heavy_imports(
+    entry_point: EntryPoint, heavy_import_probes: dict[str, ProbeOutcome]
+) -> None:
+    outcome = heavy_import_probes[entry_point_id(entry_point)]
+    assert outcome.ok, outcome.report()
 
 
-def test_service_routers_skip_heavy_imports() -> None:
-    setup = "from nemo_data_designer_plugin.service import DataDesignerService\nDataDesignerService().get_routers()"
-    assert _loaded_heavy_modules(setup) == ""
+def test_service_routers_skip_heavy_imports(heavy_import_probes: dict[str, ProbeOutcome]) -> None:
+    outcome = heavy_import_probes[SERVICE_ROUTERS]
+    assert outcome.ok, outcome.report()
