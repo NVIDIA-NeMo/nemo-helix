@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Self
 
 from nhx_evals_sdk.values.common import SecretRef
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 logger = logging.getLogger(__name__)
 
@@ -258,6 +258,12 @@ class GymRuntimeConfig(BaseModel):
         "before escalating to SIGKILL.",
     )
     reward_key: str = Field(default=DEFAULT_REWARD_KEY, description="Key read from each rollout record.")
+
+    @field_validator("resources_server", mode="before")
+    @classmethod
+    def _normalize_empty_resources_server(cls, value: object) -> object:
+        # Older local configs passed --resources-server "", which Gym treated as no selection.
+        return None if value == "" else value
 
     @property
     def selection_label(self) -> str:

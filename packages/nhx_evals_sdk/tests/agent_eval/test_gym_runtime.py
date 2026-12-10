@@ -1471,6 +1471,15 @@ def test_selection_without_resources_server(tmp_path: Path) -> None:
     assert not any("resources_server.name=" in arg for arg in args)
 
 
+def test_legacy_empty_resources_server_is_equivalent_to_omission(tmp_path: Path) -> None:
+    config = GymRuntimeConfig(
+        agent="self_scoring", agent_config="cfg.yaml", resources_server="", bind_resources_server=False
+    )
+    assert config.resources_server is None
+    omitted = GymRuntimeConfig(agent="self_scoring", agent_config="cfg.yaml", bind_resources_server=False)
+    assert selection_args(config, tmp_path) == selection_args(omitted, tmp_path)
+
+
 def test_selection_binds_the_resources_server_by_default(tmp_path: Path) -> None:
     selection = selection_args(_config(), tmp_path)
     assert "--resources-server" in selection and "mcqa" in selection
