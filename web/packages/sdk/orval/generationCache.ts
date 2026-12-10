@@ -14,6 +14,9 @@ import path from 'path';
 
 export const SENTINEL = '.input-hash';
 
+/** Directories under `generated/` that hold output shared by every service rather than one service's. */
+const SHARED_DIRS: ReadonlySet<string> = new Set(['capabilities', 'fetchers', 'schema-extensions']);
+
 export interface ServiceExpectation {
   /** Hash of everything the service's output is generated from. */
   readonly hash: string;
@@ -24,9 +27,20 @@ export interface ServiceExpectation {
 export interface GenerationPlan {
   /** Service paths whose output is missing or was built from different inputs. */
   stale: string[];
-  /** Generated service directories that no configured service owns any more. */
+  /** Service paths with a generated directory or fetcher that no configured service owns any more. */
   orphaned: string[];
 }
+
+/** Each service needs its own output directory, apart from the shared ones. */
+export const assertDistinctServicePaths = (servicePaths: readonly string[]): void => {
+  const seen = new Set<string>();
+  for (const servicePath of servicePaths) {
+    if (seen.has(servicePath) || SHARED_DIRS.has(servicePath)) {
+      throw new Error(`SDK service output path "${servicePath}" is not unique`);
+    }
+    seen.add(servicePath);
+  }
+};
 
 const fetcherFile = (generatedDir: string, servicePath: string): string =>
   path.join(generatedDir, 'fetchers', `${servicePath}.ts`);
@@ -56,6 +70,9 @@ const isFresh = (
     fs.existsSync(fetcherFile(generatedDir, servicePath))
   );
 };
+
+const listEntries = (dir: string): fs.Dirent[] =>
+  fs.existsSync(dir) ? fs.readdirSync(dir, { withFileTypes: true }) : [];
 
 const listFiles = (dir: string): string[] =>
   fs.existsSync(dir)
@@ -97,15 +114,17 @@ export const planGeneration = (
     .filter(([servicePath, service]) => force || !isFresh(generatedDir, servicePath, service))
     .map(([servicePath]) => servicePath);
 
-  // Only directories with a sentinel are service output; capabilities, fetchers and
-  // schema-extensions are shared and rebuilt by their own steps.
-  const orphaned = fs.existsSync(generatedDir)
-    ? fs
-        .readdirSync(generatedDir, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory() && !(entry.name in expected))
-        .filter((entry) => fs.existsSync(path.join(generatedDir, entry.name, SENTINEL)))
-        .map((entry) => entry.name)
-    : [];
+  // Every directory apart from the shared ones is a service's output, including trees written before
+  // per-service sentinels existed. Fetchers are checked on their own: either can outlive the other.
+  const serviceDirs = listEntries(generatedDir)
+    .filter((entry) => entry.isDirectory() && !SHARED_DIRS.has(entry.name))
+    .map((entry) => entry.name);
+  const fetchers = listEntries(path.join(generatedDir, 'fetchers'))
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.ts'))
+    .map((entry) => entry.name.slice(0, -'.ts'.length));
+  const orphaned = [...new Set([...serviceDirs, ...fetchers])]
+    .filter((servicePath) => !(servicePath in expected))
+    .sort();
 
   return { stale, orphaned };
 };

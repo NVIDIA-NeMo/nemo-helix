@@ -19,6 +19,7 @@ import os from 'os';
 import path from 'path';
 import { serviceConfigs } from './orval/constants';
 import {
+  assertDistinctServicePaths,
   clearServiceOutput,
   hasOutput,
   listGeneratorSources,
@@ -117,8 +118,9 @@ const computeSharedHash = (): string => {
  * Each service's expected state, keyed by output path: a hash of the shared hash plus its spec,
  * and the outputs its generation always writes.
  */
-const computeServiceExpectations = (sharedHash: string): Record<string, ServiceExpectation> =>
-  Object.fromEntries(
+const computeServiceExpectations = (sharedHash: string): Record<string, ServiceExpectation> => {
+  assertDistinctServicePaths(generationConfigs.map(({ service }) => serviceConfigs[service].path));
+  return Object.fromEntries(
     generationConfigs.map(({ service }) => {
       const config = serviceConfigs[service];
       const hash = crypto.createHash('sha256');
@@ -134,6 +136,7 @@ const computeServiceExpectations = (sharedHash: string): Record<string, ServiceE
       return [config.path, { hash: hash.digest('hex'), outputs }];
     })
   );
+};
 
 const main = async () => {
   const expectations = computeServiceExpectations(computeSharedHash());

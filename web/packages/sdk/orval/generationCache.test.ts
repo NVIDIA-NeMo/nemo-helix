@@ -8,6 +8,7 @@ import path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import {
+  assertDistinctServicePaths,
   clearServiceOutput,
   hasOutput,
   listGeneratorSources,
@@ -107,6 +108,39 @@ describe('planGeneration', () => {
     fs.mkdirSync(path.join(generated, 'capabilities'));
 
     expect(planGeneration(generated, { platform: expect1('a') }).orphaned).toEqual(['retired']);
+  });
+
+  it('reports unconfigured output written before per-service hashes existed', () => {
+    writeService('platform', 'a');
+    writeService('insights');
+    for (const shared of ['capabilities', 'schema-extensions']) {
+      fs.mkdirSync(path.join(generated, shared));
+    }
+
+    expect(planGeneration(generated, { platform: expect1('a') }).orphaned).toEqual(['insights']);
+  });
+
+  it('reports a fetcher that no configured service owns', () => {
+    writeService('platform', 'a');
+    fs.writeFileSync(path.join(generated, 'fetchers', 'insights.ts'), 'export {};');
+
+    expect(planGeneration(generated, { platform: expect1('a') }).orphaned).toEqual(['insights']);
+  });
+});
+
+describe('assertDistinctServicePaths', () => {
+  it('accepts distinct service paths', () => {
+    expect(() => assertDistinctServicePaths(['platform', 'agents'])).not.toThrow();
+  });
+
+  it('rejects two services writing to the same path', () => {
+    expect(() => assertDistinctServicePaths(['platform', 'agents', 'platform'])).toThrow(
+      /platform/
+    );
+  });
+
+  it('rejects a service path that collides with shared output', () => {
+    expect(() => assertDistinctServicePaths(['fetchers'])).toThrow(/fetchers/);
   });
 });
 

@@ -1786,7 +1786,7 @@ jobs:
           if [ "${SHARD}" = "other packages" ]; then
             selected=$(pnpm "${filters[@]}" --filter='!nemo-studio-ui' ls --depth -1 --json)
             run=$(jq -r '.[].path + "/package.json"' <<< "${selected}" \
-              | xargs -r jq -s 'any(.[]; .scripts["test:ci"] != null)')
+              | xargs -r -d '\n' jq -s 'any(.[]; .scripts["test:ci"] != null)')
           else
             run=$(pnpm "${filters[@]}" ls --depth -1 --json | jq 'any(.[]; .name == "nemo-studio-ui")')
           fi
