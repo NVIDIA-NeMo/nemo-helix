@@ -32,6 +32,7 @@ import data.common
 #   "has_role": true
 # }
 has_role := result if {
+	not common.plugin_identity_request
 	workspace := input.workspace
 	required_role := input.role
 
