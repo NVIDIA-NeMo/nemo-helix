@@ -3,13 +3,15 @@
 
 import logging
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable, Iterable
 from contextvars import ContextVar
 from typing import Any, Dict, Optional, Protocol, runtime_checkable
 from urllib.parse import parse_qsl, urlparse, urlunparse
+from weakref import WeakSet
 
+import httpx
 import openai
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 from openai.types import Completion
 from openai.types.chat import ChatCompletion
 from pydantic import BaseModel, PrivateAttr
@@ -17,7 +19,7 @@ from pydantic import BaseModel, PrivateAttr
 from nhx_evals_sdk.constants import PLACEHOLDER_INFERENCE_API_KEY
 from nhx_evals_sdk.enums import ModelFormat
 from nhx_evals_sdk.logging_utils import escape_log_value
-from nhx_evals_sdk.metrics.redaction import redact_url_queries_in_http_logs
+from nhx_evals_sdk.metrics.redaction import describe_error, redact_url_queries_in_http_logs, safe_error
 from nhx_evals_sdk.resilience.api import run_with_resilience
 from nhx_evals_sdk.resilience.classifier import endpoint_identity
 from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
@@ -52,9 +54,14 @@ def start_row_requests_log() -> list[dict[str, Any]]:
 REQUEST_ERROR_KEY = "error"
 
 
-def failed_request_log(request: object, error: BaseException) -> dict[str, Any]:
-    """The request-log entry for a call that failed: what was asked, and why it got no response."""
-    return {"request": request, "response": None, REQUEST_ERROR_KEY: f"{type(error).__name__}: {error}"}
+def failed_request_log(request: object, error: BaseException, *, urls: Iterable[str] = ()) -> dict[str, Any]:
+    """The request-log entry for a call that failed: what was asked, and why it got no response.
+
+    The entry is saved with the row, so the error is described without URL query strings. ``urls``
+    are the URLs the call went to; their query strings are removed exactly, also when the
+    provider echoes them in its error body.
+    """
+    return {"request": request, "response": None, REQUEST_ERROR_KEY: describe_error(error, urls=urls)}
 
 
 # We use a context variable for the name of the logger to use
@@ -336,16 +343,87 @@ def new_inference_client(model: Model, api_key: str | None = None) -> AsyncOpenA
             parsed_url = parsed_url._replace(path=parsed_url.path[: -1 * len(suffix)])
     base_url = urlunparse(parsed_url)
 
-    return AsyncOpenAI(
+    raw_query = urlparse(model.url).query
+    client = AsyncOpenAI(
         base_url=base_url,
         # Sometimes, a fake key is still required for the OpenAI client to work.
         api_key=api_key or model.api_key or PLACEHOLDER_INFERENCE_API_KEY,
         # Defer retry to resilience
         max_retries=0,
+        http_client=(
+            DefaultAsyncHttpxClient(event_hooks={"request": [_send_raw_query(raw_query)]}) if raw_query else None
+        ),
     )
+    if raw_query:
+        _RAW_QUERY_CLIENTS.add(client)
+    return client
+
+
+#: Clients that send their model URL's query string themselves, so it is not also passed as `extra_query`.
+_RAW_QUERY_CLIENTS: WeakSet[AsyncOpenAI] = WeakSet()
+
+
+def _send_raw_query(raw_query: str) -> Callable[[httpx.Request], Awaitable[None]]:
+    """Return a request hook that puts a model URL's query string on each request as it was written.
+
+    The OpenAI client takes query parameters as a mapping, which drops a repeated name and an
+    empty value and encodes the rest again. A signature can cover the encoded query, so the
+    original text is sent unchanged, ahead of any parameters the request adds itself.
+    """
+
+    async def send_raw_query(request: httpx.Request) -> None:
+        added = request.url.query.decode()
+        request.url = request.url.copy_with(query=(f"{raw_query}&{added}" if added else raw_query).encode())
+
+    return send_raw_query
 
 
 async def make_inference_request(
+    model: Model,
+    request: dict,
+    max_retries: int | None = 3,
+    *,
+    client: AsyncOpenAI | None = None,
+    api_key: str | None = None,
+    default_headers: dict | None = None,
+    timeout: float | None = None,
+) -> dict:
+    """Run inference on a model. See ``_make_inference_request`` for the arguments.
+
+    When the model URL has a query string, an error raised here is checked for it first: a signed
+    URL keeps a credential there, and the error's text reaches logs and saved row errors. An
+    error that carries it, anywhere in its chain, is replaced by a ``RuntimeError`` without it.
+    """
+    if not urlparse(model.url).query:
+        return await _make_inference_request(
+            model,
+            request,
+            max_retries,
+            client=client,
+            api_key=api_key,
+            default_headers=default_headers,
+            timeout=timeout,
+        )
+    try:
+        return await _make_inference_request(
+            model,
+            request,
+            max_retries,
+            client=client,
+            api_key=api_key,
+            default_headers=default_headers,
+            timeout=timeout,
+        )
+    except ResilienceCancelledError:
+        raise
+    except Exception as error:
+        redacted_error = safe_error(error, urls=[model.url])
+        if redacted_error is error:
+            raise
+        raise redacted_error from None
+
+
+async def _make_inference_request(
     model: Model,
     request: dict,
     max_retries: int | None = 3,
@@ -381,8 +459,9 @@ async def make_inference_request(
     parsed_url = urlparse(model.url)
     extra_query = dict(parse_qsl(parsed_url.query))
     if extra_query:
-        # Before the first request, and also when the caller supplies its own client.
-        redact_url_queries_in_http_logs()
+        # Before the first request, and also when the caller supplies its own client. This
+        # function's own logger is covered too: it logs provider error bodies and tracebacks.
+        redact_url_queries_in_http_logs(log)
     if client:
         inference_client = client
     else:
@@ -408,7 +487,9 @@ async def make_inference_request(
         )
 
         requests_log = requests_log_var.get([])
-        if extra_query:
+        if extra_query and inference_client not in _RAW_QUERY_CLIENTS:
+            # A client from `new_inference_client` sends the query string itself, unchanged. Any
+            # other client gets it as parameters, which is the most that client's API allows.
             request_body["extra_query"] = extra_query
         if extra_headers:
             request_body["extra_headers"] = extra_headers
@@ -430,7 +511,7 @@ async def make_inference_request(
                     f"streaming is not supported here; the server returned a {type(completion).__name__}"
                 )
         except Exception as error:
-            requests_log.append(failed_request_log(redact_request_for_logging(request_body), error))
+            requests_log.append(failed_request_log(redact_request_for_logging(request_body), error, urls=[model.url]))
             raise
         logged_request_body = redact_request_for_logging(request_body)
         requests_log.append({"request": logged_request_body, "response": completion.model_dump()})

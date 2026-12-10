@@ -3,6 +3,7 @@
 
 import json
 import logging
+import traceback
 from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
@@ -538,8 +539,8 @@ class TestMergeRequestParams:
 @pytest.mark.asyncio
 async def test_make_inference_request_with_query_params():
     """
-    Test that query parameters in the URL are properly extracted and passed to the OpenAI client
-    as extra_query in the request body.
+    A client the caller supplies does not send the URL's query string itself, so the parameters
+    are passed to it as extra_query in the request body.
     """
     # Create a model with URL containing query parameters
     model = Model(
@@ -567,7 +568,8 @@ async def test_make_inference_request_with_query_params():
 
         # Make the inference request
         request = {"messages": [{"role": "user", "content": "test"}]}
-        await make_inference_request(model, request)
+        client = _chat_stubbed_client_class(mock_chat)(base_url="https://prod.api.nvidia.com/llm/v1/azure", api_key="x")
+        await make_inference_request(model, request, client=client)
 
         # Verify the create method was called once
         assert mock_chat.completions.create.call_count == 1
@@ -599,7 +601,9 @@ async def test_a_signed_url_query_is_sent_but_not_saved_in_the_request_log():
     try:
         with _patched_chat() as mock_chat:
             mock_chat.completions.create = AsyncMock(return_value=completion)
-            await make_inference_request(model, {"messages": [{"role": "user", "content": "test"}]})
+            # A client the caller supplies is given the query as parameters.
+            client = _chat_stubbed_client_class(mock_chat)(base_url="https://judge.example.test/v1", api_key="x")
+            await make_inference_request(model, {"messages": [{"role": "user", "content": "test"}]}, client=client)
             sent = get_mock_args(mock_chat.completions.create)
     finally:
         requests_log_var.reset(token)
@@ -847,3 +851,69 @@ async def test_a_url_query_without_a_route_suffix_still_reaches_the_chat_route(
     assert "HTTP Request: POST https://judge.example.test/v1/chat/completions?<redacted>" in caplog.text
     assert "Request options" in caplog.text
     assert "secret-token" not in caplog.text
+
+
+@respx.mock
+async def test_the_url_query_reaches_the_transport_exactly_as_written() -> None:
+    route = respx.post("https://judge.example.test/v1/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": "test-id",
+                "object": "chat.completion",
+                "created": 1234567890,
+                "model": "test/model",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+            },
+        )
+    )
+    # A repeated name, an empty value and an encoded space: a signature can cover all of them.
+    query = "tag=first&tag=second&flag=&label=two%20words"
+    model = Model(url=f"https://judge.example.test/v1?{query}", name="test/model")
+
+    await make_inference_request(model, {"messages": [{"role": "user", "content": "test"}]}, max_retries=0)
+
+    assert route.call_count == 1
+    assert route.calls.last.request.url.query.decode() == query
+    assert route.calls.last.request.url.path == "/v1/chat/completions"
+
+
+@respx.mock
+@pytest.mark.parametrize("status", [401, 500])
+async def test_a_failed_request_keeps_the_url_query_out_of_the_error_the_log_and_the_row(
+    status: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    # An apostrophe is valid in a query, and the provider echoes the URL it was called with.
+    query = "name=o'brien&sig=secret-token"
+    echoed = f"https://judge.example.test/v1/chat/completions?{query}"
+    respx.post("https://judge.example.test/v1/chat/completions").mock(
+        return_value=httpx.Response(status, json={"error": {"message": f"bad signature for {echoed}"}})
+    )
+    model = Model(url=f"https://judge.example.test/v1?{query}", name="test/model")
+    row_log: list[dict] = []
+    token = requests_log_var.set(row_log)
+    try:
+        # Another test may have raised these loggers' own levels, so they are set here too.
+        with (
+            caplog.at_level(logging.DEBUG),
+            caplog.at_level(logging.DEBUG, logger="httpx"),
+            caplog.at_level(logging.DEBUG, logger="openai._base_client"),
+            pytest.raises(RuntimeError) as raised,
+        ):
+            await make_inference_request(model, {"messages": [{"role": "user", "content": "test"}]}, max_retries=0)
+    finally:
+        requests_log_var.reset(token)
+
+    # Every place the failure is written down: the raised error and its chain, each fully
+    # formatted log record with its traceback, and the row's request log.
+    written = [
+        "".join(traceback.format_exception(raised.value)),
+        *(logging.Formatter().format(record) for record in caplog.records),
+        json.dumps(row_log),
+    ]
+    for text in written:
+        assert "secret-token" not in text
+        assert "o'brien" not in text
+    assert str(status) in str(raised.value)
+    assert len(row_log) == 1
+    assert row_log[0]["response"] is None
