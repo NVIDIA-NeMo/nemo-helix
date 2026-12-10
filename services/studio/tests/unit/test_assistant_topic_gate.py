@@ -96,6 +96,42 @@ async def test_is_off_topic_follows_check_status(
 
 
 @pytest.mark.asyncio
+async def test_is_off_topic_judges_a_reply_with_the_previous_assistant_message(
+    monkeypatch: pytest.MonkeyPatch, gate_requests
+):
+    monkeypatch.setenv(assistant_topic_gate.TOPIC_GATE_MODEL_ENV, "default/judge")
+    requests = gate_requests(httpx.Response(200, json={"status": "success", "rails_status": {}}))
+
+    assert (
+        await assistant_topic_gate.is_off_topic(
+            "default",
+            base_url="http://platform.test",
+            workspace="team-a",
+            headers={},
+            previous_assistant="Which workspace should I use?",
+        )
+        is False
+    )
+
+    body = json.loads(requests[0].content)
+    assert body["messages"] == [
+        {
+            "role": "user",
+            "content": "Assistant's previous message:\nWhich workspace should I use?\n\nUser's reply:\ndefault",
+        }
+    ]
+
+
+def test_classified_text_truncates_long_previous_messages() -> None:
+    long_previous = "x" * (assistant_topic_gate.PREVIOUS_TURN_CONTEXT_CHARS + 50)
+
+    text = assistant_topic_gate.classified_text("default", long_previous)
+
+    assert text.count("x") == assistant_topic_gate.PREVIOUS_TURN_CONTEXT_CHARS
+    assert text.endswith("User's reply:\ndefault")
+
+
+@pytest.mark.asyncio
 async def test_is_off_topic_uses_caller_workspace_for_unqualified_model(monkeypatch: pytest.MonkeyPatch, gate_requests):
     monkeypatch.setenv(assistant_topic_gate.TOPIC_GATE_MODEL_ENV, "judge")
     requests = gate_requests(httpx.Response(200, json={"status": "success", "rails_status": {}}))

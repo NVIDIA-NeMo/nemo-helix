@@ -104,14 +104,29 @@ def disable_topic_gate(monkeypatch: pytest.MonkeyPatch):
 def reset_assistant_state():
     """Reset module-level bridge state between tests."""
     assistant._session_streams.clear()
+    assistant._session_owner_ids.clear()
     assistant._pending_permissions.clear()
     assistant._pending_agent_inputs.clear()
     assistant._session_workspace_cache.clear()
     yield
     assistant._session_streams.clear()
+    assistant._session_owner_ids.clear()
     assistant._pending_permissions.clear()
     assistant._pending_agent_inputs.clear()
     assistant._session_workspace_cache.clear()
+
+
+def _principal_request(principal_id: str) -> Request:
+    """A bare request carrying the principal header, for calling the route functions directly."""
+    return Request({"type": "http", "headers": [(b"x-nhx-principal-id", principal_id.encode())]})
+
+
+def _open_stream(session_id: str, owner_id: str = "local-user") -> asyncio.Queue[tuple[str, Any]]:
+    """Register an active stream for ``session_id`` owned by ``owner_id``, as ``_stream_assistant`` does."""
+    queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+    assistant._session_streams[session_id] = queue
+    assistant._session_owner_ids[session_id] = owner_id
+    return queue
 
 
 @pytest.fixture
@@ -124,6 +139,14 @@ def service_client(entity_store: FakeEntityStore) -> TestClient:
     service = StudioService()
     service.app.dependency_overrides[get_entity_client] = lambda: entity_store
     return TestClient(service.app)
+
+
+@pytest.fixture
+def team_a_visible(respx_mock) -> None:
+    """Make ``team-a`` reachable for the caller, as the platform's workspace list would."""
+    respx_mock.get(_WORKSPACES_LIST_URL).mock(
+        return_value=httpx.Response(200, json={"data": [{"name": "team-a"}], "pagination": {"total_pages": 1}})
+    )
 
 
 def service_client_with_feature_flags(
@@ -151,7 +174,11 @@ def test_create_session_returns_uuid(service_client: TestClient):
 def test_create_session_persists_workspace_and_owner(
     service_client: TestClient,
     entity_store: FakeEntityStore,
+    respx_mock,
 ):
+    respx_mock.get(_WORKSPACES_LIST_URL).mock(
+        return_value=httpx.Response(200, json={"data": [{"name": "team-a"}], "pagination": {"total_pages": 1}})
+    )
     response = service_client.post(
         "/v2/assistant/sessions?workspace=team-a",
         headers={"X-NHX-Principal-Id": "alice@example.com"},
@@ -161,6 +188,24 @@ def test_create_session_persists_workspace_and_owner(
     persisted = entity_store.entities[("team-a", f"assistant-{session_id}")]
     assert persisted.owner_id == "alice@example.com"
     assert persisted.messages == []
+
+
+def test_create_session_rejects_a_workspace_the_caller_cannot_reach(
+    service_client: TestClient,
+    entity_store: FakeEntityStore,
+    respx_mock,
+):
+    respx_mock.get(_WORKSPACES_LIST_URL).mock(
+        return_value=httpx.Response(200, json={"data": [{"name": "team-a"}], "pagination": {"total_pages": 1}})
+    )
+
+    response = service_client.post(
+        "/v2/assistant/sessions?workspace=team-b",
+        headers={"X-NHX-Principal-Id": "alice@example.com"},
+    )
+
+    assert response.status_code == 404
+    assert entity_store.entities == {}
 
 
 def test_recent_conversation_messages_caps_model_context_without_mutating_history(
@@ -194,6 +239,42 @@ def test_recent_conversation_messages_drops_refused_turns():
     recent = assistant._recent_conversation_messages(conversation)
 
     assert [message.content for message in recent] == ["list my agents", "You have one agent.", "yes"]
+
+
+def _conversation_with(*messages: AssistantMessage) -> AssistantConversation:
+    return AssistantConversation(
+        name="assistant-test",
+        workspace="default",
+        session_id=str(uuid.uuid4()),
+        owner_id="local-user",
+        messages=list(messages),
+    )
+
+
+def test_previous_assistant_text_is_the_last_answer_the_user_saw():
+    conversation = _conversation_with(
+        AssistantMessage(role="user", content="Create a workspace"),
+        AssistantMessage(role="assistant", content="Which workspace should I use?"),
+    )
+
+    assert assistant._previous_assistant_text(conversation) == "Which workspace should I use?"
+
+
+def test_previous_assistant_text_ignores_refused_turns():
+    conversation = _conversation_with(
+        AssistantMessage(role="user", content="Create a workspace"),
+        AssistantMessage(role="assistant", content="Which workspace should I use?"),
+        AssistantMessage(role="user", content="a cheesecake recipe"),
+        AssistantMessage(role="assistant", content=assistant_topic_gate.REFUSAL_TEXT, gate_refusal=True),
+    )
+
+    assert assistant._previous_assistant_text(conversation) == "Which workspace should I use?"
+
+
+def test_previous_assistant_text_is_none_without_an_agent_answer():
+    conversation = _conversation_with(AssistantMessage(role="user", content="hello"))
+
+    assert assistant._previous_assistant_text(conversation) is None
 
 
 def test_recent_conversation_messages_keeps_agent_answers_that_quote_the_refusal():
@@ -335,6 +416,7 @@ def test_legacy_conversation_remains_listable_readable_and_deletable(
 def test_history_is_scoped_to_workspace_and_owner(
     service_client: TestClient,
     entity_store: FakeEntityStore,
+    team_a_visible: None,
 ):
     alice_id = service_client.post(
         "/v2/assistant/sessions?workspace=team-a",
@@ -370,6 +452,7 @@ def test_history_is_scoped_to_workspace_and_owner(
 def test_delete_history_enforces_owner_and_removes_conversation(
     service_client: TestClient,
     entity_store: FakeEntityStore,
+    team_a_visible: None,
 ):
     session_id = service_client.post(
         "/v2/assistant/sessions?workspace=team-a",
@@ -1489,13 +1572,32 @@ async def test_resolve_permission_rejects_cross_session_request():
     other_session_id = str(uuid.uuid4())
     request_id = str(uuid.uuid4())
     future = asyncio.get_running_loop().create_future()
-    assistant._pending_permissions[request_id] = (owner_session_id, future)
+    assistant._pending_permissions[request_id] = (owner_session_id, "alice@example.com", future)
 
     with pytest.raises(HTTPException) as exc_info:
         await assistant.resolve_permission(
             other_session_id,
             request_id,
             assistant.PermissionDecision(approved=True),
+            _principal_request("alice@example.com"),
+        )
+
+    assert exc_info.value.status_code == 404
+    assert not future.done()
+
+
+async def test_resolve_permission_rejects_a_different_principal():
+    session_id = str(uuid.uuid4())
+    request_id = str(uuid.uuid4())
+    future = asyncio.get_running_loop().create_future()
+    assistant._pending_permissions[request_id] = (session_id, "alice@example.com", future)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await assistant.resolve_permission(
+            session_id,
+            request_id,
+            assistant.PermissionDecision(approved=True),
+            _principal_request("mallory@example.com"),
         )
 
     assert exc_info.value.status_code == 404
@@ -1506,12 +1608,13 @@ async def test_resolve_permission_sets_result_for_owning_session():
     session_id = str(uuid.uuid4())
     request_id = str(uuid.uuid4())
     future = asyncio.get_running_loop().create_future()
-    assistant._pending_permissions[request_id] = (session_id, future)
+    assistant._pending_permissions[request_id] = (session_id, "alice@example.com", future)
 
     response = await assistant.resolve_permission(
         session_id,
         request_id,
         assistant.PermissionDecision(approved=True),
+        _principal_request("alice@example.com"),
     )
 
     assert response == {"ok": True}
@@ -1522,21 +1625,40 @@ async def test_resolve_agent_input_sets_result_for_owning_session():
     session_id = str(uuid.uuid4())
     request_id = str(uuid.uuid4())
     future = asyncio.get_running_loop().create_future()
-    assistant._pending_agent_inputs[request_id] = (session_id, future)
+    assistant._pending_agent_inputs[request_id] = (session_id, "alice@example.com", future)
 
     response = await assistant.resolve_agent_input(
         session_id,
         request_id,
         assistant.AgentInputDecision(value={"agent": "react-agent"}),
+        _principal_request("alice@example.com"),
     )
 
     assert response == {"ok": True}
     assert future.result() == {"skipped": False, "value": {"agent": "react-agent"}}
 
 
+async def test_resolve_agent_input_rejects_a_different_principal():
+    session_id = str(uuid.uuid4())
+    request_id = str(uuid.uuid4())
+    future = asyncio.get_running_loop().create_future()
+    assistant._pending_agent_inputs[request_id] = (session_id, "alice@example.com", future)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await assistant.resolve_agent_input(
+            session_id,
+            request_id,
+            assistant.AgentInputDecision(value={"agent": "react-agent"}),
+            _principal_request("mallory@example.com"),
+        )
+
+    assert exc_info.value.status_code == 404
+    assert not future.done()
+
+
 async def test_request_agent_input_rejects_reserved_response_keys():
     session_id = str(uuid.uuid4())
-    assistant._session_streams[session_id] = asyncio.Queue()
+    _open_stream(session_id)
 
     request_task = asyncio.create_task(assistant._request_agent_input(session_id, "agent", {}))
     _, payload = await assistant._session_streams[session_id].get()
@@ -1546,6 +1668,7 @@ async def test_request_agent_input_rejects_reserved_response_keys():
         session_id,
         request_id,
         assistant.AgentInputDecision(value={"agent": "react-agent", "status": "submitted"}),
+        _principal_request("local-user"),
     )
 
     assert await request_task == {
@@ -1556,7 +1679,7 @@ async def test_request_agent_input_rejects_reserved_response_keys():
 
 async def test_permission_request_waits_until_user_resolves_it():
     session_id = str(uuid.uuid4())
-    assistant._session_streams[session_id] = asyncio.Queue()
+    _open_stream(session_id, owner_id="alice@example.com")
 
     request_task = asyncio.create_task(
         assistant._request_permission(
@@ -1574,14 +1697,25 @@ async def test_permission_request_waits_until_user_resolves_it():
         session_id,
         request_id,
         assistant.PermissionDecision(approved=True),
+        _principal_request("alice@example.com"),
     )
 
     assert await request_task == {"behavior": "allow", "updatedInput": {"question": "Continue?"}}
 
 
-async def test_agent_input_request_cleans_up_when_wait_is_cancelled():
+async def test_permission_request_without_an_owner_is_denied():
     session_id = str(uuid.uuid4())
     assistant._session_streams[session_id] = asyncio.Queue()
+
+    result = await assistant._request_permission(session_id, {"tool_name": "AskUserQuestion", "input": {}})
+
+    assert result == {"behavior": "deny", "message": "no active Studio assistant session"}
+    assert assistant._pending_permissions == {}
+
+
+async def test_agent_input_request_cleans_up_when_wait_is_cancelled():
+    session_id = str(uuid.uuid4())
+    _open_stream(session_id)
 
     request_task = asyncio.create_task(assistant._request_agent_input(session_id, "agent", {}))
     _, payload = await assistant._session_streams[session_id].get()
@@ -2093,7 +2227,14 @@ async def test_stream_assistant_refuses_off_topic_message_without_invoking_agent
     await entity_store.create(conversation)
     checked: list[tuple[str, str]] = []
 
-    async def off_topic(message: str, *, base_url: str, workspace: str, headers: dict[str, str]) -> bool:
+    async def off_topic(
+        message: str,
+        *,
+        base_url: str,
+        workspace: str,
+        headers: dict[str, str],
+        previous_assistant: str | None = None,
+    ) -> bool:
         checked.append((message, workspace))
         return True
 
@@ -2146,7 +2287,14 @@ async def test_stream_assistant_rejects_concurrent_send_while_topic_check_runs(m
     check_started = asyncio.Event()
     release_check = asyncio.Event()
 
-    async def slow_check(message: str, *, base_url: str, workspace: str, headers: dict[str, str]) -> bool:
+    async def slow_check(
+        message: str,
+        *,
+        base_url: str,
+        workspace: str,
+        headers: dict[str, str],
+        previous_assistant: str | None = None,
+    ) -> bool:
         check_started.set()
         await release_check.wait()
         return False

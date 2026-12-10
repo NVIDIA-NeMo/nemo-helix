@@ -147,8 +147,11 @@ class SessionHistoryResponse(BaseModel):
 
 
 _session_streams: dict[str, asyncio.Queue[tuple[str, Any]]] = {}
-_pending_permissions: dict[str, tuple[str, asyncio.Future[dict[str, Any]]]] = {}
-_pending_agent_inputs: dict[str, tuple[str, asyncio.Future[dict[str, Any]]]] = {}
+# Owner of each session that has an active stream. Pending approvals and inputs record it, and only
+# that principal may resolve them.
+_session_owner_ids: dict[str, str] = {}
+_pending_permissions: dict[str, tuple[str, str, asyncio.Future[dict[str, Any]]]] = {}
+_pending_agent_inputs: dict[str, tuple[str, str, asyncio.Future[dict[str, Any]]]] = {}
 # Cache of Entity-Store-confirmed workspace names, keyed by session then by
 # (caller fingerprint, requested workspace), so the membership lookup runs once per
 # session/caller/workspace rather than on every message. Session ids are not bound to
@@ -185,6 +188,17 @@ def _recent_conversation_messages(conversation: list[AssistantMessage]) -> list[
         )
         for message in _without_refused_turns(conversation)[-max_messages:]
     ]
+
+
+def _previous_assistant_text(conversation: AssistantConversation) -> str | None:
+    """Return the assistant's last answer the user saw, as context for the topic gate.
+
+    Refused turns are dropped, so a gate refusal is never offered as the question a reply answers.
+    """
+    kept = _without_refused_turns(conversation.messages)
+    if kept and kept[-1].role == "assistant":
+        return kept[-1].content
+    return None
 
 
 def _append_conversation_turn(
@@ -578,10 +592,17 @@ async def create_session(
     """Create a durable, user-owned Assistant session."""
     workspace = _validated_workspace_or_default(workspace)
     session_id = str(uuid.uuid4())
+    # Confirm the caller can reach the workspace before recording a session in it. This is the check
+    # send_message runs, and it caches the result under this session id for the session's later messages.
+    canonical_workspace = await _authorized_workspace(
+        workspace,
+        _assistant_request_headers(request, _studio_assistant_url(workspace)),
+        session_id,
+    )
     await entity_store.create(
         AssistantConversation(
             name=_conversation_name(session_id),
-            workspace=workspace,
+            workspace=canonical_workspace,
             session_id=session_id,
             owner_id=_request_principal_id(request),
         )
@@ -1130,13 +1151,14 @@ async def _blocking_mcp_tool_response(
 
 async def _request_permission(session_id: str, args: dict[str, Any]) -> dict[str, Any]:
     queue = _session_streams.get(session_id)
-    if queue is None:
+    owner_id = _session_owner_ids.get(session_id)
+    if queue is None or owner_id is None:
         return {"behavior": "deny", "message": "no active Studio assistant session"}
 
     request_id = str(uuid.uuid4())
     loop = asyncio.get_running_loop()
     future: asyncio.Future[dict[str, Any]] = loop.create_future()
-    _pending_permissions[request_id] = (session_id, future)
+    _pending_permissions[request_id] = (session_id, owner_id, future)
 
     payload = json.dumps(
         {
@@ -1163,13 +1185,14 @@ async def _request_permission(session_id: str, args: dict[str, Any]) -> dict[str
 
 async def _request_agent_input(session_id: str, kind: str, args: dict[str, Any]) -> dict[str, Any]:
     queue = _session_streams.get(session_id)
-    if queue is None:
+    owner_id = _session_owner_ids.get(session_id)
+    if queue is None or owner_id is None:
         return {"status": "error", "message": "no active Studio assistant session"}
 
     request_id = str(uuid.uuid4())
     loop = asyncio.get_running_loop()
     future: asyncio.Future[dict[str, Any]] = loop.create_future()
-    _pending_agent_inputs[request_id] = (session_id, future)
+    _pending_agent_inputs[request_id] = (session_id, owner_id, future)
 
     payload = json.dumps(
         {
@@ -1568,12 +1591,14 @@ async def _stream_assistant(
     # Claim the session before any await so a concurrent send sees it as active.
     queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
     _session_streams[session_id] = queue
+    _session_owner_ids[session_id] = conversation.owner_id
     try:
         off_topic = await assistant_topic_gate.is_off_topic(
             message,
             base_url=_studio_assistant_base_url(),
             workspace=conversation.workspace,
             headers=headers,
+            previous_assistant=_previous_assistant_text(conversation),
         )
         if off_topic:
             frames = _stream_refusal(message, conversation, entity_store)
@@ -1594,6 +1619,7 @@ async def _stream_assistant(
     finally:
         if _session_streams.get(session_id) is queue:
             del _session_streams[session_id]
+            _session_owner_ids.pop(session_id, None)
 
 
 async def _stream_refusal(
@@ -1766,14 +1792,16 @@ async def send_message(
 @router.post("/sessions/{session_id}/permissions/{request_id}")
 @scope.write
 @path_rule(callers=[CallerKind.PRINCIPAL], permissions=[])
-async def resolve_permission(session_id: str, request_id: str, body: PermissionDecision) -> dict[str, bool]:
-    """Resolve a pending agent tool permission request."""
+async def resolve_permission(
+    session_id: str, request_id: str, body: PermissionDecision, request: Request
+) -> dict[str, bool]:
+    """Resolve a pending agent tool permission request. Only the session's owner may resolve it."""
     sid = _validate_session_id(session_id)
     pending = _pending_permissions.get(request_id)
     if pending is None:
         raise HTTPException(status_code=404, detail="no such pending permission")
-    pending_session_id, future = pending
-    if pending_session_id != sid or future.done():
+    pending_session_id, owner_id, future = pending
+    if pending_session_id != sid or owner_id != _request_principal_id(request) or future.done():
         raise HTTPException(status_code=404, detail="no such pending permission")
     future.set_result(body.model_dump())
     return {"ok": True}
@@ -1782,14 +1810,16 @@ async def resolve_permission(session_id: str, request_id: str, body: PermissionD
 @router.post("/sessions/{session_id}/inputs/{request_id}")
 @scope.write
 @path_rule(callers=[CallerKind.PRINCIPAL], permissions=[])
-async def resolve_agent_input(session_id: str, request_id: str, body: AgentInputDecision) -> dict[str, bool]:
-    """Resolve a pending agent UI input request."""
+async def resolve_agent_input(
+    session_id: str, request_id: str, body: AgentInputDecision, request: Request
+) -> dict[str, bool]:
+    """Resolve a pending agent UI input request. Only the session's owner may resolve it."""
     sid = _validate_session_id(session_id)
     pending = _pending_agent_inputs.get(request_id)
     if pending is None:
         raise HTTPException(status_code=404, detail="no such pending input")
-    pending_session_id, future = pending
-    if pending_session_id != sid or future.done():
+    pending_session_id, owner_id, future = pending
+    if pending_session_id != sid or owner_id != _request_principal_id(request) or future.done():
         raise HTTPException(status_code=404, detail="no such pending input")
     future.set_result(body.model_dump())
     return {"ok": True}

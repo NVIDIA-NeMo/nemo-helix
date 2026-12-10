@@ -3,6 +3,9 @@
 
 """Fabric-native MCP boundary for NeMo Studio Assistant tools."""
 
+import logging
+import sys
+
 from fastmcp import FastMCP
 from nemo_studio_assistant.register import (
     APPROVAL_MODE_CHAT,
@@ -51,7 +54,21 @@ def create_server() -> FastMCP:
     return server
 
 
+def _configure_stderr_logging() -> None:
+    """Send this package's INFO logs, including terminal confirmation outcomes, to stderr.
+
+    Stdout carries the MCP protocol, so logs never go there.
+    """
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    package_logger = logging.getLogger("nemo_studio_assistant")
+    package_logger.addHandler(handler)
+    package_logger.setLevel(logging.INFO)
+    package_logger.propagate = False
+
+
 def main() -> None:
+    _configure_stderr_logging()
     create_server().run(transport="stdio")
 
 

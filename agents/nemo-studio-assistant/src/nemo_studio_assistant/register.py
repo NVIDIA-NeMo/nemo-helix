@@ -6,6 +6,7 @@
 import hashlib
 import inspect
 import json
+import logging
 import os
 import re
 import secrets
@@ -71,6 +72,8 @@ APPROVAL_MODES = frozenset({APPROVAL_MODE_STUDIO, APPROVAL_MODE_CHAT})
 CONFIRMATION_TTL_SECONDS = 600.0
 CONFIRMATION_DIR_ENV = "ASSISTANT_CONFIRMATION_DIR"
 
+logger = logging.getLogger(__name__)
+
 _clients: dict[str, NemoClient] = {}
 # REVIEW: the failure counters, preflight cache, and deployment results below live in this process's memory.
 # Fabric starts a new MCP server process for each tool call, so they reset on every call: the error and
@@ -122,6 +125,42 @@ def _operation_fingerprint(tool_name: str, tool_input: dict[str, Any]) -> str:
         canonical["params"] = _parsed_params(canonical["params"])
     payload = json.dumps({"tool": tool_name, "input": canonical}, sort_keys=True, default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def _field_digests(tool_name: str, tool_input: dict[str, Any]) -> dict[str, str]:
+    """Digest each field of the operation, so a rejection can name the field that changed without keeping its value."""
+    digests = {"tool": _digest(tool_name)}
+    for name, value in tool_input.items():
+        digests[name] = _digest(_parsed_params(value) if name == "params" else value)
+    return digests
+
+
+def _changed_fields(issued: dict[str, str] | None, redeemed: dict[str, str]) -> list[str]:
+    """Return the names of the fields whose digests differ between the preview and the redeem.
+
+    A preview stored without digests cannot be compared, so every field of the redeem is reported.
+    """
+    if issued is None:
+        return sorted(redeemed)
+    return sorted(name for name in issued.keys() | redeemed.keys() if issued.get(name) != redeemed.get(name))
+
+
+def _log_confirmation(event: str, tool_name: str, tool_input: dict[str, Any], **details: str) -> None:
+    """Record one confirmation outcome on stderr. Parameter values are left out because they can hold secrets."""
+    detail_text = " ".join(f"{key}={value}" for key, value in details.items())
+    logger.info(
+        "terminal confirmation %s: tool=%s resource=%s action=%s workspace=%s %s",
+        event,
+        tool_name,
+        tool_input.get("resource"),
+        tool_input.get("action"),
+        tool_input.get("workspace"),
+        detail_text,
+    )
 
 
 def _describe_terminal_operation(tool_name: str, tool_input: dict[str, Any]) -> str:
@@ -186,17 +225,28 @@ def _prune_expired_confirmations(directory: Path, now: float) -> None:
             continue  # Claimed or removed by another process while scanning.
 
 
-def _store_confirmation(directory: Path, token: str, fingerprint: str, expires_at: float) -> None:
+def _store_confirmation(
+    directory: Path,
+    token: str,
+    fingerprint: str,
+    expires_at: float,
+    fields: dict[str, str] | None = None,
+) -> None:
+    """Write a pending confirmation. ``fields`` holds a digest per field, never the field's value."""
+    record: dict[str, Any] = {"fingerprint": fingerprint, "expires_at": expires_at}
+    if fields is not None:
+        record["fields"] = fields
     descriptor = os.open(_confirmation_path(directory, token), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, "w") as handle:
-        json.dump({"fingerprint": fingerprint, "expires_at": expires_at}, handle)
+        json.dump(record, handle)
 
 
-def _redeem_confirmation(directory: Path, token: str, now: float) -> str | None:
-    """Claim a pending confirmation and return its operation fingerprint, or ``None`` if there is none.
+def _redeem_confirmation(directory: Path, token: str, now: float) -> dict[str, Any] | None:
+    """Claim a pending confirmation and return its record, or ``None`` if there is none.
 
-    The claim is an atomic rename, so exactly one caller wins even across processes. Expiry is judged on the
-    claimed file, so an expired token is rejected even if the prune that normally removes it did not run.
+    The record holds the operation ``fingerprint`` and, when stored, the per-field digests. The claim is an
+    atomic rename, so exactly one caller wins even across processes. Expiry is judged on the claimed file, so an
+    expired token is rejected even if the prune that normally removes it did not run.
     """
     path = _confirmation_path(directory, token)
     claimed = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.claimed")
@@ -206,9 +256,9 @@ def _redeem_confirmation(directory: Path, token: str, now: float) -> str | None:
         return None
     try:
         pending = json.loads(claimed.read_text())
-        if pending["expires_at"] <= now:
+        if pending["expires_at"] <= now or not isinstance(pending["fingerprint"], str):
             return None
-        return str(pending["fingerprint"])
+        return pending
     except (OSError, ValueError, KeyError, TypeError):
         # An expired claim pruned by another process, or a file that is not one of ours: nothing to redeem.
         return None
@@ -226,6 +276,7 @@ def _terminal_confirmation(
     live; any token is consumed by the attempt. Returns the approved input (a dict) on success.
     """
     fingerprint = _operation_fingerprint(tool_name, tool_input)
+    fields = _field_digests(tool_name, tool_input)
     directory = _confirmation_dir()
     with _state_lock:
         # Read the clock after acquiring the lock so expiry is judged at the moment the token is consumed.
@@ -233,8 +284,9 @@ def _terminal_confirmation(
         now = time.time()
         _prune_expired_confirmations(directory, now)
         if confirmation_token is not None:
-            pending_fingerprint = _redeem_confirmation(directory, confirmation_token, now)
-            if pending_fingerprint is None:
+            pending = _redeem_confirmation(directory, confirmation_token, now)
+            if pending is None:
+                _log_confirmation("rejected", tool_name, tool_input, reason="unknown_expired_or_used")
                 return json.dumps(
                     {
                         "status": "confirmation_rejected",
@@ -242,17 +294,21 @@ def _terminal_confirmation(
                         "preview the operation again",
                     }
                 )
-            if pending_fingerprint != fingerprint:
+            if pending["fingerprint"] != fingerprint:
+                changed = ", ".join(_changed_fields(pending.get("fields"), fields)) or "unknown"
+                _log_confirmation("rejected", tool_name, tool_input, reason="different_operation", fields=changed)
                 return json.dumps(
                     {
                         "status": "confirmation_rejected",
-                        "error": "the confirmation token was issued for a different operation; "
-                        "the token was consumed, so preview the operation again",
+                        "error": f"the confirmation token was issued for a different operation (fields that differ: "
+                        f"{changed}); the token was consumed, so preview the operation again",
                     }
                 )
+            _log_confirmation("redeemed", tool_name, tool_input, fingerprint=fingerprint[:12])
             return tool_input
         token = secrets.token_urlsafe(24)
-        _store_confirmation(directory, token, fingerprint, now + CONFIRMATION_TTL_SECONDS)
+        _store_confirmation(directory, token, fingerprint, now + CONFIRMATION_TTL_SECONDS, fields)
+        _log_confirmation("issued", tool_name, tool_input, fingerprint=fingerprint[:12])
     return json.dumps(
         {
             "status": "confirmation_required",

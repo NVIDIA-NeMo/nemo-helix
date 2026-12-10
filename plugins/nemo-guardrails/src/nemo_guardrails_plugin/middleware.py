@@ -145,6 +145,43 @@ def _latest_user_message(messages: list[dict[str, Any]]) -> list[dict[str, Any]]
     return []
 
 
+# Characters of the previous assistant turn passed to a classification-only input rail as context.
+_PREVIOUS_TURN_CONTEXT_CHARS = 1000
+
+
+def _is_classification_only(source: GuardrailConfigSource) -> bool:
+    """Return whether the only input flow is ``self check input``.
+
+    That flow classifies the user's text and never rewrites it, so its input can carry context.
+    """
+    rails = source.rails.rails
+    if rails is None or rails.input is None or rails.input.flows is None:
+        return False
+    return list(rails.input.flows) == ["self check input"]
+
+
+def _previous_assistant_context(messages: list[dict[str, Any]]) -> str | None:
+    """Return the assistant text just before the current user message, or ``None``.
+
+    Only plain text counts. A previous turn with tool calls or non-string content, or a current
+    message that is not plain text, yields ``None``, so no tool-call history reaches the rails.
+    """
+    if len(messages) < 2 or not isinstance(messages[-1].get("content"), str):
+        return None
+    previous = messages[-2]
+    if not isinstance(previous, dict) or previous.get("role") != "assistant" or previous.get("tool_calls"):
+        return None
+    content = previous.get("content")
+    if not isinstance(content, str) or not content.strip():
+        return None
+    return content.strip()[:_PREVIOUS_TURN_CONTEXT_CHARS]
+
+
+def _with_previous_turn(previous: str, user_text: str) -> str:
+    """Join the previous assistant text and the user's reply into the text a classifier reads."""
+    return f"Assistant's previous message:\n{previous}\n\nUser's reply:\n{user_text}"
+
+
 def handle_streaming_output_check(
     llm_rails: LLMRails,
     response_result: AsyncIterator[dict[str, Any]],
@@ -441,6 +478,13 @@ class GuardrailsMiddleware(NemoInferenceMiddleware):
         # history through LLMRails: historical tool-call events can be interpreted as
         # pending actions and prevent the current turn from reaching the input rails.
         current_messages = messages[-1:]
+        # A classification-only rail can judge a short reply (such as "default") as the answer to the
+        # assistant's previous message. The context is text only; see _previous_assistant_context.
+        previous_turn = _previous_assistant_context(messages) if _is_classification_only(source) else None
+        if previous_turn is not None:
+            current_messages = [
+                {**messages[-1], "content": _with_previous_turn(previous_turn, messages[-1]["content"])}
+            ]
         generation_response = await self._run_rails(
             ctx,
             source,
@@ -481,10 +525,13 @@ class GuardrailsMiddleware(NemoInferenceMiddleware):
 
         # If an input rail masked/transformed the user message, write the text content
         # back onto the last user message so the upstream model sees the post-rail content.
-        updated_messages = apply_input_rail_modifications(messages, generation_response)
-        if updated_messages is not messages:
-            request.body["messages"] = updated_messages
-            logger.debug("Applied input-rail message modifications for %s", provenance.label)
+        # A context-bearing check never rewrites the user text, so its input (which includes the context)
+        # must not be written back over the user's message.
+        if previous_turn is None:
+            updated_messages = apply_input_rail_modifications(messages, generation_response)
+            if updated_messages is not messages:
+                request.body["messages"] = updated_messages
+                logger.debug("Applied input-rail message modifications for %s", provenance.label)
 
         # Store the generation_response in plugin state so it can be used by the response middleware
         # to build the `guardrails_data` for the input and output rails.

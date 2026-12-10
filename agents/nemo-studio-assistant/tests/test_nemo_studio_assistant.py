@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -337,10 +338,21 @@ def test_terminal_agent_config_differs_from_studio_only_in_approval_mode() -> No
 
 
 def test_terminal_agent_model_is_the_topic_gate_variable_not_the_raw_backend() -> None:
-    # Registering agent.terminal.yaml without deploy-local.sh leaves NEMO_TERMINAL_MODEL unset, so the
-    # agent cannot be invoked ungated. The raw backend is only ever named by NEMO_DEFAULT_MODEL.
+    # agent.terminal.yaml must name the topic gate variable, not the raw backend. Registering it without
+    # rendering NEMO_TERMINAL_MODEL to the gate model leaves the placeholder unset, so the agent cannot run ungated.
     config = load_agent_config(AGENT_ROOT / "agent.terminal.yaml")
     assert config.models["default"].model == "${NEMO_TERMINAL_MODEL}"
+
+
+def test_terminal_prompt_asks_for_one_yes_and_offers_no_cli_command_for_writes() -> None:
+    config = load_agent_config(AGENT_ROOT / "agent.terminal.yaml")
+    assert config.instructions is not None
+    assert config.instructions.system is not None
+    prompt = " ".join(config.instructions.system.content.split())
+
+    assert "Do not first ask in prose whether to proceed" in prompt
+    assert "with no new preview and no extra summary" in prompt
+    assert "Never offer a CLI command for a write" in prompt
 
 
 def test_shared_system_prompt_names_no_studio_only_surface() -> None:
@@ -1701,6 +1713,40 @@ def test_terminal_confirmation_rejects_a_changed_operation_and_consumes_the_toke
     assert platform.mutations() == []
 
 
+def test_terminal_confirmation_names_the_changed_field_without_its_value(
+    monkeypatch: pytest.MonkeyPatch, terminal_mode: None
+) -> None:
+    platform = _ok_helix("POST", _WORKSPACES, _workspace("demo"), status=201)
+    _install_client(monkeypatch, platform.client())
+    token = _preview(register.nemo_api(*_CREATE_DEMO_WORKSPACE, workspace="default"))["confirmation_token"]
+
+    changed = json.loads(
+        register.nemo_api(
+            "workspaces", "create", '{"name": "secret-other"}', workspace="default", confirmation_token=token
+        )
+    )
+
+    assert changed["status"] == "confirmation_rejected"
+    assert "fields that differ: params" in changed["error"]
+    assert "secret-other" not in changed["error"]
+
+
+def test_terminal_confirmation_logs_outcomes_without_parameter_values(
+    monkeypatch: pytest.MonkeyPatch, terminal_mode: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    platform = _ok_helix("POST", _WORKSPACES, _workspace("demo"), status=201)
+    _install_client(monkeypatch, platform.client())
+    caplog.set_level(logging.INFO, logger=register.logger.name)
+    token = _preview(register.nemo_api(*_CREATE_DEMO_WORKSPACE, workspace="default"))["confirmation_token"]
+    register.nemo_api("workspaces", "create", '{"name": "secret-other"}', workspace="default", confirmation_token=token)
+
+    messages = [record.getMessage() for record in caplog.records if record.name == register.logger.name]
+
+    assert any("issued" in message and "resource=workspaces" in message for message in messages), messages
+    assert any("rejected" in message and "different_operation" in message for message in messages), messages
+    assert all("demo" not in message and "secret-other" not in message for message in messages), messages
+
+
 def test_terminal_confirmation_expires(monkeypatch: pytest.MonkeyPatch, terminal_mode: None) -> None:
     platform = _ok_helix("POST", _WORKSPACES, _workspace("demo"), status=201)
     _install_client(monkeypatch, platform.client())
@@ -1781,7 +1827,7 @@ def test_terminal_confirmation_is_claimed_by_exactly_one_concurrent_redeemer(ter
     register._store_confirmation(directory, "token", "fingerprint", time.time() + 60)
     redeemers = 8
     barrier = threading.Barrier(redeemers)
-    results: list[str | None] = []
+    results: list[dict[str, Any] | None] = []
 
     def redeem() -> None:
         barrier.wait()
@@ -1793,9 +1839,16 @@ def test_terminal_confirmation_is_claimed_by_exactly_one_concurrent_redeemer(ter
     for thread in threads:
         thread.join()
 
-    assert results.count("fingerprint") == 1
+    assert [result["fingerprint"] for result in results if result is not None] == ["fingerprint"]
     assert results.count(None) == redeemers - 1
     assert list(directory.iterdir()) == []
+
+
+def test_changed_fields_names_only_the_fields_that_differ() -> None:
+    issued = {"tool": "a", "resource": "b", "params": "c"}
+
+    assert register._changed_fields(issued, {"tool": "a", "resource": "b", "params": "x"}) == ["params"]
+    assert register._changed_fields(None, {"tool": "a", "params": "c"}) == ["params", "tool"]
 
 
 def test_terminal_confirmation_ignores_a_file_that_is_not_a_confirmation(terminal_mode: None) -> None:
@@ -1851,7 +1904,9 @@ def test_terminal_confirmation_prunes_only_expired_files(terminal_mode: None) ->
     register._prune_expired_confirmations(directory, 500.0)
 
     assert register._redeem_confirmation(directory, "old", 500.0) is None
-    assert register._redeem_confirmation(directory, "live", 500.0) == "live-fingerprint"
+    live = register._redeem_confirmation(directory, "live", 500.0)
+    assert live is not None
+    assert live["fingerprint"] == "live-fingerprint"
 
 
 @pytest.mark.parametrize("mode", [0o755, 0o707])

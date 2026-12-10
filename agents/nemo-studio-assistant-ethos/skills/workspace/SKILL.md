@@ -26,9 +26,9 @@ Studio context.
 ## Acting on request
 
 - `nemo_api(resource="workspaces", action="list", workspace="<active request workspace>")`
-- `nemo_api(resource="workspaces", action="retrieve", params='{"name":"..."}', workspace="<active request workspace>")`
-- `nemo_api(resource="workspaces", action="create", params='{"name":"...", "description":"..."}', studio_session_id="<active Studio session UUID>", workspace="<active request workspace>")`
-- `nemo_api(resource="workspaces", action="delete", params='{"name":"..."}', studio_session_id="<active Studio session UUID>", workspace="<active request workspace>")`
+- `nemo_api(resource="workspaces", action="retrieve", params='{"name":"<workspace_name>"}', workspace="<active request workspace>")`
+- `nemo_api(resource="workspaces", action="create", params='{"name":"<workspace_name>", "description":"<description>"}', studio_session_id="<active Studio session UUID>", workspace="<active request workspace>")`
+- `nemo_api(resource="workspaces", action="delete", params='{"name":"<workspace_name>"}', studio_session_id="<active Studio session UUID>", workspace="<active request workspace>")`
 
 Deleting a workspace removes everything in it. Confirm the name with the user
 before you request approval for a delete.

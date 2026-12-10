@@ -3,6 +3,7 @@
 
 """Keyword search over the NeMo Helix documentation bundled with the assistant."""
 
+import difflib
 import json
 import math
 import os
@@ -12,13 +13,18 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
+from nemo_helix_ext.cli.commands.docs import _find_docs_root
+
 DOCS_DIR_ENV = "NEMO_STUDIO_ASSISTANT_DOCS_DIR"
-SNAPSHOT_DIR_NAME = "docs-snapshot"
 DOC_SUFFIXES = (".md", ".mdx")
 DEFAULT_LIMIT = 5
 MAX_LIMIT = 10
 SNIPPET_CHARS = 700
 _TITLE_WEIGHT = 3.0
+# A query term with no exact match falls back to the closest indexed term at or above this similarity.
+_FUZZY_CUTOFF = 0.85
+# Fuzzy matches score below exact ones so a typo never outranks the spelled-correctly match.
+_FUZZY_WEIGHT = 0.6
 _STOPWORDS = frozenset(
     "a an and are as at be by can do does for from how i in is it my of on or so that the this to use "
     "using what when where which why with you your".split()
@@ -62,23 +68,16 @@ def _tokens(text: str) -> list[str]:
     ]
 
 
-def _repo_docs_dir() -> Path | None:
-    for parent in Path(__file__).resolve().parents:
-        candidate = parent / "docs"
-        if (candidate / "index.mdx").is_file() and (parent / "agents").is_dir():
-            return candidate
-    return None
-
-
 def docs_dir() -> Path | None:
-    """Return the documentation root: an explicit override, the bundled snapshot, or a repo checkout."""
+    """Return the documentation root: an explicit override, else the docs bundled with nemo-helix.
+
+    ``_find_docs_root`` checks ``NHX_DOCS_ROOT``, then the ``docs/`` shipped inside the installed
+    ``nemo_helix_ext`` package, then a repository checkout. The same docs back ``nemo docs``.
+    """
     configured = os.environ.get(DOCS_DIR_ENV)
     if configured:
         return Path(configured) if Path(configured).is_dir() else None
-    for candidate in (Path.cwd() / SNAPSHOT_DIR_NAME, Path("/workspace") / SNAPSHOT_DIR_NAME):
-        if candidate.is_dir():
-            return candidate
-    return _repo_docs_dir()
+    return _find_docs_root()
 
 
 def _split_sections(relative_path: str, content: str) -> list[DocSection]:
@@ -141,6 +140,24 @@ def _snippet(text: str, terms: set[str]) -> str:
     return f"{prefix}{snippet}{suffix}"
 
 
+def _resolve_terms(terms: set[str], idf: dict[str, float]) -> dict[str, tuple[str, float]]:
+    """Map each query term to the indexed term that answers it and the weight that match earns.
+
+    An exact match keeps full weight. A term with no exact match falls back to its closest indexed
+    term (a typo such as "guardrials" for "guardrails") at ``_FUZZY_WEIGHT``. Terms with no close
+    match are left out.
+    """
+    resolved: dict[str, tuple[str, float]] = {}
+    for term in terms:
+        if term in idf:
+            resolved[term] = (term, 1.0)
+            continue
+        close = difflib.get_close_matches(term, idf, n=1, cutoff=_FUZZY_CUTOFF)
+        if close:
+            resolved[term] = (close[0], _FUZZY_WEIGHT)
+    return resolved
+
+
 def search(query: str, limit: int = DEFAULT_LIMIT, root: Path | None = None) -> list[dict[str, str | float]]:
     """Return the best-matching documentation sections for ``query``."""
     docs_root = root or docs_dir()
@@ -148,18 +165,20 @@ def search(query: str, limit: int = DEFAULT_LIMIT, root: Path | None = None) -> 
     if docs_root is None or not docs_root.is_dir() or not terms:
         return []
     sections, term_counts, idf = _load_index(docs_root.resolve())
+    resolved = _resolve_terms(terms, idf)
 
     scored: list[tuple[float, int]] = []
     for index, counts in enumerate(term_counts):
-        matched = [term for term in terms if term in counts]
+        matched = [(indexed, weight) for indexed, weight in resolved.values() if indexed in counts]
         if not matched:
             continue
         length_norm = 1 + math.log(1 + sum(counts.values()))
-        score = sum(idf[term] * (1 + math.log(counts[term])) for term in matched) / length_norm
-        score *= len(matched) / len(terms)
+        score = sum(weight * idf[indexed] * (1 + math.log(counts[indexed])) for indexed, weight in matched)
+        score = score / length_norm * len(matched) / len(terms)
         scored.append((score, index))
     scored.sort(reverse=True)
 
+    snippet_terms = {indexed for indexed, _ in resolved.values()}
     results: list[dict[str, str | float]] = []
     for score, index in scored[: max(1, min(limit, MAX_LIMIT))]:
         section = sections[index]
@@ -169,7 +188,7 @@ def search(query: str, limit: int = DEFAULT_LIMIT, root: Path | None = None) -> 
                 "title": section.title,
                 "section": section.heading,
                 "score": round(score, 3),
-                "excerpt": _snippet(section.text, terms),
+                "excerpt": _snippet(section.text, snippet_terms),
             }
         )
     return results
@@ -183,7 +202,7 @@ def search_docs(query: str, limit: int = DEFAULT_LIMIT) -> str:
         return json.dumps(
             {
                 "status": "unavailable",
-                "message": "No documentation is bundled with this assistant; run scripts/snapshot-docs.sh before packaging.",
+                "message": "NeMo Helix documentation was not found. The nemo-helix package bundles it; set NHX_DOCS_ROOT to a docs/ directory if this install omits it.",
             }
         )
     results = search(query, limit)

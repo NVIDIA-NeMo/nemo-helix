@@ -13,7 +13,7 @@ pytestmark = pytest.mark.unit
 
 @pytest.fixture
 def docs_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
-    root = tmp_path / "docs-snapshot"
+    root = tmp_path / "docs"
     (root / "guardrails").mkdir(parents=True)
     (root / "guardrails" / "index.mdx").write_text(
         "---\n"
@@ -114,9 +114,42 @@ def test_search_docs_reports_missing_docs(monkeypatch: pytest.MonkeyPatch) -> No
 
 def test_docs_dir_falls_back_to_the_repository_docs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.delenv(docs_search.DOCS_DIR_ENV, raising=False)
+    monkeypatch.delenv("NHX_DOCS_ROOT", raising=False)
     monkeypatch.chdir(tmp_path)
 
     root = docs_search.docs_dir()
 
     assert root is not None
     assert (root / "index.mdx").is_file()
+
+
+def test_docs_dir_uses_the_nemo_helix_docs_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The same resolver as ``nemo docs``: an installed wheel exposes its bundled docs through NHX_DOCS_ROOT."""
+    bundled = tmp_path / "bundled-docs"
+    bundled.mkdir()
+    (bundled / "index.mdx").write_text("# Index\n\nNeMo Helix overview.\n", encoding="utf-8")
+    monkeypatch.delenv(docs_search.DOCS_DIR_ENV, raising=False)
+    monkeypatch.setenv("NHX_DOCS_ROOT", str(bundled))
+
+    assert docs_search.docs_dir() == bundled.resolve()
+
+
+def test_search_matches_a_misspelled_term(docs_root: Path) -> None:
+    results = docs_search.search("guardrials")
+
+    assert results[0]["path"] == "guardrails/index.mdx"
+
+
+def test_fuzzy_match_scores_below_the_exact_spelling(docs_root: Path) -> None:
+    exact = docs_search.search("guardrails")
+    misspelled = docs_search.search("guardrials")
+
+    exact_score = exact[0]["score"]
+    misspelled_score = misspelled[0]["score"]
+    assert exact[0]["path"] == misspelled[0]["path"] == "guardrails/index.mdx"
+    assert isinstance(exact_score, float) and isinstance(misspelled_score, float)
+    assert misspelled_score < exact_score
+
+
+def test_search_does_not_fuzzy_match_unrelated_words(docs_root: Path) -> None:
+    assert docs_search.search("cheesecake") == []

@@ -23,39 +23,76 @@ The tests validate Fabric translation, the Deep Agents adapter, all packaged
 skills, the MCP tool surface, SDK serialization, session validation, and
 approval gating for mutations.
 
-## One-command local deploy
-
-With the platform running (`nemo services run`, see `SETUP.md`), Docker up, and
-`NEMO_DEFAULT_MODEL` set to a model entity id from `nemo models list`, run the
-script inside the repo toolchain so it gets the pinned uv:
-
-```bash
-flox activate -- agents/nemo-studio-assistant/scripts/deploy-local.sh
-```
-
-The script snapshots `docs/` for `search_docs` and builds a nemo-helix wheel
-from the checkout unless `NEMO_AGENTS_WHEEL` is set. It then packages the image
-before replacing any previous registration and deployment, runs the steps
-below, and finishes with a one-line invocation. Run the steps by hand when one
-fails and you need its output. For the end-to-end walk-through, see
-[user_journey.md](user_journey.md).
-
 ## Terminal assistant
 
-The same agent runs without Studio. `--terminal` deploys a second agent,
-`nemo-studio-assistant-terminal`, next to the Studio one:
+The same agent runs without Studio. The terminal deployment,
+`nemo-studio-assistant-terminal`, sits next to the Studio one. Run these steps
+with the platform running (`nemo services run`, see `SETUP.md`) and Docker up.
 
 ```bash
-flox activate -- agents/nemo-studio-assistant/scripts/deploy-local.sh --terminal
-nemo agents chat --agent-deployment nemo-studio-assistant-terminal-fabric-deployment
+export NHX_BASE_URL=http://127.0.0.1:8080
+export NEMO_DEFAULT_MODEL=<workspace>/<model-entity-id>   # from `nemo models list`
 ```
 
-The script first creates a topic gate, a guardrailed VirtualModel named
-`nemo-assistant-topic-gate` over `NEMO_DEFAULT_MODEL`, and the terminal agent calls that
-VirtualModel instead of the backend model. Off-topic messages are refused by the gate.
-Writes use a two-step confirmation: the agent shows the exact operation, and it runs only
-when the same call is repeated with the token from that preview. The agent's MCP tools are
-the only write path; it has no shell.
+1. Create the topic gate. It is a guardrailed VirtualModel,
+   `nemo-assistant-topic-gate`, over `NEMO_DEFAULT_MODEL`. Create it once per
+   workspace. The command prints the gate's model id.
+
+   ```bash
+   PYTHONPATH=agents/nemo-studio-assistant/src uv run --frozen \
+     python -m nemo_studio_assistant.topic_gate \
+     --workspace <workspace> --backend-model "$NEMO_DEFAULT_MODEL"
+   export NEMO_TERMINAL_MODEL=<workspace>/nemo-assistant-topic-gate
+   ```
+
+   If the backend model or policy changes, remove the existing gate first
+   (`nemo guardrail --help`) and re-run.
+
+2. Stage the config. The registered agent must name the gate, not the backend,
+   so render `${NEMO_TERMINAL_MODEL}` into a copy of the ethos directory, which
+   is what gets uploaded:
+
+   ```bash
+   register_dir="$(mktemp -d)"
+   cp -R agents/nemo-studio-assistant-ethos/. "$register_dir/"
+   sed "s|\${NEMO_TERMINAL_MODEL}|${NEMO_TERMINAL_MODEL}|g" \
+     agents/nemo-studio-assistant/agent.terminal.yaml > "$register_dir/agent.yaml"
+   grep -q 'NEMO_TERMINAL_MODEL' "$register_dir/agent.yaml" && echo "unrendered placeholder" || echo "ok"
+   ```
+
+3. Package, register, and deploy. Remove any earlier terminal deployment and
+   registration first (`nemo agents undeploy <name> --yes`, then
+   `nemo agents delete <name> --yes`):
+
+   ```bash
+   nemo agents package \
+     --agent agents/nemo-studio-assistant/agent.terminal.yaml \
+     --pyproject agents/nemo-studio-assistant/pyproject.toml \
+     --tag nemo-studio-assistant-terminal:fabric-terminal
+   nemo agents register --name nemo-studio-assistant-terminal \
+     --agent-config "$register_dir/agent.yaml"
+   nemo agents deploy --agent nemo-studio-assistant-terminal \
+     --name nemo-studio-assistant-terminal-fabric-deployment \
+     --mode docker --image nemo-studio-assistant-terminal:fabric-terminal
+   nemo agents deployments wait nemo-studio-assistant-terminal-fabric-deployment
+   ```
+
+   The packaging step builds the image from the agent bundle. To package a
+   nemo-helix wheel built from this checkout instead of the released one, build
+   it with `uv build --package nemo-helix --wheel --out-dir dist` and set
+   `NEMO_AGENTS_WHEEL=LATEST` before packaging.
+
+4. Chat with the assistant:
+
+   ```bash
+   nemo agents chat --agent-deployment nemo-studio-assistant-terminal-fabric-deployment
+   ```
+
+The topic gate refuses off-topic messages before the agent sees them, and the
+agent calls the gate model in place of the backend. Writes use a two-step
+confirmation: the agent shows the exact operation, and it runs only when the
+same call is repeated with the token from that preview. The agent's MCP tools
+are the only write path; it has no shell.
 
 Check these before you trust the terminal build:
 
@@ -67,14 +104,10 @@ Check these before you trust the terminal build:
 
 Studio and terminal are separate deployments. Re-running one does not change the other.
 
-## Register, package, and deploy
+## Register, package, and deploy (Studio)
 
 These commands change platform state and should be run independently so each
 result can be verified:
-
-```bash
-agents/nemo-studio-assistant/scripts/snapshot-docs.sh
-```
 
 ```bash
 export NHX_BASE_URL=http://127.0.0.1:8080
