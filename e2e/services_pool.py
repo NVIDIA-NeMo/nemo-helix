@@ -703,9 +703,27 @@ def _e2e_backend(harness_config: E2EHarnessConfig) -> Literal["subprocess", "doc
 def _render_e2e_config_for_backend(
     config_data: dict[str, Any], data_dir: Path, harness_config: E2EHarnessConfig, config_hash: str
 ) -> dict[str, Any]:
-    if _e2e_backend(harness_config) in {"docker", "docker_compose"}:
+    if _e2e_backend(harness_config) == "docker":
+        return _without_checkout_launcher_paths(deepcopy(config_data))
+    if _e2e_backend(harness_config) == "docker_compose":
         return deepcopy(config_data)
     return with_e2e_instance_paths(config_data, data_dir, resource_scope=f"e2e-{config_hash}")
+
+
+def _without_checkout_launcher_paths(config_data: dict[str, Any]) -> dict[str, Any]:
+    """Drop the jobs ``launcher_tool_path`` settings so the platform uses the launcher its image ships.
+
+    The local configs point at the launcher a source checkout builds. The Docker backend runs the API
+    image, which has it at the default path instead, and a missing launcher fails silently: job
+    containers run without it, so their logs never reach the job logs API.
+    """
+    jobs = config_data.get("jobs") or {}
+    for executor in jobs.get("executors") or []:
+        (executor.get("config") or {}).pop("launcher_tool_path", None)
+    for defaults in (jobs.get("executor_defaults") or {}).values():
+        if isinstance(defaults, dict):
+            defaults.pop("launcher_tool_path", None)
+    return config_data
 
 
 class DockerBackendOverrides(TypedDict, total=False):
@@ -1048,7 +1066,8 @@ def _acquire_shared_platform(
     """
     worker = os.environ["PYTEST_XDIST_WORKER"]
     state_path = shared_dir / f"e2e-platform-{config_hash}.json"
-    with FileLock(state_path.with_suffix(".lock")):
+    # Poll once a second: the first worker holds the lock while the platform starts, for minutes.
+    with FileLock(state_path.with_suffix(".lock")).acquire(poll_interval=1.0):
         state: dict[str, Any] | None = json.loads(state_path.read_text()) if state_path.exists() else None
         if state is None:
             services = start()
@@ -1066,7 +1085,7 @@ def _release_shared_platform(services: RunningServices) -> None:
     lease = services.shared_lease
     assert lease is not None
     while True:
-        with FileLock(lease.state_path.with_suffix(".lock")):
+        with FileLock(lease.state_path.with_suffix(".lock")).acquire(poll_interval=1.0):
             state = json.loads(lease.state_path.read_text())
             users = {worker: pid for worker, pid in state["users"].items() if worker != lease.worker}
             if not lease.owner:

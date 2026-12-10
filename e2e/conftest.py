@@ -68,6 +68,7 @@ The pool implementation itself lives in ``e2e.services_pool`` so this file can
 stay focused on pytest hooks and fixtures.
 """
 
+import logging
 import os
 import subprocess
 import uuid
@@ -240,6 +241,9 @@ def pytest_configure(config: pytest.Config) -> None:
     global _active_platform, _selected_features
 
     _log_file_per_xdist_worker(config)
+    # filelock logs every lock poll at DEBUG; with --log-file-level=DEBUG that floods the logs while
+    # xdist workers wait for the shared platform or the asset cache.
+    logging.getLogger("filelock").setLevel(logging.INFO)
     _selected_features = _features(config)
     use_docker = bool(config.getoption("--docker", default=False))
     use_kubernetes = bool(config.getoption("--kubernetes", default=False))

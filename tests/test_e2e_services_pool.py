@@ -75,8 +75,12 @@ def test_render_e2e_config_for_docker_preserves_container_paths(tmp_path) -> Non
                 {
                     "provider": "subprocess",
                     "config": {"working_directory": "/data/subprocess-jobs"},
-                }
-            ]
+                },
+                {"provider": "gpu", "backend": "docker", "config": {"launcher_tool_path": "./checkout/jobs-launcher"}},
+            ],
+            "executor_defaults": {
+                "docker": {"launcher_tool_path": "./checkout/jobs-launcher", "ttl_seconds_active": 1}
+            },
         },
         "files": {"default_storage_config": {"type": "local", "path": "/data/files"}},
     }
@@ -85,6 +89,10 @@ def test_render_e2e_config_for_docker_preserves_container_paths(tmp_path) -> Non
 
     assert rendered["jobs"]["executors"][0]["config"]["working_directory"] == "/data/subprocess-jobs"
     assert rendered["files"]["default_storage_config"]["path"] == "/data/files"
+    # The API image ships the jobs launcher at the default path, not where a checkout builds it.
+    assert rendered["jobs"]["executors"][1]["config"] == {}
+    assert rendered["jobs"]["executor_defaults"]["docker"] == {"ttl_seconds_active": 1}
+    assert config["jobs"]["executors"][1]["config"]["launcher_tool_path"] == "./checkout/jobs-launcher"
 
 
 def test_render_e2e_config_for_subprocess_rewrites_instance_paths(tmp_path) -> None:
