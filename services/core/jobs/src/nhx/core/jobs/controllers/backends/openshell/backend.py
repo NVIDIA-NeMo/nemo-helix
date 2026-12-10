@@ -116,7 +116,7 @@ logger = logging.getLogger(__name__)
 
 _OPENSHELL_INSTALL_HINT = (
     "The 'openshell' package is required for the OpenShell job backend. "
-    'Install it with: uv pip install "openshell>=0.1.6" "grpcio>=1.78.0" "protobuf>=6.31.1"'
+    'Install it with: uv pip install "openshell>=0.1.12" "grpcio>=1.78.0" "protobuf>=6.31.1"'
 )
 
 # OpenShell 0.1.0 broke the gateway API. An older gateway still accepts the connection but serves none

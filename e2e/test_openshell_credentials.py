@@ -60,7 +60,7 @@ class CredentialTestConfig(BaseModel):
     provider_profile: str
     cache_lifetime_seconds: int = Field(ge=1, le=60)
     timeout_seconds: int = Field(default=180, ge=1)
-    version: Literal["0.1.6"]
+    version: Literal["0.1.12"]
     auth_enabled: Literal[False]
 
 
