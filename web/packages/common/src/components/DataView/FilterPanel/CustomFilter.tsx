@@ -10,7 +10,9 @@ export function CustomFilterControl({ column }: { column: DataViewColumn }) {
   const value = column.getFilterValue() as FilterValue;
   const setValue = useCallback((v: FilterValue) => column.setFilterValue(v), [column]);
 
-  if (filter?.type !== 'custom') return null;
+  if (filter?.type !== 'custom') {
+    return null;
+  }
 
   return <>{filter.renderFilter({ column, setValue, value })}</>;
 }

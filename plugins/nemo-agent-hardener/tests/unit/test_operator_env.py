@@ -78,7 +78,7 @@ def test_resolve_inference_key_prefers_secrets_over_env(tmp_path: Path, monkeypa
     fake_secrets = types.SimpleNamespace(
         access_secret=lambda name, workspace: types.SimpleNamespace(data=lambda: secret)
     )
-    monkeypatch.setattr(credentials, "make_sdk", lambda base: types.SimpleNamespace())
+    monkeypatch.setattr(credentials, "platform_client", lambda: types.SimpleNamespace())
     monkeypatch.setattr(credentials, "client_from_platform", lambda sdk, cls: fake_secrets)
 
     value, source = credentials.resolve_inference_key(_config(tmp_path))
@@ -90,7 +90,7 @@ def _store_raising(monkeypatch: pytest.MonkeyPatch, exc: Exception) -> None:
     def access_secret(**_kwargs: object) -> None:
         raise exc
 
-    monkeypatch.setattr(credentials, "make_sdk", lambda base: types.SimpleNamespace())
+    monkeypatch.setattr(credentials, "platform_client", lambda: types.SimpleNamespace())
     monkeypatch.setattr(
         credentials, "client_from_platform", lambda sdk, cls: types.SimpleNamespace(access_secret=access_secret)
     )

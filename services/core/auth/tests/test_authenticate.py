@@ -300,6 +300,23 @@ def test_ext_authz_accepts_original_request_methods_and_returns_principal_header
     resolver.assert_awaited_once()
 
 
+def test_ext_authz_leaves_direct_access_grant_for_service_authorization():
+    config = AuthConfig(enabled=True)
+    claims = TokenClaims(subject="reader@example.com", email=None, groups=[], scopes=["platform:read"], raw_claims={})
+    resolved = ResolvedBearerToken(
+        claims=claims, token_kind=ResolvedTokenKind.OIDC_ACCESS_TOKEN, require_api_scope=True
+    )
+    with (
+        _test_client(config) as client,
+        patch("nhx.core.auth.api.v2.authenticate.resolve_bearer_token", new=AsyncMock(return_value=resolved)),
+    ):
+        response = client.get("/ext-authz", headers={"Authorization": "Bearer access-token"})
+
+    assert response.status_code == 200
+    assert "X-NHX-Principal-Id" not in response.headers
+    assert "X-NHX-Scopes" not in response.headers
+
+
 @pytest.mark.parametrize(
     ("path", "accepted"),
     [

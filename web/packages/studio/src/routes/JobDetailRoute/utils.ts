@@ -23,12 +23,20 @@ export const resolveArtifactItems = (
 
   for (const result of results) {
     const url = result.artifact_url;
-    if (!url) continue;
-    if (result.artifact_storage_type !== FileStorageType.fileset) continue;
-    if (!url.startsWith('fileset://') && url.includes(':')) continue;
+    if (!url) {
+      continue;
+    }
+    if (result.artifact_storage_type !== FileStorageType.fileset) {
+      continue;
+    }
+    if (!url.startsWith('fileset://') && url.includes(':')) {
+      continue;
+    }
 
     const parsed = parseFilesetLocation(url, workspaceFallback);
-    if (!parsed?.objectPath) continue;
+    if (!parsed?.objectPath) {
+      continue;
+    }
 
     items.push({
       resultName: result.name,

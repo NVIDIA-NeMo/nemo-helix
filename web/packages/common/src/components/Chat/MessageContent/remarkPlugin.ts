@@ -25,8 +25,12 @@ const isMarkdownAstListItem = (node: MarkdownAstNode): node is MarkdownAstListIt
 const isMarkdownAstParagraph = (node: MarkdownAstNode): boolean => node.type === 'paragraph';
 
 const getMarkdownAstText = (node: MarkdownAstNode): string => {
-  if (typeof node.value === 'string') return node.value;
-  if (!hasMarkdownAstChildren(node)) return '';
+  if (typeof node.value === 'string') {
+    return node.value;
+  }
+  if (!hasMarkdownAstChildren(node)) {
+    return '';
+  }
   return node.children.map(getMarkdownAstText).join('');
 };
 
@@ -46,8 +50,12 @@ const shouldMergeOrderedLists = (
   currentNode: MarkdownAstNode,
   nextNode: MarkdownAstNode | undefined
 ): nextNode is MarkdownAstListNode => {
-  if (!isMarkdownAstList(currentNode) || !currentNode.ordered) return false;
-  if (!nextNode || !isMarkdownAstList(nextNode) || !nextNode.ordered) return false;
+  if (!isMarkdownAstList(currentNode) || !currentNode.ordered) {
+    return false;
+  }
+  if (!nextNode || !isMarkdownAstList(nextNode) || !nextNode.ordered) {
+    return false;
+  }
 
   return (
     getMarkdownListStart(nextNode) ===
@@ -57,11 +65,15 @@ const shouldMergeOrderedLists = (
 
 const mergeAdjacentOrderedLists = (children: MarkdownAstNode[], index: number): void => {
   const currentNode = children[index];
-  if (!currentNode || !isMarkdownAstList(currentNode)) return;
+  if (!currentNode || !isMarkdownAstList(currentNode)) {
+    return;
+  }
 
   while (true) {
     const nextNode = children[index + 1];
-    if (!shouldMergeOrderedLists(currentNode, nextNode)) break;
+    if (!shouldMergeOrderedLists(currentNode, nextNode)) {
+      break;
+    }
 
     currentNode.children.push(...nextNode.children);
     children.splice(index + 1, 1);
@@ -71,11 +83,15 @@ const mergeAdjacentOrderedLists = (children: MarkdownAstNode[], index: number): 
 const mergeEmptyOrderedListMarker = (children: MarkdownAstNode[], index: number): void => {
   const currentNode = children[index];
   const nextNode = children[index + 1];
-  if (!currentNode || !nextNode || !isMarkdownAstList(currentNode) || !currentNode.ordered) return;
+  if (!currentNode || !nextNode || !isMarkdownAstList(currentNode) || !currentNode.ordered) {
+    return;
+  }
   if (currentNode.children.length !== 1 || !isEmptyMarkdownAstListItem(currentNode.children[0])) {
     return;
   }
-  if (!isMarkdownAstParagraph(nextNode)) return;
+  if (!isMarkdownAstParagraph(nextNode)) {
+    return;
+  }
 
   const listItem = currentNode.children[0];
   listItem.children = [nextNode];
@@ -108,13 +124,17 @@ const normalizeMarkdownAstLists = (parent: MarkdownAstParent): void => {
 
   for (let index = 0; index < parent.children.length; index++) {
     const child = parent.children[index];
-    if (child && hasMarkdownAstChildren(child)) normalizeMarkdownAstLists(child);
+    if (child && hasMarkdownAstChildren(child)) {
+      normalizeMarkdownAstLists(child);
+    }
   }
 };
 
 export const remarkNormalizeEmptyOrderedListMarkers =
   () =>
   (tree: unknown): void => {
-    if (!isMarkdownAstNode(tree) || !hasMarkdownAstChildren(tree)) return;
+    if (!isMarkdownAstNode(tree) || !hasMarkdownAstChildren(tree)) {
+      return;
+    }
     normalizeMarkdownAstLists(tree);
   };

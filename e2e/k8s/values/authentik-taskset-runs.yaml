@@ -17,7 +17,31 @@ nemo-helix:
       size: 5Gi
     devRegistry:
       enabled: true
+    # The build steps trust the gateway's self-signed CA, as the workload profile does; without it their launcher fails
+    # "x509: certificate signed by unknown authority". setup_taskset_runs.sh copies the Secret into the build namespace.
+    stepConfig:
+      env:
+        NHX_CLIENT_SSL_CERT_FILE: /etc/nhx/workload-token-ca/ca.crt
+        SSL_CERT_FILE: /etc/nhx/workload-token-ca/ca-bundle.crt
+        REQUESTS_CA_BUNDLE: /etc/nhx/workload-token-ca/ca-bundle.crt
+      additionalVolumes:
+        - name: workload-token-tls-ca
+          secret:
+            secret_name: nemo-helix-envoy-tls
+            items:
+              - key: ca.crt
+                path: ca.crt
+              - key: ca-bundle.crt
+                path: ca-bundle.crt
+      additionalVolumeMounts:
+        - name: workload-token-tls-ca
+          mount_path: /etc/nhx/workload-token-ca
+          read_only: true
   platformConfig:
+    auth:
+      # The seeder uses admin_email as the role binding's principal. Bind the setup user's
+      # OIDC subject directly: Authentik does not verify an email alias for this user.
+      admin_email: nemo-setup
     builder:
       repository_prefix: e2e-builds
       sandbox:
@@ -57,4 +81,4 @@ nemo-helix:
         - entities
         - deployments
         - evals-taskset-runs
-        - builder-queue
+        - builder-settle

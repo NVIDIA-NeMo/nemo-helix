@@ -43,7 +43,9 @@ export const DateRangeFilterField: FC<DateRangeFilterFieldProps> = ({
     // date-equivalent emissions so focusing the calendar cannot commit a filter.
     const sameDay = (date: Date | undefined, committed: Date | undefined) =>
       date?.toISOString().slice(0, 10) === committed?.toISOString().slice(0, 10);
-    if (sameDay(dateRange?.from, fromDate) && sameDay(dateRange?.to, toDate)) return;
+    if (sameDay(dateRange?.from, fromDate) && sameDay(dateRange?.to, toDate)) {
+      return;
+    }
 
     const $gte = dateRange?.from
       ? new Date(new Date(dateRange.from).setUTCHours(0, 0, 0, 0)).toISOString()

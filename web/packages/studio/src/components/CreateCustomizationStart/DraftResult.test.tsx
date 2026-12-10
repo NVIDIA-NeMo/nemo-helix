@@ -13,7 +13,9 @@ const summaryOf = () => {
     JSON.stringify(automodelDraft({}, { needs_from_user: ['Register a teacher model.'] })),
     INPUTS
   );
-  if (result.status !== 'valid') throw new Error('fixture draft should validate');
+  if (result.status !== 'valid') {
+    throw new Error('fixture draft should validate');
+  }
   return result.summary;
 };
 

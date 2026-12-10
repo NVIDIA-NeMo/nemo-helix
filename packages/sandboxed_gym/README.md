@@ -30,7 +30,7 @@ The trusted side holds the OpenSandbox credential and the episode broker; the sa
 per-run token and nothing else. The episode tier is only used by environments that ask for nested
 sandboxes -- an ordinary evaluation never creates one.
 
-### Two job-host providers
+### Job-host providers
 
 ![Host provider paths](docs/host-provider-paths.svg)
 
@@ -38,6 +38,57 @@ sandboxes -- an ordinary evaluation never creates one.
 a container, records the egress allowlist rather than applying it, and bind-mounts host
 directories. It is not an isolation boundary. **`opensandbox`** is the real one -- Kubernetes pod,
 PVC mounts, enforced egress, kata-qemu -- and is where the isolation properties actually live.
+
+**`sandbox-backend`** runs the host on any sandbox backend registered with `nhx_sandbox` (in the
+`nhx_sandbox.backends` entry-point group), such as a managed sandbox service's. It uses only what
+every backend offers: running commands, transferring files, and labelling sandboxes. In practice:
+
+- **Requests go through a mailbox.** Some services offer no way to reach a port inside a sandbox. So
+  a small server on the job's own machine stands in for the host, and carries each request into the
+  sandbox, and its response back out, as files.
+- **The job's files are copied in, not mounted.** At create, the staged environment (and dataset, if
+  any) is copied from the job's storage under `root_dir`.
+- **Secrets stay out of commands.** The host's environment goes in as a file that's deleted once
+  read, because a backend may log commands.
+- **Episode sandboxes aren't supported yet.** An environment that asks for one fails at once with a
+  clear reason.
+- **Serve in orchestrator mode only.** The host is served on the job's own loopback, which other jobs
+  can't reach, so `--mode host-urls` is refused.
+
+With OpenSandbox, the orchestrator calls the host directly, through the sandbox server's proxy. With
+`sandbox-backend`, the same calls go through the mailbox:
+
+```mermaid
+sequenceDiagram
+  participant O as Orchestrator (job)
+  participant S as Loopback shim (job)
+  participant M as Mailbox (job)
+  participant G as mailbox_guest.py (sandbox)
+  participant H as Gym host (sandbox)
+  O->>S: POST /rollouts/run
+  S->>M: request()
+  Note over M,G: One command, a "round", at a time. Each round carries every waiting request.
+  M->>G: exchange (backend exec): new requests, acknowledgements
+  G->>H: forward: HTTP on the sandbox's loopback
+  H-->>G: response, saved as files
+  G-->>M: a later round's output: finished responses (large bodies read back as files)
+  M-->>S: response
+  S-->>O: HTTP response
+```
+
+```yaml
+host_provider: sandbox-backend
+sandbox:
+  # Copied to, not mounted, so the backend must be able to write these paths.
+  env_mount_path: /workspace/job/environment
+  work_mount_path: /workspace/job/work
+  host_provider_options:
+    backend: <registered backend name>
+    backend_options: {}       # sandbox shape only; the backend reads its endpoint and credentials itself
+    root_dir: <the job's storage root>
+    state_dir: /workspace/nhx-gym-host
+    platform_egress: true     # for a backend that can't set egress per sandbox
+```
 
 ## Install
 

@@ -45,7 +45,9 @@ function pickUniqueCopyPath(originalPath: string, reserved: Set<string>): string
   for (let suffix = 1; ; suffix += 1) {
     const newName = suffix === 1 ? `${base}-copy${ext}` : `${base}-copy-${suffix}${ext}`;
     const candidate = `${dir}${newName}`;
-    if (!reserved.has(candidate)) return candidate;
+    if (!reserved.has(candidate)) {
+      return candidate;
+    }
   }
 }
 
@@ -76,7 +78,9 @@ export function useBulkDuplicate(options: UseBulkDuplicateOptions): UseBulkDupli
 
   const handleBulkDuplicate = useCallback(
     async (files: FileSystemFile[]): Promise<boolean> => {
-      if (files.length === 0) return true;
+      if (files.length === 0) {
+        return true;
+      }
 
       const toastId = toast.workingWithId(
         files.length === 1 ? 'Duplicating file...' : `Duplicating ${files.length} files...`

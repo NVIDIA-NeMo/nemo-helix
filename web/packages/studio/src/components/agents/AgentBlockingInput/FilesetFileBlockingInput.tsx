@@ -23,7 +23,9 @@ const getFilesetFileBlockingInputSchema = (missingSelectionMessage: string) =>
       .nullable()
       .refine(
         (value) => {
-          if (typeof value !== 'string') return false;
+          if (typeof value !== 'string') {
+            return false;
+          }
           const parsed = parseFilesetLocation(value);
           return !!parsed?.name.trim() && !!parsed.objectPath.trim();
         },
@@ -83,7 +85,9 @@ export const FilesetFileBlockingInput: FC<FilesetFileBlockingInputBaseProps> = (
   const submit = handleSubmit((data) => {
     const parsed =
       typeof data.datasetFile === 'string' ? parseFilesetLocation(data.datasetFile) : null;
-    if (!parsed?.name.trim() || !parsed.objectPath.trim()) return;
+    if (!parsed?.name.trim() || !parsed.objectPath.trim()) {
+      return;
+    }
 
     void onSubmit({
       displayText: `${selectionDisplayLabel}: ${parsed.name}/${parsed.objectPath}`,

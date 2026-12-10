@@ -34,7 +34,9 @@ const finite = (value: number | null | undefined): number | null =>
   typeof value === 'number' && Number.isFinite(value) ? value : null;
 
 const toSummary = (point: TraceMetricPointResponse | undefined): TraceStatisticsSummary | null => {
-  if (!point || point.run_count === 0) return null;
+  if (!point || point.run_count === 0) {
+    return null;
+  }
   return {
     totalTraces: point.run_count,
     avgLatencyMs: finite(point.latency_ms.mean) ?? 0,
@@ -44,9 +46,13 @@ const toSummary = (point: TraceMetricPointResponse | undefined): TraceStatistics
 };
 
 const toBucket = (point: TraceMetricPointResponse): TraceStatisticsBucket | null => {
-  if (!point.bucket_start) return null;
+  if (!point.bucket_start) {
+    return null;
+  }
   const timestamp = parseTimestamp(point.bucket_start);
-  if (!Number.isFinite(timestamp)) return null;
+  if (!Number.isFinite(timestamp)) {
+    return null;
+  }
   return {
     timestamp,
     costUsd: finite(point.cost_usd.mean),

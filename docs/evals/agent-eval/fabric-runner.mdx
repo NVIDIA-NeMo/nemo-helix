@@ -524,11 +524,13 @@ Both modes lay evidence out the same way under the per-task directory and expose
 `logs` (the harness's stderr and the OTLP receiver log) and record `image` and `sandbox_provider` in
 their metadata.
 
+In the default sandbox image, tasks can write generated files to `/workspace/scratch`. For example,
+`/workspace/scratch/video.mp4` is retained as `artifacts/scratch/video.mp4` in the task's evidence
+when the runtime retrieves `/out`. This is not a separate job result. Custom images must provide
+that layout themselves or write directly under `/out`.
+
 Use it when the agent should not run on the host — untrusted tasks, or a workspace that must be
 discarded per task. Host mode is otherwise the simpler choice.
-
-`FabricContainerRuntime(config, provider=...)` is a deprecated alias for
-`FabricAgentRuntime(config, sandbox=...)` and warns on construction.
 
 ## Next steps
 

@@ -34,7 +34,9 @@ const loadRequestInterceptor = async (): Promise<RequestInterceptor> => {
   mocks.requestUse.mockReset();
   await import('./customFetcherTemplate');
   const interceptor = mocks.requestUse.mock.calls[0]?.[0] as RequestInterceptor | undefined;
-  if (!interceptor) throw new Error('Axios request interceptor was not registered');
+  if (!interceptor) {
+    throw new Error('Axios request interceptor was not registered');
+  }
   return interceptor;
 };
 

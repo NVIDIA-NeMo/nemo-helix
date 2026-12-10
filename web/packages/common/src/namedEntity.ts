@@ -24,7 +24,9 @@ export const getEntityReference = (
   entityRef?: NamedEntityRef,
   opts?: GetEntityFullNameOpts
 ): string => {
-  if (!entityRef) return '';
+  if (!entityRef) {
+    return '';
+  }
 
   let base: string;
   if (typeof entityRef === 'string') {
@@ -74,7 +76,9 @@ export const getURNFromNamedEntityRef = (
   ref?: NamedEntityRef,
   opts?: GetEntityFullNameOpts
 ): ResourceRef | undefined => {
-  if (!ref) return undefined;
+  if (!ref) {
+    return undefined;
+  }
   const result = getEntityReference(ref, opts);
   const parsed = resourceRefSchema.safeParse(result);
   return parsed.success ? parsed.data : undefined;

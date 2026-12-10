@@ -51,6 +51,9 @@ def _resolved_zitadel_grant(
     resolved.pop("client_secret_env_var", None)
     if "scope" in resolved:
         resolved["scope"] = resolved["scope"].replace("__ZITADEL_PROJECT_ID__", project_id)
+        resolved["scope"] = resolved["scope"].replace(
+            "__ZITADEL_INTROSPECTION_PROJECT_ID__", _required_env("ZITADEL_INTROSPECTION_PROJECT_ID")
+        )
     resolved["expected_audience"] = project_id
     return resolved
 

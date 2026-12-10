@@ -53,6 +53,72 @@ a profile the config adds doesn't inherit executor_defaults.
 */}}
 {{- define "nemo-helix.builder.executors" -}}
 {{- if .Values.builder.enabled }}
+{{- /* A release upgraded with --reuse-values keeps the old chart's defaults, which have no stepConfig. */}}
+{{- $stepConfig := .Values.builder.stepConfig | default dict }}
+{{- /* Jobs' platform-reserved env names, which fail every profile at load. test_helm_builder.py keeps them in step. */}}
+{{- $reservedEnv := list
+  "NEMO_JOB_ARTIFACT_BASE_PATH" "NEMO_JOB_ATTEMPT_ID" "NEMO_JOB_EPHEMERAL_TASK_STORAGE_PATH" "NEMO_JOB_FILESET"
+  "NEMO_JOB_ID" "NEMO_JOB_PERSISTENT_JOB_STORAGE_PATH" "NEMO_JOB_SECRETS" "NEMO_JOB_STEP"
+  "NEMO_JOB_STEP_CONFIG_FILE_PATH" "NEMO_JOB_STEP_CONFIG_STORAGE_PATH" "NEMO_JOB_TASK" "NEMO_JOB_UID"
+  "NEMO_JOB_WORKSPACE" "NEMO_WORKLOAD_TOKEN" "NEMO_WORKLOAD_TOKEN_FILE" "NHX_ACCESS_TOKEN"
+  "NHX_ACCESS_TOKEN_FILE" "NHX_AUTH_URL" "NHX_BASE_URL" "NHX_CONFIG_WARNINGS_DISABLED"
+  "NHX_FILES_URL" "NHX_JOBS_URL" "NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT" "NHX_JOB_LOGS_ENDPOINT" "NHX_MODELS_URL"
+  "NHX_PRINCIPAL" "NHX_SECRETS_URL" "NHX_TASK_CONFIG" "NHX_WORKLOAD_IDENTITY_TOKEN_FILE"
+  "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT" "OTEL_EXPORTER_OTLP_LOGS_HEADERS" "OTEL_LOGS_EXPORTER" "OTEL_SERVICE_NAME"
+}}
+{{- range $name, $_ := $stepConfig.env }}
+{{- if or (has $name $reservedEnv) (regexMatch "^(NEMO|NHX)_(WORKLOAD|WORKFLOW)_" $name) }}
+{{- fail (printf "builder.stepConfig.env: %s is platform-reserved; Jobs sets it" $name) }}
+{{- end }}
+{{- end }}
+{{- /* Jobs takes its own spelling. Helm's (mountPath, secretName) would render, then fail every profile at load. */}}
+{{- range $stepConfig.additionalVolumeMounts }}
+{{- if not (and .name .mount_path) }}
+{{- fail "builder.stepConfig.additionalVolumeMounts: each entry needs name and mount_path (Jobs' spelling, not mountPath)" }}
+{{- end }}
+{{- end }}
+{{- range $stepConfig.additionalVolumes }}
+{{- if not .name }}
+{{- fail "builder.stepConfig.additionalVolumes: each entry needs a name" }}
+{{- end }}
+{{- if and .secret (not .secret.secret_name) }}
+{{- fail "builder.stepConfig.additionalVolumes: a secret volume needs secret_name (Jobs' spelling, not secretName)" }}
+{{- end }}
+{{- end }}
+{{- /* Jobs' keys are snake_case, so a camelCase key (readOnly, defaultMode, configMap) is Helm's spelling. Jobs drops or rejects it. */}}
+{{- range $entry := concat ($stepConfig.additionalVolumeMounts | default list) ($stepConfig.additionalVolumes | default list) }}
+{{- range $key, $_ := $entry }}
+{{- if ne $key (lower $key) }}
+{{- fail (printf "builder.stepConfig: %q is Helm's spelling; Jobs takes snake_case (read_only, default_mode, config_map)" $key) }}
+{{- end }}
+{{- end }}
+{{- range $source := list "secret" "config_map" "persistent_volume_claim" "empty_dir" }}
+{{- range $key, $_ := (get $entry $source | default dict) }}
+{{- if ne $key (lower $key) }}
+{{- fail (printf "builder.stepConfig: %q is Helm's spelling; Jobs takes snake_case (read_only, default_mode, config_map)" $key) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- /* Jobs takes exactly one source per volume, with the source's required key. An empty source ({}) still counts. */}}
+{{- $sourceKey := dict "persistent_volume_claim" "claim_name" "empty_dir" "" "secret" "secret_name" "config_map" "name" }}
+{{- range $volume := $stepConfig.additionalVolumes }}
+{{- $sources := list }}
+{{- range $source := keys $sourceKey | sortAlpha }}
+{{- if kindIs "map" (get $volume $source) }}
+{{- $sources = append $sources $source }}
+{{- end }}
+{{- end }}
+{{- if ne (len $sources) 1 }}
+{{- fail (printf "builder.stepConfig.additionalVolumes: %s needs exactly one of persistent_volume_claim, empty_dir, secret or config_map" $volume.name) }}
+{{- end }}
+{{- $source := first $sources }}
+{{- with get $sourceKey $source }}
+{{- if not (get (get $volume $source) .) }}
+{{- fail (printf "builder.stepConfig.additionalVolumes: %s's %s needs %s" $volume.name $source .) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- range $step := list "fetch" "control" "push" }}
 - provider: cpu
   profile: {{ printf "build-%s" $step }}
@@ -69,9 +135,22 @@ a profile the config adds doesn't inherit executor_defaults.
     # each profile apart, so only build steps count here: eval, customizer and other jobs run on other profiles.
     max_active_jobs: {{ . | int }}
     {{- end }}
+    {{- with $stepConfig.env }}
+    env:
+      {{- range $name, $value := . }}
+      {{- /* calculatedConfig runs the config through tpl: escape {{ so the value reaches Jobs as written, as volumes do. */}}
+      {{ $name | quote }}: {{ toString $value | replace "{{" "{{`{{`}}" | quote }}
+      {{- end }}
+    {{- end }}
     storage:
       pvc_name: {{ include "nemo-helix.builder.workVolume" $ | quote }}
       volume_permissions_image: {{ $.Values.core.storage.volumePermissionsImage | quote }}
+      {{- with $stepConfig.additionalVolumes }}
+      additional_volumes: {{ toJson . | replace "{{" "{{`{{`}}" }}
+      {{- end }}
+      {{- with $stepConfig.additionalVolumeMounts }}
+      additional_volume_mounts: {{ toJson . | replace "{{" "{{`{{`}}" }}
+      {{- end }}
     pod_security_context: {{ $.Values.podSecurityContext | toJson }}
 {{- end }}
 {{- end }}

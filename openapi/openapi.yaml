@@ -6195,7 +6195,7 @@ paths:
         explode: true
         schema:
           $ref: '#/components/schemas/ExperimentFilter'
-        description: Filter experiments by name, insight_id, is_favorite, show_evaluations_over_time,
+        description: Filter experiments by name, insight_id, type, is_favorite, show_evaluations_over_time,
           baseline_evaluation_name, is_deleted, or a metadata key/value (filter[metadata.<key>]=<value>).
           Pass is_deleted=true to return only soft-deleted experiments; omit to see
           only live ones.
@@ -12990,6 +12990,16 @@ components:
           type: array
           title: Principal On Behalf Of Authz Aliases
           description: Alternate trusted identifiers for the on-behalf-of principal
+        service_attributes:
+          additionalProperties:
+            additionalProperties:
+              $ref: '#/components/schemas/JsonValue'
+            type: object
+          type: object
+          title: Service Attributes
+          description: Attributes the creating platform service set, by service name.
+            Signed into the workload access tokens of the Job it created, in the nhx_service_attributes
+            claim
       type: object
       required:
       - principal_id
@@ -14038,6 +14048,23 @@ components:
         output_location:
           title: Output Location
           type: string
+        service_attributes:
+          title: Service Attributes
+          description: 'Facts the creating platform service vouches for, signed into
+            the Job''s workload access tokens under that service''s name in the nhx_service_attributes
+            claim; backends that issue no workload token, such as OpenShell, carry
+            none. With auth on, only a platform service acting for a principal may
+            set them; with auth off, a valid value is ignored. A definition update
+            (PATCH /jobs/{name}) or a rerun through the API drops them for every step
+            that starts afterwards, including later steps of an attempt already running;
+            a step already running keeps receiving tokens with them until it ends.
+            Control updates, such as PATCH /jobs/{name}/control, keep them. Same limits
+            as a Scoped Access Key''s service_attributes, checked in every mode: an
+            invalid value, such as an empty object, gets 422 even with auth off.'
+          nullable: true
+          additionalProperties:
+            $ref: '#/components/schemas/JsonValue'
+          type: object
       type: object
       required:
       - spec
@@ -16168,6 +16195,13 @@ components:
           description: Filter experiments by the id of the insight that seeded them.
           title: Insight Id
           type: string
+        type:
+          description: 'Filter experiments by what they group: ''model'' or ''agent''.'
+          title: Type
+          enum:
+          - model
+          - agent
+          type: string
         is_favorite:
           description: Filter experiments by favorite status.
           title: Is Favorite
@@ -16230,6 +16264,18 @@ components:
           title: Summary
           description: Human- or agent-authored summary of the experiment's findings.
           type: string
+        type:
+          type:
+          - string
+          - 'null'
+          enum:
+          - model
+          - agent
+          - null
+          title: Type
+          description: Whether this Experiment groups evaluations of models or of
+            agents. Display and filter hint only. Omit on update to preserve the existing
+            value; set null to clear it.
         metadata:
           title: Metadata
           description: Free-form producer metadata for the experiment.
@@ -16299,6 +16345,17 @@ components:
         summary:
           title: Summary
           type: string
+        type:
+          type:
+          - string
+          - 'null'
+          enum:
+          - model
+          - agent
+          - null
+          title: Type
+          description: Whether this Experiment groups evaluations of models or of
+            agents; null when not set.
         metadata:
           title: Metadata
           additionalProperties:
@@ -16401,6 +16458,18 @@ components:
           title: Summary
           description: Human- or agent-authored summary of the experiment's findings.
           type: string
+        type:
+          type:
+          - string
+          - 'null'
+          enum:
+          - model
+          - agent
+          - null
+          title: Type
+          description: Whether this Experiment groups evaluations of models or of
+            agents. Display and filter hint only. Omit on update to preserve the existing
+            value; set null to clear it.
         metadata:
           title: Metadata
           description: Free-form producer metadata for the experiment.
@@ -18481,7 +18550,8 @@ components:
           description: The name of the secret
         value:
           title: Value
-          description: The secret value submitted with the job
+          description: Legacy inline secret value. Job creation and spec updates reject
+            non-null values. Use a named from_secret reference in the step environment.
           type: string
         ref_id:
           title: Ref Id
@@ -18491,7 +18561,8 @@ components:
       required:
       - name
       title: HelixJobSecret
-      description: Inline secret material submitted with a job spec.
+      description: Legacy secret entry retained for compatibility with stored job
+        specs.
     HelixJobSecretEnvironmentVariableRef:
       properties:
         name:
@@ -21533,8 +21604,7 @@ components:
             type: string
           type: array
           title: Sources
-          description: Metadata sources that contributed these values. Empty means
-            the metadata was set by hand, and automatic enrichment leaves it unchanged.
+          description: Metadata sources that contributed these values.
         refreshed_at:
           title: Refreshed At
           description: When the metadata was last fetched.

@@ -66,16 +66,22 @@ const detection = (variant: CustomizerSchemaVariant): CustomizerSchemaDetection 
 });
 
 const isMessageList = (value: unknown): boolean => {
-  if (!Array.isArray(value) || value.length === 0) return false;
+  if (!Array.isArray(value) || value.length === 0) {
+    return false;
+  }
   const first = value[0];
   return typeof first === 'object' && first !== null && 'role' in (first as object);
 };
 
 const detectSft = (row: Record<string, unknown>): CustomizerSchemaDetection | null => {
   // Chat: literal top-level "messages" with role on first item.
-  if (isMessageList(row.messages)) return detection('sft-chat');
+  if (isMessageList(row.messages)) {
+    return detection('sft-chat');
+  }
   // Prompt-completion: literal "prompt" + "completion".
-  if ('prompt' in row && 'completion' in row) return detection('sft-prompt-completion');
+  if ('prompt' in row && 'completion' in row) {
+    return detection('sft-prompt-completion');
+  }
   return null;
 };
 
@@ -85,15 +91,21 @@ const detectGrpo = (row: Record<string, unknown>): CustomizerSchemaDetection | n
   // responses_create_params, and reads nothing else. Requiring vf_env_id here would
   // reject every dataset targeting a Gym agent other than verifiers_agent (see
   // GRPO_SCHEMA in services/rl/.../datasets/validation.py).
-  if ('responses_create_params' in row && 'agent_ref' in row) return detection('grpo-gym');
+  if ('responses_create_params' in row && 'agent_ref' in row) {
+    return detection('grpo-gym');
+  }
   return null;
 };
 
 const detectDpo = (row: Record<string, unknown>): CustomizerSchemaDetection | null => {
   // Native PreferenceDataset: context + completions.
-  if ('context' in row && 'completions' in row) return detection('dpo-preference');
+  if ('context' in row && 'completions' in row) {
+    return detection('dpo-preference');
+  }
   // HelpSteer3: overall_preference score.
-  if ('overall_preference' in row) return detection('dpo-helpsteer3');
+  if ('overall_preference' in row) {
+    return detection('dpo-helpsteer3');
+  }
   // Tulu3: chosen/rejected as message lists. Must be checked before binary
   // (binary also has chosen/rejected, but as strings).
   if ('chosen' in row && 'rejected' in row && isMessageList(row.chosen)) {
@@ -118,9 +130,15 @@ export const detectCustomizerSchema = (
   row: Record<string, unknown> | null,
   trainingType: TrainingType
 ): CustomizerSchemaDetection | null => {
-  if (!row) return null;
-  if (trainingType === 'dpo') return detectDpo(row);
-  if (trainingType === 'grpo') return detectGrpo(row);
+  if (!row) {
+    return null;
+  }
+  if (trainingType === 'dpo') {
+    return detectDpo(row);
+  }
+  if (trainingType === 'grpo') {
+    return detectGrpo(row);
+  }
   return detectSft(row);
 };
 
@@ -155,10 +173,16 @@ const SCHEMA_PREVIEW_MAX_DEPTH = 8;
  * matches how customizer's discriminator validates per-row.
  */
 const renderInferredType = (value: unknown, depth: number): string => {
-  if (depth > SCHEMA_PREVIEW_MAX_DEPTH) return 'unknown';
-  if (value === null) return 'null';
+  if (depth > SCHEMA_PREVIEW_MAX_DEPTH) {
+    return 'unknown';
+  }
+  if (value === null) {
+    return 'null';
+  }
   if (Array.isArray(value)) {
-    if (value.length === 0) return '[]';
+    if (value.length === 0) {
+      return '[]';
+    }
     const inner = renderInferredType(value[0], depth + 1);
     if (inner.includes('\n')) {
       const open = SCHEMA_PREVIEW_INDENT.repeat(depth + 1);
@@ -169,7 +193,9 @@ const renderInferredType = (value: unknown, depth: number): string => {
   }
   if (typeof value === 'object') {
     const entries = Object.entries(value as Record<string, unknown>);
-    if (entries.length === 0) return '{}';
+    if (entries.length === 0) {
+      return '{}';
+    }
     const open = SCHEMA_PREVIEW_INDENT.repeat(depth + 1);
     const close = SCHEMA_PREVIEW_INDENT.repeat(depth);
     const lines = entries
@@ -186,7 +212,9 @@ const renderInferredType = (value: unknown, depth: number): string => {
  * preview should treat empty as "nothing to show" and skip the block.
  */
 export const inferRowSchema = (row: Record<string, unknown> | null): string => {
-  if (!row) return '';
+  if (!row) {
+    return '';
+  }
   return renderInferredType(row, 0);
 };
 
@@ -195,7 +223,9 @@ const isNonEmptyString = (v: unknown): v is string => typeof v === 'string' && v
 const isNonEmptyArray = (v: unknown): v is unknown[] => Array.isArray(v) && v.length > 0;
 
 const validateChatMessages = (messages: unknown): string | null => {
-  if (!isNonEmptyArray(messages)) return 'messages must be a non-empty array';
+  if (!isNonEmptyArray(messages)) {
+    return 'messages must be a non-empty array';
+  }
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i];
     if (typeof msg !== 'object' || msg === null) {
@@ -241,37 +271,57 @@ export const validateRowCompleteness = (
       return validateChatMessages(row.messages);
 
     case 'sft-prompt-completion':
-      if (!isNonEmptyString(row.prompt)) return 'prompt is missing or empty';
-      if (!isNonEmptyString(row.completion)) return 'completion is missing or empty';
+      if (!isNonEmptyString(row.prompt)) {
+        return 'prompt is missing or empty';
+      }
+      if (!isNonEmptyString(row.completion)) {
+        return 'completion is missing or empty';
+      }
       return null;
 
     case 'dpo-binary-preference': {
       // prompt can be a string OR a list of chat messages.
       if (typeof row.prompt === 'string') {
-        if (!isNonEmptyString(row.prompt)) return 'prompt is empty';
+        if (!isNonEmptyString(row.prompt)) {
+          return 'prompt is empty';
+        }
       } else if (Array.isArray(row.prompt)) {
         const msgError = validateChatMessages(row.prompt);
-        if (msgError) return `prompt: ${msgError}`;
+        if (msgError) {
+          return `prompt: ${msgError}`;
+        }
       } else {
         return 'prompt must be a non-empty string or list of messages';
       }
-      if (!isNonEmptyString(row.chosen)) return 'chosen is missing or empty';
-      if (!isNonEmptyString(row.rejected)) return 'rejected is missing or empty';
+      if (!isNonEmptyString(row.chosen)) {
+        return 'chosen is missing or empty';
+      }
+      if (!isNonEmptyString(row.rejected)) {
+        return 'rejected is missing or empty';
+      }
       return null;
     }
 
     case 'dpo-tulu3': {
       const chosenError = validateChatMessages(row.chosen);
-      if (chosenError) return `chosen: ${chosenError}`;
+      if (chosenError) {
+        return `chosen: ${chosenError}`;
+      }
       const rejectedError = validateChatMessages(row.rejected);
-      if (rejectedError) return `rejected: ${rejectedError}`;
+      if (rejectedError) {
+        return `rejected: ${rejectedError}`;
+      }
       return null;
     }
 
     case 'dpo-preference': {
       const contextError = validateChatMessages(row.context);
-      if (contextError) return `context: ${contextError}`;
-      if (!isNonEmptyArray(row.completions)) return 'completions must be a non-empty array';
+      if (contextError) {
+        return `context: ${contextError}`;
+      }
+      if (!isNonEmptyArray(row.completions)) {
+        return 'completions must be a non-empty array';
+      }
       return null;
     }
 
@@ -290,7 +340,9 @@ export const validateRowCompleteness = (
         return 'agent_ref must be an object';
       }
       const agentRef = row.agent_ref as Record<string, unknown>;
-      if (!isNonEmptyString(agentRef.name)) return 'agent_ref.name is missing or empty';
+      if (!isNonEmptyString(agentRef.name)) {
+        return 'agent_ref.name is missing or empty';
+      }
       // Optional, but wrong-typed values still fail at rollout, so check when present.
       if (row.task_idx !== undefined && typeof row.task_idx !== 'number') {
         return 'task_idx must be a number when present';
@@ -303,15 +355,23 @@ export const validateRowCompleteness = (
 
     case 'dpo-helpsteer3': {
       if (typeof row.context === 'string') {
-        if (!isNonEmptyString(row.context)) return 'context is empty';
+        if (!isNonEmptyString(row.context)) {
+          return 'context is empty';
+        }
       } else if (Array.isArray(row.context)) {
         const msgError = validateChatMessages(row.context);
-        if (msgError) return `context: ${msgError}`;
+        if (msgError) {
+          return `context: ${msgError}`;
+        }
       } else {
         return 'context must be a non-empty string or list of messages';
       }
-      if (!isNonEmptyString(row.response1)) return 'response1 is missing or empty';
-      if (!isNonEmptyString(row.response2)) return 'response2 is missing or empty';
+      if (!isNonEmptyString(row.response1)) {
+        return 'response1 is missing or empty';
+      }
+      if (!isNonEmptyString(row.response2)) {
+        return 'response2 is missing or empty';
+      }
       if (typeof row.overall_preference !== 'number') {
         return 'overall_preference must be a number';
       }

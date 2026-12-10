@@ -58,7 +58,9 @@ export const SeedDatasetConfig: FC<SeedDatasetConfigProps> = ({ columnIndex }) =
 
   const previousFilesetRef = useRef(filesetRef);
   useEffect(() => {
-    if (previousFilesetRef.current === filesetRef) return;
+    if (previousFilesetRef.current === filesetRef) {
+      return;
+    }
     previousFilesetRef.current = filesetRef;
     setValue(filePathPath, '');
     setValue(availableColumnsPath, '');
@@ -90,7 +92,9 @@ export const SeedDatasetConfig: FC<SeedDatasetConfigProps> = ({ columnIndex }) =
     enabled: Boolean(filesetRef && filePath),
   });
   const availableColumns = useMemo(() => {
-    if (!fileContent) return [];
+    if (!fileContent) {
+      return [];
+    }
     const fileType = isParquet ? 'jsonl' : (getFileExtension(filePath) ?? undefined);
     return getContentColumns(fileContent, fileType);
   }, [fileContent, filePath, isParquet]);

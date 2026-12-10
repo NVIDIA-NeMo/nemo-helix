@@ -164,6 +164,20 @@ builder:
   maxConcurrentBuilds: 3
   # -- Extra labels for the build namespace, such as one that has a cluster tool copy an image pull secret into it.
   namespaceLabels: {}
+  # -- What the chart's build-* profiles give each pod on top of the chart's: they don't inherit
+  # `platformConfig.jobs.executor_defaults`. A profile of your own doesn't get it, whether it replaces a chart profile in
+  # `platformConfig.jobs.executors` or `platformConfig.builder.*_profile` names it: configure that one yourself.
+  # Written as the Jobs profile config spells it (`secret_name`, `mount_path`).
+  # Every job on a build-* profile gets these, not only the builder's steps, and Jobs' execution-profile listing shows
+  # the env: set only what any job and any profile reader may see. No credentials: those belong in platform secrets.
+  # @default -- This object has the following default values for the build steps.
+  stepConfig:
+    # -- Env vars for each step, such as a CA bundle the steps trust: the profiles' `env`.
+    env: {}
+    # -- Volumes for each step's pod, such as a Secret in the build namespace: the profiles' `storage.additional_volumes`.
+    additionalVolumes: []
+    # -- Where each step mounts them: the profiles' `storage.additional_volume_mounts`.
+    additionalVolumeMounts: []
   # -- The work volume every build step and sandbox mounts.
   # @default -- This object has the following default values for the work volume.
   workVolume:
@@ -1064,6 +1078,9 @@ api:
   annotations: {}
   # -- Annotations to add to the API service pod.
   podAnnotations: {}
+  otelSdkInjection:
+    # -- Add the API pod UID to its OpenTelemetry resource attributes using the Kubernetes Downward API.
+    enabled: false
   # -- Labels for the API service pod.
   podLabels: {}
   # -- Run a root init container that chowns the local files volume to the API container's `runAsUser:runAsGroup` (the pod's where the container sets none). Enable once when upgrading from a chart version that ran the API as root (before the UID 1000 default), because `fsGroup` does not re-own existing files on local-path or hostPath volumes. Uses `core.storage.volumePermissionsImage`; no effect when files use object storage.

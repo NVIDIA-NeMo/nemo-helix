@@ -110,7 +110,9 @@ export const SwitchyardOptimizationForm: FC<SwitchyardOptimizationFormProps> = (
   const [submitError, setSubmitError] = useState<string | undefined>();
 
   const submit = handleSubmit(async (values) => {
-    if (!onSubmit) return;
+    if (!onSubmit) {
+      return;
+    }
     setSubmitError(undefined);
     try {
       await onSubmit(values);

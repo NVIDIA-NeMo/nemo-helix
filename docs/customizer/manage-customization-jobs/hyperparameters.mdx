@@ -90,7 +90,7 @@ When to set `training.tokenizer_backend`:
 
 </Note>
 
-When a full-weight distillation job leaves `training.precision` unset and uses `Adam` or `AdamW`, the student is stored in fp32. Those optimizers keep no separate fp32 copy of the weights, so bf16 storage would make every update bf16.
+Customizer loads weights for training the way Automodel does: when `training.precision` is unset, every training type, distillation included, loads the weights in the checkpoint's own format, usually bf16, and trains them in that format. `Adam` and `AdamW` update each weight in the format it was loaded in and keep their running averages in that format too, so with bf16 weights an update too small for bf16 to represent is rounded away. This matters most in long full-weight runs with a small learning rate. To keep those updates, set `training.precision` to `fp32`: the weights are then loaded in fp32, and they, their gradients and Adam state stay fp32 during training, which roughly doubles their memory; training checkpoints are also written in fp32. The forward and backward passes still compute in bf16, on one GPU or many. For the trade-offs, see Automodel's [mixed-precision training guide](https://github.com/NVIDIA-NeMo/Automodel/blob/r0.7.0/docs/guides/mixed-precision-training.mdx).
 
 LoRA parameters (`training.lora`):
 
@@ -138,16 +138,49 @@ From Python, use `customization.automodel.merge_jobs.create(spec={...}, workspac
 |-----------|-------------|---------|
 | `optimizer.learning_rate` | Step size for weight updates. Left unset, it depends on `finetuning_type` | `5e-5` (LoRA), `5e-6` (`all_weights`) |
 | `optimizer.weight_decay` | L2 regularization strength | `0.01` |
-| `optimizer.optimizer` | `auto`, `Adam`, `AdamW` or `FusedAdam`. `auto` uses Transformer Engine FusedAdam for retrieval recipes and torch Adam for SFT | `auto` |
-| `optimizer.fused_adam` | FusedAdam options: `master_weights`, `store_param_remainders`, `adam_w_mode`. Requires `optimizer.optimizer: FusedAdam` | unset |
+| `optimizer.optimizer` | `auto`, `Adam`, `AdamW` or `FusedAdam`. `auto` uses Transformer Engine FusedAdam, without master weights, for retrieval recipes and torch Adam for SFT | `auto` |
+| `optimizer.fused_adam` | FusedAdam options: `master_weights`, `store_param_remainders`, `adam_w_mode`. Master weights are off unless set. Requires `optimizer.optimizer: FusedAdam` written explicitly; `auto` is rejected, also for retrieval recipes. See [Full-Weight Training on bf16 Checkpoints](#full-weight-training-on-bf16-checkpoints) | unset |
 | `optimizer.adam_beta1`, `optimizer.adam_beta2` | Adam moment decay rates | `0.9`, `0.999` |
 | `optimizer.lr_decay_style` | `cosine`, `linear` or `constant` | `cosine` |
 | `optimizer.warmup_steps` | Linear warmup steps before the main schedule | `0` |
 
-Full-weight jobs on bf16 checkpoints (`finetuning_type: all_weights`) need one of the options below at learning rates under about `1e-4`, including the `5e-6` default. Torch `Adam` and `AdamW` apply each update at the weight's stored precision, and a bf16 weight cannot change by less than about 0.2% to 0.4% of its value. For typical weights of 0.01 to 0.05, updates under roughly `1e-4` are partly or fully rounded away, so training can stall, and more so as the schedule decays. To avoid the loss, choose one of:
+#### Full-Weight Training on bf16 Checkpoints
 
-- **fp32 master weights in the optimizer** (about 14 bytes per parameter of weights, gradients and optimizer state, against 8 by default): set `optimizer.optimizer` to `FusedAdam` and `optimizer.fused_adam` to `{"master_weights": true, "store_param_remainders": true}`. Weights, gradients and checkpoints stay bf16. Set `adam_w_mode` to `false` for torch Adam's L2 weight decay instead of decoupled decay.
-- **fp32 model** (about 16 bytes per parameter on the same basis): set `training.precision` to `fp32`.
+A bf16 weight keeps 8 significant bits, so an update smaller than about 0.2% to 0.4% of the weight's value is rounded away. Adam moves each weight by about the learning rate per step, so for typical weights of 0.01 to 0.05, learning rates under about `1e-4` lose part or all of every update, and more as the schedule decays. Training then stalls: the loss flattens early and the tuned model barely differs from the base.
+
+This applies to every job that trains the model's own weights (`finetuning_type: all_weights`, including `partial_sft` and `partial_distillation`) while they are loaded and trained in bf16: `training.precision` unset on a bf16 checkpoint, or set to `bf16`. Every default learning rate for these jobs is under the threshold:
+
+| Job | Default learning rate | Default optimizer (`auto`) | Keeps small updates by default? | What to set |
+|-----|-----------------------|----------------------------|---------------------------------|-------------|
+| `sft`, `partial_sft`, `distillation`, `partial_distillation` | `5e-6` | torch Adam | No | Master weights, below |
+| `bi_encoder` recipe | `1e-5` | FusedAdam without master weights | No | Master weights, below |
+| `cross_encoder` recipe | `3e-6` | FusedAdam without master weights | No | Master weights, below |
+
+To keep the updates, set the job's optimizer to FusedAdam with fp32 master weights:
+
+```json
+"optimizer": {
+  "optimizer": "FusedAdam",
+  "fused_adam": {"master_weights": true, "store_param_remainders": true}
+}
+```
+
+- `master_weights: true` keeps an fp32 copy of each trained weight in the optimizer and applies every update to it. The model's weights, gradients and checkpoints stay bf16.
+- `store_param_remainders: true` stores only the 16 bits of each fp32 copy that the bf16 weight lacks, instead of a full fp32 copy. It requires `master_weights` and bf16 weights; a job that also sets `training.precision` to `fp16` or `fp32` is rejected.
+- Write `"optimizer": "FusedAdam"` for retrieval recipes too. `auto` already picks FusedAdam there, but a job that sets `fused_adam` with `optimizer` left at `auto` is rejected.
+- FusedAdam applies weight decay the AdamW way (`adam_w_mode: true`). The torch Adam that `auto` picks for SFT adds weight decay to the gradient instead; set `adam_w_mode` to `false` to keep that behavior.
+
+The alternative is `training.precision: fp32`: the weights are loaded in fp32, and they, their gradients and Adam state stay fp32 during training; training checkpoints are also written in fp32. Don't combine it with `fused_adam`: the weights are already fp32, so master weights only add a second fp32 copy, and `store_param_remainders` is rejected.
+
+Approximate memory per trained weight, for the weight, its gradient and the optimizer state:
+
+| Setting | Bytes per weight | Keeps small updates |
+|---------|------------------|---------------------|
+| torch Adam, bf16 weights (SFT and distillation default) | 8 | No |
+| FusedAdam, bf16 weights, no master weights (retrieval default) | 12 | No |
+| FusedAdam with `master_weights` and `store_param_remainders` | 14 | Yes |
+| FusedAdam with `master_weights` only | 16 | Yes |
+| `training.precision: fp32` with torch Adam | 16 | Yes |
 
 Retrieval recipes replace the batch and optimizer defaults above. When `training.recipe` resolves to `bi_encoder` or `cross_encoder`, either set explicitly or chosen by `auto` from the checkpoint head, each of these fields you leave unset takes the recipe's value:
 
@@ -157,6 +190,8 @@ Retrieval recipes replace the batch and optimizer defaults above. When `training
 | `batch.micro_batch_size` | `8` | `8` |
 | `optimizer.learning_rate` | `1e-5` | `3e-6` |
 | `optimizer.warmup_steps` | `5` | `100` |
+
+Both learning rates are under the bf16 threshold, so `all_weights` retrieval jobs on bf16 checkpoints need fp32 master weights. See [Full-Weight Training on bf16 Checkpoints](#full-weight-training-on-bf16-checkpoints).
 
 <Note>
 `auto` reads the checkpoint head that model registration infers from the checkpoint's files. A Qwen3 reranker (a `Qwen3ForCausalLM` that scores with its yes/no logits) looks like a chat model unless its model card sets `pipeline_tag: text-ranking`, as the published Qwen3-Reranker does. A Qwen3 reranker trained by Customizer, or fine-tuned elsewhere, doesn't carry that tag, so `auto` trains it with `sft`. Set `training.recipe: cross_encoder` explicitly to re-tune it.

@@ -74,7 +74,9 @@ const parseSearchSpace = (
   const optimizer = optimizeConfig.optimizer;
   const space = new Map<string, SearchSpaceEntry>();
   for (const [name, entry] of ownEntries(isPlainObject(optimizer) ? optimizer.search_space : {})) {
-    if (!isPlainObject(entry) || typeof entry.path !== 'string' || !entry.path) continue;
+    if (!isPlainObject(entry) || typeof entry.path !== 'string' || !entry.path) {
+      continue;
+    }
     space.set(name, {
       path: entry.path,
       values: Array.isArray(entry.values) ? entry.values : undefined,
@@ -111,7 +113,9 @@ export const studyConfigLocation = (
   const fileset = spec?.optimize_config_fileset
     ? parseFilesetLocation(spec.optimize_config_fileset, workspace)
     : null;
-  if (!fileset || !spec?.optimize_config) return undefined;
+  if (!fileset || !spec?.optimize_config) {
+    return undefined;
+  }
   return { workspace: fileset.workspace, fileset: fileset.name, path: spec.optimize_config };
 };
 
@@ -121,21 +125,29 @@ export const fetchStudyConfig = async (
 ): Promise<StudyConfig> => {
   const blob = await filesDownloadFile(workspace, fileset, path, signal);
   const config = blob ? parseOptimizeConfig(await blob.text()) : undefined;
-  if (!config) throw new Error(`Could not read the optimize config "${path}".`);
+  if (!config) {
+    throw new Error(`Could not read the optimize config "${path}".`);
+  }
   return parseStudyConfig(config);
 };
 
 // Python's csv writer stores str(value), which spells booleans `True` and `False`.
 const matchesCsvValue = (candidate: unknown, value: string): boolean => {
-  if (typeof candidate === 'boolean') return value === (candidate ? 'True' : 'False');
-  if (typeof candidate === 'number') return value.trim() !== '' && Number(value) === candidate;
+  if (typeof candidate === 'boolean') {
+    return value === (candidate ? 'True' : 'False');
+  }
+  if (typeof candidate === 'number') {
+    return value.trim() !== '' && Number(value) === candidate;
+  }
   return String(candidate) === value;
 };
 
 // Numeric ranges are the only other kind of search-space entry, so a non-choice is a number.
 export const coerceParamValue = (value: string, entry: SearchSpaceEntry): unknown => {
   const choice = entry.values?.find((candidate) => matchesCsvValue(candidate, value));
-  if (choice !== undefined) return choice;
+  if (choice !== undefined) {
+    return choice;
+  }
   const parsed = Number(value);
   return value.trim() !== '' && Number.isFinite(parsed) ? parsed : value;
 };
@@ -163,8 +175,9 @@ const setAt = (config: Record<string, unknown>, segments: readonly string[], val
   let node = config;
   for (const segment of segments.slice(0, -1)) {
     const existing = Object.hasOwn(node, segment) ? node[segment] : undefined;
-    if (existing === undefined || existing === null) node[segment] = {};
-    else if (!isPlainObject(existing)) {
+    if (existing === undefined || existing === null) {
+      node[segment] = {};
+    } else if (!isPlainObject(existing)) {
       throw new Error(`Cannot write to "${segments.join('.')}": "${segment}" is not a mapping.`);
     }
     node = node[segment] as Record<string, unknown>;
@@ -220,7 +233,9 @@ const isGatewayRouted = (model: Record<string, unknown>): boolean =>
   typeof model.base_url === 'string' && model.base_url.includes(GATEWAY_PATH_MARKER);
 
 const withoutLegacyBaseUrl = (model: Record<string, unknown>): Record<string, unknown> => {
-  if (!isPlainObject(model.settings) || !Object.hasOwn(model.settings, 'base_url')) return model;
+  if (!isPlainObject(model.settings) || !Object.hasOwn(model.settings, 'base_url')) {
+    return model;
+  }
   const settings = { ...model.settings };
   delete settings.base_url;
   return { ...model, settings };
@@ -238,7 +253,9 @@ const findModelDifference = (
       !(routed && GATEWAY_ROUTING_FIELDS.has(field)) &&
       !isSameValue(studyModel[field], agentModel[field])
   );
-  if (fields.length === 0) return undefined;
+  if (fields.length === 0) {
+    return undefined;
+  }
   return fields.includes('model')
     ? {
         modelKey,
@@ -285,11 +302,15 @@ export const applyTrialToAgentConfig = (
     if (!entry) {
       throw new Error(`Parameter "${param.name}" is not in the study's search space.`);
     }
-    if (entry.path === GATEWAY_CREDENTIAL_PATH) continue;
+    if (entry.path === GATEWAY_CREDENTIAL_PATH) {
+      continue;
+    }
     const value = coerceParamValue(param.value, entry);
     const segments = toSegments(entry.path);
     const [root, modelKey, ...field] = segments;
-    if (root === 'models' && modelKey && isScoringOnly(modelKey)) continue;
+    if (root === 'models' && modelKey && isScoringOnly(modelKey)) {
+      continue;
+    }
     deployedParams.push(param);
 
     if (root !== 'models' || !modelKey) {
@@ -312,9 +333,14 @@ export const applyTrialToAgentConfig = (
     setAt(next, [...target, ...field], value);
 
     const studyModel = studyModels.get(modelKey);
-    if (!studyModel) continue;
-    if (field.length > 0) setAt(studyModel, field, value);
-    else if (isPlainObject(value)) studyModels.set(modelKey, structuredClone(value));
+    if (!studyModel) {
+      continue;
+    }
+    if (field.length > 0) {
+      setAt(studyModel, field, value);
+    } else if (isPlainObject(value)) {
+      studyModels.set(modelKey, structuredClone(value));
+    }
   }
 
   if (setsSystemInstruction) {
@@ -325,7 +351,9 @@ export const applyTrialToAgentConfig = (
   }
 
   const modelDifferences = [...studyModels].flatMap(([modelKey, studyModel]) => {
-    if (addedModels.includes(modelKey)) return [];
+    if (addedModels.includes(modelKey)) {
+      return [];
+    }
     const target = modelTarget(modelKey);
     const agentModel = target ? getAt(next, target) : undefined;
     const difference = isPlainObject(agentModel)
@@ -343,7 +371,9 @@ export const withAgentName = (
   name: string
 ): Record<string, unknown> => {
   const renamed: Record<string, unknown> = { ...config };
-  if (typeof config.name === 'string') renamed.name = name;
+  if (typeof config.name === 'string') {
+    renamed.name = name;
+  }
   const { telemetry } = config;
   if (isPlainObject(telemetry) && typeof telemetry.agent_name === 'string') {
     renamed.telemetry = { ...telemetry, agent_name: name };

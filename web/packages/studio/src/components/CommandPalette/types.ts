@@ -4,7 +4,7 @@
 import type { Shortcut } from '@studio/components/CommandPalette/shortcuts';
 import type { ReactNode } from 'react';
 
-/** Palette sections, in display order. */
+/** Sections commands register into, in display order. The palette adds resource search after. */
 export const COMMAND_SECTIONS = ['Navigation', 'Actions', 'Workspaces', 'Help'] as const;
 export type CommandSection = (typeof COMMAND_SECTIONS)[number];
 
@@ -22,3 +22,12 @@ export interface StudioCommand {
   readonly hidden?: boolean;
   readonly perform: () => void;
 }
+
+/** A registered command with the user's shortcut override applied. */
+export interface ResolvedCommand extends StudioCommand {
+  readonly defaultShortcut?: Shortcut;
+  readonly shortcutOverridden: boolean;
+}
+
+/** User shortcut overrides by command id. `null` clears the shortcut. */
+export type ShortcutOverrides = Readonly<Record<string, Shortcut | null>>;

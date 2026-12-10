@@ -171,13 +171,17 @@ export const IntakeTelemetryDataView = <DataType,>({
 
   const effectiveMakeColumns: typeof makeColumns = useMemo(() => {
     const withRowClick = wrapColumns(makeColumns);
-    if (!maxTwoLines) return withRowClick;
+    if (!maxTwoLines) {
+      return withRowClick;
+    }
 
     return (helper, prebuilt) => {
       const columns = withRowClick(helper, prebuilt);
 
       return columns.map((col) => {
-        if (PREBUILT_COLUMN_IDS.has(col.id ?? '')) return col;
+        if (PREBUILT_COLUMN_IDS.has(col.id ?? '')) {
+          return col;
+        }
 
         const originalCell = col.cell;
         return {

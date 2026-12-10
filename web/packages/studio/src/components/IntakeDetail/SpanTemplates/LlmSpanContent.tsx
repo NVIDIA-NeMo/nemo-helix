@@ -19,19 +19,27 @@ const formatBoolean = (value: boolean | undefined): string | undefined =>
   value === undefined ? undefined : value ? 'Yes' : 'No';
 
 const formatParamValue = (value: unknown): string | undefined => {
-  if (value === null || value === undefined || value === '') return undefined;
+  if (value === null || value === undefined || value === '') {
+    return undefined;
+  }
   if (typeof value === 'number') {
     return Number.isInteger(value) ? value.toLocaleString() : String(value);
   }
-  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
-  if (typeof value === 'string') return value;
+  if (typeof value === 'boolean') {
+    return value ? 'Yes' : 'No';
+  }
+  if (typeof value === 'string') {
+    return value;
+  }
   return JSON.stringify(value);
 };
 
 /** Parse the OpenInference `llm.invocation_parameters` JSON blob into a record. */
 const parseInvocationParameters = (value: unknown): Record<string, unknown> => {
   const raw = asNonEmptyString(value);
-  if (!raw) return {};
+  if (!raw) {
+    return {};
+  }
   try {
     const parsed: unknown = JSON.parse(raw);
     return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
@@ -68,7 +76,9 @@ export const LlmSpanContent: FC<SpanTemplateContentProps> = ({ span }) => {
   for (const [attribute, param] of DISCRETE_PARAM_KEYS) {
     if (params[param] === undefined) {
       const value = asNumber(attributes[attribute]);
-      if (value !== undefined) params[param] = value;
+      if (value !== undefined) {
+        params[param] = value;
+      }
     }
   }
 

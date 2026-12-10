@@ -48,7 +48,7 @@ export interface OverflowGroupProps extends ComponentPropsWithoutRef<'div'> {
   renderPopoverContent?: (children: ReactNode[]) => ReactNode;
 }
 
-export const OverflowGroupDefaults = {
+const OverflowGroupDefaults = {
   kind: 'expand',
   gap: 8,
   lines: 1,
@@ -84,7 +84,9 @@ export function OverflowGroup({
   childrenArrayRef.current = childrenArray;
 
   const calculateVisibleItems = useCallback(() => {
-    if (!containerRef.current || !measureRef.current || isHiddenChildrenExpanded) return;
+    if (!containerRef.current || !measureRef.current || isHiddenChildrenExpanded) {
+      return;
+    }
 
     const containerWidth = containerRef.current.offsetWidth;
     const childElements = Array.from(measureRef.current.children) as HTMLElement[];

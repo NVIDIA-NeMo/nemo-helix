@@ -247,6 +247,7 @@ export const MAX_PREVIEW_ROWS = 10;
 export const MAX_COLUMN_INTROSPECTION_BYTES = 50 * 1024 * 1024;
 
 export const DEFAULT_MODEL_TIMEOUT_SECONDS = 500;
+export const PREVIEW_STALL_WARNING_SECONDS = 120;
 
 export const DEFAULT_MODEL_MAX_TOKENS = 16384;
 export const MAX_MODEL_MAX_TOKENS = 32768;
@@ -326,8 +327,12 @@ export const supportsSamplingParams = (role: string): boolean => role !== DETECT
 
 export const activeRolesForStrategy = (strategy: Strategy): string[] => {
   // rewrite reuses the replacement generator, so the backend validates that role too
-  if (strategy === STRATEGY_REWRITE) return [...DETECTION_ROLES, ...REWRITE_ROLES, REPLACE_ROLE];
-  if (strategy === STRATEGY_SUBSTITUTE) return [...DETECTION_ROLES, REPLACE_ROLE];
+  if (strategy === STRATEGY_REWRITE) {
+    return [...DETECTION_ROLES, ...REWRITE_ROLES, REPLACE_ROLE];
+  }
+  if (strategy === STRATEGY_SUBSTITUTE) {
+    return [...DETECTION_ROLES, REPLACE_ROLE];
+  }
   return [...DETECTION_ROLES];
 };
 

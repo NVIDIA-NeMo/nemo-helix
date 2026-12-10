@@ -563,6 +563,7 @@ def test_to_task_preserves_stored_fields_without_internal_metadata(phase, with_d
         else None,
         "trial_counts": {
             "total": 3,
+            "completed": 2,
             "phases": {"succeeded": 2, "agent_running": 1},
             "rewarded": 2,
             "reward": 0.5,

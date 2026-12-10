@@ -19,7 +19,9 @@ function buildCountItems(maxRows: number, current: number): { value: string; chi
   const cap = Math.max(1, maxRows);
   const set = new Set<number>();
   for (const p of COUNT_PRESETS) {
-    if (p <= cap) set.add(p);
+    if (p <= cap) {
+      set.add(p);
+    }
   }
   set.add(Math.min(current, cap));
   set.add(cap);

@@ -13,7 +13,7 @@ import os
 import sys
 
 import typer
-from nemo_agent_hardener_plugin.cli.client import base_url, make_sdk
+from nemo_agent_hardener_plugin.cli.client import platform_client
 from nemo_agent_hardener_plugin.config import (
     INFERENCE_API_KEY_ENVVAR,
     AgentHardenerConfig,
@@ -32,7 +32,7 @@ def resolve_inference_key(config: AgentHardenerConfig) -> tuple[str | None, str]
     explicit ``INFERENCE_API_KEY`` still wins at run time, where the job injects via ``setdefault``.
     """
     try:
-        secrets = client_from_platform(make_sdk(base_url()), SecretsClient)
+        secrets = client_from_platform(platform_client(), SecretsClient)
         secret = secrets.access_secret(name=config.inference_secret_name, workspace=config.default_workspace).data()
         if secret and secret.value:
             return secret.value, f"secret '{config.inference_secret_name}'"

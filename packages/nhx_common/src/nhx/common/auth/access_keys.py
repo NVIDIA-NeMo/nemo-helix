@@ -14,6 +14,7 @@ from typing import Any, Callable
 import httpx
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
+from nemo_helix_plugin.auth import SERVICE_ATTRIBUTES_CLAIM
 from nemo_helix_plugin.auth.access_keys.issuer import (
     AccessKeyFeatureDisabledError,
     AccessKeyIssuer,
@@ -46,7 +47,7 @@ ACCESS_KEY_TOKEN_TYPE = "access_key"
 ACCESS_KEY_TOKEN_TYPE_CLAIM = "nhx_token_type"
 ACCESS_KEY_METADATA_CLAIM = "nhx_access_key"
 ACCESS_KEY_EMAIL_VERIFIED_CLAIM = "nhx_email_verified"
-ACCESS_KEY_SERVICE_ATTRIBUTES_CLAIM = "nhx_service_attributes"
+ACCESS_KEY_SERVICE_ATTRIBUTES_CLAIM = SERVICE_ATTRIBUTES_CLAIM
 # Keys travel in an Authorization header; 7 KiB leaves room under the 8 KiB header line many proxies allow by default.
 ACCESS_KEY_TOKEN_MAX_BYTES = 7 * 1024
 ACCESS_KEY_JWKS_PATH = "/apis/auth/jwks"

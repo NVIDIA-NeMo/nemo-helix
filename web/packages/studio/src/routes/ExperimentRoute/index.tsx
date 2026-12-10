@@ -15,7 +15,11 @@ import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { DEFAULT_PAGE_SIZE_OPTIONS } from '@nemo/common/src/constants/pagination';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { useListExperiments } from '@nemo/sdk/generated/platform/experiments';
-import type { ExperimentFilter, ExperimentResponse } from '@nemo/sdk/generated/platform/schema';
+import type {
+  ExperimentFilter,
+  ExperimentFilterType,
+  ExperimentResponse,
+} from '@nemo/sdk/generated/platform/schema';
 import {
   Block,
   Button,
@@ -60,6 +64,7 @@ const MAX_PINNED_FAVORITES = 50;
  * the SDK boundary (see `filter` below).
  */
 interface ExperimentColumnFilters {
+  type?: ExperimentFilterType;
   created_at?: DatetimeFilterValue;
   updated_at?: DatetimeFilterValue;
 }
@@ -73,6 +78,14 @@ type ExperimentFilterInput = WithFilterOperators<ExperimentFilter> & ExperimentC
 const makeFilterColumns: ComponentProps<
   typeof DataView.Root<ExperimentResponse>
 >['makeColumns'] = ({ accessor }) => [
+  accessor('type', {
+    id: 'type',
+    header: 'Type',
+    enableSorting: false,
+    meta: {
+      filter: { type: 'single-select' as const, label: 'Type', options: TYPE_FILTER_OPTIONS },
+    },
+  }),
   accessor('created_at', {
     id: 'created_at',
     header: 'Created',
@@ -85,6 +98,13 @@ const makeFilterColumns: ComponentProps<
     enableSorting: false,
     meta: { filter: dateTimeFilter('Updated At') },
   }),
+];
+
+/** Experiment types offered by the Type filter. The API also holds untyped experiments, which no
+ *  option selects: they appear only while the filter is clear. */
+const TYPE_FILTER_OPTIONS = [
+  { value: 'model', label: 'Model' },
+  { value: 'agent', label: 'Agent' },
 ];
 
 export const ExperimentRoute: FC = () => {
@@ -102,7 +122,9 @@ export const ExperimentRoute: FC = () => {
   const columnFilters = dataViewState.apiFilter.filter;
 
   const filter = useMemo<ExperimentFilter | undefined>(() => {
-    if (!searchText && !columnFilters) return undefined;
+    if (!searchText && !columnFilters) {
+      return undefined;
+    }
     const input: ExperimentFilterInput = {
       ...columnFilters,
       ...(searchText ? { name: { $like: searchText } } : {}),

@@ -88,7 +88,9 @@ export const AssistantChatThread: FC<AssistantChatThreadProps> = ({
 
   const scrollViewportToBottom = useCallback(() => {
     const viewport = chatViewportRef.current;
-    if (!viewport) return undefined;
+    if (!viewport) {
+      return undefined;
+    }
 
     let secondFrame = 0;
     const firstFrame = window.requestAnimationFrame(() => {
@@ -100,7 +102,9 @@ export const AssistantChatThread: FC<AssistantChatThreadProps> = ({
 
     return () => {
       window.cancelAnimationFrame(firstFrame);
-      if (secondFrame) window.cancelAnimationFrame(secondFrame);
+      if (secondFrame) {
+        window.cancelAnimationFrame(secondFrame);
+      }
     };
   }, []);
 
@@ -122,7 +126,9 @@ export const AssistantChatThread: FC<AssistantChatThreadProps> = ({
   const handleStudioNavigationSubmit = useCallback(
     (choice: AgentDecisionChoice) => {
       const request = studioNavigationRequest;
-      if (!request) return;
+      if (!request) {
+        return;
+      }
 
       if (choice.id === 'open-ui') {
         resolveStudioNavigationRequest('navigate');
@@ -136,12 +142,16 @@ export const AssistantChatThread: FC<AssistantChatThreadProps> = ({
   );
 
   useLayoutEffect(() => {
-    if (!studioNavigationRequest && !decisionRequest && !inputRequest) return undefined;
+    if (!studioNavigationRequest && !decisionRequest && !inputRequest) {
+      return undefined;
+    }
     return scrollViewportToBottom();
   }, [decisionRequest, inputRequest, scrollViewportToBottom, studioNavigationRequest]);
 
   useLayoutEffect(() => {
-    if (scrollToBottomSignal === undefined) return undefined;
+    if (scrollToBottomSignal === undefined) {
+      return undefined;
+    }
     return scrollViewportToBottom();
   }, [scrollToBottomSignal, scrollViewportToBottom]);
 

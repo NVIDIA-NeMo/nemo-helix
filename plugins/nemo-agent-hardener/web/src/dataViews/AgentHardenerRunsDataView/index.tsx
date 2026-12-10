@@ -102,7 +102,9 @@ export const AgentHardenerRunsDataView: FC = () => {
         filter: { type: 'single-select' as const, label: 'Status', options: STATUS_FILTER_OPTIONS },
       },
       cell: ({ row }) => {
-        if (!row.original.status) return null;
+        if (!row.original.status) {
+          return null;
+        }
         const badge = <StatusBadge status={row.original.status} statusConfig={RUN_STATUS_CONFIG} />;
         // Surface the classified failure cause on hover for a failed run.
         return row.original.status === 'failed' && row.original.error_message ? (

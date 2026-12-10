@@ -68,18 +68,24 @@ const main = async () => {
 
   const paths =
     positionals.length > 0 ? positionals.map((path) => resolve(path)) : await defaultPaths();
-  if (paths.length === 0) throw new Error(`No trace files found in ${TRACES_DIR}`);
+  if (paths.length === 0) {
+    throw new Error(`No trace files found in ${TRACES_DIR}`);
+  }
 
   const traces = await loadTraces(paths);
   const stamps = traces.flatMap(({ trace }) =>
     stepTimestamps(trace).map((stamp) => Date.parse(stamp))
   );
-  if (stamps.length === 0) throw new Error('No step timestamps found.');
+  if (stamps.length === 0) {
+    throw new Error('No step timestamps found.');
+  }
 
   let shiftMs: number;
   if (values.days !== undefined) {
     shiftMs = Number(values.days) * MS_PER_DAY;
-    if (!Number.isFinite(shiftMs)) throw new Error(`--days must be a number, got "${values.days}"`);
+    if (!Number.isFinite(shiftMs)) {
+      throw new Error(`--days must be a number, got "${values.days}"`);
+    }
   } else {
     const newestDaysAgo = Number(values['newest-days-ago']);
     if (!Number.isFinite(newestDaysAgo)) {
@@ -98,13 +104,19 @@ const main = async () => {
 
   for (const { path, trace } of traces) {
     for (const step of trace.steps ?? []) {
-      if (step.timestamp) step.timestamp = toIso(new Date(Date.parse(step.timestamp) + shiftMs));
+      if (step.timestamp) {
+        step.timestamp = toIso(new Date(Date.parse(step.timestamp) + shiftMs));
+      }
     }
     console.log(`  ${basename(path)}: ${stepTimestamps(trace).join(' ')}`);
-    if (!values['dry-run']) await writeFile(path, `${JSON.stringify(trace, null, 2)}\n`);
+    if (!values['dry-run']) {
+      await writeFile(path, `${JSON.stringify(trace, null, 2)}\n`);
+    }
   }
 
-  if (values['dry-run']) console.log('dry run: nothing written');
+  if (values['dry-run']) {
+    console.log('dry run: nothing written');
+  }
 };
 
 main().catch((error: unknown) => {

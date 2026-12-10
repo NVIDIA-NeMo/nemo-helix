@@ -43,8 +43,12 @@ export const ModelCompareRoute: FC = () => {
   });
 
   useEffect(() => {
-    if (!preselectUrn || preselectedUrnRef.current === preselectUrn) return;
-    if (!preselectModel) return;
+    if (!preselectUrn || preselectedUrnRef.current === preselectUrn) {
+      return;
+    }
+    if (!preselectModel) {
+      return;
+    }
     if (preselectModel.workspace === workspace && hasModelProvider(preselectModel)) {
       setModels((prev) =>
         prev.map((m, i) =>

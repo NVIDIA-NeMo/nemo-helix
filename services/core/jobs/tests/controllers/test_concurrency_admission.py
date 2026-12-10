@@ -12,7 +12,7 @@ from nhx.core.jobs.api.v2.jobs.schemas import HelixJobStepWithContext
 from nhx.core.jobs.controllers.backends import JobUpdate
 from nhx.core.jobs.controllers.backends.registry import BackendRegistry
 from nhx.core.jobs.controllers.concurrency_admission import ConcurrencyAdmission, round_robin_by_user
-from nhx.core.jobs.controllers.scheduler import JobScheduler
+from nhx.core.jobs.controllers.scheduler import JobScheduler, _count_by_workspace_and_user
 from nhx.core.jobs.entities import JobsUserConcurrencyLimit
 from pytest import fixture
 
@@ -256,6 +256,20 @@ def test_round_robin_interleaves_users_and_keeps_fifo_within_user(test_step_crea
     ]
 
     assert [s.name for s in round_robin_by_user(steps)] == ["a1", "b1", "n1", "a2", "b2", "a3"]
+
+
+def test_gauges_count_a_granted_step_under_the_user_it_is_charged_to(test_step_created):
+    granted = _step(test_step_created, "granted").model_copy(
+        update={
+            "auth_context": AuthContext(
+                principal_id="service:evals",
+                principal_on_behalf_of="alice",
+                service_attributes={"evals": {"build": "b-1"}},
+            )
+        }
+    )
+
+    assert _count_by_workspace_and_user([granted, _step(test_step_created, "own")]) == {("default", "alice"): 2}
 
 
 def test_scheduler_shares_scarce_capacity_across_users(

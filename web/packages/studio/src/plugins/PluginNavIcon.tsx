@@ -30,7 +30,9 @@ class PluginNavIconErrorBoundary extends Component<
 }
 
 const PluginNavIconInner: FC<PluginNavIconProps> = ({ iconName, className }) => {
-  if (!isPluginIconName(iconName)) return null;
+  if (!isPluginIconName(iconName)) {
+    return null;
+  }
   return <NvidiaGuiIcon iconName={iconName} className={className} />;
 };
 

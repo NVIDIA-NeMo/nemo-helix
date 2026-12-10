@@ -151,7 +151,9 @@ export const AgentDetailRoute: FC = () => {
 
   const endWalkthrough = () => {
     setWalkthroughDismissed(true);
-    if (agentName) clearAgentWalkthroughPending(agentName);
+    if (agentName) {
+      clearAgentWalkthroughPending(agentName);
+    }
   };
 
   const setSelectedTab = (tab: AgentDetailTab) => {
@@ -160,7 +162,9 @@ export const AgentDetailRoute: FC = () => {
 
   const setOptimizationView = (view: OptimizationView) => {
     const params = new URLSearchParams({ [TAB_SEARCH_PARAM]: 'optimizations' });
-    if (view !== OptimizationView.Table) params.set(VIEW_SEARCH_PARAM, view);
+    if (view !== OptimizationView.Table) {
+      params.set(VIEW_SEARCH_PARAM, view);
+    }
     setSearchParams(params);
   };
 
@@ -200,7 +204,9 @@ export const AgentDetailRoute: FC = () => {
   const canRunEvaluation = !!agentName && canDeploy;
   const navigate = useNavigate();
   const runEvaluation = () => {
-    if (agentName) navigate(getAgentRunEvaluationRoute(workspace, agentName));
+    if (agentName) {
+      navigate(getAgentRunEvaluationRoute(workspace, agentName));
+    }
   };
 
   const actionFromUrl = searchParams.get(ACTION_SEARCH_PARAM);
@@ -208,14 +214,18 @@ export const AgentDetailRoute: FC = () => {
   // param either way: a link that cannot open its modal still lands on its tab. `isPending`, not
   // `isLoading`: a paused retry (hidden tab, offline) is not loading, but has not settled either.
   useEffect(() => {
-    if (!actionFromUrl || isAgentPending) return;
+    if (!actionFromUrl || isAgentPending) {
+      return;
+    }
     if (actionFromUrl === 'run-evaluation' && canRunEvaluation && agentName) {
       navigate(getAgentRunEvaluationRoute(workspace, agentName), { replace: true });
       return;
     }
     const optimizeRequested =
       actionFromUrl === 'optimize' && AGENT_OPTIMIZATIONS_ENABLED && !!agent && !isTracesOnly;
-    if (optimizeRequested && !AGENT_OPTIMIZATION_FORM_ENABLED) setLaunchOptimizeOpen(true);
+    if (optimizeRequested && !AGENT_OPTIMIZATION_FORM_ENABLED) {
+      setLaunchOptimizeOpen(true);
+    }
     setSearchParams(
       (current) => {
         const next = new URLSearchParams(current);
@@ -243,7 +253,9 @@ export const AgentDetailRoute: FC = () => {
   const displayName = agent?.name ?? agentName ?? 'Agent details';
 
   const copyAgentId = async () => {
-    if (!agent?.id) return;
+    if (!agent?.id) {
+      return;
+    }
     try {
       await navigator.clipboard.writeText(agent.id);
       success('Copied agent ID', { durationMs: 3000 });
@@ -534,7 +546,9 @@ export const AgentDetailRoute: FC = () => {
           successText={`Started deleting deployment '${deleteDeploymentName}'.`}
           onDelete={async () => {
             try {
-              if (!deleteDeploymentName) return false;
+              if (!deleteDeploymentName) {
+                return false;
+              }
               await deleteDeploymentMutation.mutateAsync({
                 workspace,
                 name: deleteDeploymentName,

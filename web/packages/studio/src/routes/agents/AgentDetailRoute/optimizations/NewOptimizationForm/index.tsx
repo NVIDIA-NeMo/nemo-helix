@@ -106,9 +106,13 @@ export const NewOptimizationForm: FC<NewOptimizationFormProps> = ({
   // Regenerate when the intent changes, since the intent is part of the name — and when the agent
   // finally resolves, which is what leaves the initial name empty.
   useEffect(() => {
-    if (!isNameGenerated || !agentName) return;
+    if (!isNameGenerated || !agentName) {
+      return;
+    }
     const key = `${agentName}:${intentId}`;
-    if (generatedFor.current === key) return;
+    if (generatedFor.current === key) {
+      return;
+    }
     generatedFor.current = key;
     setValue('name', buildOptimizationName(agentName, intentId), { shouldValidate: true });
   }, [agentName, intentId, isNameGenerated, setValue]);
@@ -139,12 +143,16 @@ export const NewOptimizationForm: FC<NewOptimizationFormProps> = ({
 
   // The prompt step only becomes the one in progress once the user opts into it.
   let activeStep = 1;
-  if (experimentId) activeStep = prompt.enabled ? 4 : 3;
+  if (experimentId) {
+    activeStep = prompt.enabled ? 4 : 3;
+  }
 
   const [submitError, setSubmitError] = useState<string | undefined>();
 
   const submit = handleSubmit(async (values) => {
-    if (!onSubmit) return;
+    if (!onSubmit) {
+      return;
+    }
     setSubmitError(undefined);
     try {
       await onSubmit(values);

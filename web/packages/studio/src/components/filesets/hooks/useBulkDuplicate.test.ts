@@ -155,8 +155,12 @@ describe('useBulkDuplicate', () => {
 
   it('lists each unique directory exactly once and isolates per-dir reserved sets', async () => {
     mockFilesListFilesetFiles.mockImplementation(async (_ws, _ds, params) => {
-      if (params?.path === 'foo/') return listResponse(['foo/a.txt', 'foo/a-copy.txt']);
-      if (params?.path === 'bar/') return listResponse(['bar/b.txt']);
+      if (params?.path === 'foo/') {
+        return listResponse(['foo/a.txt', 'foo/a-copy.txt']);
+      }
+      if (params?.path === 'bar/') {
+        return listResponse(['bar/b.txt']);
+      }
       return listResponse([]);
     });
 

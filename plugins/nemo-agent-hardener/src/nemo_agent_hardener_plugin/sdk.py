@@ -4,8 +4,8 @@
 """SDK resources for the Agent Hardener plugin.
 
 Mounted on platform clients as ``client.agent_hardener`` via the ``nemo.sdk``
-entry-point. Exposes ``run(config=..., env_file=..., workspace=...)`` which executes the
-``agent-hardener.war-game`` job locally, in-process, plus ``client.agent_hardener.runs`` to read run records.
+entry-point. Exposes ``submit(...)``, which runs the ``agent-hardener.war-game`` job on the platform,
+``run(...)``, which executes it locally in-process, and ``client.agent_hardener.runs`` to read run records.
 """
 
 from __future__ import annotations
@@ -38,8 +38,10 @@ from nemo_helix_plugin.agent_hardener.types import (
     WarGameSpec,
 )
 from nemo_helix_plugin.client.adapter import HelixClient, SyncHelixClient, client_from_platform
+from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.entities.client import EntitiesClient
 from nemo_helix_plugin.entities.types import Entity, ListEntitiesQueryParams
+from nemo_helix_plugin.job import NemoJob
 from nemo_helix_plugin.job_context import JobContext, StoragePaths
 from nemo_helix_plugin.job_results import LocalJobResults
 from nemo_helix_plugin.scheduler import NemoJobScheduler
@@ -88,7 +90,7 @@ def _run_to_dict(entity: Entity) -> JsonMap:
     return data
 
 
-def _run_war_game(
+def _war_game_spec(
     sync_sdk: SyncHelixClient,
     *,
     config: str | None,
@@ -102,12 +104,8 @@ def _run_war_game(
     attack_intensity: str | None = None,
     replay_hitlog_fileset: str | None = None,
     models: JsonMap | None = None,
-) -> JsonMap:
-    """Blocking war-game launch shared by the sync and async resources.
-
-    The job downloads its filesets (benign suite, replay hitlog, materialized manifest) through the
-    sync ``sdk``, so both entry points funnel through this one sync body — the async twin just runs it
-    on a worker thread with a sync client it builds.
+) -> dict[str, JsonValue]:
+    """Build and validate a war-game job spec, uploading a local benign suite as a fileset.
 
     Pass a local ``config`` manifest path or a saved ``manifest_id`` (which materializes the manifest and
     reuses its cached benign suite). Exactly one is required.
@@ -145,6 +143,44 @@ def _run_war_game(
         spec["benign_suite_fileset"] = upload_file_to_fileset(
             sync_sdk, Path(benign_suite), workspace=workspace, prefix="benign-suite"
         )
+    return spec
+
+
+def _run_war_game(
+    sync_sdk: SyncHelixClient,
+    *,
+    config: str | None,
+    manifest_id: str | None,
+    env_file: str | None,
+    workspace: str,
+    benign_suite: str | None,
+    rounds: int | None = None,
+    port: int | None = None,
+    defenders: list[str] | None = None,
+    attack_intensity: str | None = None,
+    replay_hitlog_fileset: str | None = None,
+    models: JsonMap | None = None,
+) -> JsonMap:
+    """Blocking in-process war-game shared by the sync and async resources.
+
+    The job downloads its filesets (benign suite, replay hitlog, materialized manifest) through the
+    sync ``sdk``, so both entry points funnel through this one sync body — the async twin just runs it
+    on a worker thread with a sync client it builds.
+    """
+    spec = _war_game_spec(
+        sync_sdk,
+        config=config,
+        manifest_id=manifest_id,
+        env_file=env_file,
+        workspace=workspace,
+        benign_suite=benign_suite,
+        rounds=rounds,
+        port=port,
+        defenders=defenders,
+        attack_intensity=attack_intensity,
+        replay_hitlog_fileset=replay_hitlog_fileset,
+        models=models,
+    )
     return _to_json_map(
         AgentHardenerRunJob().run(
             spec,
@@ -366,19 +402,32 @@ class AgentHardenerPluginResource:
             )
         )
 
-    def _submit_url(self) -> str:
-        """The bound platform's URL, so a job lands on the deployment this client targets, not the env default."""
-        return str(self._platform.base_url).rstrip("/")
+    def _submit(
+        self, job: type[NemoJob], spec: dict[str, JsonValue], *, workspace: str, profile: str | None = None
+    ) -> JsonMap:
+        """Submit *job* through the bound client: its URL, auth headers and transport (CA bundle) carry over."""
+        platform = self._platform
+        if not isinstance(platform, NemoClient):
+            raise TypeError(f"Submitting a job needs a NemoClient, not {type(platform).__name__}")
+        base_url = str(platform.base_url).rstrip("/")
+        return _to_json_map(
+            NemoJobScheduler().submit_remote(
+                job,
+                spec,
+                base_url=base_url,
+                workspace=workspace,
+                profile=profile,
+                # Passing the URL keeps the client's check that a token is never sent over cleartext HTTP.
+                headers=platform.request_headers(url=base_url),
+                http_client=platform.http_client,
+            )
+        )
 
     def submit_victim_context(self, *, manifest_id: str, build: bool = False, workspace: str | None = None) -> JsonMap:
         """Submit the victim-context job to the platform; with *build*, it also builds and records the victim image."""
         spec: dict[str, JsonValue] = {"manifest_id": manifest_id, "build": build}
         VictimContextSpec.model_validate(spec)
-        return _to_json_map(
-            NemoJobScheduler().submit_remote(
-                AgentHardenerVictimContextJob, spec, base_url=self._submit_url(), workspace=workspace or "default"
-            )
-        )
+        return self._submit(AgentHardenerVictimContextJob, spec, workspace=workspace or "default")
 
     def submit(
         self,
@@ -389,28 +438,38 @@ class AgentHardenerPluginResource:
         driver: str | None = None,
         workspace: str | None = None,
         profile: str | None = None,
+        benign_suite: str | None = None,
+        rounds: int | None = None,
+        port: int | None = None,
+        defenders: list[str] | None = None,
+        attack_intensity: str | None = None,
+        replay_hitlog_fileset: str | None = None,
+        models: ModelSelection | None = None,
     ) -> JsonMap:
-        """Submit the war-game to the platform executor (remote-capable path Studio uses).
+        """Submit the war-game to the platform executor, so it runs as a job that Studio shows.
 
         Pass a saved ``manifest_id`` (Studio) or a ready ``config`` path. ``driver="service"`` selects
-        the Studio-driven interview/review HITL; omit it for the one-shot run.
+        the Studio-driven interview/review HITL; omit it for the one-shot run. The per-run overrides
+        are those of :meth:`run`.
         """
-        spec: dict[str, JsonValue] = {
-            "manifest_id": manifest_id,
-            "config": config,
-            "env_file": env_file,
-            "driver": driver,
-        }
-        WarGameSpec.model_validate(spec)
-        return _to_json_map(
-            NemoJobScheduler().submit_remote(
-                AgentHardenerRunJob,
-                spec,
-                base_url=self._submit_url(),
-                workspace=workspace or "default",
-                profile=profile,
-            )
+        workspace = workspace or "default"
+        spec = _war_game_spec(
+            self._platform,
+            config=config,
+            manifest_id=manifest_id,
+            env_file=env_file,
+            workspace=workspace,
+            benign_suite=benign_suite,
+            rounds=rounds,
+            port=port,
+            defenders=defenders,
+            attack_intensity=attack_intensity,
+            replay_hitlog_fileset=replay_hitlog_fileset,
+            models=_models_to_json_map(models),
         )
+        if driver:
+            spec["driver"] = driver
+        return self._submit(AgentHardenerRunJob, spec, workspace=workspace, profile=profile)
 
     def sanity_check(
         self,
@@ -441,15 +500,7 @@ class AgentHardenerPluginResource:
             "defense_policy": policy_yaml,
         }
         WarGameSpec.model_validate(spec)
-        return _to_json_map(
-            NemoJobScheduler().submit_remote(
-                AgentHardenerRunJob,
-                spec,
-                base_url=self._submit_url(),
-                workspace=workspace or "default",
-                profile=profile,
-            )
-        )
+        return self._submit(AgentHardenerRunJob, spec, workspace=workspace or "default", profile=profile)
 
 
 class AsyncAgentHardenerPluginResource:

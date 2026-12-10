@@ -108,11 +108,15 @@ export const SessionDetailView: FC<SessionDetailViewProps> = ({
   const { setBreadcrumbs } = useBreadcrumbs();
 
   useEffect(() => {
-    if (!traceId) setBreadcrumbs([...baseBreadcrumbs, { slotLabel: sessionTitle }]);
+    if (!traceId) {
+      setBreadcrumbs([...baseBreadcrumbs, { slotLabel: sessionTitle }]);
+    }
   }, [baseBreadcrumbs, setBreadcrumbs, sessionTitle, traceId]);
 
   useEffect(() => {
-    if (traceId || !linkedSpanId) return;
+    if (traceId || !linkedSpanId) {
+      return;
+    }
     setSearchParams(
       (previous) => {
         const next = new URLSearchParams(previous);
@@ -182,7 +186,9 @@ export const SessionDetailView: FC<SessionDetailViewProps> = ({
     );
   }
 
-  if (!session) return null;
+  if (!session) {
+    return null;
+  }
 
   const traceView = (
     <Stack gap="density-2xl" className="min-w-0">

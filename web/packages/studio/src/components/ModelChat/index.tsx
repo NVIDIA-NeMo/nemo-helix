@@ -115,7 +115,9 @@ export const ModelChat: FC<ModelChatProps> = ({
   if (model !== prevModelRef.current || workspace !== prevWorkspaceRef.current) {
     prevModelRef.current = model;
     prevWorkspaceRef.current = workspace;
-    if (latestMetrics !== null) setLatestMetrics(null);
+    if (latestMetrics !== null) {
+      setLatestMetrics(null);
+    }
   }
 
   const handleMessageComplete = (info: AssistantMessageCompletion) => {
@@ -132,11 +134,15 @@ export const ModelChat: FC<ModelChatProps> = ({
   // Scoped textarea setter — finds the panel's own composer, not any global one.
   // Kept DOM-based until AssistantChat exposes a proper setInput API.
   const setComposerText = (text: string) => {
-    if (typeof document === 'undefined' || !containerRef.current) return;
+    if (typeof document === 'undefined' || !containerRef.current) {
+      return;
+    }
     const textarea = containerRef.current.querySelector<HTMLTextAreaElement>(
       'textarea[aria-label="Task prompt"]'
     );
-    if (!textarea) return;
+    if (!textarea) {
+      return;
+    }
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
     setter?.call(textarea, text);
     textarea.dispatchEvent(new Event('input', { bubbles: true }));
@@ -148,7 +154,9 @@ export const ModelChat: FC<ModelChatProps> = ({
   // Pre-fill from parent (mode toggle transfer: broadcast→panels).
   // Intentionally omits composerSeed.text: only fire when triggerCount changes.
   useEffect(() => {
-    if (composerSeed?.text) setComposerText(composerSeed.text);
+    if (composerSeed?.text) {
+      setComposerText(composerSeed.text);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [composerSeed?.triggerCount]);
 
@@ -160,7 +168,9 @@ export const ModelChat: FC<ModelChatProps> = ({
     setIsEmpty(empty);
     onEmptyChange?.(empty);
     // Reset clears the thread → drop the stale metrics badge too.
-    if (empty) setLatestMetrics(null);
+    if (empty) {
+      setLatestMetrics(null);
+    }
   };
 
   // Seeds render inside the composer card. In broadcast-all mode the page-level

@@ -18,6 +18,7 @@ from datetime import timedelta
 from typing import Any, cast
 
 import pytest
+import sandboxed_gym.job_reaper as job_reaper
 from sandboxed_gym.backends._opensandbox_driver import (
     _SANDBOX_CREATE_ATTEMPT_ID_METADATA_KEY,
     _STATUS_ALIASES,
@@ -30,6 +31,7 @@ from sandboxed_gym.backends._opensandbox_driver import (
     _resource_requests,
 )
 from sandboxed_gym.backends.base import EpisodeBackendError, UnsupportedEpisodeOperationError
+from sandboxed_gym.config import JOB_ID_METADATA_KEY
 from sandboxed_gym.execd import EXECD_ACCESS_TOKEN_ENV, EXECD_ACCESS_TOKEN_HEADER
 from sandboxed_gym.sandbox_types import SandboxHandle, SandboxResources, SandboxSpec, SandboxStatus
 
@@ -669,3 +671,34 @@ async def test_the_reattached_connection_keeps_the_sandboxs_execd_token() -> Non
     assert getattr(reattached, "headers") == {EXECD_ACCESS_TOKEN_HEADER: token}
     assert getattr(reattached, "request_timeout").total_seconds() == 30
     assert getattr(handle.raw, "connection_config") is reattached
+
+
+@requires_opensandbox
+@replaces_sdk_entry_points
+async def test_an_open_create_can_be_rolled_back_by_the_jobs_reaper(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The reaper must reach a sandbox whose create request has not returned, by that create's attempt id."""
+    Sandbox = getattr(importlib.import_module("opensandbox"), "Sandbox")
+    driver = OpenSandboxDriver()
+    seen_while_open: dict[str, tuple[str | None, job_reaper.Rollback]] = {}
+    cleanup_filters: list[dict[str, str]] = []
+
+    async def create_while_reaper_looks(image: str, **kwargs: object) -> object:
+        seen_while_open.update(job_reaper._CREATES_IN_FLIGHT)
+        raise RuntimeError("cancelled")
+
+    async def cleanup(metadata: Mapping[str, str]) -> tuple[str, ...]:
+        cleanup_filters.append(dict(metadata))
+        return ()
+
+    monkeypatch.setattr(Sandbox, "create", staticmethod(create_while_reaper_looks))
+    monkeypatch.setattr(driver, "destroy_sandboxes_matching", cleanup)
+
+    with pytest.raises(RuntimeError, match="cancelled"):
+        await driver.create(SandboxSpec(image="img:1", metadata={JOB_ID_METADATA_KEY: "eval-1"}))
+
+    [(attempt_id, (job_id, rollback))] = seen_while_open.items()
+    assert job_id == "eval-1"
+    assert job_reaper._CREATES_IN_FLIGHT == {}
+    cleanup_filters.clear()
+    await rollback()
+    assert cleanup_filters == [{_SANDBOX_CREATE_ATTEMPT_ID_METADATA_KEY: attempt_id}]

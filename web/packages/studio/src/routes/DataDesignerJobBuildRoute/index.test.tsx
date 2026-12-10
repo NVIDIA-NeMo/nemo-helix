@@ -57,7 +57,9 @@ const holdPreviewStreamOpen = (logMessage: string, onAbort?: () => void) => {
   const encoder = new TextEncoder();
   server.use(
     http.post(PREVIEW_URL, ({ request }) => {
-      if (onAbort) request.signal.addEventListener('abort', onAbort);
+      if (onAbort) {
+        request.signal.addEventListener('abort', onAbort);
+      }
       return new HttpResponse(
         new ReadableStream({
           start(controller) {

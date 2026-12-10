@@ -60,7 +60,9 @@ export const PromptSection: FC<PromptSectionProps> = ({ workspace, agentName }) 
   // Start the user from the prompt the agent runs today, once, and only into an untouched list.
   const seeded = useRef(false);
   useEffect(() => {
-    if (seeded.current || currentPrompt === undefined) return;
+    if (seeded.current || currentPrompt === undefined) {
+      return;
+    }
     seeded.current = true;
     if (prompt.versions.every((version) => !version.trim())) {
       setValue('prompt.versions', [currentPrompt, ...prompt.versions.slice(1)]);
@@ -92,7 +94,9 @@ export const PromptSection: FC<PromptSectionProps> = ({ workspace, agentName }) 
               value={prompt.mode}
               // SegmentedControl has no disabled state, so a submitting form ignores the change.
               onValueChange={(value) => {
-                if (isSubmitting) return;
+                if (isSubmitting) {
+                  return;
+                }
                 setValue('prompt.mode', value as PromptModeId, { shouldValidate: true });
               }}
               items={PROMPT_MODES.map((mode) => ({ value: mode.id, children: mode.title }))}

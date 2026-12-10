@@ -21,9 +21,9 @@ from nemo_helix_plugin.job import NemoJob
 from nemo_helix_plugin.job_context import JobContext
 from pydantic import BaseModel, ConfigDict, model_validator
 
-#: Read-only tree the Gym host mounts at ``/job/environment``.
+#: Read-only tree the Gym host sees as ``environment`` under its job mount root (``/job`` by default).
 ENVIRONMENT_STORAGE_DIR = "environment"
-#: Writable tree the Gym host mounts at ``/job/work``. Created empty so the mount exists before eval.
+#: Writable tree the Gym host sees as ``work`` under its job mount root. Created empty so the mount exists before eval.
 WORKSPACE_STORAGE_DIR = "workspace"
 #: Scratch dir for the FileSet download. FileSet writes are not atomic, so we land here first
 #: and rename to ``environment/`` only after the download completes.

@@ -123,7 +123,9 @@ describe('SafeSynthesizerNewRoute', () => {
     it('should render the form with all sections', async () => {
       const { SafeSynthesizerNewRoute } =
         await import('@studio/routes/SafeSynthesizerNewRoute/index');
-      if (!SafeSynthesizerNewRoute) return;
+      if (!SafeSynthesizerNewRoute) {
+        return;
+      }
 
       render(
         <TestWrapper>
@@ -142,7 +144,9 @@ describe('SafeSynthesizerNewRoute', () => {
     it('should render Cancel and Continue buttons', async () => {
       const { SafeSynthesizerNewRoute } =
         await import('@studio/routes/SafeSynthesizerNewRoute/index');
-      if (!SafeSynthesizerNewRoute) return;
+      if (!SafeSynthesizerNewRoute) {
+        return;
+      }
 
       render(
         <TestWrapper>
@@ -157,7 +161,9 @@ describe('SafeSynthesizerNewRoute', () => {
     it('should render the descriptive text content', async () => {
       const { SafeSynthesizerNewRoute } =
         await import('@studio/routes/SafeSynthesizerNewRoute/index');
-      if (!SafeSynthesizerNewRoute) return;
+      if (!SafeSynthesizerNewRoute) {
+        return;
+      }
 
       render(
         <TestWrapper>
@@ -176,7 +182,9 @@ describe('SafeSynthesizerNewRoute', () => {
     it('should set up breadcrumbs correctly', async () => {
       const { SafeSynthesizerNewRoute } =
         await import('@studio/routes/SafeSynthesizerNewRoute/index');
-      if (!SafeSynthesizerNewRoute) return;
+      if (!SafeSynthesizerNewRoute) {
+        return;
+      }
 
       render(
         <TestWrapper>
@@ -202,7 +210,9 @@ describe('SafeSynthesizerNewRoute', () => {
     it('should navigate to list page when cancel button is clicked', async () => {
       const { SafeSynthesizerNewRoute } =
         await import('@studio/routes/SafeSynthesizerNewRoute/index');
-      if (!SafeSynthesizerNewRoute) return;
+      if (!SafeSynthesizerNewRoute) {
+        return;
+      }
 
       const user = userEvent.setup();
 
@@ -229,7 +239,9 @@ describe('SafeSynthesizerNewRoute', () => {
       vi.resetModules();
       const { SafeSynthesizerNewRoute } =
         await import('@studio/routes/SafeSynthesizerNewRoute/index');
-      if (!SafeSynthesizerNewRoute) return;
+      if (!SafeSynthesizerNewRoute) {
+        return;
+      }
 
       render(
         <TestWrapper>
@@ -255,7 +267,9 @@ describe('SafeSynthesizerNewRoute', () => {
       const schema = await import('@studio/routes/SafeSynthesizerNewRoute/schema');
       const { SafeSynthesizerNewRoute } =
         await import('@studio/routes/SafeSynthesizerNewRoute/index');
-      if (!SafeSynthesizerNewRoute) return;
+      if (!SafeSynthesizerNewRoute) {
+        return;
+      }
 
       render(
         <TestWrapper>
@@ -318,7 +332,9 @@ describe('SafeSynthesizerNewRoute', () => {
       vi.resetModules();
       const { SafeSynthesizerNewRoute } =
         await import('@studio/routes/SafeSynthesizerNewRoute/index');
-      if (!SafeSynthesizerNewRoute) return;
+      if (!SafeSynthesizerNewRoute) {
+        return;
+      }
 
       const user = userEvent.setup();
 
@@ -359,7 +375,9 @@ describe('SafeSynthesizerNewRoute', () => {
       vi.resetModules();
       const { SafeSynthesizerNewRoute } =
         await import('@studio/routes/SafeSynthesizerNewRoute/index');
-      if (!SafeSynthesizerNewRoute) return;
+      if (!SafeSynthesizerNewRoute) {
+        return;
+      }
 
       const user = userEvent.setup();
 
@@ -393,7 +411,9 @@ describe('SafeSynthesizerNewRoute', () => {
       vi.resetModules();
       const { SafeSynthesizerNewRoute } =
         await import('@studio/routes/SafeSynthesizerNewRoute/index');
-      if (!SafeSynthesizerNewRoute) return;
+      if (!SafeSynthesizerNewRoute) {
+        return;
+      }
 
       render(
         <TestWrapper>
@@ -424,7 +444,9 @@ describe('SafeSynthesizerNewRoute', () => {
       vi.resetModules();
       const { SafeSynthesizerNewRoute } =
         await import('@studio/routes/SafeSynthesizerNewRoute/index');
-      if (!SafeSynthesizerNewRoute) return;
+      if (!SafeSynthesizerNewRoute) {
+        return;
+      }
 
       render(
         <TestWrapper>
@@ -461,7 +483,9 @@ describe('SafeSynthesizerNewRoute', () => {
       vi.resetModules();
       const { SafeSynthesizerNewRoute } =
         await import('@studio/routes/SafeSynthesizerNewRoute/index');
-      if (!SafeSynthesizerNewRoute) return;
+      if (!SafeSynthesizerNewRoute) {
+        return;
+      }
 
       render(
         <TestWrapper>
@@ -504,7 +528,9 @@ describe('SafeSynthesizerNewRoute', () => {
       vi.resetModules();
       const { SafeSynthesizerNewRoute } =
         await import('@studio/routes/SafeSynthesizerNewRoute/index');
-      if (!SafeSynthesizerNewRoute) return;
+      if (!SafeSynthesizerNewRoute) {
+        return;
+      }
 
       render(
         <TestWrapper>
@@ -557,7 +583,9 @@ describe('SafeSynthesizerNewRoute', () => {
       vi.resetModules();
       const { SafeSynthesizerNewRoute } =
         await import('@studio/routes/SafeSynthesizerNewRoute/index');
-      if (!SafeSynthesizerNewRoute) return;
+      if (!SafeSynthesizerNewRoute) {
+        return;
+      }
 
       render(
         <TestWrapper>
@@ -597,7 +625,9 @@ describe('SafeSynthesizerNewRoute', () => {
       vi.resetModules();
       const { SafeSynthesizerNewRoute } =
         await import('@studio/routes/SafeSynthesizerNewRoute/index');
-      if (!SafeSynthesizerNewRoute) return;
+      if (!SafeSynthesizerNewRoute) {
+        return;
+      }
 
       render(
         <TestWrapper>
@@ -642,7 +672,9 @@ describe('SafeSynthesizerNewRoute', () => {
       vi.resetModules();
       const { SafeSynthesizerNewRoute } =
         await import('@studio/routes/SafeSynthesizerNewRoute/index');
-      if (!SafeSynthesizerNewRoute) return;
+      if (!SafeSynthesizerNewRoute) {
+        return;
+      }
 
       render(
         <TestWrapper>
@@ -676,7 +708,9 @@ describe('SafeSynthesizerNewRoute', () => {
       vi.resetModules();
       const { SafeSynthesizerNewRoute } =
         await import('@studio/routes/SafeSynthesizerNewRoute/index');
-      if (!SafeSynthesizerNewRoute) return;
+      if (!SafeSynthesizerNewRoute) {
+        return;
+      }
 
       render(
         <TestWrapper>
@@ -703,7 +737,9 @@ describe('SafeSynthesizerNewRoute', () => {
       vi.resetModules();
       const { SafeSynthesizerNewRoute } =
         await import('@studio/routes/SafeSynthesizerNewRoute/index');
-      if (!SafeSynthesizerNewRoute) return;
+      if (!SafeSynthesizerNewRoute) {
+        return;
+      }
 
       render(
         <TestWrapper>
@@ -726,7 +762,9 @@ describe('SafeSynthesizerNewRoute', () => {
       vi.resetModules();
       const { SafeSynthesizerNewRoute } =
         await import('@studio/routes/SafeSynthesizerNewRoute/index');
-      if (!SafeSynthesizerNewRoute) return;
+      if (!SafeSynthesizerNewRoute) {
+        return;
+      }
 
       // Spy on console.error to suppress vitest-fail-on-console and assert the call.
       // The real logger delegates to console.error, so we verify via the console spy.
@@ -787,7 +825,9 @@ describe('SafeSynthesizerNewRoute', () => {
       vi.resetModules();
       const { SafeSynthesizerNewRoute } =
         await import('@studio/routes/SafeSynthesizerNewRoute/index');
-      if (!SafeSynthesizerNewRoute) return;
+      if (!SafeSynthesizerNewRoute) {
+        return;
+      }
 
       const user = userEvent.setup();
 

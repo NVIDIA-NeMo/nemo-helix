@@ -16,8 +16,12 @@ import { http, HttpResponse } from 'msw';
 const listFiles = (files: { path: string; size: number }[] | 'gone' | 'error') =>
   server.use(
     http.get(mockApiUrl(getFilesListFilesetFilesQueryKey, ':workspace', ':name'), () => {
-      if (files === 'gone') return new HttpResponse(null, { status: 404 });
-      if (files === 'error') return new HttpResponse(null, { status: 500 });
+      if (files === 'gone') {
+        return new HttpResponse(null, { status: 404 });
+      }
+      if (files === 'error') {
+        return new HttpResponse(null, { status: 500 });
+      }
       return HttpResponse.json({
         data: files.map(({ path, size }) => ({ path, size, file_ref: path, file_url: path })),
       });

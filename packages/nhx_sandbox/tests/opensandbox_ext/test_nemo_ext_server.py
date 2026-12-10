@@ -40,12 +40,14 @@ from nhx_sandbox.harbor_opensandbox_services import (
     POD_ANNOTATION,
 )
 from opensandbox_server.api.schema import ImageSpec, NetworkPolicy, NetworkRule
-from opensandbox_server.extensions import apply_extensions_to_annotations
+from opensandbox_server.config import EGRESS_MODE_DNS
+from opensandbox_server.extensions import apply_extensions_to_mapping
 from opensandbox_server.services.constants import SANDBOX_EGRESS_AUTH_TOKEN_METADATA_KEY, SandboxErrorCodes
 from opensandbox_server.services.endpoint_auth import build_egress_auth_headers
 from opensandbox_server.services.k8s import kubernetes_service, provider_factory
 from opensandbox_server.services.k8s.batchsandbox_provider import BatchSandboxProvider
 from opensandbox_server.services.k8s.kubernetes_service import KubernetesSandboxService
+from opensandbox_server.services.k8s.workload_provider import EgressWorkloadSettings
 
 SANDBOX_ID = "sbx-1"
 SPEC = (
@@ -113,9 +115,26 @@ def _create(
     provider: BatchSandboxProvider,
     annotations: dict[str, str] | None,
     network_policy: NetworkPolicy | None = EGRESS_POLICY,
+    egress_auth_token: str | None = None,
     **kwargs: Any,
 ) -> None:
     """The stock create path for the test sandbox, with an egress policy unless ``network_policy`` is None."""
+    # The server builds this from its config and the request; without a network policy it has no egress sidecar.
+    egress_settings = (
+        EgressWorkloadSettings(
+            network_policy=network_policy,
+            image="registry.example.com/egress:1",
+            mode=EGRESS_MODE_DNS,
+            auth_token=egress_auth_token,
+            credential_proxy_enabled=False,
+            env={},
+            disable_ipv6=False,
+            resource_requests=None,
+            resource_limits=None,
+        )
+        if network_policy is not None
+        else None
+    )
     provider.create_workload(
         sandbox_id=SANDBOX_ID,
         namespace="nemo",
@@ -126,16 +145,29 @@ def _create(
         labels={"opensandbox.io/id": SANDBOX_ID},
         expires_at=None,
         execd_image="registry.example.com/execd:1",
-        network_policy=network_policy,
-        egress_image="registry.example.com/egress:1",
+        egress_settings=egress_settings,
         annotations=annotations,
         **kwargs,
     )
 
 
+def _service(provider: BatchSandboxProvider, **extra: Any) -> Any:
+    """Stands in for the stock ``KubernetesSandboxService`` when a test calls one of its methods unbound.
+
+    The server resolves the sandbox namespace through these two methods.
+    """
+    return types.SimpleNamespace(
+        workload_provider=provider,
+        namespace="nemo",
+        _resolve_namespace=lambda: "nemo",
+        _resolve_namespace_for_lookup=lambda _sandbox_id: "nemo",
+        **extra,
+    )
+
+
 def test_stock_server_turns_the_extensions_into_pod_annotations() -> None:
     annotations: dict[str, str] = {}
-    apply_extensions_to_annotations(annotations, {EXTENSION_KEY: SPEC, AGENT_BUNDLE_EXTENSION_KEY: BUNDLE_SPEC})
+    apply_extensions_to_mapping(annotations, {EXTENSION_KEY: SPEC, AGENT_BUNDLE_EXTENSION_KEY: BUNDLE_SPEC})
     assert annotations == {POD_ANNOTATION: SPEC, AGENT_BUNDLE_POD_ANNOTATION: BUNDLE_SPEC}
 
 
@@ -168,8 +200,9 @@ def test_invalid_spec_is_a_value_error_and_creates_nothing(
 def test_pool_mode_is_rejected(
     provider: ext.NemoComposeProvider, k8s: FakeK8sClient, annotation: dict[str, str]
 ) -> None:
+    # The stock server turns a pool request that has a network policy away first, so send none.
     with pytest.raises(ValueError, match="can't be combined with poolRef"):
-        _create(provider, annotation, extensions={"poolRef": "pool-1"})
+        _create(provider, annotation, network_policy=None, extensions={"poolRef": "pool-1"})
     assert k8s.created == []
 
 
@@ -417,7 +450,7 @@ async def test_stock_create_wait_ends_with_the_message_of_a_sandbox_that_cannot_
     k8s.pods = [_pod(_container("sandbox", None, waiting))]
     k8s.workloads = [_labelled_workload({}, "Pending", None)]
     monkeypatch.setattr(kubernetes_service, "_is_unschedulable_status", ext.end_create_wait)
-    service = types.SimpleNamespace(workload_provider=provider, namespace="nemo")
+    service = _service(provider)
 
     with pytest.raises(HTTPException) as raised:
         await KubernetesSandboxService._wait_for_sandbox_ready(
@@ -523,7 +556,7 @@ async def test_stock_create_wait_returns_for_a_pending_bundle_only_sandbox(
     # return anyway, so the client's wait reports the bundle failure instead of a create timeout.
     workload = _workload({AGENT_BUNDLE_POD_ANNOTATION: BUNDLE_SPEC}, "Pending", "10.0.0.5")
     monkeypatch.setattr(provider, "get_workload", lambda **_: workload)
-    service = types.SimpleNamespace(workload_provider=provider, namespace="nemo")
+    service = _service(provider)
 
     returned = await KubernetesSandboxService._wait_for_sandbox_ready(
         service,  # ty: ignore[invalid-argument-type]
@@ -849,7 +882,7 @@ def endpoint_auth(monkeypatch: pytest.MonkeyPatch) -> None:
 def _get_endpoint(provider: ext.NemoComposeProvider, workload: dict[str, Any], port: int) -> Any:
     """What a client gets from the stock service's ``get_endpoint``, which attaches the auth headers."""
     provider.get_workload = lambda **_: workload  # ty: ignore[invalid-assignment]
-    service = types.SimpleNamespace(workload_provider=provider, namespace="nemo", validate_port=lambda _: None)
+    service = _service(provider, validate_port=lambda _: None)
     return KubernetesSandboxService.get_endpoint(service, SANDBOX_ID, port)  # ty: ignore[invalid-argument-type]
 
 

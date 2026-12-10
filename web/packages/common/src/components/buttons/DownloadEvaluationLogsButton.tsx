@@ -56,7 +56,9 @@ export const DownloadEvaluationLogsButton: FC<Props> = ({
     }
   }, [refetch, jobName, toast]);
 
-  if (!hasLogs) return null;
+  if (!hasLogs) {
+    return null;
+  }
 
   return (
     <Button kind={kind} size={size} onClick={handleDownloadLogs} disabled={isDownloading}>

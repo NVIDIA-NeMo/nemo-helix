@@ -16,7 +16,9 @@ export const WelcomeTour: FC = () => {
     [pathname]
   );
 
-  if (routeSteps.length === 0) return null;
+  if (routeSteps.length === 0) {
+    return null;
+  }
 
   const tourOptions = {
     steps: routeSteps,

@@ -190,7 +190,7 @@ def _stage_and_build(ctx: CommandContext, manifest_id: str) -> None:
     job = ctx.agent_hardener.submit_victim_context(manifest_id=manifest_id, build=True, workspace=ctx.workspace)
     job_name = str(job["name"])
     typer.echo(f"Staging and building the victim image in job {job_name}…")
-    if not wait_for_job(ctx.base_url, ctx.workspace, job_name):
+    if not wait_for_job(ctx.sdk, ctx.workspace, job_name):
         raise typer.Exit(code=1)
     manifest = ctx.agent_hardener.manifests.get(manifest_id, workspace=ctx.workspace)
     typer.secho(f"Built and recorded the victim image: {manifest.get('victim_image')}", fg="green")

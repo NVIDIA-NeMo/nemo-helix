@@ -48,7 +48,9 @@ const getMockRuntime = (runtime: unknown): MockRuntime => {
 
 const getAssistantContent = (messages: readonly ThreadMessageLike[]) => {
   const content = messages[1]?.content;
-  if (!Array.isArray(content)) throw new Error('Expected assistant content parts');
+  if (!Array.isArray(content)) {
+    throw new Error('Expected assistant content parts');
+  }
   return content;
 };
 

@@ -94,7 +94,9 @@ const humanizeFieldPath = (path: string): string => {
     .split('.')
     .filter((segment) => segment && !/^\d+$/.test(segment))
     .pop();
-  if (!leaf) return '';
+  if (!leaf) {
+    return '';
+  }
   const spaced = leaf.replace(/_/g, ' ').trim();
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 };
@@ -108,7 +110,9 @@ const humanizeFieldPath = (path: string): string => {
 const collectErrorMessages = (errors: FieldErrors<CustomizationFormFields>): string[] => {
   const messages: string[] = [];
   const walk = (node: unknown, path: string) => {
-    if (!node || typeof node !== 'object') return;
+    if (!node || typeof node !== 'object') {
+      return;
+    }
     if ('message' in node && typeof node.message === 'string') {
       const label = humanizeFieldPath(path);
       messages.push(label ? `${label}: ${node.message}` : node.message);
@@ -177,7 +181,9 @@ export const NewCustomizationForm: FC<NewCustomizationFormProps> = ({
   const [datasetModalOpen, setDatasetModalOpen] = useState(false);
 
   const defaultValues = useMemo<CustomizationFormFields>(() => {
-    if (initialValues) return initialValues;
+    if (initialValues) {
+      return initialValues;
+    }
     return {
       ...FORM_DEFAULTS,
       outputName: generateDefaultName(),
@@ -305,7 +311,9 @@ export const NewCustomizationForm: FC<NewCustomizationFormProps> = ({
     // a LoRA-disabled base refuses the adapter, but the output flow leaves it live,
     // so switching from one to the other could otherwise carry a `false` into a
     // deployment whose whole purpose is to serve the adapter.
-    if (isAdapterRun) deployForm.setValue('loraEnabled', true);
+    if (isAdapterRun) {
+      deployForm.setValue('loraEnabled', true);
+    }
   }, [isAdapterRun, baseModelRef, outputName, workspace, deployForm]);
 
   const { mutateAsync: createAutomodel, isPending: isPendingAutomodel } =
@@ -487,11 +495,17 @@ export const NewCustomizationForm: FC<NewCustomizationFormProps> = ({
   // moment it loads, so an imported value that violates the schema — e.g. a numeric of 0
   // against a `.gt(0)` field — surfaces in the banner immediately, not only on submit.
   useEffect(() => {
-    if (!initialValues) return;
+    if (!initialValues) {
+      return;
+    }
     const result = customizationFormSchema.safeParse(initialValues);
-    if (result.success) return;
+    if (result.success) {
+      return;
+    }
     const messages = messagesFromZodIssues(result.error.issues);
-    if (messages.length > 0) setValidationErrors(messages);
+    if (messages.length > 0) {
+      setValidationErrors(messages);
+    }
   }, [initialValues]);
 
   // Once a banner is showing (seeded config or a rejected submit), keep it in sync as the
@@ -500,7 +514,9 @@ export const NewCustomizationForm: FC<NewCustomizationFormProps> = ({
   useEffect(() => {
     const subscription = form.watch(() => {
       setValidationErrors((current) => {
-        if (current.length === 0) return current;
+        if (current.length === 0) {
+          return current;
+        }
         const result = customizationFormSchema.safeParse(form.getValues());
         const next = result.success ? [] : messagesFromZodIssues(result.error.issues);
         // Keep the same array reference when nothing changed, so a keystroke that does not

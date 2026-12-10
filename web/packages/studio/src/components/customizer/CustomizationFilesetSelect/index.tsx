@@ -109,7 +109,9 @@ export const CustomizationFilesetSelect: FC<CustomizationFilesetSelectProps> = (
 
   const detectedVariant = validation.schema?.variant;
   useEffect(() => {
-    if (backend !== 'unsloth' || !detectedVariant) return;
+    if (backend !== 'unsloth' || !detectedVariant) {
+      return;
+    }
     setValue('unsloth.dataset.apply_chat_template', usesChatTemplate(detectedVariant), {
       shouldValidate: false,
     });
@@ -138,7 +140,9 @@ export const CustomizationFilesetSelect: FC<CustomizationFilesetSelectProps> = (
   } = useFilePreview();
 
   const filesetFiles = useMemo<FileListItem[]>(() => {
-    if (fetchFilesetStatus !== 'success') return [];
+    if (fetchFilesetStatus !== 'success') {
+      return [];
+    }
     return [...training, ...validationFiles].map((file) => ({
       path: file.path,
       dataset: fileset ?? undefined,
@@ -190,7 +194,9 @@ export const CustomizationFilesetSelect: FC<CustomizationFilesetSelectProps> = (
           value={selectedDropdownValue}
           onValueChange={handleSelectChange}
           onOpenChange={(open) => {
-            if (!open) onBlur();
+            if (!open) {
+              onBlur();
+            }
           }}
           disabled={disabled || dropdownDisabled}
         >

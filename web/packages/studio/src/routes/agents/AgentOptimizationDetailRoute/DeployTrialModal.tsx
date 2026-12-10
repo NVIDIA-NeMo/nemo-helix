@@ -51,7 +51,9 @@ const resolveAgentRef = (
   agentRef: string | undefined,
   workspace: string
 ): { workspace: string; name: string } | undefined => {
-  if (!agentRef) return undefined;
+  if (!agentRef) {
+    return undefined;
+  }
   const [first, ...rest] = agentRef.split('/');
   return rest.length ? { workspace: first!, name: rest.join('/') } : { workspace, name: first! };
 };
@@ -153,7 +155,9 @@ export const DeployTrialModal: FC<DeployTrialModalProps> = ({ workspace, job, tr
   }, [trial, sourceName, resetForm]);
 
   const applied = useMemo((): ApplyResult | undefined => {
-    if (!trial || !sourceAgent || !studyConfig) return undefined;
+    if (!trial || !sourceAgent || !studyConfig) {
+      return undefined;
+    }
     try {
       return {
         ok: true,
@@ -182,7 +186,9 @@ export const DeployTrialModal: FC<DeployTrialModalProps> = ({ workspace, job, tr
 
   const onSubmit: SubmitHandler<DeployTrialFormData> = async (formData) => {
     const { name } = formData;
-    if (!sourceAgent || !sourceRef || !appliedConfig) return;
+    if (!sourceAgent || !sourceRef || !appliedConfig) {
+      return;
+    }
     deployAfterCreate.current = deployOnCreate.plan(formData);
     try {
       await createAgent({

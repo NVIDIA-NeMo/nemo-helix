@@ -29,7 +29,9 @@ const makeColumns: ComponentProps<typeof StudioDataView<RevisionRow>>['makeColum
     enableSorting: false,
     cell: ({ row }) => {
       const tags = row.original.tags ?? [];
-      if (tags.length === 0) return <Text>{EMPTY_FIELD_VALUE}</Text>;
+      if (tags.length === 0) {
+        return <Text>{EMPTY_FIELD_VALUE}</Text>;
+      }
       return (
         <Flex gap="density-xs" wrap="wrap">
           {tags.map((tag) => (

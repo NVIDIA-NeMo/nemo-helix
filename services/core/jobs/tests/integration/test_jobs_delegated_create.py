@@ -15,7 +15,13 @@ import pytest
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.client.errors import PermissionDeniedError
 from nemo_helix_plugin.jobs.client import JobsClient
-from nemo_helix_plugin.jobs.types import CreateHelixJobRequest
+from nemo_helix_plugin.jobs.types import (
+    CreateHelixJobRequest,
+    HelixJobStatus,
+    HelixJobStatusUpdateRequest,
+    JobControl,
+    UpdateHelixJobRequest,
+)
 from nemo_helix_plugin.workspaces.client import WorkspacesClient
 from nemo_helix_plugin.workspaces.types import CreateWorkspaceMemberRequest, CreateWorkspaceRequest
 from nhx.common.auth.models import Principal
@@ -133,3 +139,65 @@ def test_service_create_for_user_without_access_is_forbidden(
             workspace=workspace, body=_job(short_unique_name("forbidden"))
         )
     assert denied.value.status_code == 403
+
+
+def test_service_grant_is_stored_under_the_callers_name_until_a_definition_update(
+    client: NemoClient, group_workspace: tuple[str, str]
+) -> None:
+    workspace, group = group_workspace
+    email = unique_email("creator")
+    user = Principal(id=email, email=email, groups=[group], authz_aliases=[email])
+    name = short_unique_name("granted")
+    grant = {"task_image_build": {"task": "quick", "attempt": 1, "record_id": "build-1"}}
+    service = JobsClient.from_client(_on_behalf_of(client, user))
+    reader = JobsClient.from_client(as_user(client, SERVICE_PRINCIPAL))
+
+    def stored_grant() -> dict:
+        steps = list(reader.list_steps(name=name, workspace=workspace).items())
+        assert len(steps) == 1
+        assert steps[0].auth_context is not None
+        return steps[0].auth_context.service_attributes
+
+    service.create_job(workspace=workspace, body=_job(name).model_copy(update={"service_attributes": grant}))
+    assert stored_grant() == {"integration-test": grant}
+
+    service.update_job_control(name=name, workspace=workspace, body=JobControl(pause_ttl_seconds=600))
+    assert stored_grant() == {"integration-test": grant}
+
+    service.update_job(name=name, workspace=workspace, body=UpdateHelixJobRequest(description="changed"))
+    assert stored_grant() == {}
+
+
+def test_a_rerun_drops_the_service_grant(client: NemoClient, group_workspace: tuple[str, str]) -> None:
+    workspace, group = group_workspace
+    email = unique_email("creator")
+    user = Principal(id=email, email=email, groups=[group], authz_aliases=[email])
+    name = short_unique_name("rerun")
+    grant = {"task_image_build": {"task": "quick", "attempt": 1, "record_id": "build-1"}}
+    service = JobsClient.from_client(_on_behalf_of(client, user))
+    controller = JobsClient.from_client(as_user(client, "service:jobs"))
+
+    service.create_job(workspace=workspace, body=_job(name).model_copy(update={"service_attributes": grant}))
+    [failed] = controller.list_steps(name=name, workspace=workspace).items()
+    assert failed.auth_context is not None
+    assert failed.auth_context.service_attributes == {"integration-test": grant}
+    # The status write the reconciler makes when a backend reports a failure; rerun needs a failed attempt.
+    controller.update_attempt_step_status(
+        workspace=workspace,
+        job=name,
+        attempt=failed.attempt_id,
+        name=failed.name,
+        body=HelixJobStatusUpdateRequest(status=HelixJobStatus.ERROR, expected_step_id=failed.id),
+    )
+
+    service.rerun_job(workspace=workspace, job=name)
+
+    rerun_steps = [
+        step
+        for step in controller.list_steps(name=name, workspace=workspace).items()
+        if step.attempt_id != failed.attempt_id
+    ]
+    assert rerun_steps
+    for step in rerun_steps:
+        assert step.auth_context is not None
+        assert step.auth_context.service_attributes == {}

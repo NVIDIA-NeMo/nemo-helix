@@ -86,8 +86,14 @@ export const appendCompletionDeltaParts = (
   { reasoning, text, toolCalls = [] }: CompletionDeltaParts
 ): readonly ThreadAssistantMessagePart[] => {
   let next = [...parts];
-  if (reasoning) next = appendReasoning(next, reasoning);
-  if (text) next = appendText(next, text);
-  for (const toolCall of toolCalls) next = appendToolCall(next, toolCall);
+  if (reasoning) {
+    next = appendReasoning(next, reasoning);
+  }
+  if (text) {
+    next = appendText(next, text);
+  }
+  for (const toolCall of toolCalls) {
+    next = appendToolCall(next, toolCall);
+  }
   return next;
 };

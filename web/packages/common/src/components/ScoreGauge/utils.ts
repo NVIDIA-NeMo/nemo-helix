@@ -14,11 +14,21 @@ import {
 } from '@nemo/common/src/components/ScoreGauge/consts';
 
 export function scoreTier(score: number): ScoreTier {
-  if (!Number.isFinite(score) || score < 0) return 'Unavailable';
-  if (score >= 8) return 'Excellent';
-  if (score >= 6) return 'Very Good';
-  if (score >= 4) return 'Good';
-  if (score >= 2) return 'Moderate';
+  if (!Number.isFinite(score) || score < 0) {
+    return 'Unavailable';
+  }
+  if (score >= 8) {
+    return 'Excellent';
+  }
+  if (score >= 6) {
+    return 'Very Good';
+  }
+  if (score >= 4) {
+    return 'Good';
+  }
+  if (score >= 2) {
+    return 'Moderate';
+  }
   return 'Poor';
 }
 
@@ -41,7 +51,7 @@ export function arcPath(fromPct: number, toPct: number): string {
   return `M ${p0.x} ${p0.y} A ${RADIUS} ${RADIUS} 0 ${largeArc} 1 ${p1.x} ${p1.y}`;
 }
 
-export function interpolate(t: number): string {
+function interpolate(t: number): string {
   const position = t * (GRADIENT_PALETTE.length - 1);
   const low = Math.floor(position);
   const high = Math.min(low + 1, GRADIENT_PALETTE.length - 1);

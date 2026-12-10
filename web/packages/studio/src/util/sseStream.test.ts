@@ -150,7 +150,9 @@ describe('streamSse', () => {
       signal: controller.signal,
       onEvent: (event) => {
         received.push(event);
-        if (received.length === 2) controller.abort();
+        if (received.length === 2) {
+          controller.abort();
+        }
       },
     });
 
@@ -170,7 +172,9 @@ describe('streamSse', () => {
       signal: controller.signal,
       onEvent: (event) => {
         received.push(event);
-        if (received.length === 2) controller.abort();
+        if (received.length === 2) {
+          controller.abort();
+        }
       },
     });
 

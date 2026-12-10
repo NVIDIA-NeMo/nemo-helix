@@ -636,7 +636,7 @@ def test_preview_rejects_unsupported_fileset_suffix(
     anonymizer_fileset: str,
     anonymizer_model_configs: list[dd.ModelConfig],
 ) -> None:
-    with pytest.raises(AnonymizerConfigValidationError, match=".csv or .parquet"):
+    with pytest.raises(AnonymizerPreviewError, match=r"must resolve to a \.csv or \.parquet file"):
         _anonymizer(anonymizer_client).preview(
             _preview_request(
                 source=_fileset_ref(anonymizer_client.workspace, anonymizer_fileset, NOT_CSV_REMOTE_PATH),

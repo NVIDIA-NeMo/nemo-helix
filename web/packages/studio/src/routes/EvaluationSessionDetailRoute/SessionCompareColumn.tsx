@@ -25,22 +25,34 @@ const ANNOTATIONS_PAGE_SIZE = 1000;
 // ── Metrics helpers ───────────────────────────────────────────────────────────
 
 const fmtNum = (n?: number | null) => {
-  if (n == null) return '—';
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${Math.round(n / 1_000)}k`;
+  if (n == null) {
+    return '—';
+  }
+  if (n >= 1_000_000) {
+    return `${(n / 1_000_000).toFixed(1)}M`;
+  }
+  if (n >= 1_000) {
+    return `${Math.round(n / 1_000)}k`;
+  }
   return String(Math.round(n));
 };
 
 const fmtMs = (ms?: number | null) => {
-  if (ms == null) return '—';
+  if (ms == null) {
+    return '—';
+  }
   const m = Math.floor(ms / 60_000);
   const s = Math.round((ms % 60_000) / 1_000);
   return m > 0 ? `${m}m ${s}s` : `${s}s`;
 };
 
 const fmtCost = (usd?: number | null) => {
-  if (usd == null) return '—';
-  if (usd === 0) return '$0';
+  if (usd == null) {
+    return '—';
+  }
+  if (usd === 0) {
+    return '$0';
+  }
   return usd < 0.01 ? `$${usd.toFixed(4)}` : `$${usd.toFixed(2)}`;
 };
 
@@ -125,9 +137,13 @@ export const SessionCompareColumn: FC<SessionCompareColumnProps> = ({
     const counts = new Map<string, number>();
     const notes = new Set<string>();
     for (const annotation of annotationsResponse?.data ?? []) {
-      if (!annotation.span_id) continue;
+      if (!annotation.span_id) {
+        continue;
+      }
       counts.set(annotation.span_id, (counts.get(annotation.span_id) ?? 0) + 1);
-      if (annotation.kind === 'note') notes.add(annotation.span_id);
+      if (annotation.kind === 'note') {
+        notes.add(annotation.span_id);
+      }
       if (annotation.kind === 'feedback' && !feedback.has(annotation.span_id)) {
         feedback.set(annotation.span_id, annotation.value);
       }

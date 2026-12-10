@@ -34,8 +34,12 @@ export class AmbientParticle extends Particle {
     }
     this.x += this.driftVelocityX;
     this.y += this.driftVelocityY;
-    if (this.x < 0 || this.x > this.canvas.width) this.driftVelocityX *= -1;
-    if (this.y < 0 || this.y > this.canvas.height) this.driftVelocityY *= -1;
+    if (this.x < 0 || this.x > this.canvas.width) {
+      this.driftVelocityX *= -1;
+    }
+    if (this.y < 0 || this.y > this.canvas.height) {
+      this.driftVelocityY *= -1;
+    }
     this.spinAngle += this.spinSpeed;
   }
 }

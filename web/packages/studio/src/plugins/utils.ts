@@ -14,13 +14,17 @@ import type {
 } from '@studio/plugins/types';
 
 export function isValidPluginManifest(obj: unknown): obj is PluginManifest {
-  if (typeof obj !== 'object' || obj === null) return false;
+  if (typeof obj !== 'object' || obj === null) {
+    return false;
+  }
   const o = obj as Record<string, unknown>;
   return typeof o.name === 'string' && (typeof o.bundleUrl === 'string' || o.bundleUrl === null);
 }
 
 export function isPluginModule(mod: unknown): mod is PluginModule {
-  if (typeof mod !== 'object' || mod === null) return false;
+  if (typeof mod !== 'object' || mod === null) {
+    return false;
+  }
   const m = mod as Record<string, unknown>;
   return typeof m.Root === 'function' && typeof m.navItems === 'function';
 }
@@ -57,7 +61,9 @@ export async function fetchPlugins(): Promise<PluginQueryData> {
   // Falls back to same-origin when PLATFORM_BASE_URL is not configured
   const baseUrl = PLATFORM_BASE_URL ?? '';
   const res = await platformFetch(`${baseUrl}${PLUGINS_MANIFEST_ENDPOINT}`);
-  if (!res.ok) throw new Error(`${PLUGINS_MANIFEST_ENDPOINT} returned ${res.status}`);
+  if (!res.ok) {
+    throw new Error(`${PLUGINS_MANIFEST_ENDPOINT} returned ${res.status}`);
+  }
   const data: unknown = await res.json();
   if (!Array.isArray(data)) {
     // Throw (not empty-success) so a malformed manifest fails open like a

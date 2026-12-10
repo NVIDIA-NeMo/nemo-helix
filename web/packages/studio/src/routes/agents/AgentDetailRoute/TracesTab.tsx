@@ -33,11 +33,15 @@ export const TracesTab: FC<TracesTabProps> = ({ workspace, agentName, onImportTr
       (prev) => {
         const params = new URLSearchParams();
         params.set(TAB_SEARCH_PARAM, 'traces');
-        if (next === 'spans') params.set(VIEW_SEARCH_PARAM, 'spans');
+        if (next === 'spans') {
+          params.set(VIEW_SEARCH_PARAM, 'spans');
+        }
         const shared = decodeColumnFiltersParam(prev.get(FILTERS_SEARCH_PARAM)).filter(
           ({ id }) => id === 'started_at' || id === 'status'
         );
-        if (shared.length) params.set(FILTERS_SEARCH_PARAM, encodeColumnFiltersParam(shared));
+        if (shared.length) {
+          params.set(FILTERS_SEARCH_PARAM, encodeColumnFiltersParam(shared));
+        }
         return params;
       },
       { replace: true }

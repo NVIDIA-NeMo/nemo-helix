@@ -66,13 +66,17 @@ export function validateDraft(tab: TabId, draft: Draft, ctx: ValidationContext):
   };
 
   if (tab === 'upload') {
-    if (draftEntries(draft).length === 0) errors.files = NO_FILES_MESSAGE;
+    if (draftEntries(draft).length === 0) {
+      errors.files = NO_FILES_MESSAGE;
+    }
     return errors;
   }
 
   errors.source = getSourceError(tab, parseSource(tab, draft.source));
   for (const field of SOURCE_TABS[tab].basic) {
-    if (field.kind !== 'secret' || !field.requiredMessage) continue;
+    if (field.kind !== 'secret' || !field.requiredMessage) {
+      continue;
+    }
     if (!draft.values[field.key]?.trim()) {
       errors.secrets[field.key] = ctx.noSecrets
         ? NO_SECRETS_REQUIRED_MESSAGE
@@ -105,10 +109,14 @@ export function visibleErrors(
 /** The request input for a draft that passed `validateDraft`. */
 export function buildRequestInput(tab: TabId, draft: Draft): BuildCreateRequestInput | undefined {
   const common = { name: draft.name, description: draft.description };
-  if (tab === 'upload') return { ...common, tab };
+  if (tab === 'upload') {
+    return { ...common, tab };
+  }
 
   const parsed = parseSource(tab, draft.source);
-  if (parsed.status !== 'ok') return undefined;
+  if (parsed.status !== 'ok') {
+    return undefined;
+  }
   const { fields } = parsed;
   const v = draft.values;
 

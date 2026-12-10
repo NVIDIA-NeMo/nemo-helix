@@ -49,6 +49,7 @@ export default [
       'unused-imports/no-unused-imports': 'error',
       'unused-imports/no-unused-vars': 'error',
       'no-console': ['error', { allow: ['warn', 'error'] }],
+      curly: ['error', 'all'],
       'no-duplicate-imports': 'error',
       'no-only-tests/no-only-tests': 'error',
       'import/order': [
@@ -108,6 +109,18 @@ export default [
             "JSXOpeningElement[name.name=/Modal$/]:not([name.name='DeleteConfirmationModal']) > JSXAttribute[name.name=/^(title|slotHeading|submitButtonText)$/]:matches([value.value=/^(Delete|Remove)\\b/], [value.expression.value=/^(Delete|Remove)\\b/], [value.expression.quasis.0.value.raw=/^(Delete|Remove)\\b/])",
           message:
             'Confirm a delete or remove with DeleteConfirmationModal from "@nemo/common", passing `entity`, `ids`, a one-sentence `description` and `onNotify`. It generates the heading, button and toasts.',
+        },
+        {
+          selector:
+            "ArrayExpression > ObjectExpression:has(> Property[key.name='onSelect']) > Property[key.name=/^(label|children)$/]:matches([value.value=/^Cancel\\b/], [value.quasis.0.value.raw=/^Cancel\\b/])",
+          message:
+            'Cancel menu items go in the `cancelAction` prop of QuickActionsMenuRoot from "@nemo/common", which renders them in red, below a divider and above Delete. Confirm with CancelConfirmationModal.',
+        },
+        {
+          selector:
+            "JSXOpeningElement[name.name=/Modal$/]:not([name.name='CancelConfirmationModal']) > JSXAttribute[name.name=/^(title|slotHeading|submitButtonText)$/]:matches([value.value=/^Cancel\\b/], [value.expression.value=/^Cancel\\b/], [value.expression.quasis.0.value.raw=/^Cancel\\b/])",
+          message:
+            'Confirm a cancel with CancelConfirmationModal from "@nemo/common", passing `entity`, `id`, a one-sentence `description` and `onNotify`. It generates the heading and button.',
         },
         // Inline `style` is allowed here: Studio's Tailwind doesn't scan plugins, so `style`
         // bound to Studio's theme properties (src/theme.ts) is the theme-aware option.

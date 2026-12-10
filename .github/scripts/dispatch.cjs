@@ -3,6 +3,8 @@
 
 const { resolveRcBaseVersion } = require("./release-plan.cjs");
 
+const STABLE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+
 async function dispatchCiConsumer({ core, github, context, env }) {
   const destination = /^([^/\s]+)\/([^/\s]+)$/.exec(env.DISPATCH_REPO ?? "");
   if (!destination) {
@@ -35,9 +37,21 @@ async function dispatchCiConsumer({ core, github, context, env }) {
       ...context.repo,
       per_page: 100,
     });
-    // Share RCs' next-patch rule; resolve against tags at dispatch time.
-    const version = resolveRcBaseVersion(request.client_payload.branch, tags);
-    if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)) {
+    // A rerun after promotion must rebuild the version already on this SHA,
+    // not the next patch. Ignore other series, prereleases and component tags.
+    const exact = tags.filter(
+      ({ name, commit }) =>
+        commit?.sha === context.sha &&
+        name.startsWith(`${release[1]}.`) &&
+        STABLE_VERSION.test(name),
+    );
+    if (exact.length > 1) {
+      throw new Error(`Multiple stable ${release[1]} tags on ${context.sha}.`);
+    }
+    const version =
+      exact[0]?.name ??
+      resolveRcBaseVersion(request.client_payload.branch, tags);
+    if (!STABLE_VERSION.test(version)) {
       throw new Error(
         "Resolved release_version must be an exact X.Y.Z version.",
       );

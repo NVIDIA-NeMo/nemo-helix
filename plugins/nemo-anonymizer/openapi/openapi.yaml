@@ -621,6 +621,7 @@ paths:
                 oneOf:
                 - $ref: '#/components/schemas/LogFrame'
                 - $ref: '#/components/schemas/ModelDownloadFrame'
+                - $ref: '#/components/schemas/ProgressFrame'
                 - $ref: '#/components/schemas/PreviewDatasetFrame'
                 - $ref: '#/components/schemas/TraceDatasetFrame'
                 - $ref: '#/components/schemas/FailedRecordsFrame'
@@ -632,6 +633,7 @@ paths:
                   mapping:
                     log: '#/components/schemas/LogFrame'
                     model_download: '#/components/schemas/ModelDownloadFrame'
+                    progress: '#/components/schemas/ProgressFrame'
                     preview_dataset: '#/components/schemas/PreviewDatasetFrame'
                     trace_dataset: '#/components/schemas/TraceDatasetFrame'
                     failed_records: '#/components/schemas/FailedRecordsFrame'
@@ -1592,6 +1594,45 @@ components:
       - preserve
       title: PrivacyGoal
       description: Structured privacy and utility goal for rewrite mode.
+    ProgressFrame:
+      properties:
+        kind:
+          type: string
+          const: progress
+          title: Kind
+          default: progress
+        event:
+          type: string
+          enum:
+          - stage_changed
+          - model_call_finished
+          - waiting
+          title: Event
+        stage:
+          title: Stage
+          type: string
+        model:
+          title: Model
+          type: string
+        elapsed_seconds:
+          type: integer
+          title: Elapsed Seconds
+        model_calls_completed:
+          type: integer
+          title: Model Calls Completed
+        message:
+          type: string
+          title: Message
+      type: object
+      required:
+      - elapsed_seconds
+      - event
+      - kind
+      - message
+      - model_calls_completed
+      title: ProgressFrame
+      description: Sent when the stage changes, when a model call finishes, and while
+        the preview has sent nothing for a while.
     Redact:
       properties:
         format_template:

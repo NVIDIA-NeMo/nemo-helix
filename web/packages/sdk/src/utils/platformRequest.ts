@@ -33,7 +33,9 @@ const defaultMalformedStorageWarning = (): void => {
 };
 
 const getBrowserStorage = (storage: OidcUserStorage | undefined): OidcUserStorage | undefined => {
-  if (storage) return storage;
+  if (storage) {
+    return storage;
+  }
   return typeof localStorage === 'undefined' ? undefined : localStorage;
 };
 
@@ -49,8 +51,12 @@ const delay = (ms: number): Promise<void> =>
 const getBrowserAuthentication = async (
   authentication: OidcBrowserAuthentication | undefined
 ): Promise<OidcBrowserAuthentication> => {
-  if (authentication) return authentication;
-  if (!hasBrowserAuthConfig()) return { authEnabled: false };
+  if (authentication) {
+    return authentication;
+  }
+  if (!hasBrowserAuthConfig()) {
+    return { authEnabled: false };
+  }
 
   let discoveryError: unknown;
   for (let attempt = 0; attempt <= AUTH_DISCOVERY_RETRY_COUNT; attempt += 1) {
@@ -98,7 +104,9 @@ export const withHelixBrowserAuthRequest = async (
 
   if (!headers.has('Authorization')) {
     const bearerToken = getBrowserBearerToken(options);
-    if (bearerToken) headers.set('Authorization', `Bearer ${bearerToken}`);
+    if (bearerToken) {
+      headers.set('Authorization', `Bearer ${bearerToken}`);
+    }
   }
 
   return { ...init, headers };
@@ -149,11 +157,15 @@ const hasAxiosHeader = (
   headers: NonNullable<AxiosRequestConfig['headers']>,
   name: string
 ): boolean => {
-  if (isHeaderChecker(headers)) return headers.has(name);
+  if (isHeaderChecker(headers)) {
+    return headers.has(name);
+  }
 
   const normalized = name.toLowerCase();
   return Object.keys(headers).some((headerName) => {
-    if (headerName.toLowerCase() !== normalized) return false;
+    if (headerName.toLowerCase() !== normalized) {
+      return false;
+    }
     const value = (headers as Record<string, unknown>)[headerName];
     return value !== undefined && value !== null;
   });
@@ -182,7 +194,9 @@ export const withHelixBrowserAuthAxios = async <TConfig extends AxiosRequestConf
 
   if (!hasAxiosHeader(headers, 'Authorization')) {
     const bearerToken = getBrowserBearerToken(options);
-    if (bearerToken) setAxiosHeader(headers, 'Authorization', `Bearer ${bearerToken}`);
+    if (bearerToken) {
+      setAxiosHeader(headers, 'Authorization', `Bearer ${bearerToken}`);
+    }
   }
 
   return config;
@@ -205,7 +219,9 @@ const isWithinBasePath = (pathname: string, basePathname: string): boolean => {
 
 const isHelixUrl = (input: RequestInfo | URL, baseUrl: string): boolean => {
   if (typeof input === 'string') {
-    if (input.startsWith('/')) return true;
+    if (input.startsWith('/')) {
+      return true;
+    }
     try {
       const url = new URL(input);
       const base = new URL(baseUrl);
@@ -229,8 +245,12 @@ const isHelixUrl = (input: RequestInfo | URL, baseUrl: string): boolean => {
 };
 
 const resolveHelixUrl = (input: RequestInfo | URL, baseUrl: string): RequestInfo | URL => {
-  if (typeof input !== 'string') return input;
-  if (!input.startsWith('/')) return input;
+  if (typeof input !== 'string') {
+    return input;
+  }
+  if (!input.startsWith('/')) {
+    return input;
+  }
 
   return `${baseUrl}${input}`;
 };

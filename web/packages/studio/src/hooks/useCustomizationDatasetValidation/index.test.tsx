@@ -107,7 +107,9 @@ const setupFilesetMock = (
       const match = url.pathname.match(/\/-\/(.+)$/);
       const filePath = match ? decodeURIComponent(match[1]) : '';
       const body = contents[filePath];
-      if (body === undefined) return new HttpResponse(null, { status: 404 });
+      if (body === undefined) {
+        return new HttpResponse(null, { status: 404 });
+      }
       return new HttpResponse(body, {
         status: 200,
         headers: { 'Content-Type': 'application/octet-stream' },

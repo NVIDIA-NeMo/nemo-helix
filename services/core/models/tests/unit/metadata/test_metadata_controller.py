@@ -81,15 +81,12 @@ def _provider(name: str = "nim", host_url: str = BUILD_HOST) -> ModelProvider:
     )
 
 
-def _controller(
-    plugin_sources: list[NemoModelMetadataSource], current: ModelEntity | None = None
-) -> tuple[ModelMetadataController, MagicMock]:
+def _controller(plugin_sources: list[NemoModelMetadataSource]) -> tuple[ModelMetadataController, MagicMock]:
     controller = ModelMetadataController(
         config=MetadataControllerConfig(), client=MagicMock(), http=MagicMock(), plugin_sources=plugin_sources
     )
     models_client = MagicMock()
     models_client.update_model = AsyncMock()
-    models_client.get_model = AsyncMock(return_value=MagicMock(data=MagicMock(return_value=current or _model())))
     controller._models_client = models_client
     controller._providers = {
         "default/nim": _provider(),
@@ -141,12 +138,12 @@ def test_source_for_falls_back_to_provider_models(plugins: list[NemoModelMetadat
     [
         (_model(), True),
         (_model(providers=[]), False),
-        (_model(ModelMetadata(display_name="hand written")), False),
+        (_model(ModelMetadata(display_name="unsourced")), True),
         (_model(ModelMetadata(sources=["ngc"], refreshed_at=NOW - timedelta(hours=1))), False),
         (_model(ModelMetadata(sources=["ngc"], refreshed_at=NOW - timedelta(days=2))), True),
         (_model(ModelMetadata(sources=["ngc"])), True),
     ],
-    ids=["no-metadata", "no-provider", "manual", "fresh", "stale", "never-refreshed"],
+    ids=["no-metadata", "no-provider", "empty-sources", "fresh", "stale", "never-refreshed"],
 )
 def test_needs_refresh(model: ModelEntity, expected: bool):
     controller, _ = _controller([])
@@ -188,14 +185,15 @@ async def test_reconcile_model_skips_retry_after_a_miss():
     models_client.update_model.assert_not_awaited()
 
 
-async def test_reconcile_model_does_not_overwrite_metadata_set_by_hand_during_the_cycle():
-    controller, models_client = _controller(
-        [FakeSource(ModelMetadata(context_length=8192))], current=_model(ModelMetadata(display_name="hand written"))
-    )
+async def test_reconcile_model_overwrites_metadata_with_empty_sources():
+    controller, models_client = _controller([FakeSource(ModelMetadata(context_length=8192))])
 
-    await controller.reconcile_model(_model())
+    await controller.reconcile_model(_model(ModelMetadata(display_name="unsourced")))
 
-    models_client.update_model.assert_not_awaited()
+    metadata = _written_metadata(models_client)
+    assert metadata.context_length == 8192
+    assert metadata.display_name is None
+    assert metadata.sources == ["fake"]
 
 
 async def test_reconcile_model_falls_through_to_next_provider():

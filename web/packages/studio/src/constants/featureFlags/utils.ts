@@ -64,9 +64,13 @@ export const previewFlag = (
     .string()
     .optional()
     .transform((val): PreviewFlagValue => {
-      if (!val) return defaultValue;
+      if (!val) {
+        return defaultValue;
+      }
       const lower = val.toLowerCase();
-      if (lower === PREVIEW) return PREVIEW;
+      if (lower === PREVIEW) {
+        return PREVIEW;
+      }
       return lower === 'true';
     }),
 });

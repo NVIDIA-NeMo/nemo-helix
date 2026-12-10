@@ -129,7 +129,9 @@ export function usePreview({
       });
     } catch (err) {
       if (isAbortError(err)) {
-        if (isCurrent()) appendLogLine('Preview stopped.');
+        if (isCurrent()) {
+          appendLogLine('Preview stopped.');
+        }
         return;
       }
       if (isCurrent()) {
