@@ -421,6 +421,7 @@ class PackageAgentJob(NemoJob):
                 agent_version=cfg.agent_version,
                 agent_author=cfg.agent_author,
                 tag_namespace=f"{TAG_NAMESPACE}/{cfg.workspace}",
+                cache_scope=cfg.workspace,
                 skip_validation=cfg.skip_validation,
                 on_progress=logger.info,
             )

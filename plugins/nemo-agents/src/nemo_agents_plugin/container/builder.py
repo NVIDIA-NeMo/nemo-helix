@@ -14,11 +14,14 @@ for Docker operations so callers never need to shell out manually.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import re
 from collections.abc import Callable
 from pathlib import Path
+from subprocess import SubprocessError, run
+from typing import Any
 
 import yaml
 from nemo_agents_plugin.container.errors import (
@@ -33,6 +36,8 @@ from nemo_agents_plugin.entities import (
 )
 
 logger = logging.getLogger(__name__)
+
+_DAEMON_ARCHITECTURES = {"x86_64": "amd64", "aarch64": "arm64"}
 
 ProgressCallback = Callable[[str], None]
 """Sink for human-facing build progress. The CLI passes ``typer.echo``."""
@@ -105,6 +110,77 @@ def docker_build(
 
     emit_progress(on_progress, f"Successfully built {tag}")
     return tag
+
+
+def _registry_manifest(ref: str) -> bytes:
+    return run(
+        ["docker", "buildx", "imagetools", "inspect", ref, "--raw"], capture_output=True, check=True, timeout=120
+    ).stdout
+
+
+def _onbuild_triggers(ref: str) -> list[str]:
+    from python_on_whales import docker
+
+    docker.image.pull(ref, quiet=True)
+    return docker.image.inspect(ref).config.on_build or []
+
+
+def _daemon_platform() -> str:
+    from python_on_whales import docker
+    from python_on_whales.exceptions import DockerException
+
+    try:
+        info = docker.system.info()
+    except DockerException as exc:
+        raise ImageBuildError(f"could not read the Docker daemon platform: {exc}") from exc
+    return f"{info.os_type}/{_DAEMON_ARCHITECTURES.get(info.architecture, info.architecture)}"
+
+
+def _platform_digests(index: dict[str, Any], platforms: list[str]) -> list[str]:
+    digests = []
+    for platform in platforms:
+        os_name, architecture, *variant = platform.split("/")
+        matches = [
+            entry["digest"]
+            for entry in index["manifests"]
+            if (spec := entry.get("platform") or {}).get("os") == os_name
+            and spec.get("architecture") == architecture
+            and (not variant or spec.get("variant") == variant[0])
+        ]
+        if not matches:
+            raise ValueError(f"no manifest for platform {platform}")
+        digests += matches
+    return digests
+
+
+def pin_base_image(url: str, tag: str, platforms: list[str]) -> str:
+    """Return *tag* pinned to the inspected registry digest of ``url:tag``, rejecting ONBUILD triggers.
+
+    BuildKit runs a base image's ONBUILD triggers in the child build, and a
+    trigger can mount any cache id on the shared daemon. The manifest is read
+    from the registry once and its digest is what gets checked and returned, so
+    neither a daemon-local tag nor a retagged registry image can stand in for
+    the checked base. Each of *platforms* is pulled by digest because registry
+    config views drop ``OnBuild``; only ``docker image inspect`` keeps it.
+
+    The build must receive the same explicit *platforms*. For one platform the
+    platform-specific digest is returned, so no builder default can select an
+    uninspected image from the index.
+    """
+    from python_on_whales.exceptions import DockerException
+
+    ref = f"{url}:{tag}"
+    try:
+        raw = _registry_manifest(ref)
+        digest = f"sha256:{hashlib.sha256(raw).hexdigest()}"
+        manifest = json.loads(raw)
+        images = _platform_digests(manifest, platforms) if "manifests" in manifest else [digest]
+        triggers = [trigger for image in images for trigger in _onbuild_triggers(f"{url}@{image}")]
+    except (OSError, SubprocessError, DockerException, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise ImageBuildError(f"could not inspect base image {ref}: {exc}") from exc
+    if triggers:
+        raise ValueError(f"base image {ref} declares ONBUILD triggers, which builds on a shared daemon don't allow")
+    return f"{tag}@{images[0] if len(images) == 1 else digest}"
 
 
 def resolve_image_id(tag: str) -> str:
@@ -372,6 +448,7 @@ def build_fabric_agent_image(
     on_progress: ProgressCallback | None = None,
     wheel: Path | None = None,
     contract_version: str | None = None,
+    cache_scope: str | None = None,
 ) -> str:
     """Build a Fabric-backed NeMo agent image.
 
@@ -388,6 +465,12 @@ def build_fabric_agent_image(
 
     *tag_namespace* prefixes the final reference, supplied or derived, so callers
     that do not own the daemon cannot repoint a reference somebody else owns.
+
+    *cache_scope* gives the rendered Dockerfile its own uv cache mount and pins a
+    base image free of ONBUILD triggers (see :func:`pin_base_image`), so builds
+    sharing a daemon cannot reach each other's cached packages. Without
+    *platforms*, the daemon's platform is resolved once and passed explicitly to
+    both the inspection and the build.
     """
     if pyproject is not None and pyproject.exists():
         context_dir = pyproject.resolve().parent
@@ -515,9 +598,13 @@ def build_fabric_agent_image(
         if tag_namespace:
             tag = f"{tag_namespace}/{tag}"
 
+        build_base_tag = resolved_base_tag
+        if cache_scope:
+            platforms = platforms or [_daemon_platform()]
+            build_base_tag = pin_base_image(resolved_base_url, resolved_base_tag, platforms)
         build_args = {
             "BASE_IMAGE_URL": resolved_base_url,
-            "BASE_IMAGE_TAG": resolved_base_tag,
+            "BASE_IMAGE_TAG": build_base_tag,
             "PYTHON_VERSION": resolved_python,
         }
 
@@ -536,7 +623,7 @@ def build_fabric_agent_image(
             agent_config,
             pyproject,
             base_image_url=resolved_base_url,
-            base_image_tag=resolved_base_tag,
+            base_image_tag=build_base_tag,
             python_version=resolved_python,
             uv_version=resolved_uv,
             allow_root=allow_root,
@@ -547,6 +634,7 @@ def build_fabric_agent_image(
             metadata=meta,
             wheel_filename=staged_wheel.name if staged_wheel else "",
             contract_version=contract_version,
+            cache_scope=cache_scope,
         )
     except BaseException:
         if wheel_was_staged and staged_wheel is not None:
