@@ -8,17 +8,24 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from nhx.intake.repository.clickhouse.evaluation_lifetime import (
+    RESULT_INGESTED_AFTER,
+    SPAN_INGESTED_AFTER,
+    created_after_bound_sql,
+    evaluation_name_parameters,
+    joined_lifetime_sql,
+    require_created_after_entries,
+)
 from nhx.intake.repository.clickhouse.executor import ClickHouseExecutor, ClickHouseQuery
 from nhx.intake.repository.clickhouse.tables import ClickHouseTable
 from nhx.intake.repository.evaluation_rollup import (
     EvaluationRollup,
     EvaluationRollupRepository,
-    MissingCreatedAfterError,
     ScoreRollup,
 )
 from nhx.intake.spans.span_attribute_catalog import COST_SCALE, SpanAttributeField, spec_for_field
 from nhx.intake.spans.span_rollups import USAGE_SUPERSEDED_EXPRESSION, USAGE_TIER_EXPRESSION, session_total, usage_sql
-from nhx.intake.spans.storage import float_or_none, to_unix_micros
+from nhx.intake.spans.storage import float_or_none
 
 
 class ClickHouseEvaluationRollupRepository(EvaluationRollupRepository):
@@ -33,17 +40,17 @@ class ClickHouseEvaluationRollupRepository(EvaluationRollupRepository):
         created_after_by_name: dict[str, datetime | None],
     ) -> dict[str, EvaluationRollup]:
         evaluation_names = list(dict.fromkeys(evaluation_names))
-        _require_created_after_entries(evaluation_names, created_after_by_name)
+        require_created_after_entries(evaluation_names, created_after_by_name)
         rollups = {
             evaluation_name: EvaluationRollup(evaluation_name=evaluation_name) for evaluation_name in evaluation_names
         }
         if not evaluation_names:
             return rollups
 
-        evaluation_names_sql, evaluation_parameters = _evaluation_name_parameters(evaluation_names)
-        created_after_sql, created_after_parameters = _created_after_bound_sql(evaluation_names, created_after_by_name)
-        span_after_sql = _joined_lifetime_sql(_SPAN_INGESTED_AFTER, evaluation_names, created_after_by_name)
-        result_after_sql = _joined_lifetime_sql(_RESULT_INGESTED_AFTER, evaluation_names, created_after_by_name)
+        evaluation_names_sql, evaluation_parameters = evaluation_name_parameters(evaluation_names)
+        created_after_sql, created_after_parameters = created_after_bound_sql(evaluation_names, created_after_by_name)
+        span_after_sql = joined_lifetime_sql(SPAN_INGESTED_AFTER, evaluation_names, created_after_by_name)
+        result_after_sql = joined_lifetime_sql(RESULT_INGESTED_AFTER, evaluation_names, created_after_by_name)
         parameters = {"workspace": workspace, **evaluation_parameters, **created_after_parameters}
         trace_index_table = self._executor.table(ClickHouseTable.TRACE_INDEX)
 
@@ -111,74 +118,6 @@ class ClickHouseEvaluationRollupRepository(EvaluationRollupRepository):
             rollup.tokens = _score_rollup(row, "tokens")
 
         return rollups
-
-
-def _evaluation_name_parameters(evaluation_names: list[str]) -> tuple[str, dict[str, str]]:
-    parameters = {f"evaluation_name_{index}": evaluation_name for index, evaluation_name in enumerate(evaluation_names)}
-    return ", ".join(f"%({name})s" for name in parameters), parameters
-
-
-def _require_created_after_entries(
-    evaluation_names: list[str],
-    created_after_by_name: dict[str, datetime | None],
-) -> None:
-    missing = [evaluation_name for evaluation_name in evaluation_names if evaluation_name not in created_after_by_name]
-    if missing:
-        raise MissingCreatedAfterError(f"created_after_by_name is missing entries for: {', '.join(missing)}")
-
-
-def _created_after_bound_sql(
-    evaluation_names: list[str],
-    created_after_by_name: dict[str, datetime | None],
-) -> tuple[str, dict[str, int]]:
-    """Per-name ``event_ts`` lower bounds; a deleted Evaluation's name can be reused by a new one."""
-    bounded: list[tuple[int, datetime]] = []
-    for index, name in enumerate(evaluation_names):
-        created_after = created_after_by_name[name]
-        if created_after is not None:
-            bounded.append((index, created_after))
-    if not bounded:
-        return "", {}
-    parameters = {f"created_after_{index}": to_unix_micros(created_after) for index, created_after in bounded}
-    if len(bounded) == 1 and len(evaluation_names) == 1:
-        clauses = ["event_ts >= fromUnixTimestamp64Micro(%(created_after_0)s)"]
-    else:
-        clauses = [
-            f"(evaluation_name != %(evaluation_name_{index})s"
-            f" OR event_ts >= fromUnixTimestamp64Micro(%(created_after_{index})s))"
-            for index, _created_after in bounded
-        ]
-    return "".join(f" AND {clause}" for clause in clauses), parameters
-
-
-# Spans store ingest time at microseconds; evaluator results store it at milliseconds.
-_SPAN_INGESTED_AFTER = "event_ts >= fromUnixTimestamp64Micro(%(created_after_{index})s)"
-_RESULT_INGESTED_AFTER = "ingested_at >= toDateTime64(fromUnixTimestamp64Micro(%(created_after_{index})s), 3)"
-
-
-def _joined_lifetime_sql(
-    time_expr: str,
-    evaluation_names: list[str],
-    created_after_by_name: dict[str, datetime | None],
-) -> str:
-    """Restrict rows joined by session id to the session's own Evaluation lifetime.
-
-    A reused session id would otherwise pull in spans and scores ingested for the deleted namesake.
-    A name without a bound keeps every row.
-    """
-    bounded = [index for index, name in enumerate(evaluation_names) if created_after_by_name[name] is not None]
-    if not bounded:
-        return ""
-    parts = [
-        "(session_id IN (SELECT session_id FROM scoped_sessions"
-        f" WHERE evaluation_name = %(evaluation_name_{index})s) AND {time_expr.format(index=index)})"
-        for index in bounded
-    ]
-    unbounded = [index for index in range(len(evaluation_names)) if index not in bounded]
-    if unbounded:
-        names = ", ".join(f"%(evaluation_name_{index})s" for index in unbounded)
-        parts.append(f"session_id IN (SELECT session_id FROM scoped_sessions WHERE evaluation_name IN ({names}))")
-    return " AND (" + " OR ".join(parts) + ")"
 
 
 def _scoped_sessions_sql(trace_index_table: str, evaluation_names_sql: str, created_after_sql: str) -> str:
