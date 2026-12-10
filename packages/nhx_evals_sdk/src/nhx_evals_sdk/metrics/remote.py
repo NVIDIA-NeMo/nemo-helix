@@ -7,6 +7,7 @@ import logging
 import os
 from abc import ABC, abstractmethod
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 from httpx import AsyncClient, Headers, Timeout
 from jsonpath_ng import parse as jsonpath_parse
@@ -55,7 +56,11 @@ async def _post_to_remote_endpoint(
 
     log.debug("Calling remote metric url: %r", url)
 
-    endpoint_key = endpoint_identity(url, model_id=model_id, auth_identity=api_key)
+    # The key is logged in the resilience summary, so it carries no query string: a signed URL keeps
+    # its credential there. The request itself still goes to the full URL.
+    endpoint_key = endpoint_identity(
+        urlsplit(url)._replace(query="", fragment="").geturl(), model_id=model_id, auth_identity=api_key
+    )
     max_attempts = max(1, max_retries + 1)
 
     async with AsyncClient(timeout=Timeout(timeout)) as client:

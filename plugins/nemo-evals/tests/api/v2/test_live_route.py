@@ -42,10 +42,12 @@ from nhx.testing.files import InMemoryFilesService
 from nhx.testing.secrets import InMemorySecretsService
 from nhx_evals_sdk import inference as sdk_inference
 from nhx_evals_sdk.execution import benchmark_execution
+from nhx_evals_sdk.metrics.decision_judge import DecisionJudgeMetric
 from nhx_evals_sdk.metrics.exact_match import ExactMatchMetric
 from nhx_evals_sdk.metrics.llm_judge import LLMJudgeMetric
 from nhx_evals_sdk.metrics.tool_calling import ToolCallingMetric
 from nhx_evals_sdk.values.common import SecretRef, SupportedJobTypes
+from nhx_evals_sdk.values.metrics import DecisionNoulQuestion
 from nhx_evals_sdk.values.models import Model
 from nhx_evals_sdk.values.scores import JSONScoreParser, RangeScore
 from pytest_httpserver import HTTPServer
@@ -578,6 +580,39 @@ def test_too_many_model_backed_metrics_is_rejected(client: TestClient) -> None:
 
     assert resp.status_code == 422
     assert "model-backed" in resp.text
+
+
+def _cascade_metric() -> dict[str, Any]:
+    """An inline decision-judge metric with a fallback judge: two models behind one metric."""
+    metric = DecisionJudgeMetric(
+        model=Model(url="http://decide.test/v1", name="decision-model"),
+        state_template="{{item.output}}",
+        questions=[DecisionNoulQuestion(name="grounded", instructions="Is the answer grounded?")],
+        confidence_threshold=0.9,
+        fallback=LLMJudgeMetric(
+            model=Model(url="http://judge.test/v1/chat/completions", name="judge-model"),
+            scores=[RangeScore(name="grounded", minimum=0, maximum=1)],
+            job_type=SupportedJobTypes.OFFLINE,
+        ),
+    )
+    bundle = bundle_metric(metric, HybridMetricBundlePackager())
+    return MetricInline.model_validate_json(bundle.model_dump_json()).model_dump(mode="json")
+
+
+def test_a_fallback_judge_counts_toward_the_model_backed_cap(client: TestClient) -> None:
+    """Three cascades are three metrics but six models, which is over the cap of upstream calls."""
+    assert 3 <= live_routes.MAX_MODEL_BACKED_METRICS < 6
+    resp = client.post(
+        _BASE,
+        json={
+            "dataset": [{"expected": "Paris", "output": "Paris"}],
+            "metrics": [_cascade_metric() for _ in range(3)],
+            "field_mapping": {"output": "output"},
+        },
+    )
+
+    assert resp.status_code == 422
+    assert "6 model-backed metrics requested" in resp.text
 
 
 # ---- stored metric references ----------------------------------------------

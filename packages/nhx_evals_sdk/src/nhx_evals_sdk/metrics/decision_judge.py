@@ -5,12 +5,13 @@
 
 import logging
 import math
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
-from nhx_evals_sdk.inference import requests_log_var
+from nhx_evals_sdk.inference import REQUEST_ERROR_KEY, requests_log_var
 from nhx_evals_sdk.metrics.llm_judge import LLMJudgeMetric
 from nhx_evals_sdk.metrics.protocol import (
     MetricDiagnostic,
@@ -38,6 +39,7 @@ from nhx_evals_sdk.values.metrics import (
 )
 from nhx_evals_sdk.values.models import Model, ModelRef, filter_auth_headers
 from nhx_evals_sdk.values.params import RunConfig
+from nhx_evals_sdk.values.protocol import REASON_DETAIL
 from nhx_evals_sdk.values.scores import RubricScore
 from pydantic import Field, PrivateAttr, SecretStr
 
@@ -125,6 +127,11 @@ class DecisionJudgeMetric(DecisionJudge):
             self._api_key = None
         if self.fallback is not None and self.fallback.model_refs():
             await self.fallback.resolve_models(model_resolver)
+            # Resolving fills in the judge's default prompt for the job type it has now. A metric
+            # resolved at submission is saved before the job says whether it is online or offline, so
+            # a default is left unset for the job to choose.
+            if self.fallback._prompt_template_is_default:
+                self.fallback.prompt_template = None
 
     def secrets(self) -> dict[str, SecretRef]:
         """Return secret env mappings required by this metric and by its fallback judge."""
@@ -189,7 +196,7 @@ class DecisionJudgeMetric(DecisionJudge):
             )
         return specs
 
-    def _nan_result(self) -> MetricResult:
+    def _nan_result(self, diagnostics: list[MetricDiagnostic] | None = None) -> MetricResult:
         outputs: list[MetricOutput] = []
         for question in self.questions:
             label = "" if isinstance(question, DecisionChoiceQuestion) else None
@@ -197,7 +204,7 @@ class DecisionJudgeMetric(DecisionJudge):
         if self.fallback is not None:
             # A failed row was not judged by the fallback either: a failure never escalates.
             outputs.append(MetricOutput(name=DECISION_JUDGE_ESCALATED_OUTPUT, value=False))
-        return MetricResult(outputs=outputs)
+        return MetricResult(outputs=outputs, diagnostics=diagnostics or [])
 
     def _should_escalate(self, verdicts: Mapping[str, _Verdict]) -> bool:
         """Whether the decision model is unsure enough about any answer to hand the row to the fallback."""
@@ -205,11 +212,13 @@ class DecisionJudgeMetric(DecisionJudge):
             return False
         return min(verdict.confidence for verdict in verdicts.values()) < self.confidence_threshold
 
-    def _handle_failure(self, error: Exception, message: str) -> MetricResult:
-        if self.ignore_request_failure:
-            _logger.warning("%s: %s", message, str(error))
-            return self._nan_result()
-        raise error
+    def _handle_failure(self, error: Exception, message: str, reason: str) -> MetricResult:
+        if not self.ignore_request_failure:
+            raise error
+        cause = _describe_error(error)
+        _logger.warning("%s: %s", message, cause)
+        # The row is saved with NaN scores, so it carries why: the log line is gone by then.
+        return self._nan_result([MetricDiagnostic(message=message, details={REASON_DETAIL: reason, "error": cause})])
 
     def _render_payload(self, input: MetricInput, model: Model) -> dict[str, Any]:
         item = input.row.data
@@ -272,13 +281,18 @@ class DecisionJudgeMetric(DecisionJudge):
             # The run is shutting down. That is not a failed request, so it is never a NaN row.
             raise
         except Exception as error:
-            return self._handle_failure(error, "Decision judge request failed, marking as NaN")
+            requests_log_var.get([]).append(
+                {"request": payload, "response": None, REQUEST_ERROR_KEY: _describe_error(error)}
+            )
+            return self._handle_failure(error, "Decision judge request failed, marking as NaN", "request_failed")
         requests_log_var.get([]).append({"request": payload, "response": response})
 
         try:
             verdicts = _parse_response(self.questions, response)
         except ValueError as error:
-            return self._handle_failure(error, "Decision judge returned an invalid answer, marking as NaN")
+            return self._handle_failure(
+                error, "Decision judge returned an invalid answer, marking as NaN", "invalid_answer"
+            )
 
         details: dict[str, Any] = {
             "model": response.get("model"),
@@ -299,8 +313,15 @@ class DecisionJudgeMetric(DecisionJudge):
                 if not self.ignore_request_failure:
                     raise
                 # The row did escalate, and the decision model's verdict was not trusted, so it has no score.
-                _logger.warning("Fallback judge failed on an escalated row, marking as NaN: %s", str(error))
-                fallback_result = MetricResult(outputs=[])
+                message = "Fallback judge failed on an escalated row, marking as NaN"
+                cause = _describe_error(error)
+                _logger.warning("%s: %s", message, cause)
+                fallback_result = MetricResult(
+                    outputs=[],
+                    diagnostics=[
+                        MetricDiagnostic(message=message, details={REASON_DETAIL: "fallback_failed", "error": cause})
+                    ],
+                )
             fallback_outputs = {output.name: output.value for output in fallback_result.outputs}
             # The decision model's own verdicts stay on record, since the fallback's replace them below.
             details["decision"] = {
@@ -355,6 +376,16 @@ def _adopt_fallback_score(question: _Question, value: object, label: object) -> 
         )
         return unusable
     return number, None
+
+
+_URL_QUERY = re.compile(r"\?[^\s'\"<>)]*")
+_MAX_ERROR_LENGTH = 500
+
+
+def _describe_error(error: Exception) -> str:
+    """Return an error as text that is safe to save on a row: no URL query string, bounded length."""
+    text = _URL_QUERY.sub("?<redacted>", f"{type(error).__name__}: {error}")
+    return text if len(text) <= _MAX_ERROR_LENGTH else f"{text[:_MAX_ERROR_LENGTH]}..."
 
 
 def _systemone_url(model_url: str) -> str:
