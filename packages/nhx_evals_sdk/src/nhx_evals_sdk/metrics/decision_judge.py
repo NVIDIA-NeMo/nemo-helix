@@ -79,6 +79,8 @@ class DecisionJudgeMetric(DecisionJudge):
     )
 
     _api_key: SecretStr | None = PrivateAttr(default=None)
+    #: The endpoint and secret that `_api_key` was resolved for.
+    _api_key_for: tuple[str, str | None] | None = PrivateAttr(default=None)
     _decision_fn: DecisionFn | None = PrivateAttr(default=None)
 
     def set_decision_fn(self, decision_fn: DecisionFn) -> None:
@@ -165,9 +167,12 @@ class DecisionJudgeMetric(DecisionJudge):
                     f"Missing secret '{model.api_key_secret.root}' for API key authentication with decision judge."
                 )
             self._api_key = SecretStr(api_key)
+            self._api_key_for = _key_binding(model)
 
     def _resolved_api_key(self, model: Model) -> str | None:
-        if self._api_key is not None:
+        # A resolved key belongs to the model it was resolved for. If the model has been replaced
+        # since, the key is not sent to the new endpoint.
+        if self._api_key is not None and self._api_key_for == _key_binding(model):
             return self._api_key.get_secret_value()
         return model.api_key
 
@@ -401,6 +406,11 @@ def _adopt_fallback_score(question: _Question, value: object, label: object) -> 
 
 
 _MAX_ERROR_LENGTH = 500
+
+
+def _key_binding(model: Model) -> tuple[str, str | None]:
+    """Return what a resolved API key is bound to: the endpoint and the secret it was resolved from."""
+    return (model.url, model.api_key_secret.root if model.api_key_secret else None)
 
 
 def _systemone_url(model_url: str) -> str:

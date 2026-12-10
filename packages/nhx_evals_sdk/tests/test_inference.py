@@ -536,58 +536,100 @@ class TestMergeRequestParams:
         assert merged == expected
 
 
-@pytest.mark.asyncio
-async def test_make_inference_request_with_query_params():
-    """
-    A client the caller supplies does not send the URL's query string itself, so the parameters
-    are passed to it as extra_query in the request body.
-    """
-    # Create a model with URL containing query parameters
-    model = Model(
-        url="https://prod.api.nvidia.com/llm/v1/azure/chat/completions?api-version=2024-12-01-pr",
-        name="test/model",
+_COMPLETION_JSON = {
+    "id": "test-id",
+    "object": "chat.completion",
+    "created": 1234567890,
+    "model": "test/model",
+    "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+}
+_CHAT_REQUEST = {"messages": [{"role": "user", "content": "test"}]}
+# A repeated name, an empty value and an encoded space: a signature can cover all of them.
+_AWKWARD_QUERY = "tag=first&tag=second&flag=&label=two%20words"
+
+
+def _supplied_client(kind: str) -> AsyncOpenAI | None:
+    """Return the client a caller passes in, or None for the client the SDK builds."""
+    if kind == "sdk-built":
+        return None
+    client = AsyncOpenAI(base_url="https://judge.example.test/v1", api_key="x", max_retries=0)
+    return client.with_options(timeout=30) if kind == "with-options-copy" else client
+
+
+@respx.mock
+@pytest.mark.parametrize("kind", ["sdk-built", "caller-supplied", "with-options-copy"])
+async def test_the_url_query_reaches_the_transport_once_and_as_written_for_every_client(kind: str) -> None:
+    route = respx.post("https://judge.example.test/v1/chat/completions").mock(
+        return_value=httpx.Response(200, json=_COMPLETION_JSON)
     )
+    model = Model(url=f"https://judge.example.test/v1?{_AWKWARD_QUERY}", name="test/model")
 
-    # Mock response
-    mock_chat_completion = ChatCompletion(
-        id="test-id",
-        object="chat.completion",
-        created=1234567890,
-        model="test/model",
-        choices=[
-            Choice(
-                index=0,
-                message=ChatCompletionMessage(role="assistant", content="test response"),
-                finish_reason="stop",
-            )
-        ],
+    await make_inference_request(model, dict(_CHAT_REQUEST), max_retries=0, client=_supplied_client(kind))
+
+    assert route.call_count == 1
+    assert route.calls.last.request.url.query.decode() == _AWKWARD_QUERY
+    assert route.calls.last.request.url.path == "/v1/chat/completions"
+
+
+@respx.mock
+async def test_a_callers_client_is_not_changed_by_sending_the_url_query() -> None:
+    route = respx.post("https://judge.example.test/v1/chat/completions").mock(
+        return_value=httpx.Response(200, json=_COMPLETION_JSON)
     )
+    client = AsyncOpenAI(base_url="https://judge.example.test/v1", api_key="x", max_retries=0)
+    model = Model(url=f"https://judge.example.test/v1?{_AWKWARD_QUERY}", name="test/model")
 
-    with _patched_chat() as mock_chat:
-        mock_chat.completions.create = AsyncMock(return_value=mock_chat_completion)
+    await make_inference_request(model, dict(_CHAT_REQUEST), max_retries=0, client=client)
+    # The same client, used directly afterwards, sends no query of its own.
+    await client.chat.completions.create(model="test/model", messages=[{"role": "user", "content": "test"}])
 
-        # Make the inference request
-        request = {"messages": [{"role": "user", "content": "test"}]}
-        client = _chat_stubbed_client_class(mock_chat)(base_url="https://prod.api.nvidia.com/llm/v1/azure", api_key="x")
-        await make_inference_request(model, request, client=client)
-
-        # Verify the create method was called once
-        assert mock_chat.completions.create.call_count == 1
-
-        request_body = get_mock_args(mock_chat.completions.create)
-
-        # Verify that extra_query was passed with the correct query parameters
-        assert "extra_query" in request_body, "extra_query should be present in request body"
-        assert request_body["extra_query"] == {"api-version": "2024-12-01-pr"}, (
-            "extra_query should contain the query parameters from URL"
-        )
-
-        # Verify the base fields are also present
-        assert request_body["model"] == "test/model"
-        assert "messages" in request_body
+    assert [call.request.url.query.decode() for call in route.calls] == [_AWKWARD_QUERY, ""]
 
 
-async def test_a_signed_url_query_is_sent_but_not_saved_in_the_request_log():
+@respx.mock
+async def test_a_literal_unicode_query_value_is_percent_encoded_and_sent() -> None:
+    route = respx.post("https://judge.example.test/v1/chat/completions").mock(
+        return_value=httpx.Response(200, json=_COMPLETION_JSON)
+    )
+    model = Model(url="https://judge.example.test/v1?label=caf\u00e9&done=100%25", name="test/model")
+
+    await make_inference_request(model, dict(_CHAT_REQUEST), max_retries=0)
+
+    # The literal character is encoded; the escape that was already there is not encoded again.
+    assert route.calls.last.request.url.query.decode() == "label=caf%C3%A9&done=100%25"
+
+
+@respx.mock
+async def test_a_request_adds_its_own_parameters_after_the_url_query() -> None:
+    route = respx.post("https://judge.example.test/v1/chat/completions").mock(
+        return_value=httpx.Response(200, json=_COMPLETION_JSON)
+    )
+    model = Model(url=f"https://judge.example.test/v1?{_AWKWARD_QUERY}", name="test/model")
+
+    await make_inference_request(model, {**_CHAT_REQUEST, "extra_query": {"trace": "on"}}, max_retries=0)
+
+    assert route.calls.last.request.url.query.decode() == f"{_AWKWARD_QUERY}&trace=on"
+
+
+@respx.mock
+async def test_a_redirect_to_another_host_is_not_sent_the_url_query() -> None:
+    respx.post("https://judge.example.test/v1/chat/completions").mock(
+        return_value=httpx.Response(307, headers={"Location": "https://other.example.test/v1/chat/completions"})
+    )
+    redirected = respx.post("https://other.example.test/v1/chat/completions").mock(
+        return_value=httpx.Response(200, json=_COMPLETION_JSON)
+    )
+    model = Model(url="https://judge.example.test/v1?sig=secret-token", name="test/model")
+
+    await make_inference_request(model, dict(_CHAT_REQUEST), max_retries=0)
+
+    # The redirect names its own URL, and that is what is requested.
+    assert redirected.call_count == 1
+    assert redirected.calls.last.request.url.query == b""
+    assert "secret-token" not in str(redirected.calls.last.request.url)
+
+
+async def test_a_signed_url_query_is_not_saved_in_the_request_log():
     model = Model(url="https://judge.example.test/v1/chat/completions?sig=secret-token", name="test/model")
     completion = ChatCompletion(
         id="test-id",
@@ -601,16 +643,56 @@ async def test_a_signed_url_query_is_sent_but_not_saved_in_the_request_log():
     try:
         with _patched_chat() as mock_chat:
             mock_chat.completions.create = AsyncMock(return_value=completion)
-            # A client the caller supplies is given the query as parameters.
-            client = _chat_stubbed_client_class(mock_chat)(base_url="https://judge.example.test/v1", api_key="x")
-            await make_inference_request(model, {"messages": [{"role": "user", "content": "test"}]}, client=client)
+            await make_inference_request(model, {"messages": [{"role": "user", "content": "test"}]})
             sent = get_mock_args(mock_chat.completions.create)
     finally:
         requests_log_var.reset(token)
 
-    assert sent["extra_query"] == {"sig": "secret-token"}
+    # The query is put on the request itself, not passed as parameters.
+    assert "extra_query" not in sent
     assert len(row_log) == 1
     assert "secret-token" not in json.dumps(row_log)
+
+
+@respx.mock
+async def test_a_rejected_request_stays_a_client_inference_error_with_its_status() -> None:
+    # The provider's error names the API version it was sent, which is part of the URL's query.
+    respx.post("https://judge.example.test/v1/chat/completions").mock(
+        return_value=httpx.Response(
+            400, json={"error": {"message": "max_tokens is not supported with api-version=2024-12-01-preview"}}
+        )
+    )
+    model = Model(url="https://judge.example.test/v1?api-version=2024-12-01-preview", name="test/model")
+
+    with pytest.raises(ClientInferenceError) as raised:
+        await make_inference_request(model, dict(_CHAT_REQUEST), max_retries=0)
+
+    # A judge retries a 400 about `max_tokens` with another parameter, so the type, the status
+    # and the text it looks for all survive.
+    assert raised.value.status_code == 400
+    assert "max_tokens is not supported" in str(raised.value)
+    assert "2024-12-01-preview" not in "".join(traceback.format_exception(raised.value))
+
+
+@respx.mock
+@pytest.mark.parametrize("status", [401, 403])
+async def test_a_signature_echoed_by_itself_stays_out_of_the_sdk_warning(
+    status: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Not a URL, so only knowing what was sent can recognise it.
+    respx.post("https://judge.example.test/v1/chat/completions").mock(
+        return_value=httpx.Response(status, json={"error": {"message": "signature secret-token-value is not valid"}})
+    )
+    model = Model(url="https://judge.example.test/v1?sig=secret-token-value", name="test/model")
+
+    with caplog.at_level(logging.DEBUG), pytest.raises(ClientInferenceError) as raised:
+        await make_inference_request(model, dict(_CHAT_REQUEST), max_retries=0)
+
+    assert raised.value.status_code == status
+    assert "is not valid" in caplog.text
+    for record in caplog.records:
+        assert "secret-token-value" not in logging.Formatter().format(record)
+    assert "secret-token-value" not in "".join(traceback.format_exception(raised.value))
 
 
 async def test_a_signed_url_query_stays_out_of_a_failed_requests_error_and_log(caplog: pytest.LogCaptureFixture):
@@ -851,31 +933,6 @@ async def test_a_url_query_without_a_route_suffix_still_reaches_the_chat_route(
     assert "HTTP Request: POST https://judge.example.test/v1/chat/completions?<redacted>" in caplog.text
     assert "Request options" in caplog.text
     assert "secret-token" not in caplog.text
-
-
-@respx.mock
-async def test_the_url_query_reaches_the_transport_exactly_as_written() -> None:
-    route = respx.post("https://judge.example.test/v1/chat/completions").mock(
-        return_value=httpx.Response(
-            200,
-            json={
-                "id": "test-id",
-                "object": "chat.completion",
-                "created": 1234567890,
-                "model": "test/model",
-                "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
-            },
-        )
-    )
-    # A repeated name, an empty value and an encoded space: a signature can cover all of them.
-    query = "tag=first&tag=second&flag=&label=two%20words"
-    model = Model(url=f"https://judge.example.test/v1?{query}", name="test/model")
-
-    await make_inference_request(model, {"messages": [{"role": "user", "content": "test"}]}, max_retries=0)
-
-    assert route.call_count == 1
-    assert route.calls.last.request.url.query.decode() == query
-    assert route.calls.last.request.url.path == "/v1/chat/completions"
 
 
 @respx.mock

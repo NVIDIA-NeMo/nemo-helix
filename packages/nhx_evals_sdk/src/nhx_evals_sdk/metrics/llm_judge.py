@@ -83,6 +83,8 @@ class LLMJudgeMetric(HooksBase, LLMJudge):
     _use_max_completion_tokens: bool = False
     _api_key: str | None = None
     _client: AsyncOpenAI | None = PrivateAttr(default=None)
+    #: The endpoint that `_api_key`, `_client` and the probed hook state were set for.
+    _endpoint_state_for: tuple[str | None, ...] | None = PrivateAttr(default=None)
     _preflight_lock: asyncio.Lock | None = PrivateAttr(default=None)
     _inference_fn: InferenceFn | None = None
     _parsers: dict[str, ScoreParser] = PrivateAttr(default_factory=dict)
@@ -90,9 +92,36 @@ class LLMJudgeMetric(HooksBase, LLMJudge):
     _prompt_template_is_default: bool = PrivateAttr(default=False)
     job_type: Literal[SupportedJobTypes.ONLINE, SupportedJobTypes.OFFLINE] = SupportedJobTypes.ONLINE
 
+    def _endpoint_identity(self) -> tuple[str | None, ...]:
+        """Return what identifies the endpoint this judge calls and the key it calls it with."""
+        model = self.model
+        if isinstance(model, ModelRef):
+            return ("ref", model.root)
+        return (model.url, model.name, model.api_key_secret.root if model.api_key_secret else None)
+
+    def _drop_stale_endpoint_state(self) -> None:
+        """Drop the key, client and probed capabilities that belong to a model this judge no longer has.
+
+        They are cached on the metric, and the model can be replaced after they were set: by
+        assignment, or by copying the metric with another model. A key must not follow the metric
+        to another endpoint, and what one endpoint supports says nothing about the next.
+        """
+        identity = self._endpoint_identity()
+        if self._endpoint_state_for in (None, identity):
+            self._endpoint_state_for = identity
+            return
+        self._endpoint_state_for = identity
+        self._client = None
+        self._api_key = None
+        self._use_max_completion_tokens = False
+        # Fresh hooks: the structured-output hook goes back to unprobed.
+        preprocess_hooks, postprocess_hooks = new_hooks(self)
+        self.with_hooks(preprocess=preprocess_hooks, postprocess=postprocess_hooks)
+
     @property
     def client(self) -> AsyncOpenAI:
         """Lazily instantiates the client on first access."""
+        self._drop_stale_endpoint_state()
         if self._client is None:
             self._client = inference.new_inference_client(self._require_model(), api_key=self._api_key)
         return self._client
@@ -203,6 +232,7 @@ class LLMJudgeMetric(HooksBase, LLMJudge):
         await resolve_model_refs(self, model_resolver)
         self._client = None
         self._api_key = None
+        self._endpoint_state_for = self._endpoint_identity()
         # `_preflight_lock` is deliberately not reset: clearing it mid-run would split preflight
         # synchronisation and let an in-flight scorer send an unprobed request.
         self._ensure_default_prompt_template()
@@ -215,6 +245,7 @@ class LLMJudgeMetric(HooksBase, LLMJudge):
 
     async def resolve_secrets(self, secret_resolver: SecretResolver) -> None:
         """Resolve API key secret if configured and reinitialize AsyncOpenAI client. Must be called before using the metric."""
+        self._drop_stale_endpoint_state()
         model = self._require_model()
         if model.api_key_secret:
             secret_name = model.api_key_secret.root
@@ -225,6 +256,7 @@ class LLMJudgeMetric(HooksBase, LLMJudge):
 
     async def preflight(self) -> None:
         """Resolve structured-output mode once before parallel inference starts."""
+        self._drop_stale_endpoint_state()
         model = self._require_model()
         if not self.structured_output:
             return
@@ -367,6 +399,7 @@ class LLMJudgeMetric(HooksBase, LLMJudge):
         """Compute structured score output for one item/sample pair."""
         # Public API: a caller may score without an executor having run preflight. Locked because
         # concurrent direct callers would otherwise each probe the same endpoint.
+        self._drop_stale_endpoint_state()
         if self._has_unresolved_structured_output_hook():
             async with self._require_preflight_lock():
                 if self._has_unresolved_structured_output_hook():
