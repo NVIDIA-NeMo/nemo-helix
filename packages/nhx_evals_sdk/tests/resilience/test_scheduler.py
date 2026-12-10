@@ -461,14 +461,6 @@ async def test_untimed_calls_stay_out_of_the_target_runtime():
     assert runtime.seconds == 5.0
 
 
-class _ManualClock:
-    def __init__(self) -> None:
-        self.now = 0.0
-
-    def monotonic(self) -> float:
-        return self.now
-
-
 @pytest.mark.asyncio
 async def test_endpoint_with_work_outliving_the_state_ttl_is_not_evicted():
     # Agent calls routinely run longer than the endpoint-state TTL. Evicting the endpoint while one is
@@ -504,7 +496,7 @@ async def test_endpoint_with_work_outliving_the_state_ttl_is_not_evicted():
     await asyncio.sleep(0.01)
     original = scheduler._controllers[endpoint]  # noqa: SLF001
 
-    clock.now = 301.0
+    clock.now += 301.0
     second = asyncio.create_task(
         scheduler.run_with_resilience(endpoint, long_agent_call, max_attempts=1, deadline_at=None)
     )
@@ -516,7 +508,10 @@ async def test_endpoint_with_work_outliving_the_state_ttl_is_not_evicted():
     release.set()
     assert await asyncio.gather(first, second) == ["ok", "ok"]
     assert peak == 1
-    endpoint_summary = (await scheduler.summary())["per_endpoint"][endpoint]
+    per_endpoint = (await scheduler.summary())["per_endpoint"]
+    assert isinstance(per_endpoint, dict)
+    endpoint_summary = per_endpoint[endpoint]
+    assert isinstance(endpoint_summary, dict)
     assert (endpoint_summary["operations_started"], endpoint_summary["operations_completed"]) == (2, 2)
 
 
@@ -537,7 +532,7 @@ async def test_capacity_eviction_skips_endpoints_with_active_operations():
     await asyncio.sleep(0.01)
     busy_controller = scheduler._controllers["busy"]  # noqa: SLF001
 
-    clock.now = 1.0
+    clock.now += 1.0
     assert await scheduler.run_with_resilience("other", quick, max_attempts=1, deadline_at=None) == "ok"
     assert scheduler._controllers.get("busy") is busy_controller  # noqa: SLF001
 
@@ -556,6 +551,6 @@ async def test_idle_endpoint_state_is_still_evicted_after_the_ttl():
     await scheduler.run_with_resilience("idle", quick, max_attempts=1, deadline_at=None)
     assert "idle" in scheduler._controllers  # noqa: SLF001
 
-    clock.now = 301.0
+    clock.now += 301.0
     await scheduler.run_with_resilience("fresh", quick, max_attempts=1, deadline_at=None)
     assert "idle" not in scheduler._controllers  # noqa: SLF001
