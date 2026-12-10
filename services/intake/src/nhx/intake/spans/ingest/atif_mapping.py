@@ -131,11 +131,7 @@ def _trajectory_tree_to_spans(
             ingested_at=ingested_at,
         )
     )
-    embedded_subagents = {
-        subagent.trajectory_id: subagent
-        for subagent in trajectory.subagent_trajectories or []
-        if subagent.trajectory_id is not None
-    }
+    embedded_subagents = _embedded_subagents(trajectory)
     expanded_subagent_ids: set[str] = set()
     for index, step in enumerate(trajectory.steps):
         step_ended_at = _step_ended_at(step)
@@ -858,39 +854,58 @@ def _trajectory_input(trajectory: AtifTrajectory) -> str | None:
     for step in trajectory.steps:
         if step.source == "user":
             return _string_or_json(step.message)
-    for step in trajectory.steps:
-        for subagent in _delegated_subagents(trajectory, step):
-            if (subagent_input := _trajectory_input(subagent)) is not None:
-                return subagent_input
+    for subagent in _delegated_subagents(trajectory, trajectory.steps):
+        if (subagent_input := _trajectory_input(subagent)) is not None:
+            return subagent_input
     return None
 
 
 def _trajectory_output(trajectory: AtifTrajectory) -> str | None:
-    """Return the last agent response, following a final delegation into its subagent's response."""
-    for step in reversed(trajectory.steps):
-        if isinstance(step, AtifStepAgent):
-            if step.message != "":
-                return _string_or_json(step.message)
-            for subagent in reversed(_delegated_subagents(trajectory, step)):
-                if (subagent_output := _trajectory_output(subagent)) is not None:
-                    return subagent_output
-            return _step_output(step)
+    """Return the final response, falling back to the serialized last agent step."""
+    step = _final_agent_step(trajectory)
+    if step is None:
+        return None
+    return _trajectory_final_message(trajectory) or _step_output(step)
+
+
+def _trajectory_final_message(trajectory: AtifTrajectory) -> str | None:
+    """Return the last agent message, following a final delegation to exactly one subagent."""
+    step = _final_agent_step(trajectory)
+    if step is None:
+        return None
+    if step.message != "":
+        return _string_or_json(step.message)
+    match _delegated_subagents(trajectory, [step]):
+        case [subagent]:
+            return _trajectory_final_message(subagent)
     return None
 
 
-def _delegated_subagents(trajectory: AtifTrajectory, step: AtifStep) -> list[AtifTrajectory]:
-    """Return the embedded subagent trajectories a step's observation delegated to, in order."""
-    embedded = {
+def _final_agent_step(trajectory: AtifTrajectory) -> AtifStepAgent | None:
+    """Return a trajectory's last agent step."""
+    return next((step for step in reversed(trajectory.steps) if isinstance(step, AtifStepAgent)), None)
+
+
+def _embedded_subagents(trajectory: AtifTrajectory) -> dict[str | None, AtifTrajectory]:
+    """Return a trajectory's embedded subagents by trajectory ID."""
+    return {
         subagent.trajectory_id: subagent
         for subagent in trajectory.subagent_trajectories or []
         if subagent.trajectory_id is not None
     }
-    return [
-        embedded[ref.trajectory_id]
+
+
+def _delegated_subagents(trajectory: AtifTrajectory, steps: list[AtifStep]) -> list[AtifTrajectory]:
+    """Return the distinct embedded subagents the steps' observations delegated to, in first-reference order."""
+    embedded = _embedded_subagents(trajectory)
+    trajectory_ids = dict.fromkeys(
+        ref.trajectory_id
+        for step in steps
         for _, result in _observation_results_with_subagents(step)
         for ref in result.subagent_trajectory_ref or []
         if ref.trajectory_id in embedded
-    ]
+    )
+    return [embedded[trajectory_id] for trajectory_id in trajectory_ids]
 
 
 def _step_tool_calls(step: AtifStep) -> list[AtifToolCall]:
