@@ -58,7 +58,7 @@ Upstream recipes. Only the CORD-v2 LoRA is measured on the platform. The other G
 
 ### Compute Profiles
 
-**8 GPUs, one node: Super VL CORD-v2 LoRA.** 4 epochs is the recipe's 400 steps: 800 training rows at global batch 8. Leave `max_steps` unset. This is the job that produced the scores in [Measured Uplift](#measured-uplift). It matches the upstream recipe except for `backend.dispatcher`: upstream uses `hybridep`, which the training image does not include, so the spec leaves it unset and the compiler uses `torch`. The job reports 177,012,736 trainable parameters, the same count as upstream.
+**8 GPUs, one node: Super VL CORD-v2 LoRA.** 4 epochs is the recipe's 400 steps: 800 training rows at global batch 8. Leave `max_steps` unset. This is the job that produced the scores in [Measured Uplift](#measured-uplift). It matches the upstream recipe except for `backend.dispatcher`: upstream uses `hybridep`, while this spec leaves it unset, so the compiler uses `torch`. Set `hybridep` to match upstream on Hopper or Blackwell GPUs. The job reports 177,012,736 trainable parameters, the same count as upstream.
 
 ```json
 {

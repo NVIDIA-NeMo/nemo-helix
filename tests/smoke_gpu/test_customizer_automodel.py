@@ -16,6 +16,9 @@ Two failure classes are caught at .so load time, before any GPU device is touche
                          the one installed (ABI mismatch)
 """
 
+import os
+import subprocess
+import sys
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 from typing import Any
@@ -92,6 +95,30 @@ def test_magi_attention_extensions_importable():
     # magi_attn_comm also resolves libnvshmem_host through the RPATH recorded at build time,
     # so this fails if the base image's NVSHMEM is missing or at another path.
     from magi_attention import magi_attn_comm, magi_attn_ext  # noqa: F401
+
+
+@pytest.mark.smoke_nhx_automodel_training
+def test_deep_ep_extensions_importable(tmp_path: Path):
+    """``deepep`` and ``hybridep`` dispatchers: both live in the one ``deep_ep`` package.
+
+    ``deep_ep_cpp`` and ``hybrid_ep_cpp`` link the driver's libcuda and libnvidia-ml, which a
+    CPU build runner lacks, so load them in a child process against the CUDA toolkit's stubs.
+    Loading them also resolves libnvshmem_host through its RPATH and HybridEP's libmlx5 and
+    libibverbs, so this fails if the published image lacks NVSHMEM or rdma-core.
+    """
+    stubs = Path("/usr/local/cuda/lib64/stubs")
+    for soname, stub in (("libcuda.so.1", "libcuda.so"), ("libnvidia-ml.so.1", "libnvidia-ml.so")):
+        if (stubs / stub).is_file():
+            (tmp_path / soname).symlink_to(stubs / stub)
+    env = {
+        **os.environ,
+        "LD_LIBRARY_PATH": os.pathsep.join(filter(None, [str(tmp_path), os.environ.get("LD_LIBRARY_PATH")])),
+    }
+    subprocess.run(
+        [sys.executable, "-c", "from deep_ep import Buffer, HybridEPBuffer"],
+        env=env,
+        check=True,
+    )
 
 
 @pytest.mark.smoke_nhx_automodel_training
