@@ -23,7 +23,7 @@ import { SpanPayloadView } from '@studio/components/IntakeDetail/IntakeComponent
 import { useSpanPayloadFormat } from '@studio/components/IntakeDetail/IntakeComponents/useSpanPayloadFormat';
 import { QUERY_PARAMETERS } from '@studio/routes/constants';
 import {
-  findReplySpan,
+  findReplyCandidates,
   findToolCallSpans,
 } from '@studio/routes/EvaluationSessionDetailRoute/transcriptSpans';
 import type { SessionTrajectory } from '@studio/util/intakeTelemetry';
@@ -37,10 +37,13 @@ const spanDuration = (span: Span): string | undefined => {
   return formatDurationMs(Date.parse(span.ended_at) - Date.parse(span.started_at));
 };
 
-const AgentReply: FC<{ workspace: string; replySummary: Span | undefined }> = ({
-  workspace,
-  replySummary,
-}) => {
+interface AgentReplyProps {
+  workspace: string;
+  candidates: readonly Span[];
+}
+
+const AgentReply: FC<AgentReplyProps> = ({ workspace, candidates }) => {
+  const [replySummary, ...ancestors] = candidates;
   const {
     data: replySpan,
     isLoading,
@@ -51,12 +54,22 @@ const AgentReply: FC<{ workspace: string; replySummary: Span | undefined }> = ({
     { session_id: replySummary?.session_id },
     { query: { enabled: Boolean(replySummary) } }
   );
-  const replyError = error
-    ? getErrorMessage(error)
-    : replySpan && replySpan.session_id !== replySummary?.session_id
-      ? 'The reply does not belong to this session.'
-      : undefined;
+  let replyError: string | undefined;
+  if (error && !replySpan) {
+    replyError = getErrorMessage(error);
+  } else if (
+    replySpan &&
+    (replySpan.session_id !== replySummary?.session_id ||
+      replySpan.trace_id !== replySummary?.trace_id ||
+      replySpan.span_id !== replySummary?.span_id)
+  ) {
+    replyError = 'The reply does not belong to this session or trace.';
+  }
   const outputFormat = useSpanPayloadFormat(replyError ? undefined : replySpan?.output);
+
+  if (!isLoading && !replyError && replySpan && !replySpan.output?.trim() && ancestors.length > 0) {
+    return <AgentReply workspace={workspace} candidates={ancestors} />;
+  }
 
   return (
     <Stack gap="density-sm" className="min-w-0">
@@ -134,7 +147,7 @@ export const TestCaseTabs: FC<{
     () => trajectories.flatMap((trajectory) => trajectory.spans),
     [trajectories]
   );
-  const replySummary = useMemo(() => findReplySpan(spans), [spans]);
+  const replyCandidates = useMemo(() => findReplyCandidates(spans), [spans]);
   const toolSpans = useMemo(() => findToolCallSpans(spans), [spans]);
 
   const openSpan = useCallback(
@@ -158,7 +171,7 @@ export const TestCaseTabs: FC<{
         <TabsTrigger value="trace">Trace</TabsTrigger>
       </TabsList>
       <TabsContent value="reply" className="items-stretch p-0 pt-density-lg">
-        <AgentReply workspace={workspace} replySummary={replySummary} />
+        <AgentReply workspace={workspace} candidates={replyCandidates} />
       </TabsContent>
       <TabsContent value="trace" className="items-stretch p-0 pt-density-lg">
         <Stack gap="density-2xl" className="min-w-0">
