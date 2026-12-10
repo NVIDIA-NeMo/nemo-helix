@@ -38,6 +38,10 @@ nemo-helix:
           mount_path: /etc/nhx/workload-token-ca
           read_only: true
   platformConfig:
+    auth:
+      # The seeder uses admin_email as the role binding's principal. Bind the setup user's
+      # OIDC subject directly: Authentik does not verify an email alias for this user.
+      admin_email: nemo-setup
     builder:
       repository_prefix: e2e-builds
       sandbox:

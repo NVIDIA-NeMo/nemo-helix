@@ -2092,6 +2092,9 @@ def test_authentik_taskset_runs_overlay_extends_the_demo_and_the_kind_values() -
     overlay = yaml.safe_load(Path("e2e/k8s/values/authentik-taskset-runs.yaml").read_text())["nemo-helix"]
     demo = yaml.safe_load((HELM_DIR / "values.yaml").read_text())["nemo-helix"]
 
+    # Only the nightly fixture grants its secret-provisioning identity platform admin.
+    assert overlay["platformConfig"]["auth"]["admin_email"] == "nemo-setup"
+    assert demo["platformConfig"]["auth"]["admin_email"] != "nemo-setup"
     assert overlay["api"]["services"] == [*demo["api"]["services"], "evals", "builder"]
     assert overlay["core"]["controller"]["controllers"] == [
         *demo["core"]["controller"]["controllers"],
