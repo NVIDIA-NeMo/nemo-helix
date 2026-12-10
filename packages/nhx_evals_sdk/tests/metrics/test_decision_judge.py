@@ -10,7 +10,7 @@ import respx
 from jinja2 import UndefinedError
 from metrics.helpers import compute_scores, output_names
 from nhx_evals_sdk.execution.evaluator import Evaluator
-from nhx_evals_sdk.inference import StreamingNotSupportedError
+from nhx_evals_sdk.inference import StreamingNotSupportedError, requests_log_var
 from nhx_evals_sdk.metrics.aggregation import rubric_definitions_from_metric
 from nhx_evals_sdk.metrics.decision_judge import DecisionJudgeMetric
 from nhx_evals_sdk.metrics.llm_judge import LLMJudgeMetric
@@ -376,6 +376,26 @@ class TestDecisionJudgeRequest:
 
         assert decision_fn.await_args.kwargs["extra_headers"] == {"X-Request-ID": "run-42"}
 
+    @pytest.mark.parametrize(
+        ("overrides", "item"),
+        [
+            pytest.param({}, {}, id="missing-field"),
+            pytest.param({"state_template": "{{item.count}}"}, {"count": 3}, id="state-of-the-wrong-type"),
+        ],
+    )
+    async def test_template_errors_name_the_metric_by_its_questions(
+        self, overrides: dict[str, Any], item: dict[str, Any], mocker: MockerFixture
+    ):
+        metric = _metric(_grounded(), **overrides)
+        metric.set_decision_fn(mocker.AsyncMock(return_value=_response()))
+
+        with pytest.raises(ValueError, match="state_template") as raised:
+            await compute_scores(metric, item, SAMPLE)
+
+        # This text is saved on the row, so it does not carry the model's URL.
+        assert "DecisionJudgeMetric(questions=['grounded'])" in str(raised.value)
+        assert "decide.example.test" not in str(raised.value)
+
     async def test_missing_template_field_raises(self, mocker: MockerFixture):
         metric = _metric()
         metric.set_decision_fn(mocker.AsyncMock(return_value=_response()))
@@ -598,6 +618,24 @@ class TestDecisionJudgeScores:
 
         with pytest.raises(RuntimeError, match="endpoint down"):
             await compute_scores(metric, ITEM, SAMPLE)
+
+    @respx.mock
+    async def test_an_ignored_http_failure_is_saved_by_its_status_and_not_its_url(self):
+        respx.post("https://decide.example.test/v1/systemone").mock(return_value=httpx.Response(401))
+        model = Model(url="https://decide.example.test/v1?sig=secret-token", name="decision-model")
+        metric = _metric(_grounded(), model=model, max_retries=0, ignore_request_failure=True)
+        row_log: list[dict[str, Any]] = []
+        token = requests_log_var.set(row_log)
+        try:
+            result = await compute_scores(metric, ITEM, SAMPLE)
+        finally:
+            requests_log_var.reset(token)
+
+        # The diagnostic and the request log are what the metric saves on the row.
+        details = result.diagnostics[0].details
+        assert details == {"reason": "request_failed", "error": "HTTPStatusError: 401 Unauthorized"}
+        assert row_log[0]["error"] == "HTTPStatusError: 401 Unauthorized"
+        assert row_log[0]["response"] is None
 
     async def test_request_failure_is_nan_when_ignored(self, mocker: MockerFixture):
         metric = _metric(ignore_request_failure=True)
@@ -1101,6 +1139,37 @@ class TestDecisionJudgeCascadeResolution:
 
         assert decision_fn.await_args.kwargs["api_key"] == "decision-secret"
         assert metric.fallback.client.api_key == "judge-secret"
+
+    async def test_a_resolved_key_does_not_follow_the_decision_judge_to_another_model(self, mocker: MockerFixture):
+        metric = _metric(_grounded(), model=_model(api_key_secret="decision-key"))
+        resolver = mocker.Mock()
+        resolver.resolve_secret = mocker.AsyncMock(return_value="decision-secret")
+        await metric.resolve_secrets(resolver)
+
+        # A copy of the prepared metric, pointed at an endpoint that takes no key.
+        moved = metric.model_copy(
+            update={"model": Model(url="https://local.example.test/v1", name="local-decision-model")}
+        )
+        decision_fn = mocker.AsyncMock(return_value=_response())
+        moved.set_decision_fn(decision_fn)
+        await compute_scores(moved, ITEM, SAMPLE)
+
+        assert decision_fn.await_args.kwargs["url"] == "https://local.example.test/v1/systemone"
+        assert decision_fn.await_args.kwargs["api_key"] is None
+
+    async def test_a_resolved_key_stays_with_the_model_it_was_resolved_for(self, mocker: MockerFixture):
+        metric = _metric(_grounded(), model=_model(api_key_secret="decision-key"))
+        resolver = mocker.Mock()
+        resolver.resolve_secret = mocker.AsyncMock(return_value="decision-secret")
+        decision_fn = mocker.AsyncMock(return_value=_response())
+        metric.set_decision_fn(decision_fn)
+        await metric.resolve_secrets(resolver)
+
+        # An equal model is the same endpoint and the same secret.
+        metric.model = _model(api_key_secret="decision-key")
+        await compute_scores(metric, ITEM, SAMPLE)
+
+        assert decision_fn.await_args.kwargs["api_key"] == "decision-secret"
 
     async def test_missing_fallback_secret_raises(self, mocker: MockerFixture):
         metric = _metric(fallback=_fallback(model=_judge_model(api_key_secret="judge-key")), confidence_threshold=0.7)
