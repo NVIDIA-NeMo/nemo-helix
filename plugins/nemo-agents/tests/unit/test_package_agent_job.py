@@ -907,6 +907,28 @@ class TestBaseImageWorkspaceScoping:
 
         assert spec.base_image_url == base_image_url
 
+    @pytest.mark.parametrize(
+        ("base_image_url", "accepted"),
+        [
+            ("nemo-agents/nemo-agents/base", True),
+            ("reg.io/nemo-agents/nemo-agents/base", True),
+            ("nemo-agents/nemo-agents/nemo-agents", True),
+            ("nemo-agents/nemo-agents", False),
+            ("nemo-agents/other/base", False),
+        ],
+    )
+    def test_workspace_named_like_the_namespace(self, base_image_url: str, accepted: bool) -> None:
+        def build() -> PackageAgentSpec:
+            return PackageAgentSpec(
+                agent="my-agent", workspace="nemo-agents", agent_config=FABRIC_CONFIG, base_image_url=base_image_url
+            )
+
+        if accepted:
+            assert build().base_image_url == base_image_url
+        else:
+            with pytest.raises(ValidationError, match="under another workspace's 'nemo-agents/' namespace"):
+                build()
+
     def test_stored_spec_with_foreign_base_image_does_not_build(self) -> None:
         stored = {
             **PackageAgentSpec(agent="my-agent", workspace="default", agent_config=FABRIC_CONFIG).model_dump(

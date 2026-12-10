@@ -204,16 +204,20 @@ class PackageAgentSpec(PackageAgentInput):
         if not self.base_image_url or not self.workspace:
             return self
         segments = self.base_image_url.split("/")
-        own_name = len(segments) - 1 if segments[-3:-1] == [TAG_NAMESPACE, self.workspace] else None
-        if any(
-            segment == TAG_NAMESPACE and i != own_name and (i + 2 >= len(segments) or segments[i + 1] != self.workspace)
-            for i, segment in enumerate(segments)
-        ):
-            raise ValueError(
-                f"Base image '{self.base_image_url}' is under another workspace's '{TAG_NAMESPACE}/' "
-                f"namespace. Use an image under '{TAG_NAMESPACE}/{self.workspace}/' or one outside "
-                f"'{TAG_NAMESPACE}/'."
-            )
+        i = 0
+        while i < len(segments):
+            if segments[i] != TAG_NAMESPACE:
+                i += 1
+                continue
+            if i + 2 >= len(segments) or segments[i + 1] != self.workspace:
+                raise ValueError(
+                    f"Base image '{self.base_image_url}' is under another workspace's '{TAG_NAMESPACE}/' "
+                    f"namespace. Use an image under '{TAG_NAMESPACE}/{self.workspace}/' or one outside "
+                    f"'{TAG_NAMESPACE}/'."
+                )
+            if i + 3 == len(segments):
+                break
+            i += 2
         return self
 
 
