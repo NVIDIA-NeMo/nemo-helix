@@ -4,6 +4,7 @@
 """Entity-backed community registry and local Docker data plane."""
 
 import asyncio
+import json
 import logging
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -26,6 +27,7 @@ from nemo_helix_plugin.deployments.client import AsyncDeploymentsClient
 from nemo_helix_plugin.entities import EntityStoreError
 from nemo_helix_plugin.entities.client import AsyncEntitiesClient
 from nemo_helix_plugin.entity_client import NemoEntitiesClient, NemoEntityConflictError, NemoEntityNotFoundError
+from nhx.common.auth.access_keys import access_key_jwks_uri, get_platform_signing_key
 from nhx.common.client_factory import get_async_nemo_client
 from nhx.common.config import get_auth_config
 from nhx.platform_runner.community_plugins.image_deployment import plan_image_api
@@ -165,6 +167,31 @@ class CommunityRuntime:
                 record, deployments_client
             )
 
+    async def _check_plugin_signer(self) -> None:
+        config = get_auth_config()
+        try:
+            signer = await get_platform_signing_key(config)
+        except (RuntimeError, ValueError, OSError) as exc:
+            raise HTTPException(
+                503, "Image plugin deployment requires an RSA signing key at auth.token_signing.private_key_file"
+            ) from exc
+        # Avoid reporting a successful install when the Auth service isn't running,
+        # has an empty JWKS, or is serving a different key under the same kid.
+        try:
+            document = json.loads(await self.download(access_key_jwks_uri(config), 65536))
+        except (HTTPException, ValueError) as exc:
+            raise HTTPException(
+                503, "Plugin JWKS unavailable; start the Auth service with the platform signing key"
+            ) from exc
+        keys = document.get("keys") if isinstance(document, dict) else None
+        matches = (
+            [k for k in keys if isinstance(k, dict) and k.get("kid") == signer.kid] if isinstance(keys, list) else []
+        )
+        if len(matches) != 1 or any(
+            matches[0].get(field) != signer.public_jwk[field] for field in ("kty", "alg", "use", "n", "e")
+        ):
+            raise HTTPException(503, "Auth JWKS does not advertise the gateway signing key")
+
     async def install(self, snapshot: Snapshot, digest: str, admin: str) -> None:
         if isinstance(snapshot, DeploymentManifest):
             check_executor()
@@ -172,6 +199,7 @@ class CommunityRuntime:
                 plan_image_api(snapshot)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
+            await self._check_plugin_signer()
         elif snapshot.plugin.bundle is not None:
             bundle = snapshot.plugin.bundle
             data = await self.download(bundle.url, MAX_BUNDLE_BYTES)

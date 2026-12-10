@@ -29,6 +29,8 @@ from nemo_helix_plugin.dependencies import get_nemo_client
 from nemo_helix_plugin.entities import EntityStoreError
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 from nemo_helix_plugin.service import NemoService, RouterSpec
+from nhx.common.auth.dependencies import get_auth_client
+from nhx.common.auth.plugin_tokens import mint_plugin_token
 from nhx.platform_runner.community_plugins.installation import build_installation_router, fetch_artifact
 from nhx.platform_runner.community_plugins.runtime import CommunityRuntime, public_registration
 from pydantic import ValidationError
@@ -197,6 +199,7 @@ class ExternalPluginsService(NemoService):
         if workspace := request.path_params.get("workspace"):
             path = f"/v2/workspaces/{workspace}{path}"
         target = None
+        managed_endpoint = None
         for endpoint in plugin.endpoints:
             if endpoint.method != request.method:
                 continue
@@ -204,6 +207,7 @@ class ExternalPluginsService(NemoService):
                 suffix = resolve_target(endpoint.path, path, endpoint.upstream.path)
                 if suffix is not None and base is not None:
                     target = base + suffix
+                    managed_endpoint = endpoint
             else:
                 target = endpoint.resolve(path)
             if target is not None:
@@ -225,7 +229,25 @@ class ExternalPluginsService(NemoService):
         }
         # Resolve only the explicitly consented secret in the PATH workspace,
         # using the request-scoped typed client (never a service-wide identity).
-        if plugin.credential is not None:
+        if managed_endpoint is not None:
+            caller = get_auth_client(request)
+            subject = caller.principal.effective_id if caller.auth_enabled else "local-anonymous"
+            if not subject:
+                raise HTTPException(401, "A plugin request requires an authenticated principal")
+            try:
+                token = await mint_plugin_token(
+                    caller.config,
+                    name=name,
+                    subject=subject,
+                    workspace=request.path_params.get("workspace"),
+                    access=managed_endpoint.access,
+                )
+            except (RuntimeError, ValueError, OSError) as exc:
+                raise HTTPException(
+                    503, "Plugin signing key unavailable; configure auth.token_signing.private_key_file"
+                ) from exc
+            headers["authorization"] = f"Bearer {token}"
+        elif plugin.credential is not None:
             workspace = request.path_params.get("workspace")
             if not workspace or workspace == "-":
                 raise HTTPException(400, "Workspace-secret access requires a concrete workspace path")

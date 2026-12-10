@@ -10,8 +10,12 @@ from urllib.parse import urlsplit
 from starlette.requests import Request
 
 
+def local_plugin_demo_enabled() -> bool:
+    return os.environ.get("NEMO_PLUGINS_LOCAL_ADMIN") == "true"
+
+
 def local_plugin_admin(request: Request) -> bool:
-    return os.environ.get("NEMO_PLUGINS_LOCAL_ADMIN") == "true" and local_plugin_peer(request)
+    return local_plugin_demo_enabled() and local_plugin_peer(request)
 
 
 def local_plugin_peer(request: Request) -> bool:

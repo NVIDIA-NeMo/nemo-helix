@@ -397,6 +397,33 @@ def test_auth_disabled_allows_workload_profile_without_key_and_disables_exchange
     }
 
 
+@pytest.mark.parametrize("demo,configured", [(False, True), (True, False), (True, True)])
+def test_jwks_advertises_only_the_public_platform_key_in_auth_disabled_demo(
+    tmp_path: Path,
+    exchange_service: exchange.WorkloadTokenExchangeService,
+    monkeypatch: pytest.MonkeyPatch,
+    demo: bool,
+    configured: bool,
+) -> None:
+    monkeypatch.setenv("NEMO_PLUGINS_LOCAL_ADMIN", str(demo).lower())
+    pem = tmp_path / "signer.pem"
+    pem.write_text(_private_key_pem(rsa.generate_private_key(public_exponent=65537, key_size=2048)))
+    config = AuthConfig(
+        enabled=False,
+        token_signing=TokenSigningConfig(key_id="demo", private_key_file=str(pem) if configured else None),
+        oidc=OIDCConfig(enabled=True, audience="test", workload=OIDCWorkloadConfig(client_id="workload")),
+    )
+    response = _jwks_test_client(config, exchange_service).get("/jwks")
+    assert response.status_code == 200
+    if not (demo and configured):
+        assert response.json() == {"keys": []}
+        return
+    (key,) = response.json()["keys"]
+    assert key["kid"] == "demo" and key["alg"] == "RS256"
+    assert key["kty"] == "RSA" and key["n"] and key["e"]
+    assert not {"d", "p", "q", "dp", "dq", "qi"}.intersection(key)
+
+
 def test_jwks_publishes_workload_key_when_broker_has_no_platform_signing_key(
     tmp_path: Path, exchange_service: exchange.WorkloadTokenExchangeService
 ) -> None:
