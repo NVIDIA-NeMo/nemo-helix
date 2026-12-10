@@ -83,6 +83,7 @@ from nhx.core.jobs.controllers.backends.kubernetes.common import (
     load_kubernetes_config,
     name_for_step,
     reclaim_job_persistent_storage,
+    step_pod_has_started,
     task_never_started,
     update_all_tasks,
     update_tasks_with_pause_outcome,
