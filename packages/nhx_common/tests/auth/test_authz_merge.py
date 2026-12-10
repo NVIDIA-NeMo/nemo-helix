@@ -77,6 +77,25 @@ def test_default_role_grants_require_an_exact_admin_action(permission_id: str, e
     assert registry_leaf == expected_leaf
 
 
+@pytest.mark.parametrize("parent_first", [True, False], ids=["parent-first", "child-first"])
+def test_merge_keeps_parent_and_child_permission_metadata(parent_first: bool) -> None:
+    entries = [
+        ("contract-plugin.admin", "Administer records"),
+        ("contract-plugin.admin.details", "Read administration details"),
+    ]
+    if not parent_first:
+        entries.reverse()
+    contribution = AuthzContribution(permissions=dict(entries))
+
+    merged = merge_authz_contributions({"authz": {}}, [contribution.to_dict()])
+
+    assert merged["authz"]["permissions"]["contract-plugin"]["admin"] == {
+        "description": "Administer records",
+        "has_role": False,
+        "details": {"description": "Read administration details"},
+    }
+
+
 def test_admin_permissions_preserve_explicit_grants_and_inputs() -> None:
     permission_id = "scaled-evals.admin"
     base = {"authz": {"roles": {"ExistingOperator": {"permissions": [permission_id]}}}}
