@@ -786,7 +786,7 @@ class TestDecisionJudgeCascadeConfig:
         with pytest.raises(ValidationError, match="must be set together"):
             _metric(confidence_threshold=0.9)
 
-    @pytest.mark.parametrize("threshold", [0, 1.5])
+    @pytest.mark.parametrize("threshold", [0, 1.5, float("nan"), float("inf")])
     def test_rejects_thresholds_out_of_range(self, threshold: float):
         with pytest.raises(ValidationError):
             _metric(fallback=_fallback(), confidence_threshold=threshold)

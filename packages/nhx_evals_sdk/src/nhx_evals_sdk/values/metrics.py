@@ -545,6 +545,7 @@ class DecisionJudge(MetricBase):
         default=None,
         gt=0,
         le=1,
+        allow_inf_nan=False,
         description="A row escalates to `fallback` when the decision model's confidence in any of its answers "
         "is below this value. The fallback's scores then replace every score on the row.",
     )
