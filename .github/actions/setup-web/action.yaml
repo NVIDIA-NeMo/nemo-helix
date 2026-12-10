@@ -20,9 +20,7 @@ runs:
         node-version-file: .nvmrc
         cache: pnpm
         cache-dependency-path: web/pnpm-lock.yaml
-    # postinstall's `gen:all` keeps a hash per service and regenerates only the services whose
-    # spec or generator changed. On an exact-key miss (a PR that changes one spec, a release or
-    # stacked branch), the newest tree with the prefix is still a good starting point.
+    # `gen:all` regenerates only the services whose inputs changed, so an older tree is a good start.
     - name: Restore generated SDK
       uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
       with:

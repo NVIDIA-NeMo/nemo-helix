@@ -1730,8 +1730,7 @@ jobs:
           persist-credentials: false
       - name: Set up web dependencies
         uses: ./.github/actions/setup-web
-      # Covers @nemo/sdk too. Each service in its generated tree is either regenerated or
-      # restored with a per-service input hash that matches the current spec and generator.
+      # Covers @nemo/sdk too.
       - name: Typecheck web packages
         run: pnpm run --recursive --parallel --if-present typecheck
 
@@ -1747,9 +1746,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Studio splits six ways, which balanced the web lane best. The other packages (mostly
-        # @nemo/common, ~170 s) get their own job: run before a Studio shard, they made that shard
-        # the last web job in most runs.
+        # The other packages get their own job so they don't slow down a Studio shard.
         shard: [studio 1/6, studio 2/6, studio 3/6, studio 4/6, studio 5/6, studio 6/6, other packages]
     defaults:
       run:
@@ -1760,7 +1757,6 @@ jobs:
         with:
           persist-credentials: false
       # Decide before installing anything, so a leg with nothing to test ends in seconds.
-      # Resolving pnpm's changed-package filters needs only pnpm and the workspace manifests.
       - name: Select packages to test
         id: select
         env:
@@ -1807,7 +1803,6 @@ jobs:
           if [ "${SHARD}" = "other packages" ]; then
             pnpm "${filters[@]}" --filter='!nemo-studio-ui' run --parallel --if-present test:ci
           else
-            # Vitest defaults to one worker fewer than the CPUs (three on these runners).
             pnpm --filter nemo-studio-ui run test:ci --shard="${SHARD#studio }" --maxWorkers=4
           fi
 
