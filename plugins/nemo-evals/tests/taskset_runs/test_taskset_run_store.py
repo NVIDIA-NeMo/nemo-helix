@@ -1350,6 +1350,34 @@ async def test_the_cycle_record_names_a_bounded_number_of_runs_and_says_since_wh
     assert newcomer.behind == {"default": {"run-e": later}} and newcomer.more_behind_since is None
 
 
+async def test_an_earlier_time_for_unnamed_runs_is_kept_only_while_runs_stay_unnamed(store, monkeypatch) -> None:
+    """A restarted controller hands in the time the last record kept for runs it could not name. A record
+    that leaves runs unnamed too keeps the earlier time; one that names every run drops it."""
+    monkeypatch.setattr(store_module, "MAX_BEHIND_LISTED", 1)
+    later = CYCLE_AT + timedelta(seconds=120)
+    a, b = ("default", "run-a"), ("default", "run-b")
+
+    wide = await store.record_cycle(
+        None,
+        started_at=later,
+        finished_at=later,
+        interval_seconds=20.0,
+        behind={a: CYCLE_AT, b: later},
+        more_behind_since=CYCLE_AT,
+    )
+    assert wide.behind == {"default": {"run-a": CYCLE_AT}} and wide.more_behind_since == CYCLE_AT
+
+    named = await store.record_cycle(
+        wide,
+        started_at=later,
+        finished_at=later,
+        interval_seconds=20.0,
+        behind={b: later},
+        more_behind_since=CYCLE_AT,
+    )
+    assert named.behind == {"default": {"run-b": later}} and named.more_behind_since is None
+
+
 async def test_a_new_controller_process_updates_the_record_it_finds(store) -> None:
     first = await store.record_cycle(None, started_at=CYCLE_AT, finished_at=CYCLE_AT, interval_seconds=20.0)
     later = CYCLE_AT + timedelta(minutes=5)

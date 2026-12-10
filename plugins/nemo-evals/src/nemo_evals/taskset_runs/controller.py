@@ -551,6 +551,9 @@ class TasksetRunReconciler:
         # The last record's ``behind`` (workspace -> run name -> since), read once by this process's first
         # cycle: a run it names keeps that time. None until it has been read.
         self._recorded: dict[str, dict[str, datetime]] | None = None
+        # The last record's ``more_behind_since``, read with it: since when runs it could not name were behind.
+        # Carried into this process's records while they still leave runs unnamed, then forgotten.
+        self._recorded_more: datetime | None = None
         # Planned grants, per run, of runs close to a deadline that this cycle's grant phase has yet to attempt,
         # and the event set once none is left: the early snapshot pass counts from then.
         self._urgent_grants: Counter[str] = Counter()
@@ -1390,7 +1393,8 @@ class TasksetRunReconciler:
         A new process has no history of the runs that were open before it started: a run the last record
         names keeps that record's time. Until the record has been read such a run can't be dated, so no cycle
         is recorded; what this process saw itself is tracked meanwhile, and takes the record's time, when it
-        is earlier, once the read works.
+        is earlier, once the read works. The runs that record could not name can't be told apart here, so its
+        time for them is kept as it is (``_record_cycle``).
         """
         if self._recorded is not None:
             return True
@@ -1401,6 +1405,7 @@ class TasksetRunReconciler:
             return False
         named = record.behind if record is not None else {}
         self._recorded = {workspace: dict(runs) for workspace, runs in named.items()}
+        self._recorded_more = record.more_behind_since if record is not None else None
         for run_id, (workspace, name, since) in self._behind_since.items():
             recorded = named.get(workspace, {}).get(name)
             if recorded is not None:
@@ -1449,6 +1454,10 @@ class TasksetRunReconciler:
         any run's members, couldn't be listed, when a snapshot pass failed as a whole, or when a shutdown cut the
         cycle short: a controller that can't read its runs or store their snapshots must look stopped. A failure
         is only logged; it never fails the cycle.
+
+        After a restart, the time the last record kept for runs it could not name stands for as long as this
+        process's records leave runs unnamed too: those may be the same runs, still behind. It is never given
+        to a named run, and is forgotten with the first record that names every run behind.
         """
         behind = {(workspace, name): since for workspace, name, since in self._behind_since.values()}
         try:
@@ -1458,7 +1467,10 @@ class TasksetRunReconciler:
                 finished_at=self._clock(),
                 interval_seconds=self.config.interval_seconds,
                 behind=behind,
+                more_behind_since=self._recorded_more,
             )
+            if self._cycle_record.more_behind_since is None:
+                self._recorded_more = None  # every run behind is named: none is left from before the restart
         except Exception as exc:
             self._cycle_record = None  # read it again next cycle: another controller may have written it
             logger.warning("Recording the run controller's finished cycle failed (%s); the next cycle records it", exc)

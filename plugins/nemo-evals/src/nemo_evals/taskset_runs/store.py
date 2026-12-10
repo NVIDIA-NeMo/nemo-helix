@@ -607,20 +607,27 @@ class TasksetRunStore:
         finished_at: datetime,
         interval_seconds: float,
         behind: Mapping[tuple[str, str], datetime] | None = None,
+        more_behind_since: datetime | None = None,
     ) -> TasksetRunControllerEntity:
         """Record that a controller cycle finished: one versioned write of the cycle record, whatever ran in it.
 
         ``known`` is the record as this controller last wrote it; with None it is read first, and created when
         the platform has none. ``behind`` is every open run whose stored snapshot the controller has not been
         able to bring up to date, as (workspace, run name), with when that began; the record is rebuilt from
-        it, so a run that is current again drops out (``_named_behind``). Returns the record at its new version, to pass back next cycle.
+        it, so a run that is current again drops out (``_named_behind``). ``more_behind_since`` is a time an earlier
+        record kept for runs it could not name: when this record leaves runs unnamed too, it keeps the earlier
+        of that and their own; when it names every run, the time is dropped. Returns the record at its new
+        version, to pass back next cycle.
 
         Raises:
             NemoEntityConflictError: Another controller wrote the record first (two overlap during a restart);
                 pass None next cycle to read it again.
         """
         known = known or await self.find_controller()
-        named, more_behind_since = _named_behind(behind or {})
+        named, unnamed_since = _named_behind(behind or {})
+        if unnamed_since is not None and more_behind_since is not None:
+            unnamed_since = min(unnamed_since, _utc(more_behind_since))
+        more_behind_since = unnamed_since
         if known is None:
             record = TasksetRunControllerEntity(
                 name=CONTROLLER_RECORD,
