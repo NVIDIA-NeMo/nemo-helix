@@ -18,7 +18,7 @@ from nhx_evals_sdk.metrics.protocol import (
     MetricOutputSpec,
     MetricResult,
 )
-from nhx_evals_sdk.metrics.redaction import redact_url_queries, without_url_queries
+from nhx_evals_sdk.metrics.redaction import describe_error, safe_error
 from nhx_evals_sdk.metrics.remote import _post_to_remote_endpoint
 from nhx_evals_sdk.metrics.resolution import collect_model_refs, resolve_model_refs
 from nhx_evals_sdk.metrics.template_rendering import (
@@ -158,14 +158,23 @@ class DecisionJudgeMetric(DecisionJudge):
             outputs.extend(_question_outputs(question, float("nan"), float("nan"), label))
         return MetricResult(outputs=outputs, diagnostics=diagnostics or [])
 
+    def _called_urls(self) -> list[str]:
+        """Return the URL this metric calls, so its query string is removed from errors exactly."""
+        return [_systemone_url(self.model.url)] if isinstance(self.model, Model) else []
+
+    def _describe_error(self, error: Exception) -> str:
+        """Return an error as text that is safe to save on a row: no URL query string, bounded length."""
+        text = describe_error(error, urls=self._called_urls())
+        return text if len(text) <= _MAX_ERROR_LENGTH else f"{text[:_MAX_ERROR_LENGTH]}..."
+
     def _handle_failure(self, error: Exception, message: str, reason: str) -> MetricResult:
         if not self.ignore_request_failure:
             # A run that continues after metric errors saves this error's text on the row.
-            safe_error = without_url_queries(error)
-            if safe_error is error:
+            redacted_error = safe_error(error, urls=self._called_urls())
+            if redacted_error is error:
                 raise error
-            raise safe_error from None
-        cause = _describe_error(error)
+            raise redacted_error from None
+        cause = self._describe_error(error)
         _logger.warning("%s: %s", message, cause)
         # The row is saved with NaN scores, so it carries why: the log line is gone by then.
         return self._nan_result([MetricDiagnostic(message=message, details={REASON_DETAIL: reason, "error": cause})])
@@ -231,7 +240,7 @@ class DecisionJudgeMetric(DecisionJudge):
             raise
         except Exception as error:
             requests_log_var.get([]).append(
-                {"request": payload, "response": None, REQUEST_ERROR_KEY: _describe_error(error)}
+                {"request": payload, "response": None, REQUEST_ERROR_KEY: self._describe_error(error)}
             )
             return self._handle_failure(error, "Decision judge request failed, marking as NaN", "request_failed")
         requests_log_var.get([]).append({"request": payload, "response": response})
@@ -259,12 +268,6 @@ class DecisionJudgeMetric(DecisionJudge):
 
 
 _MAX_ERROR_LENGTH = 500
-
-
-def _describe_error(error: Exception) -> str:
-    """Return an error as text that is safe to save on a row: no URL query string, bounded length."""
-    text = redact_url_queries(f"{type(error).__name__}: {error}")
-    return text if len(text) <= _MAX_ERROR_LENGTH else f"{text[:_MAX_ERROR_LENGTH]}..."
 
 
 def _systemone_url(model_url: str) -> str:

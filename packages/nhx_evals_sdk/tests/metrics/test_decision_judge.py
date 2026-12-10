@@ -11,6 +11,7 @@ import pytest
 import respx
 from metrics.helpers import compute_scores, output_names
 from nhx_evals_sdk.execution.evaluator import Evaluator
+from nhx_evals_sdk.execution.scoring import score_row
 from nhx_evals_sdk.inference import requests_log_var
 from nhx_evals_sdk.metrics import remote
 from nhx_evals_sdk.metrics.aggregation import rubric_definitions_from_metric
@@ -739,6 +740,31 @@ class TestDecisionJudgeScores:
         assert "secret-token" not in "".join(traceback.format_exception(raised.value))
         assert str(status) in str(raised.value)
         assert "?<redacted>" in str(raised.value)
+
+    @respx.mock
+    @pytest.mark.parametrize("ignore_request_failure", [True, False], ids=["ignored", "strict"])
+    async def test_a_failed_request_keeps_the_url_query_out_of_the_serialized_row(self, ignore_request_failure: bool):
+        # An apostrophe is valid in a query, and the provider echoes the URL it was called with.
+        signed_url = "https://decide.example.test/v1/systemone?name=o'brien&sig=secret-token"
+        respx.post("https://decide.example.test/v1/systemone").mock(
+            return_value=httpx.Response(401, json={"detail": f"bad signature for {signed_url}"})
+        )
+        model = Model(url="https://decide.example.test/v1?name=o'brien&sig=secret-token", name="decision-model")
+        metric = _metric(_grounded(), model=model, max_retries=0, ignore_request_failure=ignore_request_failure)
+
+        # A run that continues after scoring failures: a strict metric's error is saved in
+        # `metric_errors`, an ignored one in the diagnostics, and both in the row's request log.
+        _, _, row = await score_row(
+            metric, ITEM, SAMPLE, index=0, metric_key="decision-judge", fail_fast=False, generation_requests=[]
+        )
+
+        saved = row.model_dump_json()
+        assert "secret-token" not in saved
+        assert "o'brien" not in saved
+        assert "https://decide.example.test/v1/systemone?<redacted>" in saved
+        assert "401" in saved
+        assert (row.metric_errors is not None) is not ignore_request_failure
+        assert len(row.requests) == 1
 
     async def test_a_question_mark_outside_a_url_is_kept_in_the_saved_error(self, mocker: MockerFixture):
         metric = _metric(_grounded(), ignore_request_failure=True)
