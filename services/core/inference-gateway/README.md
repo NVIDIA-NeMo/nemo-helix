@@ -5,6 +5,9 @@
 
 The Inference Gateway is the platform's inference proxy. It accepts provider-, model-, OpenAI-compatible-, and VirtualModel-scoped requests, resolves the target backend through Models service state, applies configured inference middleware, and forwards requests to the backend while preserving streaming and response behavior where possible.
 
+User guides: [Configure Model Providers](../../../docs/run-inference/providers.mdx) and
+[Amazon Bedrock](../../../docs/run-inference/amazon-bedrock.mdx).
+
 The service loads middleware plugins through the `nemo.inference_middleware` entry point group at startup. VirtualModels use that path for routing, translation, guardrail, and other request/response middleware behavior, including plugins such as Switchyard and NeMo Guardrails.
 
 ## Provider connection configuration
@@ -28,6 +31,20 @@ The secret reference and header format are optional. Create the referenced secre
 Existing clients can continue using top-level `host_url`, `api_key_secret_name`, and `auth_header_format`. Omitted `backend_type` means `generic_http`. Creates accept either legacy or nested configuration, not both populated. Every create/update stores nested configuration; reads expose both forms for compatibility, including for old records that have not yet been updated.
 
 PUT remains a replacement: supply a valid endpoint in at least one form, and preserve other settings you intend to keep. An omitted or null optional secret/header setting is not inherited from storage. When both complete connection configurations are supplied, identical copies are accepted. If they differ and exactly one matches the stored configuration, the changed copy is used. If neither matches, the update is rejected as ambiguous; submit one form instead. Updates of old records migrate storage automatically; reads do not modify storage.
+
+PATCH updates an existing provider only (404 if absent). Omitted fields preserve storage;
+explicit null clears nullable fields. `backend_config` and Runtime's nested discovery flags
+merge within the same backend; supplied maps/lists and the rewrite-rule object replace the
+whole field. A backend switch requires a valid new nested config and never inherits the old
+backend's connection fields. Flat HTTP fields are accepted, but duplicating a field flat and
+nested is rejected. Required fields such as `host_url` cannot be null.
+
+The service validates and authorizes the effective connection before mutation, including a
+retained secret when the endpoint changes. Any PATCH retaining an HTTP secret rechecks access.
+Existing entity optimistic locking rejects concurrent writes with 409. Setup and deployment
+endpoint updates use PATCH to preserve unrelated settings. Setup explicitly selects its HTTP
+backend and authentication, clearing absent selected credentials. The public CLI `providers
+update` still uses PUT; use the typed `ModelsClient.patch_provider` or HTTP API for PATCH.
 
 The CLI accepts `--backend-type generic_http --backend-config '{"host_url":"https://api.example.com/v1"}'` on provider create/update, as well as nested configuration through `--input-data` or `--input-file`.
 
@@ -72,11 +89,12 @@ Register a Runtime backend without static credentials or a host URL:
 ```
 
 `region` is optional and falls back to the gateway process's AWS SDK configuration;
-resolved regions are not persisted. The gateway uses the SDK credential chain,
+resolved regions are not persisted. Credentials must be available to the gateway process,
+not merely the client shell. The gateway uses the SDK credential chain,
 including IRSA and local environment/profile credentials, and refreshes temporary
 credentials off the event loop. Provider create/update validates configuration only;
 discovery reports asynchronous credential, IAM, region and connectivity errors.
-AWS providers do not accept HTTP secret/header fields or `calls_back_as_caller=true`.
+AWS providers do not accept HTTP connection secret/auth-format fields or `calls_back_as_caller=true`.
 Discovery switches require JSON booleans; omitted switches retain the defaults shown above.
 
 An optional HTTPS `endpoint_url` overrides **inference only**, including private/custom
@@ -184,13 +202,17 @@ AWS defaults. A supplied object replaces the entire built-in set, never merges i
 Within that object, `default_prefix` defaults to `""` and `model_prefix_overrides` to
 `[]`; `{}` therefore disables all built-in prefix injection while still using the
 boundary composition algorithm. PUT replacement updates must carry rules forward to
-keep them; omission/null restores backend defaults. The existing Studio edit form
+keep them; omission/null restores backend defaults. PATCH omission retains rules, while
+explicit null restores defaults and a supplied object replaces the entire rule set. The existing Studio edit form
 preserves rules but does not expose a new editor.
 
 Prefixes must be empty or absolute URI paths, not URLs: no authority, query, fragment,
 whitespace, dot traversal, encoded separators, or nested percent escapes. Deployment
-segments and normal path characters are allowed. The algorithm compares **encoded**
-case-sensitive segments; `%2F` is never decoded to a path separator:
+segments and normal path characters are allowed. First the configured endpoint uses standard
+HTTP-library URL preparation (IDNA hostnames, spaces, normal escape canonicalization, without
+double encoding). Then the raw incoming suffix is attached, unless middleware intentionally
+replaced it. The algorithm compares **encoded** case-sensitive segments; a caller's `%2F` is
+never decoded to a path separator:
 
 1. Merge the selected prefix with the incoming suffix using the maximal whole-segment
    suffix/prefix overlap, or concatenate if there is none.
@@ -237,18 +259,24 @@ Provenance: [Responses API](https://docs.aws.amazon.com/bedrock/latest/userguide
 No upstream code/table was imported, so no third-party code license or notice was added.
 
 Discovery remains independent: Runtime catalog SDK calls, Mantle's origin `/v1/models`,
-and generic HTTP's existing `GET .../-/v1/models` are not rewritten. Inference preserves
-encoded incoming path suffixes and duplicate query values. AWS retains its canonical
-query encoding before signing; opt-in HTTP rules retain raw query encoding. HTTP
-without rules retains legacy behavior. Body/header defaults and required overrides,
-secret authentication, caller context, then AWS signing still apply in their existing
-order, with the final rewritten URL signed before transport.
+and generic HTTP's existing `GET .../-/v1/models` are not rewritten. AWS and HTTP with rules
+preserve encoded incoming path suffixes; rule-free HTTP retains legacy path preparation/joining.
+Both rule-free and rule-enabled HTTP append the same raw incoming query after URL preparation,
+preserving duplicates, order and escapes. Any configured endpoint query is prepared separately
+and precedes the caller query. AWS retains duplicate values but canonicalizes query encoding
+before signing. Body/header defaults and required overrides, secret authentication, caller
+context, then AWS signing still apply in their existing order, with the final rewritten URL
+signed before transport.
+
+Generic HTTP diagnostic URL targets omit userinfo, query and fragment without changing the
+wire URL. This does not scrub arbitrary upstream bodies or exception text. Rewrite guarantees
+apply to requests traversing the gateway, not static provider-direct helpers or their callers.
 
 The CLI accepts `--request-path-rewrite-rules` JSON on provider create/update; the same
 field works in `--input-data`, `--input-file`, and generated Python (`-f code`):
 
 ```bash
-nemo inference providers update my-provider \
+nemo inference providers create my-provider \
   --backend-config '{"host_url":"https://api.example.com/deployment"}' \
   --request-path-rewrite-rules '{"default_prefix":"/v1","model_prefix_overrides":[{"model_pattern":"vendor.*","prefix":"/openai/v1"}]}'
 ```

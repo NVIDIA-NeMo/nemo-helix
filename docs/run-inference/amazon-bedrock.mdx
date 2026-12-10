@@ -1,0 +1,239 @@
+---
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+title: "Amazon Bedrock"
+description: "Configure gateway-owned AWS authentication, discover Bedrock models, and forward native inference requests."
+---
+
+Register `aws_bedrock_runtime` or `aws_bedrock_mantle` providers to send requests through the
+Inference Gateway with AWS SigV4 authentication. These are separate provider types, not URLs
+with a static API-key header. The gateway signs the final outgoing request; your application
+authenticates to Helix using its normal [CLI context](/documentation/reference/cli-reference/connect-to-deployments)
+or typed client.
+
+AWS recommends Runtime for most new applications, with Mantle for models or capabilities that
+require it. Check [AWS endpoint guidance](https://docs.aws.amazon.com/bedrock/latest/userguide/endpoints.html),
+[regional availability](https://docs.aws.amazon.com/bedrock/latest/userguide/endpoints-region-availability.html),
+and the selected model's card before choosing. The gateway neither translates APIs nor verifies
+that a model supports a requested operation.
+
+## Prerequisites and AWS identity
+
+- Run Helix with Models, Inference Gateway, and the Models controller available.
+- Make AWS credentials available to the **gateway process**, not just the shell running your client.
+  The gateway uses the AWS SDK credential chain, including environment/profile credentials,
+  workload roles, and web-identity credentials such as IRSA. The SDK refreshes temporary credentials.
+- Configure a region in the provider or in the gateway's AWS SDK configuration.
+  A provider's explicit `region` wins; an SDK-resolved region is not written back to provider storage.
+- Grant the gateway's AWS identity permission to invoke your chosen models and to perform the
+  enabled discovery operations. AWS model access and region availability are still prerequisites.
+  See [AWS inference permissions](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-prereq.html)
+  and the [SDK credential guide](https://boto3.amazonaws.com/v1/documentation/api/latest/guide/credentials.html).
+
+Do not put AWS access keys in provider JSON or a Helix API-key secret for these backend types.
+They do not accept `host_url`, `api_key_secret_name`, or `auth_header_format`, and they reject
+`calls_back_as_caller=true`. They use the gateway's AWS identity, not a per-user AWS identity.
+Helix authorization still controls access to the provider/gateway.
+
+Registration validates configuration; it does not call AWS to verify credentials, permissions,
+or model availability. Discovery and inference expose those failures when requests run.
+The examples below require your own authorized AWS environment; they are not a claim of
+live AWS account validation.
+
+## Register Runtime
+
+```bash
+nemo inference providers create bedrock --workspace default \
+  --backend-type aws_bedrock_runtime \
+  --backend-config '{"region":"us-west-2","model_discovery":{"direct_models":true,"geographic_profiles":false,"global_profiles":false}}'
+```
+
+Equivalent create body:
+
+```json
+{
+  "name": "bedrock",
+  "backend_type": "aws_bedrock_runtime",
+  "backend_config": {
+    "region": "us-west-2",
+    "model_discovery": {
+      "direct_models": true,
+      "geographic_profiles": false,
+      "global_profiles": false
+    }
+  }
+}
+```
+
+Runtime discovery switches use JSON booleans, not strings or numbers:
+
+| Switch | Default | Catalog source |
+| --- | --- | --- |
+| `direct_models` | `true` | `ListFoundationModels` |
+| `geographic_profiles` | `false` | Geographic system-defined inference profiles |
+| `global_profiles` | `false` | Global system-defined inference profiles |
+
+Both profile switches share a paginated `ListInferenceProfiles(typeEquals=SYSTEM_DEFINED)`
+query. Application inference profiles are not discovered. Disabled categories are not queried;
+turning all three off yields an empty catalog. Discovery requires `bedrock:ListFoundationModels`
+and, when either profile category is enabled, `bedrock:ListInferenceProfiles`.
+
+Every enabled category and page must succeed before the stored catalog changes. Enabling
+profile discovery without list permission therefore blocks the whole refresh, even if direct
+model listing succeeds. Disable the category or correct the permissions. Model/profile IDs
+are returned verbatim, not synthesized or filtered by supported inference API.
+
+### Runtime endpoint overrides
+
+The default inference endpoint comes from the SDK's regional `bedrock-runtime` endpoint.
+An optional `backend_config.endpoint_url` overrides **inference only**; catalog discovery still
+uses the regional Bedrock control-plane endpoint. There is no separate discovery override.
+Ambient AWS SDK endpoint overrides do not change these destinations.
+
+An override must be HTTPS, without userinfo, query parameters, or fragment. TLS verification
+remains enabled. A custom/private proxy must accept the gateway's signed requests; the gateway
+signs the actual outgoing URL and body, after request overrides and path selection, using the
+`bedrock` signing service. Signed requests do not follow redirects.
+
+## Register Mantle
+
+```bash
+nemo inference providers create mantle --workspace default \
+  --backend-type aws_bedrock_mantle \
+  --backend-config '{"region":"us-east-1"}'
+```
+
+Mantle accepts optional `region` and `endpoint_url`, but not Runtime's `model_discovery` switches.
+It uses the same gateway-owned credential chain and HTTPS restrictions, with signing service
+`bedrock-mantle`.
+
+Without an override, the gateway constructs `https://bedrock-mantle.{region}.api.aws` for SDK
+partitions `aws` and `aws-us-gov`. This does not imply availability in every region. Other
+partitions need an explicit HTTPS endpoint. An override still needs an explicit or SDK-resolved
+region for signing. Ambient SDK endpoint overrides are ignored.
+
+Mantle discovery sends one signed `GET /v1/models` to the **origin** of that endpoint, ignoring
+an inference path in the override. For example, inference may use a custom endpoint's `/proxy`
+path, but its discovery request goes to that host's `/v1/models`, not `/proxy/v1/models`.
+AWS documents the OpenAI-compatible model list at `/v1/models`, even for models whose inference
+uses `/openai/v1`; `/openai/v1/models` is not an alias. Helix identity/internal discovery headers
+are removed before signing. See [AWS model listing](https://docs.aws.amazon.com/bedrock/latest/userguide/models-get-info.html).
+
+## Discover and inspect
+
+```bash
+nemo inference gateway provider get v1/models --name bedrock --workspace default
+nemo inference gateway provider get v1/models --name mantle --workspace default
+nemo inference providers get bedrock --workspace default
+```
+
+For Runtime, the gateway synthesizes the OpenAI-style list from the SDK catalog operations;
+Runtime itself does not serve an OpenAI model-list endpoint. For Mantle, it validates the
+returned list. The controller applies the optional top-level `enabled_models` allowlist to
+successful discovery before publishing model mappings. Removing a category or changing an
+allowlist takes effect on the next successful refresh, including an empty success.
+
+Failed discovery retains the previous stored catalog, including after an endpoint/region
+change. For a previously `READY` provider, ten consecutive transient discovery failures move
+it to recoverable `ERROR`; retries continue every 60 seconds. Successful discovery clears the
+failure streak and restores `READY`. Authoritative authentication failures move it to `ERROR`
+immediately. Pre-threshold counters are process-local and reset on controller restart.
+Check `status_message` for safe error-code/request-ID diagnostics; raw AWS error bodies and
+SDK exception details are not exposed.
+
+A direct provider request does **not** require `READY` status or a discovered model mapping.
+Once the provider reaches the gateway cache, it can forward the upstream model ID you supply.
+Model-entity/OpenAI/VirtualModel routing instead uses Helix model identities and their mappings.
+Catalog membership is not an API compatibility guarantee.
+
+## Send inference through the gateway
+
+The following examples use a model available to your AWS account/region. The
+[GPT-OSS model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-oss-120b.html)
+documents distinct IDs: `openai.gpt-oss-120b-1:0` for Runtime and `openai.gpt-oss-120b` for Mantle.
+It supports Runtime Chat Completions, but use Mantle for its Responses API.
+
+### Runtime Chat Completions
+
+```bash
+nemo inference gateway provider post v1/chat/completions bedrock --workspace default \
+  --body '{"model":"openai.gpt-oss-120b-1:0","messages":[{"role":"user","content":"Hello!"}],"max_tokens":100}'
+```
+
+Runtime's built-in `openai.*` rule selects `/openai/v1`, so the outgoing operation is
+`/openai/v1/chat/completions`. The gateway does not convert the payload to Converse or InvokeModel.
+
+### Runtime native Converse
+
+Native operation paths already contain the model ID. This request has no top-level body
+`model`, so Runtime's empty default prefix leaves the operation path alone:
+
+```bash
+nemo inference gateway provider post model/openai.gpt-oss-120b-1:0/converse bedrock --workspace default \
+  --body '{"messages":[{"role":"user","content":[{"text":"Hello!"}]}],"inferenceConfig":{"maxTokens":100}}'
+```
+
+Use the native API's body format and encode model IDs correctly when placing them in a URL.
+The gateway preserves unchanged encoded suffixes; it does not parse an ARN or resource path to
+infer the model. On the direct provider route, native event-stream responses remain in their
+upstream format, not OpenAI SSE; use a client that understands that format.
+
+### Mantle Responses
+
+```python
+from nemo_helix_plugin.client.client import NemoClient
+from nemo_helix_plugin.inference_gateway.client import InferenceGatewayClient
+from nemo_helix_plugin.inference_gateway.types import JsonBody
+
+client = NemoClient.from_config()
+gateway_client = InferenceGatewayClient.from_client(client)
+response = gateway_client.provider_post(
+    name="mantle",
+    workspace="default",
+    trailing_uri="v1/responses",
+    body=JsonBody({"model": "openai.gpt-oss-120b", "input": "Hello!", "max_output_tokens": 100}),
+)
+```
+
+The GPT-OSS Mantle rule selects `/v1`, resulting in `/v1/responses`. For other models, choose
+an operation and body from their AWS model card; the prefix can differ.
+
+### Built-in prefixes and overrides
+
+These defaults apply only when `request_path_rewrite_rules` is absent or `null`:
+
+| Backend | Default prefix | Ordered model overrides |
+| --- | --- | --- |
+| Runtime | Empty | `openai.*` → `/openai/v1`; `anthropic.*` → `/anthropic/v1`, also matching recognized geographic/global system-profile prefixes |
+| Mantle | `/v1` | `openai.gpt-oss*` → `/v1`; `openai.*`, `google.gemma-4*`, `xai.grok-4*` → `/openai/v1`; `anthropic.*` → `/anthropic/v1` |
+
+They are convenience defaults, not an exhaustive model/protocol matrix. Unknown models use
+the default prefix. Consult AWS [Responses](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-responses-api.html),
+[Messages](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-messages-api.html), and
+[model cards](https://docs.aws.amazon.com/bedrock/latest/userguide/model-cards.html) for actual support.
+There is no API translation, compatibility enforcement, model fallback, or provider fallback.
+
+A caller-supplied full path does not disable prefix rules. Keep endpoint overrides unversioned
+when using model-specific prefixes: `/proxy/v1` plus selected `/openai/v1` retains both, producing
+`/proxy/v1/openai/v1/...`. See [path composition](/documentation/models-and-inference/configure-model-providers#how-paths-combine).
+
+For operations without a body model, such as retrieving a stored response, choose the correct
+default explicitly. To use a dedicated Mantle provider for model-less `/openai/v1` operations,
+set `request_path_rewrite_rules` to `{"default_prefix":"/openai/v1"}` and request
+`responses/{response-id}`. Alternatively, set rules to `{}` and send the complete upstream path.
+A native operation with a top-level `model` that would trigger an unwanted family prefix can
+also use a dedicated provider with `{}`. The rule object replaces all built-in rules.
+
+AWS query parameters retain duplicates but are canonically encoded before signing. The
+configured endpoint is prepared using standard URL-library behavior before the raw caller
+suffix is attached. See the [shared provider contract](/documentation/models-and-inference/configure-model-providers)
+for PATCH/PUT semantics, path rules, and query handling.
+
+## Integration boundaries
+
+Use authenticated gateway calls for AWS inference. Static provider-direct helpers cannot
+produce reusable AWS signatures, so they reject AWS providers; Switchyard's provider-direct
+judge transport is not supported for these providers. Generic HTTP direct integrations also
+bypass gateway path rewriting. Studio does not provide an AWS configuration editor; use the
+CLI, typed clients, or API. These limitations do not change ordinary gateway routing.
