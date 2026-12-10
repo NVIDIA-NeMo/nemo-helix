@@ -14,11 +14,12 @@ from collections.abc import Callable, Mapping
 from io import BytesIO
 from pathlib import Path
 from time import monotonic
-from typing import TypeAlias
+from typing import TypeAlias, TypeVar
 
 from nemo_evals.jobs.agent_spec import AgentEvalOutputSpec
 from nemo_evals.jobs.evaluate import EvaluateSpec
 from nemo_evals.sdk.utils import filter_aggregate_scores
+from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.evals.client import AsyncEvaluatorClient, EvaluatorClient
 from nemo_helix_plugin.jobs.api_factory import BaseJob
 from nemo_helix_plugin.jobs.archive import safe_extract_tar
@@ -46,6 +47,17 @@ _RowScorePayload: TypeAlias = RowScore | BaseModel | Mapping[str, object]
 _AggregateScoresPayload: TypeAlias = AggregatedMetricResult | BaseModel | Mapping[str, object]
 
 log = logging.getLogger(__name__)
+
+#: Applied when the caller's client has no retry policy. A resource only reads (status and results), so a
+#: retried request is safe; one transient failure must not end a wait on a healthy job. 4xx other than 429
+#: still raise at once.
+_READ_RETRY = RetryPolicy(max_retries=3, retryable_status_codes=(429,), retry_all_server_errors=True)
+
+_ClientT = TypeVar("_ClientT", EvaluatorClient, AsyncEvaluatorClient)
+
+
+def _with_read_retry(client: _ClientT) -> _ClientT:
+    return client if client.retry is not None else client.with_retry(_READ_RETRY)
 
 
 def _pause(seconds: float) -> None:
@@ -244,7 +256,7 @@ class AgentEvaluatorJobResource:
     ) -> None:
         """Store the job identity and typed client used for status calls."""
         self._job = job
-        self._client = client
+        self._client = _with_read_retry(client)
         self._workspace = workspace
 
     @property
@@ -313,7 +325,7 @@ class EvaluatorJobResource:
     ) -> None:
         """Store the job identity and typed client used for status and result calls."""
         self._job = job
-        self._client = client
+        self._client = _with_read_retry(client)
         self._workspace = workspace
 
     @property
@@ -429,7 +441,7 @@ class AsyncAgentEvaluatorJobResource:
     ) -> None:
         """Store the job identity and typed async client used for status calls."""
         self._job = job
-        self._client = client
+        self._client = _with_read_retry(client)
         self._workspace = workspace
 
     @property
@@ -501,7 +513,7 @@ class AsyncEvaluatorJobResource:
     ) -> None:
         """Store the job identity and typed client used for async status and result calls."""
         self._job = job
-        self._client = client
+        self._client = _with_read_retry(client)
         self._workspace = workspace
 
     @property

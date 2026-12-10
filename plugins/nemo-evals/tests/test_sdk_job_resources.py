@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import tarfile
 from collections.abc import AsyncIterator
@@ -17,6 +18,7 @@ from unittest.mock import MagicMock, Mock
 
 import httpx
 import pytest
+from nemo_evals.sdk import job_resources
 from nemo_evals.sdk.job_resources import (
     AsyncEvaluatorJobResource,
     EvaluatorJob,
@@ -31,7 +33,7 @@ from nemo_evals.sdk.job_resources import (
 )
 from nemo_evals.shared.metric_bundles.bundles import bundle_metric
 from nemo_evals.shared.metric_bundles.cloudpickle import CloudpickleMetricBundlePackager
-from nemo_helix_plugin.client.errors import InternalServerError
+from nemo_helix_plugin.client.errors import AuthenticationError, InternalServerError
 from nemo_helix_plugin.evals.client import AsyncEvaluatorClient, EvaluatorClient
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus, HelixJobStatusResponse
 from nhx_evals_sdk.metrics.exact_match import ExactMatchMetric
@@ -81,6 +83,12 @@ async def async_http_client() -> AsyncIterator[httpx.AsyncClient]:
         yield client
     finally:
         await client.aclose()
+
+
+@pytest.fixture(autouse=True)
+def no_read_retry_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the default read retry, without its sleeps."""
+    monkeypatch.setattr(job_resources, "_READ_RETRY", dataclasses.replace(job_resources._READ_RETRY, backoff_base=0))
 
 
 @pytest.fixture
@@ -565,6 +573,50 @@ def test_download_artifacts_defaults_to_job_name_directory(
 
     assert output_path == Path("job-123")
     assert (tmp_path / "job-123" / "other.txt").read_text(encoding="utf-8") == '{"ok": true}'
+
+
+async def test_status_reads_retry_transient_failures_but_not_auth_errors(job: EvaluatorJob) -> None:
+    """A client without its own retry policy still survives a transient status failure, sync and async."""
+    completed = _status_response("completed").model_dump(mode="json")
+
+    def serve(*failures: int | Exception) -> tuple[httpx.MockTransport, list[int]]:
+        calls: list[int] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(1)
+            if len(calls) <= len(failures):
+                failure = failures[len(calls) - 1]
+                if isinstance(failure, Exception):
+                    raise failure
+                return httpx.Response(failure)
+            return httpx.Response(200, json=completed)
+
+        return httpx.MockTransport(handler), calls
+
+    def sync_resource(transport: httpx.MockTransport) -> EvaluatorJobResource:
+        client = EvaluatorClient(base_url="https://nhx.test", http_client=httpx.Client(transport=transport))
+        return EvaluatorJobResource(job=job, client=client, workspace="ws")
+
+    def async_resource(transport: httpx.MockTransport) -> AsyncEvaluatorJobResource:
+        client = AsyncEvaluatorClient(base_url="https://nhx.test", http_client=httpx.AsyncClient(transport=transport))
+        return AsyncEvaluatorJobResource(job=job, client=client, workspace="ws")
+
+    transport, calls = serve(httpx.ConnectError("reset"), 503)
+    sync_resource(transport).wait_until_done(poll_interval_seconds=0)
+    assert len(calls) == 3
+    transport, calls = serve(httpx.ConnectError("reset"), 503)
+    await async_resource(transport).wait_until_done(poll_interval_seconds=0)
+    assert len(calls) == 3
+
+    transport, calls = serve(503, 503, 503, 503)
+    with pytest.raises(InternalServerError):
+        sync_resource(transport).get_job_status()
+    assert len(calls) == 4
+
+    transport, calls = serve(401)
+    with pytest.raises(AuthenticationError):
+        await async_resource(transport).get_job_status()
+    assert len(calls) == 1
 
 
 def test_download_artifacts_raises_for_http_errors(
