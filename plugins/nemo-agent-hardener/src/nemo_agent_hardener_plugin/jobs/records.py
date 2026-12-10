@@ -14,17 +14,14 @@ import logging
 from typing import Any
 
 from nemo_agent_hardener_plugin.entities import (
-    AGENT_HARDENER_MANIFEST_TYPE,
-    AGENT_HARDENER_RUN_TYPE,
     AgentHardenerManifest,
     AgentHardenerRun,
 )
 from nemo_agent_hardener_plugin.jobs import benign_suite
 from nemo_agent_hardener_plugin.jobs.errors import RunFailure
 from nemo_agent_hardener_plugin.jobs.manifest import _read_saved_manifest
-from nemo_helix_plugin.client.adapter import client_from_platform
-from nemo_helix_plugin.entities.client import EntitiesClient
-from nemo_helix_plugin.entities.types import EntityCreateInput, EntityUpdate
+from nemo_helix_plugin.agent_hardener.client import AgentHardenerClient
+from nemo_helix_plugin.agent_hardener.types import ManifestUpdate, RunRecord
 from nemo_helix_plugin.entity_client import NemoEntitiesClient
 from nemo_helix_plugin.job_context import JobContext
 
@@ -72,16 +69,15 @@ def _run_data(
 
 
 def _create_run(sdk: Any, *, workspace: str, data: dict[str, Any]) -> str | None:
-    """Persist a new AgentHardenerRun record; never fail the run on error. Returns its name."""
+    """Persist a new AgentHardenerRun record; never fail the run on error. Returns its name.
+
+    Goes through the Hardener service, which writes for the submitter: a Job cannot call the Entity Store itself.
+    """
     if sdk is None:
         return None
     try:
-        entity = (
-            client_from_platform(sdk, EntitiesClient)
-            .create_entity(entity_type=AGENT_HARDENER_RUN_TYPE, workspace=workspace, body=EntityCreateInput(data=data))
-            .data()
-        )
-        return getattr(entity, "name", None)
+        run = AgentHardenerClient.from_client(sdk).create_run(workspace=workspace, body=RunRecord(**data)).data()
+        return run.name or None
     except Exception:  # recording is best-effort, not part of the war-game
         logger.warning("failed to persist AgentHardenerRun record", exc_info=True)
         return None
@@ -125,14 +121,8 @@ def _run_facts(sdk: Any, *, workspace: str, name: str) -> tuple[str, int]:
     if sdk is None:
         return "", 0
     try:
-        record = (
-            client_from_platform(sdk, EntitiesClient)
-            .get_entity_by_name(name=name, entity_type=AGENT_HARDENER_RUN_TYPE, workspace=workspace)
-            .data()
-        )
-        data = getattr(record, "data", {}) or {}
-        port = data.get("port")
-        return str(data.get("agent") or ""), int(port) if isinstance(port, int) else 0
+        run = AgentHardenerClient.from_client(sdk).get_run(workspace=workspace, name=name).data()
+        return run.agent, run.port if isinstance(run.port, int) else 0
     except Exception:  # reading back is best-effort; worst case the failure record loses the agent label
         logger.warning("failed to read back AgentHardenerRun %s", name, exc_info=True)
         return "", 0
@@ -143,9 +133,7 @@ def _update_run(sdk: Any, *, workspace: str, name: str, data: dict[str, Any]) ->
     if sdk is None:
         return
     try:
-        client_from_platform(sdk, EntitiesClient).update_entity_by_name(
-            name=name, entity_type=AGENT_HARDENER_RUN_TYPE, workspace=workspace, body=EntityUpdate(data=data)
-        ).data()
+        AgentHardenerClient.from_client(sdk).update_run(workspace=workspace, name=name, body=RunRecord(**data))
     except Exception:  # recording is best-effort, not part of the war-game
         logger.warning("failed to update AgentHardenerRun record", exc_info=True)
 
@@ -214,20 +202,10 @@ def _persist_benign_suite(
     if sdk is None or not suite:
         return
     try:
-        record = (
-            client_from_platform(sdk, EntitiesClient)
-            .get_entity_by_name(name=manifest_id, entity_type=AGENT_HARDENER_MANIFEST_TYPE, workspace=workspace)
-            .data()
-        )
-        data = dict(getattr(record, "data", {}) or {})
-        data["benign_suite"] = suite
-        if interview:
-            data["benign_interview"] = interview
-        client_from_platform(sdk, EntitiesClient).update_entity_by_name(
+        AgentHardenerClient.from_client(sdk).update_manifest(
             name=manifest_id,
-            entity_type=AGENT_HARDENER_MANIFEST_TYPE,
             workspace=workspace,
-            body=EntityUpdate(data=data),
+            body=ManifestUpdate(benign_suite=suite, benign_interview=interview or None),
         )
     except Exception:  # caching is best-effort, not part of the war-game
         logger.warning("failed to cache benign suite on manifest %s", manifest_id, exc_info=True)

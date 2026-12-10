@@ -1086,6 +1086,38 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+    post:
+      tags:
+      - Agent Hardener Runs
+      summary: Create Run
+      description: Record a new war-game run.
+      operationId: create_run_apis_agent_hardener_v2_workspaces__workspace__runs_post
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunRecord'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentHardenerRun'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /apis/agent-hardener/v2/workspaces/{workspace}/runs/{name}:
     get:
       tags:
@@ -1106,6 +1138,44 @@ paths:
         schema:
           type: string
           title: Name
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentHardenerRun'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    put:
+      tags:
+      - Agent Hardener Runs
+      summary: Update Run
+      description: Replace a run record's fields (e.g. running -> completed).
+      operationId: update_run_apis_agent_hardener_v2_workspaces__workspace__runs__name__put
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunRecord'
       responses:
         '200':
           description: Successful Response
@@ -3595,6 +3665,21 @@ components:
             context; empty clears it.
           type: string
           pattern: ^\S*$
+        benign_interview:
+          title: Benign Interview
+          description: Replace the interview Q&A rows the cached benign suite was
+            generated from.
+          items:
+            additionalProperties:
+              type: string
+            type: object
+          type: array
+        expected_project_fileset:
+          title: Expected Project Fileset
+          description: Apply the update only while the manifest still points at this
+            project fileset ('' for an agent-source manifest); otherwise 409. Lets
+            a build record its image only if the upload it built is current.
+          type: string
       type: object
       title: ManifestUpdate
       description: "Body for ``PATCH /v2/workspaces/{workspace}/manifests/{name}``\
@@ -3701,6 +3786,72 @@ components:
           type: string
       title: RunFilter
       type: object
+    RunRecord:
+      properties:
+        agent:
+          type: string
+          title: Agent
+          default: ''
+        job_id:
+          type: string
+          title: Job Id
+          default: ''
+        port:
+          type: integer
+          title: Port
+          default: 0
+        manifest:
+          type: string
+          title: Manifest
+          default: ''
+        manifest_id:
+          type: string
+          title: Manifest Id
+          default: ''
+        status:
+          type: string
+          enum:
+          - running
+          - completed
+          - failed
+          title: Status
+          default: failed
+        returncode:
+          type: integer
+          title: Returncode
+          default: -1
+        summary:
+          type: string
+          title: Summary
+          default: ''
+        error_category:
+          type: string
+          title: Error Category
+          default: ''
+        error_message:
+          type: string
+          title: Error Message
+          default: ''
+        error_remediation:
+          type: string
+          title: Error Remediation
+          default: ''
+        hitlog_fileset:
+          type: string
+          title: Hitlog Fileset
+          default: ''
+        source_run:
+          type: string
+          title: Source Run
+          default: ''
+      additionalProperties: false
+      type: object
+      title: RunRecord
+      description: 'Body for creating (``POST /runs``) or replacing (``PUT /runs/{name}``)
+        a run record from the run''s Job.
+
+
+        An update replaces every field, as the Job''s own record of the run is whole.'
     StringFilter:
       additionalProperties: false
       properties:

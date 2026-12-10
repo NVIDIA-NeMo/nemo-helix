@@ -8,12 +8,11 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Generic, Literal, TypeVar, cast
+from typing import Generic, Literal, TypeVar, cast
 
 import httpx
 import pytest
 from _doubles import make_job_context
-from nemo_agent_hardener_plugin.entities import AgentHardenerManifest
 from nemo_agent_hardener_plugin.jobs import victim_build, victim_context
 from nemo_agent_hardener_plugin.jobs.errors import (
     CATEGORY_MANIFEST,
@@ -24,8 +23,9 @@ from nemo_agent_hardener_plugin.jobs.errors import (
 from nemo_builder_plugin.client import AsyncBuilderClient
 from nemo_builder_plugin.entities import ContainerImage, Provenance
 from nemo_builder_plugin.schema import BuildSet, BuildSpec, FileSetSource, ImageSource, SubmitBuildResponse
+from nemo_helix_plugin.agent_hardener.client import AsyncAgentHardenerClient
+from nemo_helix_plugin.agent_hardener.types import AgentHardenerManifest, ManifestUpdate
 from nemo_helix_plugin.client.errors import ConflictError, NotFoundError
-from nemo_helix_plugin.entities import EntityClient, EntityConflictError
 from nemo_helix_plugin.job_results import ResultRef
 
 _CONTEXT_REF = "default/job-fileset-victim-context-abc#results/attempt-1/victim-context"
@@ -93,26 +93,33 @@ class _Manifests:
         self.manifest = AgentHardenerManifest(name="finance", workspace="default", project_fileset=_PROJECT)
         self.updates: list[str] = []
 
-    async def get(self, entity_type: type[AgentHardenerManifest], *, name: str, workspace: str) -> Any:
-        return self.manifest.model_copy()
+    async def get_manifest(self, *, workspace: str, name: str) -> _Response[AgentHardenerManifest]:
+        return _Response(self.manifest.model_copy())
 
-    async def update(self, entity: AgentHardenerManifest) -> AgentHardenerManifest:
-        self.updates.append(entity.victim_image)
-        self.manifest = entity
-        return entity
+    async def update_manifest(
+        self, *, workspace: str, name: str, body: ManifestUpdate
+    ) -> _Response[AgentHardenerManifest]:
+        # What the service does: refuse a write whose project upload is no longer the manifest's.
+        if body.expected_project_fileset not in (None, self.manifest.project_fileset):
+            raise ConflictError(httpx.Response(409, json={"detail": "project fileset changed"}))
+        self.updates.append(body.victim_image or "")
+        self.manifest = self.manifest.model_copy(update={"victim_image": body.victim_image})
+        return _Response(self.manifest)
 
 
 class _ChurningManifests(_Manifests):
     """A manifest someone else edits between every read and write."""
 
-    async def update(self, entity: AgentHardenerManifest) -> AgentHardenerManifest:
-        raise EntityConflictError("db_version mismatch")
+    async def update_manifest(
+        self, *, workspace: str, name: str, body: ManifestUpdate
+    ) -> _Response[AgentHardenerManifest]:
+        raise ConflictError(httpx.Response(409, json={"detail": "modified concurrently"}))
 
 
 async def _build(builder: _Builder, manifests: _Manifests, context_ref: str = _CONTEXT_REF) -> str:
     return await victim_build.build_victim_image(
         cast(AsyncBuilderClient, builder),
-        cast(EntityClient, manifests),
+        cast(AsyncAgentHardenerClient, manifests),
         workspace="default",
         manifest_id="finance",
         context_ref=context_ref,
@@ -174,11 +181,11 @@ class _ChurningThenReuploadedManifests(_ChurningManifests):
         super().__init__()
         self.reads = 0
 
-    async def get(self, entity_type: type[AgentHardenerManifest], *, name: str, workspace: str) -> Any:
+    async def get_manifest(self, *, workspace: str, name: str) -> _Response[AgentHardenerManifest]:
         self.reads += 1
         if self.reads > 2:
-            return self.manifest.model_copy(update={"project_fileset": "default/finance-project-v2"})
-        return self.manifest.model_copy()
+            return _Response(self.manifest.model_copy(update={"project_fileset": "default/finance-project-v2"}))
+        return _Response(self.manifest.model_copy())
 
 
 async def test_a_reupload_during_the_last_conflict_says_to_build_again_not_to_set_the_stale_image() -> None:
@@ -261,8 +268,10 @@ def test_the_job_builds_from_the_saved_archive_only_when_asked(tmp_path: Path, m
 class _ReuploadedManifests(_Manifests):
     """The project is re-uploaded while the build runs, which clears the image the build is about to set."""
 
-    async def get(self, entity_type: type[AgentHardenerManifest], *, name: str, workspace: str) -> Any:
-        return self.manifest.model_copy(update={"project_fileset": "default/finance-project-v2", "victim_image": ""})
+    async def get_manifest(self, *, workspace: str, name: str) -> _Response[AgentHardenerManifest]:
+        return _Response(
+            self.manifest.model_copy(update={"project_fileset": "default/finance-project-v2", "victim_image": ""})
+        )
 
 
 async def test_a_build_of_a_replaced_upload_is_not_recorded() -> None:
@@ -273,3 +282,21 @@ async def test_a_build_of_a_replaced_upload_is_not_recorded() -> None:
 
     assert manifests.updates == []
     assert "stage --manifest-id finance --build" in exc.value.remediation
+
+
+class _ManifestsReuploadedAfterTheCheck(_Manifests):
+    """Re-uploaded after the Job's check, so only the service-side guard can stop the write."""
+
+    async def get_manifest(self, *, workspace: str, name: str) -> _Response[AgentHardenerManifest]:
+        seen = self.manifest.model_copy()
+        self.manifest = self.manifest.model_copy(update={"project_fileset": "default/finance-project-v2"})
+        return _Response(seen)
+
+
+async def test_the_image_is_recorded_only_while_the_manifest_still_points_at_the_built_upload() -> None:
+    manifests = _ManifestsReuploadedAfterTheCheck()
+
+    with pytest.raises(AgentHardenerRunError, match="re-uploaded during the build"):
+        await _build(_Builder(), manifests)
+
+    assert manifests.updates == []

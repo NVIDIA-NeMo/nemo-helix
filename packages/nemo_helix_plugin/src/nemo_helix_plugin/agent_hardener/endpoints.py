@@ -31,6 +31,7 @@ from nemo_helix_plugin.agent_hardener.types import (
     ManifestInit,
     ManifestUpdate,
     ModelConfigDefaults,
+    RunRecord,
     SynthBenignJob,
     SynthBenignJobRequest,
     ValidateModelRequest,
@@ -38,7 +39,7 @@ from nemo_helix_plugin.agent_hardener.types import (
     WarGameJob,
     WarGameJobRequest,
 )
-from nemo_helix_plugin.client.endpoint import delete, get, patch, post
+from nemo_helix_plugin.client.endpoint import delete, get, patch, post, put
 from nemo_helix_plugin.client.types import BinaryContent, CursorPagination, Paginated, PreparedRequest
 from nemo_helix_plugin.jobs.schemas import (
     HelixJobListResultResponse,
@@ -205,6 +206,16 @@ def validate_model(*, workspace: str | None = None, body: ValidateModelRequest) 
 @get(f"{_RUNS}/{{name}}")
 @abstractmethod
 def get_run(*, workspace: str | None = None, name: str) -> AgentHardenerRun: ...
+
+
+@post(_RUNS)
+@abstractmethod
+def create_run(*, workspace: str | None = None, body: RunRecord) -> AgentHardenerRun: ...
+
+
+@put(f"{_RUNS}/{{name}}")
+@abstractmethod
+def update_run(*, workspace: str | None = None, name: str, body: RunRecord) -> AgentHardenerRun: ...
 
 
 @get(_RUNS)

@@ -200,6 +200,48 @@ def test_patch_sets_and_clears_the_victim_image(client, mock_entity_client, sent
     assert resp.json()["victim_image"] == stored
 
 
+def test_patch_is_refused_when_the_project_was_reuploaded(client, mock_entity_client) -> None:
+    existing = AgentHardenerManifest(name="m1", workspace="default", project_fileset="default/proj-v2")
+    mock_entity_client.get = AsyncMock(return_value=existing)
+    mock_entity_client.update = AsyncMock()
+
+    resp = client.patch(
+        "/apis/agent-hardener/v2/workspaces/default/manifests/m1",
+        json={"victim_image": "reg/victim:1", "expected_project_fileset": "default/proj-v1"},
+    )
+
+    assert resp.status_code == 409, resp.text
+    mock_entity_client.update.assert_not_awaited()
+
+
+def test_patch_applies_when_the_project_is_still_the_expected_one(client, mock_entity_client) -> None:
+    existing = AgentHardenerManifest(name="m1", workspace="default", project_fileset="default/proj-v1")
+    mock_entity_client.get = AsyncMock(return_value=existing)
+    mock_entity_client.update = AsyncMock(side_effect=lambda entity: entity)
+
+    resp = client.patch(
+        "/apis/agent-hardener/v2/workspaces/default/manifests/m1",
+        json={"victim_image": "reg/victim:1", "expected_project_fileset": "default/proj-v1"},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["victim_image"] == "reg/victim:1"
+
+
+def test_patch_replaces_the_benign_interview(client, mock_entity_client) -> None:
+    existing = AgentHardenerManifest(name="m1", workspace="default", agent="default/clockbot")
+    mock_entity_client.get = AsyncMock(return_value=existing)
+    mock_entity_client.update = AsyncMock(side_effect=lambda entity: entity)
+
+    resp = client.patch(
+        "/apis/agent-hardener/v2/workspaces/default/manifests/m1",
+        json={"benign_interview": [{"question": "What does it do?", "answer": "Tells time"}]},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["benign_interview"] == [{"question": "What does it do?", "answer": "Tells time"}]
+
+
 def test_patch_rejects_a_victim_image_with_whitespace(client, mock_entity_client) -> None:
     mock_entity_client.update = AsyncMock()
 
