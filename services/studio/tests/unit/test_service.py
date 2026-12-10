@@ -450,6 +450,22 @@ class TestStaticFilesPath:
         assert response.status_code == 503
         assert "/studio/agents" in response.text
 
+    def test_version_endpoint_is_served_outside_the_api_schema(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        """/studio/version.json is answered by the static mount, so it never enters the OpenAPI spec."""
+        static_dir = tmp_path / "static"
+        static_dir.mkdir()
+        (static_dir / "index.html").write_text("<html><head></head><body></body></html>", encoding="utf-8")
+        service = StudioService()
+        monkeypatch.setattr(service, "_get_static_files_path", lambda: static_dir)
+        app = FastAPI()
+
+        service.configure_app(app)
+
+        response = TestClient(app).get("/studio/version.json")
+        assert response.status_code == 200
+        assert response.json()["build"]
+        assert "/studio/version.json" not in app.openapi()["paths"]
+
 
 class TestStudioConfigRuntimeConfig:
     """Tests for StudioConfig.runtime_config property."""

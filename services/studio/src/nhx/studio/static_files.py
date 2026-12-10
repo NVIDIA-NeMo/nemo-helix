@@ -13,7 +13,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from urllib.parse import urlparse
 
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 from starlette.staticfiles import PathLike, StaticFiles
 from starlette.types import Scope
 
@@ -24,6 +24,17 @@ RUNTIME_CONFIG_ELEMENT_ID = "studio-runtime-config"
 
 # The only page that gets the runtime config; other HTML (e.g. stats.html) is served as built.
 APP_ENTRY_PAGE = "index.html"
+
+# Served at <mount>/version.json: the build the server is serving, so a tab
+# left open across an upgrade can tell. SPAStaticFiles answers it itself, so it
+# is not an API route and stays out of the OpenAPI spec; /studio is already
+# exempt from auth.
+VERSION_PAGE = "version.json"
+
+# Runtime config settings: the build the page loaded (added here, from the
+# build itself) and the platform's code revision (see env_mappings.py).
+BUILD_ID_SETTING = "VITE_BUILD_ID"
+VERSION_SHA_SETTING = "VITE_VERSION_SHA"
 
 # A leading <meta charset> stays first; browsers only honor it in the first 1024 bytes.
 _LEADING_META_CHARSET_PATTERN = re.compile(r"\s*<meta\s+charset=[^>]*>", re.IGNORECASE)
@@ -44,6 +55,10 @@ _INLINE_IMPORTMAP_PATTERN = re.compile(
 HASHED_BUILD_DIRS = ("assets/", "vendor/")
 IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable"
 REVALIDATE_CACHE_CONTROL = "no-cache"
+
+# version.json must reflect the build being served right now, so neither the
+# browser nor any cache in between may keep a copy.
+NO_STORE_CACHE_CONTROL = "no-store"
 
 
 def cache_control_for(rel_path: str) -> str:
@@ -157,6 +172,19 @@ def inject_runtime_config(html: str, settings: Mapping[str, str]) -> str:
     return element + html
 
 
+def compute_build_id(entry_page: bytes) -> str:
+    """Identify a Studio build by a hash of its index.html as built.
+
+    Vite names every JS and CSS file after a hash of its content, which takes
+    in the names of the files it imports, and index.html references the entry
+    files and the content-hashed vendor bundles by those names. So this changes
+    whenever any bundled file does, and only then. Hash the page before the
+    runtime config is written in, so a configuration change alone is not a new
+    build.
+    """
+    return hashlib.sha256(entry_page).hexdigest()[:16]
+
+
 def _sha256_script_source(content: str) -> str:
     """CSP script-src token for an inline script's exact content.
 
@@ -200,6 +228,7 @@ class SPAStaticFiles(StaticFiles):
     - Attaches Content-Security-Policy header to HTML responses
     - Sets Cache-Control per file: a year (immutable) for content-hashed
       assets/ and vendor/, no-cache (revalidate) for HTML and everything else
+    - Serves version.json naming the build, so open tabs can detect an upgrade
     """
 
     def __init__(
@@ -223,6 +252,8 @@ class SPAStaticFiles(StaticFiles):
         super().__init__(*args, **kwargs)
         self._runtime_config = dict(runtime_config) if runtime_config is not None else None
         self._csp_header = csp_header
+        # Identifies the build being served; None when there is no entry page
+        self._build_id = self._read_build_id()
         # The entry page with the runtime config written in (path -> content)
         self._processed_cache: dict[str, str] = {}
         self._preprocess_files()
@@ -254,6 +285,14 @@ class SPAStaticFiles(StaticFiles):
                 result[rel] = augmented
         return result
 
+    def _read_build_id(self) -> str | None:
+        """Hash the entry page as built, or None when it cannot be read."""
+        entry_page = Path(str(self.directory)) / APP_ENTRY_PAGE
+        try:
+            return compute_build_id(entry_page.read_bytes())
+        except OSError:
+            return None
+
     def _preprocess_files(self) -> None:
         """Write the runtime config into the app's entry page, once at startup."""
         if self._runtime_config is None:
@@ -269,8 +308,19 @@ class SPAStaticFiles(StaticFiles):
         except Exception as e:
             logger.warning(f"Failed to read {entry_page}: {e}")
             return
-        self._processed_cache[APP_ENTRY_PAGE] = inject_runtime_config(content, self._runtime_config)
+        settings = dict(self._runtime_config)
+        if self._build_id is not None:
+            settings[BUILD_ID_SETTING] = self._build_id
+        self._processed_cache[APP_ENTRY_PAGE] = inject_runtime_config(content, settings)
         logger.info(f"Wrote Studio UI runtime config into {APP_ENTRY_PAGE}")
+
+    def _version_response(self) -> Response:
+        """The build being served, for open tabs to compare with the one they loaded."""
+        headers = {"Cache-Control": NO_STORE_CACHE_CONTROL}
+        if self._build_id is None:
+            return Response(status_code=404, headers=headers)
+        revision = (self._runtime_config or {}).get(VERSION_SHA_SETTING, "")
+        return JSONResponse({"build": self._build_id, "revision": revision}, headers=headers)
 
     def _with_csp(self, response: Response, rel_path: str | None = None) -> Response:
         """Attach the CSP header to an HTML response if CSP is configured.
@@ -316,6 +366,7 @@ class SPAStaticFiles(StaticFiles):
         """
         Override to implement SPA fallback routing and runtime config.
 
+        0. version.json answers with the build being served
         1. Try to serve the requested file directly
         2. If not found and path doesn't have an extension, try adding .html
         3. If still not found, serve index.html for client-side routing
@@ -323,6 +374,9 @@ class SPAStaticFiles(StaticFiles):
         """
         # Normalize path for cache lookup
         rel_path = path.lstrip("/")
+
+        if rel_path == VERSION_PAGE and scope["method"] in ("GET", "HEAD"):
+            return self._version_response()
 
         # Try the original path first
         try:

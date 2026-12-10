@@ -3,6 +3,7 @@
 
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
+import { useReloadOnChunkLoadError } from '@nemo/common/src/hooks/useReloadOnChunkLoadError';
 import { logger } from '@nemo/common/src/utils/logger';
 import { IconDocument } from '@nemo/icons/icons';
 import { Flex, PageHeader, Panel, Stack, Text } from '@nvidia/foundations-react-core';
@@ -135,5 +136,11 @@ export const ErrorPanel: FC<ErrorPanelProps> = ({ title, errorMessage, attribute
  */
 export const RouteErrorPanel: FC<Omit<ErrorPanelProps, 'error'>> = (props) => {
   const error = useRouteError();
+  // A page file that no longer exists means Studio was upgraded under this tab: reload rather
+  // than show an error the user could only fix by reloading.
+  const reloading = useReloadOnChunkLoadError(error);
+  if (reloading) {
+    return null;
+  }
   return <ErrorPanel {...props} error={error} />;
 };
