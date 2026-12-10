@@ -7,6 +7,7 @@ from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NemoClientError, NotFoundError
 from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.inference_gateway.client import AsyncInferenceGatewayClient
+from nemo_helix_plugin.inference_gateway.types import ProviderModelsQueryParams
 from nemo_helix_plugin.models.metadata import (
     MAX_DESCRIPTION_LENGTH,
     MAX_DISPLAY_NAME_LENGTH,
@@ -84,7 +85,7 @@ class ProviderModelsSource(NemoModelMetadataSource):
     async def _fetch_listing(self, provider: ModelProvider) -> dict[str, dict[str, Any]]:
         provider_ref = f"{provider.workspace}/{provider.name}"
         listing: dict[str, dict[str, Any]] = {}
-        query_params: dict[str, str | int | bool | None] | None = None
+        query_params: ProviderModelsQueryParams | None = None
         for _ in range(MAX_LISTING_PAGES):
             try:
                 body = await self._gateway_client.get_provider_models(

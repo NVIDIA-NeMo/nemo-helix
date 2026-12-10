@@ -22,7 +22,13 @@ from typing import Any
 
 from nemo_helix_plugin.client.endpoint import delete, get, patch, post, put
 from nemo_helix_plugin.client.types import BinaryContent
-from nemo_helix_plugin.inference_gateway.types import JsonBody, OpenAIModel, OpenAIModelList, ProviderReadyResponse
+from nemo_helix_plugin.inference_gateway.types import (
+    JsonBody,
+    OpenAIModel,
+    OpenAIModelList,
+    ProviderModelsQueryParams,
+    ProviderReadyResponse,
+)
 
 _BASE = "/apis/inference-gateway/v2/workspaces/{workspace}"
 
@@ -64,7 +70,7 @@ def stream_provider(*, workspace: str | None = None, name: str, trailing_uri: st
 @get(f"{_BASE}/provider/{{name}}/-/v1/models")
 @abstractmethod
 def get_provider_models_raw(
-    *, workspace: str | None = None, name: str, query_params: dict[str, str | int | bool | None] | None = None
+    *, workspace: str | None = None, name: str, query_params: ProviderModelsQueryParams | None = None
 ) -> BinaryContent: ...
 
 
