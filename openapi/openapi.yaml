@@ -6167,6 +6167,21 @@ paths:
           default: -created_at
           title: Sort
         description: Sort field; prefix with '-' for descending.
+      - name: include_evaluation_count
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Whether to compute each experiment's `evaluation_count`. Counting
+            reads every live evaluation in the returned experiments, so pass false
+            when only the experiments (or the pagination totals) are needed. When
+            false, `evaluation_count` is reported as 0.
+          default: true
+          title: Include Evaluation Count
+        description: Whether to compute each experiment's `evaluation_count`. Counting
+          reads every live evaluation in the returned experiments, so pass false when
+          only the experiments (or the pagination totals) are needed. When false,
+          `evaluation_count` is reported as 0.
       - name: page
         in: query
         required: false

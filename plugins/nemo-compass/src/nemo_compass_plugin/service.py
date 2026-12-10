@@ -78,13 +78,16 @@ async def _count_experiments_by_insight(
 
     Intake's ``insight_id`` filter matches one value, so this makes one request per insight, run
     concurrently (at most one list page, so at most 100). ``page_size=1`` because only
-    ``pagination.total_results`` is read. Any failure raises, so callers get all counts or none.
+    ``pagination.total_results`` is read, and ``include_evaluation_count=False`` because Intake would
+    otherwise read every evaluation in the returned experiment to fill in a count nobody uses here.
+    Any failure raises, so callers get all counts or none.
     """
     intake = AsyncIntakeClient.from_client(client)
 
     async def count(insight_id: str) -> tuple[str, int]:
         response = await intake.list_experiments(
-            workspace=workspace, query_params={"page_size": 1, "filter": {"insight_id": insight_id}}
+            workspace=workspace,
+            query_params={"page_size": 1, "include_evaluation_count": False, "filter": {"insight_id": insight_id}},
         )
         return insight_id, int(response.page().metadata["total_results"])
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, cast
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from nhx.intake.api.v2.experiments.dependencies import get_evaluation_rollup_repository
@@ -92,6 +93,28 @@ def test_filter_groups_by_insight_id(client: TestClient) -> None:
     assert listed.status_code == 200, listed.text
     names = {g["name"] for g in listed.json()["data"]}
     assert names == {"seeded-group"}
+
+
+def test_list_experiments_can_skip_the_evaluation_count(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Counting reads every live evaluation in the page's experiments, so callers that only need the
+    experiments or the pagination totals can opt out. The default is unchanged."""
+    from nhx.intake.api.v2.experiments import endpoints
+
+    group = client.post(EXPERIMENTS, json={"name": "count-opt-out"}).json()
+    client.post(EVALUATIONS, json=_evaluation_body(name="count-opt-out-eval", experiment_group_id=group["id"]))
+
+    default = client.get(EXPERIMENTS, params={"filter[name]": "count-opt-out"})
+    assert default.status_code == 200, default.text
+    assert default.json()["data"][0]["evaluation_count"] == 1
+
+    async def _must_not_count(*args: Any, **kwargs: Any) -> dict[str, int]:
+        raise AssertionError("evaluations were counted although include_evaluation_count=false")
+
+    monkeypatch.setattr(endpoints, "_count_live_evaluations_by_group", _must_not_count)
+    skipped = client.get(EXPERIMENTS, params={"filter[name]": "count-opt-out", "include_evaluation_count": "false"})
+    assert skipped.status_code == 200, skipped.text
+    assert skipped.json()["data"][0]["evaluation_count"] == 0
+    assert skipped.json()["pagination"]["total_results"] == default.json()["pagination"]["total_results"]
 
 
 def test_experiment_group_update_description(client: TestClient) -> None:

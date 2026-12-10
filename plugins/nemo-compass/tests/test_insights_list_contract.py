@@ -222,6 +222,8 @@ def test_list_insights_enriches_the_page_with_counts_and_last_seen_at() -> None:
         assert request.url.path == "/apis/intake/v2/workspaces/default/experiments"
         assert request.headers["Authorization"] == "Bearer caller"
         assert request.url.params["page_size"] == "1"
+        # Only the total is read, so Intake must not read every evaluation to fill in evaluation_count.
+        assert request.url.params["include_evaluation_count"] == "false"
         return _experiments_page({"insight-a": 3}.get(_insight_id_filter(request), 0))
 
     app = _app(entity_client, spans_service)
