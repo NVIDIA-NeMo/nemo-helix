@@ -65,9 +65,7 @@ def test_rewrite_none_passthrough() -> None:
 
 
 @pytest.mark.asyncio
-async def test_filter_by_agent_name_returns_only_matching_evaluations(
-    monkeypatch: pytest.MonkeyPatch, no_atif_ingest_prewarm: None
-) -> None:
+async def test_filter_by_agent_name_returns_only_matching_evaluations(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(IntakeService, "is_ready", AsyncMock(return_value=True))
     intake_config = IntakeConfig(
         clickhouse_config=ClickHouseConfig(url="http://127.0.0.1:1"),
