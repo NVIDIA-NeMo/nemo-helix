@@ -350,16 +350,11 @@ def clean_results_command(
         run_dir, output_dir = _dirs(sweep.run_key)
         saved_kinds = _recorded_job_kinds(run_dir)
         has_gym = any(item.kind == "gym" for item in sweep.steps) or "gym" in saved_kinds
-        has_standard = any(item.kind != "gym" for item in sweep.steps) or bool(saved_kinds - {"gym"})
-        only_gym = has_gym and not has_standard
         spaces = _cleanup_workspaces(sweep, run_dir)
         clusters: list[HelixCluster] = []
         for space in spaces:
-            cluster, _facts, base_url, _auth = (
-                _open_workspace(context, job_profile, space, sweep.run_key, False)
-                if only_gym
-                else _open_workspace(context, job_profile, space, sweep.run_key)
-            )
+            # Cleanup submits no workload, so the task image and its stock-image check do not apply.
+            cluster, _facts, base_url, _auth = _open_workspace(context, job_profile, space, sweep.run_key, False)
             _verify_bundle_context(run_dir, base_url)
             if cluster.verify_run_fileset():
                 prefix = run_job_prefix(sweep.run_key)
@@ -439,7 +434,6 @@ def clean_jobs_command(
         saved_kinds = _recorded_job_kinds(run_dir)
         has_gym = any(item.kind == "gym" for item in sweep.steps) or "gym" in saved_kinds
         has_standard = any(item.kind != "gym" for item in sweep.steps) or bool(saved_kinds - {"gym"})
-        only_gym = has_gym and not has_standard
         counts = [item.workspaces for item in sweep.steps]
         if workspaces is not None:
             counts.append(_workspace_count(workspaces))
@@ -449,11 +443,8 @@ def clean_jobs_command(
         )
         cleanup_concurrency = max((s.cleanup_concurrency or 16 for s in sweep.steps if s.kind == "gym"), default=16)
         for space in spaces:
-            cluster, facts, base_url, _auth = (
-                _open_workspace(context, job_profile, space, sweep.run_key, False)
-                if only_gym
-                else _open_workspace(context, job_profile, space, sweep.run_key)
-            )
+            # Cleanup submits no workload, so the task image and its stock-image check do not apply.
+            cluster, facts, base_url, _auth = _open_workspace(context, job_profile, space, sweep.run_key, False)
             _verify_bundle_context(run_dir, base_url)
             _announce(facts, _auth, spaces=[space])
             budget = float(facts.ttl_seconds_before_active + facts.ttl_seconds_active)
