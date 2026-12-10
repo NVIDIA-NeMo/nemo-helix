@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+**
+!packages/filesets/pyproject.toml
+!packages/filesets/src/**
+!packages/nemo_helix_plugin/pyproject.toml
+!packages/nemo_helix_plugin/src/**
+!plugins/phoenix-traces/backend/pyproject.toml
+!plugins/phoenix-traces/backend/uv.lock
+!plugins/phoenix-traces/backend/src/**
+!plugins/phoenix-traces/dist/index.js
+!plugins/phoenix-traces/dist/plugin.manifest.json
+**/__pycache__
+**/*.pyc

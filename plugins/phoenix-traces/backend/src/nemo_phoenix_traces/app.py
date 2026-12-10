@@ -22,6 +22,7 @@ from fastapi.responses import JSONResponse
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NemoClientError, NemoHTTPError, NemoTransportError
 from nemo_helix_plugin.client.tls import client_verify_from_env
+from nemo_helix_plugin.community_plugins.callback_identity import PLUGIN_CALLBACK_URL_ENV
 from nemo_helix_plugin.community_plugins.registry import (
     BundleSpec,
     EndpointMapping,
@@ -69,6 +70,27 @@ class Settings(BaseSettings):
             raise ValueError("Adapter and Intake credentials must be distinct")
         WorkspaceSecretCredential(secret_name=self.secret_name)
         return self
+
+
+def callback_origin(settings: Settings) -> str:
+    """In managed callback mode use only the platform-injected loopback auth-proxy."""
+    proxy = os.environ.get(PLUGIN_CALLBACK_URL_ENV)
+    if proxy is None:
+        return settings.intake_url.rstrip("/")
+    if not gateway_configured():
+        raise ValueError("Managed callbacks require gateway JWT verification")
+    validate_remote_url(proxy)
+    parsed = urlsplit(proxy)
+    if (
+        parsed.scheme != "http"
+        or parsed.hostname not in {"127.0.0.1", "::1"}
+        or parsed.path not in {"", "/"}
+        or not parsed.port
+    ):
+        raise ValueError("Managed callback URL must be a loopback auth-proxy origin")
+    if settings.intake_token is not None or "intake_url" in settings.model_fields_set:
+        raise ValueError("Do not configure an Intake credential or origin alongside the managed callback proxy")
+    return proxy.rstrip("/")
 
 
 class Cursor(BaseModel):
@@ -142,6 +164,7 @@ def plugin_manifest(settings: Settings) -> dict:
 
 def create_app(settings: Settings | None = None, *, intake_client: AsyncIntakeClient | None = None) -> FastAPI:
     settings = settings or Settings()
+    intake_origin = callback_origin(settings)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
@@ -158,7 +181,7 @@ def create_app(settings: Settings | None = None, *, intake_client: AsyncIntakeCl
             timeout=30, follow_redirects=False, trust_env=False, verify=client_verify_from_env()
         ) as transport:
             async with AsyncNemoClient(
-                base_url=settings.intake_url.rstrip("/"), default_headers=headers, http_client=transport
+                base_url=intake_origin, default_headers=headers, http_client=transport
             ) as client:
                 app.state.intake = AsyncIntakeClient.from_client(client)
                 yield
@@ -199,6 +222,10 @@ def create_app(settings: Settings | None = None, *, intake_client: AsyncIntakeCl
         if not path.is_file():
             raise HTTPException(404, "Build the plugin web bundle first")
         return Response(path.read_bytes(), media_type="text/javascript", headers={"Cache-Control": "no-store"})
+
+    @app.get("/health")
+    async def health() -> dict[str, str]:
+        return {"status": "ok"}
 
     access = [Depends(verifier if verifier is not None else require_adapter_key), Depends(require_workspace)]
 
