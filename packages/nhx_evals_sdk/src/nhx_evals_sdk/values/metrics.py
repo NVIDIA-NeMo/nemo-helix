@@ -348,11 +348,17 @@ DECISION_JUDGE_ESCALATED_OUTPUT = "escalated"
 """Output name reserved for the per-row escalation flag, so no question may take it."""
 
 
-def _is_finite_number(value: float | int) -> bool:
+MAX_DECISION_SCORE_MAGNITUDE = 1e100
+"""Largest absolute score a decision question may produce. Aggregation squares scores, so a larger
+one would overflow there even though the row itself scored."""
+
+
+def _is_usable_score(value: float | int) -> bool:
+    """Whether a configured score value is finite and small enough to aggregate."""
     try:
-        return math.isfinite(value)
+        return math.isfinite(value) and abs(value) <= MAX_DECISION_SCORE_MAGNITUDE
     except OverflowError:
-        # An integer too large for a float is not a usable score bound either.
+        # An integer too large for a float is not a usable score either.
         return False
 
 
@@ -399,8 +405,11 @@ class DecisionChoiceQuestion(_DecisionQuestionBase):
     def finite_values(self) -> Self:
         """Require finite option values, since the chosen one becomes the score."""
         for rubric in self.criteria:
-            if not _is_finite_number(rubric.value):
-                raise ValueError(f"the value of choice '{rubric.label}' must be finite for question {self.name}")
+            if not _is_usable_score(rubric.value):
+                raise ValueError(
+                    f"the value of choice '{rubric.label}' must be finite and within "
+                    f"±{MAX_DECISION_SCORE_MAGNITUDE:g} for question {self.name}"
+                )
         return self
 
 
@@ -434,8 +443,11 @@ class DecisionScoreQuestion(_DecisionQuestionBase):
         if (self.minimum is None) != (self.maximum is None):
             raise ValueError(f"minimum and maximum must be set together for question {self.name}")
         for bound in (self.minimum, self.maximum):
-            if bound is not None and not _is_finite_number(bound):
-                raise ValueError(f"minimum and maximum must be finite for question {self.name}")
+            if bound is not None and not _is_usable_score(bound):
+                raise ValueError(
+                    f"minimum and maximum must be finite and within ±{MAX_DECISION_SCORE_MAGNITUDE:g} "
+                    f"for question {self.name}"
+                )
         if self.minimum is not None and self.maximum is not None and self.minimum >= self.maximum:
             raise ValueError(f"minimum must be less than maximum: {self.minimum} < {self.maximum}")
         return self

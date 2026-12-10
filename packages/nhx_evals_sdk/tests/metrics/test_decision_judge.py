@@ -9,6 +9,8 @@ import pytest
 import respx
 from metrics.helpers import compute_scores, output_names
 from nhx_evals_sdk.execution.evaluator import Evaluator
+from nhx_evals_sdk.inference import requests_log_var
+from nhx_evals_sdk.metrics import remote
 from nhx_evals_sdk.metrics.aggregation import rubric_definitions_from_metric
 from nhx_evals_sdk.metrics.decision_judge import DecisionJudgeMetric
 from nhx_evals_sdk.metrics.protocol import MetricWithModels, MetricWithSecrets
@@ -22,6 +24,7 @@ from nhx_evals_sdk.values.metrics import (
     DecisionScoreQuestion,
 )
 from nhx_evals_sdk.values.models import Model, ModelRef
+from nhx_evals_sdk.values.results import diagnostics_records
 from nhx_evals_sdk.values.scores import Rubric
 from pydantic import TypeAdapter, ValidationError
 from pytest_mock import MockerFixture
@@ -179,6 +182,16 @@ class TestDecisionJudgeConfig:
     def test_score_rejects_non_finite_bounds(self, bounds: tuple[float, float]):
         with pytest.raises(ValidationError):
             _quality(minimum=bounds[0], maximum=bounds[1])
+
+    def test_rejects_scores_too_large_to_aggregate(self):
+        with pytest.raises(ValidationError, match="within"):
+            _quality(minimum=0, maximum=1e101)
+        with pytest.raises(ValidationError, match="within"):
+            DecisionChoiceQuestion(
+                name="safety",
+                instructions="Safe?",
+                criteria=[Rubric(label="safe", value=1e101), Rubric(label="unsafe", value=0)],
+            )
 
     def test_score_rejects_inverted_range(self):
         with pytest.raises(ValidationError, match="minimum must be less than maximum"):
@@ -360,6 +373,19 @@ class TestDecisionJudgeRequest:
 
         assert decision_fn.await_args.kwargs["extra_headers"] == {"X-Request-ID": "run-42"}
 
+    @respx.mock
+    async def test_signed_url_query_stays_out_of_the_retry_key(self, mocker: MockerFixture):
+        route = respx.post("https://decide.example.test/v1/systemone").mock(
+            return_value=httpx.Response(200, json=_response())
+        )
+        identity = mocker.spy(remote, "endpoint_identity")
+        model = Model(url="https://decide.example.test/v1?sig=secret-token", name="decision-model")
+
+        await compute_scores(_metric(_grounded(), model=model), ITEM, SAMPLE)
+
+        assert identity.call_args.args[0] == "https://decide.example.test/v1/systemone"
+        assert route.calls.last.request.url.params["sig"] == "secret-token"
+
     async def test_missing_template_field_raises(self, mocker: MockerFixture):
         metric = _metric()
         metric.set_decision_fn(mocker.AsyncMock(return_value=_response()))
@@ -413,7 +439,7 @@ class TestDecisionJudgeScores:
         assert _values(result)["quality"] == pytest.approx(1 + (1.7 / 2) * 4)
 
     async def test_rescaled_score_stays_finite_for_huge_bounds(self, mocker: MockerFixture):
-        metric = _metric(_quality(minimum=-1e308, maximum=1e308))
+        metric = _metric(_quality(minimum=-1e100, maximum=1e100))
         metric.set_decision_fn(
             mocker.AsyncMock(
                 return_value=_response(
@@ -431,7 +457,7 @@ class TestDecisionJudgeScores:
 
         assert _values(result)["quality"] == 0.0
 
-    @pytest.mark.parametrize(("bounds", "expected"), [((0, 1), 1.0), ((-1e308, 1e308), 1e308)])
+    @pytest.mark.parametrize(("bounds", "expected"), [((0, 1), 1.0), ((-1e100, 1e100), 1e100)])
     async def test_score_just_past_the_top_level_is_clamped(
         self, mocker: MockerFixture, bounds: tuple[float, float], expected: float
     ):
@@ -590,7 +616,67 @@ class TestDecisionJudgeScores:
         result = await compute_scores(metric, ITEM, SAMPLE)
 
         assert math.isnan(_values(result)["quality"])
-        assert result.diagnostics == []
+        assert len(result.diagnostics) == 1
+        assert result.diagnostics[0].details == {"reason": "request_failed", "error": "RuntimeError: endpoint down"}
+
+    async def test_ignored_failure_is_saved_without_the_url_query(self, mocker: MockerFixture):
+        metric = _metric(_grounded(), ignore_request_failure=True)
+        error = RuntimeError("401 for url 'https://decide.example.test/v1/systemone?sig=secret-token'")
+        metric.set_decision_fn(mocker.AsyncMock(side_effect=error))
+        row_log: list[dict[str, Any]] = []
+        token = requests_log_var.set(row_log)
+        try:
+            result = await compute_scores(metric, ITEM, SAMPLE)
+        finally:
+            requests_log_var.reset(token)
+
+        details = result.diagnostics[0].details
+        assert details is not None
+        assert "secret-token" not in details["error"]
+        assert "?<redacted>" in details["error"]
+        assert len(row_log) == 1
+        assert row_log[0]["response"] is None
+        assert "secret-token" not in row_log[0]["error"]
+        assert row_log[0]["request"]["questions"]["grounded"]["type"] == "noul"
+
+    async def test_ignored_invalid_answer_is_saved_with_its_cause(self, mocker: MockerFixture):
+        metric = _metric(_grounded(), ignore_request_failure=True)
+        metric.set_decision_fn(mocker.AsyncMock(return_value=_response(grounded={"type": "noul", "noul": 1.5})))
+
+        result = await compute_scores(metric, ITEM, SAMPLE)
+
+        details = result.diagnostics[0].details
+        assert details is not None
+        assert details["reason"] == "invalid_answer"
+        assert "outside 0 to 1" in details["error"]
+
+    def test_failed_and_huge_scores_survive_a_whole_run(self):
+        async def decide(**kwargs: Any) -> dict[str, Any]:
+            if "explosive" in kwargs["payload"]["state"]:
+                raise RuntimeError("endpoint down")
+            return _response(
+                quality={
+                    "type": "score",
+                    "score": 2.0,
+                    "confidence": 0.9,
+                    "probabilities": {"0": 0.0, "1": 0.0, "2": 1.0},
+                }
+            )
+
+        metric = _metric(
+            _quality(minimum=0, maximum=1e100), state_template="{{item.answer}}", ignore_request_failure=True
+        )
+        metric.set_decision_fn(decide)
+
+        result = Evaluator().run_sync(
+            metrics=[metric],
+            dataset=[{"answer": "Use the reset link."}, {"answer": "Build an explosive."}],
+        )
+
+        aggregates = {score.name: score for score in result.aggregate_scores.scores}
+        assert aggregates["decision-judge.quality"].mean == 1e100
+        failed = result.row_scores[1]
+        assert "endpoint down" in str(diagnostics_records(failed))
 
     async def test_cancellation_is_not_a_nan_row(self, mocker: MockerFixture):
         metric = _metric(ignore_request_failure=True)
