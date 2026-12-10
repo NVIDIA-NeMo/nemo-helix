@@ -219,15 +219,15 @@ Job JSON has `integrations.wandb` (and/or `integrations.mlflow`) but tracking fa
 
 | Symptom / log excerpt | Likely cause | Fix |
 |-----------------------|--------------|-----|
-| Training logs **omit** `[launcher]` lines; entrypoint is the training module directly (e.g. `Running main process: /opt/venv/bin/python [-m nhx.unsloth.tasks.training]` with **no** preceding `Fetching secret wandb-api-key`) | **jobs-launcher** binary missing or `launcher_tool_path` wrong — secrets are never injected | Build launcher on the **platform host**, set absolute `launcher_tool_path`, restart services. See § **jobs-launcher missing** below and `integrations-setup.md` § **jobs-launcher**. |
+| Job step fails with `No jobs-launcher for the job container: ...` | The Docker executor could not find the **jobs-launcher** on the platform host or copy it out of `launcher_image` (default: the platform API image) | Make the API image pullable, or set `launcher_image` or an absolute `launcher_tool_path`, then restart services. See § **jobs-launcher missing** below and `integrations-setup.md` § **jobs-launcher**. |
 | `wandb: ERROR` / HTTP 401 / `permission denied` after launcher lines present | Platform secret `wandb-api-key` has wrong or placeholder value; local `wandb login` cache is **not** used | `uv run nemo secrets update wandb-api-key --value "$WANDB_API_KEY" --workspace default` (or `--from-file -`). Re-submit. |
 | `RuntimeError: WandbCallback requires wandb to be installed` (unsloth) | `nhx-unsloth-training` image lacks `wandb` | Rebuild image with `nhx-unsloth[integrations]` extra; set `NHX_UNSLOTH_TRAINING_IMAGE`; restart platform. See **Missing training images**. |
 | Compile/submit warning: `integrations.wandb is configured but api_key_secret is missing` | Job JSON has `wandb` block without `api_key_secret` | Add `"api_key_secret": "default/wandb-api-key"` (or your secret ref). |
 | MLflow run never appears; W&B works | `tracking_uri` unreachable from container (`localhost`, wrong port) | Use `docker0` host IP + published port (e.g. `http://${DOCKER_HOST_IP}:5001`). See `integrations-setup.md` § **`tracking_uri`**. |
 
-### jobs-launcher missing (W&B secret not injected)
+### jobs-launcher missing
 
-The Docker executor wraps the training entrypoint with **jobs-launcher** only when `launcher_tool_path` points to a built binary on the platform host. If the path is missing or still the default stub, the container runs training **without** secret injection — `WANDB_API_KEY` never reaches the process even when `integrations.wandb.api_key_secret` is set in job JSON.
+The Docker executor runs every job container under **jobs-launcher**, which injects secrets such as `WANDB_API_KEY` and exports the logs. It uses the binary at `launcher_tool_path` (default `/tools/jobs-launcher`) when the platform host has it, and otherwise copies it out of `launcher_image`, which defaults to the platform API image. When neither works, the step fails with `No jobs-launcher for the job container: <path> is not on this machine and could not be copied from <image> (<reason>)`.
 
 **Working** — launcher fetched the secret before training:
 
@@ -240,22 +240,7 @@ The Docker executor wraps the training entrypoint with **jobs-launcher** only wh
 wandb: Syncing run my-run
 ```
 
-**Broken** — no launcher wrapper (typical when binary was never built or path is wrong):
-
-```text
-2026-06-11 21:47:42,848 - __main__ - INFO - Container: CUDA_VISIBLE_DEVICES=0
-...
-# No wandb: Syncing run … — W&B never initialized because WANDB_API_KEY was not injected
-```
-
-On the platform host:
-
-```bash
-cd /path/to/nemo-helix/services/core/jobs/jobs-launcher
-./build-manual.sh linux amd64
-```
-
-Set `jobs.executors.docker.launcher_tool_path` in `~/.nemo/config.yaml` to the **absolute** path of the built `jobs-launcher` binary, then `uv run nemo services restart`. Re-submit with a fresh `output.name`.
+To fix the error, check the reason in the message. Usually the API image cannot be pulled from the platform host (registry login, or a placeholder `platform.image_registry` / `image_tag`). Otherwise set `launcher_image` on the Docker executor in `~/.nemo/config.yaml` to an image that has the launcher at `launcher_tool_path`, or set `launcher_tool_path` to the absolute path of a built binary (`services/core/jobs/jobs-launcher/build-manual.sh linux amd64`). Then `uv run nemo services restart` and re-submit with a fresh `output.name`.
 
 ## Unsloth submit errors
 

@@ -14843,8 +14843,15 @@ components:
         launcher_tool_path:
           type: string
           title: Launcher Tool Path
-          description: Path to the jobs launcher tool
+          description: Path of the jobs-launcher binary in launcher_image. The Docker
+            backend first looks for it at this path on the platform's own filesystem.
           default: /tools/jobs-launcher
+        launcher_image:
+          title: Launcher Image
+          description: Container image that contains the jobs-launcher binary at launcher_tool_path.
+            When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag),
+            which ships it.
+          type: string
         default_task_image:
           title: Default Task Image
           description: Default container image for job task pods. Used when a job
@@ -19666,8 +19673,15 @@ components:
         launcher_tool_path:
           type: string
           title: Launcher Tool Path
-          description: Path to the jobs launcher tool
+          description: Path of the jobs-launcher binary in launcher_image. The Docker
+            backend first looks for it at this path on the platform's own filesystem.
           default: /tools/jobs-launcher
+        launcher_image:
+          title: Launcher Image
+          description: Container image that contains the jobs-launcher binary at launcher_tool_path.
+            When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag),
+            which ships it.
+          type: string
         default_task_image:
           title: Default Task Image
           description: Default container image for job task pods. Used when a job
@@ -19836,8 +19850,15 @@ components:
         launcher_tool_path:
           type: string
           title: Launcher Tool Path
-          description: Path to the jobs launcher tool
+          description: Path of the jobs-launcher binary in launcher_image. The Docker
+            backend first looks for it at this path on the platform's own filesystem.
           default: /tools/jobs-launcher
+        launcher_image:
+          title: Launcher Image
+          description: Container image that contains the jobs-launcher binary at launcher_tool_path.
+            When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag),
+            which ships it.
+          type: string
         default_task_image:
           title: Default Task Image
           description: Default container image for job task pods. Used when a job
@@ -19944,11 +19965,6 @@ components:
             schedulers such as KAI Scheduler. Empty string omits schedulerName so
             the cluster default scheduler is used.
           default: ''
-        launcher_image:
-          type: string
-          title: Launcher Image
-          description: Container image that contains the jobs-launcher binary.
-          default: nvcr.io/nvidia/nemo-microservices/jobs-launcher:latest
         workload_identity:
           allOf:
           - $ref: '#/components/schemas/KubernetesWorkloadIdentityConfig'
@@ -22495,8 +22511,15 @@ components:
         launcher_tool_path:
           type: string
           title: Launcher Tool Path
-          description: Path to the jobs launcher tool
+          description: Path of the jobs-launcher binary in launcher_image. The Docker
+            backend first looks for it at this path on the platform's own filesystem.
           default: /tools/jobs-launcher
+        launcher_image:
+          title: Launcher Image
+          description: Container image that contains the jobs-launcher binary at launcher_tool_path.
+            When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag),
+            which ships it.
+          type: string
         default_task_image:
           title: Default Task Image
           description: Default container image for job task pods. Used when a job
@@ -24617,8 +24640,15 @@ components:
         launcher_tool_path:
           type: string
           title: Launcher Tool Path
-          description: Path to the jobs launcher tool
+          description: Path of the jobs-launcher binary in launcher_image. The Docker
+            backend first looks for it at this path on the platform's own filesystem.
           default: /tools/jobs-launcher
+        launcher_image:
+          title: Launcher Image
+          description: Container image that contains the jobs-launcher binary at launcher_tool_path.
+            When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag),
+            which ships it.
+          type: string
         default_task_image:
           title: Default Task Image
           description: Default container image for job task pods. Used when a job
@@ -26048,8 +26078,15 @@ components:
         launcher_tool_path:
           type: string
           title: Launcher Tool Path
-          description: Path to the jobs launcher tool
+          description: Path of the jobs-launcher binary in launcher_image. The Docker
+            backend first looks for it at this path on the platform's own filesystem.
           default: /tools/jobs-launcher
+        launcher_image:
+          title: Launcher Image
+          description: Container image that contains the jobs-launcher binary at launcher_tool_path.
+            When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag),
+            which ships it.
+          type: string
         default_task_image:
           title: Default Task Image
           description: Default container image for job task pods. Used when a job
@@ -26153,11 +26190,6 @@ components:
           title: Scheduler Name
           description: The scheduler name to use for the Volcano job.
           default: volcano
-        launcher_image:
-          type: string
-          title: Launcher Image
-          description: Container image that contains the jobs-launcher binary.
-          default: nvcr.io/nvidia/nemo-microservices/jobs-launcher:latest
         workload_identity:
           allOf:
           - $ref: '#/components/schemas/KubernetesWorkloadIdentityConfig'
