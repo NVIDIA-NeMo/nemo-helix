@@ -61,12 +61,24 @@ class ChatCompletionResponse(BaseModel):
     usage: dict[str, Any] | None = None
 
 
+class ChatCompletionProgress(BaseModel):
+    id: str
+    name: str
+    status: Literal["running", "succeeded", "failed"]
+    agent: str | None = None
+    agent_id: str | None = None
+    arguments: str | None = None
+    result: str | None = None
+    duration_ms: int | None = None
+
+
 class ChatCompletionStreamDelta(BaseModel):
     """OpenAI-compatible streaming response delta."""
 
     role: Literal["assistant"] | None = None
     content: str | None = None
     reasoning_content: str | None = None
+    nemo_progress: ChatCompletionProgress | None = None
 
 
 class ChatCompletionStreamChoice(BaseModel):

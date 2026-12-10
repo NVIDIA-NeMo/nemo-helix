@@ -379,6 +379,26 @@ def _scope_start(uuid: str, category: str, parent_uuid: str | None) -> dict[str,
     }
 
 
+def _tool_scope(
+    phase: str, uuid: str, name: str, parent_uuid: str, second: int, data: object, metadata: object = None
+) -> dict[str, object]:
+    return {
+        "kind": "scope",
+        "scope_category": phase,
+        "category": "tool",
+        "name": name,
+        "uuid": uuid,
+        "parent_uuid": parent_uuid,
+        "timestamp": f"2026-12-10T20:12:{second:02d}.500000+00:00",
+        "data": data,
+        "metadata": metadata,
+    }
+
+
+def _tool_result(content: str, *, is_error: bool = False) -> dict[str, object]:
+    return {"schema": "nemo.relay.tool_result@1", "content": content, "is_error": is_error, "result": {}}
+
+
 # Shape captured from Relay's LangChain middleware for an AIMessage with reasoning and a tool call.
 _LANGCHAIN_TOOL_TURN = _llm_end(
     {
@@ -518,7 +538,11 @@ async def test_iter_fabric_assistant_deltas_skips_subagent_llm_steps() -> None:
         result=FabricRuntimeResult(status="succeeded", response="Final answer."),
     )
 
-    deltas = [delta.model_dump(exclude_none=True) async for delta in iter_fabric_assistant_deltas(stream)]
+    deltas = [
+        delta.model_dump(exclude_none=True)
+        async for delta in iter_fabric_assistant_deltas(stream)
+        if delta.nemo_progress is None
+    ]
 
     assert deltas == [{"content": "Final answer."}]
 
@@ -649,3 +673,138 @@ async def test_iter_fabric_assistant_deltas_fallback_skips_output_reasoning_alre
 )
 def test_extract_output_reasoning(output: object, expected: str | None) -> None:
     assert extract_output_reasoning(output) == expected
+
+
+_DELEGATING_RUN = [
+    _scope_start("request", "agent", None),
+    {**_scope_start("orchestrator", "agent", "request"), "name": "DeepAgent"},
+    _llm_end({}, annotated_response={"message": "Delegating.", "tool_calls": [{}]}, parent_uuid="orchestrator"),
+    _tool_scope("start", "t1", "task", "orchestrator", 0, {"description": "find x", "subagent_type": "researcher"}),
+    {**_scope_start("sub", "agent", "orchestrator"), "name": "researcher"},
+    _tool_scope("start", "t2", "lookup", "sub", 1, {"q": "x"}),
+    _tool_scope("end", "t2", "lookup", "sub", 2, _tool_result("result for x")),
+    _tool_scope("start", "t3", "boom", "sub", 3, {"q": "x"}),
+    _tool_scope("end", "t3", "boom", "sub", 3, _tool_result("kaboom", is_error=True), {"otel.status_code": "ERROR"}),
+    _tool_scope("start", "t4", "raise", "sub", 4, {}),
+    _tool_scope(
+        "end",
+        "t4",
+        "raise",
+        "sub",
+        5,
+        None,
+        {"otel.status_code": "ERROR", "otel.status_description": "internal error: ToolException: kaboom"},
+    ),
+    _tool_scope("end", "t1", "task", "orchestrator", 42, _tool_result("Research report.")),
+    _llm_end({}, annotated_response={"message": "Final answer."}, parent_uuid="orchestrator"),
+]
+
+
+@pytest.mark.asyncio
+async def test_iter_fabric_assistant_deltas_streams_tool_progress_by_agent() -> None:
+    stream = _FakeFabricRuntimeStream(
+        _DELEGATING_RUN, result=FabricRuntimeResult(status="succeeded", response="Final answer.")
+    )
+
+    deltas = [delta.model_dump(exclude_none=True) async for delta in iter_fabric_assistant_deltas(stream)]
+
+    sub = {"agent": "researcher", "agent_id": "sub"}
+    assert deltas == [
+        {"reasoning_content": "Delegating."},
+        {
+            "nemo_progress": {
+                "id": "t1",
+                "name": "task",
+                "status": "running",
+                "arguments": '{"description": "find x", "subagent_type": "researcher"}',
+            }
+        },
+        {"nemo_progress": {"id": "t2", "name": "lookup", "status": "running", "arguments": '{"q": "x"}', **sub}},
+        {
+            "nemo_progress": {
+                "id": "t2",
+                "name": "lookup",
+                "status": "succeeded",
+                "result": "result for x",
+                "duration_ms": 1000,
+                **sub,
+            }
+        },
+        {"nemo_progress": {"id": "t3", "name": "boom", "status": "running", "arguments": '{"q": "x"}', **sub}},
+        {
+            "nemo_progress": {
+                "id": "t3",
+                "name": "boom",
+                "status": "failed",
+                "result": "kaboom",
+                "duration_ms": 0,
+                **sub,
+            }
+        },
+        {"nemo_progress": {"id": "t4", "name": "raise", "status": "running", "arguments": "{}", **sub}},
+        {
+            "nemo_progress": {
+                "id": "t4",
+                "name": "raise",
+                "status": "failed",
+                "result": "internal error: ToolException: kaboom",
+                "duration_ms": 1000,
+                **sub,
+            }
+        },
+        {
+            "nemo_progress": {
+                "id": "t1",
+                "name": "task",
+                "status": "succeeded",
+                "result": "Research report.",
+                "duration_ms": 42000,
+            }
+        },
+        {"content": "Final answer."},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_iter_fabric_assistant_deltas_truncates_tool_progress_text() -> None:
+    stream = _FakeFabricRuntimeStream(
+        [
+            _tool_scope("start", "t1", "read", "agent", 0, "a" * 2500),
+            _tool_scope("end", "t1", "read", "agent", 1, {"rows": ["b" * 2500]}),
+        ]
+    )
+
+    progress = [delta.nemo_progress async for delta in iter_fabric_assistant_deltas(stream) if delta.nemo_progress]
+
+    assert [(item.arguments, item.result) for item in progress] == [
+        ("a" * 2000 + "…", None),
+        (None, ('{"rows": ["' + "b" * 2500)[:2000] + "…"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_iter_fabric_chat_completion_sse_frames_tool_progress() -> None:
+    stream = _FakeFabricRuntimeStream(
+        [_tool_scope("start", "t1", "search", "agent", 0, {"q": "x"})],
+        result=FabricRuntimeResult(status="succeeded", response="done"),
+    )
+
+    events = [
+        _event_payload(event)
+        async for event in iter_fabric_chat_completion_sse(stream, completion_id="id", model="model")
+        if event != "data: [DONE]\n\n"
+    ]
+
+    assert [event["choices"] for event in events] == [
+        [{"index": 0, "delta": {"role": "assistant"}}],
+        [
+            {
+                "index": 0,
+                "delta": {
+                    "nemo_progress": {"id": "t1", "name": "search", "status": "running", "arguments": '{"q": "x"}'}
+                },
+            }
+        ],
+        [{"index": 0, "delta": {"content": "done"}}],
+        [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+    ]

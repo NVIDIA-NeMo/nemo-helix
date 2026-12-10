@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterable, AsyncIterator, Mapping
+from datetime import datetime
 from typing import Any
 
 from nemo_agents_plugin.fabric.runtime import (
@@ -21,6 +22,7 @@ from nemo_agents_plugin.fabric.runtime import (
     fabric_streaming_options,
 )
 from nemo_agents_plugin.fabric.serving_models import (
+    ChatCompletionProgress,
     ChatCompletionStreamChoice,
     ChatCompletionStreamDelta,
     ChatCompletionStreamError,
@@ -42,6 +44,8 @@ _ATOF_EVENT_KINDS = frozenset({"scope", "mark"})
 _REASONING_PART_TYPES = frozenset({"reasoning", "thinking"})
 _REASONING_FIELDS = ("reasoning_content", "reasoning")
 _ASSISTANT_MESSAGE_KEYS = ("__nemo_relay_integrations_langchain_model_response", "message", "data", "payload")
+_TOOL_RESULT_SCHEMA = "nemo.relay.tool_result@1"
+_PROGRESS_TEXT_LIMIT = 2000
 _TEXT_EVENT_TYPES = frozenset(
     {
         "agentMessage",
@@ -206,8 +210,12 @@ async def iter_fabric_assistant_deltas(stream: FabricRuntimeStream) -> AsyncIter
     emitted_text = False
     emitted_reasoning = False
     agents = _PrimaryAgentScopes()
+    tools = _ToolProgress(agents)
     async for record in stream.records():
         agents.observe(record)
+        if (progress := tools.observe(record)) is not None:
+            yield ChatCompletionStreamDelta(nemo_progress=progress)
+            continue
         is_llm_step = _is_atof_record(record) and _is_llm_output_scope(record)
         if is_llm_step and not agents.is_primary(record):
             continue
@@ -234,13 +242,13 @@ class _PrimaryAgentScopes:
     """Treat the first agent-scoped LLM step's agent as primary; subagents only run after it delegates."""
 
     def __init__(self) -> None:
-        self._scopes: dict[str, tuple[Any, Any]] = {}
+        self._scopes: dict[str, tuple[Any, Any, Any]] = {}
         self._primary_agent: str | None = None
 
     def observe(self, record: Mapping[str, Any]) -> None:
         uuid = record.get("uuid")
         if record.get("kind") == "scope" and record.get("scope_category") == "start" and isinstance(uuid, str):
-            self._scopes[uuid] = (record.get("category"), record.get("parent_uuid"))
+            self._scopes[uuid] = (record.get("category"), record.get("parent_uuid"), record.get("name"))
 
     def is_primary(self, record: Mapping[str, Any]) -> bool:
         agent = self._nearest_agent(record.get("parent_uuid"))
@@ -250,14 +258,80 @@ class _PrimaryAgentScopes:
             self._primary_agent = agent
         return agent == self._primary_agent
 
+    def subagent(self, record: Mapping[str, Any]) -> tuple[str, str] | None:
+        agent = self._nearest_agent(record.get("parent_uuid"))
+        if agent is None or self._primary_agent in (None, agent):
+            return None
+        name = self._scopes[agent][2]
+        return agent, name if isinstance(name, str) else "subagent"
+
     def _nearest_agent(self, uuid: Any) -> str | None:
         visited: set[str] = set()
         while isinstance(uuid, str) and uuid in self._scopes and uuid not in visited:
             visited.add(uuid)
-            category, parent_uuid = self._scopes[uuid]
+            category, parent_uuid, _ = self._scopes[uuid]
             if category == "agent":
                 return uuid
             uuid = parent_uuid
+        return None
+
+
+class _ToolProgress:
+    def __init__(self, agents: _PrimaryAgentScopes) -> None:
+        self._agents = agents
+        self._started: dict[str, datetime | None] = {}
+
+    def observe(self, record: Mapping[str, Any]) -> ChatCompletionProgress | None:
+        uuid, name, phase = record.get("uuid"), record.get("name"), record.get("scope_category")
+        if record.get("kind") != "scope" or record.get("category") != "tool":
+            return None
+        if not isinstance(uuid, str) or not isinstance(name, str) or phase not in ("start", "end"):
+            return None
+        agent_id, agent = self._agents.subagent(record) or (None, None)
+        progress = ChatCompletionProgress(id=uuid, name=name, status="running", agent=agent, agent_id=agent_id)
+        timestamp = _parse_timestamp(record.get("timestamp"))
+        if phase == "start":
+            self._started[uuid] = timestamp
+            return progress.model_copy(update={"arguments": _truncate(_json_text(record.get("data")))})
+        started = self._started.pop(uuid, None)
+        failed, result = _tool_outcome(record)
+        return progress.model_copy(
+            update={
+                "status": "failed" if failed else "succeeded",
+                "result": _truncate(result),
+                "duration_ms": round((timestamp - started).total_seconds() * 1000) if timestamp and started else None,
+            }
+        )
+
+
+def _tool_outcome(record: Mapping[str, Any]) -> tuple[bool, str | None]:
+    metadata = record.get("metadata")
+    if not isinstance(metadata, Mapping):
+        metadata = {}
+    failed = metadata.get("otel.status_code") == "ERROR"
+    data = record.get("data")
+    if isinstance(data, Mapping) and data.get("schema") == _TOOL_RESULT_SCHEMA:
+        return failed or data.get("is_error") is True, _text_from_content(data.get("content"))
+    if failed:
+        description = metadata.get("otel.status_description")
+        return True, description if isinstance(description, str) else None
+    return False, _json_text(data)
+
+
+def _json_text(value: Any) -> str | None:
+    if value is None or isinstance(value, str):
+        return value or None
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _truncate(text: str | None) -> str | None:
+    return f"{text[:_PROGRESS_TEXT_LIMIT]}…" if text and len(text) > _PROGRESS_TEXT_LIMIT else text
+
+
+def _parse_timestamp(value: Any) -> datetime | None:
+    try:
+        return datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
         return None
 
 
