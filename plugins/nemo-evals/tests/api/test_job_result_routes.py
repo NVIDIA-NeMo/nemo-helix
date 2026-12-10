@@ -16,7 +16,7 @@ from typing import Any
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from nemo_evals.api.v2 import job_runtime as job_runtime_routes
 from nemo_evals.entities import AgentEvalResultEntity, EvaluateResultEntity
 from nemo_evals.job_sources import AGENT_EVAL_JOB_SOURCE, EVALUATE_JOB_SOURCE, TASK_JOB_SOURCE
@@ -569,6 +569,36 @@ async def test_evals_entity_client_creates_once_on_a_conflict() -> None:
     assert saved.id == "r-1"
     assert [r.method for r in requests] == ["POST", "GET"]
     assert json.loads(requests[0].content)["name"] == "eval-7"
+
+
+@pytest.mark.parametrize("conflict", [False, True], ids=["create", "conflict-readback"])
+async def test_an_unreachable_entity_store_answers_a_retryable_503(conflict) -> None:
+    """Through the typed Entity Store client: a connection failure on the create or the readback is a 503."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if conflict and request.method == "POST":
+            return httpx.Response(409, json={"detail": "exists"})
+        raise httpx.ConnectError("refused", request=request)
+
+    service = AsyncNemoClient(
+        base_url="http://platform.test",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        retry=RetryPolicy(max_retries=0),
+    )
+    entities = EntityClient(AsyncEntitiesClient.from_client(service))
+    mine = AgentEvalResultEntity(
+        name="eval-7",
+        workspace=_WS,
+        job_id="eval-7",
+        target_kind=None,
+        target_name=None,
+        target_url=None,
+        scores={"scores": []},
+        bundle_ref="b",
+    )
+    with pytest.raises(HTTPException) as refused:
+        await job_runtime_routes._save_result(entities, mine)
+    assert refused.value.status_code == 503  # the worker's record client retries 502/503/504
 
 
 # --- Jobs outages ----------------------------------------------------------------------------------------------------

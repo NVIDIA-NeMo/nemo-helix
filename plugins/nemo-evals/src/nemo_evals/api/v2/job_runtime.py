@@ -423,15 +423,19 @@ async def _save_result(entities: NemoEntitiesClient, record: ResultT) -> ResultT
     """Create the Job's record once; a repeat of the same write returns it.
 
     Never replaces: a Job reusing a deleted Job's name would otherwise overwrite that Job's scores under its
-    ``created_by``. Another record under the name is kept, and the write answers 409.
+    ``created_by``. Another record under the name is kept, and the write answers 409. An Entity Store that stays
+    unreachable through the client's retries answers 503, which the worker retries.
     """
-    with _http_errors():
-        try:
-            return await entities.create(record)
-        except EntityConflictError:
-            existing = await entities.get(type(record), name=record.name, workspace=record.workspace)
-            if existing.bundle_ref == record.bundle_ref:
-                return existing  # a replay: the response to the create was lost
-            raise HTTPException(
-                status.HTTP_409_CONFLICT, "Another record holds the Job's name", headers=_NO_RETRY
-            ) from None
+    try:
+        with _http_errors():
+            try:
+                return await entities.create(record)
+            except EntityConflictError:
+                existing = await entities.get(type(record), name=record.name, workspace=record.workspace)
+                if existing.bundle_ref == record.bundle_ref:
+                    return existing  # a replay: the response to the create was lost
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT, "Another record holds the Job's name", headers=_NO_RETRY
+                ) from None
+    except NemoTransportError as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, f"Entity Store unreachable: {e}") from e
