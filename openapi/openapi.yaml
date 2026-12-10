@@ -13141,6 +13141,28 @@ components:
       title: BackendFormat
       description: Inference backend API wire formats understood by IGW and middleware
         plugins.
+    BedrockMantleBackendConfig:
+      properties:
+        region:
+          oneOf:
+          - type: string
+            maxLength: 255
+            minLength: 1
+          - type: 'null'
+          title: Region
+        endpoint_url:
+          oneOf:
+          - type: string
+            maxLength: 2048
+          - type: 'null'
+          title: Endpoint Url
+          description: Optional HTTPS inference endpoint. Discovery uses /v1/models
+            on this endpoint's origin.
+      additionalProperties: false
+      type: object
+      title: BedrockMantleBackendConfig
+      description: Bedrock Mantle configuration using the gateway's AWS SDK credential
+        chain.
     BedrockRuntimeBackendConfig:
       properties:
         region:
@@ -13163,8 +13185,8 @@ components:
       additionalProperties: false
       type: object
       title: BedrockRuntimeBackendConfig
-      description: AWS SDK configuration; credentials come from the gateway process
-        credential chain.
+      description: Bedrock Runtime configuration using the gateway's AWS SDK credential
+        chain.
     BedrockRuntimeModelDiscovery:
       properties:
         direct_models:
@@ -14416,11 +14438,33 @@ components:
               oneOf:
               - $ref: '#/components/schemas/GenericHTTPBackendConfig'
               - type: 'null'
-        else:
+      - if:
+          properties:
+            backend_type:
+              const: aws_bedrock_runtime
+          required:
+          - backend_type
+        then:
           properties:
             backend_config:
               oneOf:
               - $ref: '#/components/schemas/BedrockRuntimeBackendConfig'
+              - type: 'null'
+            calls_back_as_caller:
+              enum:
+              - false
+              - null
+      - if:
+          properties:
+            backend_type:
+              const: aws_bedrock_mantle
+          required:
+          - backend_type
+        then:
+          properties:
+            backend_config:
+              oneOf:
+              - $ref: '#/components/schemas/BedrockMantleBackendConfig'
               - type: 'null'
             calls_back_as_caller:
               enum:
@@ -14457,8 +14501,10 @@ components:
           default: generic_http
         backend_config:
           oneOf:
-          - $ref: '#/components/schemas/GenericHTTPBackendConfig'
-          - $ref: '#/components/schemas/BedrockRuntimeBackendConfig'
+          - anyOf:
+            - $ref: '#/components/schemas/GenericHTTPBackendConfig'
+            - $ref: '#/components/schemas/BedrockRuntimeBackendConfig'
+            - $ref: '#/components/schemas/BedrockMantleBackendConfig'
           - type: 'null'
           title: Backend Config
           description: Canonical backend connection settings. Reads also expose legacy
@@ -21832,11 +21878,29 @@ components:
               oneOf:
               - $ref: '#/components/schemas/GenericHTTPBackendConfig'
               - type: 'null'
-        else:
+      - if:
+          properties:
+            backend_type:
+              const: aws_bedrock_runtime
+          required:
+          - backend_type
+        then:
           properties:
             backend_config:
               oneOf:
               - $ref: '#/components/schemas/BedrockRuntimeBackendConfig'
+              - type: 'null'
+      - if:
+          properties:
+            backend_type:
+              const: aws_bedrock_mantle
+          required:
+          - backend_type
+        then:
+          properties:
+            backend_config:
+              oneOf:
+              - $ref: '#/components/schemas/BedrockMantleBackendConfig'
               - type: 'null'
       properties:
         backend_type:
@@ -21846,8 +21910,10 @@ components:
           default: generic_http
         backend_config:
           oneOf:
-          - $ref: '#/components/schemas/GenericHTTPBackendConfig'
-          - $ref: '#/components/schemas/BedrockRuntimeBackendConfig'
+          - anyOf:
+            - $ref: '#/components/schemas/GenericHTTPBackendConfig'
+            - $ref: '#/components/schemas/BedrockRuntimeBackendConfig'
+            - $ref: '#/components/schemas/BedrockMantleBackendConfig'
           - type: 'null'
           title: Backend Config
           description: Canonical backend connection settings. Reads also expose legacy
@@ -22020,6 +22086,7 @@ components:
       enum:
       - generic_http
       - aws_bedrock_runtime
+      - aws_bedrock_mantle
       title: ModelProviderBackendType
     ModelProviderFilter:
       additionalProperties: false
@@ -25835,11 +25902,33 @@ components:
               oneOf:
               - $ref: '#/components/schemas/GenericHTTPBackendConfig'
               - type: 'null'
-        else:
+      - if:
+          properties:
+            backend_type:
+              const: aws_bedrock_runtime
+          required:
+          - backend_type
+        then:
           properties:
             backend_config:
               oneOf:
               - $ref: '#/components/schemas/BedrockRuntimeBackendConfig'
+              - type: 'null'
+            calls_back_as_caller:
+              enum:
+              - false
+              - null
+      - if:
+          properties:
+            backend_type:
+              const: aws_bedrock_mantle
+          required:
+          - backend_type
+        then:
+          properties:
+            backend_config:
+              oneOf:
+              - $ref: '#/components/schemas/BedrockMantleBackendConfig'
               - type: 'null'
             calls_back_as_caller:
               enum:
@@ -25853,8 +25942,10 @@ components:
           default: generic_http
         backend_config:
           oneOf:
-          - $ref: '#/components/schemas/GenericHTTPBackendConfig'
-          - $ref: '#/components/schemas/BedrockRuntimeBackendConfig'
+          - anyOf:
+            - $ref: '#/components/schemas/GenericHTTPBackendConfig'
+            - $ref: '#/components/schemas/BedrockRuntimeBackendConfig'
+            - $ref: '#/components/schemas/BedrockMantleBackendConfig'
           - type: 'null'
           title: Backend Config
           description: Canonical backend connection settings. Reads also expose legacy

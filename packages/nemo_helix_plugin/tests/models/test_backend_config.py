@@ -215,3 +215,63 @@ def test_bedrock_discovery_boolean_round_trip_and_defaults(field, value):
     discovery = BedrockRuntimeModelDiscovery.model_validate({field: value})
     assert discovery.model_dump() == expected
     assert BedrockRuntimeModelDiscovery.model_validate_json(discovery.model_dump_json()) == discovery
+
+
+@pytest.mark.parametrize("request_type", [CreateModelProviderRequest, UpsertModelProviderRequest])
+@pytest.mark.parametrize(
+    "config", [None, {}, {"region": "us-east-1", "endpoint_url": "https://private.example:8443/openai/v1"}]
+)
+def test_mantle_config_round_trip_without_runtime_discovery_or_http_mirrors(request_type, config):
+    from nemo_helix_plugin.models.backends import BedrockMantleBackendConfig
+
+    payload = {"backend_type": "aws_bedrock_mantle", "backend_config": config}
+    if request_type is CreateModelProviderRequest:
+        payload["name"] = "mantle"
+    request = request_type.model_validate(payload)
+    assert isinstance(request.connection_config, BedrockMantleBackendConfig)
+    assert set(request.connection_config.model_dump()) == {"region", "endpoint_url"}
+    assert request.host_url is request.api_key_secret_name is request.auth_header_format is None
+    assert request_type.model_validate_json(request.model_dump_json()) == request
+    assert request.connection_config.region == (config or {}).get("region")
+
+
+@pytest.mark.parametrize("request_type", [CreateModelProviderRequest, UpsertModelProviderRequest])
+@pytest.mark.parametrize(
+    "connection",
+    [
+        {"backend_config": {"model_discovery": {"direct_models": True}}},
+        {"backend_config": {"host_url": "https://example.com"}},
+        {"backend_config": {"api_key_secret_name": "key"}},
+        {"backend_config": {"discovery_endpoint_url": "https://example.com"}},
+        {"backend_config": {"endpoint_url": "http://example.com"}},
+        {
+            "backend_config": {
+                "endpoint_url": str(
+                    URL("https://example.com", username="synthetic-user", password="synthetic-password")
+                )
+            }
+        },
+        {"backend_config": {"endpoint_url": "https://example.com?q=1"}},
+        {"backend_config": {"endpoint_url": "https://example.com/#fragment"}},
+        {"host_url": "https://example.com"},
+        {"api_key_secret_name": "key"},
+        {"auth_header_format": "X-Key: <auth_secret>"},
+        {"calls_back_as_caller": True},
+    ],
+)
+def test_mantle_rejects_wrong_config_and_credentials(request_type, connection):
+    with pytest.raises(ValidationError):
+        request_type.model_validate({"name": "mantle", "backend_type": "aws_bedrock_mantle", **connection})
+
+
+def test_backend_discriminator_rejects_wrong_config_instance():
+    from nemo_helix_plugin.models.backends import BedrockMantleBackendConfig, BedrockRuntimeBackendConfig
+
+    with pytest.raises(ValidationError):
+        CreateModelProviderRequest(
+            name="mantle", backend_type="aws_bedrock_mantle", backend_config=BedrockRuntimeBackendConfig()
+        )
+    with pytest.raises(ValidationError):
+        CreateModelProviderRequest(
+            name="runtime", backend_type="aws_bedrock_runtime", backend_config=BedrockMantleBackendConfig()
+        )

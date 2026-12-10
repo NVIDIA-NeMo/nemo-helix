@@ -480,3 +480,39 @@ async def test_bedrock_canonical_storage_list_and_replacement(model_provider_ser
     assert isinstance(replaced.backend_config, BedrockRuntimeBackendConfig)
     assert replaced.backend_config.region is None
     assert replaced.backend_config.model_discovery.global_profiles is False
+
+
+@pytest.mark.asyncio
+async def test_mantle_storage_replacement_and_backend_transitions(model_provider_service, client_context):
+    from nemo_helix_plugin.models.backends import BedrockMantleBackendConfig, BedrockRuntimeBackendConfig
+
+    await model_provider_service.create_model_provider(
+        CreateModelProviderRequest.model_validate(
+            {
+                "name": "mantle",
+                "backend_type": "aws_bedrock_mantle",
+                "backend_config": {"region": "us-east-1", "endpoint_url": "https://private.example/openai/v1"},
+            }
+        ),
+        "default",
+    )
+    stored = await client_context.entity_client.get(ModelProviderEntity, name="mantle", workspace="default")
+    assert isinstance(stored.backend_config, BedrockMantleBackendConfig)
+    assert stored.host_url is stored.api_key_secret_name is stored.auth_header_format is None
+    assert (await model_provider_service.list_model_providers("default")).data[
+        0
+    ].backend_config == stored.backend_config
+    replaced = await model_provider_service.upsert_model_provider(
+        "default", "mantle", UpsertModelProviderRequest(backend_type="aws_bedrock_mantle")
+    )
+    assert replaced.backend_config == BedrockMantleBackendConfig()
+    runtime = await model_provider_service.upsert_model_provider(
+        "default", "mantle", UpsertModelProviderRequest(backend_type="aws_bedrock_runtime")
+    )
+    assert isinstance(runtime.backend_config, BedrockRuntimeBackendConfig)
+    http = await model_provider_service.upsert_model_provider(
+        "default", "mantle", UpsertModelProviderRequest(host_url="https://http.example/v1")
+    )
+    assert http.host_url == http.backend_config.host_url == "https://http.example/v1"
+    stored = await client_context.entity_client.get(ModelProviderEntity, name="mantle", workspace="default")
+    assert stored.host_url is None  # HTTP storage stays canonical, reads mirror it.
