@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import logging
 import math
 from typing import Any
 
@@ -386,6 +387,17 @@ class TestDecisionJudgeRequest:
         assert identity.call_args.args[0] == "https://decide.example.test/v1/systemone"
         assert route.calls.last.request.url.params["sig"] == "secret-token"
 
+    @respx.mock
+    async def test_signed_url_query_stays_out_of_the_debug_log(self, caplog: pytest.LogCaptureFixture):
+        respx.post("https://decide.example.test/v1/systemone").mock(return_value=httpx.Response(200, json=_response()))
+        model = Model(url="https://decide.example.test/v1?sig=secret-token", name="decision-model")
+
+        with caplog.at_level(logging.DEBUG, logger=remote.__name__):
+            await compute_scores(_metric(_grounded(), model=model), ITEM, SAMPLE)
+
+        assert "https://decide.example.test/v1/systemone" in caplog.text
+        assert "secret-token" not in caplog.text
+
     async def test_missing_template_field_raises(self, mocker: MockerFixture):
         metric = _metric()
         metric.set_decision_fn(mocker.AsyncMock(return_value=_response()))
@@ -638,6 +650,16 @@ class TestDecisionJudgeScores:
         assert row_log[0]["response"] is None
         assert "secret-token" not in row_log[0]["error"]
         assert row_log[0]["request"]["questions"]["grounded"]["type"] == "noul"
+
+    async def test_a_question_mark_outside_a_url_is_kept_in_the_saved_error(self, mocker: MockerFixture):
+        metric = _metric(_grounded(), ignore_request_failure=True)
+        metric.set_decision_fn(mocker.AsyncMock(side_effect=RuntimeError("unexpected answer: is this grounded? no")))
+
+        result = await compute_scores(metric, ITEM, SAMPLE)
+
+        details = result.diagnostics[0].details
+        assert details is not None
+        assert details["error"] == "RuntimeError: unexpected answer: is this grounded? no"
 
     async def test_ignored_invalid_answer_is_saved_with_its_cause(self, mocker: MockerFixture):
         metric = _metric(_grounded(), ignore_request_failure=True)

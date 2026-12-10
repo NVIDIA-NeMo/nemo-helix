@@ -253,13 +253,14 @@ class DecisionJudgeMetric(DecisionJudge):
         )
 
 
-_URL_QUERY = re.compile(r"\?[^\s'\"<>)]*")
+# Only a query string that follows a URL: a bare `?` in an echoed answer or label is left as it is.
+_URL_QUERY = re.compile(r"(https?://[^\s'\"<>)?]+)\?[^\s'\"<>)]*")
 _MAX_ERROR_LENGTH = 500
 
 
 def _describe_error(error: Exception) -> str:
     """Return an error as text that is safe to save on a row: no URL query string, bounded length."""
-    text = _URL_QUERY.sub("?<redacted>", f"{type(error).__name__}: {error}")
+    text = _URL_QUERY.sub(r"\1?<redacted>", f"{type(error).__name__}: {error}")
     return text if len(text) <= _MAX_ERROR_LENGTH else f"{text[:_MAX_ERROR_LENGTH]}..."
 
 

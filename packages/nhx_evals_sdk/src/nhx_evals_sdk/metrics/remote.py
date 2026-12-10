@@ -54,13 +54,12 @@ async def _post_to_remote_endpoint(
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
-    log.debug("Calling remote metric url: %r", url)
+    # A signed URL keeps its credential in the query string, so neither the debug log nor the key
+    # that the resilience summary logs carries it. The request itself still goes to the full URL.
+    loggable_url = urlsplit(url)._replace(query="", fragment="").geturl()
+    log.debug("Calling remote metric url: %r", loggable_url)
 
-    # The key is logged in the resilience summary, so it carries no query string: a signed URL keeps
-    # its credential there. The request itself still goes to the full URL.
-    endpoint_key = endpoint_identity(
-        urlsplit(url)._replace(query="", fragment="").geturl(), model_id=model_id, auth_identity=api_key
-    )
+    endpoint_key = endpoint_identity(loggable_url, model_id=model_id, auth_identity=api_key)
     max_attempts = max(1, max_retries + 1)
 
     async with AsyncClient(timeout=Timeout(timeout)) as client:
