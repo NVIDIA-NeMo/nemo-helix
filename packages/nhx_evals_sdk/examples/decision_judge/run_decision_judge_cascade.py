@@ -8,12 +8,18 @@ so a call is fast and cheap. ``DecisionJudgeMetric`` asks it to route each suppo
 With ``fallback`` and ``confidence_threshold`` set, a row whose confidence is below the threshold is
 scored again by an ``LLMJudgeMetric``, and the ``escalated`` output says which rows that happened to.
 
-Both models are called directly, with a key read from an environment variable::
+Both models are called directly. Each endpoint gets its own key, read from the environment variable
+you name for it, so a key is only ever sent to the endpoint it belongs to. Leave an option out for an
+endpoint that needs no key, such as a local model::
 
-    export NVIDIA_API_KEY=...
+    export DECISION_API_KEY=... JUDGE_API_KEY=...
     uv run python packages/nhx_evals_sdk/examples/decision_judge/run_decision_judge_cascade.py \\
         --decision-url https://<decision-model-endpoint>/v1 --decision-model <decision-model-name> \\
-        --judge-url https://<chat-endpoint>/v1 --judge-model <chat-model-name>
+        --decision-api-key-env DECISION_API_KEY \\
+        --judge-url https://<chat-endpoint>/v1 --judge-model <chat-model-name> \\
+        --judge-api-key-env JUDGE_API_KEY
+
+When one provider serves both models, name the same variable twice.
 
 The decision endpoint must serve the System One API (``POST <decision-url>/systemone``); the judge
 endpoint must be OpenAI-compatible.
@@ -51,9 +57,11 @@ TICKETS = [
 
 def build_metric(args: argparse.Namespace) -> DecisionJudgeMetric:
     """Return a decision judge that escalates unsure rows to an LLM judge."""
-    api_key = SecretRef(root=args.api_key_env)
+    # One key per endpoint: a key named for one endpoint is never sent to the other.
+    decision_key = SecretRef(root=args.decision_api_key_env) if args.decision_api_key_env else None
+    judge_key = SecretRef(root=args.judge_api_key_env) if args.judge_api_key_env else None
     return DecisionJudgeMetric(
-        model=Model(url=args.decision_url, name=args.decision_model, api_key_secret=api_key),
+        model=Model(url=args.decision_url, name=args.decision_model, api_key_secret=decision_key),
         state_template="{{item.ticket}}",
         questions=[
             DecisionChoiceQuestion(
@@ -64,7 +72,7 @@ def build_metric(args: argparse.Namespace) -> DecisionJudgeMetric:
         ],
         confidence_threshold=args.threshold,
         fallback=LLMJudgeMetric(
-            model=Model(url=args.judge_url, name=args.judge_model, api_key_secret=api_key),
+            model=Model(url=args.judge_url, name=args.judge_model, api_key_secret=judge_key),
             # Same name, labels and values as the question, so either judge can supply the row's score.
             scores=[RubricScore(name="route", description="Team that should handle the ticket", rubric=TEAMS)],
             # A chat prompt: a plain string can be sent to the completions route, which chat-only
@@ -94,7 +102,14 @@ def main() -> None:
     parser.add_argument("--decision-model", required=True, help="Name of the decision model.")
     parser.add_argument("--judge-url", required=True, help="/v1 base of an OpenAI-compatible chat endpoint.")
     parser.add_argument("--judge-model", required=True, help="Name of the chat model used as the fallback judge.")
-    parser.add_argument("--api-key-env", default="NVIDIA_API_KEY", help="Environment variable holding the API key.")
+    parser.add_argument(
+        "--decision-api-key-env",
+        help="Environment variable holding the decision endpoint's API key. Omit to send no key.",
+    )
+    parser.add_argument(
+        "--judge-api-key-env",
+        help="Environment variable holding the judge endpoint's API key. Omit to send no key.",
+    )
     parser.add_argument("--threshold", type=float, default=0.9, help="Escalate rows with confidence below this.")
     args = parser.parse_args()
 

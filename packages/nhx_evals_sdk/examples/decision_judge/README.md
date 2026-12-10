@@ -21,17 +21,31 @@ The fallback must be able to stand in for the decision model, so it defines a sc
 
 - An endpoint that serves the System One API for a decision model. The metric posts to `<decision-url>/systemone`.
 - An OpenAI-compatible chat endpoint for the fallback judge.
-- An API key for both in one environment variable, `NVIDIA_API_KEY` by default. Pass `--api-key-env` to name another variable.
+- An API key for each endpoint that needs one, each in its own environment variable. `--decision-api-key-env` and `--judge-api-key-env` name those variables. Omit an option to send no key to that endpoint, for example a local decision model.
 
 ## Run
 
 From the repository root:
 
 ```bash
-export NVIDIA_API_KEY=<key>
+export DECISION_API_KEY=<decision-endpoint-key>
+export JUDGE_API_KEY=<judge-endpoint-key>
 uv run python packages/nhx_evals_sdk/examples/decision_judge/run_decision_judge_cascade.py \
   --decision-url https://<decision-model-endpoint>/v1 --decision-model <decision-model-name> \
-  --judge-url https://<chat-endpoint>/v1 --judge-model <chat-model-name>
+  --decision-api-key-env DECISION_API_KEY \
+  --judge-url https://<chat-endpoint>/v1 --judge-model <chat-model-name> \
+  --judge-api-key-env JUDGE_API_KEY
+```
+
+Each key is sent only to its own endpoint. When one provider serves both models, name the same variable for both options:
+
+```bash
+export NVIDIA_API_KEY=<key>
+uv run python packages/nhx_evals_sdk/examples/decision_judge/run_decision_judge_cascade.py \
+  --decision-url https://<provider>/v1 --decision-model <decision-model-name> \
+  --decision-api-key-env NVIDIA_API_KEY \
+  --judge-url https://<provider>/v1 --judge-model <chat-model-name> \
+  --judge-api-key-env NVIDIA_API_KEY
 ```
 
 `--threshold` sets the confidence below which a row escalates. The default is `0.9`.
