@@ -766,6 +766,29 @@ class TestDecisionJudgeScores:
         assert (row.metric_errors is not None) is not ignore_request_failure
         assert len(row.requests) == 1
 
+    @pytest.mark.parametrize("ignore_request_failure", [True, False], ids=["ignored", "strict"])
+    async def test_an_error_body_returned_with_a_200_is_not_saved_on_the_row(
+        self, ignore_request_failure: bool, mocker: MockerFixture
+    ):
+        signed_url = "https://decide.example.test/v1/systemone?name=o'brien&sig=secret-token"
+        model = Model(url="https://decide.example.test/v1?name=o'brien&sig=secret-token", name="decision-model")
+        metric = _metric(_grounded(), model=model, ignore_request_failure=ignore_request_failure)
+        # The provider answers 200 with an error body that echoes the URL it was called with.
+        metric.set_decision_fn(mocker.AsyncMock(return_value={"error": f"bad signature for {signed_url}"}))
+
+        _, _, row = await score_row(
+            metric, ITEM, SAMPLE, index=0, metric_key="decision-judge", fail_fast=False, generation_requests=[]
+        )
+
+        saved = row.model_dump_json()
+        assert "secret-token" not in saved
+        assert "o'brien" not in saved
+        # Saved as a failed call: the request that was made, why it failed, and no response body.
+        assert len(row.requests) == 1
+        assert row.requests[0]["response"] is None
+        assert "error" in row.requests[0]
+        assert row.requests[0]["request"]["questions"]["grounded"]["type"] == "noul"
+
     async def test_a_question_mark_outside_a_url_is_kept_in_the_saved_error(self, mocker: MockerFixture):
         metric = _metric(_grounded(), ignore_request_failure=True)
         metric.set_decision_fn(mocker.AsyncMock(side_effect=RuntimeError("unexpected answer: is this grounded? no")))

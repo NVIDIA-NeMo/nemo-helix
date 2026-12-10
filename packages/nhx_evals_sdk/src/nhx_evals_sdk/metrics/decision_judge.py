@@ -243,14 +243,20 @@ class DecisionJudgeMetric(DecisionJudge):
                 {"request": payload, "response": None, REQUEST_ERROR_KEY: self._describe_error(error)}
             )
             return self._handle_failure(error, "Decision judge request failed, marking as NaN", "request_failed")
-        requests_log_var.get([]).append({"request": payload, "response": response})
 
+        # Validated before it is saved: a 200 can carry an error body instead of answers, and such
+        # a body can echo the URL that was called. A response without usable answers is saved as a
+        # failed call, described safely, and its body is not kept.
         try:
             verdicts = _parse_response(self.questions, response)
         except ValueError as error:
+            requests_log_var.get([]).append(
+                {"request": payload, "response": None, REQUEST_ERROR_KEY: self._describe_error(error)}
+            )
             return self._handle_failure(
                 error, "Decision judge returned an invalid answer, marking as NaN", "invalid_answer"
             )
+        requests_log_var.get([]).append({"request": payload, "response": response})
 
         outputs: list[MetricOutput] = []
         for question in self.questions:
