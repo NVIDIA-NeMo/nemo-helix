@@ -54,6 +54,28 @@ Intake credential. An invalid token never falls back to the legacy key; partial
 JWT configuration is a startup error. The legacy `/plugin.yaml` demo below
 uses the external-URL protocol and is only advertised in legacy mode.
 
+### Managed callback image
+
+Build the UI and image from the repository root:
+
+```bash
+(cd plugins/phoenix-traces/web && pnpm install --frozen-lockfile && pnpm build)
+docker build -f plugins/phoenix-traces/Dockerfile -t helix-local/phoenix:dev .
+docker image inspect --format '{{json .RepoDigests}}' helix-local/phoenix:dev
+```
+
+The image runs as a non-root user, serves a public `/health` probe and pinned
+UI assets, and requires both gateway verification and `NHX_PLUGIN_CALLBACK_URL`.
+This is a **platform-injected** loopback auth-proxy origin. In callback mode the
+adapter refuses a separate `PHOENIX_INTAKE_URL` or `PHOENIX_INTAKE_TOKEN` and
+sends neither the incoming token nor its cookies to Intake. Span listing needs
+`intake.spans.list`, project grouping needs `intake.spans.read`, and ingestion
+needs `intake.ingest.create`. These are distinct permissions.
+
+This image is for the authenticated callback integration; the public installer
+does not yet provision those grants. Use the external-URL flow below for the
+current installable Phoenix demo.
+
 ## Local demo
 
 Use this branch's platform/Intake (it adds `by=project` grouping). All commands
