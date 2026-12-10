@@ -116,6 +116,13 @@ def _set_effort(body: dict[str, Any], controls: ModelReasoning, effort: str, not
     _turn_on(body, controls, notes)
 
 
+def _caller_set(body: dict[str, Any], budget: ReasoningBudget) -> bool:
+    if not budget.in_chat_template:
+        return budget.field in body
+    kwargs = body.get(CHAT_TEMPLATE_KWARGS_FIELD)
+    return isinstance(kwargs, dict) and budget.field in kwargs
+
+
 def _set_template_kwarg(body: dict[str, Any], key: str, value: object) -> None:
     if body.get(CHAT_TEMPLATE_KWARGS_FIELD) is None:
         body[CHAT_TEMPLATE_KWARGS_FIELD] = {}
@@ -153,6 +160,8 @@ def _has_switch(content: str, text: str) -> bool:
 def _set_budget(body: dict[str, Any], budget: ReasoningBudget | None, max_tokens: int, notes: list[str]) -> None:
     if budget is None:
         notes.append("the model has no known reasoning token budget")
+        return
+    if _caller_set(body, budget):
         return
     if budget.minimum is not None and max_tokens < budget.minimum:
         raise ValueError(f"max_tokens {max_tokens} is below the model's minimum of {budget.minimum}")

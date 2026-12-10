@@ -190,3 +190,24 @@ def test_apply_reasoning(
 def test_apply_reasoning_rejects_a_budget_it_cannot_honor(controls: ModelReasoning, max_tokens: int) -> None:
     with pytest.raises(ValueError):
         apply_reasoning({"reasoning": {"max_tokens": max_tokens}}, controls)
+
+
+@pytest.mark.parametrize(
+    ("budget", "native"),
+    [
+        (ReasoningBudget(field="reasoning_budget", minimum=1024), {"reasoning_budget": 4096}),
+        (
+            ReasoningBudget(field="thinking_budget", minimum=1024, in_chat_template=True),
+            {"chat_template_kwargs": {"thinking_budget": 4096}},
+        ),
+    ],
+    ids=["request-field", "template-kwarg"],
+)
+def test_apply_reasoning_keeps_the_callers_own_budget_over_a_cap_below_the_minimum(
+    budget: ReasoningBudget, native: dict[str, Any]
+) -> None:
+    body = {"reasoning": {"max_tokens": 100}, **native}
+
+    apply_reasoning(body, ModelReasoning(budget=budget))
+
+    assert body == native
