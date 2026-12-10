@@ -18,9 +18,9 @@ import json
 import logging
 import os
 import re
-import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from subprocess import SubprocessError, run
 
 import yaml
 from nemo_agents_plugin.container.errors import (
@@ -119,7 +119,7 @@ def pin_base_image(url: str, tag: str) -> str:
     """
     ref = f"{url}:{tag}"
     try:
-        result = subprocess.run(
+        result = run(
             ["docker", "buildx", "imagetools", "inspect", ref, "--format", "{{json .}}"],
             capture_output=True,
             text=True,
@@ -130,7 +130,7 @@ def pin_base_image(url: str, tag: str) -> str:
         digest = payload["manifest"]["digest"]
         images = payload["image"]
         configs = [images] if "config" in images else list(images.values())
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError) as exc:
+    except (OSError, SubprocessError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise ImageBuildError(f"could not inspect base image {ref}: {exc}") from exc
     if any((image.get("config") or {}).get("OnBuild") for image in configs):
         raise ValueError(f"base image {ref} declares ONBUILD triggers, which builds on a shared daemon don't allow")

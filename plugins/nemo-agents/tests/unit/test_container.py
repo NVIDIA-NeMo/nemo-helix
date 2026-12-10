@@ -3999,7 +3999,7 @@ class TestPinBaseImage:
             calls.append(args)
             return subprocess.CompletedProcess(args, 0, stdout=json.dumps(payload))
 
-        monkeypatch.setattr(builder.subprocess, "run", _run)
+        monkeypatch.setattr(builder, "run", _run)
         return calls
 
     @pytest.mark.parametrize(
