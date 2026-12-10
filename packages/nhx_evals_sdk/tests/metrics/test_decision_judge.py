@@ -700,7 +700,12 @@ class TestDecisionJudgeScores:
         model = Model(url="https://decide.example.test/v1?sig=secret-token", name="decision-model")
         metric = _metric(_grounded(), model=model, max_retries=0)
 
-        with caplog.at_level(logging.DEBUG), pytest.raises(RuntimeError) as raised:
+        # Another test may have raised the HTTPX logger's own level, so it is set here too.
+        with (
+            caplog.at_level(logging.DEBUG),
+            caplog.at_level(logging.DEBUG, logger="httpx"),
+            pytest.raises(RuntimeError) as raised,
+        ):
             await compute_scores(metric, ITEM, SAMPLE)
 
         # A run that continues after metric errors saves `str(error)` on the row, and one that stops
@@ -722,7 +727,12 @@ class TestDecisionJudgeScores:
         model = Model(url="https://decide.example.test/v1?sig=secret-token", name="decision-model")
         metric = _metric(_grounded(), model=model, max_retries=1)
 
-        with caplog.at_level(logging.DEBUG), pytest.raises(RuntimeError) as raised:
+        # Another test may have raised the HTTPX logger's own level, so it is set here too.
+        with (
+            caplog.at_level(logging.DEBUG),
+            caplog.at_level(logging.DEBUG, logger="httpx"),
+            pytest.raises(RuntimeError) as raised,
+        ):
             await compute_scores(metric, ITEM, SAMPLE)
 
         # The error raised once retries run out has a generic message of its own; the HTTP error
