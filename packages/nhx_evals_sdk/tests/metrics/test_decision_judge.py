@@ -3,6 +3,7 @@
 
 import logging
 import math
+import traceback
 from typing import Any
 
 import httpx
@@ -11,7 +12,7 @@ import respx
 from jinja2 import UndefinedError
 from metrics.helpers import compute_scores, output_names
 from nhx_evals_sdk.execution.evaluator import Evaluator
-from nhx_evals_sdk.inference import StreamingNotSupportedError, requests_log_var
+from nhx_evals_sdk.inference import StreamingNotSupportedError, requests_log_var, setup_requests_log_var
 from nhx_evals_sdk.metrics import remote
 from nhx_evals_sdk.metrics.aggregation import rubric_definitions_from_metric
 from nhx_evals_sdk.metrics.decision_judge import DecisionJudgeMetric
@@ -655,6 +656,41 @@ class TestDecisionJudgeScores:
         assert "secret-token" not in row_log[0]["error"]
         assert row_log[0]["request"]["questions"]["grounded"]["type"] == "noul"
 
+    async def test_strict_failure_is_raised_without_the_url_query(self, mocker: MockerFixture):
+        metric = _metric(_grounded())
+        error = RuntimeError("401 for url 'https://decide.example.test/v1/systemone?sig=secret-token'")
+        metric.set_decision_fn(mocker.AsyncMock(side_effect=error))
+
+        with pytest.raises(RuntimeError) as raised:
+            await compute_scores(metric, ITEM, SAMPLE)
+
+        assert "secret-token" not in str(raised.value)
+        assert "?<redacted>" in str(raised.value)
+        # A chained original would put the URL back into any traceback that is logged.
+        assert raised.value.__cause__ is None
+        assert raised.value.__suppress_context__
+
+    @respx.mock
+    async def test_http_failure_keeps_the_url_query_out_of_the_log_and_the_row_error(
+        self, caplog: pytest.LogCaptureFixture
+    ):
+        respx.post("https://decide.example.test/v1/systemone").mock(return_value=httpx.Response(401))
+        model = Model(url="https://decide.example.test/v1?sig=secret-token", name="decision-model")
+        metric = _metric(_grounded(), model=model, max_retries=0)
+
+        with caplog.at_level(logging.DEBUG), pytest.raises(RuntimeError) as raised:
+            await compute_scores(metric, ITEM, SAMPLE)
+
+        # A run that continues after metric errors saves `str(error)` on the row, and one that stops
+        # logs the traceback, so neither the text nor the chain may carry the query string.
+        # httpx logs each request URL itself at INFO; that logger is the application's to configure.
+        sdk_log = "\n".join(record.getMessage() for record in caplog.records if record.name.startswith("nhx_evals_sdk"))
+        assert "Remote metric request failed" in sdk_log
+        assert "secret-token" not in sdk_log
+        assert "secret-token" not in "".join(traceback.format_exception(raised.value))
+        assert "401" in str(raised.value)
+        assert "?<redacted>" in str(raised.value)
+
     async def test_a_question_mark_outside_a_url_is_kept_in_the_saved_error(self, mocker: MockerFixture):
         metric = _metric(_grounded(), ignore_request_failure=True)
         metric.set_decision_fn(mocker.AsyncMock(side_effect=RuntimeError("unexpected answer: is this grounded? no")))
@@ -1158,6 +1194,32 @@ class TestDecisionJudgeCascade:
         assert len(row_log) == 2
         assert "questions" in row_log[0]["request"]
         assert row_log[1]["request"] is judge_calls[-1]
+
+    async def test_fallback_probes_go_to_the_setup_log_so_a_job_can_count_them(self, mocker: MockerFixture):
+        metric, _, _ = _cascade(mocker)
+        assert metric.fallback is not None
+        judge_calls: list[dict[str, Any]] = []
+
+        async def judge(model: Any, request: dict[str, Any], *args: Any, **kwargs: Any) -> dict[str, Any]:
+            judge_calls.append(request)
+            requests_log_var.get().append({"request": request})
+            return {"choices": [{"message": {"content": '{"safety": "unsafe", "quality": 2, "grounded": 1}'}}]}
+
+        metric.fallback.set_inference_fn(judge)
+        row_log: list[dict[str, Any]] = []
+        setup_log: list[dict[str, Any]] = []
+        token = requests_log_var.set(row_log)
+        setup_token = setup_requests_log_var.set(setup_log)
+        try:
+            await compute_scores(metric, CASCADE_ITEM, SAMPLE)
+        finally:
+            setup_requests_log_var.reset(setup_token)
+            requests_log_var.reset(token)
+
+        # Every judge call is in exactly one log: the probes in the setup log, the scoring call in the row's.
+        assert len(setup_log) == len(judge_calls) - 1 > 0
+        assert [entry["request"] for entry in setup_log] == judge_calls[:-1]
+        assert len(row_log) == 2
 
 
 class TestDecisionJudgeCascadeResolution:

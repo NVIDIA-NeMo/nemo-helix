@@ -11,6 +11,7 @@ import pytest
 from nemo_evals.jobs.token_usage import (
     capture_agent_evaluation_usage,
     capture_evaluator_request_logs,
+    capture_setup_request_logs,
     report_agent_evaluation_usage,
     report_row_evaluation_usage,
 )
@@ -22,7 +23,7 @@ from nhx_evals_sdk.agent_eval.trials import (
     AgentOutput,
     TrialMeasurements,
 )
-from nhx_evals_sdk.inference import requests_log_var
+from nhx_evals_sdk.inference import requests_log_var, setup_requests_log_var
 from nhx_evals_sdk.values.results import AggregatedMetricResult, EvaluationResult, RowScore
 
 
@@ -192,3 +193,30 @@ def test_request_capture_restores_outer_log() -> None:
         assert requests_log_var.get() is outer
     finally:
         requests_log_var.reset(token)
+
+
+def test_row_usage_adds_setup_requests_that_no_row_holds() -> None:
+    reporter = LocalJobUsageReporter()
+
+    with capture_setup_request_logs() as setup_requests:
+        # A metric's structured-output probe, logged while it scores a row.
+        setup_requests_log_var.get().append(_request(20, 1))
+    report_row_evaluation_usage(_row_result([_request(10, 4)]), reporter, setup_requests=setup_requests)
+
+    assert reporter.latest is not None
+    assert reporter.latest.input_tokens == 30
+    assert reporter.latest.output_tokens == 5
+
+
+def test_setup_capture_ends_with_its_block() -> None:
+    with capture_setup_request_logs():
+        pass
+
+    assert setup_requests_log_var.get(None) is None
+
+
+def test_agent_request_capture_also_collects_setup_requests() -> None:
+    with capture_evaluator_request_logs() as captured:
+        # Agent scores keep no per-row log, so a setup call is counted with every other call.
+        assert setup_requests_log_var.get() is captured
+    assert setup_requests_log_var.get(None) is None
