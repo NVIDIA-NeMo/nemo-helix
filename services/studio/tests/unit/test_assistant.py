@@ -8,7 +8,7 @@ import json
 import logging
 import re
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -1034,6 +1034,43 @@ async def test_stream_claude_hides_startup_oserror(monkeypatch: pytest.MonkeyPat
 
     assert chunks == ['event: error\ndata: {"exit_code": null, "stderr": "Failed to start Claude Code process"}\n\n']
     assert "secret local path" not in chunks[0]
+    assert session_id not in assistant._session_streams
+
+
+class _FakeClaudeProcess:
+    def __init__(self) -> None:
+        self.stdout = asyncio.StreamReader()
+        self.stdout.feed_data(b'{"type": "system"}\n')
+        self.stderr = asyncio.StreamReader()
+        self.returncode: int | None = None
+        self.terminated = False
+
+    def terminate(self) -> None:
+        self.terminated = True
+        self.returncode = -15
+
+    def kill(self) -> None:
+        self.returncode = -9
+
+    async def wait(self) -> int | None:
+        return self.returncode
+
+
+async def test_stream_claude_terminates_process_when_closed_mid_stream(monkeypatch: pytest.MonkeyPatch):
+    session_id = str(uuid.uuid4())
+    process = _FakeClaudeProcess()
+
+    async def start(*args: Any, **kwargs: Any) -> _FakeClaudeProcess:
+        return process
+
+    monkeypatch.setattr(assistant, "which", lambda name: "/usr/bin/claude")
+    monkeypatch.setattr(assistant, "create_subprocess_exec", start)
+
+    stream = cast(AsyncGenerator[str, None], assistant._stream_claude(session_id, "hello", "http://test/mcp"))
+    assert await anext(stream) == 'data: {"type": "system"}\n\n'
+    await stream.aclose()
+
+    assert process.terminated
     assert session_id not in assistant._session_streams
 
 

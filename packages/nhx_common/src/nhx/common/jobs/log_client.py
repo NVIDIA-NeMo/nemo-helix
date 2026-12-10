@@ -10,8 +10,10 @@ OTLP query endpoint using the typed FilesClient.
 
 import logging
 
+from fastapi import Depends
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NemoHTTPError, NotFoundError
+from nemo_helix_plugin.dependencies import get_nemo_client
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.files.types import OtlpLogQueryRequest
 from nhx.common.client_factory import get_async_nemo_client
@@ -96,6 +98,6 @@ class JobLogsClient:
             raise
 
 
-def dep_job_logs_client() -> JobLogsClient:
-    """FastAPI dependency for JobLogsClient."""
-    return JobLogsClient()
+def dep_job_logs_client(client: AsyncNemoClient = Depends(get_nemo_client)) -> JobLogsClient:
+    """FastAPI dependency for JobLogsClient, on the service's pooled request-scoped client."""
+    return JobLogsClient(client)
