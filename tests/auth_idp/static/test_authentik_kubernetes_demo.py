@@ -2099,7 +2099,7 @@ def test_authentik_taskset_runs_overlay_extends_the_demo_and_the_kind_values() -
     assert overlay["core"]["controller"]["controllers"] == [
         *demo["core"]["controller"]["controllers"],
         "evals-taskset-runs",
-        "builder-queue",
+        "builder-settle",
     ]
     for kind_values in ("e2e/k8s/values/builder.yaml", "e2e/k8s/values/taskset-runs.yaml"):
         assert _deep_contains(overlay, yaml.safe_load(Path(kind_values).read_text())), kind_values

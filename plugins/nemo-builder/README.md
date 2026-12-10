@@ -758,9 +758,8 @@ builds needs a Jobs limit per group of jobs, which Jobs doesn't offer yet.
 0.10's builder capped builds with its own queue; 0.11 leaves that to the build profiles'
 `max_active_jobs`. What 0.10 left behind still works, but is deprecated and goes in a later release:
 
-- **The `builder-queue` controller** is now a name for `builder-settle`, which it runs, and it logs a
-  warning as it starts. Select `builder-settle` instead. Under a controller group, such as `all`, both
-  run, and each pass settles twice; that's safe, since every write is conditional.
+- **The `builder-queue` controller** was a name for `builder-settle` in 0.11 and 0.12, and was removed
+  in 0.13. Select `builder-settle` instead; a selection that still names `builder-queue` fails to start.
 - **`builder.max_concurrent_builds`** is accepted and ignored, with a warning. The chart's
   `builder.maxConcurrentBuilds` keeps its name, and sets the build profiles' `max_active_jobs`
   instead.
