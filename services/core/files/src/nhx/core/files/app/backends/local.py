@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import uuid
+from contextlib import suppress
 from dataclasses import dataclass, field
 from stat import S_ISREG
 from typing import (
@@ -28,6 +29,27 @@ from nhx.core.files.app.utils import warn_if_slow
 from nhx.core.files.exceptions import InvalidPathError, NotFoundError
 
 logger = logging.getLogger(__name__)
+_os_open = os.open
+
+
+def _revalidate_parent_dir(file_path: anyio.Path) -> None:
+    """Open and close the parent directory so NFS refreshes its attributes.
+
+    Best effort: if the parent cannot be opened, the retry that follows reports the miss.
+    """
+    with suppress(OSError):
+        os.close(_os_open(os.fspath(file_path.parent), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)))
+
+
+async def _open_revalidating_on_miss(file_path: anyio.Path) -> None:
+    """Open and close a file, retrying once after revalidating its parent on a miss."""
+    try:
+        async with await open_file(file_path, mode="rb"):
+            return
+    except FileNotFoundError:
+        await to_thread.run_sync(_revalidate_parent_dir, file_path)
+    async with await open_file(file_path, mode="rb"):
+        pass
 
 
 @dataclass
@@ -62,7 +84,8 @@ class LocalStorageImpl(StorageImpl):
 
         Uses open() instead of stat() to avoid NFS negative dentry cache.
         NFS caches "file not found" responses, but open() triggers close-to-open
-        consistency which forces revalidation with the server.
+        consistency which forces revalidation with the server. A miss that persists
+        is retried once after revalidating the parent directory.
 
         Args:
             path: The logical path (for error messages)
@@ -73,8 +96,7 @@ class LocalStorageImpl(StorageImpl):
             RuntimeError: If the path is a directory, not a file
         """
         try:
-            async with await open_file(file_path, mode="rb"):
-                pass
+            await _open_revalidating_on_miss(file_path)
         except FileNotFoundError as exc:
             raise NotFoundError(f"File {path} does not exist in local storage at {file_path}") from exc
         except IsADirectoryError:
@@ -121,6 +143,46 @@ class LocalStorageImpl(StorageImpl):
             if self._is_file(stat):
                 relative_path = str(path_object.relative_to(resolved_path))
                 yield FileInfo(path=relative_path, size=stat.st_size)
+
+    async def get_file(self, path: str) -> FileInfo:
+        """Return info for one file; a directory path falls back to the first file listed under it.
+
+        Opens the file rather than stat()-ing it, for the NFS reason in
+        ``_validate_file_exists``: a file just written by another replica can
+        otherwise read as missing. On a miss, the parent directory is revalidated
+        and the open is retried once, because NFS can keep a cached miss for a
+        while after the file appears. Opens nonblocking so a FIFO with no writer
+        does not hang before ``fstat`` sees it is not a regular file. A file that is
+        stat-able but not readable by this process falls back to the metadata-only
+        listing, so an unreadable local cache entry cannot hide its size.
+        """
+        file_path = await self._validate_local_path(path)
+
+        def _open_and_fstat() -> os.stat_result | None:
+            flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+            try:
+                try:
+                    fd = _os_open(file_path, flags)
+                except FileNotFoundError:
+                    _revalidate_parent_dir(file_path)
+                    fd = _os_open(file_path, flags)
+            except PermissionError:
+                return None
+            try:
+                return os.fstat(fd)
+            finally:
+                os.close(fd)
+
+        try:
+            stat = await to_thread.run_sync(_open_and_fstat)
+        except (FileNotFoundError, NotADirectoryError) as exc:
+            raise NotFoundError(f"File not found for path: {path}") from exc
+        except IsADirectoryError:
+            return await super().get_file(path)
+        if stat is None or not self._is_file(stat):
+            return await super().get_file(path)
+        root = await self._path.resolve()
+        return FileInfo(path=str(file_path.relative_to(root)), size=stat.st_size)
 
     async def download(self, path: str, byte_range: ByteRange | None) -> AsyncIterator[bytes]:
         file_path = await self._validate_local_path(path)

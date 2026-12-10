@@ -263,6 +263,11 @@ class _PolicyRuntimeManager:
         """Return whether any policy data has been loaded."""
         return self._data_snapshot()[2]
 
+    def published_data(self) -> tuple[Dict[str, Any], int] | None:
+        """Return the published document and its version, or None before the first publication."""
+        data, data_version, data_loaded = self._data_snapshot()
+        return (data, data_version) if data_loaded else None
+
     def set_data(self, data: Dict[str, Any]) -> None:
         """Set policy data (principals, roles, etc.)."""
         validate_static_authz_data(data)
@@ -270,7 +275,20 @@ class _PolicyRuntimeManager:
             self._data = data
             self._data_loaded = True
             self._data_version += 1
+        self._sync_current_thread()
 
+    def set_data_if_version(self, data: Dict[str, Any], expected_version: int) -> bool:
+        """Publish ``data`` only if nothing has been published since ``expected_version``."""
+        validate_static_authz_data(data)
+        with self._lock:
+            if not self._data_loaded or self._data_version != expected_version:
+                return False
+            self._data = data
+            self._data_version += 1
+        self._sync_current_thread()
+        return True
+
+    def _sync_current_thread(self) -> None:
         policy = self._get_thread_policy()
         if policy is not None and getattr(self._local, "policy_generation", -1) == self._generation_snapshot():
             self._sync_data_if_needed(policy)
@@ -303,6 +321,22 @@ def get_policy() -> OPAPolicy:
 def set_policy_data(data: Dict[str, Any]) -> None:
     """Set policy data (principals, roles, etc.), deriving ``authz.scope_families`` for scopes.rego."""
     _policy_runtime.set_data(with_scope_families(data))
+
+
+def get_published_policy_data() -> tuple[Dict[str, Any], int] | None:
+    """Return the process-wide published policy document and its version, or None if none is loaded."""
+    return _policy_runtime.published_data()
+
+
+def get_published_policy_version() -> int:
+    """Return the current published policy version, or 0 before the first publication."""
+    published = _policy_runtime.published_data()
+    return published[1] if published is not None else 0
+
+
+def set_policy_data_if_version(data: Dict[str, Any], expected_version: int) -> bool:
+    """Like ``set_policy_data``, but only if the published version is still ``expected_version``."""
+    return _policy_runtime.set_data_if_version(with_scope_families(data), expected_version)
 
 
 def has_policy_data() -> bool:

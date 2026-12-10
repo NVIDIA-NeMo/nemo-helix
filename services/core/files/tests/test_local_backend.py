@@ -3,11 +3,13 @@
 
 """Tests for LocalStorageImpl backend."""
 
+import errno
 import os
 from pathlib import Path
 
 import anyio
 import pytest
+from nhx.core.files.app.backends import local as local_module
 from nhx.core.files.app.backends.base import ByteRange
 from nhx.core.files.app.backends.local import LocalStorageConfig, LocalStorageImpl
 from nhx.core.files.exceptions import InvalidPathError, NotFoundError
@@ -116,6 +118,162 @@ async def test_get_file_not_found_raises_error(storage_impl: LocalStorageImpl):
     """Test get_file raises NotFoundError when file doesn't exist."""
     with pytest.raises(NotFoundError, match="File not found"):
         await storage_impl.get_file("nonexistent.txt")
+
+
+async def test_get_file_on_a_file_does_not_list(
+    storage_impl: LocalStorageImpl, storage_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Listing stat()s paths, and an NFS negative dentry cache makes stat() miss a file
+    another replica just wrote. A file lookup must open the file instead."""
+    (storage_path / "fresh.txt").write_bytes(b"written elsewhere")
+
+    async def stat_based_listing(path=None):
+        raise AssertionError("get_file on a file must not use list_files")
+
+    monkeypatch.setattr(storage_impl, "list_files", stat_based_listing)
+
+    file_info = await storage_impl.get_file("fresh.txt")
+
+    assert file_info.path == "fresh.txt"
+    assert file_info.size == len(b"written elsewhere")
+
+
+async def test_get_file_on_directory_returns_file_under_it(storage_impl: LocalStorageImpl, storage_path: Path):
+    (storage_path / "dir1").mkdir()
+    (storage_path / "dir1" / "file1.txt").write_bytes(b"file1")
+
+    file_info = await storage_impl.get_file("dir1")
+
+    assert file_info.path == "dir1/file1.txt"
+    assert file_info.size == len(b"file1")
+
+
+async def test_get_file_on_empty_directory_raises_not_found(storage_impl: LocalStorageImpl, storage_path: Path):
+    (storage_path / "empty").mkdir()
+
+    with pytest.raises(NotFoundError, match="File not found"):
+        await storage_impl.get_file("empty")
+
+
+async def test_get_file_under_a_file_raises_not_found(storage_impl: LocalStorageImpl, storage_path: Path):
+    (storage_path / "test.txt").write_bytes(b"content")
+
+    with pytest.raises(NotFoundError, match="File not found"):
+        await storage_impl.get_file("test.txt/child")
+
+
+async def test_get_file_rejects_path_traversal(storage_impl: LocalStorageImpl):
+    with pytest.raises(InvalidPathError):
+        await storage_impl.get_file("../outside.txt")
+
+
+async def test_get_file_on_fifo_does_not_block_and_raises_not_found(storage_impl: LocalStorageImpl, storage_path: Path):
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("os.mkfifo not available on this platform")
+    os.mkfifo(storage_path / "pipe")
+
+    with pytest.raises(NotFoundError, match="File not found"):
+        await storage_impl.get_file("pipe")
+
+
+async def test_get_file_revalidates_parent_and_retries_after_stale_miss(
+    storage_impl: LocalStorageImpl, storage_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A cached miss can outlive a file another replica just wrote. get_file must open the
+    parent directory and retry the open once, instead of reporting the file missing."""
+    (storage_path / "fresh.txt").write_bytes(b"written elsewhere")
+    real_open = os.open
+    names = {"fresh.txt", storage_path.name}
+    opened: list[str] = []
+
+    def stale_then_fresh_open(path, flags, *args, **kwargs):
+        name = os.path.basename(os.fspath(path))
+        if name not in names:
+            return real_open(path, flags, *args, **kwargs)
+        opened.append(name)
+        if name == "fresh.txt" and opened.count("fresh.txt") == 1:
+            raise FileNotFoundError(errno.ENOENT, "stale negative lookup", name)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(local_module, "_os_open", stale_then_fresh_open)
+
+    file_info = await storage_impl.get_file("fresh.txt")
+
+    assert file_info.size == len(b"written elsewhere")
+    assert opened == ["fresh.txt", storage_path.name, "fresh.txt"]
+
+
+async def test_delete_revalidates_parent_and_retries_after_stale_miss(
+    storage_impl: LocalStorageImpl, storage_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """download and delete validate with open(), which can hit the same stale miss. The
+    validation must revalidate the parent and retry once before reporting NotFoundError."""
+    (storage_path / "fresh.txt").write_bytes(b"written elsewhere")
+    real_open_file = local_module.open_file
+    open_calls: list[str] = []
+    revalidated: list[str] = []
+
+    async def stale_then_fresh_open_file(path, *args, **kwargs):
+        open_calls.append(os.path.basename(os.fspath(path)))
+        if len(open_calls) == 1:
+            raise FileNotFoundError(errno.ENOENT, "stale negative lookup", str(path))
+        return await real_open_file(path, *args, **kwargs)
+
+    def record_revalidation(file_path):
+        revalidated.append(os.path.basename(os.fspath(file_path.parent)))
+
+    monkeypatch.setattr(local_module, "open_file", stale_then_fresh_open_file)
+    monkeypatch.setattr(local_module, "_revalidate_parent_dir", record_revalidation)
+
+    file_info = await storage_impl.delete("fresh.txt")
+
+    assert file_info.size == len(b"written elsewhere")
+    assert open_calls == ["fresh.txt", "fresh.txt"]
+    assert revalidated == [storage_path.name]
+    assert not (storage_path / "fresh.txt").exists()
+
+
+async def test_get_file_still_not_found_after_retry(
+    storage_impl: LocalStorageImpl, storage_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A miss that persists through the parent revalidation is still a NotFoundError, after one retry."""
+    real_open = os.open
+    opened: list[str] = []
+
+    def always_missing_open(path, flags, *args, **kwargs):
+        name = os.path.basename(os.fspath(path))
+        if name == "absent.txt":
+            opened.append(name)
+            raise FileNotFoundError(errno.ENOENT, "missing", name)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(local_module, "_os_open", always_missing_open)
+
+    with pytest.raises(NotFoundError, match="File not found"):
+        await storage_impl.get_file("absent.txt")
+
+    assert opened == ["absent.txt", "absent.txt"]
+
+
+async def test_get_file_falls_back_to_metadata_when_read_is_denied(
+    storage_impl: LocalStorageImpl, storage_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """An unreadable local cache entry is still stat-able. Its metadata must still be
+    returned, instead of a PermissionError that would block the origin fallback."""
+    (storage_path / "unreadable.txt").write_bytes(b"cached but not readable")
+    real_open = os.open
+
+    def denied_open(path, flags, *args, **kwargs):
+        if os.path.basename(os.fspath(path)) == "unreadable.txt":
+            raise PermissionError(errno.EACCES, "permission denied", os.fspath(path))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(local_module, "_os_open", denied_open)
+
+    file_info = await storage_impl.get_file("unreadable.txt")
+
+    assert file_info.path == "unreadable.txt"
+    assert file_info.size == len(b"cached but not readable")
 
 
 async def test_list_files_with_path(storage_impl: LocalStorageImpl, storage_path: Path):
