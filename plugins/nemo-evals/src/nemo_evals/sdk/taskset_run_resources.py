@@ -28,6 +28,10 @@ from nemo_evals.api.taskset_run_schemas import (
 )
 from nemo_evals.sdk import taskset_run_endpoints as endpoints
 from nemo_evals.sdk.result_resources import AsyncEvaluatorAgentEvalResultsResource, EvaluatorAgentEvalResultsResource
+from nemo_evals.sdk.sandbox_profile_resources import (
+    AsyncEvaluatorSandboxProfilesResource,
+    EvaluatorSandboxProfilesResource,
+)
 from nemo_evals.sdk.taskset_resources import AsyncEvaluatorTasksetsResource, EvaluatorTasksetsResource
 from nemo_evals.taskset_runs.entities import MemberPhase
 from nemo_helix_plugin.client.errors import NemoClientError, NemoHTTPError, NotFoundError, PermissionDeniedError
@@ -180,6 +184,7 @@ class EvaluatorTasksetRunsResource:
     def __init__(self, client: EvaluatorClient) -> None:
         self._client = client
         self._tasksets = EvaluatorTasksetsResource(client)
+        self.sandbox_profiles = EvaluatorSandboxProfilesResource(client)
         self._results = EvaluatorAgentEvalResultsResource(client)
         self._taskset_cache: dict[_TasksetKey, Taskset] = {}
 
@@ -328,6 +333,7 @@ class AsyncEvaluatorTasksetRunsResource:
     def __init__(self, client: AsyncEvaluatorClient) -> None:
         self._client = client
         self._tasksets = AsyncEvaluatorTasksetsResource(client)
+        self.sandbox_profiles = AsyncEvaluatorSandboxProfilesResource(client)
         self._results = AsyncEvaluatorAgentEvalResultsResource(client)
         self._taskset_cache: dict[_TasksetKey, Taskset] = {}
 

@@ -60,13 +60,13 @@ With platform auth on, a model-calling agent also needs [Scoped Access Keys](/do
 - **Sandbox profiles:** list the profiles the deployment offers, then pass a name as `--sandbox-profile`. Omit the flag to use the profile marked as default.
 
   ```bash
-  nemo evals sandbox-profiles list --no-truncate
+  nemo evals runs sandbox-profiles list --no-truncate
   ```
 
   ```console
-  NAME               DEFAULT  EGRESS CHECK  NETWORK                                                        MAX CPUS  MAX MEMORY  MAX STORAGE
-  harbor-standard    yes      strict        nemo-helix-api.nemo-helix.svc.cluster.local                    8         32768 MB    102400 MB
-  harbor-web         no       strict        nemo-helix-api.nemo-helix.svc.cluster.local, *.wikipedia.org   -         -           131072 MB
+  NAME               DEFAULT  EGRESS CHECK  NETWORK                                                        MAX CPUS  MAX MEMORY  MAX STORAGE  MAX GPUS
+  harbor-standard    yes      strict        nemo-helix-api.nemo-helix.svc.cluster.local                    8         32768 MB    102400 MB    2 (A100)
+  harbor-web         no       strict        nemo-helix-api.nemo-helix.svc.cluster.local, *.wikipedia.org   -         -           131072 MB    0
   ```
 
   - **NETWORK:** the profile's configured rule for tasks with `public` network access (Harbor's default): the hosts their sandbox is allowed to reach, with everything else denied. In the example, the first host is the platform API, which hosts the Inference Gateway. Without `--no-truncate` a long list is clipped.
@@ -79,7 +79,9 @@ With platform auth on, a model-calling agent also needs [Scoped Access Keys](/do
     - `off`: nothing is checked and nothing may enforce the rules. A sandbox reaches whatever the cluster's network lets it. Use such a profile only for tasks and agents you trust.
   - **MAX CPUS**, **MAX MEMORY:** the most a sandbox may ask for. `-` means no ceiling.
   - **MAX STORAGE:** the most a run may request with `--storage-mb`. See [Size sandboxes and limit concurrency](#size-sandboxes-and-limit-concurrency).
-  - In Python, use `Evaluator.sandbox_profiles.list()`.
+  - **MAX GPUS:** the most GPUs a task's sandbox may ask for, with the GPU types the profile offers. `0` means the profile refuses GPU tasks.
+  - `--output-format json` also lists `agent_setup_egress`, the hosts open while the agent installs itself, and `max_sandbox_lifetime_s`, how long a sandbox may live.
+  - In Python, use `Evaluator.taskset_runs.sandbox_profiles.list()`.
   - An empty list means taskset runs aren't enabled on the deployment. See the Note above.
 - **Network access:** `harbor-standard` lets the sandbox reach only the platform API.
   - The list shows each profile's rules. A task's own network policy can narrow them further, never widen them: a `no-network` task is allowed the profile's agent channel hosts and nothing else. See [how they combine](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles#network).
@@ -435,7 +437,7 @@ Under `harbor-standard`:
 
 - The sandbox reaches only the API, which hosts the Inference Gateway.
 - Package and installer hosts (uv, PyPI, Debian, GitHub) open only while the agent installs itself, then close before it runs.
-- An agent that needs other hosts at run time needs another [profile](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles). Find one with `nemo evals sandbox-profiles list`; if none fits, ask your operator.
+- An agent that needs other hosts at run time needs another [profile](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles). Find one with `nemo evals runs sandbox-profiles list`; if none fits, ask your operator.
 
 DeepSWE tasks are no-network, and this run is open-book: submit prints a warning that the model provider may still use hosted tools such as web search. To prevent that, [run closed-book](#optional-run-closed-book).
 
@@ -721,7 +723,7 @@ curl -X POST "${NHX_BASE_URL:-http://localhost:8080}/apis/evals/v2/workspaces/$W
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| 422 `unknown execution.sandbox.profile '…'` | The profile isn't defined on this deployment | Use a name from `nemo evals sandbox-profiles list`, or omit it |
+| 422 `unknown execution.sandbox.profile '…'` | The profile isn't defined on this deployment | Use a name from `nemo evals runs sandbox-profiles list`, or omit it |
 | `Kubernetes taskset runs aren't configured in this deployment` | The operator hasn't enabled taskset runs | Ask your operator; see the Note in [Before you begin](#before-you-begin) |
 | 422 `tasks without images: <task>: <code>: …` | Each rejected task is listed with a code | Unbuilt image: `nemo evals tasksets build-images <taskset> --wait`, then resubmit. `resources_exceed_policy`: lower the task's `task.toml` resources or use a profile with higher ceilings. `gpu_unsupported`, `invalid_task_config`, `invalid_compose_file`: fix the task |
 | 422 `closed_book_required` | A run with `closed_book: true` whose `model.ref` isn't a closed-book virtual model | [Run closed-book](#optional-run-closed-book) |
@@ -730,7 +732,7 @@ curl -X POST "${NHX_BASE_URL:-http://localhost:8080}/apis/evals/v2/workspaces/$W
 | 401 `… records evaluation trials, so calls to it must carry the credential the evaluation issued` | You called a trial-recording virtual model directly, with platform auth off | Call the model it serves, or a virtual model without trial recording |
 | 422 `Intake Experiment … doesn't exist` | `--experiment` names a missing Experiment | `nemo experiments create <name> --workspace "$WS"` |
 | HTTP 409 | The idempotency key was used for a different request | Use a new key |
-| Trials error during the agent install | The profile blocks an install host | Ask your cluster admin to add the host to the profile's [`agent_setup_egress`](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles#network) |
+| Trials error during the agent install | The profile blocks an install host | Check the profile's `agent_setup_egress` with `nemo evals runs sandbox-profiles list -f json`, then ask your cluster admin to add the host to the profile's [`agent_setup_egress`](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles#network) |
 | Task Job fails with `sandbox_server_changed` | The deployment's OpenSandbox server changed after submit | Resubmit |
 | Run stays `running` after every task finished | The run controller isn't merging results | Ask your operator |
 | A task's trials are missing from Studio | Publishing that trial failed. The task Job still succeeds | `nemo evals runs status "$RUN_ID" --workspace "$WS"`: the `published` column shows the error |

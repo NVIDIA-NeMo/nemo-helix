@@ -9780,7 +9780,6 @@ nemo evals [OPTIONS] COMMAND [ARGS]...
 * `metric-types`: Print available evaluator metric names or a metric JSON...
 * `runs`: Kubernetes taskset runs: one Job per Harbor task.
 * `tasksets`: Harbor tasksets for Kubernetes runs: publish, build images.
-* `sandbox-profiles`: Sandbox profiles for Harbor taskset runs on Kubernetes.
 
 *Jobs:*
 
@@ -9844,6 +9843,7 @@ nemo evals runs [OPTIONS] COMMAND [ARGS]...
 * `download`: Download a run's merged result bundle (report.html,...
 * `results`: Show each completed task's scores (every Harbor reward)...
 * `submit`: Publish the selected tasks as a taskset, build their...
+* `sandbox-profiles`: Sandbox profiles for Harbor taskset runs on Kubernetes.
 
 ##### nemo evals runs list
 
@@ -10014,7 +10014,7 @@ nemo evals runs submit [OPTIONS]
 * `--intake-dataset`: Intake label, NAME[@VERSION], shown as the dataset of the run's Evaluation; doesn't select tasks. With `--taskset` and `--experiment` only; `tasksets create` prints it. `--harbor-hub` and `--harbor-git` set it themselves.
 * `--tasks`: Zero-based indexes, inclusive ranges, or names, comma-separated (e.g. 0-4,7,anko-example); default all.
 * `--agent`: Harbor built-in agent (without `--spec-file`). [default: oracle]
-* `--sandbox-profile`: Operator sandbox profile, from `nemo evals sandbox-profiles list`; default: the operator's (without `--spec-file`).
+* `--sandbox-profile`: Operator sandbox profile, from `nemo evals runs sandbox-profiles list`; default: the operator's (without `--spec-file`).
 * `--dispatcher-profile`: Jobs profile for task Jobs.
 * `--cpus <INTEGER RANGE>`: CPUs for every task's agent sandbox, over task.toml (without `--spec-file`).
 * `--memory-mb <INTEGER RANGE>`: Memory in MB for every task's agent sandbox (without `--spec-file`).
@@ -10029,6 +10029,70 @@ nemo evals runs submit [OPTIONS]
 **Help:**
 
 * `--help, -h`: Show this message and exit.
+
+##### nemo evals runs sandbox-profiles
+
+Sandbox profiles for Harbor taskset runs on Kubernetes.
+
+**Usage:**
+
+```shell
+nemo evals runs sandbox-profiles [OPTIONS] COMMAND [ARGS]...
+```
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Commands:**
+
+* `list`: List the deployment's sandbox profiles: their network...
+
+###### nemo evals runs sandbox-profiles list
+
+List the deployment's sandbox profiles: their network rules and resource ceilings.
+
+Pass a NAME to `nemo evals runs submit --sandbox-profile`; a run that names none gets the DEFAULT
+profile.
+
+NETWORK is the profile's configured rule for tasks with public network access: the hosts their
+sandbox is allowed to reach, with everything else denied. It is not every host a sandbox can
+reach: a no-network task is allowed the profile's agent channel hosts instead, and an allowlist
+task its own hosts plus the agent channel. The JSON and YAML outputs list the agent channel.
+A task's own network policy can narrow a profile's rules, never widen them.
+
+EGRESS CHECK is how those rules are checked on each sandbox. strict and default_action read
+the sandbox's policy back, and a trial fails if it can't be read or doesn't deny by default.
+strict also fails a trial if a requested rule is missing or the sandbox allows a host that
+wasn't requested; extra deny rules are accepted. default_action only logs those. off: nothing
+is checked and nothing may enforce the rules, so a sandbox reaches whatever the cluster's
+network lets it.
+
+MAX STORAGE is the most a run may request with `--storage-mb`. A ceiling shown as - is not set.
+MAX GPUS is the most GPUs a task's sandbox may ask for, with the GPU types the profile offers;
+0 means the profile refuses GPU tasks.
+
+The JSON and YAML outputs also list the hosts open while the agent installs itself
+(agent_setup_egress) and how long a sandbox may live (max_sandbox_lifetime_s).
+
+**Usage:**
+
+```shell
+nemo evals runs sandbox-profiles list [OPTIONS]
+```
+
+**Options:**
+
+* `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for the list of results. [possible values: table, json, yaml, markdown, csv, raw]
+* `--no-truncate`: Don't truncate long values in table/markdown/csv output.
 
 #### nemo evals tasksets
 
@@ -10096,65 +10160,6 @@ nemo evals tasksets build-images [OPTIONS] REF
 **Help:**
 
 * `--help, -h`: Show this message and exit.
-
-#### nemo evals sandbox-profiles
-
-Sandbox profiles for Harbor taskset runs on Kubernetes.
-
-**Usage:**
-
-```shell
-nemo evals sandbox-profiles [OPTIONS] COMMAND [ARGS]...
-```
-
-**Help:**
-
-* `--help, -h`: Show this message and exit.
-
-**Commands:**
-
-* `list`: List the deployment's sandbox profiles: their network...
-
-##### nemo evals sandbox-profiles list
-
-List the deployment's sandbox profiles: their network rules and resource ceilings.
-
-Pass a NAME to `nemo evals runs submit --sandbox-profile`; a run that names none gets the DEFAULT
-profile.
-
-NETWORK is the profile's configured rule for tasks with public network access: the hosts their
-sandbox is allowed to reach, with everything else denied. It is not every host a sandbox can
-reach: a no-network task is allowed the profile's agent channel hosts instead, and an allowlist
-task its own hosts plus the agent channel. The JSON and YAML outputs list the agent channel.
-A task's own network policy can narrow a profile's rules, never widen them.
-
-EGRESS CHECK is how those rules are checked on each sandbox. strict and default_action read
-the sandbox's policy back, and a trial fails if it can't be read or doesn't deny by default.
-strict also fails a trial if a requested rule is missing or the sandbox allows a host that
-wasn't requested; extra deny rules are accepted. default_action only logs those. off: nothing
-is checked and nothing may enforce the rules, so a sandbox reaches whatever the cluster's
-network lets it.
-
-MAX STORAGE is the most a run may request with `--storage-mb`. A ceiling shown as - is not set.
-
-**Usage:**
-
-```shell
-nemo evals sandbox-profiles list [OPTIONS]
-```
-
-**Options:**
-
-* `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
-
-**Help:**
-
-* `--help, -h`: Show this message and exit.
-
-**Output Options:**
-
-* `--output-format, --output, -f <CHOICE>`: Output format for the list of results. [possible values: table, json, yaml, markdown, csv, raw]
-* `--no-truncate`: Don't truncate long values in table/markdown/csv output.
 
 #### nemo evals list-jobs
 

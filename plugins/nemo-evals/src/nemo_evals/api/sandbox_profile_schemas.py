@@ -14,7 +14,7 @@ from nemo_helix_plugin.schema import NullInSpec
 from pydantic import BaseModel, ConfigDict, Field
 
 
-class SandboxProfile(BaseModel):
+class HarborSandboxProfile(BaseModel):
     """One sandbox profile a taskset run may name as `execution.sandbox.profile`: the rules the operator configured.
 
     A task's own network policy (`task.toml`) can narrow what its sandbox reaches further, never widen it.
@@ -38,9 +38,15 @@ class SandboxProfile(BaseModel):
             "reach, so an agent in the sandbox can call its model. Empty leaves no-network tasks no host."
         )
     )
+    agent_setup_egress: list[str] = Field(
+        description=(
+            "Configured egress rule: hosts the sandbox may also reach while the agent installs itself, such as "
+            "package registries, in any network mode. They are removed before the agent runs."
+        )
+    )
     egress_verification: Literal["strict", "default_action", "off"] = Field(
         description=(
-            "How egress_allow and agent_channel are checked on each sandbox after it is created. With strict "
+            "How the egress rules are checked on each sandbox after it is created. With strict "
             "and default_action the sandbox's egress policy is read back, and the trial fails if it can't be "
             "read or its default isn't deny. strict also fails the trial if a requested rule is missing or "
             "the sandbox allows a host that wasn't requested; an extra deny rule is accepted. default_action "
@@ -61,36 +67,52 @@ class SandboxProfile(BaseModel):
             "the profile's storage ceiling and its enforced disk cap, as submit checks it. null means no ceiling."
         )
     )
+    max_gpus: int = Field(
+        description="Most GPUs a task's sandbox may ask for (task.toml gpus); 0 means the profile refuses GPU tasks."
+    )
+    gpu_types: list[str] = Field(
+        description=(
+            "GPU types the profile's sandboxes get, as tasks name them in gpu_types. A task that accepts only "
+            "other types is refused; a task that names no type accepts any."
+        )
+    )
+    max_sandbox_lifetime_s: int = Field(
+        description="Longest a sandbox lives, in seconds; it is deleted after that, whatever is still running in it."
+    )
 
 
-class SandboxProfileList(BaseModel):
+class HarborSandboxProfileList(BaseModel):
     """Every sandbox profile the deployment offers, by name; empty when Kubernetes taskset runs are off."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    data: list[SandboxProfile]
+    data: list[HarborSandboxProfile]
 
 
-def public_profile(name: str, profile: HarborSandboxProfileConfig, *, is_default: bool) -> SandboxProfile:
+def public_profile(name: str, profile: HarborSandboxProfileConfig, *, is_default: bool) -> HarborSandboxProfile:
     """``profile``'s public view. Every field is named here: nothing else of the config is copied."""
     storage_ceilings = [limit for _, limit in profile.storage_request_ceilings()]
-    return SandboxProfile(
+    return HarborSandboxProfile(
         name=name,
         is_default=is_default,
         egress_allow=list(profile.egress_allow),
         agent_channel=list(profile.agent_channel),
+        agent_setup_egress=list(profile.agent_setup_egress),
         egress_verification=profile.egress_verification,
         max_cpus=profile.max_cpus,
         max_memory_mb=profile.max_memory_mb,
         max_storage_mb=min(storage_ceilings, default=None),
+        max_gpus=profile.max_gpus,
+        gpu_types=list(profile.gpu_types),
+        max_sandbox_lifetime_s=profile.max_sandbox_lifetime_s,
     )
 
 
-def list_public_profiles(harbor: HarborTaskJobsConfig | None) -> SandboxProfileList:
+def list_public_profiles(harbor: HarborTaskJobsConfig | None) -> HarborSandboxProfileList:
     """The deployment's profiles in name order; none when ``runs.harbor`` is unset (taskset runs are off)."""
     if harbor is None:
-        return SandboxProfileList(data=[])
-    return SandboxProfileList(
+        return HarborSandboxProfileList(data=[])
+    return HarborSandboxProfileList(
         data=[
             public_profile(name, profile, is_default=name == harbor.default_sandbox_profile)
             for name, profile in sorted(harbor.sandbox_profiles.items())

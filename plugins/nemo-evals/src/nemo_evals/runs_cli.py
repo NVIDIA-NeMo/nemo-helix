@@ -39,6 +39,7 @@ from nemo_evals.image_builds.models import TERMINAL_BUILD_STATUSES, ImageBuild
 from nemo_evals.jobs.agent_evaluate import DEFAULT_RESULT_NAME, SUMMARY_FILE_NAME
 from nemo_evals.jobs.agent_spec import AgentEvalInputSpec, HarborBuiltinAgentSource, HarborRunnerTarget
 from nemo_evals.jobs.publication import PublicationOutcome
+from nemo_evals.sandbox_profiles_cli import add_sandbox_profiles_commands
 from nemo_evals.sdk.resources import Evaluator
 from nemo_evals.sdk.taskset_run_resources import NamedTask, TasksetRunResults, TasksetRunSubmitError
 from nemo_evals.taskset_runs.controller import MAX_BUNDLE_ATTEMPTS
@@ -558,6 +559,7 @@ def add_runs_commands(app: typer.Typer, client_factory: Callable[[], NemoClient]
     runs = typer.Typer(name="runs", help="Kubernetes taskset runs: one Job per Harbor task.", no_args_is_help=True)
     app.add_typer(runs)
     add_progress_commands(runs, client_factory)
+    add_sandbox_profiles_commands(runs, client_factory)
 
     @runs.command("submit")
     def submit(
@@ -597,7 +599,7 @@ def add_runs_commands(app: typer.Typer, client_factory: Callable[[], NemoClient]
         sandbox_profile: str | None = typer.Option(
             None,
             "--sandbox-profile",
-            help="Operator sandbox profile, from `nemo evals sandbox-profiles list`; default: the operator's "
+            help="Operator sandbox profile, from `nemo evals runs sandbox-profiles list`; default: the operator's "
             "(without --spec-file).",
         ),
         dispatcher_profile: str | None = typer.Option(None, "--dispatcher-profile", help="Jobs profile for task Jobs."),

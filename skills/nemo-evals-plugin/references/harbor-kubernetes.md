@@ -9,10 +9,12 @@ commands with `uv run`.
 - A CLI context for the deployment; `WS` names a workspace the user can write to.
 - The deployment has OpenSandbox and Builder enabled (`sandboxClusterCapable`, `builder.enabled`). If submit
   says Kubernetes runs aren't configured, stop and tell the user to ask their cluster admin.
-- Sandbox profile: omit `--sandbox-profile` for the deployment's default. `nemo evals sandbox-profiles list`
-  shows each profile's name, configured network rules and resource ceilings; a task's own network policy can
+- Sandbox profile: omit `--sandbox-profile` for the deployment's default. `nemo evals runs sandbox-profiles list`
+  shows each profile's name, configured network rules and resource ceilings, GPUs included (MAX GPUS `0`
+  refuses GPU tasks); a task's own network policy can
   narrow those rules further. NETWORK is the rule for `public` tasks only: `no-network` and `allowlist`
-  tasks reach the agent channel, listed as `agent_channel` in `-f json`. EGRESS CHECK `off` means nothing
+  tasks reach the agent channel, listed as `agent_channel` in `-f json`, next to the agent install hosts
+  (`agent_setup_egress`) and the sandbox lifetime. EGRESS CHECK `off` means nothing
   is checked and nothing may enforce the profile's rules, and `default_action` means a missing rule or an unrequested allowed host is
   logged without failing the trial: tell the user before using such a profile. An empty list means Kubernetes runs aren't configured.
   Admins define profiles:

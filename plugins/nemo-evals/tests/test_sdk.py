@@ -319,7 +319,6 @@ _EVALUATOR_PUBLIC_RESOURCE_NAMES = {
     "get_job_resource",
     "metrics",
     "plugin_status",
-    "sandbox_profiles",
     "submit",
     "taskset_runs",
     "tasks",

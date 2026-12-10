@@ -20,7 +20,6 @@ from click import Group
 from nemo_evals.api.taskset_run_schemas import TasksetRunDryRunResponse, TasksetRunInput
 from nemo_evals.jobs.agent_spec import HarborRunnerTarget
 from nemo_evals.runs_cli import add_runs_commands, run_request
-from nemo_evals.sandbox_profiles_cli import add_sandbox_profiles_commands
 from nemo_evals.tasksets_cli import add_tasksets_commands
 from typer.main import get_command
 
@@ -56,9 +55,9 @@ def _json_blocks(kind: str) -> list[dict]:
 
 
 def _evals_commands(path: Path) -> list[tuple[str, str, str]]:
-    """Every ``nemo evals runs|tasksets|sandbox-profiles <command> <arguments>`` in the file's bash blocks."""
+    """Every ``nemo evals runs|tasksets <command> <arguments>`` in the file's bash blocks."""
     commands = "\n".join(_blocks(path, "bash")).replace("\\\n", " ")
-    return re.findall(r"nemo evals (runs|tasksets|sandbox-profiles) ([a-z-]+)([^|\n]*)", commands)
+    return re.findall(r"nemo evals (runs|tasksets) ([a-z-]+)([^|\n]*)", commands)
 
 
 def _cli() -> Group:
@@ -68,7 +67,6 @@ def _cli() -> Group:
     app = typer.Typer()
     add_runs_commands(app, no_client)
     add_tasksets_commands(app, no_client)
-    add_sandbox_profiles_commands(app)
     root = get_command(app)
     assert isinstance(root, Group)
     return root
@@ -83,7 +81,14 @@ def test_commands_use_supported_subcommands_and_flags(path: Path) -> None:
         commands = root.commands[group]
         assert isinstance(commands, Group)
         assert command in commands.commands, f"{path.name}: nemo evals {group} {command} doesn't exist"
-        options = {opt for param in commands.commands[command].params for opt in param.opts}
+        target = commands.commands[command]
+        if isinstance(target, Group):  # a nested group, such as `runs sandbox-profiles list`
+            subcommand = arguments.split()[0]
+            assert subcommand in target.commands, (
+                f"{path.name}: nemo evals {group} {command} {subcommand} doesn't exist"
+            )
+            target = target.commands[subcommand]
+        options = {opt for param in target.params for opt in param.opts}
         unsupported = set(re.findall(r"(?<!\S)--[a-z][a-z-]*", arguments)) - options
         assert not unsupported, f"{path.name}: nemo evals {group} {command} has no {sorted(unsupported)}"
 

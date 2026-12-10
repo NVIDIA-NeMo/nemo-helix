@@ -10,7 +10,7 @@ import pytest
 import yaml
 from fastapi import FastAPI
 from jsonschema import Draft202012Validator
-from nemo_evals.api.sandbox_profile_schemas import SandboxProfile, list_public_profiles
+from nemo_evals.api.sandbox_profile_schemas import HarborSandboxProfile, list_public_profiles
 from nemo_evals.api.v2.sandbox_profiles import router
 from nemo_evals.config import EvaluatorConfig, HarborSandboxProfileConfig, HarborTaskJobsConfig, get_config
 from nemo_evals.harbor.remote.profile import SandboxSelection
@@ -25,11 +25,16 @@ PUBLIC_FIELDS = {
     "is_default",
     "egress_allow",
     "agent_channel",
+    "agent_setup_egress",
     "egress_verification",
     "max_cpus",
     "max_memory_mb",
     "max_storage_mb",
+    "max_gpus",
+    "gpu_types",
+    "max_sandbox_lifetime_s",
 }
+LIFETIME_S = HarborSandboxProfileConfig.model_fields["max_sandbox_lifetime_s"].default
 
 
 def harbor(**overrides: object) -> HarborTaskJobsConfig:
@@ -53,6 +58,7 @@ def harbor(**overrides: object) -> HarborTaskJobsConfig:
                 "max_storage_mb": 102400,
                 "max_gpus": 2,
                 "gpu_types": ["A100"],
+                "max_sandbox_lifetime_s": 3600,
             },
             # No egress sidecar: nothing checks the policy. No storage ceiling and no disk cap either.
             "harbor-unverified": {
@@ -89,31 +95,43 @@ async def test_lists_every_profile_in_name_order_with_unset_ceilings_null():
                 "is_default": True,
                 "egress_allow": [API_HOST],
                 "agent_channel": [API_HOST],
+                "agent_setup_egress": ["pypi.org"],
                 "egress_verification": "strict",
                 "max_cpus": 8,
                 "max_memory_mb": 32768,
                 "max_storage_mb": 102400,
+                "max_gpus": 2,
+                "gpu_types": ["A100"],
+                "max_sandbox_lifetime_s": 3600,
             },
             {
                 "name": "harbor-unverified",
                 "is_default": False,
                 "egress_allow": [API_HOST],
                 "agent_channel": [],
+                "agent_setup_egress": [],
                 "egress_verification": "off",
                 "max_cpus": None,
                 "max_memory_mb": None,
                 "max_storage_mb": None,
+                "max_gpus": 0,
+                "gpu_types": [],
+                "max_sandbox_lifetime_s": LIFETIME_S,
             },
             {
                 "name": "harbor-web",
                 "is_default": False,
                 "egress_allow": [API_HOST, "*.wikipedia.org"],
                 "agent_channel": [API_HOST],
+                "agent_setup_egress": ["registry.npmjs.org"],
                 "egress_verification": "default_action",
                 "max_cpus": None,
                 "max_memory_mb": None,
                 # No max_storage_mb, so the enforced disk cap (max_disk_mb's default) is the ceiling.
                 "max_storage_mb": 131072,
+                "max_gpus": 0,
+                "gpu_types": [],
+                "max_sandbox_lifetime_s": LIFETIME_S,
             },
         ]
     }
@@ -174,19 +192,27 @@ async def test_the_profiles_are_the_same_in_every_workspace():
     assert other.json() == (await get_profiles(harbor())).json()
 
 
+async def test_the_cross_workspace_path_is_refused():
+    """Core Auth admits a GET on ``-`` without a workspace permission, so the handler doesn't serve it."""
+    response = await get_profiles(harbor(), PATH.replace("/default/", "/-/"))
+    assert response.status_code == 400
+    assert "data" not in response.json()
+    assert API_HOST not in response.text
+
+
 async def test_operator_internals_never_reach_the_response():
     """Only the public fields are returned, whatever else a profile configures."""
     response = await get_profiles(harbor())
     for profile in response.json()["data"]:
         assert profile.keys() == PUBLIC_FIELDS
-    internals = ("registry.npmjs.org", "pypi.org", "agent_setup_egress", "connection", "request_timeout_s", "A100")
-    for internal in internals + ("max_disk_mb", "enforce_disk_limit"):
+    internals = ("connection", "request_timeout_s", "max_disk_mb", "enforce_disk_limit", "scoring_reserve_s")
+    for internal in internals:
         assert internal not in response.text
 
 
 def test_the_public_view_names_its_fields():
     """A key added to the operator's profile config doesn't become public by being added there."""
-    assert set(SandboxProfile.model_fields) == PUBLIC_FIELDS
+    assert set(HarborSandboxProfile.model_fields) == PUBLIC_FIELDS
     assert PUBLIC_FIELDS - {"name", "is_default"} < set(HarborSandboxProfileConfig.model_fields)
 
 
