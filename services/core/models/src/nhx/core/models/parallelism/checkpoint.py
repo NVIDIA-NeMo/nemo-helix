@@ -67,16 +67,38 @@ def read_processor_keys(pretrained_or_path: str) -> list[str] | None:
     return sorted(keys) or None
 
 
-def inspect_checkpoint(config: Any) -> CheckpointInspection:
-    """Inspect a config object or a ``config.json`` dict."""
+def read_config_json(pretrained_or_path: str) -> dict[str, Any] | None:
+    """The ``config.json`` of a local directory or hub id as written; ``None`` when it cannot be read."""
+    from transformers.utils import cached_file
+
+    try:
+        path = cached_file(pretrained_or_path, "config.json", _raise_exceptions_for_missing_entries=False)
+        if not path:
+            return None
+        with open(path, encoding="utf-8") as handle:
+            config = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    return config if isinstance(config, dict) else None
+
+
+def inspect_checkpoint(config: Any, config_json: dict[str, Any] | None = None) -> CheckpointInspection:
+    """Inspect a config object or a ``config.json`` dict.
+
+    A config object fills in its class defaults: transformers' own ``NemotronHConfig``
+    reports ``num_nextn_predict_layers=0`` for a checkpoint that never sets it. When
+    ``config_json`` is given, the MTP depth is read from it, so the spec records only
+    what the checkpoint declares.
+    """
     if not config:
         return CheckpointInspection()
     blocks = iter_config_blocks(config)
+    declared = iter_config_blocks(config_json) if config_json is not None else blocks
     return CheckpointInspection(
         has_vision_tower=any(_is_present_block(_get(block, "vision_config")) for block in blocks),
         has_audio_tower=any(_is_present_block(_get(block, "audio_config")) for block in blocks),
         expert_count=_expert_count(blocks),
-        num_nextn_predict_layers=_nextn_predict_layers(blocks),
+        num_nextn_predict_layers=_nextn_predict_layers(declared),
         vision_patch_size=_vision_patch_size(blocks),
     )
 

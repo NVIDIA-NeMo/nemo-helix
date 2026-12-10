@@ -736,7 +736,7 @@ def compile_grpo_config(
     # aliased so a caller's dict is not mutated, and router_aux_loss_coef is layered on top
     # -- the job schema already rejects the case where both would write the same key.
     hf_config_overrides: dict[str, Any] = deepcopy(grpo_hp.hf_config_overrides or {})
-    if traits.declares_nextn_predict_layers and "num_nextn_predict_layers" not in hf_config_overrides:
+    if traits.has_mtp_layers and "num_nextn_predict_layers" not in hf_config_overrides:
         hf_config_overrides["num_nextn_predict_layers"] = 0
     if grpo_hp.router_aux_loss_coef is not None:
         hf_config_overrides["router_aux_loss_coef"] = float(grpo_hp.router_aux_loss_coef)

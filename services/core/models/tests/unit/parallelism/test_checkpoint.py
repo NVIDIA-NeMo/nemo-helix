@@ -1,10 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from nhx.core.models.parallelism.checkpoint import inspect_checkpoint, processor_config_keys
+from nhx.core.models.parallelism.checkpoint import inspect_checkpoint, processor_config_keys, read_config_json
 
 
 def test_vision_tower_is_seen_on_the_root_and_on_a_nested_config() -> None:
@@ -34,6 +36,18 @@ def test_omni_experts_and_mtp_live_on_the_language_config() -> None:
     assert traits.has_vision_tower
     assert traits.expert_count == 128
     assert traits.num_nextn_predict_layers == 1
+
+
+def test_mtp_depth_comes_from_config_json_not_class_defaults(tmp_path: Path) -> None:
+    """transformers' NemotronHConfig defaults the depth to 0; Nano 4B's config.json never sets it."""
+    loaded = SimpleNamespace(num_nextn_predict_layers=0, hidden_size=8)
+    (tmp_path / "config.json").write_text(json.dumps({"hidden_size": 8}))
+
+    assert inspect_checkpoint(loaded).num_nextn_predict_layers == 0
+    assert inspect_checkpoint(loaded, read_config_json(str(tmp_path))).num_nextn_predict_layers is None
+    declared = {"text_config": {"num_nextn_predict_layers": 1}}
+    assert inspect_checkpoint(loaded, declared).num_nextn_predict_layers == 1
+    assert read_config_json(str(tmp_path / "missing")) is None
 
 
 def test_vision_patch_size_is_the_patch_times_the_spatial_merge() -> None:

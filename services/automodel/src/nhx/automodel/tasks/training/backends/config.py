@@ -398,7 +398,7 @@ def _compile_vlm_config(
         customizer_config.training.mtp is not None
         and customizer_config.training.mtp.num_nextn_predict_layers is not None
     )
-    if traits.declares_nextn_predict_layers and not caller_set_nextn:
+    if traits.has_mtp_layers and not caller_set_nextn:
         cfg["model"]["num_nextn_predict_layers"] = 0
 
     cfg["processor"] = {
