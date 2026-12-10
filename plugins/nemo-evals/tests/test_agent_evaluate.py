@@ -3598,7 +3598,8 @@ async def test_profile_sandbox_opt_in_does_not_bypass_capability_gate(mocker: Mo
             resources_server="mcqa",
         ),
     )
-    with pytest.raises(SandboxUnavailableError, match="not marked sandbox-capable"):
+    # Names the Evaluator's own flag: the platform's flag of the same name doesn't satisfy this check.
+    with pytest.raises(SandboxUnavailableError, match=r"not marked sandbox-capable.*`evals\.sandbox_cluster_capable`"):
         await AgentEvalJob.compile(
             workspace="default",
             spec=spec,
