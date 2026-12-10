@@ -378,6 +378,34 @@ def test_step_skips_when_stop_signal_set(
     mock_asyncio_run_patch.assert_not_called()
 
 
+def test_shutdown_leaves_loop_running_in_another_thread_open(
+    mock_client_factory_patch, mock_get_config_patch, mock_backend_registry
+):
+    controller = ModelsController(backend_registry=mock_backend_registry)
+    step_started = threading.Event()
+    release_step = threading.Event()
+
+    async def stuck_step() -> None:
+        step_started.set()
+        await asyncio.to_thread(release_step.wait)
+
+    step_thread = threading.Thread(target=controller._loop.run_until_complete, args=(stuck_step(),))
+    step_thread.start()
+    step_started.wait(timeout=5)
+    try:
+        controller.shutdown()
+
+        assert not controller._loop.is_closed()
+        mock_backend_registry.shutdown_all_backends.assert_called_once()
+    finally:
+        release_step.set()
+        step_thread.join(timeout=5)
+
+    controller.shutdown()
+
+    assert controller._loop.is_closed()
+
+
 def test_cancel_step_no_op_when_no_task(mock_client_factory_patch, mock_get_config_patch, mock_backend_registry):
     """Test that cancel_step() is a no-op when no step is running."""
     controller = ModelsController(backend_registry=mock_backend_registry)
