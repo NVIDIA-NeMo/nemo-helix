@@ -409,8 +409,19 @@ def ensure_igw_mock_model(
     log.info("ready mock model %s/%s (provider %s)", workspace, model_name, prefixed_name)
 
 
-def verify_gateway_model(client: NemoClient, *, workspace: str, model_name: str) -> None:
-    """Confirm a pre-registered gateway model entity or virtual model exists before scale submit."""
+def verify_gateway_model(
+    client: NemoClient,
+    *,
+    workspace: str,
+    model_name: str,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
+    """Confirm a pre-registered gateway model entity exists and route it through a VirtualModel.
+
+    The Gym route resolves a VirtualModel by name, so an entity without one returns 404 at inference time.
+    Create the VirtualModel for the entity when it is missing and wait for it to route, as the mock path does.
+    """
     models = ModelsClient.from_client(client)
     vmodels = VirtualModelsClient.from_client(client)
     try:
@@ -422,6 +433,14 @@ def verify_gateway_model(client: NemoClient, *, workspace: str, model_name: str)
         models.get_model(workspace=workspace, name=model_name)
     except NotFoundError as exc:
         raise ConfigError(f"gateway_model {workspace}/{model_name} was not found") from exc
+    _wait_for_model_and_vm(
+        client,
+        workspace=workspace,
+        model_name=model_name,
+        timeout=_ROUTE_WAIT_TIMEOUT_S,
+        clock=clock,
+        sleep=sleep,
+    )
 
 
 def _probe_mock_route(client: NemoClient, workspace: str, model_name: str, expected_content: str) -> bool:

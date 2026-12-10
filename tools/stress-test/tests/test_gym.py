@@ -26,6 +26,7 @@ from gym_workload import (
     mock_model_name,
     resolve_internal_base_url,
     validate_gym_steps,
+    verify_gateway_model,
 )
 from job_profile import ProfileCandidate, ProfileError, ProfileFacts, choose_profile, validate_profile
 from main import app
@@ -490,6 +491,78 @@ def test_ensure_igw_mock_model_provisions_and_detects_disabled_mock() -> None:
             )
     finally:
         disabled_client.close()
+
+
+def test_verify_gateway_model_creates_missing_virtual_model() -> None:
+    clock = _FakeClock()
+    created = False
+    calls: list[tuple[str, str]] = []
+    now = "2026-01-01T00:00:00Z"
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal created
+        path = request.url.path
+        calls.append((request.method, path))
+        if path.endswith("/v1/models"):
+            return httpx.Response(200, json={"data": [{"id": "gateway-model"}]})
+        if request.method == "GET" and path.endswith("/virtual-models/gateway-model"):
+            if not created:
+                return httpx.Response(404, json={"detail": "no virtual model"})
+            return httpx.Response(
+                200,
+                json={
+                    "id": "vm-1",
+                    "workspace": "stressr-gym",
+                    "name": "gateway-model",
+                    "default_model_entity": "stressr-gym/gateway-model",
+                    "autoprovisioned": False,
+                    "created_at": now,
+                    "updated_at": now,
+                },
+            )
+        if request.method == "POST" and path.endswith("/virtual-models"):
+            created = True
+            return httpx.Response(
+                200,
+                json={
+                    "id": "vm-1",
+                    "workspace": "stressr-gym",
+                    "name": "gateway-model",
+                    "default_model_entity": "stressr-gym/gateway-model",
+                    "autoprovisioned": False,
+                    "created_at": now,
+                    "updated_at": now,
+                },
+            )
+        if request.method == "GET" and path.endswith("/models/gateway-model"):
+            return httpx.Response(
+                200,
+                json={
+                    "id": "model-1",
+                    "workspace": "stressr-gym",
+                    "name": "gateway-model",
+                    "backend_format": "OPENAI_CHAT",
+                    "created_at": now,
+                    "updated_at": now,
+                },
+            )
+        return httpx.Response(404, json={"detail": f"unhandled {request.method} {path}"})
+
+    client = NemoClient(
+        base_url="http://platform.test", http_client=httpx.Client(transport=httpx.MockTransport(_handler))
+    )
+    try:
+        verify_gateway_model(
+            client,
+            workspace="stressr-gym",
+            model_name="gateway-model",
+            clock=clock.monotonic,
+            sleep=clock.sleep,
+        )
+    finally:
+        client.close()
+
+    assert ("POST", "/apis/inference-gateway/v2/workspaces/stressr-gym/virtual-models") in calls
 
 
 def test_submit_pool_bounds_concurrency_and_reconciles_ambiguous_posts(tmp_path: Path) -> None:
