@@ -37,12 +37,7 @@ describe('groupWorkParts', () => {
   });
 
   it('nests a subagent run under its own group inside the work group', () => {
-    const key = groupWorkParts({
-      type: 'tool-call',
-      toolName: 'lookup',
-      parentId: 'run-1',
-      artifact: { agent: 'research:web' },
-    })?.[1];
+    const key = groupWorkParts({ type: 'reasoning', parentId: 'run-1:research:web' })?.[1];
 
     expect(key).toBe('group-subagent:run-1:research:web');
     expect(key && isSubagentGroupKey(key) && getSubagentGroupName(key)).toBe('research:web');

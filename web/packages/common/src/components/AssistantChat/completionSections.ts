@@ -7,6 +7,7 @@ import {
   toAssistantToolArgs,
 } from '@nemo/common/src/components/AssistantChat/toolParts';
 import type {
+  AgentReasoning,
   AgentToolProgress,
   AgentToolProgressArtifact,
 } from '@nemo/common/src/components/AssistantChat/types';
@@ -16,6 +17,7 @@ type ToolCallDelta = ChatCompletionChunk.Choice.Delta.ToolCall;
 type ToolCallPart = Extract<ThreadAssistantMessagePart, { type: 'tool-call' }>;
 
 export interface CompletionDeltaParts {
+  readonly agentReasoning?: AgentReasoning;
   readonly progress?: AgentToolProgress;
   readonly reasoning?: string;
   readonly text?: string;
@@ -39,11 +41,27 @@ const appendReasoning = (
   reasoning: string
 ): ThreadAssistantMessagePart[] => {
   const last = parts.at(-1);
-  if (last?.type === 'reasoning') {
+  if (last?.type === 'reasoning' && !last.parentId) {
     parts[parts.length - 1] = { ...last, text: last.text + reasoning };
     return parts;
   }
   return [...parts, { type: 'reasoning', text: reasoning }];
+};
+
+const subagentParentId = (agentId?: string, agent?: string): string | undefined =>
+  agentId && agent ? `${agentId}:${agent}` : undefined;
+
+const appendAgentReasoning = (
+  parts: ThreadAssistantMessagePart[],
+  { agent, agent_id, text }: AgentReasoning
+): ThreadAssistantMessagePart[] => {
+  const parentId = subagentParentId(agent_id, agent);
+  const last = parts.at(-1);
+  if (last?.type === 'reasoning' && last.parentId === parentId) {
+    parts[parts.length - 1] = { ...last, text: `${last.text}\n\n${text}` };
+    return parts;
+  }
+  return [...parts, { type: 'reasoning', text, parentId }];
 };
 
 const appendText = (
@@ -98,10 +116,7 @@ const appendProgress = (
   const existing = index >= 0 ? parts[index] : undefined;
   const argsText =
     (existing?.type === 'tool-call' ? existing.argsText : undefined) ?? progress.arguments ?? '';
-  const artifact: AgentToolProgressArtifact = {
-    agent: progress.agent,
-    durationMs: progress.duration_ms,
-  };
+  const artifact: AgentToolProgressArtifact = { durationMs: progress.duration_ms };
   const part: ToolCallPart = {
     type: 'tool-call',
     toolCallId: progress.id,
@@ -109,7 +124,7 @@ const appendProgress = (
     args: toAssistantToolArgs(parseToolArgs(argsText)),
     argsText,
     artifact,
-    parentId: progress.agent_id,
+    parentId: subagentParentId(progress.agent_id, progress.agent),
     ...(progress.status !== 'running' && {
       result: progress.result || EMPTY_TOOL_RESULT,
       isError: progress.status === 'failed',
@@ -125,9 +140,12 @@ const appendProgress = (
 /** Folds one chat-completion delta into the assistant message parts, in stream order. */
 export const appendCompletionDeltaParts = (
   parts: readonly ThreadAssistantMessagePart[],
-  { progress, reasoning, text, toolCalls = [] }: CompletionDeltaParts
+  { agentReasoning, progress, reasoning, text, toolCalls = [] }: CompletionDeltaParts
 ): readonly ThreadAssistantMessagePart[] => {
   let next = [...parts];
+  if (agentReasoning) {
+    next = appendAgentReasoning(next, agentReasoning);
+  }
   if (progress) {
     next = appendProgress(next, progress);
   }

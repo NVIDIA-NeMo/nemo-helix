@@ -513,6 +513,16 @@ describe('AssistantChat', { timeout: interactionTimeoutMs }, () => {
     mocks.createChatCompletion.mockResolvedValueOnce(
       createStream(
         progressChunk({ id: 't1', name: 'task', status: 'running', arguments: '{}' }),
+        {
+          ...createCompletionChunk(''),
+          choices: [
+            {
+              index: 0,
+              delta: { nemo_reasoning: { ...sub, text: 'Need x.' } },
+              finish_reason: null,
+            },
+          ],
+        } as unknown as ChatCompletionChunk,
         progressChunk({ id: 't2', name: 'lookup', status: 'running', ...sub }),
         progressChunk({ id: 't2', name: 'lookup', status: 'failed', result: 'kaboom', ...sub }),
         progressChunk({ id: 't1', name: 'task', status: 'succeeded', duration_ms: 42_000 }),
@@ -537,6 +547,7 @@ describe('AssistantChat', { timeout: interactionTimeoutMs }, () => {
       'researcher · Ran 1 tool call'
     );
     expect(within(subagent).getByTestId('assistant-work-step-failed')).toBeInTheDocument();
+    expect(within(subagent).getByTestId('assistant-work-thought')).toHaveTextContent('Need x.');
   });
 
   it('keeps the work group open while the reply runs, then collapses it', async () => {

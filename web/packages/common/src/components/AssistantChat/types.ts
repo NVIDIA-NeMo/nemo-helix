@@ -195,6 +195,11 @@ export interface AgentToolProgress {
 }
 
 export interface AgentToolProgressArtifact {
-  readonly agent?: string;
   readonly durationMs?: number;
+}
+
+export interface AgentReasoning {
+  readonly agent: string;
+  readonly agent_id: string;
+  readonly text: string;
 }

@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { AgentToolProgress } from '@nemo/common/src/components/AssistantChat/types';
+import type {
+  AgentReasoning,
+  AgentToolProgress,
+} from '@nemo/common/src/components/AssistantChat/types';
 import { isPlainObject } from '@nemo/common/src/utils/isPlainObject';
 
 const AVG_CHARS_PER_TOKEN = 4;
@@ -42,11 +45,27 @@ export const getReasoningDelta = (chunk: unknown): string => {
   return '';
 };
 
-export const getProgressDelta = (chunk: unknown): AgentToolProgress | undefined => {
+const getDeltaField = (chunk: unknown, field: string): unknown => {
   const choice: unknown =
     isPlainObject(chunk) && Array.isArray(chunk.choices) ? chunk.choices[0] : undefined;
-  const progress =
-    isPlainObject(choice) && isPlainObject(choice.delta) ? choice.delta.nemo_progress : undefined;
+  return isPlainObject(choice) && isPlainObject(choice.delta) ? choice.delta[field] : undefined;
+};
+
+export const getAgentReasoningDelta = (chunk: unknown): AgentReasoning | undefined => {
+  const reasoning = getDeltaField(chunk, 'nemo_reasoning');
+  if (
+    !isPlainObject(reasoning) ||
+    typeof reasoning.agent !== 'string' ||
+    typeof reasoning.agent_id !== 'string' ||
+    typeof reasoning.text !== 'string'
+  ) {
+    return undefined;
+  }
+  return { agent: reasoning.agent, agent_id: reasoning.agent_id, text: reasoning.text };
+};
+
+export const getProgressDelta = (chunk: unknown): AgentToolProgress | undefined => {
+  const progress = getDeltaField(chunk, 'nemo_progress');
   if (
     !isPlainObject(progress) ||
     typeof progress.id !== 'string' ||

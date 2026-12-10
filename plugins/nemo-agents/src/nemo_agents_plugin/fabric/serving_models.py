@@ -72,6 +72,12 @@ class ChatCompletionProgress(BaseModel):
     duration_ms: int | None = None
 
 
+class ChatCompletionAgentReasoning(BaseModel):
+    agent: str
+    agent_id: str
+    text: str
+
+
 class ChatCompletionStreamDelta(BaseModel):
     """OpenAI-compatible streaming response delta."""
 
@@ -79,6 +85,7 @@ class ChatCompletionStreamDelta(BaseModel):
     content: str | None = None
     reasoning_content: str | None = None
     nemo_progress: ChatCompletionProgress | None = None
+    nemo_reasoning: ChatCompletionAgentReasoning | None = None
 
 
 class ChatCompletionStreamChoice(BaseModel):

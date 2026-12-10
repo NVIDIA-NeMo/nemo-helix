@@ -26,6 +26,7 @@ const RUNNING_DELTAS: readonly CompletionDeltaParts[] = [
       arguments: '{"subagent_type":"researcher","description":"Find GPU pricing changes"}',
     },
   },
+  { agentReasoning: { ...SUBAGENT, text: 'Start with a broad search, then read the notes.' } },
   {
     progress: {
       id: 'search',

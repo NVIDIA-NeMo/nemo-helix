@@ -22,6 +22,7 @@ from nemo_agents_plugin.fabric.runtime import (
     fabric_streaming_options,
 )
 from nemo_agents_plugin.fabric.serving_models import (
+    ChatCompletionAgentReasoning,
     ChatCompletionProgress,
     ChatCompletionStreamChoice,
     ChatCompletionStreamDelta,
@@ -218,6 +219,8 @@ async def iter_fabric_assistant_deltas(stream: FabricRuntimeStream) -> AsyncIter
             continue
         is_llm_step = _is_atof_record(record) and _is_llm_output_scope(record)
         if is_llm_step and not agents.is_primary(record):
+            if (reasoning := _subagent_reasoning(record, agents)) is not None:
+                yield ChatCompletionStreamDelta(nemo_reasoning=reasoning)
             continue
         delta = extract_assistant_delta(record)
         if delta is None:
@@ -302,6 +305,14 @@ class _ToolProgress:
                 "duration_ms": round((timestamp - started).total_seconds() * 1000) if timestamp and started else None,
             }
         )
+
+
+def _subagent_reasoning(record: Mapping[str, Any], agents: _PrimaryAgentScopes) -> ChatCompletionAgentReasoning | None:
+    subagent = agents.subagent(record)
+    delta = _extract_llm_output_delta(record)
+    if subagent is None or delta is None or not delta.reasoning_content:
+        return None
+    return ChatCompletionAgentReasoning(agent_id=subagent[0], agent=subagent[1], text=delta.reasoning_content)
 
 
 def _tool_outcome(record: Mapping[str, Any]) -> tuple[bool, str | None]:

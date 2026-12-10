@@ -681,6 +681,10 @@ _DELEGATING_RUN = [
     _llm_end({}, annotated_response={"message": "Delegating.", "tool_calls": [{}]}, parent_uuid="orchestrator"),
     _tool_scope("start", "t1", "task", "orchestrator", 0, {"description": "find x", "subagent_type": "researcher"}),
     {**_scope_start("sub", "agent", "orchestrator"), "name": "researcher"},
+    _llm_end(
+        {"role": "assistant", "content": "Looking up x.", "reasoning_content": "Need x.", "tool_calls": [{}]},
+        parent_uuid="sub",
+    ),
     _tool_scope("start", "t2", "lookup", "sub", 1, {"q": "x"}),
     _tool_scope("end", "t2", "lookup", "sub", 2, _tool_result("result for x")),
     _tool_scope("start", "t3", "boom", "sub", 3, {"q": "x"}),
@@ -719,6 +723,7 @@ async def test_iter_fabric_assistant_deltas_streams_tool_progress_by_agent() -> 
                 "arguments": '{"description": "find x", "subagent_type": "researcher"}',
             }
         },
+        {"nemo_reasoning": {"text": "Need x.\n\nLooking up x.", **sub}},
         {"nemo_progress": {"id": "t2", "name": "lookup", "status": "running", "arguments": '{"q": "x"}', **sub}},
         {
             "nemo_progress": {

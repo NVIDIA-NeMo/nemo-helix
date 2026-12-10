@@ -90,7 +90,7 @@ describe('appendCompletionDeltaParts', () => {
         toolName: 'task',
         args: { q: 'x' },
         argsText: '{"q":"x"}',
-        artifact: { agent: undefined, durationMs: 42000 },
+        artifact: { durationMs: 42000 },
         parentId: undefined,
         result: '(no output)',
         isError: false,
@@ -101,11 +101,27 @@ describe('appendCompletionDeltaParts', () => {
         toolName: 'lookup',
         args: {},
         argsText: '',
-        artifact: { agent: 'researcher', durationMs: 1200 },
-        parentId: 'sub',
+        artifact: { durationMs: 1200 },
+        parentId: 'sub:researcher',
         result: 'kaboom',
         isError: true,
       },
+    ]);
+  });
+
+  it('keeps subagent reasoning in its own part, apart from the primary agent’s', () => {
+    const sub = { agent: 'researcher', agent_id: 'sub' };
+    const parts = fold([
+      { reasoning: 'Delegating.' },
+      { agentReasoning: { ...sub, text: 'Need x.' } },
+      { agentReasoning: { ...sub, text: 'Now y.' } },
+      { reasoning: 'Back.' },
+    ]);
+
+    expect(parts).toEqual([
+      { type: 'reasoning', text: 'Delegating.' },
+      { type: 'reasoning', text: 'Need x.\n\nNow y.', parentId: 'sub:researcher' },
+      { type: 'reasoning', text: 'Back.' },
     ]);
   });
 });

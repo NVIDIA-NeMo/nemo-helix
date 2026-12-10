@@ -3,6 +3,7 @@
 
 import {
   computeCompletionMetrics,
+  getAgentReasoningDelta,
   getProgressDelta,
   getReasoningDelta,
   getUsageCompletionTokens,
@@ -38,6 +39,18 @@ describe('getProgressDelta', () => {
     { delta: { nemo_progress: { name: 'search', status: 'running' } } },
   ])('ignores deltas without valid progress: %j', (choice) => {
     expect(getProgressDelta({ choices: [choice] })).toBeUndefined();
+  });
+});
+
+describe('getAgentReasoningDelta', () => {
+  it('reads the nemo_reasoning extension and ignores incomplete payloads', () => {
+    const reasoning = { agent: 'researcher', agent_id: 'sub', text: 'Need x.' };
+    expect(getAgentReasoningDelta({ choices: [{ delta: { nemo_reasoning: reasoning } }] })).toEqual(
+      reasoning
+    );
+    expect(
+      getAgentReasoningDelta({ choices: [{ delta: { nemo_reasoning: { agent: 'researcher' } } }] })
+    ).toBeUndefined();
   });
 });
 

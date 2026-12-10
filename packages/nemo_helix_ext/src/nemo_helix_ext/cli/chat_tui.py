@@ -375,6 +375,16 @@ class _ProgressLog:
         self._lines[progress["id"]] = f"{line}[/dim]"
         return True
 
+    def reason(self, reasoning: Any) -> bool:
+        if not isinstance(reasoning, dict) or not isinstance(reasoning.get("text"), str):
+            return False
+        thought = reasoning["text"].strip().splitlines()[-1:] or [""]
+        agent = escape(str(reasoning.get("agent", "subagent")))
+        key = f"reasoning:{reasoning.get('agent_id')}"
+        self._lines.pop(key, None)
+        self._lines[key] = f"💭 [dim]{agent}: {escape(thought[0][:PROGRESS_ERROR_LENGTH])}[/dim]"
+        return True
+
     def renderables(self) -> list[str]:
         lines = list(self._lines.values())
         hidden = len(lines) - PROGRESS_VISIBLE_LINES
@@ -536,6 +546,7 @@ def _stream_response(response: StreamingResponse) -> tuple[str, str]:
             reasoning_delta = chunk_delta.get("reasoning_content")
             reasoning += reasoning_delta if isinstance(reasoning_delta, str) else ""
             progressed = progress.update(chunk_delta.get("nemo_progress"))
+            progressed = progress.reason(chunk_delta.get("nemo_reasoning")) or progressed
             content = _stream_delta_content(delta)
             if not content and not progressed and not reasoning_delta:
                 continue

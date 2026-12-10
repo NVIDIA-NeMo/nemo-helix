@@ -92,6 +92,7 @@ def test_stream_response_shows_agent_tool_progress(monkeypatch: pytest.MonkeyPat
     sub = {"agent": "researcher", "agent_id": "run-1"}
     body = _sse(
         {"nemo_progress": {"id": "t1", "name": "task", "status": "running"}},
+        {"nemo_reasoning": {"text": "Plan.\nSearch first.", **sub}},
         {"nemo_progress": {"id": "t2", "name": "lookup", "status": "running", **sub}},
         {"nemo_progress": {"id": "t2", "name": "lookup", "status": "failed", "result": "kaboom\ntrace", **sub}},
         {"nemo_progress": {"id": "t1", "name": "task", "status": "succeeded", "duration_ms": 65_400}},
@@ -102,6 +103,7 @@ def test_stream_response_shows_agent_tool_progress(monkeypatch: pytest.MonkeyPat
     output = console.export_text()
     assert "✓ task · 1m 5s" in output
     assert "✗ researcher › lookup · kaboom" in output
+    assert "💭 researcher: Search first." in output
     assert "trace" not in output
     assert "Found it." in output
 

@@ -35,10 +35,7 @@ export const getProgressArtifact = (artifact: unknown): AgentToolProgressArtifac
   if (!isPlainObject(artifact)) {
     return {};
   }
-  return {
-    agent: typeof artifact.agent === 'string' ? artifact.agent : undefined,
-    durationMs: typeof artifact.durationMs === 'number' ? artifact.durationMs : undefined,
-  };
+  return { durationMs: typeof artifact.durationMs === 'number' ? artifact.durationMs : undefined };
 };
 
 export const isSubagentGroupKey = (key: string): key is SubagentGroupKey =>
@@ -63,9 +60,8 @@ export const groupWorkParts = (
   if (!isWorkPart(part)) {
     return null;
   }
-  const { agent } = getProgressArtifact(part.artifact);
-  if (part.parentId && agent) {
-    return [WORK_GROUP_KEY, `${SUBAGENT_GROUP_PREFIX}${part.parentId}:${agent}`];
+  if (part.parentId) {
+    return [WORK_GROUP_KEY, `${SUBAGENT_GROUP_PREFIX}${part.parentId}`];
   }
   return [WORK_GROUP_KEY];
 };
