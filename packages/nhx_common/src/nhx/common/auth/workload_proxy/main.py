@@ -57,6 +57,7 @@ from nemo_helix_plugin.client.constants import (
     is_workload_identity_token_file_set,
 )
 from nemo_helix_plugin.client.oidc_factory import resolve_workload_exchange_provider
+from nemo_helix_plugin.community_plugins.callback_identity import PLUGIN_PRINCIPAL_PREFIX
 from nhx.common.auth import AuthContext, Principal
 from nhx.common.auth.principal_identifier import normalize_service_principal_identifier
 from nhx.common.controller import Controller, ControllerManager, Loop, TimedLoopWaiter
@@ -148,6 +149,8 @@ def build_app(
         raise ValueError("Provide exactly one of principal or auth")
 
     principal_id = normalize_service_principal_identifier(principal)
+    if principal_id.startswith(PLUGIN_PRINCIPAL_PREFIX):
+        raise ValueError("Plugin callback proxy requires workload token exchange; identity headers are not sufficient")
     creator = auth_context.to_principal().effective_principal if auth_context is not None else None
     if creator is not None and on_behalf_of != creator.id:
         raise ValueError("on_behalf_of does not match captured creator auth context")

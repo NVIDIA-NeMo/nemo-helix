@@ -26,6 +26,14 @@ from nemo_deployments_plugin.entities import (
     RestartPolicy,
 )
 from nemo_helix_plugin.auth import AuthContext, platform_auth_enabled
+from nemo_helix_plugin.auth.workload_identity import is_workload_identity_token_exchange_enabled
+from nemo_helix_plugin.community_plugins.callback_identity import (
+    PLUGIN_PRINCIPAL_PREFIX,
+    PLUGIN_WORKLOAD_KIND,
+    REGISTRY_PRINCIPAL,
+    api_callback_principal,
+    canonical_installation_id,
+)
 from nemo_helix_plugin.config import LOOPBACK_ADDRESSES, get_nemo_config
 from nemo_helix_plugin.jobs.image import get_qualified_image
 
@@ -95,11 +103,36 @@ def build_auth_proxy_container(
         raise ValueError("auth-proxy delegation requires a captured creator identity")
     if config.auth_proxy_sidecar_on_behalf_of and config.auth_proxy_sidecar_on_behalf_of != on_behalf_of:
         raise ValueError("auth-proxy on-behalf-of identity does not match its captured creator")
+    spec = config.workload_identity
+    plugin_workload = (spec is not None and spec.workload_kind == PLUGIN_WORKLOAD_KIND) or REGISTRY_PRINCIPAL in (
+        auth_context.principal_id,
+        auth_context.principal_on_behalf_of,
+    )
+    if plugin_workload:
+        principal = api_callback_principal(f"{config.workspace}/{config.name}")
+        if (
+            not docker
+            or not is_workload_identity_token_exchange_enabled()
+            or not spec
+            or not spec.enabled
+            or spec.workload_kind != PLUGIN_WORKLOAD_KIND
+            or canonical_installation_id(spec.workload_id) is None
+            or principal is None
+            or auth_context.principal_id != REGISTRY_PRINCIPAL
+            or auth_context.principal_on_behalf_of
+        ):
+            raise ValueError("Plugin callback sidecar requires registry-owned Docker workload token exchange")
+        identity = principal.removeprefix("service:")
+    elif f"service:{identity}".startswith(PLUGIN_PRINCIPAL_PREFIX):
+        raise ValueError("Plugin service identities are reserved for registry-owned deployments")
     port = deployments_config.auth_proxy_port
     image = deployments_config.auth_proxy_image or get_qualified_image(deployments_config.auth_proxy_image_name)
 
+    upstream = _upstream_base_url(docker=docker)
+    if plugin_workload and urlsplit(upstream).scheme != "https":
+        raise ValueError("Plugin callback sidecar requires a Docker-reachable HTTPS platform endpoint")
     env = [
-        EnvVar(name="NHX_BASE_URL", value=_upstream_base_url(docker=docker)),
+        EnvVar(name="NHX_BASE_URL", value=upstream),
         EnvVar(name=_AUTH_PROXY_PRINCIPAL_ENVVAR, value=identity),
         EnvVar(name=_AUTH_PROXY_HOST_ENVVAR, value="127.0.0.1"),
         EnvVar(name=_AUTH_PROXY_PORT_ENVVAR, value=str(port)),
@@ -111,13 +144,20 @@ def build_auth_proxy_container(
         # Same reason: keep the default data dir off the image-owned home.
         EnvVar(name=_AUTH_PROXY_DATA_DIR_ENVVAR, value="/tmp/nhx-data"),
     ]
-    env.append(EnvVar(name=_AUTH_PROXY_ON_BEHALF_OF_ENVVAR, value=on_behalf_of))
-    env.append(EnvVar(name=_AUTH_PROXY_AUTH_CONTEXT_ENVVAR, value=auth_context.model_dump_json()))
+    if not plugin_workload:
+        env.append(EnvVar(name=_AUTH_PROXY_ON_BEHALF_OF_ENVVAR, value=on_behalf_of))
+        env.append(EnvVar(name=_AUTH_PROXY_AUTH_CONTEXT_ENVVAR, value=auth_context.model_dump_json()))
 
     # Token exchange uses the same gateway and mounted CA files as the primary
     # workload. Copy only its CA paths, never its credentials or identity knobs.
     # Trusted-header delegation uses platform trust rather than workload input.
-    if config.workload_identity is not None and config.workload_identity.enabled and config.containers:
+    # Plugin env is publisher-authored. Its CA overrides are not the proxy's trust roots.
+    if (
+        not plugin_workload
+        and config.workload_identity is not None
+        and config.workload_identity.enabled
+        and config.containers
+    ):
         env.extend(
             item.model_copy()
             for item in config.containers[0].env
