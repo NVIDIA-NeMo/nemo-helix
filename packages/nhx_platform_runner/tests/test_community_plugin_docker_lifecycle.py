@@ -90,6 +90,8 @@ async def test_recreated_workload_keeps_consent_and_config(tmp_path: Path) -> No
                     first = (
                         await deployments_client.get_deployment(name=config_name, workspace=SYSTEM_WORKSPACE)
                     ).data()
+                    direct = first.endpoints[0].url + "/v1/workspaces/default/is-it-christmas"
+                    assert (await browser.get(direct)).status_code == 401
                     assert (await browser.get(gw)).raise_for_status().json()["is_christmas"]
                     await plugins_client.set_plugin_enabled(name=name, body=EnableRequest(enabled=False))
                     assert (await browser.get(gw)).status_code == 404

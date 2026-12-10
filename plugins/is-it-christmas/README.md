@@ -118,9 +118,24 @@ bundled JS must match the manifest's SHA-256; rebuilding the UI can change it.
 ## Install the image through Helix
 
 Start the local platform with `NEMO_PLUGINS_LOCAL_ADMIN=true`, `entities`,
-`plugins`, `deployments` and `studio` services, and the `deployments` controller.
-Use auth-disabled, trusted loopback mode and the default Docker executor. Build
+`auth`, `plugins`, `deployments` and `studio` services, and the `deployments`
+controller. Use auth-disabled, trusted loopback mode and the default Docker
+executor. No user login or identity provider is needed. **A signing key is
+needed**: before starting Helix, point `NHX_AUTH_TOKEN_SIGNING__PRIVATE_KEY_FILE`
+at a platform-owned RSA PEM. For a disposable local demo with no existing key:
+
+```bash
+keydir=$(mktemp -d)
+(umask 077; openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$keydir/platform.pem")
+export NHX_AUTH_TOKEN_SIGNING__PRIVATE_KEY_FILE="$keydir/platform.pem"
+```
+
+Keep the same private file across restarts; do not serve it from the manifest
+publisher or give it to the workload. Remove the demo key after teardown. Build
 Studio (`make bootstrap-studio`) before startup if you want to open the UI.
+Verify that `curl -fsS http://localhost:8080/apis/auth/jwks | jq '.keys[].kid'`
+shows the signing key ID. The managed image requires a gateway token on API
+routes; `/health` and `/index.js` stay public for readiness and bundle fetches.
 
 ```bash
 export NHX_BASE_URL=http://localhost:8080
