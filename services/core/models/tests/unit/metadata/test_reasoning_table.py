@@ -8,6 +8,13 @@ from nhx.core.models.metadata.reasoning_table import family_reasoning
 TOGGLE = ModelReasoning(thinking_toggle="enable_thinking")
 
 
+def _openai(*effort_levels: str) -> ModelReasoning:
+    return ModelReasoning(effort_levels=list(effort_levels), upstream_validates=True)
+
+
+NO_OFF_OPENAI = _openai("low", "medium", "high", "xhigh", "max")
+
+
 @pytest.mark.parametrize(
     ("model_id", "expected"),
     [
@@ -58,8 +65,22 @@ TOGGLE = ModelReasoning(thinking_toggle="enable_thinking")
         ("mistralai/Mistral-Small-24B-Instruct-2501", None),
         ("meta/llama-3.3-70b-instruct", None),
         ("deepseek-ai/DeepSeek-R1-0528-Qwen3-8B", ModelReasoning(always_on=True)),
+        (
+            "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+            ModelReasoning(thinking_toggle="enable_thinking", effort_levels=["low", "medium", "high", "max"]),
+        ),
+        ("deepseek-ai/DeepSeek-V4-Flash-0731", ModelReasoning(effort_levels=["low", "high", "max"])),
         ("gpt-4o", ModelReasoning(always_on=False)),
-        ("gpt-5-mini", ModelReasoning(upstream_validates=True)),
+        ("gpt-6-astra", NO_OFF_OPENAI),
+        ("gpt-6.2-sol", NO_OFF_OPENAI),
+        ("gpt-6.1-terra", ModelReasoning(upstream_validates=True)),
+        ("gpt-5-mini", _openai("minimal", "low", "medium", "high")),
+        ("gpt-5.2-chat-latest", _openai("minimal", "low", "medium", "high")),
+        ("gpt-5.1", _openai("none", "minimal", "low", "medium", "high")),
+        ("gpt-5.4-2026-03-05", _openai("none", "minimal", "low", "medium", "high", "xhigh")),
+        ("gpt-5.4-nano", _openai("none", "low", "medium", "high", "xhigh")),
+        ("gpt-5.4-pro", _openai("minimal", "low", "medium", "high", "xhigh")),
+        ("gpt-5.5-pro", _openai("medium", "high", "xhigh")),
         ("o3", ModelReasoning(upstream_validates=True)),
     ],
 )

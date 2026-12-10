@@ -24,7 +24,10 @@ def _no_reasoning(pattern: str) -> _FamilyRule:
     return _FamilyRule(re.compile(pattern), None)
 
 
-_OPENAI_FULL_EFFORT = ["none", "low", "medium", "high", "xhigh", "max"]
+def _openai(pattern: str, *effort_levels: str) -> _FamilyRule:
+    return _rule(pattern, effort_levels=list(effort_levels), upstream_validates=True)
+
+
 _TOGGLE = "enable_thinking"
 _THINK_SWITCH = SystemPromptSwitch(on="/think", off="/no_think")
 _DETAILED_THINKING_SWITCH = SystemPromptSwitch(on="detailed thinking on", off="detailed thinking off")
@@ -62,14 +65,23 @@ _FAMILY_RULES: tuple[_FamilyRule, ...] = (
     _rule(r"qwen3", thinking_toggle=_TOGGLE),
     _rule(r"qwen2", always_on=False),
     _rule(r"deepseek-v3[._-][12]", thinking_toggle="thinking"),
+    _rule(r"deepseek-v4[._-]1(?!\d)", thinking_toggle=_TOGGLE, effort_levels=["low", "medium", "high", "max"]),
+    _rule(r"deepseek-v4", effort_levels=["low", "high", "max"]),
     _rule(r"mistral-small-4(?!\d)", effort_levels=["none", "high"]),
     _rule(r"mistral-large-4(?!\d)", effort_levels=["low", "medium", "high"], always_on=True),
     _rule(r"gpt-oss", effort_levels=["low", "medium", "high"]),
-    _rule(r"^gpt-6-luna", effort_levels=_OPENAI_FULL_EFFORT, upstream_validates=True),
-    _rule(r"^gpt-5\.6", effort_levels=_OPENAI_FULL_EFFORT, upstream_validates=True),
-    _rule(r"^gpt-5\.4-mini", effort_levels=["none", "low", "medium", "high", "xhigh"], upstream_validates=True),
-    _rule(r"^gpt-5$", effort_levels=["minimal", "low", "medium", "high"], upstream_validates=True),
-    _rule(r"^(gpt-5|o\d(-|$))", upstream_validates=True),
+    _openai(r"^gpt-6-luna", "none", "low", "medium", "high", "xhigh", "max"),
+    _openai(r"^gpt-6(\.\d+)?-astra|^gpt-6\.[12]-sol", "low", "medium", "high", "xhigh", "max"),
+    _openai(r"^gpt-6"),
+    # GPT-5 rows follow LiteLLM's per-model effort flags.
+    _openai(r"^gpt-5\.6", "none", "low", "medium", "high", "xhigh", "max"),
+    _openai(r"^gpt-5\.5-pro", "medium", "high", "xhigh"),
+    _openai(r"^gpt-5\.(1-codex-max|2-pro|2-codex|4-pro)", "minimal", "low", "medium", "high", "xhigh"),
+    _openai(r"^gpt-5\.(4-(mini|nano)|5)", "none", "low", "medium", "high", "xhigh"),
+    _openai(r"^gpt-5\.[24](-\d|$)", "none", "minimal", "low", "medium", "high", "xhigh"),
+    _openai(r"^gpt-5\.1(-\d|-chat|$)", "none", "minimal", "low", "medium", "high"),
+    _openai(r"^gpt-5", "minimal", "low", "medium", "high"),
+    _openai(r"^o\d(-|$)"),
     _rule(r"^(gpt-[34]|chatgpt-)", always_on=False),
 )
 
