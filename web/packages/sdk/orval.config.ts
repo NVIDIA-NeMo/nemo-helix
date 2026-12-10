@@ -73,9 +73,6 @@ const configs = {
         },
       },
     },
-    hooks: {
-      afterAllFilesWrite: `tsx ./orval/format-generated.ts ${servicePath}`,
-    },
   },
 };
 
