@@ -203,9 +203,18 @@ def test_publish_selection(names: str, datasets: list[str] | None, models: list[
     assert folders == ([model["s3_folder"] for model in manifest["models"]] if models is None else models)
 
 
-def test_publish_selection_rejects_unknown_names() -> None:
-    with pytest.raises(ValueError, match="gsm8kk"):
-        select("gsm8kk,qwen3-0.6b-base")
+@pytest.mark.parametrize(
+    ("names", "error"),
+    [
+        ("gsm8kk,qwen3-0.6b-base", "gsm8kk"),  # a typo
+        (",", "names no dataset or model"),  # the publisher would take it for a selection
+        ("  ", "names no dataset or model"),
+        ("gsm8k,deepscaler_adapter_env", "s3_published: false"),  # stays local
+    ],
+)
+def test_publish_selection_rejects_what_it_cannot_publish(names: str, error: str) -> None:
+    with pytest.raises(ValueError, match=error):
+        select(names)
 
 
 def test_gsm8k_chat_row_ends_with_the_number_the_metric_compares() -> None:
@@ -359,14 +368,21 @@ def test_aws_sync_reuses_populated_cache_only_when_opted_in(tmp_path: Path, monk
     run.assert_not_called()
 
 
-def test_aws_sync_holds_the_cache_lock_while_syncing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Parallel workers share the cache, so a second sync of the same directory waits for the first."""
+@pytest.mark.parametrize("reuse_local", [False, True])
+def test_aws_sync_holds_the_cache_lock_while_syncing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reuse_local: bool
+) -> None:
+    """Parallel workers share the cache, so a second sync of the same directory waits for the first, and a worker
+    that may reuse the cache decides it under the same lock, never while another worker is mid-sync."""
     staged = tmp_path / "datasets" / "chat_format"
-    monkeypatch.delenv("E2E_ASSETS_REUSE_LOCAL", raising=False)
+    if reuse_local:
+        monkeypatch.setenv("E2E_ASSETS_REUSE_LOCAL", "1")
+    else:
+        monkeypatch.delenv("E2E_ASSETS_REUSE_LOCAL", raising=False)
     lock_path = tmp_path / "datasets" / ".chat_format.lock"
     blocked: list[bool] = []
 
-    def run(*args: object, **kwargs: object) -> None:
+    def other_worker_is_blocked(*args: object, **kwargs: object) -> bool:
         def try_lock() -> None:
             try:
                 FileLock(lock_path).acquire(timeout=0)
@@ -377,10 +393,13 @@ def test_aws_sync_holds_the_cache_lock_while_syncing(tmp_path: Path, monkeypatch
         other_worker = threading.Thread(target=try_lock)
         other_worker.start()
         other_worker.join()
+        return True
 
-    with patch.object(stage_assets.subprocess, "run", side_effect=run):
-        stage_assets._aws_sync("s3://bucket/datasets/chat_format/", staged)
+    with patch.object(stage_assets.subprocess, "run", side_effect=other_worker_is_blocked) as run:
+        stage_assets._aws_sync("s3://bucket/datasets/chat_format/", staged, ready=other_worker_is_blocked)
+    # With E2E_ASSETS_REUSE_LOCAL=1 the readiness check runs (under the lock) and the sync is skipped.
     assert blocked == [True]
+    assert run.called is not reuse_local
 
 
 def test_reuse_local_skips_only_a_complete_model_snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -34,7 +34,8 @@
 #   DRY_RUN              Set to "true" to print aws uploads without writing
 #   PUBLISH_ONLY         Comma-separated manifest dataset keys and model s3_folders to publish;
 #                        only those are generated, downloaded and uploaded, and the manifest is
-#                        not uploaded. An unknown name fails before anything is written.
+#                        not uploaded. An unknown name, a dataset marked "s3_published": false, or
+#                        a value with no names fails before anything is written.
 #
 # Prerequisites: aws CLI (configured with write access to the bucket) and uv.
 
@@ -91,6 +92,12 @@ fi
 # The selection, resolved up front so an unknown PUBLISH_ONLY name fails before any download or upload.
 DATASET_FORMATS="$(uv run python "${MANIFEST_READER}" dataset-formats "${PUBLISH_ONLY}")"
 MODELS="$(uv run python "${MANIFEST_READER}" models "${PUBLISH_ONLY}")"
+# Datasets marked "s3_published": false stay local, so the full dataset upload leaves their outputs out.
+LOCAL_ONLY_FORMATS="$(uv run python "${MANIFEST_READER}" local-only-formats)"
+LOCAL_ONLY_EXCLUDES=()
+while read -r format; do
+    [ -n "${format}" ] && LOCAL_ONLY_EXCLUDES+=(--exclude "${format}/*")
+done <<< "${LOCAL_ONLY_FORMATS}"
 
 # Build shared aws-cli args (endpoint override for S3-compatible stores).
 AWS_ARGS=()
@@ -161,7 +168,7 @@ if [ -z "${PUBLISH_ONLY}" ]; then
     # grpo_math_env is not uploaded: CI builds it from the platform checkout (generate_grpo_assets.py
     # --env-only) so its wheels match the NeMo-RL pin the training image is built from.
     s3_upload_dir "${DATASET_SRC_DIR}/" "s3://${S3_BUCKET}/datasets/" \
-        --exclude "*" --include "*.jsonl" --include "*.tsv"
+        --exclude "*" --include "*.jsonl" --include "*.tsv" ${LOCAL_ONLY_EXCLUDES[@]+"${LOCAL_ONLY_EXCLUDES[@]}"}
 elif [ -n "${DATASET_FORMATS}" ]; then
     # Datasets this generator does not build (mined or GRPO data) must already be in DATASET_SRC_DIR.
     read -r -a selected_datasets <<< "$(cut -f1 <<< "${DATASET_FORMATS}" | sort -u | xargs)"

@@ -48,6 +48,16 @@ def test_smoke_answer_must_contain_4(check, response, answer: str, passes: bool)
                 check(MagicMock(), "ws", "deployment", "model")
 
 
+@pytest.mark.parametrize(("metric", "expected"), [("number_check", 0.5), ("f1", 1.0)])
+def test_number_check_counts_an_answer_with_no_number_as_wrong(metric: str, expected: float) -> None:
+    """One right answer and one with no number: NumberCheckMetric scores the second NaN, which the mean skips."""
+    score = SimpleNamespace(mean=1.0, sum=1.0, count=1, nan_count=1)
+    evaluator = MagicMock()
+    evaluator.return_value.run_sync.return_value.aggregate_scores.scores = [score]
+    with patch("nhx_evals_sdk.Evaluator", evaluator):
+        assert ceval.score_rows([ROW, ROW], "http://platform", "ws", "model", metric=metric) == expected
+
+
 @pytest.mark.parametrize(
     ("base", "tuned", "passes"),
     [(0.33, 0.73, True), (0.33, 0.63, True), (0.33, 0.60, False), (0.33, 0.33, False), (0.33, 0.20, False)],

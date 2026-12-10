@@ -153,6 +153,10 @@ def score_rows(
             "likely failed inference — treating as an eval-pipeline failure rather than a 0.0 score."
         )
     mean = score.mean
+    if metric == "number_check" and score.nan_count:
+        # NumberCheckMetric scores an answer with no number NaN, and the mean leaves NaN rows out. An answer
+        # with no number is wrong, so count those rows: one right answer and one "I don't know" is 0.5, not 1.0.
+        mean = (score.sum or 0.0) / ((score.count or 0) + score.nan_count)
     logger.info(
         "eval %s: metric=%s mean=%.4f (n=%d)",
         model_id,

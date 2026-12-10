@@ -135,7 +135,7 @@ feature markers plus a suite marker:
 | `test_smoke.py` | Automodel `bi_encoder`, all-weights, served for embeddings | `nvidia/Nemotron-3-Embed-1B-BF16` | `gpu`, `automodel`, `smoke` |
 | `test_smoke.py` | Automodel SFT, merged LoRA with sequence packing on a Base checkpoint. The pack size the job logs must match the token lengths of the data, measured with the model's tokenizer, and the merged export's `generation_config.json` must stop at `<\|im_end\|>` | `Qwen/Qwen3-0.6B-Base` | `gpu`, `automodel`, `smoke` |
 | `test_automodel.py` | Automodel SFT on SQuAD: LoRA, all-weights, and packed all-weights on the instruct checkpoint; packed LoRA and all-weights on the Base checkpoint. Each tuned model must beat its base by `E2E_MIN_UPLIFT` (F1) and end >= 95% of completions on a stop token | `Qwen/Qwen3-0.6B`, `Qwen/Qwen3-0.6B-Base` | `gpu`, `automodel`, `uplift` |
-| `test_automodel.py` | Automodel SFT on GSM8K: packed all-weights on the Base checkpoint, scored on the final answer (`number_check`) with up to 512 tokens. The tuned model must beat its base by `E2E_GSM8K_MIN_UPLIFT` and stop generating | `Qwen/Qwen3-0.6B-Base` | `gpu`, `automodel`, `uplift` |
+| `test_automodel.py` | Automodel SFT on GSM8K: packed all-weights on the Base checkpoint, scored on the final answer (`number_check`; an answer with no number counts as wrong) with up to 512 tokens. The tuned model must beat its base by `E2E_GSM8K_MIN_UPLIFT` and stop generating | `Qwen/Qwen3-0.6B-Base` | `gpu`, `automodel`, `uplift` |
 | `test_unsloth.py` | Unsloth SFT, LoRA and all-weights | `Qwen/Qwen3-0.6B` | `gpu`, `unsloth`, `uplift` |
 | `test_rl_dpo.py` | NeMo RL DPO (Kubernetes only); held-out preference accuracy and reward margin | `Qwen/Qwen3-0.6B` | `gpu`, `rl`, `uplift` |
 | `test_rl_grpo.py` | NeMo RL GRPO, `wheels-v1` `math_with_judge` environment (Kubernetes only); `val_accuracy` and `train_reward` must increase | `Qwen/Qwen3-0.6B` | `gpu`, `rl`, `grpo`, `uplift` |
@@ -244,9 +244,10 @@ NHX_BASE_URL=http://localhost:8080 PYTHONPATH=. uv run --frozen \
 PYTHONPATH=. uv run --frozen python e2e/customizer/generate_grpo_assets.py
 ```
 
-`publish_assets_to_s3.sh` publishes every dataset and model in the manifest. To publish only new
-assets, name their manifest dataset keys and model `s3_folder`s; the manifest itself is then not
-uploaded:
+`publish_assets_to_s3.sh` publishes every dataset and model in the manifest, except the outputs of
+datasets marked `"s3_published": false`, which stay local. To publish only new assets, name their
+manifest dataset keys and model `s3_folder`s; the manifest itself is then not uploaded. An unknown
+name, a local-only dataset, or a value with no names fails before anything is written:
 
 ```bash
 PUBLISH_ONLY=gsm8k,qwen3-0.6b-base ./e2e/customizer/publish_assets_to_s3.sh
