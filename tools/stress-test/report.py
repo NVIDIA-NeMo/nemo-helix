@@ -13,6 +13,16 @@ from pathlib import Path
 from statistics import mean
 
 from config import Step, Sweep
+from gym_report import (
+    gym_about,
+    gym_chart_caption,
+    gym_chart_row,
+    gym_details,
+    gym_inputs,
+    gym_metrics_legend,
+    gym_result_columns,
+    gym_row,
+)
 from records import cohort_path, history_path, measured_step, read_json, recorded_measurement, step_dir
 from redact import redact
 
@@ -23,6 +33,7 @@ _GROUPS = (
     ("files", ("hammer",)),
     ("secrets", ("hammer",)),
     ("auth", ("hammer",)),
+    ("gym", ("gym",)),
 )
 _EXIT_RESULTS = ("Accepted", "Terminal", "Scheduling", "Throughput")
 _BARRIER_RESULTS = (
@@ -68,6 +79,8 @@ def write_report(sweep: Sweep, run_dir: Path, output_dir: Path) -> None:
     charts: dict[str, str] = {}
     for group, kinds in _GROUPS:
         configured = [step for step in steps if _in_group(step, group, kinds)]
+        if group == "gym" and not configured:
+            continue
         ran = [step for step in configured if _has_records(run_dir, step)]
         chart_name = f"{group}.svg"
         if ran:
@@ -122,7 +135,7 @@ def _overview(sweep: Sweep, meta: dict[str, object]) -> str:
 def _in_group(step: Step, group: str, kinds: tuple[str, ...]) -> bool:
     if step.kind not in kinds:
         return False
-    if group in {"exit", "idle", "barrier"}:
+    if group in {"exit", "idle", "barrier", "gym"}:
         return True
     return step.service == group
 
@@ -160,12 +173,14 @@ def _section(
         inputs = dict([*_inputs(group, step), *pod_rows[step.id]])
         lines.append(_row(group, run_dir, step, varying, inputs))
         details.extend(_details(group, run_dir, step))
-    if group not in {"exit", "idle", "barrier"}:
+    if group not in {"exit", "idle", "barrier", "gym"}:
         lines.extend(_operation_table(run_dir, steps))
     return "\n".join([*lines, *details])
 
 
 def _pod_parameters(sweep: Sweep, run_dir: Path, step: Step, *, recorded: bool) -> list[tuple[str, str]]:
+    if step.kind == "gym" and step.kind not in sweep.pods:
+        return []
     if recorded:
         measured = recorded_measurement(run_dir, step.id)
         return [(label, _text(measured.get(key), "unrecorded")) for label, key in _POD_FIELDS]
@@ -188,6 +203,8 @@ def _parameter_table(rows: list[tuple[str, str]]) -> list[str]:
 
 
 def _inputs(group: str, step: Step) -> list[tuple[str, str]]:
+    if group == "gym":
+        return gym_inputs(step)
     count = [("Count", str(step.count)), ("Workspaces", str(step.workspaces))]
     if group == "exit":
         return count
@@ -222,6 +239,8 @@ def _split_inputs(rows: list[list[tuple[str, str]]]) -> tuple[list[tuple[str, st
 
 
 def _result_columns(group: str) -> tuple[str, ...]:
+    if group == "gym":
+        return gym_result_columns()
     if group == "barrier":
         return _BARRIER_RESULTS
     if group in {"exit", "idle"}:
@@ -230,6 +249,8 @@ def _result_columns(group: str) -> tuple[str, ...]:
 
 
 def _about(group: str) -> str:
+    if group == "gym":
+        return gym_about()
     if group == "exit":
         return (
             "Exit runs `/bin/bash -c` with `exit 0`. The job does not download the worker. "
@@ -259,6 +280,8 @@ def _about(group: str) -> str:
 
 
 def _chart_caption(group: str) -> str:
+    if group == "gym":
+        return gym_chart_caption()
     if group == "barrier":
         return (
             "The bars show the largest sum of sequential workspace samples while the controller waited for ready files."
@@ -269,6 +292,8 @@ def _chart_caption(group: str) -> str:
 
 
 def _metrics(group: str) -> list[str]:
+    if group == "gym":
+        return gym_metrics_legend()
     if group == "exit":
         lines = [
             "Count is the number of jobs this step starts in each workspace.",
@@ -324,6 +349,8 @@ def _metrics(group: str) -> list[str]:
 
 
 def _row(group: str, run_dir: Path, step: Step, varying: list[str], inputs: dict[str, str]) -> str:
+    if group == "gym":
+        return gym_row(run_dir, step, varying, inputs)
     cells: list[object] = [step.id, *(inputs[label] for label in varying)]
     if group == "barrier":
         cells.extend(_barrier_results(run_dir, step))
@@ -374,7 +401,19 @@ def _step_rates(run_dir: Path, step: Step) -> tuple[dict[str, str], bool]:
 
 
 def _details(group: str, run_dir: Path, step: Step) -> list[str]:
-    details: list[str] = []
+    if group == "gym":
+        details: list[str] = []
+        measured = recorded_measurement(run_dir, step.id)
+        if measured:
+            provider = measured.get("profile_provider")
+            profile_name = measured.get("profile_name")
+            backend = measured.get("profile_backend")
+            if isinstance(provider, str) and isinstance(profile_name, str) and provider and profile_name:
+                backend_note = f" ({backend})" if isinstance(backend, str) and backend else ""
+                details.extend(["", f"- `{step.id}` ran on profile `{provider}/{profile_name}`{backend_note}."])
+        details.extend(gym_details(run_dir, step))
+        return details
+    details = []
     measured = recorded_measurement(run_dir, step.id)
     if measured:
         image = _text(measured.get("image"), "unrecorded")
@@ -634,6 +673,8 @@ def _failures(run_dir: Path, step: Step) -> list[str]:
 
 
 def _chart_row(group: str, run_dir: Path, step: Step) -> tuple[str, float | None]:
+    if group == "gym":
+        return gym_chart_row(run_dir, step)
     if group == "barrier":
         value = _cohort(run_dir, step).get("peak_active", 0)
         return step.id, _number(value) or 0

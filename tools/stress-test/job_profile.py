@@ -37,7 +37,12 @@ class ProfileFacts:
     ttl_seconds_active: int
 
 
-def choose_profile(candidates: list[ProfileCandidate], selector: str) -> ProfileFacts:
+def choose_profile(
+    candidates: list[ProfileCandidate],
+    selector: str,
+    *,
+    require_stock_image: bool = True,
+) -> ProfileFacts:
     """Use ``default``, a profile name, or ``provider/profile`` such as ``cpu/gpu``."""
     provider, name = _selector(selector)
     if provider is None:
@@ -51,7 +56,9 @@ def choose_profile(candidates: list[ProfileCandidate], selector: str) -> Profile
         alternatives = [
             item
             for item in candidates
-            if item.backend in _ACCEPTED_BACKENDS and item.name not in subprocess_names and _stock_image(item)
+            if item.backend in _ACCEPTED_BACKENDS
+            and item.name not in subprocess_names
+            and (not require_stock_image or _stock_image(item))
         ]
         raise ProfileError(
             f"profile {selector!r} is registered for subprocess, so a CPU job using it runs on the host. "
@@ -66,7 +73,7 @@ def choose_profile(candidates: list[ProfileCandidate], selector: str) -> Profile
     else:
         pool = accepted
     chosen = _one(pool)
-    if not _stock_image(chosen):
+    if require_stock_image and not _stock_image(chosen):
         raise ProfileError(f"profile {chosen.name!r} image {chosen.task_image!r} is not {_STOCK_IMAGE}")
     return ProfileFacts(
         name=chosen.name,
@@ -94,11 +101,13 @@ def runnable_steps(
     return kept, skipped
 
 
-def validate_profile(facts: ProfileFacts, steps: list[Step]) -> None:
-    """Reject a profile whose task image is not the stock tasks image, or a step longer than its TTL."""
+def validate_profile(facts: ProfileFacts, steps: list[Step], *, require_stock_image: bool | None = None) -> None:
+    """Reject incompatible images, providers for Gym, or steps longer than profile TTLs."""
     if facts.backend not in _ACCEPTED_BACKENDS:
         raise ProfileError(f"profile {facts.name!r} backend is {facts.backend!r}; expected kubernetes_job or docker")
-    if facts.task_image is not None and _STOCK_IMAGE not in facts.task_image:
+    if require_stock_image is None:
+        require_stock_image = not steps or not all(step.kind == "gym" for step in steps)
+    if require_stock_image and facts.task_image is not None and _STOCK_IMAGE not in facts.task_image:
         raise ProfileError(f"profile {facts.name!r} image {facts.task_image!r} is not {_STOCK_IMAGE}")
     for step in steps:
         if step.duration_seconds is not None and step.duration_seconds > facts.ttl_seconds_active:
@@ -110,6 +119,18 @@ def validate_profile(facts: ProfileFacts, steps: list[Step]) -> None:
             raise ProfileError(
                 f"step {step.id} timeout {step.timeout_seconds}s exceeds ttl_seconds_active {facts.ttl_seconds_active}s"
             )
+        if step.kind == "gym":
+            if facts.provider != "cpu":
+                raise ProfileError(
+                    f"step {step.id} requires a cpu execution profile because agent-evaluate compiles CPU jobs; "
+                    f"got {facts.provider}/{facts.name}"
+                )
+            total_gym_timeout = (step.startup_timeout_s or 0) + (step.collection_timeout_s or 0)
+            if total_gym_timeout > facts.ttl_seconds_active:
+                raise ProfileError(
+                    f"step {step.id} startup+collection timeout {total_gym_timeout}s exceeds "
+                    f"ttl_seconds_active {facts.ttl_seconds_active}s"
+                )
 
 
 def _one(candidates: list[ProfileCandidate]) -> ProfileCandidate:
