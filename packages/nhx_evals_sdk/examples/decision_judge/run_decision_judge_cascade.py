@@ -28,9 +28,6 @@ endpoint must be OpenAI-compatible.
 """
 
 import argparse
-import os
-import re
-import sys
 
 from nhx_evals_sdk import DecisionJudgeMetric, Evaluator, LLMJudgeMetric, Model, RubricScore, SecretRef
 from nhx_evals_sdk.values import DecisionChoiceQuestion, Rubric
@@ -100,35 +97,6 @@ def build_metric(args: argparse.Namespace) -> DecisionJudgeMetric:
     )
 
 
-# The OpenAI client the fallback judge uses adds the headers in this variable to every request,
-# and they can include an `Authorization` header that replaces the key chosen for the endpoint.
-AMBIENT_HEADERS_VARIABLE = "OPENAI_CUSTOM_HEADERS"
-
-
-def require_key_variable(parser: argparse.ArgumentParser, option: str, name: str | None) -> None:
-    """Stop unless a named key variable is one this run can use exactly as it was named.
-
-    The SDK also looks for a key under other spellings of a secret's name, such as upper case.
-    Requiring the variable to exist as written means the key that is sent is the one that was asked for.
-    """
-    if name is None:
-        return
-    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
-        parser.error(f"{option} must name an environment variable using letters, digits and underscores: {name!r}")
-    if not os.environ.get(name):
-        parser.error(f"{option} names {name}, which is not set or is empty. Set it, or leave the option out.")
-
-
-def drop_ambient_headers() -> None:
-    """Remove headers the environment would add to every judge request, and say so."""
-    if os.environ.pop(AMBIENT_HEADERS_VARIABLE, None) is not None:
-        print(
-            f"Ignoring {AMBIENT_HEADERS_VARIABLE} for this run: its headers would be sent to the judge "
-            "endpoint in addition to, or in place of, the key chosen with --judge-api-key-env.",
-            file=sys.stderr,
-        )
-
-
 def main() -> None:
     """Score the tickets and report which rows escalated."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -138,24 +106,17 @@ def main() -> None:
     parser.add_argument("--judge-model", required=True, help="Name of the chat model used as the fallback judge.")
     parser.add_argument(
         "--decision-api-key-env",
-        help=(
-            "Environment variable holding the decision endpoint's API key. It must be set and non-empty. "
-            "Omit to send no key."
-        ),
+        help="Environment variable holding the decision endpoint's API key. Omit to send no key.",
     )
     parser.add_argument(
         "--judge-api-key-env",
         help=(
-            "Environment variable holding the judge endpoint's API key. It must be set and non-empty. "
-            "Omit for an endpoint that needs no key: the chat client then sends a placeholder bearer "
-            f"token, never a real key. {AMBIENT_HEADERS_VARIABLE} is ignored either way."
+            "Environment variable holding the judge endpoint's API key. Omit for an endpoint that needs "
+            "no key: the chat client then sends a placeholder bearer token, never a real key."
         ),
     )
     parser.add_argument("--threshold", type=float, default=0.9, help="Escalate rows with confidence below this.")
     args = parser.parse_args()
-    require_key_variable(parser, "--decision-api-key-env", args.decision_api_key_env)
-    require_key_variable(parser, "--judge-api-key-env", args.judge_api_key_env)
-    drop_ambient_headers()
 
     metric = build_metric(args)
     result = Evaluator().run_sync(metrics=[metric], dataset=[{"ticket": ticket} for ticket in TICKETS])
