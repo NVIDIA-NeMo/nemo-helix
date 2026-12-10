@@ -883,9 +883,7 @@ jobs:
 
           download_dir="$(mktemp -d)"
 
-          # Ask pip to resolve and download the exact wheel, as an installer
-          # would. Requires-Python is ignored because this checks availability,
-          # not compatibility with the runner's Python.
+          # Checks that pip can fetch the wheel, regardless of the runner's Python.
           wheel_is_available() {
             python3 -m pip download \
               --quiet --no-deps --no-cache-dir --disable-pip-version-check \
