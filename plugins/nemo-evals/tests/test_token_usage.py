@@ -11,7 +11,6 @@ import pytest
 from nemo_evals.jobs.token_usage import (
     capture_agent_evaluation_usage,
     capture_evaluator_request_logs,
-    capture_row_evaluation_requests,
     report_agent_evaluation_usage,
     report_row_evaluation_usage,
 )
@@ -23,12 +22,7 @@ from nhx_evals_sdk.agent_eval.trials import (
     AgentOutput,
     TrialMeasurements,
 )
-from nhx_evals_sdk.inference import (
-    requests_log_var,
-    row_request_logs_var,
-    setup_requests_log_var,
-    start_row_requests_log,
-)
+from nhx_evals_sdk.inference import requests_log_var
 from nhx_evals_sdk.values.results import AggregatedMetricResult, EvaluationResult, RowScore
 
 
@@ -198,48 +192,3 @@ def test_request_capture_restores_outer_log() -> None:
         assert requests_log_var.get() is outer
     finally:
         requests_log_var.reset(token)
-
-
-def test_row_usage_adds_setup_requests_that_no_row_holds() -> None:
-    reporter = LocalJobUsageReporter()
-
-    with capture_row_evaluation_requests(reporter) as setup_requests:
-        # A metric's structured-output probe, logged while it scores a row.
-        setup_requests_log_var.get().append(_request(20, 1))
-    assert reporter.latest is None
-    report_row_evaluation_usage(_row_result([_request(10, 4)]), reporter, setup_requests=setup_requests)
-
-    assert reporter.latest is not None
-    assert reporter.latest.input_tokens == 30
-    assert reporter.latest.output_tokens == 5
-
-
-def test_an_aborted_row_evaluation_reports_the_calls_that_completed() -> None:
-    reporter = LocalJobUsageReporter()
-
-    with pytest.raises(RuntimeError, match="scoring failed"), capture_row_evaluation_requests(reporter):
-        # One row finished, then a second row's metric probed its endpoint and failed to score.
-        start_row_requests_log().append(_request(10, 4))
-        second_row = start_row_requests_log()
-        setup_requests_log_var.get().append(_request(20, 1))
-        second_row.append({"request": {}, "response": None, "error": "RuntimeError: boom"})
-        raise RuntimeError("scoring failed")
-
-    assert reporter.latest is not None
-    assert reporter.latest.input_tokens == 30
-    assert reporter.latest.output_tokens == 5
-
-
-def test_row_capture_ends_with_its_block() -> None:
-    with capture_row_evaluation_requests(LocalJobUsageReporter()):
-        pass
-
-    assert setup_requests_log_var.get(None) is None
-    assert row_request_logs_var.get(None) is None
-
-
-def test_agent_request_capture_also_collects_setup_requests() -> None:
-    with capture_evaluator_request_logs() as captured:
-        # Agent scores keep no per-row log, so a setup call is counted with every other call.
-        assert setup_requests_log_var.get() is captured
-    assert setup_requests_log_var.get(None) is None

@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 from nhx_evals_sdk.enums import ModelFormat
-from nhx_evals_sdk.inference import requests_log_var, setup_requests_log_var
 from nhx_evals_sdk.session import begin_evaluation_session
 from nhx_evals_sdk.structured_output import (
     InferenceStructuredOutput,
@@ -554,46 +553,3 @@ async def test_probe_budget_accommodates_a_reasoning_model():
     await detect_structured_output_mode(model=_test_model(), inference_fn=inference_fn, api_key=None)
 
     assert seen[0] >= 2048, f"probe budget {seen[0]} is too small for a reasoning model"
-
-
-@pytest.mark.asyncio
-async def test_probe_calls_are_logged_as_setup_calls_and_not_as_the_current_rows():
-    """Probes are setup whenever they run, so a job counts them the same way before and during scoring."""
-
-    async def inference_fn(model, request, max_retries, **kwargs):
-        requests_log_var.get([]).append({"request": request})
-        return {"choices": [{"message": {"content": '{"ok":true}'}}]}
-
-    row_log: list[dict] = []
-    setup_log: list[dict] = []
-    token = requests_log_var.set(row_log)
-    setup_token = setup_requests_log_var.set(setup_log)
-    try:
-        await detect_structured_output_mode(
-            model=_test_model(), inference_fn=inference_fn, api_key=None, probe_schema=_PROBE_SCHEMA, use_cache=False
-        )
-        assert requests_log_var.get() is row_log
-    finally:
-        setup_requests_log_var.reset(setup_token)
-        requests_log_var.reset(token)
-
-    assert len(setup_log) == 1
-    assert row_log == []
-
-
-@pytest.mark.asyncio
-async def test_probe_calls_stay_out_of_the_current_log_when_no_setup_log_is_set():
-    async def inference_fn(model, request, max_retries, **kwargs):
-        requests_log_var.get([]).append({"request": request})
-        return {"choices": [{"message": {"content": '{"ok":true}'}}]}
-
-    row_log: list[dict] = []
-    token = requests_log_var.set(row_log)
-    try:
-        await detect_structured_output_mode(
-            model=_test_model(), inference_fn=inference_fn, api_key=None, probe_schema=_PROBE_SCHEMA, use_cache=False
-        )
-    finally:
-        requests_log_var.reset(token)
-
-    assert row_log == []

@@ -9,7 +9,7 @@ from typing import Any
 
 from nhx_evals_sdk.execution.samples import build_metric_input
 from nhx_evals_sdk.execution.values import EvaluationError, EvaluationPhase
-from nhx_evals_sdk.inference import start_row_requests_log
+from nhx_evals_sdk.inference import requests_log_var
 from nhx_evals_sdk.metrics.aggregation import (
     add_corpus_scores,
     aggregate_metrics,
@@ -150,7 +150,8 @@ async def score_row(
         EvaluationError: If row evaluation fails and ``fail_fast`` is ``True``.
     """
 
-    metric_requests = start_row_requests_log()
+    metric_requests: list[dict[str, Any]] = []
+    requests_log_var.set(metric_requests)
     active_logger = logger or globals()["logger"]
 
     try:
