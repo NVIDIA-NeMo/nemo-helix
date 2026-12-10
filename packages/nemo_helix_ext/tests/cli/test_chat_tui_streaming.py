@@ -5,18 +5,23 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Mapping
 from contextlib import contextmanager
 from unittest.mock import MagicMock
 
 import click
 import httpx
 import pytest
+from nemo_helix_ext.cli import chat_tui
 from nemo_helix_ext.cli.chat_tui import (
     ServerSentEvent,
     SSEDecoder,
     _iter_stream_deltas,
+    _stream_response,
 )
 from nemo_helix_plugin.client.response import NemoBinaryResponse
+from rich.console import Console
 
 
 def _decode(*chunks: bytes) -> list[ServerSentEvent]:
@@ -69,3 +74,57 @@ def test_iter_stream_deltas_surfaces_error_events() -> None:
 
     with pytest.raises(click.ClickException, match="upstream exploded"):
         list(_iter_stream_deltas(_binary_response(body)))
+
+
+def _sse(*deltas: Mapping[str, object]) -> bytes:
+    frames = [f"data: {json.dumps({'choices': [{'delta': delta}]})}\n\n" for delta in deltas]
+    return "".join([*frames, "data: [DONE]\n\n"]).encode()
+
+
+def _recording_console(monkeypatch: pytest.MonkeyPatch) -> Console:
+    console = Console(record=True, width=100, force_terminal=False)
+    monkeypatch.setattr(chat_tui, "console", console)
+    return console
+
+
+def test_stream_response_shows_agent_tool_progress(monkeypatch: pytest.MonkeyPatch) -> None:
+    console = _recording_console(monkeypatch)
+    sub = {"agent": "researcher", "agent_id": "run-1"}
+    body = _sse(
+        {"nemo_progress": {"id": "t1", "name": "task", "status": "running"}},
+        {"nemo_progress": {"id": "t2", "name": "lookup", "status": "running", **sub}},
+        {"nemo_progress": {"id": "t2", "name": "lookup", "status": "failed", "result": "kaboom\ntrace", **sub}},
+        {"nemo_progress": {"id": "t1", "name": "task", "status": "succeeded", "duration_ms": 65_400}},
+        {"content": "Found it."},
+    )
+
+    assert _stream_response(_binary_response(body)) == ("Found it.", "")
+    output = console.export_text()
+    assert "✓ task · 1m 5s" in output
+    assert "✗ researcher › lookup · kaboom" in output
+    assert "trace" not in output
+    assert "Found it." in output
+
+
+def test_stream_response_keeps_only_recent_progress_lines(monkeypatch: pytest.MonkeyPatch) -> None:
+    console = _recording_console(monkeypatch)
+    body = _sse(
+        *({"nemo_progress": {"id": f"t{i}", "name": f"tool{i}", "status": "succeeded"}} for i in range(10)),
+        {"content": "done"},
+    )
+
+    _stream_response(_binary_response(body))
+
+    output = console.export_text()
+    assert "… 2 earlier tool calls" in output
+    assert "tool1\n" not in output
+    assert "tool9" in output
+
+
+def test_stream_response_keeps_reasoning_content_for_thinking(monkeypatch: pytest.MonkeyPatch) -> None:
+    _recording_console(monkeypatch)
+    body = _sse(
+        {"reasoning_content": "Weighing "}, {"reasoning_content": "options."}, {"content": "<think>tag</think>Answer."}
+    )
+
+    assert _stream_response(_binary_response(body)) == ("Answer.", "Weighing options.\n\ntag")
