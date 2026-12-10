@@ -32,6 +32,7 @@ from nhx.core.models.controllers.provider_reconciler import (
     _is_valid_served_model_entity_id,
     _resolve_base_backend_model_id,
 )
+from nhx.core.models.metadata.provider_source import MAX_LISTING_PAGES
 
 from .conftest import (
     _AsyncPage,
@@ -213,6 +214,75 @@ async def test_get_available_models_from_provider_success(reconciler, mock_clien
     mock_client.with_retry.assert_called_once_with(
         RetryPolicy(max_retries=controller_config.provider_discovery_max_retries)
     )
+
+
+@pytest.mark.asyncio
+async def test_discover_models_follows_paged_model_lists(reconciler, mock_client, controller_config):
+    mock_client.gateway_provider_client.get_provider_models = AsyncMock(
+        side_effect=[
+            {"data": [{"id": "model-1"}], "has_more": True, "last_id": "model-1"},
+            {"data": [{"id": "model-2"}], "has_more": False, "last_id": "model-2"},
+        ]
+    )
+
+    result = await reconciler._discover_models(_make_discoverable_provider())
+
+    assert isinstance(result, DiscoverySuccess)
+    assert result.model_ids == ["model-1", "model-2"]
+    mock_client.gateway_provider_client.get_provider_models.assert_called_with(
+        workspace="test-ns",
+        name="test-provider",
+        timeout=controller_config.provider_discovery_timeout_seconds,
+        query_params={"after_id": "model-1"},
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "later_page",
+    [
+        _status_error(
+            424,
+            "Model provider 'p' at upstream 'https://x' rejected the request for model 'ws/m' "
+            "with HTTP status 404. This is a client-side error and will not resolve by retrying.",
+        ),
+        {"error": "no data"},
+        {"data": [{"id": "model-2"}], "has_more": True, "last_id": "model-1"},
+        {"data": [{"id": "model-2"}], "has_more": True},
+    ],
+    ids=["continuation-rejected", "continuation-without-data", "repeated-cursor", "more-without-cursor"],
+)
+async def test_discover_models_incomplete_paged_list_is_transient(reconciler, mock_client, later_page):
+    mock_client.gateway_provider_client.get_provider_models = AsyncMock(
+        side_effect=[
+            {"data": [{"id": "model-1"}], "has_more": True, "last_id": "model-1"},
+            later_page,
+            {"data": [], "has_more": False},
+        ]
+    )
+
+    result = await reconciler._discover_models(_make_discoverable_provider())
+
+    assert isinstance(result, DiscoveryTransientError)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("last_page_has_more", "complete"), [(False, True), (True, False)])
+async def test_discover_models_page_cap(reconciler, mock_client, last_page_has_more, complete):
+    pages = [
+        {
+            "data": [{"id": f"model-{n}"}],
+            "has_more": n < MAX_LISTING_PAGES or last_page_has_more,
+            "last_id": f"model-{n}",
+        }
+        for n in range(1, MAX_LISTING_PAGES + 1)
+    ]
+    mock_client.gateway_provider_client.get_provider_models = AsyncMock(side_effect=pages)
+
+    result = await reconciler._discover_models(_make_discoverable_provider())
+
+    assert isinstance(result, DiscoverySuccess) is complete
+    assert isinstance(result, DiscoveryTransientError) is not complete
 
 
 @pytest.mark.asyncio

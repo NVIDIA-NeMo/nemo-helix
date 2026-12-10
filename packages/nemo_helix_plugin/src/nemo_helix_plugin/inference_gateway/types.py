@@ -9,11 +9,19 @@ so request and response bodies are open JSON objects rather than fixed models.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, NotRequired, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, RootModel
 
 JsonObject = dict[str, Any]
+
+ProviderModelsQueryParams = TypedDict(
+    "ProviderModelsQueryParams",
+    {
+        "after_id": NotRequired[str],
+    },
+    total=False,
+)
 
 
 class JsonBody(RootModel[JsonObject]):
