@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import os
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -30,6 +31,8 @@ from nemo_helix_plugin.community_plugins.registry import (
     WorkspaceSecretCredential,
     validate_remote_url,
 )
+from nemo_helix_plugin.community_plugins.token_contract import PLUGIN_AUDIENCE_ENV, PLUGIN_ISSUER_ENV, PLUGIN_JWKS_ENV
+from nemo_helix_plugin.community_plugins.verifier import PluginTokenVerifier
 from nemo_helix_plugin.intake.client import AsyncIntakeClient
 from nemo_helix_plugin.intake.types import DirectSpansIngestRequest
 from nemo_phoenix_traces.models import PhoenixSpan, Project, ProjectsPage, SpanBatch, SpansPage
@@ -37,10 +40,14 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, m
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+def gateway_configured() -> bool:
+    return any(name in os.environ for name in (PLUGIN_AUDIENCE_ENV, PLUGIN_ISSUER_ENV, PLUGIN_JWKS_ENV))
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="PHOENIX_", extra="ignore", hide_input_in_errors=True)
     workspace: str = Field(default="default", pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
-    adapter_key: SecretStr = Field(min_length=24, max_length=4096)
+    adapter_key: SecretStr | None = Field(default=None, min_length=24, max_length=4096)
     intake_url: str = "http://127.0.0.1:8080"
     intake_token: SecretStr | None = None
     public_url: str = "http://127.0.0.1:6007"
@@ -53,7 +60,9 @@ class Settings(BaseSettings):
             validate_remote_url(url)
             if urlsplit(url).path not in {"", "/"}:
                 raise ValueError("Service URLs must be origins without a path")
-        key = self.adapter_key.get_secret_value()
+        if not self.adapter_key and not gateway_configured():
+            raise ValueError("An adapter key is required outside managed JWT mode")
+        key = self.adapter_key.get_secret_value() if self.adapter_key else ""
         if any(not 33 <= ord(char) <= 126 for char in key):
             raise ValueError("Adapter key must contain only visible ASCII characters")
         if self.intake_token and key == self.intake_token.get_secret_value():
@@ -156,11 +165,17 @@ def create_app(settings: Settings | None = None, *, intake_client: AsyncIntakeCl
 
     app = FastAPI(title="Phoenix / Intake adapter", lifespan=lifespan, docs_url=None, redoc_url=None)
 
-    async def require_access(request: Request, workspace: str) -> None:
+    verifier = PluginTokenVerifier.from_environment() if gateway_configured() else None
+
+    async def require_adapter_key(request: Request) -> None:
+        if settings.adapter_key is None:
+            raise HTTPException(401, "Adapter credential required")
         supplied = request.headers.get("authorization", "")
         expected = f"Bearer {settings.adapter_key.get_secret_value()}"
         if not hmac.compare_digest(supplied.encode(), expected.encode()):
             raise HTTPException(401, "Adapter credential required", headers={"WWW-Authenticate": "Bearer"})
+
+    async def require_workspace(workspace: str) -> None:
         if workspace != settings.workspace:
             raise HTTPException(403, "This adapter is bound to a different workspace")
 
@@ -174,6 +189,8 @@ def create_app(settings: Settings | None = None, *, intake_client: AsyncIntakeCl
 
     @app.get("/plugin.yaml")
     async def manifest() -> Response:
+        if verifier is not None:
+            raise HTTPException(404, "Managed adapters use the install manifest")
         return Response(yaml.safe_dump(plugin_manifest(settings), sort_keys=False), media_type="application/yaml")
 
     @app.get("/index.js")
@@ -183,7 +200,7 @@ def create_app(settings: Settings | None = None, *, intake_client: AsyncIntakeCl
             raise HTTPException(404, "Build the plugin web bundle first")
         return Response(path.read_bytes(), media_type="text/javascript", headers={"Cache-Control": "no-store"})
 
-    access = [Depends(require_access)]
+    access = [Depends(verifier if verifier is not None else require_adapter_key), Depends(require_workspace)]
 
     @app.get("/v1/workspaces/{workspace}/projects", dependencies=access)
     async def projects(

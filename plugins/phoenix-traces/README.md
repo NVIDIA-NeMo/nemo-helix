@@ -45,6 +45,15 @@ validation, replay/upsert behavior, and 90-day retention policy.
 - Bundle integrity is not a sandbox: approved JS runs inside Studio's React tree.
   Rebuilds require another preview, consent, and registration to update the pin.
 
+### Gateway JWT mode
+
+With `NHX_PLUGIN_ISSUER`, `NHX_PLUGIN_AUDIENCE` and `NHX_PLUGIN_JWKS_URL` set,
+the adapter requires a verified Helix gateway JWT for each API call instead of
+`PHOENIX_ADAPTER_KEY`. It still checks the configured workspace and uses its own
+Intake credential. An invalid token never falls back to the legacy key; partial
+JWT configuration is a startup error. The legacy `/plugin.yaml` demo below
+uses the external-URL protocol and is only advertised in legacy mode.
+
 ## Local demo
 
 Use this branch's platform/Intake (it adds `by=project` grouping). All commands
