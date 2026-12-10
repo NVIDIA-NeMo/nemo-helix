@@ -18,6 +18,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { serviceConfigs } from './orval/constants';
+import { COMPLETE_MARKER } from './orval/generate-schema-extensions';
 import {
   assertDistinctServicePaths,
   clearServiceOutput,
@@ -142,7 +143,8 @@ const main = async () => {
   const expectations = computeServiceExpectations(computeSharedHash());
   const { stale, orphaned } = planGeneration(GENERATED_DIR, expectations, FORCE);
   // Shared outputs: a service's own pipeline writes these, so a fresh service doesn't rebuild them.
-  const missingSchemaExtensions = () => USES_SCHEMA_EXTENSIONS && !hasOutput(SCHEMA_EXTENSIONS_DIR);
+  const missingSchemaExtensions = () =>
+    USES_SCHEMA_EXTENSIONS && !fs.existsSync(path.join(SCHEMA_EXTENSIONS_DIR, COMPLETE_MARKER));
 
   if (
     stale.length === 0 &&
