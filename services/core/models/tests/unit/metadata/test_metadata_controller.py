@@ -364,6 +364,38 @@ async def test_reconcile_model_does_not_write_table_reasoning_while_a_source_is_
     models_client.update_model.assert_not_awaited()
 
 
+async def test_reconcile_model_keeps_stored_fields_when_adding_table_reasoning():
+    controller, models_client = _controller([FakeSource(None)])
+    controller._providers["default/nim"] = _serving("nemotron3-5-lightning")
+
+    await controller.reconcile_model(_model(ModelMetadata(context_length=131072)))
+
+    metadata = _written_metadata(models_client)
+    assert metadata.context_length == 131072
+    assert metadata.reasoning == ModelReasoning(thinking_toggle="enable_thinking")
+
+
+async def test_reconcile_model_replaces_stale_table_reasoning():
+    stale = ModelMetadata(reasoning=ModelReasoning(effort_levels=["low"]), sources=[REASONING_TABLE_SOURCE])
+    controller, models_client = _controller([FakeSource(None)])
+    controller._providers["default/nim"] = _serving("nemotron3-5-lightning")
+
+    await controller.reconcile_model(_model(stale))
+
+    assert _written_metadata(models_client).reasoning == ModelReasoning(thinking_toggle="enable_thinking")
+
+
+async def test_reconcile_model_does_not_write_table_reasoning_when_another_provider_failed():
+    controller, models_client = _controller([FailingSource(None)])
+    controller._provider_source.fetch = AsyncMock(return_value=None)
+    controller._providers["default/nim"] = _serving("nemotron3-5-lightning")
+    controller._providers["default/vllm"] = _vllm_serving("nemotron3-5-lightning")
+
+    await controller.reconcile_model(_model(providers=["default/nim", "default/vllm"]))
+
+    models_client.update_model.assert_not_awaited()
+
+
 def _vllm_serving(served_model_name: str) -> ModelProvider:
     return _serving(served_model_name).model_copy(update={"name": "vllm", "host_url": "http://vllm:8000/v1"})
 

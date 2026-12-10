@@ -202,9 +202,9 @@ class ModelMetadataController:
                 stamped = metadata.model_copy(update={"sources": [source.name], "refreshed_at": refreshed_at})
                 return LookupResult(metadata=with_family_reasoning(stamped, target.upstream_model_id))
             fallback_model_id = target.upstream_model_id
-        if fallback_model_id is not None and not _has_source_metadata(model.metadata):
-            table_only = with_family_reasoning(None, fallback_model_id)
-            if table_only is not None:
+        if failure is None and fallback_model_id is not None and not _has_source_metadata(model.metadata):
+            table_only = with_family_reasoning(_without_table_reasoning(model.metadata), fallback_model_id)
+            if table_only is not None and table_only.reasoning is not None:
                 return LookupResult(metadata=table_only.model_copy(update={"refreshed_at": refreshed_at}))
         return LookupResult(metadata=None, failure=failure)
 
@@ -217,6 +217,12 @@ class ModelMetadataController:
             workspace="-", query_params={"page_size": _PAGE_SIZE, "verbose": False}
         )
         return [model async for model in page.items()]
+
+
+def _without_table_reasoning(metadata: ModelMetadata | None) -> ModelMetadata | None:
+    if metadata is None or REASONING_TABLE_SOURCE not in metadata.sources:
+        return metadata
+    return metadata.model_copy(update={"reasoning": None, "sources": []})
 
 
 def _has_source_metadata(metadata: ModelMetadata | None) -> bool:

@@ -230,8 +230,7 @@ class ModelCache:
                 model_entity_info.finetuning_type = model_entity.finetuning_type
             if _field_is_present(model_entity, "backend_format"):
                 model_entity_info.backend_format = _to_plugin_backend_format(model_entity.backend_format)
-            if _field_is_present(model_entity, "metadata"):
-                model_entity_info.metadata = model_entity.metadata
+            model_entity_info.metadata = model_entity.metadata
 
         for key in set(self.model_entity_info_map) - incoming_keys:
             model_entity_info = self.model_entity_info_map[key]

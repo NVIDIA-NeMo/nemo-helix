@@ -14,7 +14,7 @@ from nemo_helix_plugin.models.types import ModelMetadata, ModelReasoning, Reason
 from nhx.core.inference_gateway.api.middleware_registry import MiddlewareRegistry
 from nhx.core.inference_gateway.api.model_cache import ModelCache
 from nhx.core.inference_gateway.api.proxy import virtual_model_proxy
-from nhx.core.inference_gateway.api.reasoning import REASONING_NOTES_HEADER, translate_reasoning
+from nhx.core.inference_gateway.api.reasoning import REASONING_NOTES_HEADER, reasoning_note_headers, translate_reasoning
 
 WORKSPACE = "e2e-test"
 ENTITY_NAME = "meta_llama-3.2-1b-instruct"
@@ -188,3 +188,9 @@ def test_reasoning_is_left_for_the_routed_provider_that_takes_it_natively(
     )
 
     assert body == expected_body
+
+
+def test_reasoning_notes_header_escapes_non_ascii() -> None:
+    headers = reasoning_note_headers(["the model does not accept reasoning effort '🧠'"])
+
+    assert headers == {REASONING_NOTES_HEADER: "the model does not accept reasoning effort '\\U0001f9e0'"}

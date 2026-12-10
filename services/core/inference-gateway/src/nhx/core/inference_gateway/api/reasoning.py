@@ -47,7 +47,7 @@ def translate_reasoning(
 def reasoning_note_headers(notes: list[str]) -> dict[str, str]:
     if not notes:
         return {}
-    return {REASONING_NOTES_HEADER: "; ".join(notes)}
+    return {REASONING_NOTES_HEADER: "; ".join(notes).encode("ascii", "backslashreplace").decode("ascii")}
 
 
 # The proxy merges default_extra_body shallowly, so translated kwargs would replace the provider's defaults.

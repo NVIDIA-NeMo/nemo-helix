@@ -31,7 +31,21 @@ THINK_SWITCH = ModelReasoning(system_prompt_switch=SystemPromptSwitch(on="/think
             id="off",
         ),
         pytest.param(EFFORT_WITH_OFF, {"reasoning": {"effort": "none"}}, {"reasoning_effort": "none"}, [], id="none"),
-        pytest.param(EFFORT_WITH_OFF, {"reasoning": {"effort": "low"}}, {"reasoning_effort": "low"}, [], id="effort"),
+        pytest.param(
+            EFFORT_WITH_OFF,
+            {"reasoning": {"effort": "low"}},
+            {"reasoning_effort": "low", "chat_template_kwargs": {"enable_thinking": True}},
+            [],
+            id="effort",
+        ),
+        pytest.param(
+            ModelReasoning(always_on=False),
+            {"reasoning": {"enabled": True}},
+            {},
+            ["the model has no known way to turn reasoning on"],
+            id="no-way-to-turn-on",
+        ),
+        pytest.param(ModelReasoning(always_on=True), {"reasoning": {"enabled": True}}, {}, [], id="already-on"),
         pytest.param(
             TOGGLE,
             {"reasoning": {"effort": "medium"}},

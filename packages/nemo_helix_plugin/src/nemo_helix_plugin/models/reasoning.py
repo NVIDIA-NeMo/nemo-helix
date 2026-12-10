@@ -71,6 +71,8 @@ def _turn_on(body: dict[str, Any], controls: ModelReasoning, notes: list[str]) -
         effort = _default_on_effort(controls)
         if effort is not None:
             body.setdefault(REASONING_EFFORT_FIELD, effort)
+        elif not controls.always_on:
+            notes.append("the model has no known way to turn reasoning on")
 
 
 def _default_on_effort(controls: ModelReasoning) -> str | None:
@@ -100,6 +102,7 @@ def _turn_off(body: dict[str, Any], controls: ModelReasoning, notes: list[str]) 
 def _set_effort(body: dict[str, Any], controls: ModelReasoning, effort: str, notes: list[str]) -> None:
     if effort in controls.effort_levels or (controls.upstream_validates and effort not in controls.effort_flags):
         body.setdefault(REASONING_EFFORT_FIELD, effort)
+        _turn_on(body, controls, notes)
         return
     if effort in controls.effort_flags:
         _turn_on(body, controls, notes)
