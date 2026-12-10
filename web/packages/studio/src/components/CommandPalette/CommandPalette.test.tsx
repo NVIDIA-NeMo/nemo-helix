@@ -4,6 +4,7 @@
 import { agentsListAgents } from '@nemo/sdk/generated/agents/agents';
 import { modelsListModels } from '@nemo/sdk/generated/platform/models';
 import { CommandPaletteRoot } from '@studio/components/CommandPalette';
+import { useCommandRegistryState } from '@studio/components/CommandPalette/hooks';
 import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import type { RecentEntry } from '@studio/components/CommandPalette/recents';
 import { PluginContext } from '@studio/plugins/PluginContext';
@@ -40,7 +41,13 @@ const Page: FC = () => {
     { id: 'thing', title: 'Rebuild the thing', shortcut: ['x'], perform: pageAction },
     { id: 'hidden', title: 'Not offered', enabled: false, perform: pageAction },
   ]);
-  return <LocationDisplay />;
+  const { commands } = useCommandRegistryState();
+  return (
+    <>
+      <LocationDisplay />
+      <output data-testid="command-ids">{commands.map((command) => command.id).join(' ')}</output>
+    </>
+  );
 };
 
 const examplePlugin: LoadedPlugin = {
@@ -122,6 +129,15 @@ describe('CommandPalette', () => {
     await openPalette();
     fireEvent.click(await screen.findByRole('option', { name: /Open plugin demo/ }));
     await waitFor(() => expect(location()).toBe(`/workspaces/${WORKSPACE}/plugin/demo`));
+  });
+
+  it('ids plugin commands like their nav items, plugin name then a colon', async () => {
+    renderPalette();
+    await waitFor(() =>
+      expect(screen.getByTestId('command-ids').textContent?.split(' ')).toContain(
+        'plugin.example:demo'
+      )
+    );
   });
 
   it('does not call any API while filtering commands', async () => {

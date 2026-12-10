@@ -176,8 +176,10 @@ import { AssistantChat, StudioDataView, useStudioDataViewState } from '@nemo/com
 It may also export `commands(workspaceId) => PluginCommand[]` (`{ id, label, keywords?, href }`)
 to add entries to Studio's command palette. Commands are destinations, not callbacks: the plugin's
 code may not be loaded when one is picked, so Studio navigates to `href`. To trigger an action,
-link to a route that performs it on arrival (for example a `?action=` query param). Studio lists
-them under Actions with no default shortcut. See `src/Commands.ts`.
+link to a route that performs it on arrival: the example's command opens Overview with
+`?action=notify`, and `useNotifyAction` in `src/Root.tsx` sends a toast and drops the param. Don't
+add a command that only opens a page already in `navItems`; the palette lists nav items itself.
+Studio lists commands under Actions with no default shortcut. See `src/Commands.ts`.
 
 ## Externals & versions
 

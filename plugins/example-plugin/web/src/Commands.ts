@@ -1,19 +1,19 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { pluginPath } from './paths';
-import type { PluginCommand } from './types';
+import { pluginPath } from "./paths";
+import type { PluginCommand } from "./types";
 
 /**
- * Optional: entries for Studio's command palette (Cmd/Ctrl+K). Each is a destination; Studio
- * navigates to `href` when the user picks it. Studio gives them no default shortcut, and users
- * can bind one from the shortcuts sheet.
+ * Optional: entries for Studio's command palette. Studio navigates to `href`;
+ * to run an action, link to a page that performs it on arrival, as Overview
+ * does for `?action=notify`.
  */
 export const commands = (workspaceId: string): PluginCommand[] => [
   {
-    id: 'open-shared-ui',
-    label: 'Open the example plugin\'s shared UI demo',
-    keywords: ['example', 'demo', 'components'],
-    href: pluginPath(workspaceId, 'shared-ui'),
+    id: "send-test-notification",
+    label: "Send a test notification from the example plugin",
+    keywords: ["example", "toast", "notify"],
+    href: `${pluginPath(workspaceId, "overview")}?action=notify`,
   },
 ];

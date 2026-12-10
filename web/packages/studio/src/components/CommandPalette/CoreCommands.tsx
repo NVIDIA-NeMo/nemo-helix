@@ -104,10 +104,7 @@ const WorkspaceSwitchCommands: FC<{ workspace: string | undefined }> = ({ worksp
   return null;
 };
 
-/**
- * Commands plugins declare through their optional `commands` export. They land in Actions with
- * no default shortcut, so a plugin cannot take a key; users can bind one from the shortcuts sheet.
- */
+/** Plugin commands get no default shortcut, so a plugin can't claim a key. */
 const PluginCommands: FC<{ workspace: string }> = ({ workspace }) => {
   const navigate = useNavigate();
   const plugins = usePlugins();
@@ -120,7 +117,7 @@ const PluginCommands: FC<{ workspace: string }> = ({ workspace }) => {
         }
         try {
           return plugin.commands(workspace).map((command) => ({
-            id: `plugin.${plugin.name}.${command.id}`,
+            id: `plugin.${plugin.name}:${command.id}`,
             title: command.label,
             section: 'Actions' as const,
             keywords: [...(command.keywords ?? []), plugin.name],
