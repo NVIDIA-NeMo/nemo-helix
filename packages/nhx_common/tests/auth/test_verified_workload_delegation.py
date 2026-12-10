@@ -26,7 +26,7 @@ async def test_delegation_fact_is_bound_to_verified_credential(credential: str, 
         raw_claims={SUBJECT_ALIASES_CLAIM: ["creator-alias", 7, "creator"]},
         actor=ActorClaims(subject="docker-runtime", groups=[]),
     )
-    workload = ResolvedBearerToken(claims=claims, token_kind="workload_access_token")
+    workload = ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.WORKLOAD_ACCESS_TOKEN)
     principal = workload.principal
     assert principal.verified_workload_delegation
     assert (principal.id, principal.authz_aliases) == ("docker-runtime", ["docker-runtime"])
@@ -44,9 +44,9 @@ async def test_delegation_fact_is_bound_to_verified_credential(credential: str, 
     if credential == "workload_access_token":
         resolved = workload
     elif credential == "oidc_access_token":
-        resolved = ResolvedBearerToken(claims=claims, token_kind="oidc_access_token")
+        resolved = ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.OIDC_ACCESS_TOKEN)
     elif credential == "access_key":
-        resolved = ResolvedBearerToken(claims=claims, token_kind="access_key")
+        resolved = ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.ACCESS_KEY)
 
     requests: list[httpx.Request] = []
 
@@ -68,7 +68,7 @@ async def test_delegation_fact_is_bound_to_verified_credential(credential: str, 
     )
 
 
-@pytest.mark.parametrize("token_kind", ["oidc_access_token", "access_key"])
+@pytest.mark.parametrize("token_kind", [ResolvedTokenKind.OIDC_ACCESS_TOKEN, ResolvedTokenKind.ACCESS_KEY])
 def test_a_direct_credential_ignores_subject_alias_claims(token_kind: ResolvedTokenKind) -> None:
     """Only a verified workload token's delegation carries the creator's alias claim; a direct credential can't add one."""
     claims = TokenClaims(

@@ -144,7 +144,7 @@ def _access_key_signing_key(config: AuthConfig) -> RSASigningKey:
     )
 
 
-async def _access_key_signing_key_async(config: AuthConfig) -> RSASigningKey:
+async def get_platform_signing_key(config: AuthConfig) -> RSASigningKey:
     return await _ACCESS_KEY_SIGNING_KEY_CACHE.get_from_file_async(
         kid=config.token_signing.key_id,
         private_key_file=config.token_signing.private_key_file,
@@ -162,7 +162,7 @@ def public_jwk_from_private_key_pem(config: AuthConfig) -> dict[str, Any]:
 
 
 async def public_jwk_from_private_key_pem_async(config: AuthConfig) -> dict[str, Any]:
-    signing_key = await _access_key_signing_key_async(config)
+    signing_key = await get_platform_signing_key(config)
     return dict(signing_key.public_jwk)
 
 
@@ -175,7 +175,7 @@ def _access_key_jwks_client(config: AuthConfig) -> AsyncJWKSClient:
     return client
 
 
-async def _access_key_signing_key_from_remote_jwks(config: AuthConfig, token: str) -> Any:
+async def platform_signing_key_from_jwks(config: AuthConfig, token: str) -> Any:
     return (await _access_key_jwks_client(config).get_signing_key_from_jwt(token)).key
 
 
@@ -383,7 +383,7 @@ async def _create_access_key_token_async(
         expires_in_seconds=expires_in_seconds,
         now=now,
     )
-    signing_key = await _access_key_signing_key_async(config)
+    signing_key = await get_platform_signing_key(config)
     return _access_key_response_from_payload(payload, signing_key)
 
 
@@ -517,7 +517,7 @@ async def validate_access_key_token(
             return None
 
         if jwks_override is None:
-            signing_key = await _access_key_signing_key_from_remote_jwks(config, token)
+            signing_key = await platform_signing_key_from_jwks(config, token)
         else:
             signing_key = signing_jwk_from_jwks(token, jwks_override).key
 

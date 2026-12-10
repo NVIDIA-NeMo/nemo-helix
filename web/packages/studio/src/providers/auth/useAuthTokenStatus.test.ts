@@ -3,10 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  normalizeOidcExpiresAtToMs,
-  useAuthTokenStatus,
-} from '@studio/providers/auth/useAuthTokenStatus';
+import { useAuthTokenStatus } from '@studio/providers/auth/useAuthTokenStatus';
 import { renderHook } from '@testing-library/react';
 import type { User } from 'oidc-client-ts';
 import { type AuthState, useAuth } from 'react-oidc-context';
@@ -24,6 +21,7 @@ const frozenNow = new Date('2025-06-01T12:00:00.000Z');
 
 function mockUser(overrides: Partial<User>): User {
   return {
+    access_token: 'opaque-access-token',
     profile: {},
     ...overrides,
   } as User;
@@ -40,22 +38,6 @@ function mockAuthState(overrides: Partial<AuthState>): void {
   // useAuth() is typed as AuthContextProps; tests only stub the AuthState slice the hook reads.
   mockUseAuth.mockReturnValue(state as ReturnType<typeof useAuth>);
 }
-
-describe('normalizeOidcExpiresAtToMs', () => {
-  it('treats values below threshold as Unix seconds', () => {
-    const seconds = 1_700_000_000;
-    expect(normalizeOidcExpiresAtToMs(seconds)).toBe(seconds * 1000);
-  });
-
-  it('treats values at or above threshold as milliseconds', () => {
-    const ms = 1_700_000_000_000;
-    expect(normalizeOidcExpiresAtToMs(ms)).toBe(ms);
-  });
-
-  it('returns undefined for undefined', () => {
-    expect(normalizeOidcExpiresAtToMs(undefined)).toBeUndefined();
-  });
-});
 
 describe('useAuthTokenStatus', () => {
   beforeEach(() => {

@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
 import httpx
 import pytest
 from nemo_helix_ext.auth.confidential_login import (
@@ -231,6 +233,41 @@ def test_public_login_uses_password_grant_credentials_from_env(monkeypatch: pyte
     assert result.user_email == "alice@example.com"
     assert result.display_granted_scopes == ("openid", "profile", "email", "offline_access", "platform:read")
     assert result.refresh_token == "refresh-token"
+
+
+@pytest.mark.parametrize(
+    ("oauth_scope", "access_token_scopes", "rejected"),
+    [(None, ["platform:read"], False), (None, None, False), ("", ["platform:read"], True)],
+)
+def test_public_id_token_login_reads_granted_scopes_from_the_access_grant(
+    monkeypatch: pytest.MonkeyPatch,
+    oauth_scope: str | None,
+    access_token_scopes: list[str] | None,
+    rejected: bool,
+) -> None:
+    oidc = _public_config()
+    oidc = replace(oidc, clients=(replace(oidc.clients[0], bearer_token_source="id_token"),))
+    id_token = generate_unsigned_jwt("alice")
+
+    async def device_login(**kwargs: object) -> TokenResponse:
+        return TokenResponse(
+            access_token=generate_unsigned_jwt("alice", scopes=access_token_scopes),
+            id_token=id_token,
+            refresh_token="refresh-token",
+            token_type="Bearer",
+            expires_in=300,
+            scope=oauth_scope,
+            bearer_token_source="id_token",
+        )
+
+    monkeypatch.setattr("nemo_helix_ext.auth.device_flow.authenticate_with_device_flow", device_login)
+    if rejected:
+        with pytest.raises(AuthError, match="Token is missing requested scopes"):
+            authenticate_with_oidc(oidc_config=oidc, no_browser=True, scope="platform:read")
+    else:
+        result = authenticate_with_oidc(oidc_config=oidc, no_browser=True, scope="platform:read")
+        assert result.access_token == id_token
+        assert result.display_granted_scopes == tuple(access_token_scopes or ())
 
 
 def test_explicit_public_client_uses_device_flow_when_platform_client_is_confidential(

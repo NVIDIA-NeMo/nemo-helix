@@ -40,13 +40,14 @@ Public clients use direct identity-provider sessions by default. The CLI obtains
 and refreshes its provider tokens without routing them through NeMo Helix.
 
 Set `public_client.server_side_sessions: true` when the public client should use
-the NeMo Helix login broker instead. The client remains public and does not gain
-a client secret; NeMo Helix completes Authorization Code + PKCE, stores the
-provider refresh token in encrypted account credentials, and returns an opaque
-refresh handle to the CLI.
+the NeMo Helix login broker. The client remains public. Helix completes
+Authorization Code + PKCE and issues its own CLI credentials. The broker
+requires an HTTPS token endpoint.
 
 ```yaml
 auth:
+  token_signing:
+    private_key_file: "/etc/nhx/token-signing/private-key.pem"
   oidc:
     public_client:
       client_id: "your-public-client-id"
@@ -60,9 +61,87 @@ auth:
 Create the session encryption key and inject it before setting
 `server_side_sessions`. See
 [Deployment Secrets](/documentation/access-control/deployment/deployment-secrets).
-The environment variable must come from a deployment secret, not from the
-platform ConfigMap. Studio does not use the login broker yet, so deployments
-that serve Studio must leave this option disabled.
+Supply the environment variable through a deployment secret. Use HTTPS for the
+token endpoint in production. The broker sends the client secret and sign-in
+code in its request to that endpoint. Studio uses an
+HTTP-only session cookie when a brokered profile is selected. For brokered
+sign-in from Studio or the CLI, Helix sets a temporary host-only cookie with the
+`__Host-nhx_oidc_login-` prefix for each sign-in. The cookie binds the provider
+callback to the browser that started it. It expires after ten minutes, and Helix
+clears it on successful sign-in. For direct public sign-in, Studio uses the provider's
+authorization code flow and the CLI uses the provider's device flow by default.
+
+Studio and the CLI use the public profile by default when it is configured and
+the confidential profile when it is the only profile. To choose a different
+profile for bundled Studio, set `studio.oidc_client_id` to its exact client ID.
+For example, select the confidential client for Studio while leaving the public
+client available to the CLI. A standalone Studio build can select an advertised
+client ID through `VITE_AUTH_CLIENT_ID`. The CLI selects profiles by name.
+
+### Choose which provider token the broker validates
+
+Set `bearer_token_source: id_token` on the confidential profile or on a public
+profile with `server_side_sessions: true`. Include `openid` in the profile's
+scopes and configure `auth.token_signing.private_key_file` with a mounted RSA
+signing key. The broker checks the ID token's signature, issuer, expiry,
+and sign-in nonce. The audience must include the sign-in client ID and may
+also include the configured service audience. If the token includes
+`azp` or `client_id`, each claim must match the sign-in client ID. For example, an IdP can
+return service roles under the configured `groups_claim`, and Helix role bindings
+can map those roles to permissions in this installation.
+
+Use `bearer_token_source: access_token` (the default) for providers that issue
+access tokens for the Helix API. The broker carries the granted API scopes into
+the Helix access token and caps its lifetime at the provider grant's expiration.
+To request resource-qualified scopes, set `scope_prefix` on the brokered profile.
+The broker adds it to short scopes containing `:` or ending in `.default`.
+Standard OIDC scopes and already qualified scopes are sent as configured.
+
+With either setting, the brokered CLI receives a Helix-signed access token and an
+opaque refresh handle. Configure the RSA signing key for both settings. An access
+token lasts up to five minutes. Each CLI refresh issues a replacement handle.
+The `auth.oidc.server_sessions.broker_refresh_ttl_seconds` setting controls how
+long each handle lasts from issuance and defaults to 30 days. In ID-token mode,
+Helix uses the identity and roles recorded at sign-in. Provider-side role
+changes take effect after a new sign-in. In access-token mode, Helix can renew
+the provider grant with a refresh token kept encrypted on the server. Without
+one, access ends when the provider access token expires.
+
+A brokered Studio session expires 30 days after sign-in by default. Set
+`auth.oidc.server_sessions.web_session_ttl_seconds` to change that deadline.
+When Studio uses a provider access token, Helix enforces the provider grant's
+scopes and expiration and can renew the grant server-side.
+Studio cookie requests trust the deployment's advertised origin by default.
+If Studio is served from another origin, add its scheme, host, and port to
+`auth.oidc.server_sessions.web_session_allowed_origins`. An Envoy authorization
+callout must forward `Origin` along with `Cookie` and `X-Source`.
+When workload authentication is enabled, the gateway uses the same Helix signing
+key to pass Studio's authenticated user identity to downstream services.
+Provider tokens stay server-side in both modes. Studio sessions created before
+grant checks were added require a new sign-in.
+
+A public profile with `server_side_sessions: false` can send its configured
+`bearer_token_source` to the Helix API directly. Choose `access_token` for API
+grants. Helix validates the token against the configured provider and API
+audience, then applies its scope and role checks. Client ID claims do not
+determine whether Helix accepts a direct access token, including when both
+public and confidential profiles are configured.
+
+In direct `id_token` mode, the signed ID token must name the configured public
+client in its audience. Helix uses role bindings to grant permissions.
+
+Discovery advertises the configured source for direct public clients and
+`access_token` for brokered profiles. Brokered clients receive a Helix-issued
+token in that response field. Upgrade older clients before enabling direct
+ID-token authentication.
+
+Before upgrading a deployment that uses brokered sign-in, mount the unencrypted
+RSA key at `auth.token_signing.private_key_file`. The CLI exchange requires this
+key in both token-source modes, including deployments without workload token exchange.
+Changing the OIDC issuer or token endpoint requires users to sign in again in Studio and the CLI.
+The same applies to existing brokered sessions and refresh handles created before
+Helix recorded the provider binding. Helix CLI access tokens already issued
+remain valid until expiry, for up to five minutes.
 
 ## Step-by-Step Configuration
 
@@ -126,6 +205,8 @@ Configure the OAuth scopes requested during CLI and Studio login:
 
 ```yaml
 auth:
+  token_signing:
+    private_key_file: "/etc/nhx/token-signing/private-key.pem"
   oidc:
     public_client:
       client_id: "your-public-client-id"

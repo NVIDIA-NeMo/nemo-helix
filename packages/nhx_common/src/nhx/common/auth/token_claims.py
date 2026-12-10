@@ -7,6 +7,7 @@ import logging
 from dataclasses import dataclass
 from typing import cast
 
+from nemo_helix_plugin.client.oidc import strip_scope_prefix
 from nhx.common.config import AuthConfig
 
 from .json_payload import JsonObject
@@ -34,6 +35,7 @@ class TokenClaims:
     scopes: list[str]
     raw_claims: JsonObject
     actor: ActorClaims | None = None
+    verified_access_token_header: bool = False
 
 
 def groups_from_claim(value: object) -> list[str]:
@@ -119,7 +121,7 @@ class TokenClaimsExtractor:
         scopes = scopes_from_claim(claims.get("scope") or claims.get("scp"))
         prefix = self.config.oidc.effective_scope_prefix
         if prefix:
-            scopes = [scope.removeprefix(prefix) for scope in scopes]
+            scopes = [strip_scope_prefix(scope, prefix) for scope in scopes]
 
         return TokenClaims(
             subject=subject,

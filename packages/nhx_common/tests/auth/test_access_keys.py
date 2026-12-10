@@ -600,7 +600,7 @@ async def test_validate_access_key_token_returns_token_claims(tmp_path):
 async def test_validate_access_key_token_drops_email_without_verified_marker(tmp_path):
     config = _access_key_config(tmp_path, max_expires_in_seconds=None)
     now = 1785280000
-    signing_key = await access_keys_mod._access_key_signing_key_async(config)
+    signing_key = await access_keys_mod.get_platform_signing_key(config)
     token = jwt.encode(
         {
             "iss": access_keys_mod.access_key_issuer(config),
@@ -628,7 +628,7 @@ async def test_validate_access_key_token_drops_email_without_verified_marker(tmp
 async def test_validate_access_key_token_rejects_unverified_email_principal_id_without_email_claim(tmp_path):
     config = _access_key_config(tmp_path, max_expires_in_seconds=None)
     now = 1785280000
-    signing_key = await access_keys_mod._access_key_signing_key_async(config)
+    signing_key = await access_keys_mod.get_platform_signing_key(config)
     token = jwt.encode(
         {
             "iss": access_keys_mod.access_key_issuer(config),
@@ -653,7 +653,7 @@ async def test_validate_access_key_token_rejects_unverified_email_principal_id_w
 async def test_validate_access_key_token_rejects_unverified_email_principal_id(tmp_path):
     config = _access_key_config(tmp_path, max_expires_in_seconds=None)
     now = 1785280000
-    signing_key = await access_keys_mod._access_key_signing_key_async(config)
+    signing_key = await access_keys_mod.get_platform_signing_key(config)
     token = jwt.encode(
         {
             "iss": access_keys_mod.access_key_issuer(config),
@@ -678,7 +678,7 @@ async def test_validate_access_key_token_rejects_unverified_email_principal_id(t
 async def test_validate_access_key_token_accepts_legacy_list_groups_claim(tmp_path):
     config = _access_key_config(tmp_path, max_expires_in_seconds=None)
     now = 1785280000
-    signing_key = await access_keys_mod._access_key_signing_key_async(config)
+    signing_key = await access_keys_mod.get_platform_signing_key(config)
     token = jwt.encode(
         {
             "iss": access_keys_mod.access_key_issuer(config),
@@ -887,7 +887,7 @@ async def test_validate_access_key_token_rejects_service_entity_type_for_user_su
     created = await issuer.create_async(AccessKeyCreateRequest(expires_in_seconds=600))
     claims = jwt.decode(created.token, options={"verify_signature": False})
     claims["nhx_access_key"]["entity_type"] = "SERVICE_ACCOUNT"
-    signing_key = await access_keys_mod._access_key_signing_key_async(config)
+    signing_key = await access_keys_mod.get_platform_signing_key(config)
     token = jwt.encode(
         claims,
         signing_key.private_key,
@@ -912,7 +912,7 @@ async def test_validate_access_key_token_rejects_service_subject_without_service
     )
     claims = jwt.decode(created.token, options={"verify_signature": False})
     claims["nhx_access_key"].pop("entity_type")
-    signing_key = await access_keys_mod._access_key_signing_key_async(config)
+    signing_key = await access_keys_mod.get_platform_signing_key(config)
     token = jwt.encode(
         claims,
         signing_key.private_key,
@@ -935,7 +935,7 @@ async def test_validate_access_key_token_rejects_service_principal_subjects(tmp_
     created = await issuer.create_async(AccessKeyCreateRequest(expires_in_seconds=600))
     claims = jwt.decode(created.token, options={"verify_signature": False})
     claims["sub"] = subject
-    signing_key = await access_keys_mod._access_key_signing_key_async(config)
+    signing_key = await access_keys_mod.get_platform_signing_key(config)
     token = jwt.encode(
         claims,
         signing_key.private_key,
@@ -974,7 +974,7 @@ async def test_validate_access_key_token_returns_none_when_feature_disabled() ->
 async def test_validate_access_key_token_parses_list_scp_claim(tmp_path) -> None:
     config = _access_key_config(tmp_path, max_expires_in_seconds=None)
     now = 1_785_280_000
-    signing_key = await access_keys_mod._access_key_signing_key_async(config)
+    signing_key = await access_keys_mod.get_platform_signing_key(config)
     jwks = {"keys": [await public_jwk_from_private_key_pem_async(config)]}
     token = jwt.encode(
         {

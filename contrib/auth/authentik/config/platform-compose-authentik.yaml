@@ -34,6 +34,7 @@ auth:
     additional_issuers:
       - "http://authentik-server:9000/application/o/nemo/"
       - "http://authentik-server:9000/application/o/nemo-cli/"
+      - "https://nemo-gateway:8080/application/o/nemo-user/"
       - "https://127.0.0.1:18080/application/o/nemo-user/"
       - "https://127.0.0.1:18080/application/o/nemo-cli/"
       - "https://127.0.0.1:18080/application/o/nemo/"
@@ -51,7 +52,7 @@ auth:
       client_secret_env_var: NHX_OIDC_CLIENT_SECRET
       login_redirect_uri: "https://127.0.0.1:18080/apis/auth/v2/login/callback"
       authorization_endpoint: "https://127.0.0.1:18080/application/o/authorize/"
-      token_endpoint: "http://authentik-server:9000/application/o/token/"
+      token_endpoint: "https://nemo-gateway:8080/application/o/token/"
       default_scopes: "openid email offline_access groups"
     workload:
       client_id: "nemo-helix-workload"

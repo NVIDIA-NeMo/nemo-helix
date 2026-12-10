@@ -95,6 +95,15 @@ def test_oidc_brokered_public_client_requires_server_session_key() -> None:
         OIDCConfig(public_client=OIDCPublicClientConfig(client_id="public", server_side_sessions=True))
 
 
+@pytest.mark.parametrize("token_endpoint", ["http://idp.example/token", "//idp.example/token", "https:///token"])
+def test_only_brokered_public_clients_require_https_token_endpoint(token_endpoint: str) -> None:
+    direct_client = OIDCPublicClientConfig(client_id="public", token_endpoint=token_endpoint)
+    assert direct_client.token_endpoint == token_endpoint
+
+    with pytest.raises(ValidationError, match="Brokered public OIDC token_endpoint must be an HTTPS URL"):
+        OIDCPublicClientConfig(client_id="public", server_side_sessions=True, token_endpoint=token_endpoint)
+
+
 def test_oidc_confidential_client_requires_server_session_key() -> None:
     confidential = OIDCConfidentialClientConfig(
         client_id="confidential",
@@ -115,6 +124,17 @@ def test_oidc_confidential_client_rejects_legacy_session_key_location() -> None:
                 "session_encryption_key_env_var": "NHX_AUTH_SESSION_ENCRYPTION_KEY",
                 "login_redirect_uri": "https://gateway.example/apis/auth/v2/login/callback",
             }
+        )
+
+
+@pytest.mark.parametrize("token_endpoint", ["http://idp.example/token", "//idp.example/token", "https:///token"])
+def test_oidc_confidential_client_requires_https_token_endpoint(token_endpoint: str) -> None:
+    with pytest.raises(ValidationError, match="Confidential OIDC token_endpoint must be an HTTPS URL"):
+        OIDCConfidentialClientConfig(
+            client_id="confidential",
+            client_secret_env_var="NHX_OIDC_CLIENT_SECRET",
+            login_redirect_uri="https://gateway.example/apis/auth/v2/login/callback",
+            token_endpoint=token_endpoint,
         )
 
 

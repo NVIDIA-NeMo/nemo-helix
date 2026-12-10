@@ -10,6 +10,7 @@ from typing import ClassVar, List, Optional
 
 import nhx.core.auth.api.v2.access_keys.endpoints as access_keys
 import nhx.core.auth.api.v2.authenticate as authenticate
+from nhx.common.auth.access_keys import get_platform_signing_key
 from nhx.common.config import get_service_config
 from nhx.common.service import RouterConfig, Service
 from nhx.core.auth.api.v2 import workload_token_exchange
@@ -78,6 +79,13 @@ class AuthService(Service[AuthServiceConfig]):
         if not config.enabled:
             logger.info("Auth disabled - skipping embedded policy engine initialization")
             return
+        if config.oidc.brokered_login_enabled:
+            try:
+                await get_platform_signing_key(config)
+            except RuntimeError as exc:
+                raise RuntimeError(
+                    "Brokered OIDC sign-in requires a usable RSA key at auth.token_signing.private_key_file"
+                ) from exc
         if config.policy_decision_point_provider == "embedded":
             ensure_embedded_policy_wasm(auto_build=config.embedded_pdp_auto_build_wasm)
 

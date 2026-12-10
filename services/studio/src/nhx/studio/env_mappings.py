@@ -3,19 +3,9 @@
 
 """Environment variable mappings for Studio UI runtime injection.
 
-This module defines the mapping between STUDIO_UI_* markers in the built
-Vite bundle and their corresponding global_settings paths.
-
-To add a new environment variable:
-1. Add the marker to `.env.fastapi` in web/packages/studio/env/
-2. Add the mapping entry below with the marker name and config path
-
-A mapping can name a process environment variable (`env_var`) instead of a
-config path, for values the platform sets outside its configuration, such as
-the code revision.
-
-The config_path uses dot notation to traverse nested config objects:
-- "studio.platform_base_url" -> global_settings.studio.platform_base_url
+Add the bundle marker to `.env.fastapi` and declare its source below.
+Use `config_path` for a path in global settings, `field_path` for a value
+derived by StudioConfig, or `env_var` for a process environment variable.
 """
 
 from dataclasses import dataclass
@@ -23,7 +13,7 @@ from dataclasses import dataclass
 
 @dataclass
 class EnvMapping:
-    """Mapping from a STUDIO_UI_* marker to a global_settings path."""
+    """Source for a STUDIO_UI_* marker in the Studio bundle."""
 
     marker: str
     """The marker string to replace (e.g., 'STUDIO_UI_VITE_PLATFORM_BASE_URL')"""
@@ -32,18 +22,19 @@ class EnvMapping:
     """Dot-notation path to the value in global_settings (e.g., 'studio.platform_base_url')"""
 
     default: str = ""
-    """Default value if the config path cannot be resolved"""
+    """Default value if the source has no value"""
 
     env_var: str = ""
     """Process environment variable to read instead of global_settings (e.g., 'NHX_CODE_REVISION')"""
 
+    field_path: str = ""
+    """Dot-notation path on StudioConfig for a derived value"""
+
     def __post_init__(self) -> None:
-        if bool(self.config_path) == bool(self.env_var):
-            raise ValueError(f"{self.marker}: set exactly one of config_path and env_var")
+        if sum(bool(source) for source in (self.config_path, self.field_path, self.env_var)) != 1:
+            raise ValueError(f"{self.marker}: set exactly one of config_path, field_path, or env_var")
 
 
-# Define all environment variable mappings here
-# Each entry maps a STUDIO_UI_* marker to a global_settings attribute
 ENV_MAPPINGS: list[EnvMapping] = [
     EnvMapping(
         marker="STUDIO_UI_VITE_PLATFORM_BASE_URL",
@@ -51,11 +42,10 @@ ENV_MAPPINGS: list[EnvMapping] = [
     ),
     EnvMapping(marker="STUDIO_UI_VITE_APP_ENV", config_path="studio.app_env", default="production"),
     EnvMapping(marker="STUDIO_UI_VITE_AUTH_AUTHORITY", config_path="auth.oidc.issuer"),
-    EnvMapping(marker="STUDIO_UI_VITE_AUTH_CLIENT_ID", config_path="auth.oidc.public_client.client_id"),
+    EnvMapping(marker="STUDIO_UI_VITE_AUTH_CLIENT_ID", field_path="oidc_client.client_id"),
     EnvMapping(
         marker="STUDIO_UI_VITE_AUTH_BEARER_TOKEN_SOURCE",
-        config_path="auth.oidc.public_client.bearer_token_source",
-        default="access_token",
+        field_path="oidc_bearer_token_source",
     ),
     EnvMapping(marker="STUDIO_UI_VITE_AUTH_SCOPES", config_path="auth.oidc.public_client.default_scopes"),
     EnvMapping(marker="STUDIO_UI_VITE_AUTH_SCOPE_PREFIX", config_path="auth.oidc.public_client.scope_prefix"),

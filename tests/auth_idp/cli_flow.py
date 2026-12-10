@@ -166,14 +166,15 @@ def login_with_real_cli(
         elif client_name == "confidential":
             login.wait_for(_CONFIDENTIAL_PROMPT_PATTERN)
             (authorization_url,) = login.wait_for(_URL_PATTERN)
-            provider_callback_url = runtime.complete_confidential_authorization(
-                authorization_url=authorization_url,
-                username=case.provider.interactive_user_username,
-                password=case.provider.interactive_user_password,
-                tls_config=tls_config,
-            )
-            with httpx.Client(follow_redirects=False, **tls_config) as client:
-                broker_callback = client.get(provider_callback_url, timeout=30.0)
+            with httpx.Client(follow_redirects=False, timeout=30.0, **tls_config) as browser:
+                provider_redirect = browser.get(authorization_url)
+                provider_callback_url = runtime.complete_confidential_authorization(
+                    authorization_url=_broker_callback_location(provider_redirect),
+                    username=case.provider.interactive_user_username,
+                    password=case.provider.interactive_user_password,
+                    tls_config=tls_config,
+                )
+                broker_callback = browser.get(provider_callback_url)
                 loopback_url = _broker_callback_location(broker_callback)
             parsed_loopback = urlparse(loopback_url)
             if parsed_loopback.hostname != "127.0.0.1":

@@ -1001,6 +1001,8 @@ studio:
   static_files_path:
   # Base URL of the platform. This is used by the Studio UI to make API calls. | default: ''
   platform_base_url: ''
+  # OIDC client ID for Studio. Defaults to the public profile if configured, then the confidential profile.
+  oidc_client_id:
   # Enable Studio UI browser telemetry export. | default: False
   telemetry_enabled: false
   # Model Studio preselects when a registered agent config uses ${NEMO_DEFAULT_MODEL}, as a `workspace/name` model reference. Defaults to the NEMO_DEFAULT_MODEL environment variable.

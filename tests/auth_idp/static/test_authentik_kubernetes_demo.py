@@ -1110,6 +1110,7 @@ def test_authentik_umbrella_values_configure_nemo_envoy_as_the_only_edge_proxy()
     assert oidc["additional_issuers"][2] == f"{PUBLIC_GATEWAY_URL_TEMPLATE}/application/o/nemo-user/"
     assert oidc["additional_issuers"][3] == f"{PUBLIC_GATEWAY_URL_TEMPLATE}/application/o/nemo-cli/"
     assert oidc["additional_issuers"][4] == f"{PUBLIC_GATEWAY_URL_TEMPLATE}/application/o/nemo/"
+    assert oidc["additional_issuers"][5] == f"{ENVOY_SERVICE_URL_TEMPLATE}/application/o/nemo-user/"
     assert public_client["client_id"] == "nemo-helix-cli"
     assert public_client["server_side_sessions"] is False
     assert public_client["authorization_endpoint"] == f"{PUBLIC_GATEWAY_URL_TEMPLATE}/application/o/authorize/"
@@ -1117,7 +1118,7 @@ def test_authentik_umbrella_values_configure_nemo_envoy_as_the_only_edge_proxy()
     assert public_client["device_authorization_endpoint"] == f"{PUBLIC_GATEWAY_URL_TEMPLATE}/application/o/device/"
     assert confidential_client["client_id"] == "nemo-helix-user"
     assert confidential_client["authorization_endpoint"] == f"{PUBLIC_GATEWAY_URL_TEMPLATE}/application/o/authorize/"
-    assert confidential_client["token_endpoint"] == f"{AUTHENTIK_SERVICE_URL_TEMPLATE}/application/o/token/"
+    assert confidential_client["token_endpoint"] == f"{ENVOY_SERVICE_URL_TEMPLATE}/application/o/token/"
     assert confidential_client["client_secret_env_var"] == "NHX_OIDC_CLIENT_SECRET"
     assert oidc["server_sessions"] == {"encryption_key_env_var": "NHX_AUTH_SESSION_ENCRYPTION_KEY"}
     assert workload["subject_jwks_uri"] == f"{AUTHENTIK_SERVICE_URL_TEMPLATE}/application/o/nemo-workload/jwks/"
@@ -1257,18 +1258,31 @@ def test_authentik_umbrella_values_mount_workload_token_signing_key_as_file() ->
         "/etc/nhx/workload-token/private-key.pem"
     )
 
+    assert nemo_values["api"]["env"]["SSL_CERT_FILE"] == "/etc/nhx/workload-token-ca/ca-bundle.crt"
     assert nemo_values["api"]["extraVolumes"] == [
         {
             "name": "workload-token-signing-key",
             "secret": {"secretName": "nemo-workload-token-signing-key"},
-        }
+        },
+        {
+            "name": "workload-token-tls-ca",
+            "secret": {
+                "secretName": "nemo-helix-envoy-tls",
+                "items": [{"key": "ca-bundle.crt", "path": "ca-bundle.crt"}],
+            },
+        },
     ]
     assert nemo_values["api"]["extraVolumeMounts"] == [
         {
             "name": "workload-token-signing-key",
             "mountPath": "/etc/nhx/workload-token",
             "readOnly": True,
-        }
+        },
+        {
+            "name": "workload-token-tls-ca",
+            "mountPath": "/etc/nhx/workload-token-ca",
+            "readOnly": True,
+        },
     ]
 
 

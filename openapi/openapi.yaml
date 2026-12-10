@@ -1027,9 +1027,9 @@ paths:
       x-codeSamples:
       - lang: Python
         source: "import requests\n\nresponse = requests.post(\n    \"http://localhost:8080/apis/auth/v2/logout\"\
-          ,\n    headers={\"X-Source\": \"NeMo Studio\"},\n    cookies={\"nhx_session\"\
-          : \"YOUR_SESSION_COOKIE\"},\n)\nresponse.raise_for_status()\nprint(response.status_code)\
-          \  # 204: no response body\n"
+          ,\n    headers={\"X-Source\": \"NeMo Studio\", \"Origin\": \"http://localhost:8080\"\
+          },\n    cookies={\"nhx_session\": \"YOUR_SESSION_COOKIE\"},\n)\nresponse.raise_for_status()\n\
+          print(response.status_code)  # 204: no response body\n"
       - lang: JavaScript
         source: "const response = await fetch(\"http://localhost:8080/apis/auth/v2/logout\"\
           , {\n  method: \"POST\",\n  headers: {\"X-Source\": \"NeMo Studio\"},\n\
@@ -1040,9 +1040,9 @@ paths:
       - code-samples:
         - sdk: python
           code: "import requests\n\nresponse = requests.post(\n    \"http://localhost:8080/apis/auth/v2/logout\"\
-            ,\n    headers={\"X-Source\": \"NeMo Studio\"},\n    cookies={\"nhx_session\"\
-            : \"YOUR_SESSION_COOKIE\"},\n)\nresponse.raise_for_status()\nprint(response.status_code)\
-            \  # 204: no response body\n"
+            ,\n    headers={\"X-Source\": \"NeMo Studio\", \"Origin\": \"http://localhost:8080\"\
+            },\n    cookies={\"nhx_session\": \"YOUR_SESSION_COOKIE\"},\n)\nresponse.raise_for_status()\n\
+            print(response.status_code)  # 204: no response body\n"
         - sdk: javascript
           code: "const response = await fetch(\"http://localhost:8080/apis/auth/v2/logout\"\
             , {\n  method: \"POST\",\n  headers: {\"X-Source\": \"NeMo Studio\"},\n\
@@ -22829,7 +22829,9 @@ components:
           title: Default
         bearer_token_source:
           type: string
-          const: access_token
+          enum:
+          - access_token
+          - id_token
           title: Bearer Token Source
           default: access_token
         default_scopes:

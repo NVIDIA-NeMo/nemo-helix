@@ -513,13 +513,18 @@ class TestStudioConfigEnvReplacements:
 
     @pytest.mark.parametrize(
         "kwargs",
-        [{}, {"config_path": "studio.default_model", "env_var": "NEMO_DEFAULT_MODEL"}],
-        ids=["neither", "both"],
+        [
+            {},
+            {"config_path": "studio.default_model", "env_var": "NEMO_DEFAULT_MODEL"},
+            {"config_path": "studio.default_model", "field_path": "default_model"},
+            {"field_path": "default_model", "env_var": "NEMO_DEFAULT_MODEL"},
+        ],
+        ids=["missing", "config-and-env", "config-and-field", "field-and-env"],
     )
     def test_env_mapping_needs_exactly_one_source(self, kwargs: dict[str, str]):
         from nhx.studio.env_mappings import EnvMapping
 
-        with pytest.raises(ValueError, match="exactly one of config_path and env_var"):
+        with pytest.raises(ValueError, match="exactly one of config_path, field_path, or env_var"):
             EnvMapping(marker="STUDIO_UI_VITE_EXAMPLE", **kwargs)
 
     def test_env_replacements_returns_dict(self):
@@ -571,19 +576,125 @@ class TestStudioConfigEnvReplacements:
         assert "STUDIO_UI_VITE_TELEMETRY_ENABLED" in replacements
         assert replacements["STUDIO_UI_VITE_TELEMETRY_ENABLED"] == "true"
 
-    def test_env_replacements_publishes_oidc_bearer_token_source(self, monkeypatch: pytest.MonkeyPatch):
-        """Test that Studio receives the configured OIDC bearer token source."""
+    @pytest.mark.parametrize(
+        ("source", "server_sessions", "expected"),
+        [
+            ("access_token", False, "access_token"),
+            ("id_token", False, "id_token"),
+            ("id_token", True, "access_token"),
+            ("id_token", "false", "id_token"),
+        ],
+    )
+    def test_env_replacements_publishes_oidc_bearer_token_source(
+        self, monkeypatch: pytest.MonkeyPatch, source: str, server_sessions: bool | str, expected: str
+    ):
         from nhx.common import config as common_config
 
         monkeypatch.setattr(
             common_config.Configuration,
             "get_global_settings_from_env",
-            lambda: {"auth": {"oidc": {"public_client": {"bearer_token_source": "access_token"}}}},
+            lambda: {
+                "auth": {
+                    "oidc": {
+                        "enabled": True,
+                        "issuer": "https://idp.example.com",
+                        "audience": "helix",
+                        "public_client": {
+                            "client_id": "studio",
+                            "bearer_token_source": source,
+                            "server_side_sessions": server_sessions,
+                        },
+                        "server_sessions": {"encryption_key_env_var": "SESSION_KEY"},
+                    }
+                }
+            },
         )
 
         replacements = StudioConfig().env_replacements
 
-        assert replacements["STUDIO_UI_VITE_AUTH_BEARER_TOKEN_SOURCE"] == "access_token"
+        assert replacements["STUDIO_UI_VITE_AUTH_BEARER_TOKEN_SOURCE"] == expected
+        assert replacements["STUDIO_UI_VITE_AUTH_CLIENT_ID"] == "studio"
+        assert replacements["STUDIO_UI_VITE_AUTH_SCOPES"] == ""
+        assert replacements["STUDIO_UI_VITE_AUTH_SCOPE_PREFIX"] == ""
+
+    def test_env_replacements_retains_configured_public_scopes(self, monkeypatch: pytest.MonkeyPatch):
+        from nhx.common.config import Configuration
+
+        monkeypatch.setattr(
+            Configuration,
+            "get_global_settings_from_env",
+            lambda: {
+                "auth": {
+                    "oidc": {
+                        "enabled": True,
+                        "issuer": "https://idp.example.com",
+                        "audience": "helix",
+                        "public_client": {
+                            "client_id": "public",
+                            "default_scopes": "openid platform:read",
+                            "scope_prefix": "api://helix",
+                        },
+                    }
+                }
+            },
+        )
+
+        replacements = StudioConfig().env_replacements
+
+        assert replacements["STUDIO_UI_VITE_AUTH_SCOPES"] == "openid platform:read"
+        assert replacements["STUDIO_UI_VITE_AUTH_SCOPE_PREFIX"] == "api://helix"
+
+    @pytest.mark.parametrize(
+        ("client_id", "expected_id", "expected_source"),
+        [
+            (None, "PublicClient", "id_token"),
+            ("PublicClient", "PublicClient", "id_token"),
+            ("ConfidentialClient", "ConfidentialClient", "access_token"),
+            ("confidentialclient", None, None),
+        ],
+    )
+    def test_env_replacements_selects_configured_oidc_client(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        client_id: str | None,
+        expected_id: str | None,
+        expected_source: str | None,
+    ):
+        from nhx.common.config import Configuration
+
+        monkeypatch.setattr(
+            Configuration,
+            "get_global_settings_from_env",
+            lambda: {
+                "auth": {
+                    "oidc": {
+                        "enabled": True,
+                        "issuer": "https://idp.example.com",
+                        "audience": "helix",
+                        "public_client": {
+                            "client_id": "PublicClient",
+                            "bearer_token_source": "id_token",
+                        },
+                        "confidential_client": {
+                            "client_id": "ConfidentialClient",
+                            "client_secret_env_var": "OIDC_SECRET",
+                            "login_redirect_uri": "https://helix.example.com/apis/auth/v2/login/callback",
+                            "bearer_token_source": "id_token",
+                        },
+                        "server_sessions": {"encryption_key_env_var": "SESSION_KEY"},
+                    }
+                }
+            },
+        )
+        config = StudioConfig(oidc_client_id=client_id)
+
+        if expected_id is None:
+            with pytest.raises(ValueError, match="studio.oidc_client_id must match"):
+                config.env_replacements
+            return
+
+        assert config.env_replacements["STUDIO_UI_VITE_AUTH_CLIENT_ID"] == expected_id
+        assert config.env_replacements["STUDIO_UI_VITE_AUTH_BEARER_TOKEN_SOURCE"] == expected_source
 
     def test_env_replacements_empty_global_setting_falls_back_to_config_field(self, monkeypatch: pytest.MonkeyPatch):
         """Empty global settings do not block an explicit StudioConfig field override."""

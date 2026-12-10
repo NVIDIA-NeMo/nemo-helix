@@ -9,7 +9,7 @@ from nemo_helix_ext.auth.helpers import select_advertised_client
 from nhx.core.auth.oidc_broker.crypto import pkce_challenge
 from nhx.testing import grant_workspace_role
 
-from tests.auth_idp.common import discover_runtime_nhx_config, require_capability, runtime_tls_config
+from tests.auth_idp.common import discover_runtime_nhx_config, jwt_claims, require_capability, runtime_tls_config
 
 pytestmark = [
     pytest.mark.auth_idp,
@@ -44,6 +44,7 @@ def test_provider_discovery_exposes_confidential_client_without_secrets(auth_idp
     confidential = oidc["clients"][1]
     assert confidential["authorization_start_endpoint"]
     assert confidential["broker_token_endpoint"]
+    assert confidential["bearer_token_source"] == "access_token"
     assert "client_secret_env_var" not in serialized
     assert "session_encryption_key_env_var" not in serialized
     assert "NHX_OIDC_CLIENT_SECRET" not in serialized
@@ -99,26 +100,17 @@ def test_provider_confidential_cli_login_exchanges_authenticates_and_refreshes(a
         **tls_config,
     )
     start.raise_for_status()
-    provider_redirect = httpx.get(
-        start.json()["authorization_url"],
-        follow_redirects=False,
-        timeout=30.0,
-        **tls_config,
-    )
-    assert provider_redirect.status_code in {302, 303, 307, 308}
+    with httpx.Client(follow_redirects=False, timeout=30.0, **tls_config) as browser:
+        provider_redirect = browser.get(start.json()["authorization_url"])
+        assert provider_redirect.status_code in {302, 303, 307, 308}
 
-    provider_callback_url = auth_idp_runtime.complete_confidential_authorization(
-        authorization_url=provider_redirect.headers["location"],
-        username=auth_idp_case.provider.interactive_user_username,
-        password=auth_idp_case.provider.interactive_user_password,
-        tls_config=tls_config,
-    )
-    callback = httpx.get(
-        provider_callback_url,
-        follow_redirects=False,
-        timeout=30.0,
-        **tls_config,
-    )
+        provider_callback_url = auth_idp_runtime.complete_confidential_authorization(
+            authorization_url=provider_redirect.headers["location"],
+            username=auth_idp_case.provider.interactive_user_username,
+            password=auth_idp_case.provider.interactive_user_password,
+            tls_config=tls_config,
+        )
+        callback = browser.get(provider_callback_url)
     assert callback.status_code in {302, 303, 307, 308}, callback.text
     loopback_location = callback.headers["location"]
     parsed_loopback = urlparse(loopback_location)
@@ -142,6 +134,8 @@ def test_provider_confidential_cli_login_exchanges_authenticates_and_refreshes(a
     assert tokens["token_type"].lower() == "bearer"
     assert isinstance(tokens["access_token"], str)
     assert tokens["access_token"]
+    assert "id_token" not in tokens
+    assert jwt_claims(tokens["access_token"])["iss"] != oidc.issuer
     assert isinstance(tokens["refresh_token"], str)
     assert tokens["refresh_token"]
     _assert_oidc_access_token_authenticates(auth_idp_runtime, tokens["access_token"], tls_config)
@@ -244,7 +238,7 @@ def test_provider_confidential_browser_session_authenticates_and_revokes(
 
         logout = browser.post(
             f"{gateway_base_url}/apis/auth/v2/logout",
-            headers={"X-Source": "NeMo Studio"},
+            headers={"X-Source": "NeMo Studio", "Origin": gateway_base_url},
         )
         assert logout.status_code == 204, logout.text
 

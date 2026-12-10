@@ -24,7 +24,7 @@ from .token_claims import (
     scopes_from_claim,
     trusted_email_from_claims,
 )
-from .token_resolver import ResolvedBearerToken
+from .token_resolver import ResolvedBearerToken, ResolvedTokenKind
 
 WORKLOAD_TOKEN_PATH = "/apis/auth/token"
 WORKLOAD_JWKS_PATH = "/apis/auth/jwks"
@@ -356,7 +356,7 @@ async def resolve_workload_access_token(
     claims = await validate_workload_access_token(config, token)
     if claims is None:
         return None
-    return ResolvedBearerToken(claims=claims, token_kind="workload_access_token")
+    return ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.WORKLOAD_ACCESS_TOKEN)
 
 
 async def validate_workload_subject_token(
@@ -411,4 +411,4 @@ async def resolve_workload_subject_token(
     claims = await validate_workload_subject_token(config, token)
     if claims is None:
         return None
-    return ResolvedBearerToken(claims=claims, token_kind="workload_subject_token")
+    return ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.WORKLOAD_SUBJECT_TOKEN)
