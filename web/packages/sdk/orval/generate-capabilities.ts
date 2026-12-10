@@ -18,7 +18,7 @@ import fs from 'fs';
 import path from 'path';
 import { parse as parseYaml } from 'yaml';
 import { serviceConfigs } from './constants';
-import { isRecord } from './utils';
+import { isRecord, writeFileAtomic } from './utils';
 import type { CapabilityMeta, HttpMethod, JsonSchema } from '../src/capabilities/types';
 
 const HTTP_METHODS: readonly HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
@@ -302,8 +302,9 @@ const main = (): void => {
     HEADER +
     `import type { CapabilityMeta } from '../../src/capabilities/types';\n\n` +
     `export const capabilities: CapabilityMeta[] = ${JSON.stringify(all, null, 2)};\n`;
-  fs.writeFileSync(path.join(outDir, 'registry.ts'), ts);
-  fs.writeFileSync(path.join(outDir, 'registry.json'), JSON.stringify(all, null, 2) + '\n');
+  // registry.ts goes last: generateAll treats it as the sign that the registry is complete.
+  writeFileAtomic(path.join(outDir, 'registry.json'), JSON.stringify(all, null, 2) + '\n');
+  writeFileAtomic(path.join(outDir, 'registry.ts'), ts);
 
   console.log(`✓ Wrote ${all.length} capabilities to ${path.relative(process.cwd(), outDir)}`);
 };
