@@ -29,6 +29,19 @@ explicit_permission_query if "actor_permissions" in object.keys(input)
 explicit_permission_query if "subject_permissions" in object.keys(input)
 
 permission_query_allowed(workspace) if {
+	not common.plugin_identity_request
+	ordinary_permission_query_allowed(workspace)
+} else if {
+	common.plugin_identity_request
+	not explicit_permission_query
+	common.plugin_callback_permissions(workspace, input.permissions)
+} else if {
+	common.plugin_identity_request
+	not "subject_permissions" in object.keys(input)
+	common.plugin_callback_permissions(workspace, input.actor_permissions)
+}
+
+ordinary_permission_query_allowed(workspace) if {
 	explicit_permission_query
 	count(common.get_actor_principals) > 0
 	actor_query_allowed(workspace)

@@ -8,8 +8,8 @@ import data.common
 import future.keywords.if
 
 bindings := {
-	"get": {"permissions": ["plugins.gateway.read"], "scopes": ["plugins:read", "platform:read"]},
-	"post": {"permissions": ["plugins.gateway.write"], "scopes": ["plugins:write", "platform:write"]},
+	"get": {"direct": {"actor_perms": ["plugins.gateway.read"]}, "scopes": ["plugins:read", "platform:read"]},
+	"post": {"direct": {"actor_perms": ["plugins.gateway.write"]}, "scopes": ["plugins:write", "platform:write"]},
 }
 
 endpoints := {

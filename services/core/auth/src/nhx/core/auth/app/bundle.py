@@ -220,7 +220,13 @@ async def _build_authorization_data_internal(
         static_data = yaml.safe_load(f)
 
     static_data = merge_plugin_authz_contributions(static_data)
+    # Callback roles can only be projected from an active private registration.
+    # Static data or plugin role contributions must not manufacture one.
     validate_static_authz_data(static_data)
+    roles = static_data["authz"].get("roles", {})
+    for role_name in list(roles):
+        if role_name.startswith("PluginCallback:"):
+            del roles[role_name]
 
     # Initialize workspaces and principals if not present
     if "workspaces" not in static_data["authz"]:

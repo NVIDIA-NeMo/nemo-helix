@@ -29,6 +29,9 @@ valid_service_principal(principal) if {
 # Roles bound to a principal in a workspace. Service principals (service:*) default to
 # ServiceSystem when they have no explicit bindings in policy data (see static-authz.yaml).
 effective_roles(principal, workspace) := roles if {
+	plugin_principal(principal)
+	roles := [role | principal == extract_principal_id; role := plugin_callback_role(workspace)]
+} else := roles if {
 	valid_service_principal(principal)
 	explicit := object.get(object.get(data.authz.principals, principal, {}).workspaces, workspace, [])
 	count(explicit) > 0
@@ -137,8 +140,19 @@ role_applies_to_principal(role_name, principal) if {
 }
 
 role_applies_to_identity(role_name, principal, actor_side) if {
+	# Generated callback roles must not become reusable IAM grants, including
+	# through role inheritance. Their only holder is the verified direct plugin.
+	startswith(role_name, "PluginCallback:")
+	principal == extract_principal_id
+	plugin_principal(principal)
+	extract_on_behalf_of_principal_id == ""
+	generation := input.verified_plugin_installation_id
+	startswith(role_name, concat(":", ["PluginCallback", principal, generation, ""]))
+} else if {
+	not startswith(role_name, "PluginCallback:")
 	not object.get(data.authz.roles[role_name], "service_only", false)
 } else if {
+	not startswith(role_name, "PluginCallback:")
 	valid_service_principal(principal)
 	principal == extract_principal_id
 	request_caller_kind == "service_principal"
@@ -600,7 +614,21 @@ hf_metadata_prefix := "/apis/files/v2/hf/api/models/"
 
 hf_metadata_fallback := concat("", [hf_metadata_prefix, "{path:path}"])
 
-patterns_for_path(path) := metadata if {
+# The workspace gateway precedes the unscoped gateway in FastAPI. Counting
+# placeholders would prefer the shorter catch-all and authorize against system.
+plugin_workspace_gateway := "/apis/plugins/{name}/v2/workspaces/{workspace}/{plugin_endpoint:path}"
+
+patterns_for_path(path) := matching if {
+	startswith(path, "/apis/plugins/")
+	data.authz.endpoints[plugin_workspace_gateway]
+	path_matches_pattern(path, plugin_workspace_gateway)
+	# Keep any literal management route in the normal specificity comparison.
+	matching := {p |
+		some p in object.keys(data.authz.endpoints)
+		p != "/apis/plugins/{name}/{plugin_endpoint:path}"
+		path_matches_pattern(path, p)
+	}
+} else := metadata if {
 	startswith(path, hf_metadata_prefix)
 	metadata := {p |
 		some p in object.keys(data.authz.endpoints)
