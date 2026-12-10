@@ -899,7 +899,8 @@ class TasksetRunReconciler:
         id is ``member.job_id``: Jobs deletes only ended Jobs, so another id under the name means ours ended and
         was deleted (``job_missing``). A result counts only when it names that id too, and is accepted only from
         the Job's current attempt and its own result files (``_result_refusal``): a refused one settles the member
-        ``failed`` (under a stop, the stop's phase) with no ``bundle_ref``.
+        like a completed Job with no result (``_ended_phase``): ``failed``, or ``cancelled`` under a cancel, with
+        no ``bundle_ref``.
         """
         assert member.task_job is not None
         try:
