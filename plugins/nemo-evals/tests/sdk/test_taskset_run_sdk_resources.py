@@ -592,11 +592,12 @@ def test_iter_tasks_yields_every_task_before_its_row_exists(make_runs):
     assert make_runs(Platform(rows=[], taskset_status=403)).iter_tasks(RUN_ID) == []
 
 
-def completed(index: int) -> dict[str, Any]:
-    return row(index, "succeeded", job=f"{RUN_ID}-task-{index}", job_status="completed")
+def completed(index: int, **extra: Any) -> dict[str, Any]:
+    job = f"{RUN_ID}-task-{index}"
+    return row(index, "succeeded", job=job, job_status="completed", bundle_ref=f"default/{job}#bundle") | extra
 
 
-def test_results_joins_completed_tasks_with_their_records(make_runs):
+def test_results_joins_succeeded_tasks_with_their_records(make_runs):
     platform = Platform(
         rows=[completed(0), row(1, job=f"{RUN_ID}-task-1", job_status="active")],
         results={f"{RUN_ID}-task-0": result_record(f"{RUN_ID}-task-0")},
@@ -612,6 +613,37 @@ def test_results_joins_completed_tasks_with_their_records(make_runs):
     assert sum(p.endswith("/agent-eval-results") for p in platform.paths) == 1
     assert results.result is None
     assert TasksetRunResults.model_validate(results.model_dump(mode="json")) == results
+
+
+@pytest.mark.parametrize(
+    ("task", "results"),
+    [
+        (completed(0), {}),
+        (completed(0, bundle_ref="default/elsewhere#bundle"), {f"{RUN_ID}-task-0": result_record(f"{RUN_ID}-task-0")}),
+    ],
+    ids=["no record", "another bundle's record"],
+)
+def test_a_succeeded_task_without_its_own_record_has_no_result(make_runs, task, results):
+    """A record under the task Job's name for another bundle, such as a deleted run's, isn't the task's."""
+    platform = Platform(rows=[task], results=results)
+    first, *_ = make_runs(platform).results(RUN_ID).tasks
+    assert first.result is None
+    assert sum(p.endswith("/agent-eval-results") for p in platform.paths) == 1
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        row(0, "failed", job=f"{RUN_ID}-task-0", job_status="completed", error="stale_result"),
+        row(0, "succeeded", job=f"{RUN_ID}-task-0", job_status="completed"),
+    ],
+    ids=["refused at settle", "no bundle"],
+)
+def test_only_a_task_that_succeeded_with_a_bundle_is_looked_up(make_runs, task):
+    platform = Platform(rows=[task], results={f"{RUN_ID}-task-0": result_record(f"{RUN_ID}-task-0")})
+    first, *_ = make_runs(platform).results(RUN_ID).tasks
+    assert first.result is None
+    assert not [p for p in platform.paths if p.endswith("/agent-eval-results")]
 
 
 def test_results_reads_the_merged_record_once_ready(make_runs):

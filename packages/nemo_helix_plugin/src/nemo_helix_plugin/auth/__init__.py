@@ -119,6 +119,15 @@ class RuntimeAuthClient(Protocol):
         """
         ...
 
+    @property
+    def workload_attempt_id(self) -> str | None:
+        """The Job attempt a verified delegated workload access token was exchanged for.
+
+        Minted beside :attr:`workload_job_uid`, from the same delegation. ``None`` whenever that is, and for a
+        token minted before Auth named the attempt.
+        """
+        ...
+
     def workload_service_attributes(self, service: str) -> dict[str, JsonValue] | None:
         """The attributes ``service`` set on the Job a verified delegated workload access token was issued to.
 

@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""The grant Evals attaches to each build Job it creates, and the check a job-runtime route makes against it.
+"""Who may call a job-runtime route: the build Job a grant names (``admit``), or a Job writing its own result
+(``admit_job``).
 
 Evals creates a task-image or agent-layer build Job as ``service:evals`` acting for the user and sets the Job's
 ``service_attributes`` to one grant: the build's spec and its record's immutable ID. Jobs stores it under ``evals`` and
@@ -11,7 +12,7 @@ build record the calling Job may read and write. This is the only module that wr
 
 from __future__ import annotations
 
-from typing import ClassVar, Self
+from typing import ClassVar, NamedTuple, Self
 
 from fastapi import HTTPException, status
 from nemo_evals.agent_layers.runner import AgentLayerBuildSpec
@@ -22,6 +23,7 @@ from nemo_helix_plugin.authz import CallerKind
 from pydantic import BaseModel, Field, JsonValue, ValidationError
 
 _ONLY_THE_OWN_JOB = "Only the build Job Evals started for this record may use this route"
+_ONLY_THE_JOB_ITSELF = "Only the Job's own current attempt may write its result record"
 
 
 class TaskImageBuildGrant(TaskImageBuildSpec):
@@ -80,3 +82,33 @@ def admit(auth: RuntimeAuthClient, grant_type: type[Grant], spec: BaseModel) -> 
     if grant.model_dump(mode="json", exclude={"record_id"}) != spec.model_dump(mode="json"):
         raise HTTPException(status.HTTP_403_FORBIDDEN, _ONLY_THE_OWN_JOB)
     return grant.record_id
+
+
+class JobIdentity(NamedTuple):
+    """The Job and attempt a verified workload access token was exchanged for."""
+
+    job_uid: str
+    attempt_id: str
+
+
+def admit_job(auth: RuntimeAuthClient) -> JobIdentity | None:
+    """Admit a Job writing its own result, or raise 403; returns the Job and attempt its token names.
+
+    ``None`` admits with nothing to check, as :func:`admit` does: auth off, or, with exchange off, the worker's
+    trusted headers (``service:evals`` acting for the submitter). Any other caller needs a token Auth minted for a
+    Job's pod, which names the Job and the attempt the pod runs for. No grant: both claims come from the delegation
+    the Jobs controller created, so a Job can name only itself and its current attempt. Docker and subprocess Job
+    tokens name neither, so they're refused. Which Job may write which record is decided after the route reads the
+    Job. Runs before any read, so a refused caller learns nothing about the Job.
+    """
+    if not auth.auth_enabled:
+        return None
+    if auth.principal.effective_caller_kind == CallerKind.SERVICE_PRINCIPAL:
+        # As admit(): the record is written for the submitter, so the caller must act for one.
+        raise HTTPException(status.HTTP_403_FORBIDDEN, _ONLY_THE_JOB_ITSELF)
+    if auth.trusted_header_identity and auth.caller_service_name == EVALS_SERVICE and auth.principal.is_delegated:
+        return None
+    job_uid, attempt_id = auth.workload_job_uid, auth.workload_attempt_id
+    if job_uid is None or attempt_id is None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, _ONLY_THE_JOB_ITSELF)
+    return JobIdentity(job_uid, attempt_id)
