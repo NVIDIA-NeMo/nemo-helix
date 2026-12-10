@@ -363,6 +363,78 @@ def binding(principal, role, workspace="new", revoked=False):
     )
 
 
+@pytest.mark.asyncio
+async def test_busy_workspace_load_survives_eviction_pressure(policy_store, monkeypatch):
+    """Evicting the oldest loader must not drop a read still in flight. A later denial for
+    that workspace joins the pending read; it does not start a duplicate."""
+    monkeypatch.setattr(policy_data, "_MAX_TRACKED_WORKSPACE_REFRESHES", 4)
+    await policy_data.apply_embedded_policy_document()
+    await add_binding(policy_store, name="creator")
+    reader = policy_data._read_workspace_role_bindings
+    reads: list[str] = []
+    first_started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def gated_reader(workspace):
+        reads.append(workspace)
+        if workspace != "new":
+            return []
+        first_started.set()
+        await release.wait()
+        return await reader(workspace)
+
+    monkeypatch.setattr(policy_data, "_read_workspace_role_bindings", gated_reader)
+    refresh = policy_data.refresh_workspace_role_bindings
+
+    first = asyncio.create_task(refresh("new", min_interval_seconds=0))
+    await first_started.wait()
+    pressure = [asyncio.create_task(refresh(f"ws-{index}", min_interval_seconds=0)) for index in range(10)]
+    await asyncio.sleep(0)
+    second = asyncio.create_task(refresh("new", min_interval_seconds=0))
+    await asyncio.sleep(0)
+    release.set()
+
+    assert await first is True
+    assert await second is True
+    assert await asyncio.gather(*pressure) == [False] * 10
+    assert reads.count("new") == 1
+
+    # Once the pressure reads finish, they are idle and can be evicted to make room again.
+    assert await refresh("late", min_interval_seconds=0) is False
+    loaders = policy_data._refresh_states[asyncio.get_running_loop()].workspace_loaders
+    assert len(loaders) <= 4
+
+
+@pytest.mark.asyncio
+async def test_pending_workspace_loads_are_capped(policy_store, monkeypatch):
+    """Over the pending cap, a call that would start a new read returns False without reading.
+    A call that joins a pending read is not affected by the cap."""
+    monkeypatch.setattr(policy_data, "_MAX_PENDING_WORKSPACE_REFRESHES", 2)
+    await policy_data.apply_embedded_policy_document()
+    reads: list[str] = []
+    release = asyncio.Event()
+
+    async def blocked_reader(workspace):
+        reads.append(workspace)
+        await release.wait()
+        return []
+
+    monkeypatch.setattr(policy_data, "_read_workspace_role_bindings", blocked_reader)
+    refresh = policy_data.refresh_workspace_role_bindings
+
+    first = asyncio.create_task(refresh("ws-a", min_interval_seconds=0))
+    second = asyncio.create_task(refresh("ws-b", min_interval_seconds=0))
+    await asyncio.sleep(0)
+
+    assert await refresh("ws-c", min_interval_seconds=0) is False
+    rejoin = asyncio.create_task(refresh("ws-a", min_interval_seconds=0))
+    await asyncio.sleep(0)
+    release.set()
+
+    assert await asyncio.gather(first, second, rejoin) == [False, False, False]
+    assert reads == ["ws-a", "ws-b"]
+
+
 def test_replace_workspace_bindings_is_scoped_and_copy_on_write():
     document = {
         "authz": {

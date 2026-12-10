@@ -155,6 +155,40 @@ async def test_async_coalescing_loader_zero_interval_disables_rate_limit_window(
     assert load_count == 2
 
 
+async def test_async_coalescing_loader_reports_busy_and_evictable_state() -> None:
+    loader: AsyncCoalescingLoader[str] = AsyncCoalescingLoader(min_interval_seconds=60.0)
+    release = asyncio.Event()
+
+    async def load() -> str:
+        await release.wait()
+        return "fresh"
+
+    assert loader.can_evict
+    assert not loader.is_busy
+
+    pending = asyncio.create_task(loader.load(load, rate_limited_value=lambda: "cached"))
+    await asyncio.sleep(0)
+    assert loader.is_busy
+    assert not loader.can_evict
+
+    release.set()
+    assert await pending == "fresh"
+    assert not loader.is_busy
+    # Completed, but its rate-limit window is still open, so it keeps its cooldown.
+    assert not loader.can_evict
+
+
+async def test_async_coalescing_loader_zero_interval_is_evictable_when_idle() -> None:
+    loader: AsyncCoalescingLoader[str] = AsyncCoalescingLoader(min_interval_seconds=0)
+
+    async def load() -> str:
+        return "fresh"
+
+    assert await loader.load(load) == "fresh"
+    assert not loader.is_busy
+    assert loader.can_evict
+
+
 async def test_async_coalescing_loader_clear_resets_rate_limit_window() -> None:
     loader: AsyncCoalescingLoader[str] = AsyncCoalescingLoader(min_interval_seconds=60.0)
     load_count = 0

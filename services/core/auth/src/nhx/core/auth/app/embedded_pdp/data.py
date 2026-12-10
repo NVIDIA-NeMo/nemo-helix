@@ -24,6 +24,9 @@ from .engine import get_published_policy_data, set_policy_data, set_policy_data_
 logger = logging.getLogger(__name__)
 
 _MAX_TRACKED_WORKSPACE_REFRESHES = 1024
+# Bounds new workspace reads in flight on this loop. Denials past the bound keep the deny
+# and wait for the next periodic refresh.
+_MAX_PENDING_WORKSPACE_REFRESHES = 32
 _MAX_PATCH_ATTEMPTS = 3
 
 
@@ -189,6 +192,24 @@ async def _apply_workspace_role_bindings(workspace: str, state: _RefreshState) -
         return current is not None and initial_version is not None and current[1] != initial_version
 
 
+def _busy_workspace_loads(state: _RefreshState) -> int:
+    return sum(1 for loader in state.workspace_loaders.values() if loader.is_busy)
+
+
+def _evict_for_new_workspace_loader(state: _RefreshState) -> None:
+    """Drop least recently used loaders until there is room for one more.
+
+    Only loaders that can be evicted are dropped. A busy loader is never dropped, so a later
+    denial joins its pending read instead of starting a duplicate. A loader still inside its
+    rate-limit window keeps its cooldown.
+    """
+    for workspace in list(state.workspace_loaders):
+        if len(state.workspace_loaders) < _MAX_TRACKED_WORKSPACE_REFRESHES:
+            return
+        if state.workspace_loaders[workspace].can_evict:
+            del state.workspace_loaders[workspace]
+
+
 async def refresh_workspace_role_bindings(workspace: str, *, min_interval_seconds: float) -> bool:
     """Reload one workspace's role bindings into the published policy document.
 
@@ -198,15 +219,18 @@ async def refresh_workspace_role_bindings(workspace: str, *, min_interval_second
     coalesced and rate limited, so repeated denials cannot drive database reads.
 
     Returns True when the published document changed and the caller should
-    evaluate again. Errors leave the published document in place and return False.
+    evaluate again. Errors leave the published document in place and return False,
+    as does a call that would start a read while too many workspace reads are pending.
     """
     state = _refresh_states.setdefault(asyncio.get_running_loop(), _RefreshState())
     loader = state.workspace_loaders.get(workspace)
+    # A caller that does not join a pending read would start one, so bound those.
+    if (loader is None or not loader.is_busy) and _busy_workspace_loads(state) >= _MAX_PENDING_WORKSPACE_REFRESHES:
+        return False
     if loader is None:
+        _evict_for_new_workspace_loader(state)
         loader = AsyncCoalescingLoader[bool](min_interval_seconds=min_interval_seconds)
         state.workspace_loaders[workspace] = loader
-        while len(state.workspace_loaders) > _MAX_TRACKED_WORKSPACE_REFRESHES:
-            state.workspace_loaders.popitem(last=False)
     else:
         state.workspace_loaders.move_to_end(workspace)
     try:
