@@ -204,8 +204,9 @@ class PackageAgentSpec(PackageAgentInput):
         if not self.base_image_url or not self.workspace:
             return self
         segments = self.base_image_url.split("/")
+        own_name = len(segments) - 1 if segments[-3:-1] == [TAG_NAMESPACE, self.workspace] else None
         if any(
-            segment == TAG_NAMESPACE and not "/".join(segments[i + 1 :]).startswith(f"{self.workspace}/")
+            segment == TAG_NAMESPACE and i != own_name and (i + 2 >= len(segments) or segments[i + 1] != self.workspace)
             for i, segment in enumerate(segments)
         ):
             raise ValueError(

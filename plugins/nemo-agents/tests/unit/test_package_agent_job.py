@@ -895,6 +895,7 @@ class TestBaseImageWorkspaceScoping:
             "nemo-agents/default/base",
             "docker.io/nemo-agents/default/base",
             "registry.example.com/org/nemo-agents/default/base",
+            "nemo-agents/default/nemo-agents",
             "nvcr.io/nvidia/base/ubuntu",
             "ubuntu",
         ],
