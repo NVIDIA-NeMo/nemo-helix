@@ -20,7 +20,10 @@ Helix permission IDs, not OAuth scopes). Preview validates declarations only; it
 never pulls an image, builds a context, downloads a wheel, or grants access.
 In local auth-disabled mode, install accepts one API component using an image
 pinned by digest. The deployments service and its Docker controller must be
-running. The API returns a registration while the CLI waits for readiness.
+running. Start Auth as well, with `auth.token_signing.private_key_file` set;
+see the [gateway JWT contract](GATEWAY.md#gateway--managed-api-authentication).
+No user credential is needed in the local demo. The API returns a registration
+while the CLI waits for readiness.
 Controller, task, build, boot, multi-replica and callback-permission installs
 are not supported yet. Use v1 for external services.
 

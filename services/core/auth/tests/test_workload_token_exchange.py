@@ -331,6 +331,20 @@ def test_jwks_returns_empty_key_set_when_workload_exchange_and_access_keys_are_d
     assert response.json() == {"keys": []}
 
 
+def test_jwks_advertises_only_the_public_platform_key_in_auth_disabled_demo(
+    tmp_path: Path, exchange_service: exchange.WorkloadTokenExchangeService
+) -> None:
+    pem = tmp_path / "signer.pem"
+    pem.write_text(_private_key_pem(rsa.generate_private_key(public_exponent=65537, key_size=2048)))
+    config = AuthConfig(enabled=False, token_signing=TokenSigningConfig(key_id="demo", private_key_file=str(pem)))
+    response = _jwks_test_client(config, exchange_service).get("/jwks")
+    assert response.status_code == 200
+    (key,) = response.json()["keys"]
+    assert key["kid"] == "demo" and key["alg"] == "RS256"
+    assert key["kty"] == "RSA" and key["n"] and key["e"]
+    assert not {"d", "p", "q", "dp", "dq", "qi"}.intersection(key)
+
+
 def test_jwks_publishes_workload_key_when_broker_has_no_platform_signing_key(
     tmp_path: Path, exchange_service: exchange.WorkloadTokenExchangeService
 ) -> None:

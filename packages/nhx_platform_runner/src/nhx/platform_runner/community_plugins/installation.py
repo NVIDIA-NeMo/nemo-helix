@@ -131,7 +131,7 @@ async def review_snapshot(client: httpx.AsyncClient, source: ManifestSource) -> 
             sources = [c.source for c in (components.api, components.controller) if c is not None]
             warning = (
                 TRUST_WARNING
-                + " Deployable plugins run publisher code with the approved secrets and permissions. Local Docker supports one digest-pinned API image. Other sources and callback permissions are preview-only."
+                + " Deployable plugins run publisher code with the approved secrets and permissions. Local Docker supports one digest-pinned API image and requires a platform signing key published by the Auth service. Other sources and callback permissions are preview-only."
             )
             if any(isinstance(source, BootSource) for source in sources):
                 warning += " Boot pins the wheel, not its dependencies; resolution at startup may change."

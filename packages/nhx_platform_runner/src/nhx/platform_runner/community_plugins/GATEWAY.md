@@ -45,6 +45,44 @@ The add-by-URL screen should show the complete endpoint mapping, navigation,
 credential binding and bundle hash, plus the returned trust warning, **before**
 sending explicit consent. Studio provides this workflow under Community Plugins.
 
+## Gateway → managed API authentication
+
+For a version 2 `upstream.component`, Helix strips the caller's Authorization,
+cookies and identity headers. After selecting the declared route it sends a fresh
+`Authorization: Bearer <JWT>` signed with the platform RSA key. V1 and external
+`upstream_url` targets keep the existing optional workspace-secret behavior; a
+platform assertion is never sent to an external URL. Do not declare a legacy
+bearer `credential` on a plugin with component routes.
+
+| Header / claim | Required value |
+| --- | --- |
+| `alg`, `kid`, `typ` | `RS256`, platform signing key ID, `nhx-plugin-request+jwt` |
+| `iss` | `auth.token_signing.issuer`, default `<platform.base_url>/apis/auth` |
+| `aud` | One string, `nhx-plugin:<installed name>` |
+| `sub` | Effective principal ID; **`local-anonymous`** in auth-disabled mode, never an asserted user |
+| `workspace` | Concrete caller path workspace, or JSON `null` for an unscoped route |
+| `access` | `read` for GET/HEAD, `write` otherwise |
+| `iat`, `exp`, `jti` | Integer issue and expiration times 60 seconds apart; unique ID per forwarded request |
+
+The gateway and Auth service need the same `auth.token_signing.private_key_file`
+and key ID. `GET /apis/auth/jwks` publishes **only public keys**. With no key
+configured an otherwise empty JWKS stays empty; an image install or managed API
+request fails (503), not an unsigned fallback. No OIDC provider or user bearer
+is necessary for the trusted local demo. See the [Christmas demo](../../../../../../plugins/is-it-christmas/README.md)
+for temporary local key setup. Do not put the private key in a plugin image or manifest.
+
+Helix sets `NHX_PLUGIN_ISSUER`, `NHX_PLUGIN_AUDIENCE` and `NHX_PLUGIN_JWKS_URL`
+in the workload. Local Docker reaches loopback Helix via `host.docker.internal`.
+The plugin must verify the signature against that trusted URL, not any URL in
+a token; enforce type, issuer, audience, lifetime and route workspace/access.
+Use `PluginTokenVerifier.from_environment()` from
+`nemo_helix_plugin.community_plugins.verifier` as a FastAPI `Depends` on API
+routes, or see the Rust verifier in `plugins/is-it-christmas/backend/src/gateway.rs`.
+Health checks and pinned JS downloads do not carry user credentials. Rebuild
+and reinstall previous demo images: injecting a token does not make an older
+backend verify it. These are short-lived bearer assertions, **not** one-time-use
+proofs, callback tokens, or a way to authenticate a local user to Helix.
+
 ## YAML manifest (version 1)
 
 ```yaml
