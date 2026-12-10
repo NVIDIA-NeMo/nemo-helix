@@ -15,7 +15,9 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
 
-from kubernetes.client.models import V1EnvVar, V1Volume
+# Enter through the package root, as the Jobs controller does. Taking the models
+# import lock first can deadlock with client initialization in a sibling thread.
+from kubernetes import client
 from kubernetes.client.rest import ApiException
 from nemo_deployments_plugin.auth_proxy import build_auth_proxy_container, is_auth_proxy_container
 from nemo_deployments_plugin.backends.k8s.client import k8s_client_module
@@ -76,7 +78,7 @@ def merged_volume_mounts(config: DeploymentConfig, container: Container) -> list
     return list(mounts_by_name.values())
 
 
-def build_env_vars(container: Container, *, extra_env: dict[str, str] | None = None) -> list[V1EnvVar]:
+def build_env_vars(container: Container, *, extra_env: dict[str, str] | None = None) -> list[client.V1EnvVar]:
     """Build plaintext ``V1EnvVar`` entries for a container.
 
     Env vars carrying a ``secret_ref`` are intentionally skipped here — their
@@ -85,7 +87,7 @@ def build_env_vars(container: Container, *, extra_env: dict[str, str] | None = N
     appears in the pod manifest.
     """
     k8s = k8s_client_module()
-    env: list[V1EnvVar] = [
+    env: list[client.V1EnvVar] = [
         k8s.client.V1EnvVar(name=item.name, value=item.value) for item in container.env if item.value is not None
     ]
     for name, value in (extra_env or {}).items():
@@ -344,7 +346,7 @@ def workload_identity_enabled(config: DeploymentConfig) -> bool:
     return spec is not None and spec.enabled
 
 
-def build_workload_identity_volume(config: DeploymentConfig) -> V1Volume:
+def build_workload_identity_volume(config: DeploymentConfig) -> client.V1Volume:
     if config.workload_identity is None:
         raise DeploymentConfigError("workload_identity is required to build a workload identity volume")
     k8s = k8s_client_module()
