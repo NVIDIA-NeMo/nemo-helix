@@ -95,7 +95,9 @@ export const RewardEnvironmentSection: FC = () => {
 
   const handleSelectChange = (value: string) => {
     const picked = filesets.find((f) => getEntityReference(f) === value);
-    if (picked) setSelectedRef(getEntityReference(picked));
+    if (picked) {
+      setSelectedRef(getEntityReference(picked));
+    }
   };
 
   const hasSelection = !!(selectedRef as string);
@@ -126,7 +128,9 @@ export const RewardEnvironmentSection: FC = () => {
             value={(selectedRef as string) ?? ''}
             onValueChange={handleSelectChange}
             onOpenChange={(open) => {
-              if (!open) onBlur();
+              if (!open) {
+                onBlur();
+              }
             }}
             disabled={isPending}
           >

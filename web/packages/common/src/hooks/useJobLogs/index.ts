@@ -50,7 +50,9 @@ function reportProgress(queryKeyHash: string, progress: LogLoadProgress | null):
   const listeners = progressListeners.get(queryKeyHash);
   // Nothing mounted is watching this job — don't retain an entry for it. Keeping the
   // store bounded to live subscribers is what makes unsubscribe a safe place to evict.
-  if (!listeners) return;
+  if (!listeners) {
+    return;
+  }
   progressByQueryKey.set(queryKeyHash, progress);
   listeners.forEach((listener) => listener());
 }
@@ -97,7 +99,7 @@ export interface UseJobLogsResult {
   refetch: (options?: RefetchOptions) => Promise<QueryObserverResult<JobLogsQueryData>>;
 }
 
-export function getJobLogsQueryKey(
+function getJobLogsQueryKey(
   workspace: string,
   name: string
 ): [...ReturnType<typeof getJobsPageJobLogsQueryKey>, 'all'] {
@@ -146,7 +148,9 @@ export const useJobLogs = ({
       reportProgress(queryKeyHash, null);
 
       for (let i = 0; i < LOGS_MAX_FETCH_ITERATIONS; i++) {
-        if (signal.aborted) break;
+        if (signal.aborted) {
+          break;
+        }
 
         const pageCursor = cursor;
         const pageKey = getPageQueryKey(workspace, name, pageCursor);
@@ -168,9 +172,13 @@ export const useJobLogs = ({
           allLogs = allLogs.slice(-maxRetainedLogs);
         }
 
-        if (!signal.aborted) reportProgress(queryKeyHash, { loaded: fetched, total });
+        if (!signal.aborted) {
+          reportProgress(queryKeyHash, { loaded: fetched, total });
+        }
 
-        if (!page.next_page || page.data.length === 0) break;
+        if (!page.next_page || page.data.length === 0) {
+          break;
+        }
         cursor = page.next_page;
       }
 
@@ -189,8 +197,12 @@ export const useJobLogs = ({
   // log panel on a finished job.
   const sawActiveRef = useRef(false);
   useEffect(() => {
-    if (jobStatus && !isTerminal) sawActiveRef.current = true;
-    if (!isTerminal || !sawActiveRef.current) return;
+    if (jobStatus && !isTerminal) {
+      sawActiveRef.current = true;
+    }
+    if (!isTerminal || !sawActiveRef.current) {
+      return;
+    }
     const timers = LOG_SETTLE_DELAYS_MS.map((ms) => setTimeout(() => void refetch(), ms));
     return () => timers.forEach(clearTimeout);
   }, [jobStatus, isTerminal, refetch]);

@@ -34,8 +34,8 @@ data:
           # (SANDBOX_PULL_SECRET).
           imagePullSecrets:
             - name: ghcr-pull
-          # OpenSandbox v0.2.1 copies only volumeMounts from the container named "sandbox" onto
-          # the sandbox's own container, and ignores every other container field here. A Gym host's
+          # OpenSandbox copies only volumeMounts and securityContext from the container named "sandbox"
+          # onto the sandbox's own container, and ignores every other container field here. A Gym host's
           # size comes from platformConfig.evals.sandbox_resources (e2e/k8s/values/gym-sandbox.yaml).
           containers:
             - name: sandbox

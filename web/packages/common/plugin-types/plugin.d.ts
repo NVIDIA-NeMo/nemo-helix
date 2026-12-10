@@ -5261,6 +5261,19 @@ type NotifyType = 'success' | 'error' | 'info' | 'warning';
  */
 type NotifyFn = (message: string, type?: NotifyType, options?: MessageFnOptions) => void;
 //#endregion
+//#region src/components/CancelConfirmationModal/index.d.ts
+interface CancelConfirmationModalProps extends Pick<FormModalProps, 'open' | 'onClose'> {
+  entity: string;
+  id: string;
+  description: string;
+  onCancel: () => Promise<void>;
+  onNotify?: NotifyFn;
+}
+export declare const CancelConfirmationModal: FC<CancelConfirmationModalProps>;
+//#endregion
+//#region src/components/CancelConfirmationModal/constants.d.ts
+export declare const CANCEL_JOB_DESCRIPTION = "Cancelling stops this job and can't be undone. A cancelled job can't be resumed or rerun, but it can still be deleted. It may show as Cancelling briefly before it stops.";
+//#endregion
 //#region src/components/ConfirmationModal/index.d.ts
 type SubmitButtonColor = NonNullable<ComponentProps<typeof LoadingButton>['color']>;
 interface ConfirmationModalProps extends Pick<FormModalProps, 'open' | 'onClose' | 'cancelButtonText' | 'initialFocus'> {

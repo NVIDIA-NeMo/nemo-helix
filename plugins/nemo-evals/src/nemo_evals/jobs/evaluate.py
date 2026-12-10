@@ -181,11 +181,16 @@ def _validated_params(
 def _require_resolvable_publication_identity(
     publication: RowPublicationSpec | None, target: SubmitTargetSpec | None
 ) -> None:
-    # Publishing needs an agent name and only some targets carry one. Rejecting here makes it a
-    # 422 on submit rather than a failure discovered after the evaluation has already run — and
-    # without it a target that names nothing publishes every trajectory under an empty name.
+    # Publishing needs an identity to record, and only some targets carry one. Rejecting here makes
+    # it a 422 on submit rather than a failure discovered after the evaluation has already run — and
+    # without it a target that names nothing publishes every trajectory with no identity at all.
     intake = publication.intake if publication is not None else None
     if intake is None or intake.agent_name is not None:
+        return
+    if isinstance(target, ModelRef) or (isinstance(target, Model) and target.name.strip()):
+        # A model is evaluated as a model: it publishes under its model name alone, with no agent.
+        # A ``ModelRef`` has no name until the service resolves it, but it resolves to a ``Model``.
+        # An inline ``Model`` must already carry a name, or the run would publish with no identity.
         return
     if target_agent_identity(target)[0] is None:
         source = "an offline evaluation" if target is None else f"a {type(target).__name__} target"

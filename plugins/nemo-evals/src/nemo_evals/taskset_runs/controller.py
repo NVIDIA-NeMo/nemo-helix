@@ -14,6 +14,18 @@ controller does the rest, in cycles of two phases:
   within that creator to its oldest run below its caps. It registers in grant order, then retries pending
   creates, which already hold a slot.
 
+Each cycle stores a progress snapshot (:func:`progress_snapshot`) on every open run whose members changed: the
+run's counts, taken from the members the cycle already holds. The run API serves them as stored, so readers
+never count members themselves. A run the grant phase won't touch gets its snapshot as soon as the settle
+phase is over; a run that is granted slots, or has creates to retry, gets it after the grant phase, so it
+counts those registrations. A
+run's first slot writes its queued tasks with its start, and its final snapshot is written with its terminal
+phase, each in that one write.
+
+A snapshot is rewritten only when a count changes, so by itself it can't tell a quiet run from a controller that
+stopped. Each finished cycle therefore ends with one write for the whole controller, its cycle record
+(``TasksetRunControllerEntity``), which the API serves beside the runs.
+
 A task holds a slot from its create intent (``task_job`` written before the create) until its member settles,
 so timeouts and crashes never push the cluster over ``max_cluster_concurrent_jobs``. Jobs that refused to
 cancel at the finalization deadline, and intents settled without a Job read, stay counted in an in-memory set
@@ -60,15 +72,19 @@ from nemo_evals.jobs.taskset_bundle import BUNDLE_JOB_SOURCE, TasksetBundleJob
 from nemo_evals.revisions import RevisionNotFoundError
 from nemo_evals.taskset_runs.entities import (
     SETTLED_MEMBER_PHASES,
+    TERMINAL_RUN_PHASES,
     MemberPhase,
     ResultState,
+    TasksetRunControllerEntity,
     TasksetRunEntity,
     TasksetRunMemberEntity,
     TasksetRunPhase,
+    TasksetRunProgress,
     holds_slot,
     is_queued,
 )
 from nemo_evals.taskset_runs.identifiers import bundle_job_name
+from nemo_evals.taskset_runs.progress import progress_snapshot
 from nemo_evals.taskset_runs.run_evaluation import IntakeRunEvaluations, RunEvaluations, stamp_run_evaluation
 from nemo_evals.taskset_runs.slots import RunTally, allocate, run_cap, task_slots
 from nemo_evals.taskset_runs.specs import AcceptedTaskOutput, TasksetBundleSpec, TasksetRunPlan
@@ -116,6 +132,16 @@ A create that failed after the first write leaves a Job that either shows no ste
 DEVELOPMENT_CALLER = "user:development"
 READ_TIMEOUT_SECONDS = 10.0
 """Client timeout for Jobs reads and cancels, Intake, Entity Store and Files: one hung call can't hold a cycle."""
+PROGRESS_WRITE_BUDGET_SECONDS = 10.0
+"""How long one snapshot pass keeps starting progress writes, from its first. They are for display, and the cycle ends only when
+they are done: a store that times out on each of hundreds of them must not keep the next cycle, and the slots it
+would hand out, waiting for all of them. Past the budget the rest are left for the next cycle, which starts with
+them; a write already out still runs to its own timeout."""
+DEADLINE_GUARD_SECONDS = 120.0
+"""A planned grant of a run whose deadline is nearer than this is attempted before the early snapshot pass counts
+anything. Counting holds the event loop, and a run that close to its queue timeout or the end of its execution
+time must not miss its slot to it. Runs with more time than this are not held up by a few seconds of counting."""
+_monotonic = time.monotonic  # bound here so a test can pace the write budget without patching the shared clock
 CREATE_TIMEOUT_SECONDS = 30.0
 """Client timeout for Job creates (the SDK default is 60 s)."""
 NO_RETRY = RetryPolicy(max_retries=0)
@@ -277,12 +303,18 @@ class _RunState:
     run: TasksetRunEntity
     creator: str
     members: list[TasksetRunMemberEntity]
+    store: TasksetRunStore
     plan: TasksetRunPlan | None = None
     cap: int | None = 0
     no_grant: bool = True  # stopping, finalizing, plan unavailable, or an error: the grant phase skips the run
     missing: set[str] = field(default_factory=set)  # intents whose Job read 404 this cycle: granting retries them
     matched: set[str] = field(default_factory=set)  # members whose running Job read as theirs (job_id) this pass
     action: str = "waiting"
+    # A member write raised this cycle. It may have been stored anyway (a lost reply) or have lost to another
+    # write, so ``members`` is no longer known to be what is stored and this cycle's snapshot is withheld; the next
+    # cycle lists the members again. Every other failure leaves ``members`` exactly as stored, because each
+    # successful write is applied to them at once.
+    members_unconfirmed: bool = False
 
     def tally(self) -> RunTally:
         held = sum(holds_slot(m) for m in self.members)
@@ -294,6 +326,19 @@ class _RunState:
     def replace(self, member: TasksetRunMemberEntity) -> TasksetRunMemberEntity:
         self.members = [member if m.task_index == member.task_index else m for m in self.members]
         return member
+
+    async def update_member(self, member: TasksetRunMemberEntity, **changes: object) -> TasksetRunMemberEntity:
+        """Write ``changes`` to ``member`` and apply the stored result to ``members`` at once.
+
+        Every member write of a cycle goes through here (``register_member`` takes the state as its
+        ``MemberWrites``), so ``members`` is what is stored unless a write raised.
+        """
+        try:
+            written = await self.store.update_member(member, **changes)
+        except Exception:
+            self.members_unconfirmed = True
+            raise
+        return self.replace(written)
 
 
 @dataclass
@@ -309,8 +354,31 @@ class CycleReport:
     jobs_timeouts: int = 0
     jobs_reads: int = 0  # Jobs read requests: lists, GETs, results, step listings
     created: int = 0
+    # Runs whose changed snapshot was stored by a write of its own; one carried by a start or terminal write
+    # isn't counted.
+    progress_writes: int = 0
+    # Open runs the cycle could not bring up to date, so their stored snapshot may be behind their members or
+    # still missing: its write failed or lost a race, it could not be counted, a member write raised, or it is a
+    # first snapshot waiting for the run's plan.
+    progress_behind: int = 0
+    behind: list[tuple[str, str]] = field(default_factory=list)  # which ones, as (workspace, run name)
+    # Open runs this cycle learned nothing about (their members couldn't be listed) and that it doesn't know to
+    # be behind: their stored progress may or may not be current. A new process knows none to be behind.
+    progress_unverified: int = 0
     grant_skipped: str | None = None
     grants: list[str] = field(default_factory=list)  # run names in grant order, as allocate() returned them
+
+
+@dataclass(frozen=True)
+class _GrantPlan:
+    """What the grant phase will attempt, fixed before its first create."""
+
+    grants: list[str]  # run ids, in allocate()'s grant order
+    pending: list[tuple[_RunState, TasksetRunMemberEntity]]  # creates to retry, in rotation order
+
+    def run_ids(self) -> set[str]:
+        """The only runs whose record or members the grant phase can write: ``_register`` runs for no other."""
+        return {*self.grants, *(state.run.id for state, _ in self.pending)}
 
 
 class MemberListingIncompleteError(RuntimeError):
@@ -475,6 +543,24 @@ class TasksetRunReconciler:
         self._read_one_by_one: set[str] = set()
         self._stuck_cursor: tuple[str, str] | None = None
         self._retry_last: tuple[str, int] | None = None  # (run id, task index) of the last retried create
+        self._cycle_record: TasksetRunControllerEntity | None = None  # as last written; None: read it first
+        # Open runs that show a stored snapshot the controller hasn't brought up to date: run ID -> (workspace,
+        # run name, since). Kept here, not derived from the record, so the times survive cycles that record
+        # nothing.
+        self._behind_since: dict[str, tuple[str, str, datetime]] = {}
+        # The last record's ``behind`` (workspace -> run name -> since), read once by this process's first
+        # cycle: a run it names keeps that time. None until it has been read.
+        self._recorded: dict[str, dict[str, datetime]] | None = None
+        # The last record's ``more_behind_since``, read with it: since when runs it could not name were behind.
+        # Carried into this process's records while they still leave runs unnamed, then forgotten.
+        self._recorded_more: datetime | None = None
+        # Planned grants, per run, of runs close to a deadline that this cycle's grant phase has yet to attempt,
+        # and the event set once none is left: the early snapshot pass counts from then.
+        self._urgent_grants: Counter[str] = Counter()
+        self._urgent_settled = asyncio.Event()
+        self._left_behind: set[tuple[str, str]] = set()  # runs the last cycle left with a snapshot that may be behind
+        # The run each of a cycle's two snapshot passes last began a write for: where its next one starts.
+        self._progress_after: dict[bool, tuple[str, str]] = {}
 
     @property
     def grace(self) -> timedelta:
@@ -483,6 +569,7 @@ class TasksetRunReconciler:
     async def reconcile(self) -> CycleReport:
         """One cycle: settle every open run, then hand out the free slots. Logs one line."""
         started = time.monotonic()
+        cycle_started_at = self._clock()  # before the open runs are listed: listing them is part of the cycle
         report = CycleReport()
         self._cycle += 1
         try:
@@ -528,14 +615,59 @@ class TasksetRunReconciler:
         tallies = [state.tally() for state in ordered]
         stuck_by_creator = Counter(entry.creator for entry in self.stuck.values())
         free = task_slots(tallies, stuck_by_creator, self.config)
-        if listing_failed:
-            report.grant_skipped = f"members of {', '.join(listing_failed)} couldn't be listed"
-        # A tripped breaker doesn't skip granting: it bounds itself (each drain ends at its first ambiguous create),
-        # and a single Job whose GET hangs must not stop every grant in the cluster.
-        elif self._stop_requested():
-            report.grant_skipped = "shutting down"
-        else:
-            await self._hand_out(ordered, tallies, free, stuck_by_creator, report)
+        plan = None if listing_failed else self._plan_grants(ordered, tallies, free, stuck_by_creator)
+        granting = plan.run_ids() if plan is not None else set()
+        writes = asyncio.Semaphore(self.config.settle_concurrency)  # both snapshot passes together
+        # Every other run's members are final for this cycle. Their snapshots are written while the slots are
+        # handed out: they don't wait for the creates, and none of this cycle's creates waits for them, so a
+        # snapshot write that hangs can't hold up a slot this cycle hands out, least of all for a run whose
+        # queue timeout is about to pass. The cycle still ends only when they are done, as it does for the
+        # settle phase's own writes.
+        # Counting those snapshots is not I/O: it holds the loop. So that pass waits until every planned grant
+        # of a run close to its deadline (its queue timeout, or its execution time once started) has been
+        # attempted: counting must not be what makes such a run miss a slot that was ready for it.
+        guard = self._clock() + timedelta(seconds=DEADLINE_GUARD_SECONDS)
+        deadlines = {s.run.id: _utc(s.run.execution_deadline_at) for s in ordered}
+        planned = [*plan.grants, *(state.run.id for state, _ in plan.pending)] if plan else []  # grants, then retries
+        self._urgent_grants = Counter(run_id for run_id in planned if deadlines[run_id] <= guard)
+        self._urgent_settled = asyncio.Event()
+        if not self._urgent_grants:
+            self._urgent_settled.set()
+        early = asyncio.ensure_future(
+            self._store_progress([s for s in ordered if s.run.id not in granting], report, writes, early=True)
+        )
+        try:
+            if plan is None:
+                report.grant_skipped = f"members of {', '.join(listing_failed)} couldn't be listed"
+            # A tripped breaker doesn't skip granting: it bounds itself (each drain ends at its first ambiguous
+            # create), and a single Job whose GET hangs must not stop every grant in the cluster.
+            elif self._stop_requested():
+                report.grant_skipped = "shutting down"
+            else:
+                await self._hand_out(ordered, plan, report)
+            self._urgent_settled.set()  # whatever the grant phase did not reach gets nothing this cycle
+            # After the grants, so these snapshots count this cycle's create intents and registrations.
+            stored = await self._store_progress(
+                [s for s in ordered if s.run.id in granting], report, writes, early=False
+            )
+        except BaseException:
+            early.cancel()  # the cycle is over: nothing of it may still be writing when the next one starts
+            await asyncio.gather(early, return_exceptions=True)  # and its cancellation is done before it ends
+            raise
+        stored = await early and stored
+        # A run left behind stays behind while nothing is learned about it: one whose members couldn't be listed
+        # this cycle was not settled, so its snapshot was not retried either.
+        unsettled = {(run.workspace, run.name) for run in runs} - {(s.run.workspace, s.run.name) for s in ordered}
+        still_behind = self._left_behind & unsettled
+        report.progress_behind += len(still_behind)
+        report.progress_unverified = len(unsettled - still_behind)
+        self._left_behind = set(report.behind) | still_behind
+        # Which runs are behind is kept up in every cycle whose passes ran, recorded or not: a cycle that can't
+        # be recorded (another run's members couldn't be listed) must not make a run's failure look new later.
+        if stored and not self._stop_requested():
+            self._behind_since = self._still_behind(runs, ordered, report, cycle_started_at)
+            if await self._read_recorded() and not listing_failed:
+                await self._record_cycle(cycle_started_at)
         self._report(report, ordered, stuck_by_creator, breaker, now, started, runs)
         return report
 
@@ -544,7 +676,7 @@ class TasksetRunReconciler:
     async def _settle(self, run: TasksetRunEntity, now: datetime, breaker: JobsBreaker) -> _RunState:
         """Settle one run. Raises only when its members can't all be listed; every other exit reports a tally."""
         members = await self.store.list_all_members(run)
-        state = _RunState(run=run, creator=run.created_by or DEVELOPMENT_CALLER, members=members)
+        state = _RunState(run=run, creator=run.created_by or DEVELOPMENT_CALLER, members=members, store=self.store)
         try:
             await self._settle_run(state, now, breaker)
         except MemberListingIncompleteError:
@@ -599,9 +731,13 @@ class TasksetRunReconciler:
         for index in range(len(plan.spec.tasks)):
             if index in have:
                 continue
-            created = await self.store.create_member(
-                state.run, index, plan.spec.tasks[index].id, planned_trials=_planned_trials(plan), phase=phase
-            )
+            try:
+                created = await self.store.create_member(
+                    state.run, index, plan.spec.tasks[index].id, planned_trials=_planned_trials(plan), phase=phase
+                )
+            except Exception:
+                state.members_unconfirmed = True  # it may have been created: no snapshot of a partial listing
+                raise
             if created is None:
                 raise MemberListingIncompleteError(
                     f"run {state.run.name}: member task-{index} exists but wasn't listed"
@@ -656,7 +792,7 @@ class TasksetRunReconciler:
                     member.name,
                     f"overdue, {why}" if overdue else why,
                 )
-            state.replace(await self.store.update_member(member, phase=MemberPhase.IMAGE_READY, agent_layer=image))
+            await state.update_member(member, phase=MemberPhase.IMAGE_READY, agent_layer=image)
 
     async def _read_jobs(
         self,
@@ -737,16 +873,16 @@ class TasksetRunReconciler:
         if job is None:
             state.missing.add(member.name)  # pending; the grant phase retries the create, a stop may settle it
         elif found == "ours":
-            registered = await self.store.update_member(
+            registered = await state.update_member(
                 member, phase=MemberPhase.REGISTERED, job_id=job.id, job_status=job.status
             )
-            return state.replace(registered), job
+            return registered, job
         elif found == "foreign":
             error = f"job_name_conflict: Job {request.name} exists and runs something else"
-            return state.replace(await self.store.update_member(member, phase=_member_phase(stop), error=error)), None
+            return await state.update_member(member, phase=_member_phase(stop), error=error), None
         elif past_grace(member.create_sent_at, now, self.grace):  # stepless
             error = f"job_name_conflict: Job {request.name} was saved without its first step and will never run"
-            return state.replace(await self.store.update_member(member, phase=_member_phase(stop), error=error)), None
+            return await state.update_member(member, phase=_member_phase(stop), error=error), None
         return member, None
 
     async def _settle_registered(
@@ -775,39 +911,35 @@ class TasksetRunReconciler:
             return  # keeps its slot and its last job_status
         if job is None:
             phase = MemberPhase.CANCELLED if stop is TasksetRunPhase.CANCELLED else MemberPhase.FAILED
-            state.replace(await self.store.update_member(member, phase=phase, error="job_missing"))
+            await state.update_member(member, phase=phase, error="job_missing")
         elif status not in TERMINAL_JOB_STATUSES:
             state.matched.add(member.name)
             counts = _trial_counts(job) or member.trial_counts
             if job.status != member.job_status or counts != member.trial_counts:
-                state.replace(await self.store.update_member(member, job_status=job.status, trial_counts=counts))
+                await state.update_member(member, job_status=job.status, trial_counts=counts)
         elif result is not None and result.job != member.job_id:
             # The name changed hands between the two reads; the next read sees the other id and settles it.
             logger.info("Run %s: Job %s was replaced before its result was read", state.run.name, member.task_job)
         elif result is not None:
-            state.replace(
-                await self.store.update_member(
-                    member,
-                    phase=MemberPhase.SUCCEEDED,
-                    bundle_ref=result.artifact_url,
-                    job_status=job.status,
-                    publication=_publication(job),
-                    trial_counts=_trial_counts(job) or member.trial_counts,
-                )
+            await state.update_member(
+                member,
+                phase=MemberPhase.SUCCEEDED,
+                bundle_ref=result.artifact_url,
+                job_status=job.status,
+                publication=_publication(job),
+                trial_counts=_trial_counts(job) or member.trial_counts,
             )
         else:
             assert status is not None
             error = {"completed": "no_result", "cancelled": "job_cancelled"}.get(status) or _job_error(job)
             # A cancelled or expired task may have published before its Job ended (AC 9 issue 19): record it too.
-            state.replace(
-                await self.store.update_member(
-                    member,
-                    phase=_ended_phase(stop, status),
-                    error=error,
-                    job_status=job.status,
-                    publication=_publication(job),
-                    trial_counts=_trial_counts(job) or member.trial_counts,
-                )
+            await state.update_member(
+                member,
+                phase=_ended_phase(stop, status),
+                error=error,
+                job_status=job.status,
+                publication=_publication(job),
+                trial_counts=_trial_counts(job) or member.trial_counts,
             )
 
     async def _stop(self, state: _RunState, jobs: RunJobs, now: datetime, stop: TasksetRunPhase) -> None:
@@ -827,10 +959,10 @@ class TasksetRunReconciler:
         reason = "run cancelled" if stop is TasksetRunPhase.CANCELLED else "execution deadline passed"
         for member in _rotated([m for m in state.members if not _settled(m)], self._cycle):
             if _waiting(member):
-                state.replace(await self.store.update_member(member, phase=phase, error=f"{reason}{NOT_STARTED}"))
+                await state.update_member(member, phase=phase, error=f"{reason}{NOT_STARTED}")
             elif member.phase is MemberPhase.IMAGE_READY:  # an intent: its Job wasn't proven ours this pass
                 if member.name in state.missing and past_grace(member.create_sent_at, now, self.grace):
-                    state.replace(await self.store.update_member(member, phase=phase, error=f"{reason}; no Job"))
+                    await state.update_member(member, phase=phase, error=f"{reason}; no Job")
                 elif forced:
                     await self._force_settle(state, member, phase, f"{reason}; its create's outcome is unknown")
             else:
@@ -876,7 +1008,7 @@ class TasksetRunReconciler:
         )
         # Counted first: a write that commits and then errors must not drop the Job from the count.
         self._add_stuck(state, member)
-        state.replace(await self.store.update_member(member, phase=phase, error=error))
+        await state.update_member(member, phase=phase, error=error)
 
     def _add_stuck(self, state: _RunState, member: TasksetRunMemberEntity) -> None:
         """Count ``member``'s Job until it ends; call before the member's settle is written."""
@@ -890,6 +1022,8 @@ class TasksetRunReconciler:
         """Every member has settled: finalize the run (bundle Job, result record), keeping a stop's phase."""
         stopped = _stopped(state.run, state.members)
         outcome = await finalize_run(state.run, plan, state.members, jobs, self.store, now=now, stopped=stopped)
+        if outcome.run is not None:
+            state.run = outcome.run
         return f"{outcome.action} {outcome.detail}".strip()
 
     async def _fail_unreadable(self, state: _RunState, now: datetime, breaker: JobsBreaker, *, reason: str) -> None:
@@ -899,7 +1033,8 @@ class TasksetRunReconciler:
         cancelled: their names are unverified; they join the stuck set). Cancel registered members' Jobs,
         proven ours at create or adoption; each settles when its Job ends, and holds its slot until then, or
         until ``finalization_deadline_at``. Once every member has settled, write the run. No bundle, no Intake
-        stamp: both need the plan.
+        stamp: both need the plan. The run's final progress snapshot rides in that write; if it can't be counted
+        the run still ends, without one.
         """
         run = state.run
         stop = stop_phase(run, now)
@@ -911,18 +1046,26 @@ class TasksetRunReconciler:
             jobs = GuardedRunJobs(inner, breaker)
             for member in _rotated([m for m in state.members if not _settled(m)], self._cycle):
                 if _waiting(member):
-                    state.replace(await self.store.update_member(member, phase=phase, error=error))
+                    await state.update_member(member, phase=phase, error=error)
                 elif member.phase is MemberPhase.IMAGE_READY:
                     logger.warning(
                         "Run %s: intent %s settled without a Job read; never cancelled", run.name, member.task_job
                     )
                     self._add_stuck(state, member)
-                    state.replace(await self.store.update_member(member, phase=phase, error=error))
+                    await state.update_member(member, phase=phase, error=error)
                 else:
                     await self._settle_unreadable_registered(state, member, jobs, phase, error, forced)
         if all(_settled(m) for m in state.members):
             run_phase = stop or TasksetRunPhase.FAILED
-            await self.store.set_state(run, phase=run_phase, result_state=ResultState.NONE, error=error)
+            final = _final_progress(run, state.members, now)
+            state.run = await self.store.set_state(
+                run,
+                phase=run_phase,
+                result_state=ResultState.NONE,
+                error=error,
+                progress=final.snapshot,
+                clear_progress=final.uncounted,
+            )
             state.action = f"{run_phase.value}: {error}"
         else:
             state.action = "plan_unreadable: waiting for its Jobs to end"
@@ -943,24 +1086,22 @@ class TasksetRunReconciler:
             logger.debug("Run %s: reading Job %s failed: %s", state.run.name, member.task_job, exc)
         else:
             if job is None:
-                state.replace(await self.store.update_member(member, phase=phase, error=f"{error}; job_missing"))
+                await state.update_member(member, phase=phase, error=f"{error}; job_missing")
                 return
             if _status(job) in TERMINAL_JOB_STATUSES:
                 ended = f"{error}; its Job ended {_status(job)}"
-                state.replace(
-                    await self.store.update_member(
-                        member,
-                        phase=phase,
-                        error=ended,
-                        job_status=job.status,
-                        publication=_publication(job),
-                        trial_counts=_trial_counts(job) or member.trial_counts,
-                    )
+                await state.update_member(
+                    member,
+                    phase=phase,
+                    error=ended,
+                    job_status=job.status,
+                    publication=_publication(job),
+                    trial_counts=_trial_counts(job) or member.trial_counts,
                 )
                 return
             state.matched.add(member.name)
             if job.status != member.job_status:
-                member = state.replace(await self.store.update_member(member, job_status=job.status))
+                member = await state.update_member(member, job_status=job.status)
         await self._cancel(state, member, jobs, phase, error, forced=forced)
 
     async def _refresh_stuck(self, breaker: JobsBreaker) -> None:
@@ -993,26 +1134,13 @@ class TasksetRunReconciler:
 
     # ---- grant phase ------------------------------------------------------------------------------------
 
-    async def _hand_out(
-        self,
-        ordered: list[_RunState],
-        tallies: list[RunTally],
-        free: int,
-        stuck_by_creator: Counter[str],
-        report: CycleReport,
-    ) -> None:
-        """The grant phase: register in ``allocate()``'s grant order, then retry pending creates, within one budget.
+    def _plan_grants(
+        self, ordered: list[_RunState], tallies: list[RunTally], free: int, stuck_by_creator: Counter[str]
+    ) -> _GrantPlan:
+        """Decide the cycle's grants and the creates to retry, before any is attempted.
 
-        Every create attempt, a grant or a retry, spends one of ``max_creates_per_cycle``: creates are sequential
-        (~3 s each in AC 9.2), so the budget bounds the cycle. Retries get up to half of it while grants are due
-        and whatever the grants leave: grants can't starve them even when finished tasks free slots every cycle,
-        and a burst of retries can't stop every grant. Retries start just past the intent the last cycle tried, so
-        the same ones failing again can't keep the others waiting.
-
-        Two drains, each ending at its first ambiguous create (a timeout or 5xx may still be saving): an
-        ambiguous grant doesn't stop the retries, and an ambiguous retry doesn't stop the grants. The clock is
-        read again before each create, and a run gets nothing past its ``execution_deadline_at``. An error for
-        one run (a 409 on its ``running`` write after a cancel landed) ends only that run's creates this cycle.
+        Retries get up to half of the create budget while grants are due, and start just past the intent the last
+        cycle tried, so the same ones failing again can't keep the others waiting.
         """
         budget = self.config.max_creates_per_cycle
         pending = sorted(
@@ -1028,10 +1156,27 @@ class TasksetRunReconciler:
             k = next((i for i, item in enumerate(pending) if _retry_key(item) > self._retry_last), 0)
             pending = [*pending[k:], *pending[:k]]
         reserve = min(len(pending), budget // 2)
-        by_id = {state.run.id: state for state in ordered}
         grants = allocate(
             tallies, min(free, budget - reserve), self.config.max_concurrent_task_jobs_per_creator, stuck_by_creator
         )
+        return _GrantPlan(grants=list(grants), pending=pending)
+
+    async def _hand_out(self, ordered: list[_RunState], plan: _GrantPlan, report: CycleReport) -> None:
+        """The grant phase: register in ``allocate()``'s grant order, then retry pending creates, within one budget.
+
+        Every create attempt, a grant or a retry, spends one of ``max_creates_per_cycle``: creates are sequential
+        (~3 s each in AC 9.2), so the budget bounds the cycle. Retries get up to half of it while grants are due
+        (reserved by ``_plan_grants``) and whatever the grants leave: grants can't starve them even when finished
+        tasks free slots every cycle, and a burst of retries can't stop every grant.
+
+        Two drains, each ending at its first ambiguous create (a timeout or 5xx may still be saving): an
+        ambiguous grant doesn't stop the retries, and an ambiguous retry doesn't stop the grants. The clock is
+        read again before each create, and a run gets nothing past its ``execution_deadline_at``. An error for
+        one run (a 409 on its ``running`` write after a cancel landed) ends only that run's creates this cycle.
+        """
+        budget = self.config.max_creates_per_cycle
+        by_id = {state.run.id: state for state in ordered}
+        grants, pending = plan.grants, plan.pending
         report.grants = [by_id[run_id].run.name for run_id in grants]
         granted = ((by_id[run_id], next((m for m in by_id[run_id].members if is_queued(m)), None)) for run_id in grants)
         attempts = 0
@@ -1044,6 +1189,7 @@ class TasksetRunReconciler:
                     if attempts >= budget:
                         break
                     if state.no_grant or member is None:
+                        self._grant_settled(state.run.id)  # skipped: nothing of it is left to wait for
                         continue
                     if state.run.id not in opened:
                         try:
@@ -1056,11 +1202,13 @@ class TasksetRunReconciler:
                                 "Run %s/%s: opening its Jobs client failed", state.run.workspace, state.run.name
                             )
                             state.no_grant = True
+                            self._grant_settled(state.run.id)
                             continue
                     if retrying:
                         self._retry_last = _retry_key((state, member))  # before the attempt: an ambiguous one too
                     attempts += 1
-                    if not await self._register(state, member, GuardedRunJobs(opened[state.run.id], breaker), report):
+                    jobs = GuardedRunJobs(opened[state.run.id], breaker)
+                    if not await self._register(state, member, jobs, report):
                         break
                 report.jobs_timeouts += breaker.timeouts
                 report.jobs_reads += breaker.reads
@@ -1077,26 +1225,255 @@ class TasksetRunReconciler:
         now = self._clock()
         if now >= _utc(state.run.execution_deadline_at):  # the queue timeout until it starts, its budget after
             state.no_grant = True
+            self._grant_settled(state.run.id)
             return True
         assert state.plan is not None
+        settled = False
         try:
             if state.run.started_at is None:
-                state.run = await self.store.start(state.run, now=now)
+                # The start write carries the members as stored now, before the first intent: the run's queued
+                # tasks show at once, not when the cycle's creates are over.
+                queued = _snapshot_or_stored(state.run, state.members, now)
+                now = self._clock()  # counting takes time too: the queue timeout may have passed meanwhile
+                if now >= _utc(state.run.execution_deadline_at):
+                    state.no_grant = True
+                    return True
+                state.run = await self.store.start(state.run, now=now, progress=queued)
                 now = self._clock()  # a slow write must not send a Job already past the deadline it just set
                 if now >= _utc(state.run.execution_deadline_at):
                     state.no_grant = True
                     return True
-            outcome, written = await register_member(
-                member, state.run, state.plan, jobs, self.store, now=now, grace=self.grace
-            )
-            state.replace(written)
+            self._grant_settled(state.run.id)  # past its deadline checks: the create is all that is left
+            settled = True
+            # The state takes the member writes, so each one is in ``state.members`` as soon as it is stored.
+            outcome, _ = await register_member(member, state.run, state.plan, jobs, state, now=now, grace=self.grace)
             if outcome is Registration.REGISTERED:
                 report.created += 1
         except Exception:
             logger.exception("Run %s/%s: registering %s failed", state.run.workspace, state.run.name, member.name)
             state.no_grant = True
             return True
+        finally:
+            if not settled:
+                self._grant_settled(state.run.id)
         return outcome is not Registration.AMBIGUOUS
+
+    def _grant_settled(self, run_id: str) -> None:
+        """One planned grant or retry of ``run_id`` is past its deadline checks, or won't be made this cycle.
+
+        Once no grant of a run close to its deadline is left, the early snapshot pass may count.
+        """
+        if self._urgent_grants[run_id] > 0:
+            self._urgent_grants[run_id] -= 1
+        if not +self._urgent_grants:
+            self._urgent_settled.set()
+
+    async def _store_progress(
+        self, states: list[_RunState], report: CycleReport, writes: asyncio.Semaphore, *, early: bool
+    ) -> bool:
+        """Store ``states``' changed progress snapshots; never raises. False when the pass itself failed.
+
+        The snapshots are for display, and the first pass of a cycle runs beside the grant phase: nothing that
+        goes wrong here keeps a run from being given its slots, in any workspace, and nothing that takes long
+        delays a slot this cycle hands out. The cycle waits for the pass before it ends, so writes that hang
+        still lengthen it, by one client timeout for each ``settle_concurrency`` of them. One run's failure is
+        handled inside the pass and costs that run alone. A pass that fails as a whole is a defect: the cycle
+        goes on, but it is not recorded as finished, so the controller status turns stale rather than vouch for
+        snapshots nobody stored.
+        """
+        try:
+            await self._write_snapshots(states, report, writes, early=early)
+        except Exception:
+            logger.exception("Storing taskset run progress failed; the cycle goes on and is not recorded")
+            return False
+        return True
+
+    async def _write_snapshots(
+        self, states: list[_RunState], report: CycleReport, writes: asyncio.Semaphore, *, early: bool
+    ) -> None:
+        """Store each of ``states``' progress snapshots when it changed this cycle, counting the writes in ``report``.
+
+        Called twice a cycle over disjoint runs: beside the grant phase for the runs it can't touch, and after it
+        for the rest, so no run gets more than one snapshot write a cycle. ``writes`` bounds the two together.
+
+        Counted from the members the cycle already holds, as the settle and grant phases last wrote them: no
+        member is read for it, and a run whose counts didn't change gets no write. Skipped for a run that ended
+        this cycle (its final snapshot went with its phase) and one without members.
+
+        Two more runs get none this cycle, because their members aren't known to be the whole stored set:
+
+        - one whose member write raised (``members_unconfirmed``): the write may have been stored anyway. A
+          failure anywhere else (a Jobs call, the bundle Job, the run's own write) leaves the members as
+          stored, so a run whose finalization keeps failing still shows the tasks that settled;
+        - one with no snapshot yet whose plan wasn't read this cycle: its members may be fewer than its tasks
+          (a creation that failed partway), and a first snapshot of them would read as a smaller run.
+
+        A snapshot that can't be counted, or a write that fails or loses to a cancel request, is only logged:
+        one run's display counts must never cost another run its slots. In each of these cases every later
+        cycle re-reads the run and its members and tries again, so the run's counts stay behind until one of
+        them stores the snapshot. Every run the cycle left with a snapshot that may be behind its members, or
+        still without one, is counted in ``report.progress_behind`` and named in ``report.behind``; the
+        cycle's log line reports the count. A
+        stored snapshot's ``changed_at`` is this cycle's time, and stays until its counts change again. A
+        shutdown requested meanwhile sends no further write: the next process stores the rest in its first
+        cycle.
+        """
+        if early:
+            await self._urgent_settled.wait()
+        now = self._clock()
+        deadline: float | None = None  # set when the pass begins its first write
+
+        def left_behind(state: _RunState) -> None:
+            report.progress_behind += 1
+            report.behind.append((state.run.workspace, state.run.name))
+
+        def failed(state: _RunState, exc: Exception) -> None:
+            logger.warning(
+                "Run %s/%s: counting or storing its progress failed (%s: %s); each later cycle retries it",
+                state.run.workspace,
+                state.run.name,
+                type(exc).__name__,
+                exc,
+            )
+            left_behind(state)
+
+        async def write(state: _RunState, progress: TasksetRunProgress) -> None:
+            async with writes:
+                if self._stop_requested():
+                    return
+                nonlocal deadline
+                if deadline is None:
+                    # From the first write, not from the start of the pass: counting the runs, and waiting for
+                    # the other pass's writes, must not use up the time before this pass has written anything.
+                    deadline = _monotonic() + PROGRESS_WRITE_BUDGET_SECONDS
+                elif _monotonic() >= deadline:
+                    left_behind(state)  # out of time for display writes: the next pass starts with it
+                    return
+                self._progress_after[early] = (state.run.workspace, state.run.name)
+                try:
+                    state.run = await self.store.write_progress(state.run, progress)
+                except NemoEntityConflictError:
+                    logger.debug("Run %s changed before its progress was stored; next cycle retries it", state.run.name)
+                    left_behind(state)
+                    return
+                except Exception as exc:
+                    failed(state, exc)
+                    return
+            report.progress_writes += 1
+
+        due: list[tuple[_RunState, TasksetRunProgress]] = []
+        for state in states:
+            if state.run.phase in TERMINAL_RUN_PHASES:
+                continue
+            if state.members_unconfirmed or (state.run.progress is None and state.plan is None and state.members):
+                left_behind(state)  # withheld: its members aren't known to be the whole stored set
+            elif state.members:
+                try:
+                    progress = progress_snapshot(state.members, stored=state.run.progress, now=now)
+                except Exception as exc:
+                    failed(state, exc)
+                    continue
+                if progress is not None and progress != state.run.progress:
+                    due.append((state, progress))
+                # Counting is not I/O: without this the loop would count every run before it could hand out
+                # the next slot of the grant phase running beside this pass.
+                await asyncio.sleep(0)
+        # Only runs that need a write, in a fixed order, starting just past the last one a pass began a write
+        # for: the runs a pass ran out of time for go first in the next, and are not always the same ones.
+        due.sort(key=lambda item: (item[0].run.workspace, item[0].run.name))
+        after = self._progress_after.get(early)
+        first = next(
+            (n for n, (state, _) in enumerate(due) if after and (state.run.workspace, state.run.name) > after), 0
+        )
+        await asyncio.gather(*(write(state, progress) for state, progress in [*due[first:], *due[:first]]))
+
+    async def _read_recorded(self) -> bool:
+        """Read the last record's ``behind`` once, when this process starts; False while it can't be read.
+
+        A new process has no history of the runs that were open before it started: a run the last record
+        names keeps that record's time. Until the record has been read such a run can't be dated, so no cycle
+        is recorded; what this process saw itself is tracked meanwhile, and takes the record's time, when it
+        is earlier, once the read works. The runs that record could not name can't be told apart here, so its
+        time for them is kept as it is (``_record_cycle``).
+        """
+        if self._recorded is not None:
+            return True
+        try:
+            record = self._cycle_record or await self.store.find_controller()
+        except Exception as exc:
+            logger.warning("Reading the run controller's cycle record failed (%s); the next cycle reads it", exc)
+            return False
+        named = record.behind if record is not None else {}
+        self._recorded = {workspace: dict(runs) for workspace, runs in named.items()}
+        self._recorded_more = record.more_behind_since if record is not None else None
+        for run_id, (workspace, name, since) in self._behind_since.items():
+            recorded = named.get(workspace, {}).get(name)
+            if recorded is not None:
+                self._behind_since[run_id] = (workspace, name, min(since, _utc(recorded)))
+        return True
+
+    def _still_behind(
+        self, runs: list[TasksetRunEntity], ordered: list[_RunState], report: CycleReport, started_at: datetime
+    ) -> dict[str, tuple[str, str, datetime]]:
+        """Open runs showing a stored snapshot the controller hasn't brought up to date, with since when.
+
+        Called in every cycle whose snapshot passes ran, recorded or not, so a run's time runs from the first
+        cycle that failed it: this cycle's start for a run new to the map, never before its stored snapshot
+        was written. A run whose members couldn't be listed keeps its entry; one that is current or gone
+        drops out. After a restart, a run the last record named keeps that record's time; once this process
+        has seen the run current, that time is forgotten. A run with no stored snapshot is never here: it
+        reads as unavailable, not stale.
+        """
+        open_ids, settled = {run.id for run in runs}, {state.run.id for state in ordered}
+        behind = {
+            run_id: entry
+            for run_id, entry in self._behind_since.items()
+            if run_id in open_ids and run_id not in settled
+        }
+        left = set(report.behind)
+        recorded = self._recorded or {}
+        for state in ordered:
+            run = state.run
+            if run.progress is None or (run.workspace, run.name) not in left:
+                recorded.get(run.workspace, {}).pop(run.name, None)  # current, or showing nothing
+                continue
+            old = self._behind_since.get(run.id)
+            named = recorded.get(run.workspace, {}).get(run.name)
+            since = old[2] if old is not None else min(_utc(named), started_at) if named is not None else started_at
+            behind[run.id] = (run.workspace, run.name, max(since, _snapshot_written(run)))
+        return behind
+
+    async def _record_cycle(self, started_at: datetime) -> None:
+        """Record that this cycle finished: the one write that says the controller is watching its runs.
+
+        Written after the snapshots, so a reader who sees it knows a cycle listed every open run's members and
+        stored the snapshots that had changed, except those of the runs it names: the ones that show a stored
+        snapshot the controller could not count or store (``_still_behind``), each with since when. So a
+        snapshot that keeps failing shows as stale instead of current; each later cycle retries it.
+        ``started_at`` is from before the open runs were listed. Not written when the open runs, or
+        any run's members, couldn't be listed, when a snapshot pass failed as a whole, or when a shutdown cut the
+        cycle short: a controller that can't read its runs or store their snapshots must look stopped. A failure
+        is only logged; it never fails the cycle.
+
+        After a restart, the time the last record kept for runs it could not name stands for as long as this
+        process's records leave runs unnamed too: those may be the same runs, still behind. It is never given
+        to a named run, and is forgotten with the first record that names every run behind.
+        """
+        behind = {(workspace, name): since for workspace, name, since in self._behind_since.values()}
+        try:
+            self._cycle_record = await self.store.record_cycle(
+                self._cycle_record,
+                started_at=started_at,
+                finished_at=self._clock(),
+                interval_seconds=self.config.interval_seconds,
+                behind=behind,
+                more_behind_since=self._recorded_more,
+            )
+            if self._cycle_record.more_behind_since is None:
+                self._recorded_more = None  # every run behind is named: none is left from before the restart
+        except Exception as exc:
+            self._cycle_record = None  # read it again next cycle: another controller may have written it
+            logger.warning("Recording the run controller's finished cycle failed (%s); the next cycle records it", exc)
 
     def _report(
         self,
@@ -1128,7 +1505,9 @@ class TasksetRunReconciler:
         report.jobs_reads += breaker.reads
         logger.info(
             "Taskset runs: task slots %d/%d, queued tasks %d, open runs %d, oldest queued run waited %s, "
-            "held per creator %s, stuck Jobs %d, created %d, cycle %.1fs, Jobs timeouts %d, Jobs reads %d%s",
+            "held per creator %s, stuck Jobs %d, created %d, progress writes %d, progress behind %d, "
+            "progress unverified %d, cycle %.1fs, "
+            "Jobs timeouts %d, Jobs reads %d%s",
             report.used,
             report.cap,
             report.queued,
@@ -1137,6 +1516,9 @@ class TasksetRunReconciler:
             dict(sorted(report.held_by_creator.items())),
             len(self.stuck),
             report.created,
+            report.progress_writes,
+            report.progress_behind,
+            report.progress_unverified,
             time.monotonic() - started,
             report.jobs_timeouts,
             report.jobs_reads,
@@ -1150,6 +1532,7 @@ class PassOutcome:
 
     action: str  # failed | bundling | completed | cancelled | expired | bundle_failed | finalization_missed
     detail: str = ""
+    run: TasksetRunEntity | None = None  # the run as its final state was written; None while it stays open
 
 
 async def finalize_run(
@@ -1175,6 +1558,10 @@ async def finalize_run(
     Runs even after ``execution_deadline_at``: a run whose tasks all finished isn't expired while it bundles.
     A bundle Job whose create failed midway never runs, so the next attempt's name is used (see
     ``STALLED_CREATE_SECONDS``).
+
+    The write that ends the run carries its final progress snapshot, counted from ``members``: an ended run is
+    never reconciled again, so a snapshot left for later would never be written. If the count itself fails the
+    run still ends, and that write removes its stored snapshot (``_final_progress``).
     """
     ending, error = stopped or (TasksetRunPhase.COMPLETED, None)
     succeeded = [m for m in members if m.phase is MemberPhase.SUCCEEDED]
@@ -1185,12 +1572,14 @@ async def finalize_run(
     ]
     if not accepted:
         phase, why = stopped or (TasksetRunPhase.FAILED, "no task succeeded")
-        await _finish(run, plan, jobs, store, now, phase, ResultState.NONE, error=why)
-        return PassOutcome(phase.value, why)
+        ended = await _finish(run, plan, jobs, store, now, phase, ResultState.NONE, error=why, members=members)
+        return PassOutcome(phase.value, why, ended)
     if stopped is not None:
         error = f"{error}; the result covers {len(accepted)} of {len(members)} tasks"
     if now >= _utc(run.finalization_deadline_at):
-        return await _miss_finalization(run, plan, accepted, jobs, store, now, ending=ending, error=error)
+        return await _miss_finalization(
+            run, plan, accepted, jobs, store, now, ending=ending, error=error, members=members
+        )
     # Fixed once the members settle, so the bundle request is the same on every pass and adoption still matches.
     finished_at = max(_utc(m.updated_at or run.accepted_at) for m in succeeded)
     try:
@@ -1225,12 +1614,70 @@ async def finalize_run(
             existing = await jobs.get_record(run.name)
             if existing is None or existing.job_id != bundle.name:
                 raise
-        await _finish(run, plan, jobs, store, now, ending, ResultState.READY, error=error)
-        return PassOutcome(ending.value, bundle_ref)
+        ended = await _finish(run, plan, jobs, store, now, ending, ResultState.READY, error=error, members=members)
+        return PassOutcome(ending.value, bundle_ref, ended)
     # The newest attempt failed and no further attempt is allowed.
     failed = f"bundle Job {bundle.name} ended {_status(bundle)}"
-    await _finish(run, plan, jobs, store, now, ending, ResultState.FAILED, error=_join(error, failed))
-    return PassOutcome("bundle_failed", failed)
+    ended = await _finish(
+        run, plan, jobs, store, now, ending, ResultState.FAILED, error=_join(error, failed), members=members
+    )
+    return PassOutcome("bundle_failed", failed, ended)
+
+
+def _snapshot_written(run: TasksetRunEntity) -> datetime:
+    """When ``run`` was last known current: when its stored snapshot was written, else when it was accepted."""
+    written = run.progress.changed_at if run.progress is not None else None
+    return _utc(written or run.accepted_at)
+
+
+def _snapshot_or_stored(
+    run: TasksetRunEntity, members: list[TasksetRunMemberEntity], now: datetime
+) -> TasksetRunProgress | None:
+    """The snapshot to carry in the write that starts ``run``; the stored one when it can't be counted.
+
+    The snapshot is for display. A failure to count it must not keep the run from starting, so the write goes
+    ahead and leaves the stored snapshot as it is: the run stays open, and every later cycle counts it again.
+    """
+    try:
+        return progress_snapshot(members, stored=run.progress, now=now)
+    except Exception as exc:
+        logger.warning(
+            "Run %s/%s: counting its progress failed (%s: %s); its stored snapshot is kept",
+            run.workspace,
+            run.name,
+            type(exc).__name__,
+            exc,
+        )
+        return run.progress
+
+
+@dataclass(frozen=True)
+class _FinalProgress:
+    """What the write that ends a run does to its progress snapshot: store ``snapshot``, or remove the stored one."""
+
+    snapshot: TasksetRunProgress | None
+    uncounted: bool = False
+
+
+def _final_progress(run: TasksetRunEntity, members: list[TasksetRunMemberEntity], now: datetime) -> _FinalProgress:
+    """The run's final snapshot, for the write that ends it; its removal when the final counts can't be taken.
+
+    The snapshot is for display, so a failure to count it must not keep the run from ending. But no pass runs
+    after a terminal phase: counts stored before the run ended would show tasks as queued or running for good.
+    Such a run ends with no snapshot instead, which reads as unavailable, and the warning below names it. No
+    reward a task Job can report makes the count fail (``mean_reward``).
+    """
+    try:
+        return _FinalProgress(progress_snapshot(members, stored=run.progress, now=now))
+    except Exception as exc:
+        logger.warning(
+            "Run %s/%s: counting its final progress failed (%s: %s); it ends without a progress snapshot",
+            run.workspace,
+            run.name,
+            type(exc).__name__,
+            exc,
+        )
+        return _FinalProgress(None, uncounted=True)
 
 
 async def _finish(
@@ -1243,8 +1690,11 @@ async def _finish(
     result_state: ResultState,
     *,
     error: str | None = None,
-) -> None:
-    """End the run: stamp its Intake Evaluation (when it publishes), then write its final state.
+    members: list[TasksetRunMemberEntity],
+) -> TasksetRunEntity:
+    """End the run: stamp its Intake Evaluation (when it publishes), then write its final state and its final
+    progress snapshot, counted from ``members`` (or the removal of the stored one), in one write. Returns the run
+    as written.
 
     Stamps first: no pass runs after the final state, so a stamp after it that failed would never be retried.
     A stamp is best effort and never stops the state write.
@@ -1256,7 +1706,16 @@ async def _finish(
     """
     if plan.intake is not None:
         await stamp_run_evaluation(jobs.evaluations, run, plan, phase=phase, result_state=result_state, now=now)
-    await store.set_state(run, phase=phase, result_state=result_state, error=error)
+    # Counted here, by the write that needs it: a pass that only waits for the bundle Job counts nothing.
+    final = _final_progress(run, members, now)
+    return await store.set_state(
+        run,
+        phase=phase,
+        result_state=result_state,
+        error=error,
+        progress=final.snapshot,
+        clear_progress=final.uncounted,
+    )
 
 
 async def _miss_finalization(
@@ -1269,6 +1728,7 @@ async def _miss_finalization(
     *,
     ending: TasksetRunPhase,
     error: str | None,
+    members: list[TasksetRunMemberEntity],
 ) -> PassOutcome:
     """Past the finalization deadline without a saved result: cancel the bundle Job and fail the result.
 
@@ -1281,8 +1741,8 @@ async def _miss_finalization(
     record = await jobs.get_record(run.name)
     if record is not None and record.job_id in names:
         # An earlier pass saved the result, then failed before marking the run done.
-        await _finish(run, plan, jobs, store, now, ending, ResultState.READY, error=error)
-        return PassOutcome(ending.value, record.bundle_ref)
+        ended = await _finish(run, plan, jobs, store, now, ending, ResultState.READY, error=error, members=members)
+        return PassOutcome(ending.value, record.bundle_ref, ended)
     for name in names:
         try:
             bundle = await jobs.get(name)
@@ -1295,8 +1755,10 @@ async def _miss_finalization(
         except Exception as exc:
             logger.warning("Run %s: bundle Job %s couldn't be read or cancelled: %s", run.name, name, exc)
     missed = "finalization deadline passed before the result was saved"
-    await _finish(run, plan, jobs, store, now, ending, ResultState.FAILED, error=_join(error, missed))
-    return PassOutcome("finalization_missed", missed)
+    ended = await _finish(
+        run, plan, jobs, store, now, ending, ResultState.FAILED, error=_join(error, missed), members=members
+    )
+    return PassOutcome("finalization_missed", missed, ended)
 
 
 class ForeignBundleJobError(Exception):
@@ -1475,9 +1937,19 @@ def _planned_trials(plan: TasksetRunPlan) -> int | None:
 
 
 def _trial_counts(job: HelixJobResponse) -> TrialCounts | None:
-    """The Job's trials counted by phase, as it last reported them; None when it reported none we can read."""
+    """The Job's trials counted by phase, as it last reported them; None when it reported none we can read or count.
+
+    The counts are for display, and every caller reads them while settling the Job's task: a report that can't
+    be counted must never keep that task from settling, or its run from stopping or ending.
+    """
     trials = reported_trials(job.status_details)
-    return count_trials(trials) if trials else None
+    if not trials:
+        return None
+    try:
+        return count_trials(trials)
+    except Exception as exc:
+        logger.warning("Job %s reported trials that can't be counted (%s: %s)", job.name, type(exc).__name__, exc)
+        return None
 
 
 class JobsServiceRunJobs:

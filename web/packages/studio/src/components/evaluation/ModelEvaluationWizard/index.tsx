@@ -132,8 +132,8 @@ const StartStep: FC<{
           onValueChange={(value) => {
             onModeChange(value);
             if (value === NEW_CONFIG) {
-              const { model } = getValues();
-              reset({ ...EVALUATION_FORM_DEFAULTS, configSource: NEW_CONFIG, model });
+              const { model, experiment } = getValues();
+              reset({ ...EVALUATION_FORM_DEFAULTS, configSource: NEW_CONFIG, model, experiment });
             } else {
               setValue('configSource', '', { shouldValidate: false });
             }
@@ -184,18 +184,27 @@ const SavedConfigLoader: FC<{
             ...specToFormValues(spec, workspace),
             configSource: filesetName,
             model: current.model,
+            experiment: current.experiment,
           }
-        : { ...EVALUATION_FORM_DEFAULTS, configSource: filesetName, model: current.model }
+        : {
+            ...EVALUATION_FORM_DEFAULTS,
+            configSource: filesetName,
+            model: current.model,
+            experiment: current.experiment,
+          }
     );
   }, [spec, filesetName, workspace, reset, getValues]);
 
-  if (isLoading) return <Text kind="body/regular/md">Loading configuration...</Text>;
-  if (error)
+  if (isLoading) {
+    return <Text kind="body/regular/md">Loading configuration...</Text>;
+  }
+  if (error) {
     return (
       <Banner kind="inline" status="error">
         {error}
       </Banner>
     );
+  }
   return null;
 };
 
@@ -241,7 +250,7 @@ const WizardBody: FC<{
           {reusing && configSource ? (
             <SavedConfigLoader filesetName={configSource} workspace={workspace} saved={saved} />
           ) : null}
-          {!reusing || saved.spec ? <EvaluationStep /> : null}
+          {!reusing || saved.spec ? <EvaluationStep workspace={workspace} /> : null}
         </Stack>
       ) : null}
     </Stack>
@@ -357,7 +366,9 @@ const ModelEvaluationWizardInner: FC<{
         : 'body' in errors
           ? 'metrics'
           : null;
-      if (target && steps.includes(target)) setStep(target);
+      if (target && steps.includes(target)) {
+        setStep(target);
+      }
     }
   );
 
@@ -375,9 +386,15 @@ const ModelEvaluationWizardInner: FC<{
    *  them rather than arriving as a summary. */
   const goNext = async () => {
     const fields = FIELDS_BY_STEP[step];
-    if (fields.length > 0 && !(await form.trigger(fields))) return;
-    if (step === 'configuration' && nameTaken) return;
-    if (step === 'metrics' && judgePromptInvalid) return;
+    if (fields.length > 0 && !(await form.trigger(fields))) {
+      return;
+    }
+    if (step === 'configuration' && nameTaken) {
+      return;
+    }
+    if (step === 'metrics' && judgePromptInvalid) {
+      return;
+    }
     setStep(steps[Math.min(at + 1, steps.length - 1)]);
   };
 
@@ -386,7 +403,9 @@ const ModelEvaluationWizardInner: FC<{
     for (const field of fields) {
       form.setValue(field, defaults[field]);
     }
-    if (reusing && fields.includes('configSource')) form.setValue('configSource', '');
+    if (reusing && fields.includes('configSource')) {
+      form.setValue('configSource', '');
+    }
     form.clearErrors(fields);
     setStep(steps[Math.max(at - 1, 0)]);
   };

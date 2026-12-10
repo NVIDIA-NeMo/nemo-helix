@@ -40,14 +40,20 @@ def _agent_config() -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_invoke_agent_config_request_once_translates_and_runs_one_input(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("agent_timeout", "request_timeout", "expected_timeout"),
+    [(None, 12, 12), (30, 12, 12), (5, 12, 5), (5, None, 5)],
+)
+async def test_invoke_agent_config_request_once_translates_and_runs_one_input(
+    tmp_path: Path, agent_timeout: float | None, request_timeout: float | None, expected_timeout: float
+) -> None:
     captured: list[Any] = []
 
     async def _run_fabric_agent_once(request: Any) -> FabricRuntimeResult:
         captured.append(request)
         return FabricRuntimeResult(status="succeeded", response=f"response:{request.input}")
 
-    agent_config = AgentConfig.model_validate(_agent_config())
+    agent_config = AgentConfig.model_validate({**_agent_config(), "runtime": {"timeout_seconds": agent_timeout}})
     with patch("nemo_agents_plugin.fabric.invocation.run_fabric_agent_once", _run_fabric_agent_once):
         result = await invoke_agent_config_request_once(
             AgentConfigInvocationRequest(
@@ -56,7 +62,7 @@ async def test_invoke_agent_config_request_once_translates_and_runs_one_input(tm
                 base_dir=tmp_path,
                 request_id="job-1",
                 caller_context={"source": "job"},
-                timeout_seconds=12,
+                timeout_seconds=request_timeout,
             )
         )
 
@@ -66,7 +72,8 @@ async def test_invoke_agent_config_request_once_translates_and_runs_one_input(tm
     assert request.base_dir == tmp_path
     assert request.request_id == "job-1"
     assert request.caller_context == {"source": "job"}
-    assert request.timeout_seconds == 12
+    assert request.timeout_seconds == request_timeout
+    assert request.fabric_config.runtime.timeout_seconds == expected_timeout
     assert request.fabric_config.metadata.name == "fabric-agent"
 
 

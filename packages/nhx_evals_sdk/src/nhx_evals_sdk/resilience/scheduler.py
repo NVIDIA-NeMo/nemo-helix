@@ -122,88 +122,93 @@ class ResilienceScheduler:
             },
         )
         record_scheduled_call()
-        controller = await self._get_controller(endpoint_key)
-        async with controller.lock:
-            controller.state.counters.operations_started += 1
-        async with self._lock:
-            self._metrics.operations_started += 1
-        operation_key = object()
-        for attempt in range(1, max_attempts + 1):
-            try:
-                result = await self._run_once(endpoint_key, operation, attempt, operation_key, *args, **kwargs)
-            except ResilienceCancelledError:
-                raise
-            except Exception as exc:
-                classified = classify_exception(exc)
-                last_failure_class = classified.failure_class
-                controller = await self._get_controller(endpoint_key)
-                await self._record_failure(controller, classified)
-
-                if not classified.retryable:
+        # Claim the endpoint state for the whole operation, retries included: while claimed it is never
+        # evicted, so every attempt shares one limiter and one set of AIMD/cooldown state.
+        controller = await self._get_controller(endpoint_key, claim=True)
+        try:
+            async with controller.lock:
+                controller.state.counters.operations_started += 1
+            async with self._lock:
+                self._metrics.operations_started += 1
+            operation_key = object()
+            for attempt in range(1, max_attempts + 1):
+                try:
+                    result = await self._run_once(endpoint_key, operation, attempt, operation_key, *args, **kwargs)
+                except ResilienceCancelledError:
                     raise
-                if attempt >= max_attempts:
-                    raise ResilienceMaxAttemptsExceededError(
-                        f"Retry attempts exhausted: {attempt} out of {max_attempts}",
-                        endpoint_key=endpoint_key,
-                        attempt=attempt,
-                        cause=exc,
-                    ) from exc
+                except Exception as exc:
+                    classified = classify_exception(exc)
+                    last_failure_class = classified.failure_class
+                    controller = await self._get_controller(endpoint_key)
+                    await self._record_failure(controller, classified)
 
-                now = self.now()
-                cooldown_remaining = max(0.0, controller.state.cooldown_until - now)
-                wait_seconds = retry_wait_seconds(
-                    RetryContext(
-                        attempt_number=attempt,
-                        retry_after_seconds=classified.retry_after_seconds,
-                        pressure=pressure(controller.state.limit, controller.state.max_limit),
-                        cooldown_remaining_seconds=cooldown_remaining,
-                    ),
-                    self._config,
-                )
-                if deadline_at is not None and now + wait_seconds > deadline_at:
-                    raise ResilienceDeadlineExceededError(
-                        "Retry deadline exceeded",
-                        endpoint_key=endpoint_key,
-                        attempt=attempt,
-                        cause=exc,
-                    ) from exc
-                _logger.info(
-                    "Resilience retry scheduled",
-                    extra={
-                        "endpoint_key": escape_log_value(endpoint_key),
-                        "attempt": attempt,
-                        "failure_class": classified.failure_class.value,
-                        "wait_seconds": wait_seconds,
-                        "retry_after_seconds": classified.retry_after_seconds,
-                        "pressure": pressure(controller.state.limit, controller.state.max_limit),
-                        "cooldown_remaining_seconds": cooldown_remaining,
-                        "endpoint_limit": controller.state.limit,
-                    },
-                )
-                async with controller.lock, self._lock:
-                    self._metrics.retries_scheduled += 1
-                    controller.state.counters.retries_scheduled += 1
-                await asyncio.sleep(wait_seconds)
-            else:
-                await self.record_success(endpoint_key)
-                controller = await self._get_controller(endpoint_key)
-                _logger.debug(
-                    "Resilience operation completed",
-                    extra={
-                        "endpoint_key": escape_log_value(endpoint_key),
-                        "attempts_used": attempt,
-                        "last_failure_class": last_failure_class.value if last_failure_class else None,
-                        "endpoint_limit": controller.state.limit,
-                        "endpoint_max_inflight_seen": controller.state.max_inflight_seen,
-                    },
-                )
-                async with self._lock:
-                    self._metrics.operations_completed += 1
-                async with controller.lock:
-                    controller.state.counters.operations_completed += 1
-                return result
+                    if not classified.retryable:
+                        raise
+                    if attempt >= max_attempts:
+                        raise ResilienceMaxAttemptsExceededError(
+                            f"Retry attempts exhausted: {attempt} out of {max_attempts}",
+                            endpoint_key=endpoint_key,
+                            attempt=attempt,
+                            cause=exc,
+                        ) from exc
 
-        raise RuntimeError("Unreachable: retry loop exhausted without terminal outcome")
+                    now = self.now()
+                    cooldown_remaining = max(0.0, controller.state.cooldown_until - now)
+                    wait_seconds = retry_wait_seconds(
+                        RetryContext(
+                            attempt_number=attempt,
+                            retry_after_seconds=classified.retry_after_seconds,
+                            pressure=pressure(controller.state.limit, controller.state.max_limit),
+                            cooldown_remaining_seconds=cooldown_remaining,
+                        ),
+                        self._config,
+                    )
+                    if deadline_at is not None and now + wait_seconds > deadline_at:
+                        raise ResilienceDeadlineExceededError(
+                            "Retry deadline exceeded",
+                            endpoint_key=endpoint_key,
+                            attempt=attempt,
+                            cause=exc,
+                        ) from exc
+                    _logger.info(
+                        "Resilience retry scheduled",
+                        extra={
+                            "endpoint_key": escape_log_value(endpoint_key),
+                            "attempt": attempt,
+                            "failure_class": classified.failure_class.value,
+                            "wait_seconds": wait_seconds,
+                            "retry_after_seconds": classified.retry_after_seconds,
+                            "pressure": pressure(controller.state.limit, controller.state.max_limit),
+                            "cooldown_remaining_seconds": cooldown_remaining,
+                            "endpoint_limit": controller.state.limit,
+                        },
+                    )
+                    async with controller.lock, self._lock:
+                        self._metrics.retries_scheduled += 1
+                        controller.state.counters.retries_scheduled += 1
+                    await asyncio.sleep(wait_seconds)
+                else:
+                    await self.record_success(endpoint_key)
+                    controller = await self._get_controller(endpoint_key)
+                    _logger.debug(
+                        "Resilience operation completed",
+                        extra={
+                            "endpoint_key": escape_log_value(endpoint_key),
+                            "attempts_used": attempt,
+                            "last_failure_class": last_failure_class.value if last_failure_class else None,
+                            "endpoint_limit": controller.state.limit,
+                            "endpoint_max_inflight_seen": controller.state.max_inflight_seen,
+                        },
+                    )
+                    async with self._lock:
+                        self._metrics.operations_completed += 1
+                    async with controller.lock:
+                        controller.state.counters.operations_completed += 1
+                    return result
+
+            raise RuntimeError("Unreachable: retry loop exhausted without terminal outcome")
+        finally:
+            await self._release_controller(controller)
 
     async def _run_once(
         self,
@@ -257,8 +262,13 @@ class ResilienceScheduler:
             if endpoint_acquired:
                 controller.limiter.release()
 
-    async def _get_controller(self, endpoint_key: str) -> _Controller:
-        """Get or create endpoint controller state and refresh its last-seen time."""
+    async def _get_controller(self, endpoint_key: str, *, claim: bool = False) -> _Controller:
+        """Get or create endpoint controller state and refresh its last-seen time.
+
+        With ``claim=True`` the lookup also marks one operation active on the endpoint, atomically with
+        the lookup, so the state cannot be evicted between the two. Pair it with
+        :meth:`_release_controller`.
+        """
         now = self.now()
         async with self._lock:
             self._evict_stale_endpoints(now)
@@ -279,20 +289,37 @@ class ResilienceScheduler:
                 controller = _Controller(state=state, limiter=anyio.CapacityLimiter(state.limit), lock=asyncio.Lock())
                 self._controllers[endpoint_key] = controller
             controller.state.last_seen = now
+            if claim:
+                controller.state.active_operations += 1
             return controller
 
+    async def _release_controller(self, controller: _Controller) -> None:
+        """End one operation claimed with ``_get_controller(..., claim=True)``."""
+        async with self._lock:
+            controller.state.active_operations = max(0, controller.state.active_operations - 1)
+            # The idle TTL counts from when the endpoint last had work, not from when that work began.
+            controller.state.last_seen = self.now()
+
     def _evict_stale_endpoints(self, now: float) -> None:
-        """Evict endpoint state by TTL first, then by least-recently-seen capacity pressure."""
+        """Evict idle endpoint state by TTL first, then by least-recently-seen capacity pressure.
+
+        An endpoint with active operations is never evicted, however long they run: they hold its
+        limiter, and replacing the state would admit new work on a fresh limiter beside them (so the
+        endpoint's concurrency limit no longer holds) and drop the AIMD, cooldown and counter state
+        their outcomes feed back into.
+        """
         stale_keys = [
             key
             for key, controller in self._controllers.items()
-            if now - controller.state.last_seen > self._config.endpoint_state_ttl_seconds
+            if controller.state.active_operations == 0
+            and now - controller.state.last_seen > self._config.endpoint_state_ttl_seconds
         ]
         for key in stale_keys:
             self._controllers.pop(key, None)
         if len(self._controllers) <= self._config.endpoint_state_max_entries:
             return
-        victims = sorted(self._controllers.items(), key=lambda item: item[1].state.last_seen)[
+        idle = [item for item in self._controllers.items() if item[1].state.active_operations == 0]
+        victims = sorted(idle, key=lambda item: item[1].state.last_seen)[
             : len(self._controllers) - self._config.endpoint_state_max_entries
         ]
         for key, _ in victims:

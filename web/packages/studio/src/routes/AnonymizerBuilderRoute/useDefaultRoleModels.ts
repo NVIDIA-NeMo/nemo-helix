@@ -33,7 +33,9 @@ export const useDefaultRoleModels = (): { isLoading: boolean } => {
   }, [roles, getValues, setValue]);
 
   useEffect(() => {
-    if (!models.length) return;
+    if (!models.length) {
+      return;
+    }
     const chatModels = models.filter((model) => !isNerDetectorModel(model));
     const suggestedName = pickDefaultModelName(
       chatModels.map((model) => ({ name: model.served_model_name ?? model.name }))
@@ -41,11 +43,17 @@ export const useDefaultRoleModels = (): { isLoading: boolean } => {
     const llm =
       chatModels.find((model) => (model.served_model_name ?? model.name) === suggestedName) ??
       chatModels[0];
-    if (!llm) return;
+    if (!llm) {
+      return;
+    }
     // The detector is handled above; every other role auto-picks a chat model.
     for (const role of roles) {
-      if (role === DETECTOR_ROLE) continue;
-      if (getValues(`roleModels.${role}.modelId`)) continue;
+      if (role === DETECTOR_ROLE) {
+        continue;
+      }
+      if (getValues(`roleModels.${role}.modelId`)) {
+        continue;
+      }
       setValue(`roleModels.${role}.modelId`, llm.id);
       applyModel(role, llm.id);
     }

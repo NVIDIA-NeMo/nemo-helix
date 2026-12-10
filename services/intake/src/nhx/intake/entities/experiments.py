@@ -19,10 +19,10 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-from typing import Any, ClassVar
+from typing import Annotated, Any, ClassVar, Literal
 
 from nhx.common.entities.client import EntityBase
-from pydantic import AnyUrl, BaseModel, Field, field_validator, model_validator
+from pydantic import AnyUrl, BaseModel, Field, WithJsonSchema, field_validator, model_validator
 
 
 def _stringify_metadata(value: Any) -> Any:
@@ -32,6 +32,17 @@ def _stringify_metadata(value: Any) -> Any:
     if not isinstance(value, dict):
         return value
     return {key: val if isinstance(val, str) else json.dumps(val) for key, val in value.items()}
+
+
+ExperimentType = Literal["model", "agent"]
+# The shared OpenAPI normalizer collapses nullable anyOf unions into a plain enum, which then
+# rejects the null that untyped Experiments return and that an update uses to clear the type.
+# Spell the nullable enum out so generated clients match the real responses and requests.
+NullableExperimentType = Annotated[
+    ExperimentType | None,
+    WithJsonSchema({"type": ["string", "null"], "enum": ["model", "agent", None]}),
+]
+"""What an Experiment's Evaluations are of: a model or an agent. A hint for display and filtering, not a constraint."""
 
 
 class ParetoConfig(BaseModel):
@@ -95,6 +106,13 @@ class ExperimentGroup(EntityBase):
         description="Reference to an external insight that seeded this group, if any.",
     )
     summary: str | None = Field(default=None, description="Human- or agent-authored summary of the group's findings.")
+    type: ExperimentType | None = Field(
+        default=None,
+        description=(
+            "Whether this Experiment is for models or for agents. Used for display and filtering only, "
+            "so an Experiment can still hold evaluations of the other kind. Null when not set."
+        ),
+    )
     metadata: dict[str, str] | None = Field(default=None, description="Free-form producer metadata for the group.")
 
     @field_validator("metadata", mode="before")

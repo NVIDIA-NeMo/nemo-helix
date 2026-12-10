@@ -15,7 +15,7 @@ from kubernetes.client.rest import ApiException
 from kubernetes.config import ConfigException, load_incluster_config, load_kube_config
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.jobs.client import JobsClient
-from nemo_helix_plugin.jobs.constants import PAUSE_EXIT_CODE
+from nemo_helix_plugin.jobs.constants import NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR, PAUSE_EXIT_CODE
 from nemo_helix_plugin.jobs.constants import job_storage_subpath as build_job_storage_subpath
 from nemo_helix_plugin.jobs.execution_profiles import (
     ImagePullSecret as ImagePullSecret,
@@ -125,7 +125,15 @@ class PodStatus(BaseModel):
     phase: str
 
 
+_MIN_KUBERNETES_CONNECTION_POOL_MAXSIZE = 20
 _load_kubernetes_config_once = False
+
+
+def _apply_min_kubernetes_connection_pool_size() -> None:
+    cfg = client.Configuration.get_default_copy()
+    if (cfg.connection_pool_maxsize or 0) < _MIN_KUBERNETES_CONNECTION_POOL_MAXSIZE:
+        cfg.connection_pool_maxsize = _MIN_KUBERNETES_CONNECTION_POOL_MAXSIZE
+        client.Configuration.set_default(cfg)
 
 
 def load_kubernetes_config():
@@ -143,6 +151,7 @@ def load_kubernetes_config():
         # Fall back to kubeconfig file
         load_kube_config()
 
+    _apply_min_kubernetes_connection_pool_size()
     _load_kubernetes_config_once = True
 
 
@@ -1527,6 +1536,11 @@ def create_pod_template_spec(
                     step.workspace,
                     step.fileset,
                 ),
+            ),
+            # Always set the key to override any value baked into a user-provided image.
+            client.V1EnvVar(
+                name=NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
+                value=str(config.task_io_otlp_logs_endpoint) if config.task_io_otlp_logs_endpoint else "",
             ),
             client.V1EnvVar(name=NEMO_JOB_SECRETS_ENVVAR, value=secret_env_var_str),
         ]

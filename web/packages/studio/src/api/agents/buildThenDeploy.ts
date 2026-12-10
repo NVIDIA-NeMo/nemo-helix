@@ -23,9 +23,13 @@ const isDeploymentMode = (value: unknown): value is DeploymentMode =>
 
 export const getBuildThenDeployRequest = (state: unknown): BuildThenDeployRequest | null => {
   const request = (state as Partial<BuildThenDeployState> | null)?.buildThenDeploy as unknown;
-  if (!request || typeof request !== 'object') return null;
+  if (!request || typeof request !== 'object') {
+    return null;
+  }
   const { mode, deploymentName, registry } = request as Record<string, unknown>;
-  if (!isDeploymentMode(mode)) return null;
+  if (!isDeploymentMode(mode)) {
+    return null;
+  }
   return {
     mode,
     ...(typeof deploymentName === 'string' && deploymentName ? { deploymentName } : {}),

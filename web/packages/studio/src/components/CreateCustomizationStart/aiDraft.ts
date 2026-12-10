@@ -72,9 +72,13 @@ export const datasetProblem = (
   if (dataset.discoveryError) {
     return `Couldn't read the dataset: ${getErrorMessage(dataset.discoveryError)}`;
   }
-  if (!dataset.hasTraining) return NO_TRAINING_FILES;
+  if (!dataset.hasTraining) {
+    return NO_TRAINING_FILES;
+  }
   const [first, ...rest] = dataset.format.fileErrors;
-  if (!first) return dataset.schema ? null : UNRECOGNIZED_FORMAT;
+  if (!first) {
+    return dataset.schema ? null : UNRECOGNIZED_FORMAT;
+  }
   const more =
     rest.length > 0 ? ` (${rest.length} more ${rest.length === 1 ? 'file' : 'files'} too)` : '';
   return `Couldn't read ${first.path}: ${first.error}${more}`;
@@ -125,8 +129,12 @@ export interface DraftInputs {
 
 /** Methods whose data format a detected variant is in. */
 export const methodsForVariant = (variant: CustomizerSchemaVariant): TrainingType[] => {
-  if (variant === 'grpo-gym') return ['grpo'];
-  if (variant.startsWith('dpo-')) return ['dpo'];
+  if (variant === 'grpo-gym') {
+    return ['grpo'];
+  }
+  if (variant.startsWith('dpo-')) {
+    return ['dpo'];
+  }
   return ['sft', 'distillation'];
 };
 
@@ -162,9 +170,13 @@ const SPEC_SECTIONS = ['automodel.', 'unsloth.', 'rl.'];
  */
 const toJobPath = (path: string): string => {
   const mapped = JOB_PATH_OF_FIELD[path];
-  if (mapped) return mapped;
+  if (mapped) {
+    return mapped;
+  }
   const section = SPEC_SECTIONS.find((prefix) => path.startsWith(prefix));
-  if (section) return path.slice(section.length);
+  if (section) {
+    return path.slice(section.length);
+  }
   return path.startsWith('grpo.') ? `training.${path.slice('grpo.'.length)}` : path;
 };
 
@@ -239,17 +251,25 @@ const withSeed = (seed: Job, job: Job): Job =>
  */
 const unknownPaths = (written: Job, kept: Job, prefix = ''): string[] =>
   Object.entries(written).flatMap(([key, value]) => {
-    if (value === null || value === undefined) return [];
+    if (value === null || value === undefined) {
+      return [];
+    }
     const path = prefix ? `${prefix}.${key}` : key;
-    if (!(key in kept)) return [path];
+    if (!(key in kept)) {
+      return [path];
+    }
     return isPlainObject(value) && isPlainObject(kept[key])
       ? unknownPaths(value, kept[key], path)
       : [];
   });
 
 const seeded = (backend: CustomizationBackend, job: Job): Job => {
-  if (backend === 'automodel') return withSeed(AUTOMODEL_SEED, job);
-  if (backend === 'unsloth') return withSeed(UNSLOTH_SEED, job);
+  if (backend === 'automodel') {
+    return withSeed(AUTOMODEL_SEED, job);
+  }
+  if (backend === 'unsloth') {
+    return withSeed(UNSLOTH_SEED, job);
+  }
   const type = record(job.training).type;
   return type === 'dpo' || type === 'grpo' ? withSeed(rlSeed(type), job) : job;
 };
@@ -272,7 +292,9 @@ export interface DraftSetting {
 }
 
 const formatValue = (value: unknown): string => {
-  if (typeof value === 'boolean') return value ? 'On' : 'Off';
+  if (typeof value === 'boolean') {
+    return value ? 'On' : 'Off';
+  }
   if (typeof value === 'number') {
     return value !== 0 && Math.abs(value) < 1e-3 ? value.toExponential() : String(value);
   }
@@ -282,8 +304,12 @@ const formatValue = (value: unknown): string => {
 /** Every leaf the model wrote, by dotted path — what it chose, before any default fills in. */
 const settingsOf = (job: Job, prefix = ''): DraftSetting[] =>
   Object.entries(job).flatMap(([key, value]) => {
-    if (!prefix && NOT_SETTINGS.has(key)) return [];
-    if (value === null || value === undefined) return [];
+    if (!prefix && NOT_SETTINGS.has(key)) {
+      return [];
+    }
+    if (value === null || value === undefined) {
+      return [];
+    }
     const path = prefix ? `${prefix}.${key}` : key;
     return isPlainObject(value)
       ? settingsOf(value, path)
@@ -393,7 +419,9 @@ export const validateDraft = (args: string, inputs: DraftInputs): DraftValidatio
     ),
     toJobPath
   );
-  if (formErrors.length > 0) return { status: 'invalid', errors: formErrors };
+  if (formErrors.length > 0) {
+    return { status: 'invalid', errors: formErrors };
+  }
 
   return {
     status: 'valid',

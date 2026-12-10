@@ -87,7 +87,9 @@ export const EvaluationCompareChart: FC<EvaluationCompareChartProps> = ({
     headToHeadMetric?.id
   );
   const headToHeadRows = useMemo(() => {
-    if (!baseline || !headToHeadMetric || comparisons.isLoading) return [];
+    if (!baseline || !headToHeadMetric || comparisons.isLoading) {
+      return [];
+    }
     return comparisons.comparisons.map(({ name, result }) => ({
       name,
       better: result?.better ?? 0,
@@ -97,7 +99,9 @@ export const EvaluationCompareChart: FC<EvaluationCompareChartProps> = ({
   }, [baseline, headToHeadMetric, comparisons]);
   const hasPairedTestCases = headToHeadRows.some((row) => row.better + row.same + row.worse > 0);
 
-  if (!baseline) return null;
+  if (!baseline) {
+    return null;
+  }
 
   const legendItems = compared.map(({ row, color }) => ({
     id: row.id,
@@ -106,9 +110,12 @@ export const EvaluationCompareChart: FC<EvaluationCompareChartProps> = ({
   }));
 
   const renderHeadToHead = () => {
-    if (!headToHeadMetric) return <Placeholder>No evaluator scores to compare.</Placeholder>;
-    if (comparisons.isError)
+    if (!headToHeadMetric) {
+      return <Placeholder>No evaluator scores to compare.</Placeholder>;
+    }
+    if (comparisons.isError) {
       return <Placeholder>Could not load the paired comparison.</Placeholder>;
+    }
     if (comparisons.isLoading) {
       return (
         <Flex aria-busy align="center" gap="density-md">

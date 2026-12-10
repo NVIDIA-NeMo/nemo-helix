@@ -24,8 +24,12 @@ export const parseFilesetRef = (
   filesetRef: string | undefined,
   fallbackWorkspace: string
 ): FilesetRef | null => {
-  if (!filesetRef) return null;
-  if (!filesetRef.includes('/')) return { workspace: fallbackWorkspace, name: filesetRef };
+  if (!filesetRef) {
+    return null;
+  }
+  if (!filesetRef.includes('/')) {
+    return { workspace: fallbackWorkspace, name: filesetRef };
+  }
   const { workspace, name } = getPartsFromReference(filesetRef);
   return workspace && name ? { workspace, name } : null;
 };
@@ -86,7 +90,9 @@ export const useModelLineage = (
   const job = useCustomizationJobForModel(subject);
 
   const targets = useMemo<DeploymentStatusTarget[]>(() => {
-    if (!model || !subject) return [];
+    if (!model || !subject) {
+      return [];
+    }
     return adapter
       ? [
           { key: TARGET_KEY, model, adapter },
@@ -100,9 +106,15 @@ export const useModelLineage = (
   const latest = useLatestModelDeployment(model, { isServed: baseState?.kind === 'served' });
 
   const resolve = (state: DeploymentIndicatorState | undefined): DeploymentIndicatorState => {
-    if (!state) return isLoading ? { kind: 'loading' } : { kind: 'unknown' };
-    if (state.kind !== 'not-deployed') return state;
-    if (latest.isLoading) return { kind: 'loading' };
+    if (!state) {
+      return isLoading ? { kind: 'loading' } : { kind: 'unknown' };
+    }
+    if (state.kind !== 'not-deployed') {
+      return state;
+    }
+    if (latest.isLoading) {
+      return { kind: 'loading' };
+    }
     return latest.deployment ? { kind: 'not-serving', deployment: latest.deployment } : state;
   };
   const deployment = resolve(statuses.get(TARGET_KEY));

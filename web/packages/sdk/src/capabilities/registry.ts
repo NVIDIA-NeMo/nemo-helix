@@ -64,11 +64,17 @@ export const searchCapabilities = (
 
   const scored: Array<{ meta: CapabilityMeta; score: number }> = [];
   for (const meta of capabilities) {
-    if (service && meta.service !== service) continue;
-    if (readOnly !== undefined && meta.readOnly !== readOnly) continue;
+    if (service && meta.service !== service) {
+      continue;
+    }
+    if (readOnly !== undefined && meta.readOnly !== readOnly) {
+      continue;
+    }
 
     const hay = haystack(meta);
-    if (!terms.every((t) => hay.includes(t))) continue;
+    if (!terms.every((t) => hay.includes(t))) {
+      continue;
+    }
 
     const nameOrPath = `${meta.name} ${meta.path}`.toLowerCase();
     const score = terms.reduce((acc, t) => acc + (nameOrPath.includes(t) ? 1 : 0), 0);

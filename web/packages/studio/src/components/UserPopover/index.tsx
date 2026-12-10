@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { Route } from '@nemo/icons/icons';
 import {
   Avatar,
   Button,
@@ -52,9 +51,7 @@ export const UserPopover = () => {
             </DropdownHeading>
           )}
           {TELEMETRY_ENABLED && (
-            <DropdownItem onClick={() => setOpenModal('trace')} slotStart={<Route />}>
-              Report a Trace
-            </DropdownItem>
+            <DropdownItem onClick={() => setOpenModal('trace')}>Report a Trace</DropdownItem>
           )}
           {profile && (
             <>

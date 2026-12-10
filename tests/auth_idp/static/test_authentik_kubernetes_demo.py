@@ -1043,6 +1043,8 @@ def test_authentik_umbrella_values_configure_nemo_envoy_as_the_only_edge_proxy()
 
     protected_api_route = next(route for route in routes if route["match"] == {"prefix": "/apis/"})
     assert "typed_per_filter_config" not in protected_api_route
+    # The chart's route timeout, not Envoy's 15 s default, which would cut long and streamed API requests.
+    assert protected_api_route["route"]["timeout"] == "0s"
 
     public_broker_route = next(route for route in routes if "safe_regex" in route["match"])
     assert public_broker_route["match"]["safe_regex"]["regex"] == (
@@ -2090,11 +2092,14 @@ def test_authentik_taskset_runs_overlay_extends_the_demo_and_the_kind_values() -
     overlay = yaml.safe_load(Path("e2e/k8s/values/authentik-taskset-runs.yaml").read_text())["nemo-helix"]
     demo = yaml.safe_load((HELM_DIR / "values.yaml").read_text())["nemo-helix"]
 
+    # Only the nightly fixture grants its secret-provisioning identity platform admin.
+    assert overlay["platformConfig"]["auth"]["admin_email"] == "nemo-setup"
+    assert demo["platformConfig"]["auth"]["admin_email"] != "nemo-setup"
     assert overlay["api"]["services"] == [*demo["api"]["services"], "evals", "builder"]
     assert overlay["core"]["controller"]["controllers"] == [
         *demo["core"]["controller"]["controllers"],
         "evals-taskset-runs",
-        "builder-queue",
+        "builder-settle",
     ]
     for kind_values in ("e2e/k8s/values/builder.yaml", "e2e/k8s/values/taskset-runs.yaml"):
         assert _deep_contains(overlay, yaml.safe_load(Path(kind_values).read_text())), kind_values

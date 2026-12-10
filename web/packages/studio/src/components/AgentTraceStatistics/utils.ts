@@ -21,8 +21,12 @@ export const RANGE_LABELS: Record<TraceStatisticsRange, string> = {
  * up to 90 days, so daily buckets would be too many points to read; bucket by week instead.
  */
 export const bucketParamForRange = (range: TraceStatisticsRange): TraceMetricBucketParam => {
-  if (range === 'day') return 'hour';
-  if (range === 'max') return 'week';
+  if (range === 'day') {
+    return 'hour';
+  }
+  if (range === 'max') {
+    return 'week';
+  }
   return 'day';
 };
 
@@ -32,15 +36,21 @@ export const bucketParamForRange = (range: TraceStatisticsRange): TraceMetricBuc
  * in absolute time whatever the offset does, so a fixed step is exact there.
  */
 const nextBucketStart = (timestamp: number, range: TraceStatisticsRange): number => {
-  if (range === 'day') return timestamp + HOUR_MS;
+  if (range === 'day') {
+    return timestamp + HOUR_MS;
+  }
   const next = new Date(timestamp);
   next.setDate(next.getDate() + (range === 'max' ? 7 : 1));
   return next.getTime();
 };
 
 export const bucketAdverbForRange = (range: TraceStatisticsRange): string => {
-  if (range === 'day') return 'Hourly';
-  if (range === 'max') return 'Weekly';
+  if (range === 'day') {
+    return 'Hourly';
+  }
+  if (range === 'max') {
+    return 'Weekly';
+  }
   return 'Daily';
 };
 
@@ -57,7 +67,9 @@ export const fillBucketGaps = (
   points: TraceStatisticsBucket[],
   range: TraceStatisticsRange
 ): TraceStatisticsBucket[] => {
-  if (points.length === 0) return [];
+  if (points.length === 0) {
+    return [];
+  }
 
   const sorted = [...points].sort((a, b) => a.timestamp - b.timestamp);
   const byTimestamp = new Map(sorted.map((point) => [point.timestamp, point]));

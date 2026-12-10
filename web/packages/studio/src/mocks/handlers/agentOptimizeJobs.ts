@@ -99,15 +99,23 @@ const parseFilter = (raw: string): FilterQuery | null => {
   } catch {
     return null;
   }
-  if (!isPlainObject(parsed)) return null;
+  if (!isPlainObject(parsed)) {
+    return null;
+  }
   const entries = Object.entries(parsed);
-  if (entries.length === 0) return null;
+  if (entries.length === 0) {
+    return null;
+  }
 
   const filter: FilterQuery = {};
   for (const [key, value] of entries) {
-    if (key === 'spec.agent' && isAgentClause(value)) filter['spec.agent'] = value;
-    else if (key === 'name' && isNameClause(value)) filter.name = value;
-    else return null;
+    if (key === 'spec.agent' && isAgentClause(value)) {
+      filter['spec.agent'] = value;
+    } else if (key === 'name' && isNameClause(value)) {
+      filter.name = value;
+    } else {
+      return null;
+    }
   }
   return filter;
 };
@@ -122,7 +130,9 @@ const applyFilter = (jobs: RunStrategyJob[], filter: FilterQuery): RunStrategyJo
   const agents = filter['spec.agent']?.$in;
   const like = filter.name?.$like;
   return jobs.filter((job) => {
-    if (agents && !agents.includes(String(job.spec?.agent ?? ''))) return false;
+    if (agents && !agents.includes(String(job.spec?.agent ?? ''))) {
+      return false;
+    }
     return like === undefined || likeMatches(job.name, like);
   });
 };

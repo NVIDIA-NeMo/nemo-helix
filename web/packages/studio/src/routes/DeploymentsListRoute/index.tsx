@@ -54,7 +54,9 @@ export const DeploymentsListRoute: FC = () => {
   }, [navigate, workspace]);
 
   const handleDeleteDeployment = useCallback(async () => {
-    if (!deploymentToDelete) return false;
+    if (!deploymentToDelete) {
+      return false;
+    }
     try {
       await deleteDeploymentAndConfig(deploymentToDelete);
       if (detailsPanelOpen && deploymentToDelete.name === deploymentNameFromPath) {

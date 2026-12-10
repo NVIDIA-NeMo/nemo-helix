@@ -127,7 +127,9 @@ export const IntakeSpansTable: FC<IntakeSpansTableProps> = (props) => {
   );
   const filtersSeeded = useSeededStartedAtFilter(defaultStartedAtFilter);
 
-  if (!filtersSeeded) return null;
+  if (!filtersSeeded) {
+    return null;
+  }
   return <SeededIntakeSpansTable {...props} defaultStartedAtFilter={defaultStartedAtFilter} />;
 };
 

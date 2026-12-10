@@ -5,6 +5,7 @@ import { Panel, Stack, Text } from '@nvidia/foundations-react-core';
 import type { EvaluationFormValues } from '@studio/components/evaluation/EvalWizard/types';
 import { useMessagesBinding } from '@studio/components/evaluation/EvalWizard/useMessagesBinding';
 import { JudgeModelSelect } from '@studio/components/evaluation/JudgeModelSelect';
+import { ExperimentSelectField } from '@studio/components/evaluation/ModelEvaluationWizard/ExperimentSelectField';
 import { LiveTestPanel } from '@studio/components/evaluation/ModelEvaluationWizard/LiveTestPanel';
 import type { FC } from 'react';
 
@@ -14,7 +15,7 @@ import type { FC } from 'react';
  * Kept apart from the configuration because it is the only thing chosen per run
  * -- a saved configuration reaches this step directly, having skipped the rest.
  */
-export const EvaluationStep: FC = () => {
+export const EvaluationStep: FC<{ workspace: string }> = ({ workspace }) => {
   useMessagesBinding();
 
   return (
@@ -25,6 +26,8 @@ export const EvaluationStep: FC = () => {
         slotLabel="Model to Evaluate"
         placeholder="Select a model or adapter"
       />
+
+      <ExperimentSelectField workspace={workspace} />
 
       <Panel elevation="higher" slotHeading="Live Test (optional)" className="min-w-0">
         <Stack gap="density-sm" className="min-w-0">

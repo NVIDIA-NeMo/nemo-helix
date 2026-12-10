@@ -12,7 +12,9 @@ const formatImage = ({ executor_config: executor }: ModelDeploymentConfig) =>
     : undefined;
 
 const formatSource = ({ model_spec: spec }: ModelDeploymentConfig) => {
-  if (!spec.model_name) return undefined;
+  if (!spec.model_name) {
+    return undefined;
+  }
   const name = [spec.model_namespace, spec.model_name].filter(Boolean).join('/');
   return spec.model_revision ? `${name} @ ${spec.model_revision}` : name;
 };

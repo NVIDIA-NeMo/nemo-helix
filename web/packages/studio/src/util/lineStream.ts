@@ -15,7 +15,9 @@ export const readLineDelimitedStream = async (
 
   for (;;) {
     const { done, value } = await reader.read();
-    if (done) break;
+    if (done) {
+      break;
+    }
     buffer += value;
     const lines = buffer.split('\n');
     buffer = lines.pop() ?? '';

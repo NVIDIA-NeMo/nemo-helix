@@ -13,7 +13,7 @@ from nemo_evals.taskset_runs.trials import TrialCounts
 from nemo_helix_plugin.auth import AuthContext
 from nemo_helix_plugin.entities import EntityBase
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
-from pydantic import Field, PrivateAttr
+from pydantic import BaseModel, Field, PrivateAttr
 
 
 class TasksetRunPhase(StrEnum):
@@ -57,6 +57,72 @@ class ResultState(StrEnum):
     NONE = "none"  # Nothing to combine, e.g. no task succeeded.
 
 
+class MemberPhase(StrEnum):
+    """Encode preparation and execution progress for an individual run member.
+
+    String values persist image preparation, Job registration, and settled task
+    outcomes so controllers can track each task without changing the run's plan.
+    """
+
+    IMAGE_PREPARING = "image_preparing"  # Waiting for the task's agent layer; holds no slot.
+    IMAGE_READY = "image_ready"  # The image exists; the task Job is not registered yet.
+    REGISTERED = "registered"  # The task Job is registered with the Jobs Service (see task_job).
+    SUCCEEDED = "succeeded"  # The task Job finished and its outputs were collected.
+    FAILED = "failed"  # The task could not run or its Job failed; see error.
+    CANCELLED = "cancelled"  # The task was cancelled with its run.
+    EXPIRED = "expired"  # The run's execution deadline passed before this task settled.
+
+
+SETTLED_MEMBER_PHASES = frozenset(
+    {
+        MemberPhase.SUCCEEDED,
+        MemberPhase.FAILED,
+        MemberPhase.CANCELLED,
+        MemberPhase.EXPIRED,
+    }
+)
+
+
+class TasksetRunProgress(BaseModel):
+    """How far a run's tasks got: the controller's snapshot of its members, stored on the run."""
+
+    tasks: int = Field(
+        description=(
+            "Members created. On an open run this is the plan's task count: its first snapshot is taken only in "
+            "a cycle that read the plan and created every member. A run that ended on an unreadable plan counts "
+            "the members it had."
+        )
+    )
+    members: dict[MemberPhase, int] = Field(
+        description="Members by phase, settled phases included; a phase with no members is left out."
+    )
+    queued: int = Field(description="Members waiting for a task-Job slot: image_ready without a create intent.")
+    task_jobs: dict[HelixJobStatus, int] = Field(
+        description=(
+            "Registered members by their task Job's status as the controller last read it, "
+            'for example {"active": 18, "pending": 2}.'
+        )
+    )
+    trial_counts: TrialCounts | None = Field(
+        default=None,
+        description=(
+            "Trial counts summed across the run's tasks. The reward is the mean of each task's mean reward, so "
+            "every task counts equally regardless of how many trials it ran. None when any task has no counts, "
+            "as in a run that was already going when trial counts were added: a total over only some of its "
+            "tasks would read as the whole run's."
+        ),
+    )
+    changed_at: datetime | None = Field(
+        default=None,
+        description=(
+            "When the controller last saw these counts change: the time of the cycle that stored them. It moves "
+            "only when one of the counts here changes, so an old value means the totals have not changed since, "
+            "not that no task did (two tasks can swap states and leave every count as it was), and not that the "
+            "controller stopped. None on a count that was never stored."
+        ),
+    )
+
+
 class TasksetRunEntity(EntityBase):
     """Persist mutable run progress separately from its accepted execution plan.
 
@@ -66,8 +132,9 @@ class TasksetRunEntity(EntityBase):
     Named creation makes these bindings authoritative for later retries.
 
     The record starts accepted with a pending result. Controllers can update
-    execution phase, result state, cancellation time, and error independently,
-    while readers retrieve the original plan through its integrity-checked ref.
+    execution phase, result state, cancellation time, error, and the progress
+    snapshot independently, while readers retrieve the original plan through its
+    integrity-checked ref.
     Entity Store supplies inherited creator, parent, and version metadata.
     """
 
@@ -137,6 +204,17 @@ class TasksetRunEntity(EntityBase):
         description="When a caller requested cancellation; None if never requested.",
     )
     error: str | None = Field(default=None, description="Why the run failed or expired; None otherwise.")
+    progress: TasksetRunProgress | None = Field(
+        default=None,
+        description=(
+            "The controller's snapshot of the run's members, rewritten in a cycle that changed it: once the run "
+            "is settled, or after the cycle's task Job creates when the run takes part in them. Also written "
+            "with the run's first slot and, as its final counts, with its terminal phase; when the final counts "
+            "can't be taken, that write removes it instead. None until a cycle that read the run's plan has "
+            "created its members, on a run that ended before any was created, on runs that ended before "
+            "snapshots were stored, and on a run whose final counts could not be taken when it ended."
+        ),
+    )
 
     # The submitter's full principal (id, email, account id, groups, aliases), for the run controller to create
     # task Jobs on the creator's behalf: the platform can't look a user's groups up later. Stored with the
@@ -154,30 +232,41 @@ class TasksetRunEntity(EntityBase):
         return self
 
 
-class MemberPhase(StrEnum):
-    """Encode preparation and execution progress for an individual run member.
+class TasksetRunControllerEntity(EntityBase):
+    """The run controller's last finished cycle: one record for the whole platform, written once a cycle.
 
-    String values persist image preparation, Job registration, and settled task
-    outcomes so controllers can track each task without changing the run's plan.
+    A run's progress snapshot is rewritten only when a count changes, so it can't show whether the controller is
+    still watching the run. This record can: the controller finished a cycle at ``cycle_finished_at`` that
+    listed every open run's members and stored the snapshots that had changed, except for the runs it names in
+    ``behind``. A run whose snapshot write keeps failing can't be marked on the run, since that is the write
+    that fails, so it is named here. One write a cycle, whatever the number of runs.
     """
 
-    IMAGE_PREPARING = "image_preparing"  # Waiting for the task's agent layer; holds no slot.
-    IMAGE_READY = "image_ready"  # The image exists; the task Job is not registered yet.
-    REGISTERED = "registered"  # The task Job is registered with the Jobs Service (see task_job).
-    SUCCEEDED = "succeeded"  # The task Job finished and its outputs were collected.
-    FAILED = "failed"  # The task could not run or its Job failed; see error.
-    CANCELLED = "cancelled"  # The task was cancelled with its run.
-    EXPIRED = "expired"  # The run's execution deadline passed before this task settled.
+    __entity_type__: ClassVar[str] = "taskset_run_controller"
 
-
-SETTLED_MEMBER_PHASES = frozenset(
-    {
-        MemberPhase.SUCCEEDED,
-        MemberPhase.FAILED,
-        MemberPhase.CANCELLED,
-        MemberPhase.EXPIRED,
-    }
-)
+    cycle_started_at: datetime = Field(description="When the controller's last finished cycle began.")
+    cycle_finished_at: datetime = Field(
+        description="When that cycle finished, after its progress snapshots were written."
+    )
+    interval_seconds: float = Field(
+        gt=0, description="The controller's own time between cycle starts; the API's configuration may differ."
+    )
+    behind: dict[str, dict[str, datetime]] = Field(
+        default_factory=dict,
+        description=(
+            "Open runs whose stored progress snapshot the controller has not been able to bring up to date, by "
+            "workspace then run name, each with the start of the first cycle that left it behind, recorded "
+            "or not. The longest behind first, up to a fixed number; empty when none is behind. A run with no "
+            "stored snapshot is never here: it reads as unavailable, not stale."
+        ),
+    )
+    more_behind_since: datetime | None = Field(
+        default=None,
+        description=(
+            "Set when more runs are behind than ``behind`` names: since when the earliest of the unnamed ones "
+            "has been. None when every run that is behind is named."
+        ),
+    )
 
 
 class TasksetRunMemberEntity(EntityBase):

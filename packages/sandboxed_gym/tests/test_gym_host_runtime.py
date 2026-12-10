@@ -73,6 +73,33 @@ async def test_rollout_dispatch_preprocesses_metadata_for_newer_gym():
     assert examples == [{"agent_ref": {"name": "math_with_judge"}, runtime.SG_EXAMPLE_ID: 42}]
 
 
+@pytest.mark.asyncio
+async def test_rollout_dispatch_keeps_caller_rollout_indices_across_single_example_chunks():
+    dispatched = []
+
+    class RenumberingHelper(_FakeRolloutHelper):
+        # Like Gym: honours a supplied task index but numbers rollouts from 0 on every call.
+        def preprocess_examples(self, examples):
+            return [{**row, "_ng_rollout_index": 0} for row in examples]
+
+        def run_examples(self, examples, head_server_config=None):
+            dispatched.extend(row["_ng_rollout_index"] for row in examples)
+            return super().run_examples(examples, head_server_config)
+
+    helper = RenumberingHelper()
+    results = []
+    # One repeat per request, as the orchestrator sends them at concurrency <= 8.
+    for rollout in range(3):
+        results += await runtime._collect_rollout_results(
+            [{"_ng_task_index": 7, "_ng_rollout_index": rollout}], None, helper
+        )
+    unstamped = await runtime._collect_rollout_results([{"_ng_task_index": 7}], None, helper)
+
+    assert dispatched == [0, 1, 2, 0]
+    assert [(r["_ng_task_index"], r["_ng_rollout_index"]) for r in results] == [(7, 0), (7, 1), (7, 2)]
+    assert unstamped[0]["_ng_rollout_index"] == 0
+
+
 @pytest.fixture
 def ready_server():
     runtime._READY = True

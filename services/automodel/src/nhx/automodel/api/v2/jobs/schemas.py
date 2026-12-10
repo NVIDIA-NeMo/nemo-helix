@@ -7,7 +7,11 @@ from typing import Annotated, Any, Dict, Literal, Optional, Self, Union
 
 from nemo_helix_plugin.deployment import DeploymentParams
 from nemo_helix_plugin.integrations import IntegrationsSpec
-from nhx.automodel.entities.validators import require_fused_adam, validate_fileset_uri
+from nhx.automodel.entities.validators import (
+    require_bf16_for_param_remainders,
+    require_fused_adam,
+    validate_fileset_uri,
+)
 from nhx.automodel.entities.values import (
     CheckpointSelection,
     FinetuningType,
@@ -606,6 +610,8 @@ class _TrainingBase(BaseModel):
             return self.model_copy(update={"recipe": recipe})
         if TrainingType(getattr(self, "type", TrainingType.SFT)).is_distillation:
             raise ValueError("Knowledge distillation only supports the sft recipe.")
+        if self.unfreeze_modules and self.finetuning_type != FinetuningType.ALL_WEIGHTS:
+            raise ValueError(f"unfreeze_modules with LoRA is not supported for the {recipe} recipe.")
         updates: dict[str, object] = {"recipe": recipe}
         if "batch_size" not in self.model_fields_set:
             updates["batch_size"] = batch
@@ -620,6 +626,7 @@ class _TrainingBase(BaseModel):
     @model_validator(mode="after")
     def _fused_adam_options_need_fused_adam(self) -> Self:
         require_fused_adam(self.optimizer, self.fused_adam)
+        require_bf16_for_param_remainders(self.precision, self.fused_adam)
         return self
 
     @model_validator(mode="after")
@@ -640,6 +647,11 @@ class _TrainingBase(BaseModel):
             raise ValueError(
                 "freeze_modules and unfreeze_modules need training type partial_sft or partial_distillation, "
                 f"not {training_type.value}"
+            )
+        if self.unfreeze_modules and self.finetuning_type == FinetuningType.LORA:
+            raise ValueError(
+                "unfreeze_modules with LoRA needs a merged adapter (peft.merge): an unmerged adapter has nowhere "
+                "to keep the other trained weights"
             )
         return self
 

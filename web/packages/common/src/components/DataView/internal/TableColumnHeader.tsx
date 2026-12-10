@@ -83,7 +83,9 @@ function TableHeaderControlCell({
   dragProps,
   header,
 }: TableHeaderControlCellProps): JSX.Element {
-  if (disabled) return <>{children}</>;
+  if (disabled) {
+    return <>{children}</>;
+  }
 
   const canSort = header.column.getCanSort();
   const grip = dragProps?.listeners ? (
@@ -100,7 +102,9 @@ function TableHeaderControlCell({
   ) : null;
 
   // Neither interactive — plain label
-  if (!canSort && !grip) return <>{children}</>;
+  if (!canSort && !grip) {
+    return <>{children}</>;
+  }
 
   // Drag only — grip alongside plain label, no sort button
   if (!canSort) {

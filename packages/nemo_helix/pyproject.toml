@@ -65,7 +65,7 @@ auth-service = [
   "pyyaml>=6.0.0",
   "nhx-common",
   "nhx-entities",
-  "wasmtime>=20.0.0",
+  "wasmtime>=51.0.0",
 ]
 
 # Generated from [tool.bundle-package]; do not edit by hand.
@@ -428,6 +428,7 @@ nemo-evals-plugin = [
   "nhx-evals-sdk[harbor]",
   "nemo-helix-plugin",
   "nhx-sandbox",
+  "opentelemetry-api>=1.38.0",
   "opentelemetry-proto>=1.27.0",
   "pydantic>=2.12.0",
   "typer>=0.20.0",
@@ -596,6 +597,7 @@ nhx-customization-common = [
   "httpx>=0.27.0",
   "tenacity>=8.5.0",
   "pyarrow>=19.0.1",
+  "jinja2>=3.1",
 ]
 
 # Generated from [tool.bundle-package]; do not edit by hand.
@@ -772,7 +774,6 @@ compass-analysis = "nemo_compass_plugin.controller:CompassAnalysisController"
 deployments = "nemo_deployments_plugin.controller:DeploymentsController"
 evals-taskset-runs = "nemo_evals.taskset_runs.controller:EvaluatorRunController"
 builder-settle = "nemo_builder_plugin.controller:SettleController"
-builder-queue = "nemo_builder_plugin.controller:BuildQueueController"
 
 # Generated from [tool.bundle-package]; do not edit this table by hand.
 [project.entry-points."nemo.customization.contributors"]

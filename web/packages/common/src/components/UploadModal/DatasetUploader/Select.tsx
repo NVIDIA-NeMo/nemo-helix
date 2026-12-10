@@ -46,7 +46,9 @@ export const DatasetSelect: FC<Props> = ({ project, disabled, error }) => {
   const workspace = project.includes('/') ? project.split('/')[0] : project;
 
   const selectedDatasetOption = useMemo(() => {
-    if (dataset?.type === 'new') return NEW_DATASET_VALUE;
+    if (dataset?.type === 'new') {
+      return NEW_DATASET_VALUE;
+    }
     return dataset?.dataset ? getEntityReference(dataset.dataset) : '';
   }, [dataset]);
 
@@ -69,12 +71,16 @@ export const DatasetSelect: FC<Props> = ({ project, disabled, error }) => {
       dispatch({ type: 'SET_FETCHING', payload: false });
       return;
     }
-    if (!fileset) return;
+    if (!fileset) {
+      return;
+    }
     dispatch({ type: 'SET_FETCHING', payload: true });
     dispatch({ type: 'SET_DATASET', payload: { type: 'existing', dataset: fileset } });
     try {
       const filesResponse = await filesListFilesetFiles(fileset.workspace, fileset.name);
-      if (requestId !== latestRequestRef.current) return;
+      if (requestId !== latestRequestRef.current) {
+        return;
+      }
       const filesetFiles = filesResponse.data ?? [];
       const uploadFiles = filesetFiles.map(
         (file) => ({ id: getExistingFileId(file), type: 'existing', file }) as const
@@ -85,12 +91,16 @@ export const DatasetSelect: FC<Props> = ({ project, disabled, error }) => {
         const target = uploadFiles.find(
           (f) => !f.file.path.includes('/') && isFileTypeAllowed(f, acceptableFileTypes)
         );
-        if (target) dispatch({ type: 'TOGGLE_FILE_SELECTION', payload: target });
+        if (target) {
+          dispatch({ type: 'TOGGLE_FILE_SELECTION', payload: target });
+        }
       }
       dispatch({ type: 'SET_FETCHING', payload: false });
     } catch (error) {
       console.error('Error fetching dataset files', error);
-      if (requestId !== latestRequestRef.current) return;
+      if (requestId !== latestRequestRef.current) {
+        return;
+      }
       dispatch({ type: 'SET_FETCHING', payload: false });
       dispatch({ type: 'SET_ERRORS', payload: { file: 'Error fetching dataset files' } });
     }

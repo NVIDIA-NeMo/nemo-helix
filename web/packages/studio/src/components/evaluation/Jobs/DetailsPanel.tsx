@@ -49,7 +49,9 @@ export const DetailsPanel = ({ evaluationJob, error }: DetailsPanelProps) => {
   };
 
   const handleCancelJob = async () => {
-    if (!evaluationJob?.name) return;
+    if (!evaluationJob?.name) {
+      return;
+    }
 
     await cancelJob({ workspace, name: evaluationJob.name });
     toast.success('Job cancellation requested');

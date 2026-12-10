@@ -789,13 +789,12 @@ def install_job_sandbox_reaper(
         return
     _INSTALLED.add(job_id)
     options = dict(host_provider_options or {})
-    install_termination_cleanup(
-        lambda: job_reaper.reap_job_sandboxes(
-            job_id,
-            host_provider=host_provider,
-            host_provider_options=options,
-        )
-    )
+
+    def _reap() -> None:
+        job_reaper.refuse_creates(job_id)
+        job_reaper.reap_job_sandboxes(job_id, host_provider=host_provider, host_provider_options=options)
+
+    install_termination_cleanup(_reap)
 
 
 class SandboxedGymOrchestrator:

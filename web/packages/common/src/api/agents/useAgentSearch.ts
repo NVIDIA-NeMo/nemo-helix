@@ -13,7 +13,7 @@ import { useInfiniteQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 /** Small on purpose: the dropdown pulls the next page as the user scrolls. */
-export const AGENT_SEARCH_PAGE_SIZE = 25;
+const AGENT_SEARCH_PAGE_SIZE = 25;
 
 export type AgentSearchFilter = WithFilterOperators<AgentFilter & { name?: string }>;
 
@@ -93,7 +93,9 @@ export const useAgentSearch = ({
   }, [data?.pages, include]);
 
   const onLoadMore = useCallback(async () => {
-    if (!hasNextPage || isFetchingNextPage) return;
+    if (!hasNextPage || isFetchingNextPage) {
+      return;
+    }
     await fetchNextPage();
   }, [fetchNextPage, hasNextPage, isFetchingNextPage]);
 

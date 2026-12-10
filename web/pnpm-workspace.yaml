@@ -59,7 +59,6 @@ catalog:
   handlebars: ^4.7.9
   happy-dom: ^20.10.6
   hyparquet: ^1.8.1
-  p-limit: ^6.2.0
   msw: ^2.13.2
   postcss: ^8.5.18
   prettier: ^3.5.3

@@ -25,7 +25,9 @@ const checkAccess = (workspace: string): Promise<PersonalWorkspaceStatus> =>
   entitiesGetWorkspace(workspace).then(
     () => 'ready',
     (error) => {
-      if (isForbiddenError(error)) return 'forbidden';
+      if (isForbiddenError(error)) {
+        return 'forbidden';
+      }
       logger.error(`Failed to look up workspace ${workspace}`, error);
       return 'failed';
     }
@@ -60,7 +62,9 @@ async function ensurePersonalWorkspace(
     if (isAxiosError(error) && error.response?.status === 409) {
       return checkAccess(workspace);
     }
-    if (isForbiddenError(error)) return 'forbidden';
+    if (isForbiddenError(error)) {
+      return 'forbidden';
+    }
     logger.error(`Failed to create workspace ${workspace}`, error);
     return 'failed';
   }

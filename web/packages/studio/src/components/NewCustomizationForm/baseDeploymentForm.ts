@@ -90,7 +90,9 @@ export function outputDeploymentDefaults(workspace: string, outputName?: string)
  * output name, which is unique per job and therefore cannot.
  */
 export function baseDeploymentName(modelRef: string | undefined): string {
-  if (!modelRef) return '';
+  if (!modelRef) {
+    return '';
+  }
   const name = modelRef.includes('/') ? modelRef.slice(modelRef.indexOf('/') + 1) : modelRef;
   return name
     .toLowerCase()

@@ -39,7 +39,9 @@ describe('CUSTOMIZATION_TEMPLATES', () => {
       const registered = template.models.map((m) => `${WORKSPACE}/${m.name}`);
       expect(registered).toContain(fields.automodel.model);
       const teacher = fields.automodel.training.teacher_model;
-      if (teacher) expect(registered).toContain(teacher);
+      if (teacher) {
+        expect(registered).toContain(teacher);
+      }
     });
   });
 
@@ -66,10 +68,6 @@ describe('CUSTOMIZATION_TEMPLATES', () => {
       expect(automodel.parallelism?.num_gpus_per_node).toBe(8);
       expect(automodel.parallelism?.num_nodes).toBe(1);
       expect(automodel.parallelism?.tensor_parallel_size).toBe(1);
-    });
-
-    it('excludes out_proj from LoRA, where Nemotron mamba kernels bypass adapters', () => {
-      expect(automodel.training.lora?.exclude_modules).toEqual(['*.out_proj']);
     });
 
     it('mirrors the cookbook LoRA and optimizer settings', () => {

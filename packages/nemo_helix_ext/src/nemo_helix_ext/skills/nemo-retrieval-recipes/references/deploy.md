@@ -41,11 +41,13 @@ does not work — the validator rejects the retired ones regardless.
 
 On NIM 2.x, `NIM_ENGINE_MODEL_NAME` is the `/v1/models` id and must match the
 entity FQDN (`workspace/name`). `NIM_ENGINE_MODEL_PATH` is the weights dir.
-Pass a fileset-relative override through `additional_envs` (honored on Docker
-and Kubernetes); it must stay under `/model-store`. Automodel default export
-keeps ONNX at the fileset root, so Retriever NIM 2.2.0 needs
-`NIM_ENGINE_MODEL_PATH=alternates/hf` unless training used
-`training.retrieval.export.primary: hf`.
+The `embed.md` recipe sets `training.retrieval.export.primary: hf`, so the
+mounted fileset root (`/model-store`) already contains the Hugging Face
+weights. Use the executor config below unchanged. If training used the
+Automodel default (`primary: onnx`) instead, add
+`"additional_envs":{"NIM_ENGINE_MODEL_PATH":"alternates/hf"}` to the **tuned**
+executor config only. Docker and Kubernetes resolve this path relative to the
+mounted fileset.
 
 First image pull can take many minutes; `--wait --timeout 1800` is appropriate.
 
@@ -55,9 +57,15 @@ Image: `nvcr.io/nim/nvidia/nemotron-3-embed-1b:2.2.0`. Serving path is
 `/v1/embeddings`. Instruction prefixes go in the input text (`query: ` / `passage: `);
 do not also send `input_type`.
 
+**Switching export layouts?** `--exist-ok` returns the existing config or
+deployment unchanged. A deployment keeps the config version it was created
+with, so changing the config alone does not switch its weights path. To reuse
+these names, delete `embed-tuned`, wait for all its versions to reach `DELETED`,
+then delete it again to free the name. Delete `embed-tuned-cfg` before running the commands below.
+Leave the base deployment and config in place.
+
 ```bash
 EXECUTOR='{"gpu":1,"image_name":"nvcr.io/nim/nvidia/nemotron-3-embed-1b","image_tag":"2.2.0","override_config":{"nimLegacy":false}}'
-TUNED_EXECUTOR='{"gpu":1,"image_name":"nvcr.io/nim/nvidia/nemotron-3-embed-1b","image_tag":"2.2.0","override_config":{"nimLegacy":false},"additional_envs":{"NIM_ENGINE_MODEL_PATH":"alternates/hf"}}'
 
 nemo inference deployment-configs create embed-base-cfg \
   --workspace default --engine nim --model-spec '{}' \
@@ -67,7 +75,7 @@ nemo inference deployment-configs create embed-base-cfg \
 nemo inference deployment-configs create embed-tuned-cfg \
   --workspace default --engine nim \
   --model-spec '{"model_namespace":"default","model_name":"nemotron-3-embed-1b-tuned"}' \
-  --executor-config "$TUNED_EXECUTOR" \
+  --executor-config "$EXECUTOR" \
   --model-entity-id default/nemotron-3-embed-1b-tuned --exist-ok
 
 nemo inference deployments create embed-base \

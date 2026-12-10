@@ -37,9 +37,12 @@ export const TaskDetailRoute: FC = () => {
 
   const { data: task, isPending, error } = useEvalsGetTask(workspace, taskName);
 
-  if (!isTaskDetailTab(tab))
+  if (!isTaskDetailTab(tab)) {
     return <Navigate to={getTaskDetailRoute(workspace, taskName)} replace />;
-  if (isPending) return <Loading description="Loading task..." />;
+  }
+  if (isPending) {
+    return <Loading description="Loading task..." />;
+  }
   if (error || !task) {
     return (
       <AccessibleTitle title={`Task ${taskName}`}>

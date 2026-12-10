@@ -9,8 +9,9 @@ import { getGetSpanQueryKey } from '@nemo/sdk/generated/platform/spans';
 import { mockApiUrl } from '@studio/mocks/mockApiUrl';
 import { server } from '@studio/mocks/node';
 import { TestCaseTabs } from '@studio/routes/EvaluationSessionDetailRoute/TestCaseTabs';
-import { render, screen } from '@studio/tests/util/render';
+import { render, screen, waitFor } from '@studio/tests/util/render';
 import { buildSpanTree, type SessionTrajectory } from '@studio/util/intakeTelemetry';
+import { QueryCache } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { useState } from 'react';
@@ -48,19 +49,249 @@ const mockReply = (output: string | undefined) =>
   );
 
 describe('TestCaseTabs', () => {
-  it('keeps replies with reused span IDs scoped to their session while navigating', async () => {
+  it.each([null, '', ' \n '])(
+    'finds the root reply after a completed invocation returns %j',
+    async (output) => {
+      const root = span({
+        span_id: 'root',
+        kind: SpanKind.AGENT,
+        ended_at: '2026-10-16T00:01:00Z',
+      });
+      const invocation = span({
+        span_id: 'invocation',
+        kind: SpanKind.AGENT,
+        parent_span_id: 'root',
+        ended_at: '2026-10-16T00:01:00Z',
+      });
+      server.use(
+        http.get(mockApiUrl(getGetSpanQueryKey, ':workspace', ':spanId'), ({ params }) =>
+          HttpResponse.json(
+            params['spanId'] === 'invocation'
+              ? { ...invocation, output }
+              : { ...root, output: 'The final answer.' }
+          )
+        )
+      );
+
+      render(
+        <TestCaseTabs
+          workspace="default"
+          trajectories={trajectoryOf([root, invocation])}
+          traceView={null}
+        />
+      );
+
+      expect(await screen.findByText('The final answer.')).toBeInTheDocument();
+      expect(screen.queryByText('No reply was recorded for this test.')).not.toBeInTheDocument();
+    }
+  );
+
+  it('keeps loading visible while an ancestor reply is pending', async () => {
+    const root = span({ span_id: 'root', kind: SpanKind.AGENT, ended_at: '2026-10-16T00:01:00Z' });
+    const child = span({
+      span_id: 'child',
+      kind: SpanKind.AGENT,
+      parent_span_id: 'root',
+      ended_at: root.ended_at,
+    });
+    let rootRequested = false;
+    let finishRoot: (() => void) | undefined;
+    const rootReady = new Promise<void>((resolve) => {
+      finishRoot = resolve;
+    });
+    server.use(
+      http.get(mockApiUrl(getGetSpanQueryKey, ':workspace', ':spanId'), async ({ params }) => {
+        if (params['spanId'] === 'child') {
+          return HttpResponse.json(child);
+        }
+        rootRequested = true;
+        await rootReady;
+        return HttpResponse.json({ ...root, output: 'Ancestor answer.' });
+      })
+    );
+    render(
+      <TestCaseTabs
+        workspace="default"
+        trajectories={trajectoryOf([root, child])}
+        traceView={null}
+      />
+    );
+    try {
+      await waitFor(() => expect(rootRequested).toBe(true));
+      expect(screen.getByLabelText('Rendering payload')).toBeInTheDocument();
+      expect(screen.queryByText('No reply was recorded for this test.')).not.toBeInTheDocument();
+    } finally {
+      finishRoot?.();
+    }
+    expect(await screen.findByText('Ancestor answer.')).toBeInTheDocument();
+  });
+
+  it('prefers a populated inner reply over its wrapper', async () => {
+    const root = span({ span_id: 'root', kind: SpanKind.AGENT, ended_at: '2026-10-16T00:01:00Z' });
+    const invocation = span({
+      span_id: 'invocation',
+      kind: SpanKind.AGENT,
+      parent_span_id: 'root',
+      ended_at: root.ended_at,
+    });
+    server.use(
+      http.get(mockApiUrl(getGetSpanQueryKey, ':workspace', ':spanId'), ({ params }) =>
+        HttpResponse.json(
+          params['spanId'] === 'invocation'
+            ? { ...invocation, output: 'The inner answer.' }
+            : { ...root, output: 'Handing off.' }
+        )
+      )
+    );
+
+    render(
+      <TestCaseTabs
+        workspace="default"
+        trajectories={trajectoryOf([root, invocation])}
+        traceView={null}
+      />
+    );
+
+    expect(await screen.findByText('The inner answer.')).toBeInTheDocument();
+    expect(screen.queryByText('Handing off.')).not.toBeInTheDocument();
+  });
+
+  it('walks empty agent ancestors past model spans to the nearest reply', async () => {
+    const root = span({ span_id: 'root', kind: SpanKind.CHAIN });
+    const parent = span({
+      span_id: 'parent',
+      kind: SpanKind.AGENT,
+      parent_span_id: 'root',
+      ended_at: '2026-10-16T00:01:00Z',
+    });
+    const model = span({ span_id: 'model', kind: SpanKind.LLM, parent_span_id: 'parent' });
+    const child = span({
+      span_id: 'child',
+      kind: SpanKind.AGENT,
+      parent_span_id: 'model',
+      ended_at: parent.ended_at,
+    });
+    const leaf = span({
+      span_id: 'leaf',
+      kind: SpanKind.AGENT,
+      parent_span_id: 'child',
+      ended_at: parent.ended_at,
+    });
+    const summaries = [root, parent, model, child, leaf];
+    server.use(
+      http.get(mockApiUrl(getGetSpanQueryKey, ':workspace', ':spanId'), ({ params }) =>
+        HttpResponse.json({
+          ...summaries.find((summary) => summary.span_id === params['spanId']),
+          output:
+            params['spanId'] === 'parent'
+              ? 'Nearest ancestor answer.'
+              : params['spanId'] === 'model'
+                ? 'Raw model output.'
+                : undefined,
+        })
+      )
+    );
+
+    render(
+      <TestCaseTabs workspace="default" trajectories={trajectoryOf(summaries)} traceView={null} />
+    );
+
+    expect(await screen.findByText('Nearest ancestor answer.')).toBeInTheDocument();
+    expect(screen.queryByText('Raw model output.')).not.toBeInTheDocument();
+  });
+
+  it('shows the empty state when every reply candidate is empty', async () => {
+    mockReply(undefined);
+    render(
+      <TestCaseTabs
+        workspace="default"
+        trajectories={trajectoryOf([
+          span({ span_id: 'root', kind: SpanKind.AGENT, ended_at: '2026-10-16T00:01:00Z' }),
+          span({
+            span_id: 'child',
+            kind: SpanKind.AGENT,
+            parent_span_id: 'root',
+            ended_at: '2026-10-16T00:01:00Z',
+          }),
+        ])}
+        traceView={null}
+      />
+    );
+    expect(await screen.findByText('No reply was recorded for this test.')).toBeInTheDocument();
+  });
+
+  it.each(['request failure', 'wrong session', 'wrong trace', 'wrong span'])(
+    'does not hide %s with a parent reply',
+    async (failure) => {
+      const root = span({
+        span_id: 'root',
+        kind: SpanKind.AGENT,
+        ended_at: '2026-10-16T00:01:00Z',
+      });
+      const child = span({
+        span_id: 'child',
+        kind: SpanKind.AGENT,
+        parent_span_id: 'root',
+        ended_at: root.ended_at,
+      });
+      server.use(
+        http.get(mockApiUrl(getGetSpanQueryKey, ':workspace', ':spanId'), ({ params }) => {
+          if (params['spanId'] === 'root') {
+            return HttpResponse.json({ ...root, output: 'Parent answer.' });
+          }
+          return failure === 'request failure'
+            ? HttpResponse.json({ detail: 'Span store unavailable' }, { status: 500 })
+            : HttpResponse.json({
+                ...child,
+                session_id: failure === 'wrong session' ? 'another-session' : child.session_id,
+                trace_id: failure === 'wrong trace' ? 'another-trace' : child.trace_id,
+                span_id: failure === 'wrong span' ? 'another-span' : child.span_id,
+              });
+        })
+      );
+
+      render(
+        <TestCaseTabs
+          workspace="default"
+          trajectories={trajectoryOf([root, child])}
+          traceView={null}
+        />
+      );
+
+      expect(await screen.findByText(/The reply couldn't be loaded/)).toBeInTheDocument();
+      expect(screen.queryByText('Parent answer.')).not.toBeInTheDocument();
+      expect(screen.queryByText('No reply was recorded for this test.')).not.toBeInTheDocument();
+    }
+  );
+
+  it('uses the root reply when the inner invocation has no end timestamp', async () => {
+    const root = span({ span_id: 'root', kind: SpanKind.AGENT, ended_at: '2026-10-16T00:01:00Z' });
+    const child = span({ span_id: 'child', kind: SpanKind.AGENT, parent_span_id: 'root' });
+    mockReply('Root answer.');
+    render(
+      <TestCaseTabs
+        workspace="default"
+        trajectories={trajectoryOf([root, child])}
+        traceView={null}
+      />
+    );
+    expect(await screen.findByText('Root answer.')).toBeInTheDocument();
+  });
+
+  it('keeps fallback replies with reused span IDs scoped to their session while navigating', async () => {
     const requests: string[] = [];
     server.use(
-      http.get(mockApiUrl(getGetSpanQueryKey, ':workspace', ':spanId'), ({ request }) => {
+      http.get(mockApiUrl(getGetSpanQueryKey, ':workspace', ':spanId'), ({ request, params }) => {
         const sessionId = new URL(request.url).searchParams.get('session_id');
         requests.push(sessionId ?? 'unscoped');
         return sessionId
           ? HttpResponse.json(
               span({
-                span_id: 'shared-agent-span',
+                span_id: String(params['spanId']),
                 kind: SpanKind.AGENT,
                 session_id: sessionId,
-                output: `Reply from ${sessionId}`,
+                output:
+                  params['spanId'] === 'shared-agent-span' ? `Reply from ${sessionId}` : undefined,
               })
             )
           : new HttpResponse(null, { status: 409 });
@@ -80,7 +311,19 @@ describe('TestCaseTabs', () => {
           <TestCaseTabs
             workspace={DEFAULT_WORKSPACE}
             trajectories={trajectoryOf([
-              span({ span_id: 'shared-agent-span', kind: SpanKind.AGENT, session_id: sessionId }),
+              span({
+                span_id: 'shared-agent-span',
+                kind: SpanKind.AGENT,
+                session_id: sessionId,
+                ended_at: '2026-10-16T00:01:00Z',
+              }),
+              span({
+                span_id: 'shared-invocation-span',
+                kind: SpanKind.AGENT,
+                parent_span_id: 'shared-agent-span',
+                session_id: sessionId,
+                ended_at: '2026-10-16T00:01:00Z',
+              }),
             ])}
             traceView={null}
           />
@@ -158,6 +401,37 @@ describe('TestCaseTabs', () => {
     expect(
       await screen.findByText('No tool calls were recorded for this test.')
     ).toBeInTheDocument();
+  });
+
+  it('keeps the recorded reply visible after a background refresh fails', async () => {
+    const onError = vi.fn();
+    const queryCache = new QueryCache({ onError });
+    const user = userEvent.setup();
+    mockReply('Recorded answer.');
+    render(
+      <TestCaseTabs
+        workspace="default"
+        trajectories={trajectoryOf([span({ span_id: 'agent', kind: SpanKind.AGENT })])}
+        traceView={null}
+      />,
+      {
+        queryClientConfig: {
+          queryCache,
+          defaultOptions: { queries: { retry: false, staleTime: 0 } },
+        },
+      }
+    );
+    expect(await screen.findByText('Recorded answer.')).toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: 'Trace' }));
+    server.use(
+      http.get(mockApiUrl(getGetSpanQueryKey, ':workspace', ':spanId'), () =>
+        HttpResponse.json({ detail: 'Span store unavailable' }, { status: 500 })
+      )
+    );
+    await user.click(screen.getByRole('tab', { name: 'Agent reply' }));
+    await waitFor(() => expect(onError).toHaveBeenCalled());
+    expect(screen.getByText('Recorded answer.')).toBeInTheDocument();
+    expect(screen.queryByText(/The reply couldn't be loaded/)).not.toBeInTheDocument();
   });
 
   it('reports a failed reply fetch instead of a missing reply', async () => {

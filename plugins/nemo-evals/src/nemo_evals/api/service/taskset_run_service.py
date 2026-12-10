@@ -62,10 +62,9 @@ from nemo_evals.jobs.harbor_task_spec import PreparedHarborEnvironment
 from nemo_evals.revisions import RevisionNotFoundError, get_revision
 from nemo_evals.source_authorization import remember_allowed
 from nemo_evals.task_identity import UnsupportedTaskKindError
-from nemo_evals.taskset_runs.entities import MemberPhase, TasksetRunEntity
+from nemo_evals.taskset_runs.entities import MemberPhase
 from nemo_evals.taskset_runs.identifiers import derive_run_id
 from nemo_evals.taskset_runs.plan_storage import delete_fileset_ref
-from nemo_evals.taskset_runs.progress import build_progress
 from nemo_evals.taskset_runs.run_evaluation import (
     EvaluationDatasetMismatchError,
     ForeignEvaluationError,
@@ -98,13 +97,6 @@ logger = logging.getLogger(__name__)
 
 MAX_CONCURRENT_IMAGE_PREPARATIONS = 10
 """Image checks or preparations one submit runs at once (each reads a task archive or an image build)."""
-
-MAX_CONCURRENT_PROGRESS_READS = 10
-"""How many runs the run list counts progress for at the same time.
-
-Counting a run's progress reads all of its tasks from the Entity Store, so this limits how many of those reads
-one list request makes at once.
-"""
 
 
 @dataclass(frozen=True)
@@ -280,21 +272,19 @@ class TasksetRunService:
         self._auth_context = auth_context
 
     async def get(self, workspace: str, run_id: str) -> TasksetRunStatus | None:
-        """Read one stored run with its progress counted from its members, without loading plans or reading Jobs.
+        """Read one stored run with the progress snapshot the controller stored on it: one record read, and no
+        member, plan or Jobs reads.
 
         Args:
             workspace: Workspace that scopes the record lookup.
             run_id: Public run name in that workspace.
 
         Returns:
-            Stored public status with ``progress`` (None while the run has no members), or None only
+            Stored public status with ``progress`` (None while the run has no snapshot), or None only
             when the record is absent. Storage and projection failures propagate for the route to report as errors.
         """
         run = await self._store.find(workspace, run_id)
-        if run is None:
-            return None
-        members = await self._store.list_all_members(run)
-        return to_status(run).model_copy(update={"progress": build_progress(members) if members else None})
+        return to_status(run, progress=True) if run is not None else None
 
     async def list_runs(
         self,
@@ -316,7 +306,8 @@ class TasksetRunService:
             mine: Restrict to the effective caller's runs when True.
             page: One-based page number.
             page_size: Maximum records on the requested page.
-            progress: Include each run's progress, counted from its tasks the same way as getting a single run.
+            progress: Include each run's stored progress snapshot, as getting a single run does. The page is
+                still one run-list read: no members are read.
 
         Returns:
             Newest-first status page preserving the store's pagination and sort.
@@ -330,19 +321,8 @@ class TasksetRunService:
             page_size=page_size,
         )
 
-        statuses = [to_status(run) for run in result.data]
-        if progress:
-            reads = asyncio.Semaphore(MAX_CONCURRENT_PROGRESS_READS)
-
-            async def with_progress(run: TasksetRunEntity, status: TasksetRunStatus) -> TasksetRunStatus:
-                async with reads:
-                    members = await self._store.list_all_members(run)
-                return status.model_copy(update={"progress": build_progress(members) if members else None})
-
-            statuses = await _all(with_progress(run, status) for run, status in zip(result.data, statuses, strict=True))
-
         return Page(
-            data=statuses,
+            data=[to_status(run, progress=progress) for run in result.data],
             pagination=result.pagination,
             sort=result.sort,
             filter=result.filter,

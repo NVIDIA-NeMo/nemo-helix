@@ -536,9 +536,11 @@ jobs:
                 container_version: process.env.SOURCE_SHA,
                 source_run_url: process.env.SOURCE_RUN_URL,
                 wheel_ids: JSON.parse(process.env.WHEEL_IDS),
-                // Differs from `version` for a pre-release: tagged `1.0.0-rc0`, shipped
-                // as `1.0.0rc0`, and Artifactory holds the latter.
-                wheel_version: process.env.WHEEL_VERSION,
+                // Registration defaults wheel_version to version. Only prereleases
+                // need a distinct wheel version; keep the payload within GitHub's 10 keys.
+                ...(/^\d+\.\d+\.\d+$/.test(process.env.RELEASE_VERSION)
+                  ? { verify_container_package_version: true }
+                  : { wheel_version: process.env.WHEEL_VERSION }),
                 container_ids: JSON.parse(process.env.CONTAINER_IDS),
                 helm_id: process.env.INCLUDE_HELM === "true"
                   ? process.env.RELEASE_HELM_ID

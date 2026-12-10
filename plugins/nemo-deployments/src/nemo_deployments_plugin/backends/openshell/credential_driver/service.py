@@ -6,10 +6,11 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections.abc import Callable
 from datetime import datetime, timezone
-from typing import Any, NotRequired, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 
 import grpc
 from google.protobuf.message import Message
@@ -22,6 +23,7 @@ from nemo_helix_plugin.iam.types import AuthzRequest
 from nemo_helix_plugin.jobs.client import AsyncJobsClient
 from nemo_helix_plugin.openshell.types import GatewayWorkload
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
+from openshell._proto import credential_driver_pb2 as driver_pb
 from openshell._proto import credential_driver_pb2_grpc as driver_grpc  # ty: ignore[unresolved-import]
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
@@ -33,6 +35,27 @@ from .tickets import RegistrationDenied
 
 DRIVER_NAME = "nemo"
 CAPABILITY = "openshell.credentials.contract"
+
+logger = logging.getLogger(__name__)
+
+OwnerKind = Literal["provider", "sandbox-ssh", "sandbox-instance", "workspace-secret"]
+
+# OpenShell's SecretOwner::legacy_scope sends non-provider owners as
+# provider="<kind>-<id>", provider_id="<id>" and one fixed credential key.
+OWNER_KIND_CREDENTIAL_KEYS: dict[OwnerKind, str] = {
+    "sandbox-ssh": "SSH_HOST_PRIVATE_KEY",
+    "sandbox-instance": "SHARED_INSTANCE_LAUNCH_MATERIAL",
+    "workspace-secret": "value",
+}
+
+UNSUPPORTED_WORKSPACE_SECRET = (
+    "OpenShell workspace secrets are not supported by the NeMo credential driver; "
+    "use Helix-managed renewal (renewal_mode: helix) instead of OpenShell-native refresh."
+)
+
+
+class UnsupportedOwnerKind(Exception):
+    """An OpenShell owner kind whose values this driver deliberately does not store or resolve."""
 
 
 class Handle(BaseModel):
@@ -69,17 +92,43 @@ class ResolvedCredential(TypedDict):
     expiration_time: NotRequired[str]
 
 
-def internal_owner(owner: ProviderOwner) -> bool:
-    """Recognize the internal owners sent by OpenShell 0.1.6."""
-    for prefix, key in (
-        ("sandbox-ssh-", "SSH_HOST_PRIVATE_KEY"),
-        ("sandbox-instance-", "SHARED_INSTANCE_LAUNCH_MATERIAL"),
-    ):
-        if owner.provider.startswith(prefix):
-            if owner.provider != f"{prefix}{owner.provider_id}" or owner.credential_key != key:
-                raise RegistrationDenied("Invalid internal credential owner.")
-            return True
-    return False
+def claimed_owner_kind(provider: str) -> OwnerKind:
+    """Name the owner kind a provider field claims, without validating its shape."""
+    return next((kind for kind in OWNER_KIND_CREDENTIAL_KEYS if provider.startswith(f"{kind}-")), "provider")
+
+
+def owner_kind(owner: ProviderOwner) -> OwnerKind:
+    """Classify an owner sent by OpenShell 0.1.6 through 0.1.10 and validate internal owner shapes."""
+    kind = claimed_owner_kind(owner.provider)
+    if kind == "provider":
+        return kind
+    if owner.provider != f"{kind}-{owner.provider_id}" or owner.credential_key != OWNER_KIND_CREDENTIAL_KEYS[kind]:
+        raise RegistrationDenied("Invalid internal credential owner.")
+    if kind == "workspace-secret":
+        raise UnsupportedOwnerKind(UNSUPPORTED_WORKSPACE_SECRET)
+    return kind
+
+
+def request_owner_kinds(raw: dict[str, Any]) -> str:
+    """Summarize the owner kinds a raw request claims, for logs that must not carry values."""
+    items = raw.get("credentials", [raw])
+    kinds = {
+        claimed_owner_kind(item["provider"])
+        for item in items
+        if isinstance(item, dict) and isinstance(item.get("provider"), str)
+    }
+    return ",".join(sorted(kinds)) or "none"
+
+
+def validation_reason(exc: ValidationError) -> str:
+    """Name the failing fields and error types; pydantic messages can echo secret input."""
+    fields = sorted(
+        {
+            f"{'.'.join(str(part) for part in error['loc']) or 'request'} ({error['type']})"
+            for error in exc.errors(include_url=False, include_context=False, include_input=False)
+        }
+    )
+    return f"Invalid credential request: {', '.join(fields)}."
 
 
 class CredentialDriver(driver_grpc.CredentialDriverServicer):
@@ -173,22 +222,46 @@ class CredentialDriver(driver_grpc.CredentialDriverServicer):
             ):
                 raise RegistrationDenied("Deployment is no longer active.")
 
-    async def dispatch(self, method: str, request: Message, context: grpc.aio.ServicerContext) -> Message:
+    async def dispatch[Response: Message](
+        self, method: str, request: Message, context: grpc.aio.ServicerContext, response_type: type[Response]
+    ) -> Response:
+        # Logs and gRPC details carry only constant reasons, field names, HTTP
+        # status codes and exception class names: never request values,
+        # tickets, token-bearing HTTP errors, database paths, or exception reprs.
+        raw: dict[str, Any] = {}
         try:
-            return await self._dispatch(method, wire.data(request))
-        except (RegistrationDenied, ValidationError):
-            await context.abort(grpc.StatusCode.PERMISSION_DENIED, "Credential binding request denied.")
+            raw = wire.data(request)
+            response = await self._dispatch(method, raw)
+            if not isinstance(response, response_type):
+                raise TypeError(f"{method} built {type(response).__name__}")
+            return response
+        except UnsupportedOwnerKind as exc:
+            code, reason, details = grpc.StatusCode.FAILED_PRECONDITION, str(exc), str(exc)
+        except RegistrationDenied as exc:
+            code, reason = grpc.StatusCode.PERMISSION_DENIED, str(exc)
+            details = f"Credential binding request denied: {reason}"
+        except ValidationError as exc:
+            code, reason = grpc.StatusCode.PERMISSION_DENIED, validation_reason(exc)
+            details = f"Credential binding request denied: {reason}"
         except NemoHTTPError as exc:
             code = (
                 grpc.StatusCode.PERMISSION_DENIED if exc.status_code in (401, 403, 404) else grpc.StatusCode.UNAVAILABLE
             )
-            await context.abort(code, "NeMo secret access failed.")
-        except (NemoTransportError, SQLAlchemyError, OSError, TimeoutError):
-            await context.abort(grpc.StatusCode.UNAVAILABLE, "Credential backend unavailable.")
-        except Exception:
-            # Do not let gRPC expose request values, token-bearing HTTP errors,
-            # database paths, or exception reprs to the gateway.
-            await context.abort(grpc.StatusCode.INTERNAL, "Credential driver failed.")
+            reason = details = f"NeMo secret access failed with HTTP {exc.status_code}."
+        except (NemoTransportError, SQLAlchemyError, OSError, TimeoutError) as exc:
+            code, details = grpc.StatusCode.UNAVAILABLE, "Credential backend unavailable."
+            reason = f"{details} ({type(exc).__name__})"
+        except Exception as exc:
+            code, details = grpc.StatusCode.INTERNAL, "Credential driver failed."
+            reason = f"{details} ({type(exc).__name__})"
+        logger.warning(
+            "Credential driver %s failed with %s for owner kind %s: %s",
+            method,
+            code.name,
+            request_owner_kinds(raw),
+            reason,
+        )
+        await context.abort(code, details)
         raise RuntimeError("gRPC abort did not terminate the request")
 
     async def _dispatch(self, method: str, raw: dict[str, Any]) -> Message:
@@ -219,7 +292,7 @@ class CredentialDriver(driver_grpc.CredentialDriverServicer):
             request = StoreRequest.model_validate(raw)
             owner = ProviderOwner.model_validate(request.model_dump(include=ProviderOwner.model_fields.keys()))
             existing_handle = request.existing_handle.identifier() if request.existing_handle else ""
-            if internal_owner(owner):
+            if owner_kind(owner) != "provider":
                 async with asyncio.timeout(15):
                     handle = await self._owned_credentials().store(
                         owner, request.value, object_id=request.object_id, existing_handle=existing_handle
@@ -253,6 +326,7 @@ class CredentialDriver(driver_grpc.CredentialDriverServicer):
             bindings: list[Binding | None] = []
             for item in requests:
                 owner = ProviderOwner.model_validate(item.model_dump(include=ProviderOwner.model_fields.keys()))
+                owner_kind(owner)  # Rejects malformed or unsupported owners before any lookup.
                 handle = item.handle.identifier()
                 if handle.startswith(OWNED_HANDLE_PREFIX):
                     await asyncio.to_thread(self._owned_credentials().validate, owner, handle)
@@ -306,20 +380,33 @@ class CredentialDriver(driver_grpc.CredentialDriverServicer):
             return wire.message("ResolveCredentialsResponse", {"credentials": results})
         raise RegistrationDenied("Unsupported credential operation.")
 
-    async def GetCapabilities(self, request: Message, context: grpc.aio.ServicerContext) -> Message:
-        return await self.dispatch("GetCapabilities", request, context)
+    async def GetCapabilities(
+        self, request: driver_pb.GetCredentialDriverCapabilitiesRequest, context: grpc.aio.ServicerContext
+    ) -> driver_pb.GetCredentialDriverCapabilitiesResponse:
+        return await self.dispatch(
+            "GetCapabilities", request, context, driver_pb.GetCredentialDriverCapabilitiesResponse
+        )
 
-    async def StoreCredential(self, request: Message, context: grpc.aio.ServicerContext) -> Message:
-        return await self.dispatch("StoreCredential", request, context)
+    async def StoreCredential(
+        self, request: driver_pb.StoreCredentialRequest, context: grpc.aio.ServicerContext
+    ) -> driver_pb.StoreCredentialResponse:
+        return await self.dispatch("StoreCredential", request, context, driver_pb.StoreCredentialResponse)
 
-    async def ResolveCredentials(self, request: Message, context: grpc.aio.ServicerContext) -> Message:
-        return await self.dispatch("ResolveCredentials", request, context)
+    async def ResolveCredentials(
+        self, request: driver_pb.ResolveCredentialsRequest, context: grpc.aio.ServicerContext
+    ) -> driver_pb.ResolveCredentialsResponse:
+        return await self.dispatch("ResolveCredentials", request, context, driver_pb.ResolveCredentialsResponse)
 
-    async def DeleteCredential(self, request: Message, context: grpc.aio.ServicerContext) -> Message:
-        return await self.dispatch("DeleteCredential", request, context)
+    async def DeleteCredential(
+        self, request: driver_pb.DeleteCredentialRequest, context: grpc.aio.ServicerContext
+    ) -> driver_pb.DeleteCredentialResponse:
+        return await self.dispatch("DeleteCredential", request, context, driver_pb.DeleteCredentialResponse)
 
-    async def ListCredentials(self, request: Message, context: grpc.aio.ServicerContext) -> None:
+    async def ListCredentials(
+        self, request: driver_pb.ListCredentialsRequest, context: grpc.aio.ServicerContext
+    ) -> driver_pb.ListCredentialsResponse:
         await context.abort(grpc.StatusCode.UNIMPLEMENTED, "Credential enumeration is not supported.")
+        raise RuntimeError("gRPC abort did not terminate the request")
 
     def add_to_server(self, server: grpc.aio.Server) -> None:
         driver_grpc.add_CredentialDriverServicer_to_server(self, server)

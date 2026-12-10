@@ -32,9 +32,20 @@ ExecutorKey = tuple[str, str]
 OVERRIDE_PAGE_SIZE = 1000
 
 
-def principal_of(step: HelixJobStepWithContext) -> str | None:
-    """The submitting user's identity, or ``None`` when the step carries no auth context."""
-    return step.auth_context.principal_id if step.auth_context is not None else None
+def quota_key(step: HelixJobStepWithContext) -> str | None:
+    """The per-user quota, round-robin and metric key: the user a service acts for when the Job carries a grant.
+
+    A Job with ``service_attributes`` was created by a platform service for a user, so it counts against
+    that user, not the service's shared identity; its child Jobs (submitted under the worker's identity)
+    then never share its bucket. Every other step keeps ``principal_id``. Computed from the Job's current
+    auth context on every pass: a PATCH, which drops the grant, moves the Job to its author's bucket.
+    """
+    context = step.auth_context
+    if context is None:
+        return None
+    if context.service_attributes:
+        return context.principal_on_behalf_of or context.principal_id
+    return context.principal_id
 
 
 def round_robin_by_user(steps: Iterable[HelixJobStepWithContext]) -> list[HelixJobStepWithContext]:
@@ -45,7 +56,7 @@ def round_robin_by_user(steps: Iterable[HelixJobStepWithContext]) -> list[HelixJ
     """
     buckets: dict[str | None, deque[HelixJobStepWithContext]] = {}
     for step in steps:
-        buckets.setdefault(principal_of(step), deque()).append(step)
+        buckets.setdefault(quota_key(step), deque()).append(step)
 
     ordered: list[HelixJobStepWithContext] = []
     while buckets:
@@ -156,7 +167,7 @@ class ConcurrencyAdmission:
                 if step.step_spec is not None:
                     by_executor[extract_provider_profile(step)] += 1
                 by_workspace[step.workspace] += 1
-                principal = principal_of(step)
+                principal = quota_key(step)
                 if principal is not None:
                     by_user[principal] += 1
         except NemoClientError:
@@ -175,7 +186,7 @@ class ConcurrencyAdmission:
             return AdmissionDecision.defer("Waiting for capacity: could not determine per-user limits")
 
         executor = extract_provider_profile(step)
-        principal = principal_of(step)
+        principal = quota_key(step)
 
         # A step must clear every limit; the first saturated one (executor, workspace, user) is reported.
         executor_limit = self.executor_limit(executor)

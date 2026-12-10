@@ -21,6 +21,7 @@ from nemo_helix_plugin.client.errors import NemoClientError
 from nemo_helix_plugin.client.errors import NotFoundError as ClientNotFoundError
 from nemo_helix_plugin.jobs import execution_profiles as _execution_profiles
 from nemo_helix_plugin.jobs.client import JobsClient
+from nemo_helix_plugin.jobs.constants import NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
 from nemo_helix_plugin.jobs.types import HelixJobStepResponse, HelixJobStepWithContext
 from nemo_helix_plugin.refs import parse_entity_ref
@@ -70,6 +71,8 @@ from nhx.core.jobs.entities import get_step_spec_name, is_final_platform_step
 from pydantic import BaseModel, model_validator
 
 logger = logging.getLogger(__name__)
+# Steps in these states must not have a running workload.
+STOPPED_STEP_STATUSES = frozenset((*HelixJobStatus.terminals(), HelixJobStatus.PAUSED))
 CANCELLED_WORKLOAD_BATCH_SIZE = 5
 CANCELLED_WORKLOAD_BUDGET_SECONDS = 2
 
@@ -102,6 +105,10 @@ RESERVED_MANAGED_JOB_AUTH_ENVIRONMENT_VARIABLE_NAMES: frozenset[str] = frozenset
         NEMO_JOB_SECRETS_ENVVAR,
     }
 )
+
+RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_NAMES = RESERVED_MANAGED_JOB_AUTH_ENVIRONMENT_VARIABLE_NAMES | {
+    NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
+}
 
 RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_PREFIXES: tuple[str, ...] = (
     "NEMO_WORKLOAD_",
@@ -143,7 +150,7 @@ RESERVED_JOB_ENVIRONMENT_VARIABLE_NAMES: frozenset[str] = (
             "NHX_SECRETS_URL",
         }
     )
-    | RESERVED_MANAGED_JOB_AUTH_ENVIRONMENT_VARIABLE_NAMES
+    | RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_NAMES
 )
 
 
@@ -153,7 +160,7 @@ def find_reserved_managed_job_environment_variable_names(env_names: Iterable[str
         {
             name
             for name in env_names
-            if name in RESERVED_MANAGED_JOB_AUTH_ENVIRONMENT_VARIABLE_NAMES
+            if name in RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_NAMES
             or name.startswith(RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_PREFIXES)
         }
     )
@@ -217,9 +224,18 @@ class OtlpLogsEndpointConfig:
 
 
 class JobUpdate(BaseModel):
+    """A backend status update.
+
+    ``status_details["links"]`` may contain a list of ``{"label": str, "url": str}``
+    entries for the Job details page. Omitting the key keeps the saved links for
+    the step. A supplied list replaces them; an empty list clears them.
+    """
+
     status: HelixJobStatus
     status_details: dict | None = None
     error_details: dict | None = None
+    # Internal placement identity, not written to step status.
+    placement_task_id: str | None = None
 
 
 class JobExecutionProfileConfig(_execution_profiles.JobExecutionProfileConfig):
@@ -411,6 +427,9 @@ class JobBackend(Generic[ExecutionProviderConfigT, ExecutionProfileConfigT], ABC
     @abstractmethod
     def sync(self, step: HelixJobStepWithContext) -> JobUpdate: ...
 
+    def stop_after_placement_conflict(self, step: HelixJobStepWithContext, update: JobUpdate) -> None:
+        self.sync(step.model_copy(update={"status": HelixJobStatus.CANCELLING}))
+
     @abstractmethod
     def cleanup_steps(self, on_progress: Callable[[], None] | None = None): ...
 
@@ -486,7 +505,15 @@ class JobBackend(Generic[ExecutionProviderConfigT, ExecutionProfileConfigT], ABC
     def cancelled_step_workloads(
         self, workloads: Mapping[str, Mapping[str, str]], on_progress: Callable[[], None] | None = None
     ) -> Iterator[str]:
-        """Select a bounded, rotating batch of exact cancelled-step resources to terminate."""
+        return self._workloads_in_statuses(workloads, frozenset({HelixJobStatus.CANCELLED}), on_progress)
+
+    def _workloads_in_statuses(
+        self,
+        workloads: Mapping[str, Mapping[str, str]],
+        statuses: frozenset[HelixJobStatus],
+        on_progress: Callable[[], None] | None,
+    ) -> Iterator[str]:
+        """Select a bounded, rotating batch by the exact step identity and its current status."""
         identity = (JOB_ID_LABEL, JOB_STEP_NAME_LABEL, JOB_WORKSPACE_ID_LABEL, JOB_ATTEMPT_ID_LABEL, JOB_STEP_ID_LABEL)
         names = sorted(
             name
@@ -512,11 +539,11 @@ class JobBackend(Generic[ExecutionProviderConfigT, ExecutionProfileConfigT], ABC
                     attempt_id=labels[JOB_ATTEMPT_ID_LABEL],
                 )
             except NemoClientError:
-                logger.warning("Could not check step cancellation; will retry", extra={"workload": name}, exc_info=True)
+                logger.warning("Could not check step status; will retry", extra={"workload": name}, exc_info=True)
                 continue
             finally:
                 progress()
-            if step is not None and step.id == labels[JOB_STEP_ID_LABEL] and step.status == HelixJobStatus.CANCELLED:
+            if step is not None and step.id == labels[JOB_STEP_ID_LABEL] and step.status in statuses:
                 yield name
 
     def check_job_persistent_storage_cleanup_allowed(

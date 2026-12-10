@@ -18,16 +18,19 @@ failOnConsole({
       message.includes(
         'React Router Future Flag Warning: React Router will begin wrapping state updates in `React.startTransition` in v7.'
       )
-    )
+    ) {
       return true;
+    }
     if (
       message.includes(
         'React Router Future Flag Warning: Relative route resolution within Splat routes is changing in v7.'
       )
-    )
+    ) {
       return true;
-    if (message.includes('An update to CodeSnippetCode inside a test was not wrapped in act'))
+    }
+    if (message.includes('An update to CodeSnippetCode inside a test was not wrapped in act')) {
       return true;
+    }
     return false;
   },
 });

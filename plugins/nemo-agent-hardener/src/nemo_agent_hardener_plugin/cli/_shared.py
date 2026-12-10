@@ -12,12 +12,13 @@ from __future__ import annotations
 import functools
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import Enum
 from typing import ParamSpec, TypeVar, get_args
 
 import httpx
 import typer
 from nemo_agent_hardener_plugin.cli import checks
-from nemo_agent_hardener_plugin.cli.client import base_url, make_sdk
+from nemo_agent_hardener_plugin.cli.client import platform_client
 from nemo_agent_hardener_plugin.config import AgentHardenerConfig
 from nemo_agent_hardener_plugin.entities import AgentHardenerManifest
 from nemo_agent_hardener_plugin.jobs.errors import AgentHardenerRunError
@@ -34,9 +35,10 @@ from nemo_helix_ext.cli.core.waiters import wait_for_platform_job
 from nemo_helix_plugin.agent_hardener.types import JsonMap, JsonValue
 from nemo_helix_plugin.cli_error_handling import REMOTE_ERROR_EXIT_CODE, handle_errors
 from nemo_helix_plugin.cli_errors import print_http_request_error, print_http_status_error
-from nemo_helix_plugin.client.adapter import SyncHelixClient
+from nemo_helix_plugin.client.adapter import SyncHelixClient, client_from_platform
 from nemo_helix_plugin.client.errors import NemoClientError
 from nemo_helix_plugin.jobs.client import JobsClient
+from nemo_helix_plugin.jobs.schemas import HelixJobStatus
 
 # The entity's own Literal is the single source of truth for the valid presets.
 ATTACK_INTENSITIES: tuple[str, ...] = get_args(AgentHardenerManifest.model_fields["attack_intensity"].annotation)
@@ -54,7 +56,6 @@ class CommandContext:
     config: AgentHardenerConfig
     sdk: SyncHelixClient
     agent_hardener: AgentHardenerPluginResource
-    base_url: str
     workspace: str
 
 
@@ -72,7 +73,7 @@ def war_games_run_in_containers(config: AgentHardenerConfig) -> bool | None:
     None when the platform cannot be asked (not running, or unreachable).
     """
     try:
-        return AgentHardenerPluginResource(make_sdk(base_url())).runs_in_containers(workspace=config.default_workspace)
+        return AgentHardenerPluginResource(platform_client()).runs_in_containers(workspace=config.default_workspace)
     except (NemoClientError, httpx.HTTPError):
         return None
 
@@ -84,21 +85,20 @@ def command_context(workspace: str | None, *, preflight: bool = True) -> Command
     policy one decision instead of one per command.
     """
     config = AgentHardenerConfig.get()
-    url = base_url()
-    sdk = make_sdk(url)
+    sdk = platform_client()
     agent_hardener = AgentHardenerPluginResource(sdk)
     workspace = workspace or config.default_workspace
     if preflight:
         require_host_preflight(config, agent_hardener, workspace=workspace)
-    return CommandContext(config=config, sdk=sdk, agent_hardener=agent_hardener, base_url=url, workspace=workspace)
+    return CommandContext(config=config, sdk=sdk, agent_hardener=agent_hardener, workspace=workspace)
 
 
-def wait_for_job(base_url: str, workspace: str, job_name: str) -> bool:
+def wait_for_job(sdk: SyncHelixClient, workspace: str, job_name: str) -> bool:
     """Follow a submitted platform job to its end; True only if it completed.
 
     Uses the platform Jobs API (same waiter as ``nemo jobs create --wait``), so local and k8s behave alike.
     """
-    jobs = JobsClient(base_url=base_url)
+    jobs = client_from_platform(sdk, JobsClient)
     if wait_for_platform_job(jobs, job_name, workspace=workspace, timeout=JOB_WAIT_TIMEOUT_S):
         return True
     # The waiter already said how it ended (timeout / terminal status); this adds the job's own cause.
@@ -106,6 +106,42 @@ def wait_for_job(base_url: str, workspace: str, job_name: str) -> bool:
     if error.get("message"):
         _print_failure(f"Job failed: {error['message']}", error.get("remediation"))
     return False
+
+
+class JobOutcome(Enum):
+    """How following a submitted job ended, as the CLI exit code a script can tell apart."""
+
+    COMPLETED = 0
+    FAILED = 1
+    # EX_TEMPFAIL: the job is still running; stopping the watch says nothing about its result.
+    DETACHED = 75
+
+
+def follow_job(sdk: SyncHelixClient, workspace: str, job_name: str) -> JobOutcome:
+    """Wait for a submitted job like :func:`wait_for_job`; Ctrl-C or the wait deadline detaches, leaving it running."""
+    typer.echo(f"Running as job {job_name}: Studio's Jobs page shows it. Ctrl-C stops following, not the job.")
+    try:
+        if wait_for_job(sdk, workspace, job_name):
+            return JobOutcome.COMPLETED
+    except KeyboardInterrupt:
+        typer.echo("")
+        _echo_detached(workspace, job_name)
+        return JobOutcome.DETACHED
+    # The waiter also gives up at its deadline, which says nothing about how the job is doing.
+    status = client_from_platform(sdk, JobsClient).get_job_status(name=job_name, workspace=workspace).data().status
+    if status == HelixJobStatus.COMPLETED:
+        return JobOutcome.COMPLETED
+    if not status.is_terminal():
+        _echo_detached(workspace, job_name)
+        return JobOutcome.DETACHED
+    return JobOutcome.FAILED
+
+
+def _echo_detached(workspace: str, job_name: str) -> None:
+    typer.echo(
+        f"Stopped following. Job {job_name} keeps running: `nemo jobs get {job_name} --workspace {workspace}` "
+        f"shows it, and `nemo agent-hardener status` lists the run."
+    )
 
 
 def api_errors(command: Callable[P, R]) -> Callable[P, R]:

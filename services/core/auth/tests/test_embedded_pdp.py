@@ -3,10 +3,13 @@
 
 """Tests for the WASM policy engine."""
 
+import hashlib
 import json
+import os
+import time
 from pathlib import Path
 from queue import Queue
-from threading import Thread
+from threading import Barrier, Thread
 from typing import Any, ClassVar
 from unittest.mock import MagicMock, patch
 
@@ -35,6 +38,7 @@ from nhx.core.auth.app.embedded_pdp import (
     validate_entrypoint,
 )
 from nhx.core.files.api.v2.hf.endpoints import router as hf_router
+from wasmtime import Config, Engine, Module
 
 
 @pytest.fixture
@@ -762,6 +766,31 @@ class TestWithStaticAuthzData:
         result = evaluate("allow", {"path": "/health/live", "method": "GET"})
         assert result["allowed"] is True
 
+    @pytest.mark.parametrize(
+        ("method", "scopes", "expected"),
+        [
+            ("GET", [], False),
+            ("GET", ["openid", "profile"], False),
+            ("GET", ["platform:read"], True),
+            ("DELETE", ["platform:read"], False),
+            ("DELETE", ["platform:write"], True),
+        ],
+    )
+    def test_direct_oidc_access_requires_a_granted_api_scope(self, static_authz_data, method, scopes, expected):
+        static_authz_data["authz"]["principals"] = {"admin@test.com": {"workspaces": {"system": ["HelixAdmin"]}}}
+        set_policy_data(static_authz_data)
+        result = evaluate(
+            "allow",
+            {
+                "principal_id": "admin@test.com",
+                "path": "/apis/entities/v2/workspaces/my-ws",
+                "method": method,
+                "require_api_scope": True,
+                "scopes": scopes,
+            },
+        )
+        assert result["allowed"] is expected
+
     def test_viewer_role_has_permissions(self, static_authz_data):
         # Add a test principal with Viewer role
         static_authz_data["authz"]["principals"] = {"viewer@test.com": {"workspaces": {"my-ws": ["Viewer"]}}}
@@ -1384,3 +1413,114 @@ async def test_policy_reload_only_publishes_complete_document(static_authz_data,
 
     assert await pdp_data.load_policy_data()
     assert applied == [True]
+
+
+def _with_custom_section(wasm: bytes, payload: bytes) -> bytes:
+    """Append a custom section: it changes the module's bytes but not what the policy does."""
+    name = b"nhx-test"
+    body = bytes([len(name)]) + name + payload
+    assert len(body) < 0x80, "one-byte LEB128 section size"
+    return wasm + b"\x00" + bytes([len(body)]) + body
+
+
+class TestPolicyModuleCache:
+    """The policy module is compiled once per process, not once per OPAPolicy."""
+
+    ALLOWED_REQUEST: ClassVar[dict[str, str]] = {
+        "principal_id": "test@example.com",
+        "path": "/apis/models/v2/workspaces/test-workspace/models",
+        "method": "GET",
+    }
+
+    @pytest.fixture
+    def compiled(self, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+        """Record the SHA-256 of every module the engine compiles."""
+        import nhx.core.auth.app.embedded_pdp.engine as pe
+
+        compiled: list[str] = []
+
+        class CountingModule(Module):
+            def __init__(self, engine: Engine, wasm: str | bytes) -> None:
+                compiled.append(hashlib.sha256(wasm.encode() if isinstance(wasm, str) else wasm).hexdigest())
+                super().__init__(engine, wasm)
+
+        monkeypatch.setattr(pe, "Module", CountingModule)
+        return compiled
+
+    @pytest.fixture
+    def policy_wasm(self) -> bytes:
+        from nhx.core.auth.app.embedded_pdp import ensure_embedded_policy_wasm
+
+        return ensure_embedded_policy_wasm().read_bytes()
+
+    def test_policies_from_one_file_share_one_compile(
+        self, tmp_path: Path, policy_wasm: bytes, compiled: list[str], minimal_authz_data: dict[str, Any]
+    ) -> None:
+        path = tmp_path / "policy.wasm"
+        path.write_bytes(policy_wasm)
+
+        first = OPAPolicy(str(path))
+        second = OPAPolicy(str(path))
+
+        assert compiled == [hashlib.sha256(policy_wasm).hexdigest()]
+        assert first.store is not second.store
+        for policy in (first, second):
+            policy.set_data(minimal_authz_data)
+            assert policy.evaluate(self.ALLOWED_REQUEST)[0]["result"]["allowed"] is True
+
+    def test_rebuilt_file_is_compiled_again(self, tmp_path: Path, policy_wasm: bytes, compiled: list[str]) -> None:
+        """OPA builds stamp policy.wasm with mtime 0, so a rebuild can keep the file's mtime and size."""
+        path = tmp_path / "policy.wasm"
+        before = _with_custom_section(policy_wasm, b"a")
+        after = _with_custom_section(policy_wasm, b"b")
+
+        path.write_bytes(before)
+        os.utime(path, (0, 0))
+        OPAPolicy(str(path))
+        stat_before = path.stat()
+
+        path.write_bytes(after)
+        os.utime(path, (0, 0))
+        assert (path.stat().st_mtime_ns, path.stat().st_size) == (stat_before.st_mtime_ns, stat_before.st_size)
+        OPAPolicy(str(path))
+        OPAPolicy(str(path))
+
+        assert compiled == [hashlib.sha256(before).hexdigest(), hashlib.sha256(after).hexdigest()]
+
+    def test_concurrent_first_use_builds_one_engine(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, policy_wasm: bytes
+    ) -> None:
+        """Threads that build their first policies at once share one Engine, so no module meets a foreign Store."""
+        import nhx.core.auth.app.embedded_pdp.engine as pe
+
+        real_engine = pe.Engine
+        built: list[Engine] = []
+
+        def slow_engine(config: Config) -> Engine:
+            time.sleep(0.05)  # widen the window in which a second thread can also find no Engine
+            engine = real_engine(config)
+            built.append(engine)
+            return engine
+
+        monkeypatch.setattr(pe, "Engine", slow_engine)
+        monkeypatch.setattr(pe, "_engine", None)
+        path = tmp_path / "policy.wasm"
+        path.write_bytes(policy_wasm)
+        barrier = Barrier(2)
+        errors: Queue[BaseException] = Queue()
+
+        def build_policy() -> None:
+            barrier.wait()
+            try:
+                OPAPolicy(str(path))
+            except BaseException as exc:
+                errors.put(exc)
+
+        threads = [Thread(target=build_policy) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        assert errors.empty(), errors.get()
+        assert len(built) == 1

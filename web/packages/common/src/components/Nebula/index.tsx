@@ -46,7 +46,9 @@ export const Nebula = ({
   });
 
   useEffect(() => {
-    if (!nebulaState.current) return;
+    if (!nebulaState.current) {
+      return;
+    }
     if (typeof x === 'number') {
       nebulaState.current.xOffset = x;
     }
@@ -57,7 +59,9 @@ export const Nebula = ({
   }, [x, y, sphereSize]);
 
   useEffect(() => {
-    if (!nebulaState.current) return;
+    if (!nebulaState.current) {
+      return;
+    }
     const nextAppearance = { color, shape };
     nebulaState.current.appearance = nextAppearance;
     nebulaState.current.particles.forEach((particle) => {

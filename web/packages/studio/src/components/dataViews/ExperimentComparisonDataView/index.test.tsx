@@ -86,7 +86,9 @@ describe('ExperimentComparisonDataView', () => {
     await user.click(await screen.findByRole('combobox', { name: 'Baseline' }));
     const options = await screen.findAllByRole('option');
     const tunedOption = options.find((option) => option.textContent === 'tuned');
-    if (!tunedOption) throw new Error('tuned option not found');
+    if (!tunedOption) {
+      throw new Error('tuned option not found');
+    }
     await user.click(tunedOption);
 
     expect(rowFor('tuned').getByText('Baseline')).toBeInTheDocument();

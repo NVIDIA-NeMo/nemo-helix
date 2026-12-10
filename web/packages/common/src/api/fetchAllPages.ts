@@ -3,8 +3,8 @@
 
 import { logger } from '@nemo/common/src/utils/logger';
 
-export const DEFAULT_FETCH_ALL_PAGE_SIZE = 100;
-export const DEFAULT_FETCH_ALL_MAX_PAGES = 1000;
+const DEFAULT_FETCH_ALL_PAGE_SIZE = 100;
+const DEFAULT_FETCH_ALL_MAX_PAGES = 1000;
 
 export interface PaginatedResponse<T> {
   data?: T[];
@@ -35,7 +35,9 @@ export const fetchAllPages = async <T>(
     all.push(...batch);
 
     const totalPages = response.pagination?.total_pages;
-    if (totalPages ? page >= totalPages : batch.length < pageSize) return all;
+    if (totalPages ? page >= totalPages : batch.length < pageSize) {
+      return all;
+    }
 
     if (page === maxPages) {
       logger.warn(`[fetchAllPages] stopped at the ${maxPages}-page cap; results are truncated`);

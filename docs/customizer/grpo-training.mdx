@@ -521,6 +521,16 @@ All GRPO knobs live under `training`, including `policy_backend` (a sibling of `
 | `hf_config_overrides`        | Unset                     | Passed to NeMo-RL verbatim and forwarded to the training model as config kwargs and to vLLM as `hf_overrides`. Nested keys are preserved, so use this for models that namespace their config — Qwen3.5 reads `router_aux_loss_coef` under `text_config`.                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `automodel_kwargs`           | Unset                     | Passed through to Automodel. `{"force_hf": true}` loads stock HuggingFace modules when a model's custom backbone is not compatible with the parallelizer. Requires `policy_backend: automodel`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
+### Image limit for vision models with tools
+
+For vision models, vLLM limits the images in one prompt. The default limit is the most inline images in any dataset row, plus one tool-returned image for each turn after the first (`max_rollout_turns - 1`). A prompt over the limit fails with HTTP 400.
+
+If a tool returns more than one image per turn, set a higher limit:
+
+```json
+"vllm_kwargs": { "limit_mm_per_prompt": { "image": 4 } }
+```
+
 <Warning>
   Setting `router_aux_loss_coef` **and** a `router_aux_loss_coef` key inside
   `hf_config_overrides` is rejected — they write the same top-level key. Keep

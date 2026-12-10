@@ -29,6 +29,7 @@ Runtime contract: `../../../web/packages/studio/src/plugins/types.ts`.
 | Components | KUI from `@nvidia/foundations-react-core` — `Text`, `Stack`, `Flex`, `Button` | hand-rolled styled `<div>`s or native `<button>` |
 | Tables, forms, status | Studio's shared UI from `@nemo/common` — `StudioDataView`, `useStudioDataViewState`, `ControlledTextInput`, `StatusBadge`, … | re-implement a table/empty state/relative timestamp, or deep-import `@nemo/common/src/...` |
 | Delete / Remove actions | `QuickActionsMenuRoot` with `deleteAction={{ onSelect }}` (for table rows, render it from the `rowActionsColumn` `cell`), confirmed with `DeleteConfirmationModal` passing `entity`, `ids`, `description` and `onNotify`. For a Remove, also pass `label: 'Remove'` and `verb="remove"` (both default to Delete) | a Delete/Remove entry in `actions` or `rowActions`, `danger: true`, or a delete confirm built from `ConfirmationModal`/`Modal` with its own title |
+| Cancel actions | `QuickActionsMenuRoot` with `cancelAction={{ onSelect }}`, passed only while the job can be cancelled (`CJobCancellableStatuses`), confirmed with `CancelConfirmationModal` passing `entity`, `id`, `description` (`CANCEL_JOB_DESCRIPTION` for a platform job) and `onNotify`. A custom label must start with Cancel | a Cancel entry in `actions` or `rowActions`, `danger: true`, or a cancel confirm built from `ConfirmationModal`/`FormModal`/`Modal` with its own title |
 | Styling | Studio's theme-aware tokens: `bg-surface-base/raised/sunken/hover`, `text-subtle/muted/primary`, `border-subtle` | hardcoded Tailwind palette (`bg-gray-100`, `text-blue-700`) — not compiled for the plugin, not theme-aware |
 | Auth | `host.auth.getAccessToken()` **per request** → `Authorization: Bearer …` | `react-oidc-context` / `useAuth` (refresh token must not cross the boundary) |
 | Deps | externalize the shared set in `vite.config.ts`; bundle the rest | bundle react / react-dom / react-router / foundations |
@@ -73,8 +74,9 @@ generated client wired this way.
 
 Studio's own table, form, and status components are shared the same way KUI is.
 Studio builds the curated surface in
-`../../../web/packages/common/src/plugin.ts` into `public/vendor/common.js` and
-maps the bare specifier to it, so a plugin's `StudioDataView` **is** the module
+`../../../web/packages/common/src/plugin.ts` into a content-hashed
+`public/vendor/common-<hash>.js` and maps the bare specifier to it through the
+import map, so a plugin's `StudioDataView` **is** the module
 instance Studio renders — same behavior, same styles, no second copy in the
 bundle. See `src/SharedUiPage.tsx`.
 
@@ -132,8 +134,8 @@ import { AssistantChat, StudioDataView, useStudioDataViewState } from '@nemo/com
   router — two DataViews on one route will fight over them.
 - **Toasts need `onNotify`.** `ToastProvider` is *not* shared: Studio mounts it
   by deep import, so this bundle carries its own `ToastContext` with nothing in
-  it. `ConfirmationModal`, `DeleteConfirmationModal`, `CreateSecretModal` and
-  `LogViewer` therefore take an `onNotify` prop — pass `host.notifications.notify`
+  it. `ConfirmationModal`, `DeleteConfirmationModal`, `CancelConfirmationModal`,
+  `CreateSecretModal` and `LogViewer` therefore take an `onNotify` prop — pass `host.notifications.notify`
   and the message lands in Studio's toaster. Omit it and the message is dropped
   with a `logger.warn`; nothing throws, so the miss is silent in the UI.
 

@@ -74,6 +74,12 @@ const deleteActionRestrictedSyntax = [
     message:
       'Delete and Remove menu items go in the `deleteAction` prop of ActionsMenu or QuickActionsMenuRoot, which renders them last, in red, below a divider. For DataView rows, render QuickActionsMenuRoot from the rowActionsColumn `cell` (see SafeSynthesizerJobsDataView) and confirm with DeleteConfirmationModal.',
   },
+  {
+    selector:
+      "ArrayExpression > ObjectExpression:has(> Property[key.name='onSelect']) > Property[key.name=/^(label|children)$/]:matches([value.value=/^Cancel\\b/], [value.quasis.0.value.raw=/^Cancel\\b/])",
+    message:
+      'Cancel menu items go in the `cancelAction` prop of ActionsMenu or QuickActionsMenuRoot, which renders them in red, below a divider and above Delete. Confirm with CancelConfirmationModal.',
+  },
 ];
 
 const deleteModalRestrictedSyntax = [
@@ -82,6 +88,15 @@ const deleteModalRestrictedSyntax = [
       "JSXOpeningElement[name.name=/Modal$/]:not([name.name='DeleteConfirmationModal']) > JSXAttribute[name.name=/^(title|slotHeading|submitButtonText)$/]:matches([value.value=/^(Delete|Remove)\\b/], [value.expression.value=/^(Delete|Remove)\\b/], [value.expression.quasis.0.value.raw=/^(Delete|Remove)\\b/])",
     message:
       'Confirm a delete or remove with DeleteConfirmationModal, passing `entity`, `ids` and a one-sentence `description`. It generates the heading, button and toasts.',
+  },
+];
+
+const cancelModalRestrictedSyntax = [
+  {
+    selector:
+      "JSXOpeningElement[name.name=/Modal$/]:not([name.name='CancelConfirmationModal']) > JSXAttribute[name.name=/^(title|slotHeading|submitButtonText)$/]:matches([value.value=/^Cancel\\b/], [value.expression.value=/^Cancel\\b/], [value.expression.quasis.0.value.raw=/^Cancel\\b/])",
+    message:
+      'Confirm a cancel with CancelConfirmationModal, passing `entity`, `id` and a one-sentence `description`. It generates the heading and button.',
   },
 ];
 
@@ -144,6 +159,7 @@ const baseRules = {
     ...baseRestrictedSyntax,
     ...deleteActionRestrictedSyntax,
     ...deleteModalRestrictedSyntax,
+    ...cancelModalRestrictedSyntax,
   ],
 };
 
@@ -181,6 +197,11 @@ export default [
     rules: {
       'no-useless-assignment': 'off',
       'preserve-caught-error': 'off',
+    },
+  },
+  {
+    rules: {
+      curly: ['error', 'all'],
     },
   },
   {
@@ -265,6 +286,17 @@ export default [
     files: [`${pathPrefix}packages/common/src/components/ActionsMenu/index.tsx`],
     rules: {
       'no-restricted-syntax': ['error', ...baseRestrictedSyntax],
+    },
+  },
+  {
+    files: [`${pathPrefix}packages/common/src/components/CancelConfirmationModal/index.tsx`],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        ...baseRestrictedSyntax,
+        ...deleteActionRestrictedSyntax,
+        ...deleteModalRestrictedSyntax,
+      ],
     },
   },
 ];

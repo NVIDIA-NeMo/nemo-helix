@@ -19,7 +19,9 @@ interface ExperimentLinksProps {
  * callers decide whether an empty state (a dash, or no row at all) is called for.
  */
 export const ExperimentLinks = ({ workspace, experiments, maxVisible }: ExperimentLinksProps) => {
-  if (!experiments?.length) return null;
+  if (!experiments?.length) {
+    return null;
+  }
   const visible = maxVisible === undefined ? experiments : experiments.slice(0, maxVisible);
   const folded = experiments.slice(visible.length);
 

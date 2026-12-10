@@ -49,8 +49,12 @@ function shikiHighlighting(
     let mark = marks.get(key);
     if (!mark) {
       const styles = [`color: ${color}`];
-      if (fontStyle > 0 && fontStyle & FONT_STYLE_ITALIC) styles.push('font-style: italic');
-      if (fontStyle > 0 && fontStyle & FONT_STYLE_BOLD) styles.push('font-weight: bold');
+      if (fontStyle > 0 && fontStyle & FONT_STYLE_ITALIC) {
+        styles.push('font-style: italic');
+      }
+      if (fontStyle > 0 && fontStyle & FONT_STYLE_BOLD) {
+        styles.push('font-weight: bold');
+      }
       mark = Decoration.mark({ attributes: { style: styles.join('; ') } });
       marks.set(key, mark);
     }
@@ -68,7 +72,9 @@ function shikiHighlighting(
           theme: themeName,
           tokenizeMaxLineLength: TOKENIZE_MAX_LINE_LENGTH,
         })[0] ?? [];
-      if (tokenCache.size >= MAX_CACHED_LINES) tokenCache.clear();
+      if (tokenCache.size >= MAX_CACHED_LINES) {
+        tokenCache.clear();
+      }
       tokenCache.set(text, tokens);
     }
     return tokens;
@@ -83,7 +89,9 @@ function shikiHighlighting(
       for (let pos = Math.max(from, nextLineStart); pos <= to; pos = nextLineStart) {
         const line = view.state.doc.lineAt(pos);
         for (const token of tokenize(line.text)) {
-          if (!token.content || !token.color || token.color.toLowerCase() === foreground) continue;
+          if (!token.content || !token.color || token.color.toLowerCase() === foreground) {
+            continue;
+          }
           const start = line.from + token.offset;
           builder.add(
             start,
@@ -136,7 +144,9 @@ export function useShikiHighlighting(
         highlighter.loadLanguage(language),
         highlighter.loadTheme(SHIKI_THEMES.dark, SHIKI_THEMES.light),
       ]);
-      if (isMounted) setLoaded({ highlighter, language });
+      if (isMounted) {
+        setLoaded({ highlighter, language });
+      }
     };
     load().catch((error) => logger.error('Failed to load log syntax highlighting', error));
     return () => {

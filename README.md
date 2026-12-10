@@ -113,10 +113,10 @@ If `make bootstrap` reports that Studio asset bootstrap did not complete, the AP
 
 ```bash
 export OPENROUTER_API_KEY=sk-or-...
-export NEMO_DEFAULT_MODEL=default/nvidia-nemotron-3-super-120b-a12b
-export NEMO_FAST_MODEL="$NEMO_DEFAULT_MODEL"
 nemo setup --auto --workspace default --start-services --install-skills
 ```
+
+On the first run, leave `NEMO_DEFAULT_MODEL` and `NEMO_FAST_MODEL` unset so setup can discover and test your provider's models. To pin a model on later runs, use its Helix entity ID from `nemo models list`, not its upstream catalog name. If you set only `NEMO_DEFAULT_MODEL`, setup uses it for both roles. See the [setup guide](docs/get-started/setup.mdx#non-interactive-setup) for an example.
 
 </details>
 

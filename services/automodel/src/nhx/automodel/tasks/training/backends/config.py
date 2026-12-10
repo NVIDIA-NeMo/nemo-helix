@@ -342,7 +342,6 @@ def _compile_llm_config(
     _build_peft(cfg, customizer_config)
     if freeze_config := _module_selector_freeze_config(customizer_config):
         cfg["freeze_config"] = freeze_config
-    _keep_full_weight_kd_student_in_fp32(cfg, customizer_config)
 
     cfg["loss_fn"] = {
         "_target_": "nemo_automodel.components.loss.masked_ce.MaskedCrossEntropy",
@@ -1453,21 +1452,6 @@ def _module_selector_freeze_config(customizer_config: TrainingStepConfig) -> dic
         if selectors:
             freeze_config[key] = [selector.model_dump(exclude_none=True) for selector in selectors]
     return freeze_config
-
-
-def _keep_full_weight_kd_student_in_fp32(cfg: dict[str, Any], customizer_config: TrainingStepConfig) -> None:
-    """Store a full-weight distillation student in fp32 when the job sets no precision.
-
-    torch.optim optimizers keep no fp32 master copy, so bf16 parameters mean bf16 updates and
-    Adam state. Automodel r0.6.0's KD recipe stored such a student in fp32; v0.7.0 dropped that.
-    """
-    if (
-        customizer_config.training.training_type.is_distillation
-        and "peft" not in cfg
-        and customizer_config.model.precision is None
-        and str(cfg["optimizer"]["_target_"]).startswith("torch.optim.")
-    ):
-        cfg["model"]["torch_dtype"] = "float32"
 
 
 def _configure_kd(cfg: dict[str, Any], customizer_config: TrainingStepConfig, trust_remote_code: bool = False) -> None:

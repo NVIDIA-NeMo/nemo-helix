@@ -21,7 +21,9 @@ export const DeployOnCreateFields: FC<DeployOnCreateFieldsProps> = ({
   deployOnCreate: { workspace, target },
   control,
 }) => {
-  if (!target.canDeploy && !target.isLoading && !target.discoveryError) return null;
+  if (!target.canDeploy && !target.isLoading && !target.discoveryError) {
+    return null;
+  }
 
   return (
     <Stack gap="density-md">

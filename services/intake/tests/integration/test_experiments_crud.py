@@ -139,6 +139,53 @@ def test_experiment_flags_round_trip_and_preserve_omitted_values(client: TestCli
     assert cleared.json()["show_evaluations_over_time"] is False
 
 
+def test_experiment_type_round_trips_and_preserves_omitted_value(client: TestClient) -> None:
+    created = client.post(EXPERIMENTS, json={"name": "typed-experiment", "type": "model"})
+    assert created.status_code == 201, created.text
+    assert created.json()["type"] == "model"
+
+    # An experiment created without a type reads back as untyped, as every pre-existing row does.
+    untyped = client.post(EXPERIMENTS, json={"name": "untyped-experiment"})
+    assert untyped.status_code == 201, untyped.text
+    assert untyped.json()["type"] is None
+
+    # Omitting `type` from a full update (an older client) must not clear it.
+    preserved = client.put(
+        f"{EXPERIMENTS}/typed-experiment",
+        json={"name": "typed-experiment", "description": "updated by an older client"},
+    )
+    assert preserved.status_code == 200, preserved.text
+    assert preserved.json()["type"] == "model"
+
+    changed = client.put(f"{EXPERIMENTS}/typed-experiment", json={"name": "typed-experiment", "type": "agent"})
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["type"] == "agent"
+
+    # An explicit null clears it.
+    cleared = client.put(f"{EXPERIMENTS}/typed-experiment", json={"name": "typed-experiment", "type": None})
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["type"] is None
+
+
+def test_experiment_type_rejects_unknown_value(client: TestClient) -> None:
+    response = client.post(EXPERIMENTS, json={"name": "bad-type", "type": "pipeline"})
+    assert response.status_code == 422, response.text
+
+
+def test_filter_experiments_by_type(client: TestClient) -> None:
+    assert client.post(EXPERIMENTS, json={"name": "type-filter-model", "type": "model"}).status_code == 201
+    assert client.post(EXPERIMENTS, json={"name": "type-filter-agent", "type": "agent"}).status_code == 201
+    assert client.post(EXPERIMENTS, json={"name": "type-filter-untyped"}).status_code == 201
+
+    models = client.get(EXPERIMENTS, params={"filter[type]": "model"})
+    assert models.status_code == 200, models.text
+    assert {item["name"] for item in models.json()["data"]} == {"type-filter-model"}
+
+    agents = client.get(EXPERIMENTS, params={"filter[type]": "agent"})
+    assert agents.status_code == 200, agents.text
+    assert {item["name"] for item in agents.json()["data"]} == {"type-filter-agent"}
+
+
 def test_filter_experiments_by_new_flags(client: TestClient) -> None:
     assert client.post(EXPERIMENTS, json={"name": "flagged", "is_favorite": True}).status_code == 201
     assert client.post(EXPERIMENTS, json={"name": "timeline", "show_evaluations_over_time": True}).status_code == 201

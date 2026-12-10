@@ -31,15 +31,24 @@ export const configureLogger = (serviceName: string): void => {
 class WebsiteLogger {
   private log(level: SeverityNumber, message: string, cause?: unknown) {
     const logArgs: [string, ...unknown[]] = cause !== undefined ? [message, cause] : [message];
-    if (level === SeverityNumber.ERROR) console.error(...logArgs);
-    else if (level === SeverityNumber.WARN) console.warn(...logArgs);
-    else if (level === SeverityNumber.INFO) console.info(...logArgs);
-    else if (level === SeverityNumber.DEBUG) console.debug(...logArgs);
+    if (level === SeverityNumber.ERROR) {
+      console.error(...logArgs);
+    } else if (level === SeverityNumber.WARN) {
+      console.warn(...logArgs);
+    } else if (level === SeverityNumber.INFO) {
+      console.info(...logArgs);
+    } else if (level === SeverityNumber.DEBUG) {
+      console.debug(...logArgs);
+    }
 
     const attributes: Record<string, string> = {};
     if (cause instanceof Error) {
-      if (cause.message) attributes['error.message'] = cause.message;
-      if (cause.stack) attributes['error.stack'] = cause.stack;
+      if (cause.message) {
+        attributes['error.message'] = cause.message;
+      }
+      if (cause.stack) {
+        attributes['error.stack'] = cause.stack;
+      }
     } else if (cause !== undefined) {
       attributes['error'] = String(cause);
     }

@@ -19,16 +19,22 @@ Unsloth monkey-patches transformer modules at import time. Out-of-order
 imports silently degrade performance.
 """
 
+import json
 import logging
 import os
+import tempfile
 from collections.abc import Sequence
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, Literal
 
 from nemo_helix_plugin.job_context import JobContext
 from nhx.customization_common.dataset_files import select_split_files
 from nhx.customization_common.schemas.values import TrainingPhase
 from nhx.customization_common.service.context import NHXJobContext
+from nhx.customization_common.training.chat_export_metadata import apply_chat_export_metadata
+from nhx.customization_common.training.lora import TRAINED_WEIGHTS_FILE, merge_lora_adapter, split_trained_modules
+from nhx.customization_common.training.lora_shard_merge import read_safetensors_header
 from nhx.customization_common.training.pause import (
     PausePoller,
     check_resumed_from_pause,
@@ -382,7 +388,11 @@ def train_sft(
             )
 
             # Resume, or a rerun after a crash, continues from the newest complete checkpoint.
-            paused_step = take_pause_marker(pause_marker_path(checkpoint_dir))
+            marker_path = pause_marker_path(checkpoint_dir)
+            metadata_path = marker_path.with_suffix(".json")  # what else the pause tells the resume
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8")) if metadata_path.exists() else {}
+            metadata_path.unlink(missing_ok=True)
+            paused_step = take_pause_marker(marker_path)
             resume = newest_complete_checkpoint(checkpoint_dir)
             resume_step = 0
             if resume is not None:
@@ -393,8 +403,11 @@ def train_sft(
             # A rerun can restore an earlier step than the last one reported.
             progress.rewind_to(resume_step)
 
+            # The pause skipped its step's validation; do it once restored, unless an earlier step was restored.
+            validate_on_resume = metadata.get("validation_skipped") and paused_step == resume_step
+
             with PausePoller(job_ctx, SERVICE_NAME) as poller:
-                pause = create_pause_callback(poller.requested)
+                pause = create_pause_callback(poller.requested, validate_on_resume)
                 trainer = SFTTrainer(
                     model=model,
                     processing_class=tokenizer,
@@ -403,11 +416,13 @@ def train_sft(
                     args=args,
                     callbacks=[create_hf_trainer_progress_callback(progress), pause],
                 )
+                pause.trainer = trainer
                 train_result = trainer.train(resume_from_checkpoint=str(resume[0]) if resume is not None else None)
 
         if pause.stopped:
-            # Tells the resumed run that it must restore a checkpoint.
-            write_pause_marker(pause_marker_path(checkpoint_dir), trainer.state.global_step)
+            # Tells the resumed run that it must restore a checkpoint; the metadata goes first.
+            metadata_path.write_text(json.dumps({"validation_skipped": pause.validation_skipped}), encoding="utf-8")
+            write_pause_marker(marker_path, trainer.state.global_step)
             logger.info(f"Training paused at step {trainer.state.global_step}; checkpoint saved, nothing published")
             return {
                 "paused": True,
@@ -420,7 +435,7 @@ def train_sft(
         progress.report_phase(
             TrainingPhase.FINALIZING_CHECKPOINT if spec.output.save_method == "lora" else TrainingPhase.MERGING_ADAPTER
         )
-        saved_path = _save_model(model, tokenizer, output_dir, spec)
+        saved_path = _save_model(model, tokenizer, output_dir, spec, resolved_model)
         progress.reporter.report_completed("Training completed")
     finally:
         progress.close()
@@ -566,12 +581,49 @@ def _render_chat_template(raw: Any, spec: UnslothJobOutput, tokenizer: Any) -> A
     return raw.map(_render)
 
 
-def _save_model(model: Any, tokenizer: Any, output_dir: Any, spec: UnslothJobOutput) -> Any:
+def _adapter_has_modules_to_save(model: Any) -> bool:
+    return any(getattr(config, "modules_to_save", None) for config in getattr(model, "peft_config", {}).values())
+
+
+def _untie_word_embeddings(checkpoint: Path) -> None:
+    """Mark the checkpoint's ``lm_head.weight`` as its own tensor, so a load does not tie it back to the embedding.
+
+    The field is written explicitly rather than only flipped: a config that omits it leaves the default to the model
+    class, which may be tied.
+    """
+    path = checkpoint / "config.json"
+    config = json.loads(path.read_text(encoding="utf-8"))
+    config["tie_word_embeddings"] = False
+    if isinstance(config.get("text_config"), dict):
+        config["text_config"]["tie_word_embeddings"] = False
+    path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+
+
+def _merge_with_trained_modules(model: Any, tokenizer: Any, output_dir: Path, base_path: str, spec: Any) -> None:
+    """Merge a LoRA adapter that also trained whole modules (``modules_to_save``, e.g. an unfrozen ``lm_head``).
+
+    Unsloth's own merge counts a tied ``lm_head`` twice and fails (or drops the trained head). Here the LoRA tensors
+    merge shard by shard and the trained modules are written over the checkpoint's tensors. A trained ``lm_head``
+    unties the embeddings in the output config, because it is no longer the embedding's copy.
+    """
+    with tempfile.TemporaryDirectory(dir=output_dir.parent) as scratch:
+        adapter = Path(scratch)
+        model.save_pretrained(str(adapter))
+        split_trained_modules(adapter)
+        merge_lora_adapter(adapter, base_path, output_dir, spec.model.trust_remote_code, allow_new_weights=True)
+        trained = adapter / TRAINED_WEIGHTS_FILE
+        if trained.is_file() and "lm_head.weight" in read_safetensors_header(trained):
+            _untie_word_embeddings(output_dir)
+    tokenizer.save_pretrained(str(output_dir))
+
+
+def _save_model(model: Any, tokenizer: Any, output_dir: Any, spec: UnslothJobOutput, base_path: str) -> Any:
     """Dispatch on save_method; returns the path actually written to.
 
     Unsloth's recipes use three methods:
     - ``"lora"``         → ``model.save_pretrained(output_dir)`` (adapter only)
-    - ``"merged_16bit"`` → ``model.save_pretrained_merged(..., save_method="merged_16bit")``
+    - ``"merged_16bit"`` → ``model.save_pretrained_merged(..., save_method="merged_16bit")``, or the shard merge
+      when the adapter trained whole modules and the base is a local checkpoint
     - ``"merged_4bit"``  → ``model.save_pretrained_merged(..., save_method="merged_4bit")``
     """
     if spec.output.save_method == "lora":
@@ -580,9 +632,13 @@ def _save_model(model: Any, tokenizer: Any, output_dir: Any, spec: UnslothJobOut
         return output_dir
 
     # merged_16bit or merged_4bit
-    model.save_pretrained_merged(
-        str(output_dir),
-        tokenizer,
-        save_method=spec.output.save_method,
-    )
+    if spec.output.save_method == "merged_16bit" and _adapter_has_modules_to_save(model) and Path(base_path).is_dir():
+        _merge_with_trained_modules(model, tokenizer, Path(output_dir), base_path, spec)
+    else:
+        model.save_pretrained_merged(
+            str(output_dir),
+            tokenizer,
+            save_method=spec.output.save_method,
+        )
+    apply_chat_export_metadata(Path(output_dir))
     return output_dir

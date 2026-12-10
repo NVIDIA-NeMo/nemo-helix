@@ -281,6 +281,31 @@ for recent in evaluator.taskset_runs.list(page_size=10).data:
     print(recent.run_id, recent.phase)
 ```
 
+`run.progress` is a snapshot of the run's task and trial counts that the run
+controller stores on the run. Reading it is one lookup, for one run or for a page of
+them with `evaluator.taskset_runs.list(progress=True)`.
+
+- **When it changes.** The controller updates the snapshot in each cycle in which one
+  of the run's tasks changed, and writes the final counts when the run ends.
+- **How old it can be.** A cycle starts every `evals.runs.controller.interval_seconds`
+  (20 seconds by default), so a change shows about one interval later. A cycle that
+  creates many task Jobs can take longer than the interval.
+- **When it is absent.** `progress` is missing until the controller stores the run's
+  first snapshot, and on runs that ended before one could be stored. Absent means
+  unavailable, not zero progress.
+- **Whether it is current.** Call `evaluator.taskset_runs.controller()`
+  (`GET .../agent-evaluate/run-controller`). `stale` is true when no cycle has
+  finished for three intervals, and `stale_runs` names the runs in your workspace
+  whose snapshot has failed to store for that long.
+
+Limitations:
+
+- `progress.changed_at` is when the counts last changed. It does not show whether
+  they are current.
+- A failed snapshot write is retried every cycle. The run shows in `stale_runs` only
+  once the failure is older than three intervals.
+- A task Job the controller cannot read keeps its last status.
+
 Execution and result finalization are separate: a terminal `phase` does not imply
 that the merged result is ready. `results.result` is available once `result_state`
 is `ready`; failed runs can have no result, and cancelled or expired runs can have

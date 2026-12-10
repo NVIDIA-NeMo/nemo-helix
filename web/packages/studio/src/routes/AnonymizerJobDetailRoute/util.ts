@@ -8,8 +8,12 @@ export const ANONYMIZER_POLLING_INTERVAL_MS = 5000;
 
 export const jobStrategy = (job: RunJob): string | undefined => {
   const config = job.spec?.request?.config;
-  if (!config) return undefined;
-  if (config.rewrite) return 'rewrite';
+  if (!config) {
+    return undefined;
+  }
+  if (config.rewrite) {
+    return 'rewrite';
+  }
   return (config.replace as { kind?: string } | undefined)?.kind;
 };
 
@@ -25,7 +29,9 @@ export interface ArtifactLocation {
 /** `default/job-fileset-x#results/attempt-1/artifacts` → fileset `job-fileset-x`, path `results/…`. */
 export const parseArtifactUrl = (artifactUrl: string | undefined): ArtifactLocation | undefined => {
   const [reference, basePath] = artifactUrl?.split('#') ?? [];
-  if (!reference || !basePath) return undefined;
+  if (!reference || !basePath) {
+    return undefined;
+  }
   const fileset = reference.split('/').pop();
   return fileset ? { fileset, basePath } : undefined;
 };

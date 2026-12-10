@@ -28,6 +28,7 @@ from nemo_evals.taskset_runs.entities import (
     TasksetRunEntity,
     TasksetRunMemberEntity,
     TasksetRunPhase,
+    TasksetRunProgress,
 )
 from nemo_evals.taskset_runs.trials import TrialCounts, TrialPhase
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
@@ -438,6 +439,12 @@ def test_status_projects_all_domain_fields_without_persistence_details(phase, re
     run._db_version = 7
     run._created_at = accepted
     run._updated_at = execution
+    if populated:
+        run.progress = TasksetRunProgress(
+            tasks=1, members={MemberPhase.REGISTERED: 1}, queued=0, task_jobs={}, changed_at=execution
+        )
+    # Only a GET of the run and a run list that asks for progress return the stored snapshot.
+    assert to_status(run, progress=True).progress == run.progress
     status = to_status(run)
     assert status.model_dump() == {
         "run_id": "run-123",
@@ -454,7 +461,7 @@ def test_status_projects_all_domain_fields_without_persistence_details(phase, re
         "cancel_requested_at": execution if populated else None,
         "error": "failed task" if populated else None,
         "created_by": "user:alice" if populated else None,
-        "progress": None,  # set by GET /runs/{id} only
+        "progress": None,  # left out unless the caller asks for it
     }
     wire = json.loads(status.model_dump_json())
     assert wire["accepted_at"] == "2026-10-12T12:00:00Z"
@@ -476,8 +483,7 @@ def test_status_projects_all_domain_fields_without_persistence_details(phase, re
 def test_status_schema_covers_every_run_domain_field():
     domain_fields = set(TasksetRunEntity.model_fields) - TasksetRunEntity.__base_fields__
     assert (
-        domain_fields
-        == (set(TasksetRunStatus.model_fields) - {"run_id", "workspace", "created_by", "progress"}) | _INTERNAL_FIELDS
+        domain_fields == (set(TasksetRunStatus.model_fields) - {"run_id", "workspace", "created_by"}) | _INTERNAL_FIELDS
     )
     assert _INTERNAL_FIELDS == {"plan_ref", "plan_fileset_id", "plan_digest", "request_digest"}
 
@@ -557,6 +563,7 @@ def test_to_task_preserves_stored_fields_without_internal_metadata(phase, with_d
         else None,
         "trial_counts": {
             "total": 3,
+            "completed": 2,
             "phases": {"succeeded": 2, "agent_running": 1},
             "rewarded": 2,
             "reward": 0.5,

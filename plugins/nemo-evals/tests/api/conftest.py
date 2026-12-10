@@ -46,7 +46,8 @@ async def async_client():
 
 @pytest.fixture
 def run_store(entity_store, files_client):
-    return TasksetRunStore._with_entity_adapter(entity_store, files_client)
+    store = TasksetRunStore._with_entity_adapter(entity_store, files_client)
+    return store
 
 
 @pytest.fixture

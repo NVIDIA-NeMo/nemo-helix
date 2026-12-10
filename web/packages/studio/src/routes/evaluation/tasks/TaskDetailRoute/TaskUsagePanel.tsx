@@ -35,7 +35,9 @@ export const TaskUsagePanel: FC<TaskUsagePanelProps> = ({ task, onViewAll }) => 
   const isPending = isFetching && rows.length === 0;
 
   const renderBody = () => {
-    if (error) return <Message>Tasksets couldn&apos;t be loaded right now.</Message>;
+    if (error) {
+      return <Message>Tasksets couldn&apos;t be loaded right now.</Message>;
+    }
     if (isPending) {
       return (
         <Stack gap="3" className="p-4">

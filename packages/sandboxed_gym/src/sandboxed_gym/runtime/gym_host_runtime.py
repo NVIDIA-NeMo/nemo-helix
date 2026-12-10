@@ -245,13 +245,29 @@ _PREFLIGHT_TIMEOUT_S = 20.0
 _OUTPUT_TAIL: collections.deque[str] = collections.deque(maxlen=_OUTPUT_TAIL_LINES)
 
 
+def secret_values(env: collections.abc.Mapping[str, str]) -> tuple[str, ...]:
+    """The values in ``env`` that output masking treats as secrets: those of credential-like names.
+
+    Shared with host providers that must mask the host's output themselves, so both use one rule.
+    """
+    return tuple(
+        sorted(
+            {
+                value
+                for name, value in env.items()
+                if _SECRET_ENV_NAME_RE.search(name) and len(value) >= _MIN_MASKED_SECRET_CHARS
+            }
+        )
+    )
+
+
 def _captured_output_secrets() -> tuple[str, ...]:
     """Values masked out of captured output.
 
     The policy key is read from the config as well as the environment: it is only an ``${oc.env:}``
     reference on a platform job, and a config that inlines it literally is masked by no env name.
     """
-    values = {value for name, value in os.environ.items() if _SECRET_ENV_NAME_RE.search(name)}
+    values = set(secret_values(os.environ))
     try:
         values.add(_resolved_policy_route(_load_global_config_dict())[1])
     except Exception:
@@ -1368,7 +1384,13 @@ async def _collect_rollout_results(
     # Published Gym 0.5.0 lacks this API, so keep its existing dispatch path.
     preprocess = getattr(rollout_helper, "preprocess_examples", None)
     if callable(preprocess):
-        examples = preprocess(examples)
+        # Gym numbers rollouts from 0 on every call, and each chunk of a batch is its own call, so keep the
+        # index the caller stamped across the whole batch. ponytail: pairs rows by position, which holds
+        # because this call leaves num_repeats and fan_out at their defaults; strict fails if that changes.
+        examples = [
+            {**row, NG_ROLLOUT_INDEX: example[NG_ROLLOUT_INDEX]} if example.get(NG_ROLLOUT_INDEX) is not None else row
+            for example, row in zip(examples, preprocess(examples), strict=True)
+        ]
     results: list[dict] = []
     remaining = capture_budget
     # Gym's own switch (in Gym 0.7.0): a failed agent `/run` resolves to a failure row rather than raising, which

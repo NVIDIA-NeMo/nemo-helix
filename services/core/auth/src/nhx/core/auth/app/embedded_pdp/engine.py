@@ -3,10 +3,11 @@
 
 """OPA WASM Policy Engine using wasmtime."""
 
+import hashlib
 import json
 import logging
 import threading
-from functools import cache
+from pathlib import Path
 from typing import Any, Dict, List, Optional, cast
 
 from nemo_helix_plugin.authz_format import validate_static_authz_data
@@ -26,7 +27,10 @@ class PolicyEngineError(Exception):
     """Error during policy evaluation."""
 
 
-@cache
+_engine_lock = threading.Lock()
+_engine: Optional[Engine] = None
+
+
 def _get_engine() -> Engine:
     """Return the process-wide wasmtime Engine.
 
@@ -35,10 +39,46 @@ def _get_engine() -> Engine:
     many cheap Stores created from it. Creating a fresh Engine per thread-local OPAPolicy would
     churn through many Engines over an xdist worker's lifetime; that churn, not any single test, is
     what was crashing workers with no traceback ("node down: Not properly terminated").
+
+    A lock makes it a true singleton: ``Engine()`` releases the GIL, so without one, threads that
+    start at the same time can each build an Engine, and a module compiled with one Engine cannot
+    be instantiated in a Store of another.
     """
-    config = Config()
-    config.consume_fuel = True
-    return Engine(config)
+    global _engine
+    with _engine_lock:
+        if _engine is None:
+            config = Config()
+            config.consume_fuel = True
+            _engine = Engine(config)
+        return _engine
+
+
+_module_cache_lock = threading.Lock()
+_module_cache: Dict[Path, tuple[Engine, bytes, Module]] = {}
+
+
+def _load_module(engine: Engine, wasm_path: str) -> Module:
+    """Return the policy module at ``wasm_path`` compiled for ``engine``, compiling it once per process.
+
+    Compiling the OPA policy module costs about 0.3 CPU-s, and wasmtime spreads each compile across
+    every core, so compiling per OPAPolicy (one per thread, and again after every reload) made
+    concurrent callers contend for the CPU. A compiled Module is immutable and can be instantiated
+    in any Store of the Engine that compiled it, so every OPAPolicy shares one.
+
+    Entries are keyed by the file's content digest, not its mtime: OPA builds stamp policy.wasm
+    with mtime 0, so rebuilding it through ``ensure_embedded_policy_wasm`` can keep both its mtime
+    and its size. They also record the Engine, so a module is only reused with the Engine that
+    compiled it.
+    """
+    path = Path(wasm_path).resolve()
+    wasm = path.read_bytes()
+    digest = hashlib.sha256(wasm).digest()
+    with _module_cache_lock:
+        cached = _module_cache.get(path)
+        if cached is None or cached[0] is not engine or cached[1] != digest:
+            cached = (engine, digest, Module(engine, wasm))
+            _module_cache[path] = cached
+        return cached[2]
 
 
 class OPAPolicy:
@@ -52,7 +92,7 @@ class OPAPolicy:
         self.store = Store(engine)
         self.store.set_fuel(DATA_LOADING_FUEL)
         self.store.set_limits(memory_size=memory_limit_mb * 1024 * 1024)
-        module = Module.from_file(engine, wasm_path)
+        module = _load_module(engine, wasm_path)
 
         # OPA requires these imports (in order they appear in the module)
         # env::opa_builtin0..4, env::opa_abort, env::memory

@@ -13,7 +13,9 @@ interface FilterPanelToggleProps {
 /** Renders the filter toggle only when at least one column defines `meta.filter`. */
 export function FilterPanelToggle({ showFilters, onToggle }: FilterPanelToggleProps) {
   const { table } = useInnerDataViewContext();
-  if (!table.getAllLeafColumns().some((col) => col.getCanFilter())) return null;
+  if (!table.getAllLeafColumns().some((col) => col.getCanFilter())) {
+    return null;
+  }
 
   return (
     <Button

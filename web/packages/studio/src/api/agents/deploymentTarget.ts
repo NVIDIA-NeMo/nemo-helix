@@ -50,8 +50,12 @@ export const resolveImageSource = (
   mode: DeploymentMode,
   chosen?: ImageSource
 ): ImageSource => {
-  if (chosen && imageSources.includes(chosen)) return chosen;
-  if (withoutImage.includes(mode)) return 'custom';
+  if (chosen && imageSources.includes(chosen)) {
+    return chosen;
+  }
+  if (withoutImage.includes(mode)) {
+    return 'custom';
+  }
   return imageSources[0];
 };
 
@@ -60,7 +64,9 @@ export const planDeployment = (
   { deploymentMode, imageSource, image, registry }: DeploymentTargetFormData
 ): DeploymentPlan => {
   const mode = resolveMode(options.modes, deploymentMode);
-  if (mode === 'subprocess') return { mode, buildImage: false };
+  if (mode === 'subprocess') {
+    return { mode, buildImage: false };
+  }
   const source = resolveImageSource(options, mode, imageSource);
   if (source === 'build') {
     const pushTo = registry.trim();

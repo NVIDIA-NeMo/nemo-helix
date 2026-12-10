@@ -13,7 +13,9 @@ import { getMainModelName as getMainModelNameFromModels } from '@studio/routes/g
  */
 export function countRails(data?: RailsConfig): number {
   const rails = data?.rails;
-  if (!rails) return 0;
+  if (!rails) {
+    return 0;
+  }
   return (
     (rails.input?.flows?.length ?? 0) +
     (rails.output?.flows?.length ?? 0) +

@@ -132,7 +132,9 @@ const WorkspaceModelPicker: FC<WorkspaceModelPickerProps> = ({
         fullWidth
         onOpenChange={(nextOpen) => {
           setOpen(nextOpen);
-          if (!nextOpen) field.onBlur();
+          if (!nextOpen) {
+            field.onBlur();
+          }
         }}
       />
     </FormField>

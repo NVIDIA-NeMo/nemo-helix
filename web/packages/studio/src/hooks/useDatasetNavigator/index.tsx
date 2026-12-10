@@ -14,7 +14,9 @@ export function useDatasetNavigator(
   currentFolder: string
 ) {
   const fileTree = useMemo(() => {
-    if (!filesList) return mapFileListToFileTree([]);
+    if (!filesList) {
+      return mapFileListToFileTree([]);
+    }
     const entries = filesList.map(toFileEntry);
     return mapFileListToFileTree(entries);
   }, [filesList]);

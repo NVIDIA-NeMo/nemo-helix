@@ -35,7 +35,9 @@ export function FilterMenu({
   const { table, state } = useInnerDataViewContext();
   const filterableColumns = table.getAllLeafColumns().filter((col) => col.getCanFilter());
   useEffect(() => {
-    if (closeOnFilterChange) rerender((prev) => prev + 1);
+    if (closeOnFilterChange) {
+      rerender((prev) => prev + 1);
+    }
   }, [state.columnFiltering.state, closeOnFilterChange]);
   return (
     <DropdownRoot key={menuKey} open={disabled ? false : undefined} size={size}>

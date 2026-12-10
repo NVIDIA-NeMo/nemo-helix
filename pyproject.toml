@@ -35,7 +35,7 @@ dependencies = [
   "sacrebleu",
   "jinja2==3.1.6",
   "h11>=0.16.0",
-  "protobuf<7.0.dev0,>=6.33.5", # fix for GHSA OOS
+  "protobuf<8.0.dev0,>=6.33.5", # fix for GHSA OOS; opensandbox-server>=1.1 needs protobuf>=7.35.1
   "pyyaml>=6.0.2",
   "pydantic>=2.12.0",
   "mypy-extensions==1.0.0",
@@ -74,7 +74,7 @@ typecheck = ["transformers>=5.5.0,<5.9.0"]
 # tested and type-checked against; match the server image in k8s/helm/examples/opensandbox. Opt-in, so
 # the server and its Kubernetes client stay out of the regular install.
 opensandbox-ext = [
-  "opensandbox-server==0.2.1",
+  "opensandbox-server==1.1.1",
 ]
 # The automodel service loads checkpoint configs with transformers only inside its training image.
 # Its tests load them for real with this opt-in group; without it they use a stand-in. Opt-in, so the
@@ -209,7 +209,7 @@ enabled-plugins = [
   "nemo-bedrock-plugin",
   "nemo-ngc-plugin",
   "nemo-agents-plugin",
-  "nemo-deployments-plugin[docker,k8s,openshell]",
+  "nemo-deployments-plugin[docker,k8s,openshell,opensandbox]",
   # OpenShell job backend SDK; the jobs service itself is a root dependency.
   "nhx-jobs[openshell]",
   "nemo-customizer-plugin",

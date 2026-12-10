@@ -49,7 +49,9 @@ export const AgentHardenerManifestsDataView: FC = () => {
   // A war-game replays the manifest's benign suite, so require one first: with none, send the user to the
   // manifest page to generate it rather than silently kicking off an inline interview mid-run.
   const startRun = (manifest: AgentHardenerManifestWithId) => {
-    if (!manifest.name) return;
+    if (!manifest.name) {
+      return;
+    }
     if (!manifest.benign_suite?.length) {
       toast.error(
         'No benign suite for this manifest yet — generate it first, then run the war-game.'

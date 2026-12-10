@@ -24,7 +24,9 @@ export interface BaseModelSearchFilterFieldProps {
 
 /** Normalizes value to string[] for SearchBaseModels. */
 function normalizeToArray(value: string | string[] | undefined): string[] {
-  if (value === undefined) return [];
+  if (value === undefined) {
+    return [];
+  }
   return Array.isArray(value) ? value : [value];
 }
 

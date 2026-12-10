@@ -39,7 +39,9 @@ import httpx
 import pytest
 from nemo_evals.taskset_runs.controller import NO_RETRY, JobsServiceRunJobs, on_behalf_of
 from nemo_evals.taskset_runs.entities import MemberPhase, ResultState, TasksetRunEntity, TasksetRunPhase
+from nemo_evals.taskset_runs.progress import progress_snapshot
 from nemo_evals.taskset_runs.store import TasksetRunStore
+from nemo_evals.taskset_runs.trials import TrialCounts, TrialPhase
 from nemo_helix_plugin.auth import AuthContext, RuntimePrincipal
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import PermissionDeniedError
@@ -266,6 +268,124 @@ async def _check_store_semantics(base_url: str, workspace: str) -> None:
         open_runs = {(open_run.workspace, open_run.name) for open_run in await store.list_open_runs()}
         assert {(workspace, run.name), (workspace, other.name)} <= open_runs
 
+        await _check_progress_snapshot(store, workspace)
+
+
+async def _check_progress_snapshot(store: TasksetRunStore, workspace: str) -> None:
+    """The progress snapshot against the real store: what the unit tests' deep-copying fake can't show."""
+    run = await store.entity_client.create(_run(workspace))
+    first = await store.create_member(run, 0, planned_trials=3)
+    assert first is not None and await store.create_member(run, 1, planned_trials=3) is not None
+    third = TrialCounts(total=3, phases={TrialPhase.SUCCEEDED: 1, TrialPhase.PENDING: 2}, rewarded=1, reward=1 / 3)
+    await store.update_member(
+        first, task_job=f"{run.name}-task-0", create_sent_at=datetime.now(UTC), trial_counts=third
+    )
+
+    # One versioned write stores it with the run.
+    now = datetime.now(UTC)
+    snapshot = progress_snapshot(await store.list_all_members(run), stored=None, now=now)
+    assert snapshot is not None and snapshot.trial_counts is not None
+    written = await store.write_progress(run, snapshot)
+    assert written.db_version == run.db_version + 1
+
+    # Read back through the store's JSON, the same members still count as unchanged: enum-keyed counts, a
+    # repeating-decimal reward and the timestamp all survive, so an idle run is never written again.
+    reread = await store.find(workspace, run.name)
+    assert reread is not None and reread.progress is not None
+    later = now + timedelta(minutes=5)
+    assert progress_snapshot(await store.list_all_members(run), stored=reread.progress, now=later) is reread.progress
+    assert await store.write_progress(reread, reread.progress) is reread
+    unchanged = await store.find(workspace, run.name)
+    assert unchanged is not None and unchanged.db_version == reread.db_version
+
+    # A snapshot write from a copy read before a cancel request is refused; the cancel and the snapshot stay.
+    await store.request_cancel(workspace, run.name, now=datetime.now(UTC))
+    with pytest.raises(NemoEntityConflictError):
+        await store.write_progress(reread, snapshot.model_copy(update={"queued": 0}))
+    kept = await store.find(workspace, run.name)
+    assert kept is not None and kept.cancel_requested_at is not None and kept.progress == reread.progress
+
+    # The start write carries a snapshot, and a terminal phase commits with the final one, each in one write.
+    queued = snapshot.model_copy(update={"queued": 2, "changed_at": later})
+    started = await store.start(kept, now=datetime.now(UTC), progress=queued)
+    assert (started.db_version, started.progress) == (kept.db_version + 1, queued)
+    final = snapshot.model_copy(update={"queued": 0, "changed_at": later})
+    ended = await store.set_state(
+        started, phase=TasksetRunPhase.CANCELLED, result_state=ResultState.NONE, progress=final
+    )
+    assert ended.db_version == started.db_version + 1
+    stored = await store.find(workspace, run.name)
+    # Against ``final`` itself, not what the write returned: the store must have replaced the queued snapshot.
+    assert stored is not None and (stored.phase, stored.progress) == (TasksetRunPhase.CANCELLED, final)
+    assert await store.write_progress(stored, snapshot) is stored  # an ended run is never rewritten
+
+    # A run whose final counts could not be taken ends without its snapshot: the real store must drop the
+    # field in that write, not keep the stored value for a null.
+    other = await store.write_progress(await store.entity_client.create(_run(workspace)), snapshot)
+    uncounted = await store.set_state(
+        other,
+        phase=TasksetRunPhase.FAILED,
+        result_state=ResultState.NONE,
+        error="no task succeeded",
+        clear_progress=True,
+    )
+    assert uncounted.db_version == other.db_version + 1
+    reread = await store.find(workspace, other.name)
+    assert reread is not None and (reread.phase, reread.progress) == (TasksetRunPhase.FAILED, None)
+
+
+async def _check_cycle_record(base_url: str, workspace: str, headers: dict[str, str]) -> None:
+    """The run controller's cycle record: written as the evals service in the system workspace, read by a caller
+    who may list the workspace's runs."""
+    async with _controller_client(base_url) as service:
+        store = _store(service)
+        finished = datetime.now(UTC)
+        record = await store.record_cycle(None, started_at=finished, finished_at=finished, interval_seconds=20.0)
+        again = await store.record_cycle(record, started_at=finished, finished_at=finished, interval_seconds=20.0)
+        assert again.db_version == record.db_version + 1
+        with pytest.raises(NemoEntityConflictError):  # a second controller's stale copy
+            await store.record_cycle(record, started_at=finished, finished_at=finished, interval_seconds=20.0)
+        found = await store.find_controller()
+        assert found is not None and found.db_version == again.db_version
+
+        # A run the cycles keep leaving behind stays named from the first of them, through the real store's
+        # JSON: the time comes back equal, so it is carried on, and the map empties when the run is current.
+        # Kept by the workspace's name, which is what the route is asked for.
+        since = finished - timedelta(seconds=61)
+        behind = {(workspace, "run-behind"): since, ("another-workspace", "run-elsewhere"): since}
+        named = await store.record_cycle(
+            found, started_at=since, finished_at=since, interval_seconds=20.0, behind=behind
+        )
+        named = await store.record_cycle(
+            named, started_at=finished, finished_at=finished, interval_seconds=20.0, behind=behind
+        )
+        reread = await store.find_controller()
+        assert reread is not None and reread.more_behind_since is None
+        assert reread.behind == {workspace: {"run-behind": since}, "another-workspace": {"run-elsewhere": since}}
+
+    path = f"/apis/evals/v2/workspaces/{workspace}/agent-evaluate/run-controller"
+    async with httpx.AsyncClient(base_url=base_url, headers=headers, timeout=30) as http:
+        answer = await http.get(path)
+        assert answer.status_code == 200, answer.text
+        body = answer.json()
+        assert (body["stale"], body["interval_seconds"], body["stale_after_seconds"]) == (False, 20.0, 60.0)
+        assert set(body) == {
+            "cycle_started_at",
+            "cycle_finished_at",
+            "interval_seconds",
+            "stale_after_seconds",
+            "as_of",
+            "stale",
+            "stale_runs",
+        }
+        assert datetime.fromisoformat(body["cycle_finished_at"]) == found.cycle_finished_at
+        # This workspace's run, behind for over three intervals; the other workspace's is not this caller's to see.
+        assert body["stale_runs"] == ["run-behind"] and "run-elsewhere" not in answer.text
+
+    async with _controller_client(base_url) as service:  # leave the record without the names this check made up
+        store = _store(service)
+        await store.record_cycle(None, started_at=finished, finished_at=finished, interval_seconds=20.0)
+
 
 @requires_auth_off_platform
 async def test_store_semantics_auth_off(controller_platform: str) -> None:
@@ -276,6 +396,29 @@ async def test_store_semantics_auth_off(controller_platform: str) -> None:
 async def test_store_semantics_auth_on(auth_controller_platform: str) -> None:
     space = await _shared_group_only_workspace(auth_controller_platform)
     await _check_store_semantics(auth_controller_platform, space.workspace)
+
+
+@requires_auth_off_platform
+async def test_cycle_record_auth_off(controller_platform: str) -> None:
+    await _check_cycle_record(controller_platform, await _new_workspace(controller_platform, "ctl-cycle"), {})
+
+
+@requires_auth_on_platform
+async def test_cycle_record_auth_on(auth_controller_platform: str) -> None:
+    """The service writes the record in the system workspace; a workspace member reads it, an outsider is refused."""
+    space = await _shared_group_only_workspace(auth_controller_platform)
+    user = space.user
+    headers = {
+        "X-NHX-Principal-Id": user.principal_id,
+        "X-NHX-Principal-Email": user.principal_email or "",
+        "X-NHX-Principal-Groups": ",".join(user.principal_groups),
+        "X-NHX-Actor-Aliases": ",".join(user.principal_authz_aliases),
+    }
+    await _check_cycle_record(auth_controller_platform, space.workspace, headers)
+    path = f"/apis/evals/v2/workspaces/{space.workspace}/agent-evaluate/run-controller"
+    async with httpx.AsyncClient(base_url=auth_controller_platform, headers=headers, timeout=30) as http:
+        outsider = await http.get(path, headers={"X-NHX-Principal-Groups": ""})
+        assert outsider.status_code == 403, outsider.text
 
 
 @requires_auth_on_platform

@@ -7,6 +7,7 @@ from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NemoClientError, NotFoundError
 from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.inference_gateway.client import AsyncInferenceGatewayClient
+from nemo_helix_plugin.inference_gateway.types import ProviderModelsQueryParams
 from nemo_helix_plugin.models.metadata import (
     MAX_DESCRIPTION_LENGTH,
     MAX_DISPLAY_NAME_LENGTH,
@@ -19,6 +20,9 @@ from nemo_helix_plugin.models.metadata import (
     modalities,
 )
 from nemo_helix_plugin.models.types import ModelCapability, ModelMetadata, ModelProvider
+
+# Followed via has_more/last_id, as Anthropic pages its model list.
+MAX_LISTING_PAGES = 20
 
 _CAPABILITY_PARAMETERS: dict[str, ModelCapability] = {
     "tools": ModelCapability.TOOL_CALLING,
@@ -80,18 +84,50 @@ class ProviderModelsSource(NemoModelMetadataSource):
 
     async def _fetch_listing(self, provider: ModelProvider) -> dict[str, dict[str, Any]]:
         provider_ref = f"{provider.workspace}/{provider.name}"
-        try:
-            body = await self._gateway_client.get_provider_models(workspace=provider.workspace, name=provider.name)
-        except NotFoundError as exc:
-            if await _gateway_routes(provider, self._gateway_client):
-                return {}
-            raise SourceUnavailableError(f"Could not list models for provider {provider_ref}: {exc}") from exc
-        except NemoClientError as exc:
-            raise SourceUnavailableError(f"Could not list models for provider {provider_ref}: {exc}") from exc
-        data = body.get("data") if isinstance(body, dict) else None
-        if not isinstance(data, list):
-            raise SourceUnavailableError(f"Provider {provider_ref} returned a model list without a data array")
-        return {entry["id"]: entry for entry in data if isinstance(entry, dict) and isinstance(entry.get("id"), str)}
+        listing: dict[str, dict[str, Any]] = {}
+        query_params: ProviderModelsQueryParams | None = None
+        used_cursors: set[str] = set()
+        for _ in range(MAX_LISTING_PAGES):
+            try:
+                body = await self._gateway_client.get_provider_models(
+                    workspace=provider.workspace, name=provider.name, query_params=query_params
+                )
+            except NotFoundError as exc:
+                if not listing and await _gateway_routes(provider, self._gateway_client):
+                    return {}
+                raise SourceUnavailableError(f"No model list found for provider {provider_ref}: {exc}") from exc
+            except NemoClientError as exc:
+                raise SourceUnavailableError(f"Could not list models for provider {provider_ref}: {exc}") from exc
+            data = body.get("data") if isinstance(body, dict) else None
+            if not isinstance(data, list):
+                raise SourceUnavailableError(f"Provider {provider_ref} returned a model list without a data array")
+            listing.update(
+                (entry["id"], entry) for entry in data if isinstance(entry, dict) and isinstance(entry.get("id"), str)
+            )
+            try:
+                next_cursor = next_page_cursor(body)
+            except MalformedModelListPageError as exc:
+                raise SourceUnavailableError(f"Provider {provider_ref} returned {exc}") from exc
+            if next_cursor is None:
+                return listing
+            if next_cursor in used_cursors:
+                raise SourceUnavailableError(f"Provider {provider_ref} repeated model list cursor {next_cursor!r}")
+            used_cursors.add(next_cursor)
+            query_params = {"after_id": next_cursor}
+        raise SourceUnavailableError(f"Provider {provider_ref} has more than {MAX_LISTING_PAGES} model list pages")
+
+
+class MalformedModelListPageError(ValueError):
+    pass
+
+
+def next_page_cursor(body: object) -> str | None:
+    if not isinstance(body, dict) or body.get("has_more") is not True:
+        return None
+    last_id = body.get("last_id")
+    if not isinstance(last_id, str) or not last_id:
+        raise MalformedModelListPageError("a model list page with more results but no last_id")
+    return last_id
 
 
 # A 404 from a provider the gateway knows came from an upstream without a model list.

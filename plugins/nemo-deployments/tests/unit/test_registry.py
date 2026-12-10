@@ -3,8 +3,11 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from collections.abc import Generator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -209,6 +212,12 @@ def test_registry_skips_backend_with_missing_dependency(
     assert registry.registered_names() == ["ok"]
     with pytest.raises(ExecutorNotFoundError):
         registry.resolve("sandbox-local")
+
+
+def test_registry_imports_and_reports_unavailable_opensandbox_without_sdk() -> None:
+    script = Path(__file__).with_name("registry_without_opensandbox.py")
+    result = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
 
 
 def test_registry_missing_dependency_default_executor_fails(

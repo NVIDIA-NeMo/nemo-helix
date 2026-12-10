@@ -30,6 +30,7 @@ from nemo_evals.taskset_runs.entities import (
     TasksetRunMemberEntity,
     TasksetRunPhase,
 )
+from nemo_evals.taskset_runs.progress import build_progress
 from nemo_evals.taskset_runs.store import PlanStorageError, RunRequestConflict
 from nemo_evals.taskset_runs.submission import TimeoutAboveMaximumError
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
@@ -495,10 +496,10 @@ async def test_get_reads_stored_state_without_plan_or_source_resolution(
     authorizer.assert_not_awaited()
 
 
-async def test_get_counts_progress_from_every_member_page_without_jobs(
+async def test_get_returns_the_stored_progress_without_reading_members_or_jobs(
     service, run_store, entity_store, seed_run, fake_task_jobs, monkeypatch
 ):
-    """``progress`` counts the run's members, across pages, on each read; Jobs is never called."""
+    """``progress`` is the snapshot the controller stored on the run; a read never counts members or calls Jobs."""
     run = await seed_run(phase=TasksetRunPhase.RUNNING)
     states = [
         (MemberPhase.IMAGE_READY, None, None),  # queued
@@ -520,12 +521,9 @@ async def test_get_counts_progress_from_every_member_page_without_jobs(
         )
         member._parent = run.id
         await entity_store.create(member)
-    original = run_store.list_members
-
-    async def small_pages(run, *, phase, page, page_size):  # the store reads pages of 1,000; force several
-        return await original(run, phase=phase, page=page, page_size=3)
-
-    monkeypatch.setattr(run_store, "list_members", small_pages)
+    assert (await service.get("default", run.name)).progress is None  # no snapshot yet: members aren't counted
+    await run_store.write_progress(run, build_progress(await run_store.list_all_members(run)))
+    monkeypatch.setattr(run_store, "list_members", AsyncMock(side_effect=AssertionError("member read")))
     monkeypatch.setattr(fake_task_jobs, "is_subprocess_profile", AsyncMock(side_effect=AssertionError("Jobs call")))
     status = await service.get("default", run.name)
     assert status.progress is not None
@@ -535,7 +533,11 @@ async def test_get_counts_progress_from_every_member_page_without_jobs(
         "queued": 1,
         "task_jobs": {"active": 2, "pending": 1},
         "trial_counts": None,
+        "changed_at": None,
     }
+    listed = await service.list_runs("default", caller="user:alice", progress=True)
+    assert [item.progress for item in listed.data] == [status.progress]
+    assert [item.progress for item in (await service.list_runs("default", caller="user:alice")).data] == [None]
 
 
 async def test_get_missing_and_cross_workspace_returns_none(service, seed_run):

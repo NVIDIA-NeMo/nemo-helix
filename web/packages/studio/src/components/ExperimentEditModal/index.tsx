@@ -44,7 +44,9 @@ export const ExperimentEditModal: FC<ExperimentEditModalProps> = ({
 
   // Reset form state whenever the modal (re)opens or points at a different group.
   useEffect(() => {
-    if (open) reset(experimentSettingsFrom(group));
+    if (open) {
+      reset(experimentSettingsFrom(group));
+    }
   }, [open, group, reset]);
 
   // Offer the group's discovered evaluators as first-class sort fields (only fetched while open).

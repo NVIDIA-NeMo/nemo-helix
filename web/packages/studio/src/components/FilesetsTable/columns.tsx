@@ -94,7 +94,9 @@ export function makeFilesetsTableColumns({
         },
         cell({ row }) {
           const backend = getStorageBackend(row.original?.storage);
-          if (!backend) return null;
+          if (!backend) {
+            return null;
+          }
           const label = formatStorageBackendLabel(backend);
           const Icon = getStorageBackendIcon(backend);
           return (
@@ -125,7 +127,9 @@ export function makeFilesetsTableColumns({
         },
         cell({ row }) {
           const purpose = row.original?.purpose;
-          if (!purpose) return null;
+          if (!purpose) {
+            return null;
+          }
           const color = PURPOSE_TAG_COLORS[purpose];
           return (
             <Tag

@@ -7,9 +7,9 @@
 // every plugin loads. The mutation comes off `host.sdk.platform` instead.
 
 import { useHelixSdk } from '@agent-hardener/api/platform';
-import { useToast } from '@agent-hardener/host';
-import { CJobCancellableStatuses, FormModal, getErrorMessage } from '@nemo/common';
-import { Button, Flex, Text } from '@nvidia/foundations-react-core';
+import { useNotify, useToast } from '@agent-hardener/host';
+import { CANCEL_JOB_DESCRIPTION, CJobCancellableStatuses, CancelConfirmationModal } from '@nemo/common';
+import { Button } from '@nvidia/foundations-react-core';
 import { useQueryClient } from '@tanstack/react-query';
 import { X } from 'lucide-react';
 import { FC, MouseEvent, useState } from 'react';
@@ -33,6 +33,7 @@ export const CancelJobButton: FC<CancelJobButtonProps> = ({
 }) => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const toast = useToast();
+  const notify = useNotify();
   const queryClient = useQueryClient();
   const { useJobsCancelJob, getJobsGetJobQueryKey, getJobsListJobsQueryKey } = useHelixSdk();
 
@@ -45,15 +46,6 @@ export const CancelJobButton: FC<CancelJobButtonProps> = ({
       },
     },
   });
-
-  const handleCancel = async () => {
-    try {
-      await mutateAsync({ workspace, name: jobName });
-      setIsModalOpen(false);
-    } catch (e) {
-      toast.error(getErrorMessage(e as Error, 'Failed to cancel job'));
-    }
-  };
 
   const isCancellable = Boolean(
     jobStatus && (CJobCancellableStatuses as readonly string[]).includes(jobStatus)
@@ -87,26 +79,17 @@ export const CancelJobButton: FC<CancelJobButtonProps> = ({
           {isPending || isCancelling ? 'Cancelling...' : 'Cancel Job'}
         </Button>
       )}
-      <FormModal
+      <CancelConfirmationModal
+        onNotify={notify}
         open={isModalOpen}
-        title={`Cancel ${jobName}`}
-        submitButtonText="Cancel Job"
-        onSubmit={(e) => {
-          e.preventDefault();
-          handleCancel();
-        }}
+        entity="job"
+        id={jobName}
+        description={CANCEL_JOB_DESCRIPTION}
         onClose={() => setIsModalOpen(false)}
-        disabled={isPending}
-        loading={isPending}
-        attributes={{ SubmitButton: { color: 'danger' } }}
-      >
-        <Flex>
-          <Text className="leading-relaxed">
-            Canceling this job will permanently stop it. This action cannot be undone, and the job
-            cannot be relaunched or deleted. Are you sure you want to proceed?
-          </Text>
-        </Flex>
-      </FormModal>
+        onCancel={async () => {
+          await mutateAsync({ workspace, name: jobName });
+        }}
+      />
     </>
   );
 };

@@ -48,7 +48,9 @@ export function VirtualizedCardGrid<T>({
   const isLoadingRef = useRef(false);
 
   const rows = useMemo(() => {
-    if (columnCount === 0) return [];
+    if (columnCount === 0) {
+      return [];
+    }
     const result: T[][] = [];
     for (let i = 0; i < items.length; i += columnCount) {
       result.push(items.slice(i, i + columnCount));
@@ -67,7 +69,9 @@ export function VirtualizedCardGrid<T>({
   const virtualItems = virtualizer.getVirtualItems();
 
   const loadMore = useCallback(() => {
-    if (!hasMore || !onLoadMore || isLoadingRef.current) return;
+    if (!hasMore || !onLoadMore || isLoadingRef.current) {
+      return;
+    }
     isLoadingRef.current = true;
     Promise.resolve(onLoadMore()).finally(() => {
       isLoadingRef.current = false;
@@ -75,7 +79,9 @@ export function VirtualizedCardGrid<T>({
   }, [hasMore, onLoadMore]);
 
   useEffect(() => {
-    if (virtualItems.length === 0) return;
+    if (virtualItems.length === 0) {
+      return;
+    }
     const lastRow = virtualItems[virtualItems.length - 1];
     if (lastRow.index >= rows.length - LOAD_MORE_THRESHOLD) {
       loadMore();

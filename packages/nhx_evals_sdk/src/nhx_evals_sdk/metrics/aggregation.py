@@ -217,6 +217,7 @@ def _compute_histogram(values: list[float], num_bins: int = 10) -> Histogram:
     """Build a fixed-width histogram for numeric score distribution.
 
     The algorithm uses equal-width bins between the global minimum and maximum.
+    A zero or infinite span cannot be subdivided this way, so it uses one closed bin.
     All bins except the last are half-open ``[lower, upper)``, while the final
     bin is closed ``[lower, upper]`` so the maximum value is always counted.
 
@@ -232,17 +233,20 @@ def _compute_histogram(values: list[float], num_bins: int = 10) -> Histogram:
 
     min_val = min(values)
     max_val = max(values)
-    if min_val == max_val:
+    span = max_val - min_val
+    if min_val == max_val or not math.isfinite(span):
         return Histogram(bins=[HistogramBin(lower_bound=min_val, upper_bound=max_val, count=len(values))])
 
-    bin_width = (max_val - min_val) / num_bins
+    bin_width = span / num_bins
     bins: list[HistogramBin] = []
     for i in range(num_bins):
         lower = min_val + i * bin_width
-        upper = min_val + (i + 1) * bin_width
         if i == num_bins - 1:
+            # Reconstructing the final edge from bin_width can round below the observed maximum.
+            upper = max_val
             count = sum(1 for v in values if lower <= v <= upper)
         else:
+            upper = min_val + (i + 1) * bin_width
             count = sum(1 for v in values if lower <= v < upper)
         bins.append(HistogramBin(lower_bound=lower, upper_bound=upper, count=count))
     return Histogram(bins=bins)
@@ -443,6 +447,7 @@ def aggregate_metrics(
             else:
                 percentiles = None
                 histogram = Histogram(bins=[])
+            assert sum(bin_.count for bin_ in histogram.bins) == base_count, f"Incomplete histogram for {score_name}"
 
             aggregated_scores.append(
                 AggregateRangeScore(

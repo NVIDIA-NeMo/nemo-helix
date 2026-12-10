@@ -1547,6 +1547,7 @@ def test_create_job_injects_workspace_and_entity_client():
     app.dependency_overrides[get_entity_client] = lambda: mock_entity_client
 
     mock_jobs = MagicMock()
+    mock_jobs.with_retry = MagicMock(return_value=mock_jobs)
     mock_jobs.create_job = AsyncMock(return_value=_resp(create_mock_platform_job("test-job-123", "pending")))
 
     client = TestClient(app)
@@ -1595,6 +1596,7 @@ def test_sync_compiler_is_called_correctly():
 
     mock_sdk = MagicMock()
     mock_jobs = MagicMock()
+    mock_jobs.with_retry = MagicMock(return_value=mock_jobs)
     mock_jobs.create_job = AsyncMock(return_value=_resp(create_mock_platform_job("test-job-123", "pending")))
 
     app.dependency_overrides[get_nemo_client] = lambda: mock_sdk

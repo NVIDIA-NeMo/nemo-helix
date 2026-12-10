@@ -25,14 +25,18 @@ export const groupModelsByWorkspace = (
   models: ModelEntity[],
   { sort = false }: { sort?: boolean } = {}
 ): ModelWorkspaceGroup[] => {
-  if (!models.length) return [];
+  if (!models.length) {
+    return [];
+  }
   const byWorkspace = models.reduce<Record<string, ModelEntity[]>>((acc, model) => {
     const ws = model.workspace ?? DEFAULT_WORKSPACE;
     (acc[ws] ??= []).push(model);
     return acc;
   }, {});
   const entries = Object.entries(byWorkspace);
-  if (sort) entries.sort(([a], [b]) => a.localeCompare(b));
+  if (sort) {
+    entries.sort(([a], [b]) => a.localeCompare(b));
+  }
   return entries.map(([ws, ms]) => buildWorkspaceGroup(ws, ms));
 };
 
@@ -193,7 +197,9 @@ const ADAPTER_FINETUNING_TYPES: ReadonlySet<FinetuningType> = new Set([
  * at all and is served on its own.
  */
 export function isServedByBaseModel(model: ModelEntity): boolean {
-  if (!model.base_model) return false;
+  if (!model.base_model) {
+    return false;
+  }
   return Boolean(model.finetuning_type && ADAPTER_FINETUNING_TYPES.has(model.finetuning_type));
 }
 
