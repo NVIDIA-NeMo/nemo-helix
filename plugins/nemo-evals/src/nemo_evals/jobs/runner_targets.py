@@ -106,8 +106,6 @@ def _harbor_target(runner: HarborAgentTaskRunner) -> HarborRunnerTarget:
         "force_rerun": False,
         "quiet": True,
         "agent_dir": None,
-        "timeout_multiplier": None,
-        "verifier_timeout_multiplier": None,
         "environment_build_timeout_multiplier": None,
         "environment": None,  # the platform picks the sandbox environment (a taskset run's task Job)
     }
@@ -143,6 +141,8 @@ def _harbor_target(runner: HarborAgentTaskRunner) -> HarborRunnerTarget:
         "reward_key",
         "agent_setup_timeout_multiplier",
         "agent_timeout_multiplier",
+        "verifier_timeout_multiplier",
+        "timeout_multiplier",
     )
     try:
         target = HarborRunnerTarget(

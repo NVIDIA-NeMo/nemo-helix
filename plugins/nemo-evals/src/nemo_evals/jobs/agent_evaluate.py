@@ -745,6 +745,8 @@ class _AgentEvalJobBase(NemoJob):
                 reward_key=target.reward_key,
                 agent_setup_timeout_multiplier=target.agent_setup_timeout_multiplier,
                 agent_timeout_multiplier=target.agent_timeout_multiplier,
+                verifier_timeout_multiplier=target.verifier_timeout_multiplier,
+                timeout_multiplier=target.timeout_multiplier,
             )
             if target.n_concurrent_trials is not None:
                 harbor_config.n_concurrent_trials = target.n_concurrent_trials
