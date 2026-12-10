@@ -11,8 +11,9 @@ scored again by an ``LLMJudgeMetric``, and the ``escalated`` output says which r
 Both models are called directly. Each endpoint gets its own key, read from the environment variable
 you name for it, so a key is only ever sent to the endpoint it belongs to. Leave an option out for an
 endpoint that needs no key, such as a local model. The decision request then carries no
-``Authorization`` header; the judge request carries a placeholder bearer token, because its chat
-client always sends one::
+``Authorization`` header; the judge request carries the SDK's placeholder bearer token, because its
+chat client always sends one. The OpenAI client that makes the judge request also adds any headers
+set in ``OPENAI_CUSTOM_HEADERS``, so unset that variable if it holds credentials for another provider::
 
     export DECISION_API_KEY=... JUDGE_API_KEY=...
     uv run python packages/nhx_evals_sdk/examples/decision_judge/run_decision_judge_cascade.py \\
@@ -112,7 +113,7 @@ def main() -> None:
         "--judge-api-key-env",
         help=(
             "Environment variable holding the judge endpoint's API key. Omit for an endpoint that needs "
-            "no key: the chat client then sends a placeholder bearer token, never a real key."
+            "no key: the chat client then sends the SDK's placeholder bearer token in place of one."
         ),
     )
     parser.add_argument("--threshold", type=float, default=0.9, help="Escalate rows with confidence below this.")
