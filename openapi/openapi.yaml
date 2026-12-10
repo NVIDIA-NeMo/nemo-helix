@@ -12064,7 +12064,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ExternalPluginRegistry'
+                $ref: '#/components/schemas/InstalledPlugins'
     post:
       tags:
       - External Plugins
@@ -18497,23 +18497,6 @@ components:
       title: ExternalPlugin
       description: Consented external endpoint/UI declaration; never a deployment
         definition.
-    ExternalPluginRegistry:
-      properties:
-        schema_version:
-          type: integer
-          const: 1
-          title: Schema Version
-          default: 1
-        plugins:
-          items:
-            $ref: '#/components/schemas/ExternalPlugin'
-          type: array
-          maxItems: 256
-          title: Plugins
-          default: []
-      additionalProperties: false
-      type: object
-      title: ExternalPluginRegistry
     F5GuardrailsRailConfig:
       properties:
         api_url:
@@ -21653,6 +21636,99 @@ components:
       - manifest_sha256
       - bundleUrl
       title: InstallResponse
+    InstalledImagePlugin:
+      properties:
+        name:
+          type: string
+          maxLength: 80
+          minLength: 2
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+          title: Name
+        title:
+          type: string
+          maxLength: 160
+          minLength: 1
+          title: Title
+        components:
+          $ref: '#/components/schemas/Components_EnvName_'
+        permissions:
+          items:
+            type: string
+            maxLength: 160
+            pattern: ^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$
+          type: array
+          maxItems: 128
+          title: Permissions
+          default: []
+        endpoints:
+          items:
+            anyOf:
+            - $ref: '#/components/schemas/EndpointMapping'
+            - $ref: '#/components/schemas/ComponentMapping'
+          type: array
+          maxItems: 256
+          title: Endpoints
+          default: []
+        bundle:
+          anyOf:
+          - $ref: '#/components/schemas/BundleSpec'
+          - $ref: '#/components/schemas/ComponentBundle'
+          title: Bundle
+        navigation:
+          items:
+            $ref: '#/components/schemas/NavigationItem'
+          type: array
+          maxItems: 32
+          title: Navigation
+          default: []
+        credential:
+          $ref: '#/components/schemas/WorkspaceSecretCredential'
+        enabled:
+          type: boolean
+          title: Enabled
+        status:
+          type: string
+          enum:
+          - pending
+          - deploying
+          - ready
+          - failed
+          - stopping
+          - disabled
+          title: Status
+        manifest_sha256:
+          type: string
+          title: Manifest Sha256
+        bundle_url:
+          title: Bundle Url
+          type: string
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      - title
+      - components
+      - enabled
+      - status
+      - manifest_sha256
+      title: InstalledImagePlugin
+    InstalledPlugins:
+      properties:
+        schema_version:
+          type: integer
+          const: 1
+          title: Schema Version
+          default: 1
+        plugins:
+          items:
+            anyOf:
+            - $ref: '#/components/schemas/ExternalPlugin'
+            - $ref: '#/components/schemas/InstalledImagePlugin'
+          type: array
+          title: Plugins
+          default: []
+      type: object
+      title: InstalledPlugins
     Instruction:
       properties:
         type:

@@ -3,9 +3,11 @@
 
 # Community plugin gateway and backend demo
 
-A community plugin is a **YAML manifest** mapping gateway endpoints to external
-APIs. Helix does **not** install Python wheels or launch plugin processes or
-containers. The earlier subprocess prototype has been removed.
+Version 1 manifests map gateway endpoints to external APIs. Version 2 can
+instead declare a local Docker API by image digest: Helix creates a Deployment
+in `system` and routes to the endpoint published by its executor. See
+[the deployment manifest contract](README.md#version-2-single-local-docker-api).
+Neither path installs a wheel into the platform.
 Studio runs approved UI code inside its own React tree; this is trusted code,
 not an iframe or a sandbox.
 
@@ -18,7 +20,7 @@ All management routes are under `/apis/plugins/-/`:
 | `GET installed` | Installed manifest snapshots, including endpoints, navigation, bundle pin, and secret **names**, never values. |
 | `GET catalog` | Available URL suggestions from the operator's local `catalog.json`; empty by default. No marketplace or automatic remote discovery. |
 | `POST preview` | `{ "url": "https://.../manifest.json" }` → validated manifest, `manifest_sha256`, and trust warning. Fetches metadata only; does not install or execute a bundle. |
-| `POST installed` | `{ "url": "...", "manifest_sha256": "...", "consent": true }` → refetch/revalidate, compare consented digest, download/verify bundle, atomically persist. Returns name, digest and `bundleUrl`. |
+| `POST installed` | `{ "url": "...", "manifest_sha256": "...", "consent": true }` → refetch/revalidate, compare consented digest, download/verify bundle, atomically persist. Returns name, digest and `bundleUrl` (null while a managed API is deploying). |
 | `PATCH installed/{name}` | `{ "enabled": false }` (or true). |
 | `DELETE installed/{name}` | Remove registration, retaining workspace secrets and content-addressed cached bytes. Removed bytes are no longer served. |
 
@@ -26,8 +28,10 @@ Preview and every mutation require a human **HelixAdmin**, plus the normal
 `plugins:write` / `platform:write` scope checks. They have static `@path_rule`
 admin permissions, not dynamically registered OPA routes. A conflicting install
 returns 409; replace only by an explicit uninstall and newly consented install.
-A changed manifest between preview and install also returns 409. Failed downloads
-or hash checks never create an installed registration.
+A changed manifest between preview and install also returns 409. An external
+bundle is verified before registration. A managed bundle can only be verified
+after its API starts: failure leaves a non-routable registration, not a Studio
+navigation entry. The CLI waits for `ready` when installing an image.
 
 For an **auth-disabled, loopback-only throwaway demo**, the operator can explicitly
 set `NEMO_PLUGINS_LOCAL_ADMIN=true` before platform startup. It is off by default;
@@ -39,8 +43,7 @@ same-origin reverse proxy or a built Studio for admin requests.
 
 The add-by-URL screen should show the complete endpoint mapping, navigation,
 credential binding and bundle hash, plus the returned trust warning, **before**
-sending explicit consent. No frontend management page is added here; this is its
-backend contract.
+sending explicit consent. Studio provides this workflow under Community Plugins.
 
 ## YAML manifest (version 1)
 
@@ -101,10 +104,11 @@ or cached in a browser.
 
 ## State, authorization, and upstream credentials
 
-State: `<platform data directory>/plugins/installed.json`, using the standard
-`NHX_DATA_DIR` / XDG / `~/.local/share/nemo` resolution. Writers use a POSIX file
-lock and atomic replacement with private file permissions. Reads reload state.
-The catalog is `<same directory>/catalog.json`, shaped as:
+Both manifest versions use private `plugins_installation` entities in `system`.
+The record retains the approved snapshot, digest, desired state, and observed
+resource IDs. Installations from the branch's file-registry prototype must be
+registered again. Verified UI bytes are cached under the platform data directory;
+the catalog is `<platform data directory>/plugins/catalog.json`, shaped as:
 
 ```json
 {"entries": [{"name": "tavily", "title": "Tavily", "url": "https://publisher.example/tavily.json"}]}
@@ -235,7 +239,7 @@ curl -fsS "${AUTH[@]}" -X DELETE "$BASE/apis/plugins/-/installed/tavily"
 
 The YAML is a registry contract, not a workload definition. An external publisher
 can serve it as a static file. Running its API (a hosted API, a Python service,
-an image, or another deployment system) is a separate concern. Registering a
+an image, or another deployment system) is a separate concern for v1. Registering a
 manifest only connects the running service to the gateway; it never starts it.
 Tavily needs no Helix-managed deployment because its MCP service is hosted.
 The local stub demonstrates the same separation with an operator-started server.

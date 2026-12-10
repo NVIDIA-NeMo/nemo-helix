@@ -18,7 +18,10 @@ from pathlib import Path
 from urllib.parse import quote
 
 import click
-from nemo_helix_plugin.community_plugins.registry import EndpointMapping, ExternalPlugin
+from nemo_helix_plugin.community_plugins.registry import EndpointDeclaration, ExternalPlugin
+from nemo_helix_plugin.community_plugins.types import InstalledImagePlugin
+
+Plugin = ExternalPlugin | InstalledImagePlugin
 
 _PLACEHOLDER = re.compile(r"\{([^{}/]+)\}")
 _BODYLESS_METHODS = frozenset({"GET", "HEAD", "DELETE"})
@@ -45,7 +48,7 @@ class EndpointRow:
     example: str
 
 
-def _selects(plugin: ExternalPlugin, name: str | None, method: str | None, endpoint: EndpointMapping) -> bool:
+def _selects(plugin: Plugin, name: str | None, method: str | None, endpoint: EndpointDeclaration) -> bool:
     """Whether ``plugins call`` with these arguments would pick exactly ``endpoint``."""
     try:
         return select_endpoint(plugin, name, method) is endpoint
@@ -53,7 +56,7 @@ def _selects(plugin: ExternalPlugin, name: str | None, method: str | None, endpo
         return False
 
 
-def _example(plugin: ExternalPlugin, endpoint: EndpointMapping) -> str:
+def _example(plugin: Plugin, endpoint: EndpointDeclaration) -> str:
     """A command the user can paste: only as many arguments as needed to pick this endpoint."""
     parts = ["nemo plugins call", plugin.name]
     if not _selects(plugin, None, None, endpoint):
@@ -66,7 +69,7 @@ def _example(plugin: ExternalPlugin, endpoint: EndpointMapping) -> str:
     return " ".join(parts)
 
 
-def endpoint_rows(plugins: Iterable[ExternalPlugin]) -> list[EndpointRow]:
+def endpoint_rows(plugins: Iterable[Plugin]) -> list[EndpointRow]:
     """One row per callable endpoint of every enabled plugin."""
     rows: list[EndpointRow] = []
     for plugin in plugins:
@@ -87,13 +90,15 @@ def endpoint_rows(plugins: Iterable[ExternalPlugin]) -> list[EndpointRow]:
     return rows
 
 
-def _describe(endpoints: Iterable[EndpointMapping]) -> str:
+def _describe(endpoints: Iterable[EndpointDeclaration]) -> str:
     return ", ".join(f"{endpoint_name(e.path)} ({e.method})" for e in endpoints) or "none"
 
 
-def select_endpoint(plugin: ExternalPlugin, name: str | None, method: str | None) -> EndpointMapping:
+def select_endpoint(plugin: Plugin, name: str | None, method: str | None) -> EndpointDeclaration:
     """Pick the manifest endpoint a ``plugins call`` refers to, or explain the choices."""
     candidates = list(plugin.endpoints)
+    if not candidates:
+        raise click.UsageError(f"Plugin '{plugin.name}' has no API endpoints.")
     if name:
         wanted = name.strip("/")
         candidates = [e for e in candidates if endpoint_name(e.path) == wanted or e.path.strip("/") == wanted]

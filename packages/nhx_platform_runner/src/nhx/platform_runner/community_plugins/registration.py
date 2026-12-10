@@ -4,6 +4,7 @@
 """Durable desired state for an installed plugin, separate from ephemeral workloads."""
 
 import hmac
+from collections.abc import Awaitable, Callable
 from typing import Literal, Self
 from uuid import uuid4
 
@@ -61,7 +62,11 @@ async def set_desired_state(
 
 
 async def reconcile_registration(
-    entities_client: NemoEntitiesClient, deployments_client: AsyncDeploymentsClient, name: str
+    entities_client: NemoEntitiesClient,
+    deployments_client: AsyncDeploymentsClient,
+    name: str,
+    *,
+    verify_ready: Callable[[PluginInstallation], Awaitable[None]] | None = None,
 ) -> PluginInstallation | None:
     """One pass against persisted intent; retry conflicts by re-reading, never by writing stale state."""
     record = await entities_client.get(PluginInstallation, name=name, workspace=SYSTEM_WORKSPACE)
@@ -80,8 +85,11 @@ async def reconcile_registration(
     if observation.phase == "removed":
         await entities_client.delete_by_id(PluginInstallation, record.id, expected_db_version=record.db_version)
         return None
-    if record.resources == observation.resources and record.phase == observation.phase:
-        return record
+    unchanged = record.resources == observation.resources and record.phase == observation.phase
     record.resources = observation.resources
+    if observation.phase == "ready" and verify_ready is not None:
+        await verify_ready(record)
+    if unchanged:
+        return record
     record.phase = observation.phase
     return await entities_client.update(record)

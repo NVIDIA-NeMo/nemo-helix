@@ -7,9 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
-import ipaddress
 import logging
-import os
 from collections.abc import Callable
 from importlib.metadata import entry_points
 from urllib.parse import urlsplit
@@ -43,6 +41,8 @@ from nemo_helix_plugin.community_plugins.types import (
     PreviewResponse,
 )
 from nhx.common.auth.dependencies import get_auth_client
+from nhx.common.auth.plugin_local_admin import local_plugin_admin
+from nhx.platform_runner.community_plugins.runtime import CommunityRuntime, Snapshot
 
 logger = logging.getLogger(__name__)
 scope = AuthzScope("plugins")
@@ -79,17 +79,8 @@ async def require_plugin_admin(request: Request) -> str:
         if client.principal.caller_kind == "principal" and not client.principal.on_behalf_of:
             if await client.has_role("system", "HelixAdmin"):
                 return client.principal.id
-    elif (
-        os.environ.get("NEMO_PLUGINS_LOCAL_ADMIN") == "true"
-        and request.client is not None
-        and request.url.hostname in {"localhost", "127.0.0.1", "::1"}
-        and not any(header.lower().startswith(("forwarded", "x-forwarded-")) for header in request.headers)
-    ):
-        try:
-            if ipaddress.ip_address(request.client.host).is_loopback:
-                return "local-operator"
-        except ValueError:
-            pass
+    elif local_plugin_admin(request):
+        return "local-operator"
     raise HTTPException(403, "A human HelixAdmin is required (local demo administration is disabled by default)")
 
 
@@ -129,7 +120,7 @@ async def _fetch_artifact(client: httpx.AsyncClient, url: str, limit: int) -> by
         raise HTTPException(502, "Plugin artifact download failed") from exc
 
 
-async def preview(client: httpx.AsyncClient, source: ManifestSource) -> PreviewResponse:
+async def review_snapshot(client: httpx.AsyncClient, source: ManifestSource) -> tuple[Snapshot, PreviewResponse]:
     data = await fetch_artifact(client, source.url, MAX_MANIFEST_BYTES)
     try:
         document = parse_manifest_document(data)
@@ -140,7 +131,7 @@ async def preview(client: httpx.AsyncClient, source: ManifestSource) -> PreviewR
             sources = [c.source for c in (components.api, components.controller) if c is not None]
             warning = (
                 TRUST_WARNING
-                + " Deployable plugins run publisher code with the approved secrets and permissions. Version 2 installation is not yet supported."
+                + " Deployable plugins run publisher code with the approved secrets and permissions. Local Docker supports one digest-pinned API image. Other sources and callback permissions are preview-only."
             )
             if any(isinstance(source, BootSource) for source in sources):
                 warning += " Boot pins the wheel, not its dependencies; resolution at startup may change."
@@ -148,14 +139,16 @@ async def preview(client: httpx.AsyncClient, source: ManifestSource) -> PreviewR
                 warning += (
                     " Builds require a configured builder; preview does not build an image or establish its digest."
                 )
-            return PreviewResponse(manifest=public, manifest_sha256=digest, warning=warning)
+            return authored, PreviewResponse(manifest=public, manifest_sha256=digest, warning=warning)
         manifest = PluginManifest.model_validate(document)
     except ValueError as exc:
         raise HTTPException(422, "Invalid community plugin manifest") from exc
-    return PreviewResponse(manifest=manifest, manifest_sha256=manifest.plugin.manifest_sha256)
+    return manifest, PreviewResponse(manifest=manifest, manifest_sha256=manifest.plugin.manifest_sha256)
 
 
-def build_installation_router(store: RegistryStore, get_client: Callable[[], httpx.AsyncClient]) -> APIRouter:
+def build_installation_router(
+    store: RegistryStore, get_client: Callable[[], httpx.AsyncClient], runtime: CommunityRuntime | None = None
+) -> APIRouter:
     router = APIRouter()
 
     @router.get("/-/catalog", response_model=CatalogResponse)
@@ -177,7 +170,7 @@ def build_installation_router(store: RegistryStore, get_client: Callable[[], htt
     @scope.write
     @path_rule(callers=[CallerKind.PRINCIPAL], permissions=[InstallationPerms.ADMIN])
     async def preview_plugin(body: ManifestSource, admin: str = Depends(require_plugin_admin)) -> PreviewResponse:
-        return await preview(get_client(), body)
+        return (await review_snapshot(get_client(), body))[1]
 
     @router.post("/-/installed", response_model=InstallResponse, status_code=201)
     @scope.write
@@ -187,12 +180,10 @@ def build_installation_router(store: RegistryStore, get_client: Callable[[], htt
             raise HTTPException(
                 422, "Explicit consent to plugin execution and declared endpoint/secret access is required"
             )
-        reviewed = await preview(get_client(), body)
+        snapshot, reviewed = await review_snapshot(get_client(), body)
         if not hmac.compare_digest(reviewed.manifest_sha256, body.manifest_sha256):
             raise HTTPException(409, "Manifest changed since preview; review and consent again")
-        if not isinstance(reviewed.manifest, PluginManifest):
-            raise HTTPException(501, "Version 2 plugin installation is not yet supported")
-        plugin = reviewed.manifest.plugin
+        name = snapshot.plugin.name
         # Protect installed Python/core plugin identities without loading their code.
         from nhx.platform_runner.registry import AVAILABLE_SERVICES
 
@@ -201,8 +192,18 @@ def build_installation_router(store: RegistryStore, get_client: Callable[[], htt
         # An existing API-only plugin (e.g. legacy Tavily) may coexist: its old
         # /apis/<name> namespace does not collide with /apis/plugins/<name>.
         reserved.update(ep.name for ep in entry_points(group="nemo.studio"))
-        if plugin.name in reserved:
+        if name in reserved:
             raise HTTPException(409, "Plugin name is reserved by an installed platform capability")
+        if runtime is not None:
+            await runtime.install(snapshot, body.manifest_sha256, admin)
+            return InstallResponse(
+                name=name,
+                manifest_sha256=body.manifest_sha256,
+                bundle_url=snapshot.plugin.bundle_url if isinstance(snapshot, PluginManifest) else None,
+            )
+        if not isinstance(snapshot, PluginManifest):
+            raise HTTPException(501, "Version 2 plugin installation is not yet supported by the file registry")
+        plugin = snapshot.plugin
         try:
             if any(p.name == plugin.name for p in store.load().plugins):
                 raise HTTPException(409, "Plugin already installed; uninstall before replacing it")
@@ -232,7 +233,10 @@ def build_installation_router(store: RegistryStore, get_client: Callable[[], htt
     @path_rule(callers=[CallerKind.PRINCIPAL], permissions=[InstallationPerms.ADMIN])
     async def enable_plugin(name: str, body: EnableRequest, admin: str = Depends(require_plugin_admin)) -> Response:
         try:
-            await asyncio.to_thread(store.set_enabled, name, body.enabled)
+            if runtime is None:
+                await asyncio.to_thread(store.set_enabled, name, body.enabled)
+            else:
+                await runtime.change(name, "enabled" if body.enabled else "disabled")
         except RegistryNotFoundError as exc:
             raise HTTPException(404, str(exc)) from exc
         except (OSError, ValueError) as exc:
@@ -245,7 +249,10 @@ def build_installation_router(store: RegistryStore, get_client: Callable[[], htt
     @path_rule(callers=[CallerKind.PRINCIPAL], permissions=[InstallationPerms.ADMIN])
     async def uninstall_plugin(name: str, admin: str = Depends(require_plugin_admin)) -> Response:
         try:
-            await asyncio.to_thread(store.uninstall, name)
+            if runtime is None:
+                await asyncio.to_thread(store.uninstall, name)
+            else:
+                await runtime.change(name, "removed")
         except RegistryNotFoundError as exc:
             raise HTTPException(404, str(exc)) from exc
         except (OSError, ValueError) as exc:

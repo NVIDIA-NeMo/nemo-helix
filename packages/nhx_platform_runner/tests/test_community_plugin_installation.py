@@ -19,6 +19,7 @@ from httpx2 import Response as ClientResponse
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.community_plugins.assets import AssetStore
 from nemo_helix_plugin.community_plugins.registry import RegistryStore
+from nemo_helix_plugin.community_plugins.types import InstalledPlugins
 from nemo_helix_plugin.dependencies import get_nemo_client
 from nhx.common.auth.client import AuthClient
 from nhx.common.auth.models import Principal
@@ -148,7 +149,11 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Rig]:
     app.dependency_overrides[get_nemo_client] = lambda: platform_client
     app.dependency_overrides[installation.require_plugin_admin] = lambda: "admin@example.com"
     app.include_router(service.get_routers()[0].router, prefix="/apis/plugins")
-    StudioService()._configure_plugins(app)
+
+    async def registrations() -> InstalledPlugins:
+        return InstalledPlugins(plugins=service.store.load().plugins)
+
+    StudioService()._configure_plugins(app, registrations)
     with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 1234)) as client:
         yield Rig(client, app, service.store, manifest, external_calls, secret_calls, service, credentials)
 

@@ -154,20 +154,24 @@ class EndpointMapping(EndpointDeclaration):
         return self
 
     def resolve(self, path: str) -> str | None:
-        """Match a caller path and substitute safe path segments, never a host/query."""
-        expected = self.path[1:].split("/")
-        actual = path[1:].split("/")
-        if len(actual) != len(expected):
-            return None
-        parameters: dict[str, str] = {}
-        for pattern, value in zip(expected, actual, strict=True):
-            if match := _PARAMETER.fullmatch(pattern):
-                if not _VALUE.fullmatch(value) or value in {".", ".."}:
-                    return None
-                parameters[match[1]] = value
-            elif pattern != value:
+        return resolve_target(self.path, path, self.upstream_url)
+
+
+def resolve_target(declared: str, path: str, target: str) -> str | None:
+    """Match a caller path and substitute safe path segments, never a host/query."""
+    expected = declared[1:].split("/")
+    actual = path[1:].split("/")
+    if len(actual) != len(expected):
+        return None
+    parameters: dict[str, str] = {}
+    for pattern, value in zip(expected, actual, strict=True):
+        if match := _PARAMETER.fullmatch(pattern):
+            if not _VALUE.fullmatch(value) or value in {".", ".."}:
                 return None
-        return self.upstream_url.format_map(parameters)
+            parameters[match[1]] = value
+        elif pattern != value:
+            return None
+    return target.format_map(parameters)
 
 
 class PluginIdentity(BaseModel):

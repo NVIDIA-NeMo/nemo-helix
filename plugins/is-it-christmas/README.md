@@ -115,6 +115,37 @@ port 6010, and defaults to listening on all container interfaces. Running the
 Rust binary outside the container still binds to loopback by default. The
 bundled JS must match the manifest's SHA-256; rebuilding the UI can change it.
 
+## Install the image through Helix
+
+Start the local platform with `NEMO_PLUGINS_LOCAL_ADMIN=true`, `entities`,
+`plugins`, `deployments` and `studio` services, and the `deployments` controller.
+Use auth-disabled, trusted loopback mode and the default Docker executor. Build
+Studio (`make bootstrap-studio`) before startup if you want to open the UI.
+
+```bash
+export NHX_BASE_URL=http://localhost:8080
+image=$(docker image inspect --format '{{index .RepoDigests 0}}' helix-local/is-it-christmas:dev)
+publisher=$(mktemp -d)
+bash plugins/is-it-christmas/deploy-manifest.sh "$image" > "$publisher/plugin.json"
+uv run python -m http.server 6011 --bind 127.0.0.1 --directory "$publisher"
+```
+
+In another terminal with the same `NHX_BASE_URL`, run `nemo plugins preview
+http://127.0.0.1:6011/plugin.json`, then `nemo plugins install
+http://127.0.0.1:6011/plugin.json` and review the consent prompt. The publisher
+serves only the manifest: Helix launches the Rust API, probes `/health`, and
+checks the UI hash before publishing navigation. Once the install is ready:
+
+```bash
+nemo plugins call is-it-christmas -q date=2026-12-25
+# Open http://localhost:8080/studio/workspaces/default/plugin/is-it-christmas
+nemo plugins installed -f json
+```
+
+Disable removes the workload and withdraws routes; enable creates a new
+Deployment from the retained config without requiring the manifest publisher.
+Uninstall also removes the config and registry record.
+
 ## Test
 
 ```bash

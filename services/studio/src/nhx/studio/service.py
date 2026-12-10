@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from html import escape
 from pathlib import Path
 from typing import ClassVar, Literal
@@ -16,8 +16,10 @@ import httpx
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, status
 from fastapi.responses import FileResponse, HTMLResponse
 from nemo_helix_plugin.authz import CallerKind, Permission, path_rule
+from nemo_helix_plugin.client.errors import NemoClientError
 from nemo_helix_plugin.community_plugins.assets import AssetStore
 from nemo_helix_plugin.community_plugins.registry import RegistryStore
+from nemo_helix_plugin.community_plugins.types import InstalledPlugins
 from nemo_helix_plugin.config import nhx_user_data_dir
 from nhx.common.auth.dependencies import get_auth_client
 from nhx.common.config.base import get_auth_config
@@ -33,7 +35,7 @@ from nhx.studio.plugin_reports import (
     format_report,
     is_loopback_origin,
 )
-from nhx.studio.plugins import build_plugins_router, discover_plugins
+from nhx.studio.plugins import build_plugins_router, community_registrations, discover_plugins
 from nhx.studio.static_files import SPAStaticFiles, build_csp
 from pydantic import ValidationError
 from starlette.responses import Response
@@ -402,7 +404,9 @@ class StudioService(Service[StudioConfig]):
             headers={"Cache-Control": "no-store"},
         )
 
-    def _configure_plugins(self, app: FastAPI) -> None:
+    def _configure_plugins(
+        self, app: FastAPI, list_community: Callable[[], Awaitable[InstalledPlugins]] = community_registrations
+    ) -> None:
         """Discover studio plugins and wire up their bundle assets and API endpoint."""
         manifests = discover_plugins()
 
@@ -450,10 +454,16 @@ class StudioService(Service[StudioConfig]):
             # platform bearer. Only consented installed bytes are ever served.
             store = RegistryStore(nhx_user_data_dir() / "plugins" / "installed.json")
             try:
-                data, media_type = await asyncio.to_thread(AssetStore(store).read, plugin_name, revision, filename)
+                entries = await list_community()
+                plugin = next(
+                    (p for p in entries.plugins if p.name == plugin_name and p.enabled and p.bundle_url), None
+                )
+                if plugin is None or plugin.bundle is None or plugin.bundle.revision != revision:
+                    raise FileNotFoundError
+                data, media_type = await asyncio.to_thread(AssetStore(store).read_bundle, plugin.bundle, filename)
             except FileNotFoundError as exc:
                 raise HTTPException(404, "Community plugin asset is not installed") from exc
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, NemoClientError) as exc:
                 raise HTTPException(503, "Community plugin asset failed integrity verification") from exc
             etag = f'"{revision}-{filename}"'
             headers = {
@@ -465,7 +475,7 @@ class StudioService(Service[StudioConfig]):
                 return Response(status_code=304, headers=headers)
             return Response(data, media_type=media_type, headers=headers)
 
-        app.include_router(build_plugins_router(manifests))
+        app.include_router(build_plugins_router(manifests, list_community))
 
     def _get_static_files_path(self) -> Path:
         """Get the path to the static files directory.
