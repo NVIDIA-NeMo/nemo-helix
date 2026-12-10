@@ -16,6 +16,7 @@ from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import ConflictError, NemoHTTPError, NotFoundError
 from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.inference_gateway.client import AsyncInferenceGatewayProviderClient
+from nemo_helix_plugin.models.backends import ModelProviderBackendType
 from nemo_helix_plugin.models.client import AsyncModelsClient
 from nemo_helix_plugin.models.types import (
     ModelDeployment,
@@ -660,6 +661,7 @@ class ModelProviderReconciler:
                     body=UpdateModelProviderStatusRequest(
                         served_models=served_models,
                         status=ModelProviderStatus.READY,
+                        status_message="",
                     ),
                 )
             ).data()
@@ -948,7 +950,7 @@ class ModelProviderReconciler:
         """
         provider_id = f"{provider.workspace}/{provider.name}"
 
-        if not provider.http_config.host_url:
+        if provider.backend_type == ModelProviderBackendType.GENERIC_HTTP and not provider.http_config.host_url:
             logger.warning(f"Provider {provider_id} has no host_url, skipping autodiscovery")
             return DiscoveryNonCompliant()
 
@@ -970,29 +972,50 @@ class ModelProviderReconciler:
                     models_response = json.loads(models_response)
                 except (json.JSONDecodeError, TypeError):
                     logger.warning(f"Non-OpenAI compliant response format from {provider_id}")
-                    return DiscoveryNonCompliant()
+                    return (
+                        DiscoveryTransientError("Invalid Bedrock discovery response from gateway")
+                        if provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME
+                        else DiscoveryNonCompliant()
+                    )
 
             if not isinstance(models_response, Mapping) or "data" not in models_response:
                 logger.warning(f"Non-OpenAI compliant response format from {provider_id}")
-                return DiscoveryNonCompliant()
+                return (
+                    DiscoveryTransientError("Invalid Bedrock discovery response from gateway")
+                    if provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME
+                    else DiscoveryNonCompliant()
+                )
 
             discovered_models = models_response.get("data")
             if not isinstance(discovered_models, list):
                 logger.warning(f"Non-OpenAI compliant data field from {provider_id}")
-                return DiscoveryNonCompliant()
-            later_models = await self._discover_later_pages(provider, models_response)
-            if isinstance(later_models, DiscoveryTransientError):
-                logger.warning(f"Incomplete model list from {provider_id}: {later_models.message}")
-                return later_models
-            discovered_models = [*discovered_models, *later_models]
+                return (
+                    DiscoveryTransientError("Invalid Bedrock discovery response from gateway")
+                    if provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME
+                    else DiscoveryNonCompliant()
+                )
+            # AWS backends return their complete catalog through the gateway; only
+            # generic HTTP providers use this OpenAI-style cursor protocol.
+            if provider.backend_type == ModelProviderBackendType.GENERIC_HTTP:
+                later_models = await self._discover_later_pages(provider, models_response)
+                if isinstance(later_models, DiscoveryTransientError):
+                    logger.warning(f"Incomplete model list from {provider_id}: {later_models.message}")
+                    return later_models
+                discovered_models = [*discovered_models, *later_models]
 
             models: list[DiscoveredModel] = []
             for model in discovered_models:
                 if not isinstance(model, Mapping):
+                    if provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME:
+                        return DiscoveryTransientError("Invalid Bedrock discovery response from gateway")
                     logger.warning(f"Skipping invalid model entry in {provider_id}: {model}")
                     continue
                 model_id = model.get("id")
-                if not isinstance(model_id, str):
+                if not isinstance(model_id, str) or (
+                    not model_id and provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME
+                ):
+                    if provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME:
+                        return DiscoveryTransientError("Invalid Bedrock discovery response from gateway")
                     logger.warning(f"Skipping invalid model entry in {provider_id}: {model}")
                     continue
                 root = model.get("root")
@@ -1036,8 +1059,12 @@ class ModelProviderReconciler:
                     )
                     return DiscoveryAuthError(
                         status_code=upstream_status,
-                        message=f"upstream rejected credentials (HTTP {upstream_status})",
+                        message=e.detail
+                        if provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME
+                        else f"upstream rejected credentials (HTTP {upstream_status})",
                     )
+                if provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME:
+                    return DiscoveryTransientError("Invalid Bedrock discovery rejection from gateway")
                 # Not an auth rejection. Two sub-cases, both non-compliant (stays READY, model
                 # entity routing disabled), but logged distinctly so an operator can tell a real
                 # "no GET /v1/models route" (404) apart from an older IGW that predates the
@@ -1058,7 +1085,11 @@ class ModelProviderReconciler:
                 "Failed to get models from provider via gateway",
                 extra={"provider": provider_id, "error": str(e), "status_code": e.status_code},
             )
-            return DiscoveryTransientError(f"Gateway error (HTTP {e.status_code})")
+            return DiscoveryTransientError(
+                e.detail
+                if provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME
+                else f"Gateway error (HTTP {e.status_code})"
+            )
         except Exception as e:
             # Network errors, timeouts, etc. — do NOT clear served_models
             logger.debug(
@@ -1565,7 +1596,10 @@ class ModelProviderReconciler:
                 model_entity=model_entity,
             )
 
-            if weights_type == ModelWeightsType.EXTERNAL_PROVIDER:
+            if (
+                weights_type == ModelWeightsType.EXTERNAL_PROVIDER
+                and provider.backend_type == ModelProviderBackendType.GENERIC_HTTP
+            ):
                 details.api_endpoint = {
                     "url": provider.http_config.host_url,
                     "model_id": model_name,

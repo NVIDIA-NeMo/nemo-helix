@@ -11,6 +11,7 @@ import httpx
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import ConflictError, NemoClientError, NotFoundError
 from nemo_helix_plugin.discovery import discover_entry_points
+from nemo_helix_plugin.models.backends import GenericHTTPBackendConfig
 from nemo_helix_plugin.models.client import AsyncModelsClient
 from nemo_helix_plugin.models.metadata import (
     METADATA_SOURCES_GROUP,
@@ -157,7 +158,8 @@ class ModelMetadataController:
         logger.info("Updated metadata for model %s from %s", model_key, result.metadata.sources)
 
     async def _provider_api_key(self, provider: ModelProvider) -> str | None:
-        secret_name = provider.http_config.api_key_secret_name
+        connection = provider.connection_config
+        secret_name = connection.api_key_secret_name if isinstance(connection, GenericHTTPBackendConfig) else None
         if not secret_name:
             return None
         try:

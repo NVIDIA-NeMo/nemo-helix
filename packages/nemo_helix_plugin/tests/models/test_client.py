@@ -11,6 +11,7 @@ import httpx
 import pytest
 from nemo_helix_plugin.client.auth import StaticToken
 from nemo_helix_plugin.client.errors import ConflictError, NemoHTTPError, NotFoundError
+from nemo_helix_plugin.models.backends import BedrockRuntimeBackendConfig
 from nemo_helix_plugin.models.client import AsyncModelsClient, ModelsClient, UnroutableModelError
 from nemo_helix_plugin.models.refs import split_adapter_ref
 from nemo_helix_plugin.models.types import (
@@ -894,3 +895,22 @@ async def test_async_resolve_model_reference_routes_an_adapter_through_the_gatew
 
     assert result.url == OPENAI_ROUTE
     assert result.name == ADAPTER_REF
+
+
+@pytest.mark.parametrize("client_type", [ModelsClient, AsyncModelsClient])
+def test_bedrock_provider_url_uses_authenticated_gateway_without_region_resolution(client_type):
+    client = client_type(base_url=BASE, workspace="client-workspace")
+    provider = ModelProvider.model_validate(
+        _provider_json(
+            backend_type="aws_bedrock_runtime",
+            backend_config={},
+            host_url=None,
+            workspace="provider-workspace",
+        )
+    )
+    assert client.get_provider_route_openai_url(provider) == (
+        f"{BASE}/apis/inference-gateway/v2/workspaces/provider-workspace/provider/my-provider/-/openai/v1"
+    )
+    assert client.workspace == "client-workspace"
+    assert isinstance(provider.connection_config, BedrockRuntimeBackendConfig)
+    assert provider.connection_config.region is None

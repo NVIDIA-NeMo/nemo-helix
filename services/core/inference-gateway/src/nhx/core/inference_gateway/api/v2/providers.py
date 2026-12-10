@@ -8,8 +8,10 @@ from typing import Annotated
 
 from aiohttp import ClientSession
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response, status
+from fastapi.responses import JSONResponse
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.inference_middleware import InferenceAccessRequest
+from nemo_helix_plugin.models.backends import GenericHTTPBackendConfig, ModelProviderBackendType
 from nhx.common.service.dependencies import get_nemo_client
 from nhx.core.inference_gateway.api.authz import (
     PROVIDER_EXEC_PERMISSION,
@@ -34,11 +36,13 @@ from nhx.core.inference_gateway.api.model_cache import ModelCache
 from nhx.core.inference_gateway.api.proxy import (
     PROXY_OPENAPI_EXTRA,
     UpstreamProviderContext,
+    _dependency_failure_detail,
     proxy_request,
 )
 from nhx.core.inference_gateway.api.request_metrics_middleware import RAW_PROVIDER_PASSTHROUGH
 from nhx.core.inference_gateway.api.validation import validate_workspace_and_name
-from nhx.core.inference_gateway.backends.generic_http import build_next_request
+from nhx.core.inference_gateway.backends.bedrock_runtime import BedrockDiscoveryError, discover_served_models
+from nhx.core.inference_gateway.backends.provider import aws_session, build_provider_request
 
 logger = logging.getLogger(__name__)
 
@@ -85,7 +89,7 @@ async def provider_ready(
     return {
         "ready": True,
         "provider": f"{workspace}/{name}",
-        "host_url": model_info.model_provider.http_config.host_url,
+        "host_url": model_info.model_provider.configured_endpoint_url,
     }
 
 
@@ -169,8 +173,8 @@ async def provider_proxy(
     # Cache refresh mutates model_info while body/fileset reads await; keep one request snapshot.
     provider = model_info.model_provider
     secret_value = model_info.secret_value
-    http_config = provider.http_config
-    if http_config.api_key_secret_name and not secret_value:
+    connection = provider.connection_config
+    if isinstance(connection, GenericHTTPBackendConfig) and connection.api_key_secret_name and not secret_value:
         raise_unresolved_provider_secret(workspace, name)
 
     # Check if this specific provider is a mock provider based on name prefix
@@ -179,6 +183,28 @@ async def provider_proxy(
             request=request,
             trailing_uri=trailing_uri,
             default_extra_headers=provider.default_extra_headers,
+        )
+
+    if (
+        provider.backend_type == ModelProviderBackendType.AWS_BEDROCK_RUNTIME
+        and request.method == "GET"
+        and trailing_uri.strip("/") == "v1/models"
+    ):
+        try:
+            catalog = await discover_served_models(provider, aws_session)
+        except BedrockDiscoveryError as exc:
+            detail = (
+                _dependency_failure_detail(exc.auth_status, str(exc), None) if exc.auth_status is not None else str(exc)
+            )
+            raise HTTPException(
+                status.HTTP_424_FAILED_DEPENDENCY if exc.auth_error else status.HTTP_502_BAD_GATEWAY,
+                detail=detail,
+            ) from exc
+        return JSONResponse(
+            {
+                "object": "list",
+                "data": [{"id": model_id, "object": "model", "owned_by": "amazon-bedrock"} for model_id in catalog],
+            }
         )
 
     # The body is forwarded as sent, except that fileset image references are inlined, as on the
@@ -193,26 +219,21 @@ async def provider_proxy(
             await resolve_fileset_images(parsed, workspace=workspace, request_nemo_client=nemo_client)
             body = parsed
 
-    next_request_info = await build_next_request(
+    next_request_info = await build_provider_request(
         request,
-        host_url=http_config.host_url,
-        trailing_uri=trailing_uri,
+        provider,
+        trailing_uri,
         body=body,
-        auth_token=secret_value,
-        auth_header_format=http_config.auth_header_format,
-        default_extra_body=provider.default_extra_body,
-        default_extra_headers=provider.default_extra_headers,
-        required_extra_body=provider.required_extra_body,
-        required_extra_headers=provider.required_extra_headers,
+        secret_value=secret_value,
+        context_headers=context_headers(provider, request.headers, gateway_seal()),
     )
-    next_request_info.headers.update(context_headers(provider, request.headers, gateway_seal()))
 
     response = await proxy_request(
         http_client,
         next_request_info,
         upstream_context=UpstreamProviderContext(
             model_provider_name=name,
-            provider_host_url=http_config.host_url,
+            provider_host_url=provider.configured_endpoint_url,
             workspace=workspace,
             purpose=f"proxying {trailing_uri!r}",
         ),
