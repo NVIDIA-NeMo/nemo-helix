@@ -12,11 +12,15 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, NamedTuple
 
 from nemo_helix_plugin.intake.span_attributes import USAGE_SUPERSEDED_ATTRIBUTE
 from nhx.intake.config import DEFAULT_ATIF_MAX_SUBAGENT_DEPTH, MAX_ATIF_MAX_SUBAGENT_DEPTH
 from nhx.intake.spans.domain import (
+    NEMO_INPUT_SOURCE_AGENT_NAME_ATTRIBUTE,
+    NEMO_INPUT_SOURCE_SPAN_ID_ATTRIBUTE,
+    NEMO_OUTPUT_SOURCE_AGENT_NAME_ATTRIBUTE,
+    NEMO_OUTPUT_SOURCE_SPAN_ID_ATTRIBUTE,
     NEMO_STEP_ID_ATTRIBUTE,
     EvaluatorResult,
     EvaluatorResultDataType,
@@ -42,6 +46,14 @@ from nhx.intake.spans.storage import json_dumps, json_dumps_preserve, stable_id
 from pydantic import BaseModel
 
 TrajectoryIdentity = tuple[str, ...]
+
+
+class _IoSource(NamedTuple):
+    """A trajectory input or output and the subagent path, relative to the trajectory, that produced it."""
+
+    value: str | None
+    identity: TrajectoryIdentity
+    trajectory: AtifTrajectory
 
 
 class AtifTrajectoryDepthError(ValueError):
@@ -306,6 +318,19 @@ def _trajectory_to_span(
         usage_superseded_by_gateway=_usage_superseded((trajectory.extra or {}).get(USAGE_SUPERSEDED_ATTRIBUTE)),
         raw_attributes=raw_attributes,
     )
+    trajectory_input = _trajectory_input(trajectory)
+    trajectory_output = _trajectory_output(trajectory)
+    for source, span_id_key, agent_name_key in (
+        (trajectory_input, NEMO_INPUT_SOURCE_SPAN_ID_ATTRIBUTE, NEMO_INPUT_SOURCE_AGENT_NAME_ATTRIBUTE),
+        (trajectory_output, NEMO_OUTPUT_SOURCE_SPAN_ID_ATTRIBUTE, NEMO_OUTPUT_SOURCE_AGENT_NAME_ATTRIBUTE),
+    ):
+        if source is not None and source.identity:
+            attribute_bags.string[span_id_key] = _trajectory_span_id(
+                workspace=workspace,
+                trace_id=trace_id,
+                trajectory_identity=(*trajectory_identity, *source.identity),
+            )
+            attribute_bags.string[agent_name_key] = source.trajectory.agent.name
     trajectory_started_at = _trajectory_started_at(trajectory, ingested_at)
     # ATIF has no standard trajectory-level outcome field. Intake recognizes the
     # root ``extra.error`` convention; tool failures remain on their TOOL spans.
@@ -324,8 +349,8 @@ def _trajectory_to_span(
         attributes_string=attribute_bags.string,
         attributes_number=attribute_bags.number,
         attributes_bool=attribute_bags.boolean,
-        input=_trajectory_input(trajectory) or "",
-        output=_trajectory_output(trajectory) or "",
+        input=(trajectory_input and trajectory_input.value) or "",
+        output=(trajectory_output and trajectory_output.value) or "",
         event_ts=ingested_at,
     )
 
@@ -849,36 +874,42 @@ def _trajectory_has_step_cost_metrics(trajectory: AtifTrajectory) -> bool:
     )
 
 
-def _trajectory_input(trajectory: AtifTrajectory) -> str | None:
+def _trajectory_input(trajectory: AtifTrajectory) -> _IoSource | None:
     """Return the first user message, falling back to the first delegated subagent's input."""
     for step in trajectory.steps:
         if step.source == "user":
-            return _string_or_json(step.message)
+            return _IoSource(_string_or_json(step.message), (), trajectory)
     for subagent in _delegated_subagents(trajectory, trajectory.steps):
         if (subagent_input := _trajectory_input(subagent)) is not None:
-            return subagent_input
+            return _delegated_source(subagent, subagent_input)
     return None
 
 
-def _trajectory_output(trajectory: AtifTrajectory) -> str | None:
+def _trajectory_output(trajectory: AtifTrajectory) -> _IoSource | None:
     """Return the final response, falling back to the serialized last agent step."""
     step = _final_agent_step(trajectory)
     if step is None:
         return None
-    return _trajectory_final_message(trajectory) or _step_output(step)
+    return _trajectory_final_message(trajectory) or _IoSource(_step_output(step), (), trajectory)
 
 
-def _trajectory_final_message(trajectory: AtifTrajectory) -> str | None:
+def _trajectory_final_message(trajectory: AtifTrajectory) -> _IoSource | None:
     """Return the last agent message, following a final delegation to exactly one subagent."""
     step = _final_agent_step(trajectory)
     if step is None:
         return None
     if step.message != "":
-        return _string_or_json(step.message)
+        return _IoSource(_string_or_json(step.message), (), trajectory)
     match _delegated_subagents(trajectory, [step]):
-        case [subagent]:
-            return _trajectory_final_message(subagent)
+        case [subagent] if (subagent_message := _trajectory_final_message(subagent)) is not None:
+            return _delegated_source(subagent, subagent_message)
     return None
+
+
+def _delegated_source(subagent: AtifTrajectory, source: _IoSource) -> _IoSource:
+    """Re-root a subagent's input or output source at the delegating trajectory."""
+    assert subagent.trajectory_id is not None
+    return source._replace(identity=("subagent", subagent.trajectory_id, *source.identity))
 
 
 def _final_agent_step(trajectory: AtifTrajectory) -> AtifStepAgent | None:

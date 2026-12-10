@@ -10,7 +10,16 @@ from typing import Any
 import pytest
 from nemo_helix_plugin.intake.span_attributes import USAGE_SUPERSEDED_ATTRIBUTE
 from nhx.intake.spans.api.spans_schemas import Span
-from nhx.intake.spans.domain import NEMO_STEP_ID_ATTRIBUTE, IntakeSpan, SpanKind, SpanStatus
+from nhx.intake.spans.domain import (
+    NEMO_INPUT_SOURCE_AGENT_NAME_ATTRIBUTE,
+    NEMO_INPUT_SOURCE_SPAN_ID_ATTRIBUTE,
+    NEMO_OUTPUT_SOURCE_AGENT_NAME_ATTRIBUTE,
+    NEMO_OUTPUT_SOURCE_SPAN_ID_ATTRIBUTE,
+    NEMO_STEP_ID_ATTRIBUTE,
+    IntakeSpan,
+    SpanKind,
+    SpanStatus,
+)
 from nhx.intake.spans.ingest import atif_mapping
 from nhx.intake.spans.ingest.atif import AtifIngestRequest
 from nhx.intake.spans.ingest.atif_domain import (
@@ -348,7 +357,7 @@ def _trajectory(trajectory_id: str, steps: list[dict[str, Any]], subagents: list
     trajectory = {
         "schema_version": "ATIF-v1.7",
         "trajectory_id": trajectory_id,
-        "agent": {"name": "teams-top", "version": "1.0"},
+        "agent": {"name": trajectory_id, "version": "1.0"},
         "steps": [{"step_id": step_id, **step} for step_id, step in enumerate(steps, start=1)],
     }
     return trajectory | ({"subagent_trajectories": subagents} if subagents else {})
@@ -379,44 +388,83 @@ def _worker(trajectory_id: str, prompt: str, reply: str) -> dict[str, Any]:
     return _trajectory(trajectory_id, [{"source": "user", "message": prompt}, {"source": "agent", "message": reply}])
 
 
-def _root_span(trajectory: dict[str, Any]) -> IntakeSpan:
-    spans = trajectory_to_spans(
+def _spans(trajectory: dict[str, Any]) -> list[IntakeSpan]:
+    return trajectory_to_spans(
         workspace="default",
         trajectory=AtifTrajectory.model_validate({"session_id": "orchestrated-run", **trajectory}),
         ingested_at=INGESTED_AT,
     )
-    return next(span for span in spans if not span.external_parent_span_id)
+
+
+def _root_span(trajectory: dict[str, Any]) -> IntakeSpan:
+    return next(span for span in _spans(trajectory) if not span.external_parent_span_id)
+
+
+def _io_sources(trajectory: dict[str, Any]) -> dict[str, tuple[str, str | None]]:
+    spans = _spans(trajectory)
+    root = next(span for span in spans if not span.external_parent_span_id)
+    spans_by_id = {span.external_span_id: span for span in spans}
+    sources = {
+        "input": (NEMO_INPUT_SOURCE_SPAN_ID_ATTRIBUTE, NEMO_INPUT_SOURCE_AGENT_NAME_ATTRIBUTE),
+        "output": (NEMO_OUTPUT_SOURCE_SPAN_ID_ATTRIBUTE, NEMO_OUTPUT_SOURCE_AGENT_NAME_ATTRIBUTE),
+    }
+    return {
+        io: (spans_by_id[root.attributes_string[span_id_key]].name, root.attributes_string.get(agent_name_key))
+        for io, (span_id_key, agent_name_key) in sources.items()
+        if span_id_key in root.attributes_string
+    }
 
 
 WORKER = _worker("worker", "dry run please", "Preview only, not posted.")
 
 
 def test_atif_mapping_root_io_falls_back_to_delegated_subagent() -> None:
-    root = _root_span(_trajectory("orchestrator", [_delegation("worker")], [WORKER]))
+    trajectory = _trajectory("orchestrator", [_delegation("worker")], [WORKER])
+    root = _root_span(trajectory)
 
     assert root.input == "dry run please"
     assert root.output == "Preview only, not posted."
+    assert root.attributes_string[NEMO_OUTPUT_SOURCE_SPAN_ID_ATTRIBUTE] == atif_mapping._trajectory_span_id(
+        workspace="default", trace_id=root.trace_id, trajectory_identity=("subagent", "worker")
+    )
+    assert _io_sources(trajectory) == {"input": ("worker", "worker"), "output": ("worker", "worker")}
 
 
 def test_atif_mapping_root_output_prefers_its_own_final_message() -> None:
-    root = _root_span(_trajectory("orchestrator", [_delegation("worker", message="Done.")], [WORKER]))
+    trajectory = _trajectory("orchestrator", [_delegation("worker", message="Done.")], [WORKER])
 
-    assert root.output == "Done."
+    assert _root_span(trajectory).output == "Done."
+    assert _io_sources(trajectory) == {"input": ("worker", "worker")}
+
+
+def test_atif_mapping_root_io_has_no_source_when_the_root_produced_it() -> None:
+    trajectory = _trajectory(
+        "orchestrator", [{"source": "user", "message": "go"}, _delegation("worker", message="Done.")], [WORKER]
+    )
+
+    assert _io_sources(trajectory) == {}
 
 
 def test_atif_mapping_root_io_follows_nested_delegations() -> None:
     middle = _trajectory("middle", [_delegation("worker")], [WORKER])
-    root = _root_span(_trajectory("orchestrator", [_delegation("middle")], [middle]))
+    trajectory = _trajectory("orchestrator", [_delegation("middle")], [middle])
+    root = _root_span(trajectory)
 
     assert root.input == "dry run please"
     assert root.output == "Preview only, not posted."
+    assert root.attributes_string[NEMO_INPUT_SOURCE_SPAN_ID_ATTRIBUTE] == atif_mapping._trajectory_span_id(
+        workspace="default", trace_id=root.trace_id, trajectory_identity=("subagent", "middle", "subagent", "worker")
+    )
+    assert _io_sources(trajectory) == {"input": ("worker", "worker"), "output": ("worker", "worker")}
 
 
 def test_atif_mapping_root_output_does_not_pick_one_of_parallel_subagents() -> None:
     workers = [_worker("worker-a", "research A", "A found."), _worker("worker-b", "research B", "B found.")]
-    root = _root_span(_trajectory("orchestrator", [_delegation("worker-a", "worker-b")], workers))
+    trajectory = _trajectory("orchestrator", [_delegation("worker-a", "worker-b")], workers)
+    root = _root_span(trajectory)
 
     assert root.input == "research A"
+    assert _io_sources(trajectory) == {"input": ("worker-a", "worker-a")}
     assert [call["tool_call_id"] for call in json.loads(root.output or "")["tool_calls"]] == [
         "call-worker-a",
         "call-worker-b",
@@ -425,9 +473,11 @@ def test_atif_mapping_root_output_does_not_pick_one_of_parallel_subagents() -> N
 
 def test_atif_mapping_root_output_ignores_subagent_without_final_message() -> None:
     worker = _trajectory("worker", [{"source": "user", "message": "dry run please"}, _delegation()])
-    root = _root_span(_trajectory("orchestrator", [_delegation("worker")], [worker]))
+    trajectory = _trajectory("orchestrator", [_delegation("worker")], [worker])
+    root = _root_span(trajectory)
 
     assert [call["tool_call_id"] for call in json.loads(root.output or "")["tool_calls"]] == ["call-worker"]
+    assert _io_sources(trajectory) == {"input": ("worker", "worker")}
 
 
 def test_atif_mapping_root_io_visits_repeated_subagent_references_once(monkeypatch: pytest.MonkeyPatch) -> None:
