@@ -33,6 +33,24 @@ Supply connection settings either inside `backend_config` or through the legacy 
 
 Provider reads return both representations for compatibility. PUT accepts both only when the complete connection settings agree: endpoint, secret reference, and authentication-header format. Conflicting copies are rejected with 422, regardless of what is currently stored. This rule applies to both creation and updates, so retrying the same request cannot select a different connection. POST creation still requires only one representation. Updates of old records migrate storage automatically; reads do not modify storage.
 
+PATCH updates an existing provider only (404 if absent). Omitted fields preserve storage;
+explicit null clears nullable fields. `backend_config` and Runtime's nested discovery flags
+merge within the same backend; supplied maps/lists and the rewrite-rule object replace the
+whole field. A backend switch requires a valid new nested config and never inherits the old
+backend's connection fields. Flat HTTP fields are accepted, but duplicating a field flat and
+nested is rejected. Required fields such as `host_url` cannot be null.
+
+The service validates and authorizes the effective connection before mutation, including a
+retained secret when the endpoint changes. Any PATCH retaining an HTTP secret rechecks access.
+Existing entity optimistic locking rejects concurrent writes with 409. Deployment endpoint
+updates use PATCH to preserve unrelated settings. After provider selection and before any secret
+write, setup checks `/cluster-info` and the advertised provider API. It uses nested PATCH when
+supported, otherwise a compatible PUT carrying existing writable settings. Stable 0.11/0.12 servers
+with no OpenAPI endpoint use legacy flat PUT; unknown capability or authentication failures stop
+before mutation. Setup explicitly selects its HTTP authentication, clearing absent selected
+credentials. The public CLI `providers update` still uses PUT; use the typed
+`ModelsClient.patch_provider` or HTTP API for PATCH.
+
 The CLI accepts `--backend-type generic_http --backend-config '{"host_url":"https://api.example.com/v1"}'` on provider create/update, as well as nested configuration through `--input-data` or `--input-file`.
 
 Keep endpoint details in the router modules and generated OpenAPI output, not duplicated here.
