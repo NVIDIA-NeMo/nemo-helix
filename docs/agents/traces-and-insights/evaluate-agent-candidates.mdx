@@ -146,7 +146,7 @@ To rank candidates through the API instead, see
 | ATIF or chat-completions ingest returns `400` with `Evaluation '<name>' must be created before it can be logged.` | The Evaluation does not exist in this workspace, or it was deleted. Create it first, or create a new Evaluation with a new name. |
 | OTLP traces for a candidate are missing | OTLP ingest drops spans whose `nemo.evaluation.name` names an Evaluation that does not exist, and still returns success. The response body's `errors` list carries the same message. Create the Evaluation, then send the traces again. |
 | A candidate's leaderboard row shows zero metrics | Its runs were ingested without `test_case_name`. See [Experiments Troubleshooting](/documentation/evaluate-models/experiments#troubleshooting). |
-| Compass reports `Analyzed 0 traces` | The run's `agent` does not match the traces' `agent_name`, or its `evaluation_name` is not the Evaluation name used at ingest. |
+| Compass reports `Analyzed 0 traces` | The run's `agent` does not match the traces' `agent_name`, or the `--evaluation-id` you passed is not the Evaluation name used at ingest. |
 
 ## Related Topics
 
