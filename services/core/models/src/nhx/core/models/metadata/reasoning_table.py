@@ -103,6 +103,7 @@ def merge_reasoning(primary: ModelReasoning | None, fallback: ModelReasoning | N
         system_prompt_switch=primary.system_prompt_switch or fallback.system_prompt_switch,
         budget=primary.budget or fallback.budget,
         always_on=primary.always_on if primary.always_on is not None else fallback.always_on,
+        thinking_types=primary.thinking_types or fallback.thinking_types,
         upstream_validates=(
             primary.upstream_validates if primary.upstream_validates is not None else fallback.upstream_validates
         ),

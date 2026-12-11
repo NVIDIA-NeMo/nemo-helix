@@ -21972,6 +21972,13 @@ components:
           title: Always On
           description: Whether the model reasons on every request.
           type: boolean
+        thinking_types:
+          items:
+            type: string
+          type: array
+          title: Thinking Types
+          description: Values the Anthropic Messages API accepts in `thinking.type`,
+            such as `adaptive` or `disabled`.
         upstream_validates:
           title: Upstream Validates
           description: Whether the provider rejects reasoning values it does not support.

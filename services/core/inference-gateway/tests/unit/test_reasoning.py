@@ -159,11 +159,43 @@ def test_reasoning_is_left_alone_outside_chat_completions() -> None:
     assert body["reasoning"] == {"effort": "low"}
 
 
+def test_anthropic_messages_get_thinking_fields() -> None:
+    metadata = ModelMetadata(
+        reasoning=ModelReasoning(thinking_types=["adaptive", "disabled"], upstream_validates=True),
+        sources=["provider"],
+    )
+    body = {"model": "claude-opus-5-5", "messages": [], "reasoning": {"effort": "low"}}
+
+    translate_reasoning(body, "v1/messages", metadata, "default/claude")
+
+    assert body == {
+        "model": "claude-opus-5-5",
+        "messages": [],
+        "thinking": {"type": "adaptive"},
+        "output_config": {"effort": "low"},
+    }
+
+
 def test_malformed_reasoning_is_a_422() -> None:
     with pytest.raises(HTTPException) as exc_info:
         translate_reasoning({"reasoning": "high"}, "v1/chat/completions", TOGGLE_METADATA, "default/qwen3")
 
     assert exc_info.value.status_code == 422
+
+
+def test_translated_output_config_keeps_the_provider_defaults() -> None:
+    metadata = ModelMetadata(
+        reasoning=ModelReasoning(thinking_types=["adaptive"], upstream_validates=True), sources=["provider"]
+    )
+    body: dict[str, Any] = {"reasoning": {"effort": "low"}}
+    defaults = {"output_config": {"format": {"type": "json_schema"}}}
+
+    translate_reasoning(body, "v1/messages", metadata, "default/claude", defaults)
+
+    assert body == {
+        "thinking": {"type": "adaptive"},
+        "output_config": {"format": {"type": "json_schema"}, "effort": "low"},
+    }
 
 
 @pytest.mark.parametrize(
