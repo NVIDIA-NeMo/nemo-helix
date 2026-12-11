@@ -27,9 +27,11 @@ from nemo_helix_plugin.deployments.client import AsyncDeploymentsClient
 from nemo_helix_plugin.entities import EntityStoreError
 from nemo_helix_plugin.entities.client import AsyncEntitiesClient
 from nemo_helix_plugin.entity_client import NemoEntitiesClient, NemoEntityConflictError, NemoEntityNotFoundError
+from nemo_helix_plugin.iam.client import AsyncIAMClient
 from nhx.common.auth.access_keys import access_key_jwks_uri, get_platform_signing_key
 from nhx.common.client_factory import get_async_nemo_client
-from nhx.common.config import get_auth_config
+from nhx.common.config import get_auth_config, get_platform_config
+from nhx.platform_runner.community_plugins.callback_bindings import sync_callback_bindings
 from nhx.platform_runner.community_plugins.image_deployment import plan_image_api
 from nhx.platform_runner.community_plugins.image_lifecycle import ResourceCollision
 from nhx.platform_runner.community_plugins.registration import (
@@ -55,12 +57,24 @@ async def registry_clients() -> AsyncGenerator[tuple[NemoEntitiesClient, AsyncDe
 
 
 def check_executor(executor: str | None = None) -> None:
-    # Do not launch with the installer's delegated identity until plugin-scoped
-    # sidecar grants exist. External-only v1 installs do not pass through here.
-    if get_auth_config().enabled:
-        raise HTTPException(
-            501, "Image plugin deployment requires local auth-disabled mode until scoped identities are supported"
-        )
+    auth = get_auth_config()
+    if auth.enabled:
+        if (
+            not auth.oidc.enabled
+            or not auth.oidc.workload
+            or auth.allow_unsigned_jwt
+            or auth.policy_decision_point_provider != "embedded"
+        ):
+            raise HTTPException(
+                501, "Authenticated plugin deployments require signed workload token exchange and the embedded PDP"
+            )
+        if not (auth.oidc.public_client or auth.oidc.confidential_client):
+            raise HTTPException(501, "The callback proxy needs an advertised OIDC client profile for auth discovery")
+        origin = urlsplit(get_platform_config().effective_advertised_base_url)
+        if origin.scheme != "https" or origin.hostname in {"localhost", "127.0.0.1", "::1"}:
+            raise HTTPException(
+                501, "Authenticated plugin deployments require a Docker-reachable HTTPS platform.advertised_base_url"
+            )
     try:
         from nemo_deployments_plugin.config import DeploymentsConfig
     except ModuleNotFoundError as exc:
@@ -89,6 +103,8 @@ async def live_base(record: PluginInstallation, deployments_client: AsyncDeploym
         or len(dep.endpoints) != 1
     ):
         raise HTTPException(503, "Plugin API deployment is not ready")
+    if record.authenticated_workload != get_auth_config().enabled:
+        raise HTTPException(503, "Plugin authentication mode changed; reinstall under the intended mode")
     check_executor(dep.executor)
     endpoint = dep.endpoints[0]
     parsed = urlsplit(endpoint.url)
@@ -193,10 +209,22 @@ class CommunityRuntime:
             raise HTTPException(503, "Auth JWKS does not advertise the gateway signing key")
 
     async def install(self, snapshot: Snapshot, digest: str, admin: str) -> None:
+        authenticated = isinstance(snapshot, DeploymentManifest) and get_auth_config().enabled
+        active = not isinstance(snapshot, PluginManifest) or snapshot.plugin.enabled
+        record = PluginInstallation(
+            name=snapshot.plugin.name,
+            workspace=SYSTEM_WORKSPACE,
+            snapshot=snapshot,
+            approved_by=admin,
+            consent_sha256=digest,
+            authenticated_workload=authenticated,
+            desired="enabled" if active else "disabled",
+            phase=("ready" if active else "disabled") if isinstance(snapshot, PluginManifest) else "pending",
+        )
         if isinstance(snapshot, DeploymentManifest):
             check_executor()
             try:
-                plan_image_api(snapshot)
+                plan_image_api(snapshot, installation_id=record.resources.installation_id if authenticated else None)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
             await self._check_plugin_signer()
@@ -207,16 +235,6 @@ class CommunityRuntime:
                 await asyncio.to_thread(self.assets.put_bundle, bundle, data)
             except ValueError as exc:
                 raise HTTPException(422, "Plugin bundle failed hash verification") from exc
-        active = not isinstance(snapshot, PluginManifest) or snapshot.plugin.enabled
-        record = PluginInstallation(
-            name=snapshot.plugin.name,
-            workspace=SYSTEM_WORKSPACE,
-            snapshot=snapshot,
-            approved_by=admin,
-            consent_sha256=digest,
-            desired="enabled" if active else "disabled",
-            phase=("ready" if active else "disabled") if isinstance(snapshot, PluginManifest) else "pending",
-        )
         async with registry_clients() as (client, _):
             try:
                 await client.create(record)
@@ -265,8 +283,18 @@ class CommunityRuntime:
 
         try:
             if isinstance(record.snapshot, DeploymentManifest) and record.desired == "enabled":
+                if record.authenticated_workload != get_auth_config().enabled:
+                    raise ValueError("Plugin authentication mode changed; reinstall under the intended mode")
                 check_executor()
-            await reconcile_registration(client, deployments_client, record.name, verify_ready=verify_bundle)
+            await reconcile_registration(
+                client,
+                deployments_client,
+                record.name,
+                verify_ready=verify_bundle,
+                sync_bindings=lambda current: sync_callback_bindings(
+                    AsyncIAMClient.from_client(deployments_client), current
+                ),
+            )
         except (ResourceCollision, ValueError, HTTPException):
             if record.phase != "failed":
                 record.phase = "failed"

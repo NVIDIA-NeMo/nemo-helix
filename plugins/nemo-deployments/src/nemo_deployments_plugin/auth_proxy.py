@@ -55,7 +55,7 @@ def auth_proxy_port() -> int:
     return get_nemo_config(DeploymentsConfig).auth_proxy_port
 
 
-def _upstream_base_url(*, docker: bool) -> str:
+def _upstream_base_url(*, docker: bool, advertised: bool = False) -> str:
     """Return the platform base URL the sidecar forwards to, reachable from its container.
 
     In docker mode the platform base URL is often a host loopback the container
@@ -65,7 +65,8 @@ def _upstream_base_url(*, docker: bool) -> str:
     """
     from nemo_helix_plugin.config import determine_loopback_override, get_platform_config
 
-    base_url = get_platform_config().base_url.rstrip("/")
+    platform = get_platform_config()
+    base_url = (platform.effective_advertised_base_url if advertised else platform.base_url).rstrip("/")
     if not docker:
         return base_url
     override = determine_loopback_override()
@@ -128,7 +129,7 @@ def build_auth_proxy_container(
     port = deployments_config.auth_proxy_port
     image = deployments_config.auth_proxy_image or get_qualified_image(deployments_config.auth_proxy_image_name)
 
-    upstream = _upstream_base_url(docker=docker)
+    upstream = _upstream_base_url(docker=docker, advertised=plugin_workload)
     if plugin_workload and urlsplit(upstream).scheme != "https":
         raise ValueError("Plugin callback sidecar requires a Docker-reachable HTTPS platform endpoint")
     env = [
