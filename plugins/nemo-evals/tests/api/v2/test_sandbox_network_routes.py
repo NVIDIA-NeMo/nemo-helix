@@ -218,3 +218,43 @@ async def test_taskset_runs_off_is_a_422(preview, taskset):
 async def test_the_cross_workspace_path_is_refused(preview, taskset):
     response = await preview(path=PATH.replace("/default/", "/-/"))
     assert response.status_code == 400
+
+
+def test_a_separate_verifiers_startup_hosts_count_toward_the_refusal(sandbox_platform):
+    """The verifier phase is closed, but its sandbox starts with an allowlist the profile doesn't cover."""
+    policy = resolve_sandbox_policy(harbor(), sandbox_platform, SandboxSelection(profile="harbor-web"))
+    verifier = {
+        "network_mode": "no-network",
+        "environment": {"network_mode": "allowlist", "allowed_hosts": ["pypi.org"]},
+    }
+    network = task_sandbox_network("default/checked", 0, TaskConfig.model_validate({"verifier": verifier}), policy)
+
+    assert network.refused is True
+    assert [(phase.phase, phase.uncovered_hosts) for phase in network.phases] == [
+        ("environment", []),
+        ("agent", []),
+        ("verifier_environment", ["pypi.org"]),
+        ("verifier", []),
+    ]
+    assert network.phases[2].allowed_hosts == ["pypi.org", API]
+
+
+async def test_a_member_the_caller_cannot_read_is_refused_before_it_is_resolved(preview, entity_store, authorize):
+    """The member doesn't resolve, which would be a 422 naming it; the caller is refused first and learns nothing."""
+    hidden = TaskRef("secret/hidden#" + "c" * 64)
+    head = await entity_store.create(TasksetEntity(name="mixed", workspace="default", tasks=[hidden]))
+    await publish_revision(entity_store, entity_store, head, TasksetRevisionEntity)
+
+    async def deny_secret(method: str, path: str) -> None:
+        if "/workspaces/secret/" in path:
+            raise HTTPException(status_code=403, detail="Forbidden")
+
+    authorize.side_effect = deny_secret
+    response = await preview(taskset="default/mixed")
+
+    assert response.status_code == 403
+    assert "hidden" not in response.text
+    assert [call.args[1] for call in authorize.await_args_list] == [
+        "/apis/evals/v2/workspaces/default/tasksets/mixed",
+        "/apis/evals/v2/workspaces/secret/tasks/hidden",
+    ]

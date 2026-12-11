@@ -113,6 +113,27 @@ def harbor_member(head: TaskEntity, revision: TaskRevisionEntity) -> StoredHarbo
     )
 
 
+async def taskset_member_refs(
+    ref: TasksetRef, *, entity_client: EntityClientProtocol[TasksetEntity], workspace: str = "default"
+) -> list[TaskRef]:
+    """Return a taskset revision's fully qualified member refs, reading the taskset and no member task.
+
+    Args:
+        ref: Taskset selector to resolve.
+        entity_client: Authenticated client for the taskset and its revision.
+        workspace: Default workspace for an unqualified selector.
+
+    Raises:
+        ValueError: The taskset uses shared files, which stored Harbor execution does not support.
+    """
+    workspace, name, fragment = parse_subentity_ref(ref.root, workspace)
+    head = await entity_client.get(TasksetEntity, name=name, workspace=workspace)
+    revision = await get_revision(
+        cast(EntityClientProtocol[TasksetRevisionEntity], entity_client), TasksetRevisionEntity, head, fragment
+    )
+    return pinned_members(revision)
+
+
 async def resolve_harbor_taskset(
     ref: TasksetRef, *, entity_client: EntityClientProtocol[TasksetEntity], workspace: str = "default"
 ) -> list[StoredHarborTask]:
@@ -134,12 +155,7 @@ async def resolve_harbor_taskset(
     Raises:
         ValueError: Membership, task kind, or native task identities are invalid.
     """
-    workspace, name, fragment = parse_subentity_ref(ref.root, workspace)
-    head = await entity_client.get(TasksetEntity, name=name, workspace=workspace)
-    revision = await get_revision(
-        cast(EntityClientProtocol[TasksetRevisionEntity], entity_client), TasksetRevisionEntity, head, fragment
-    )
-    refs = pinned_members(revision)
+    refs = await taskset_member_refs(ref, entity_client=entity_client, workspace=workspace)
 
     async def resolve(ref: TaskRef) -> StoredHarborTask:
         """Return a validated Harbor descriptor for the supplied member reference."""

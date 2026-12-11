@@ -22,7 +22,7 @@ from nemo_evals.harbor.remote.network import (
 )
 from nemo_evals.harbor.remote.profile import ResolvedHarborSandboxPolicy, SandboxSelection
 from nemo_evals.harbor.remote.sandbox_policy import SandboxPolicyError, resolve_sandbox_policy
-from nemo_evals.harbor.resolution import resolve_harbor_taskset
+from nemo_evals.harbor.resolution import resolve_harbor_taskset, taskset_member_refs
 from nemo_evals.revisions import RevisionNotFoundError
 from nemo_helix_plugin.config import NemoHelixConfig
 from nemo_helix_plugin.dependencies import RequestAuthorizer
@@ -99,17 +99,23 @@ async def preview_sandbox_network(
     )
     pinned = await pin_taskset_ref(entity_client, taskset, workspace)
     try:
+        refs = await taskset_member_refs(pinned, entity_client=entity_client, workspace=workspace)
+    except ValueError as exc:
+        raise TasksetRunResolutionError(str(exc)) from exc
+    # The entity client reads with service credentials, so every member is checked as the caller before any
+    # is read: a member the caller can't see must not show through a resolution error either.
+    for ref in refs:
+        task_workspace, task_name, _ = parse_subentity_ref(ref.root, workspace)
+        await authorize(
+            "GET", f"/apis/evals/v2/workspaces/{quote(task_workspace, safe='')}/tasks/{quote(task_name, safe='')}"
+        )
+    try:
         members = await resolve_harbor_taskset(pinned, entity_client=entity_client, workspace=workspace)
     except (ValueError, NemoEntityNotFoundError, RevisionNotFoundError) as exc:
         raise TasksetRunResolutionError(str(exc)) from exc
 
     tasks: list[TaskSandboxNetwork] = []
     for index, member in enumerate(members):
-        # The entity client reads with service credentials, so a member in another workspace is checked here.
-        task_workspace, task_name = member.entity_name.split("/", 1)
-        await authorize(
-            "GET", f"/apis/evals/v2/workspaces/{quote(task_workspace, safe='')}/tasks/{quote(task_name, safe='')}"
-        )
         try:
             config = TaskConfig.model_validate(member.definition.config)
         except ValidationError as exc:
