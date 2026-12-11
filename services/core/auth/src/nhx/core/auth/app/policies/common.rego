@@ -30,7 +30,7 @@ valid_service_principal(principal) if {
 # ServiceSystem when they have no explicit bindings in policy data (see static-authz.yaml).
 effective_roles(principal, workspace) := roles if {
 	plugin_principal(principal)
-	roles := [role | principal == extract_principal_id; role := plugin_callback_role(workspace)]
+	roles := []
 } else := roles if {
 	valid_service_principal(principal)
 	explicit := object.get(object.get(data.authz.principals, principal, {}).workspaces, workspace, [])
@@ -140,15 +140,7 @@ role_applies_to_principal(role_name, principal) if {
 }
 
 role_applies_to_identity(role_name, principal, actor_side) if {
-	# Generated callback roles must not become reusable IAM grants, including
-	# through role inheritance. Their only holder is the verified direct plugin.
-	startswith(role_name, "PluginCallback:")
-	principal == extract_principal_id
-	plugin_principal(principal)
-	extract_on_behalf_of_principal_id == ""
-	generation := input.verified_plugin_installation_id
-	startswith(role_name, concat(":", ["PluginCallback", principal, generation, ""]))
-} else if {
+	# Old callback roles are not reusable IAM grants.
 	not startswith(role_name, "PluginCallback:")
 	not object.get(data.authz.roles[role_name], "service_only", false)
 } else if {

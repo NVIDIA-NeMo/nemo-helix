@@ -13,7 +13,6 @@ from urllib.parse import urlencode
 import httpx
 import nhx.common.auth.signing_keys as signing_keys_mod
 import pytest
-import yaml
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from fastapi import FastAPI
@@ -21,7 +20,6 @@ from fastapi.testclient import TestClient
 from jwt.algorithms import ECAlgorithm, RSAAlgorithm
 from nemo_helix_plugin.auth import AuthContext as PluginAuthContext
 from nhx.common.auth import Principal
-from nhx.common.auth.client import AuthClient
 from nhx.common.auth.signing_keys import RSASigningKeyCache
 from nhx.common.auth.workload_delegations import (
     DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE,
@@ -45,8 +43,6 @@ from nhx.common.config.base import (
 )
 from nhx.common.entities import SYSTEM_WORKSPACE, EntityNotFoundError
 from nhx.core.auth.api.v2 import workload_token_exchange as exchange
-from nhx.core.auth.app.embedded_pdp import OPAPolicy
-from nhx.core.auth.app.scope_families import with_scope_families
 from nhx.core.auth.config import AuthServiceConfig
 from nhx.core.auth.service import AuthService
 from pydantic import ValidationError
@@ -1072,54 +1068,14 @@ def test_plugin_exchange_never_falls_back_to_creator_delegation(
     assert response.status_code == 400 and "access_token" not in response.json()
 
 
-@pytest.mark.asyncio
-async def test_callback_exchange_and_embedded_policy(
-    client: TestClient, exchange_config: AuthConfig, entity_client: _FakeEntityClient
+def test_even_a_formerly_valid_plugin_proxy_proof_is_retired(
+    client: TestClient, entity_client: _FakeEntityClient
 ) -> None:
     proof = _plugin_proxy_proof(entity_client)
     response = client.post(
         "/token", data=_exchange_form(proof, subject_token_type=DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE)
     )
-    assert response.status_code == 200, response.text
-    resolved = await resolve_workload_access_token(exchange_config, response.json()["access_token"])
-    assert resolved is not None
-    actor = "service:plugin-phoenix"
-    assert resolved.principal.id == actor
-    assert resolved.principal.on_behalf_of is None and resolved.claims.actor is None
-    assert not {"groups", "permissions", "nhx_service_attributes"}.intersection(resolved.claims.raw_claims)
-    assert resolved.claims.raw_claims["nhx_plugin_installation_id"] == _PLUGIN_INSTALL_ID
-
-    assets = Path(__file__).parents[1] / "src/nhx/core/auth/assets"
-    policy = OPAPolicy(str(assets / "policy.wasm"))
-    doc = with_scope_families(yaml.safe_load((assets / "static-authz.yaml").read_text()))
-    role = f"PluginCallback:{actor}:{_PLUGIN_INSTALL_ID}:demo"
-    doc["authz"]["roles"][role] = {"service_only": True, "permissions": ["intake.spans.list"]}
-    doc["authz"]["principals"] = {actor: {"workspaces": {"demo": [role]}}}
-    policy.set_data(doc)
-
-    def pdp(req: httpx.Request) -> httpx.Response:
-        policy_input = json.loads(req.content)["input"]
-        result = policy.evaluate(policy_input, 0)[0]["result"]
-        return httpx.Response(200, json={"result": result})
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(pdp)) as http:
-        auth = AuthClient(
-            principal=resolved.principal,
-            resolved_bearer_token=resolved,
-            config=exchange_config.model_copy(update={"policy_decision_point_base_url": "https://pdp.example"}),
-            service_name="intake",
-            http_client=http,
-        )
-        path = "/apis/intake/v2/workspaces/demo/spans"
-        assert (await auth.authorize_request("GET", path)).allowed
-        assert not (await auth.authorize_request("GET", path + "/groups")).allowed
-        assert not (await auth.authorize_request("POST", "/apis/intake/v2/workspaces/demo/ingest/spans")).allowed
-        assert not (
-            await auth.model_copy(update={"resolved_bearer_token": None}).authorize_request("GET", path)
-        ).allowed
-        del doc["authz"]["roles"][role]
-        policy.set_data(doc)
-        assert not (await auth.authorize_request("GET", path)).allowed
+    assert response.status_code == 400 and "access_token" not in response.json()
 
 
 def test_a_deployment_token_carries_no_grant_its_record_holds(

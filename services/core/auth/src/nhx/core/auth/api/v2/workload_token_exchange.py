@@ -28,12 +28,10 @@ from httpx import AsyncClient
 from nemo_helix_plugin.auth import SERVICE_ATTRIBUTES_CLAIM
 from nemo_helix_plugin.auth.workload_identity import docker_job_workload_group
 from nemo_helix_plugin.community_plugins.callback_identity import (
-    PLUGIN_INSTALLATION_CLAIM,
     PLUGIN_WORKLOAD_KIND,
     REGISTRY_PRINCIPAL,
-    api_callback_principal,
-    canonical_installation_id,
 )
+from nemo_helix_plugin.community_plugins.invocation import INVOCATION_KIND
 from nhx.common.auth.access_keys import public_jwk_from_private_key_pem_async
 from nhx.common.auth.signing_keys import RSASigningKey, RSASigningKeyCache
 from nhx.common.auth.token_claims import (
@@ -56,7 +54,7 @@ from nhx.common.auth.workload_delegations import (
 from nhx.common.auth.workload_tokens import has_kubernetes_service_account_subject
 from nhx.common.config import AuthConfig, get_auth_config, get_platform_config
 from nhx.common.config.base import OIDCWorkloadConfig
-from nhx.common.entities import SYSTEM_WORKSPACE, EntityClient
+from nhx.common.entities import EntityClient
 from nhx.common.service.dependencies import get_entity_client
 from opentelemetry import metrics
 from pydantic import BaseModel, ConfigDict, Field
@@ -884,9 +882,7 @@ def _validate_delegation_for_exchange(
         raise _InvalidGrantError("Workload delegation requires an opaque proof token")
 
 
-def _registry_workload_claims(
-    delegation: WorkloadDelegationEntity, verified_subject: VerifiedSubjectToken
-) -> dict[str, Any] | None:
+def _reject_interactive_workload_exchange(delegation: WorkloadDelegationEntity) -> None:
     """Only called *after* verifying the live delegation and its opaque proof.
 
     Never fall back to delegating to service:plugins for registry-created workloads.
@@ -894,29 +890,11 @@ def _registry_workload_claims(
     The workload's primary container must not exchange its own proof as the proxy.
     """
     creator = delegation.auth_context
-    if delegation.workload_kind != PLUGIN_WORKLOAD_KIND and REGISTRY_PRINCIPAL not in (
+    if delegation.workload_kind in (PLUGIN_WORKLOAD_KIND, INVOCATION_KIND) or REGISTRY_PRINCIPAL in (
         creator.principal_id,
         creator.principal_on_behalf_of,
     ):
-        return None
-    generation = canonical_installation_id(delegation.workload_claim_id)
-    principal = api_callback_principal(delegation.workload_id)
-    if (
-        creator.principal_id != REGISTRY_PRINCIPAL
-        or creator.principal_on_behalf_of
-        or delegation.workspace != SYSTEM_WORKSPACE
-        or delegation.workload_workspace != SYSTEM_WORKSPACE
-        or delegation.workload_kind != PLUGIN_WORKLOAD_KIND
-        or delegation.workload_generation != "auth-proxy"
-        or not verified_subject.is_opaque_docker_proof
-        or delegation.job_id is not None
-        or principal is None
-        or generation is None
-    ):
-        raise _InvalidGrantError("Invalid community plugin workload delegation")
-    # No act, OBO subject, groups, account aliases, or creator attributes. Permissions
-    # are never asserted by this token: the PDP must find a live role for this generation.
-    return {"sub": principal, PLUGIN_INSTALLATION_CLAIM: generation}
+        raise _InvalidGrantError("Interactive plugins cannot exchange workload proofs")
 
 
 def _build_workload_only_claims(verified_subject: VerifiedSubjectToken) -> dict[str, Any]:
@@ -1056,7 +1034,6 @@ async def token_exchange(
     try:
         lookup_name = _delegation_lookup_name(verified_subject, audience)
         delegation = None
-        plugin_claims = None
         if lookup_name is not None:
             if entity_client is None:
                 raise _InvalidGrantError("Entity client is unavailable for workload delegation lookup")
@@ -1069,7 +1046,7 @@ async def token_exchange(
             if delegation is None:
                 raise _InvalidGrantError("Workload delegation is not ready")
             _validate_delegation_for_exchange(delegation, verified_subject, audience=audience)
-            plugin_claims = _registry_workload_claims(delegation, verified_subject)
+            _reject_interactive_workload_exchange(delegation)
             if (
                 verified_subject.is_opaque_docker_proof
                 and delegation.job_id
@@ -1087,7 +1064,7 @@ async def token_exchange(
 
     now = int(time.time())
     scope = _granted_workload_scope(config, form.get("scope"))
-    subject_claims = plugin_claims or (
+    subject_claims = (
         _build_delegated_claims(delegation, verified_subject)
         if delegation is not None
         else _build_workload_only_claims(verified_subject)

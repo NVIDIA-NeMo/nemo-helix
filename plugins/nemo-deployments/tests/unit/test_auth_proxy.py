@@ -100,44 +100,6 @@ def test_builds_sidecar_when_requested_and_auth_on() -> None:
     assert "127.0.0.1" in " ".join(container.readiness_probe.exec_action.command)
 
 
-@pytest.mark.parametrize(
-    "creator,exchange,upstream,ok",
-    [
-        ("service:plugins", True, "https://helix.test", True),
-        ("service:plugins", False, "https://helix.test", False),
-        ("service:plugins", True, "http://host.docker.internal:8080", False),
-        ("admin", True, "https://helix.test", False),
-    ],
-)
-def test_plugin_proxy_uses_only_platform_workload_auth(creator: str, exchange: bool, upstream: str, ok: bool) -> None:
-    cfg = DeploymentConfig(
-        workspace="system",
-        name="plugin-phoenix-api",
-        workload_identity=WorkloadIdentitySpec(
-            enabled=True, workload_kind="community-plugin", workload_id="aaaaaaaa-1111-4222-8333-444444444444"
-        ),
-        containers=[
-            Container(name="api", image="example/phoenix", env=[EnvVar(name="SSL_CERT_FILE", value="/publisher-ca")])
-        ],
-    )
-    auth = AuthContext(principal_id=creator, principal_groups=["do-not-delegate"])
-    with (
-        patch(f"{_MOD}.platform_auth_enabled", return_value=True),
-        patch(f"{_MOD}.is_workload_identity_token_exchange_enabled", return_value=exchange),
-        patch(f"{_MOD}._upstream_base_url", return_value=upstream),
-    ):
-        if not ok:
-            with pytest.raises(ValueError, match="Plugin callback sidecar requires"):
-                build_auth_proxy_container(cfg, docker=True, auth_context=auth)
-            return
-        proxy = build_auth_proxy_container(cfg, docker=True, auth_context=auth)
-    assert proxy is not None
-    env = {v.name: v.value for v in proxy.env}
-    assert env["NHX_AUTH_PROXY_PRINCIPAL"] == "plugin-phoenix"
-    assert env["NHX_AUTH_PROXY_HOST"] == "127.0.0.1"
-    assert not {"SSL_CERT_FILE", "NHX_AUTH_PROXY_ON_BEHALF_OF", "NHX_AUTH_PROXY_AUTH_CONTEXT"}.intersection(env)
-
-
 def test_sidecar_stamps_on_behalf_of_when_set() -> None:
     with (
         patch(f"{_MOD}.platform_auth_enabled", return_value=True),

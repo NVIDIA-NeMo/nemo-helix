@@ -8,13 +8,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from nemo_deployments_plugin.auth_proxy import auth_proxy_port, build_auth_proxy_container
+from nemo_deployments_plugin.auth_proxy import build_auth_proxy_container
 from nemo_deployments_plugin.backends.labels import docker_volume_name
 from nemo_deployments_plugin.deployment_auth import resolve_deployment_auth_config
-from nemo_deployments_plugin.entities import Container, DeploymentConfig, DockerDeploymentConfig, EnvVar, VolumeMount
+from nemo_deployments_plugin.entities import Container, DeploymentConfig, DockerDeploymentConfig, VolumeMount
 from nemo_deployments_plugin.types import RestartPolicy
 from nemo_helix_plugin.auth import AuthContext
-from nemo_helix_plugin.community_plugins.callback_identity import PLUGIN_CALLBACK_URL_ENV, PLUGIN_WORKLOAD_KIND
 
 
 class DeploymentConfigError(ValueError):
@@ -56,29 +55,18 @@ def build_docker_plan(config: DeploymentConfig, *, auth_context: AuthContext | N
 
     Raises DeploymentConfigError for shapes the docker backend cannot honor.
     """
-    config = resolve_deployment_auth_config(config)
+    config = resolve_deployment_auth_config(config, allow_invocation_api=True)
     if not config.containers:
         raise DeploymentConfigError("docker backend requires at least one container")
 
     primary = config.containers[0]
     sidecars = list(config.containers[1:])
 
-    # Every authenticated deployment gets an auth proxy.
+    # Ordinary authenticated deployments get an auth proxy; invocation-only plugin APIs do not.
     # It shares the primary's netns, so the primary reaches it on localhost —
     # the same loopback address the workload targets in k8s. Declares no ports.
     auth_proxy = build_auth_proxy_container(config, docker=True, auth_context=auth_context)
     if auth_proxy is not None:
-        if config.workload_identity and config.workload_identity.workload_kind == PLUGIN_WORKLOAD_KIND:
-            port = auth_proxy_port()
-            if primary.name != "api" or config.init_containers or sidecars:
-                raise DeploymentConfigError("Plugin callbacks support only the API component and its managed sidecar")
-            if any(p.container_port == port for p in primary.ports):
-                raise DeploymentConfigError("Plugin API port conflicts with its auth-proxy port")
-            if any(env.name == PLUGIN_CALLBACK_URL_ENV for env in primary.env):
-                raise DeploymentConfigError("Plugin callback URL is platform-managed")
-            primary = primary.model_copy(
-                update={"env": [*primary.env, EnvVar(name=PLUGIN_CALLBACK_URL_ENV, value=f"http://127.0.0.1:{port}")]}
-            )
         sidecars.append(auth_proxy)
 
     # Sidecars share the primary's netns, so they cannot publish their own host

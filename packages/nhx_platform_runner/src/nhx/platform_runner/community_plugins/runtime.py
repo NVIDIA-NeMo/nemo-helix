@@ -21,6 +21,7 @@ from nemo_helix_plugin.community_plugins.deployable import (
     EnvSetting,
     review_manifest,
 )
+from nemo_helix_plugin.community_plugins.invocation import SUPPORTED_CALLBACK_PERMISSIONS
 from nemo_helix_plugin.community_plugins.registry import ExternalPlugin
 from nemo_helix_plugin.community_plugins.types import InstalledImagePlugin, InstalledPlugins, PluginManifest
 from nemo_helix_plugin.deployments.client import AsyncDeploymentsClient
@@ -68,8 +69,6 @@ def check_executor(executor: str | None = None) -> None:
             raise HTTPException(
                 501, "Authenticated plugin deployments require signed workload token exchange and the embedded PDP"
             )
-        if not (auth.oidc.public_client or auth.oidc.confidential_client):
-            raise HTTPException(501, "The callback proxy needs an advertised OIDC client profile for auth discovery")
         origin = urlsplit(get_platform_config().effective_advertised_base_url)
         if origin.scheme != "https" or origin.hostname in {"localhost", "127.0.0.1", "::1"}:
             raise HTTPException(
@@ -135,8 +134,10 @@ def public_registration(record: PluginInstallation) -> ExternalPlugin | Installe
     plugin = manifest.plugin
     return InstalledImagePlugin(
         **plugin.model_dump(by_alias=True),
-        enabled=record.desired == "enabled",
-        status=record.phase,
+        enabled=record.desired == "enabled" and (not record.authenticated_workload or record.invocation_callbacks),
+        status="stopping"
+        if record.authenticated_workload and not record.invocation_callbacks and record.desired == "enabled"
+        else record.phase,
         manifest_sha256=record.consent_sha256,
         bundle_url=f"/plugin-ui/{record.name}/{plugin.bundle.revision}/index.js"
         if record.allows_traffic and plugin.bundle
@@ -175,6 +176,8 @@ class CommunityRuntime:
                 record = await client.get(PluginInstallation, workspace=SYSTEM_WORKSPACE, name=name)
             except NemoEntityNotFoundError as exc:
                 raise HTTPException(404, "Plugin is not installed") from exc
+            if record.authenticated_workload and not record.invocation_callbacks:
+                raise HTTPException(503, "Legacy sidecar installation requires uninstall and reinstall")
             if record.desired != "enabled":
                 raise HTTPException(404, "Plugin is not enabled")
             if not record.allows_traffic:
@@ -218,10 +221,15 @@ class CommunityRuntime:
             approved_by=admin,
             consent_sha256=digest,
             authenticated_workload=authenticated,
+            invocation_callbacks=authenticated,
             desired="enabled" if active else "disabled",
             phase=("ready" if active else "disabled") if isinstance(snapshot, PluginManifest) else "pending",
         )
         if isinstance(snapshot, DeploymentManifest):
+            if set(snapshot.plugin.permissions) - SUPPORTED_CALLBACK_PERMISSIONS:
+                raise HTTPException(
+                    422, "The invocation broker currently supports only Intake spans and workspace reads"
+                )
             check_executor()
             try:
                 plan_image_api(snapshot, installation_id=record.resources.installation_id if authenticated else None)
@@ -282,7 +290,9 @@ class CommunityRuntime:
             await asyncio.to_thread(self.assets.put_bundle, bundle, await self.download(url, MAX_BUNDLE_BYTES))
 
         try:
-            if isinstance(record.snapshot, DeploymentManifest) and record.desired == "enabled":
+            if record.authenticated_workload and not record.invocation_callbacks and record.desired == "enabled":
+                await set_desired_state(client, record.name, "disabled")
+            elif isinstance(record.snapshot, DeploymentManifest) and record.desired == "enabled":
                 if record.authenticated_workload != get_auth_config().enabled:
                     raise ValueError("Plugin authentication mode changed; reinstall under the intended mode")
                 check_executor()

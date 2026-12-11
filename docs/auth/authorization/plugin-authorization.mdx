@@ -9,11 +9,11 @@ Plugin authorization is derived *entirely from your routes*. You attach an autho
 
 This page is for plugin authors. For the platform-wide RBAC model see [Roles & Permissions](/documentation/access-control/authorization/roles-and-permissions); for how decisions are evaluated see [Policy Engine](/documentation/access-control/authorization/policy-engine); for token-level scopes see [API Scopes](/documentation/access-control/authorization/api-scopes).
 
-## Community plugin callbacks: a temporary service limit
+## Interactive community plugin callbacks
 
 A v2 community manifest distinguishes **who can invoke the plugin** from **what the plugin can call back into Helix**. Installation is platform-wide. When a user invokes a workspace route, the gateway checks that user's access to the route in that workspace. A manifest cannot give the user workspace membership or change their IAM roles.
 
-For outbound calls, the current callback design uses a separate service identity. For example, a read-only Phoenix manifest can request:
+For outbound calls the gateway grants a short-lived capability for the current invocation, not a service identity. For example, a read-only Phoenix manifest can request:
 
 ```yaml
 plugin:
@@ -22,9 +22,9 @@ plugin:
   callback_workspaces: [default]
 ```
 
-This asks for the workspace metadata read that Intake performs, plus the two Intake permissions, **for `service:plugin-phoenix` in `default` only**. The list is part of admin consent; omitted or empty means no callback grant, never all workspaces. A matching IAM binding is still required. For authenticated Docker workloads the installer manages those bindings: one per approved workspace, revoked on disable or uninstall. Even with a binding in `research`, this manifest cannot authorize a callback there. Conversely, listing `default` does not let a user from `research` invoke the `default` gateway route.
+The manifest limits what Phoenix may ask the gateway to do; it does not grant those permissions to anyone. On a callback, Intake authorizes the **original user's credential**. A user allowed to invoke Phoenix but not read spans gets a denial, even if the manifest permits reads. Conversely, an admin cannot use a read-only plugin invocation to ingest spans. The user bearer stays at the gateway.
 
-**This is not per-user delegation.** Intake checks the service identity on a callback, not the invoking user's Intake permissions. If `default` and `research` are both approved and bound, the service credential can be authorized in either workspace; it is not narrowed to `default` just because an invocation came from `default`. Prefer one workspace for now. Check the signed invocation workspace in the handler, and never use the service's workspace list to decide which data a user may see. For interactive plugins, the intended direction is to constrain callbacks by the verified caller's workspace and permissions as well. Background work without a caller needs its own explicit service grant.
+`callback_workspaces` is an additional consent ceiling, not the tenant boundary. Even if the manifest lists both `default` and `research`, a capability issued for a `default` invocation cannot be used in `research`. An omitted or empty list grants no callbacks. Interactive APIs have no sidecar, standing service credential or callback IAM bindings; capabilities expire when the invocation returns or after 60 seconds. Background work without a caller requires a separate design.
 
 ## How Plugin Authz Is Derived
 

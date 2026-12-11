@@ -49,8 +49,8 @@ validation, replay/upsert behavior, and 90-day retention policy.
 
 With `NHX_PLUGIN_ISSUER`, `NHX_PLUGIN_AUDIENCE` and `NHX_PLUGIN_JWKS_URL` set,
 the adapter requires a verified Helix gateway JWT for each API call instead of
-`PHOENIX_ADAPTER_KEY`. It still checks the configured workspace and uses its own
-Intake credential. An invalid token never falls back to the legacy key; partial
+`PHOENIX_ADAPTER_KEY`. It still checks the configured workspace. In the managed
+image it uses only the invocation capability for callbacks. An invalid token never falls back to the legacy key; partial
 JWT configuration is a startup error. The legacy `/plugin.yaml` demo below
 uses the external-URL protocol and is only advertised in legacy mode.
 
@@ -66,21 +66,21 @@ docker image inspect --format '{{json .RepoDigests}}' helix-local/phoenix:dev
 
 The image runs as a non-root user, serves a public `/health` probe and pinned
 UI assets, and requires both gateway verification and `NHX_PLUGIN_CALLBACK_URL`.
-This is a **platform-injected** loopback auth-proxy origin. In callback mode the
-adapter refuses a separate `PHOENIX_INTAKE_URL` or `PHOENIX_INTAKE_TOKEN` and
-sends neither the incoming token nor its cookies to Intake. Span listing needs
+This is a **platform-injected HTTPS gateway endpoint**, not a sidecar. The adapter
+verifies the gateway JWT, then uses the separate `X-NHX-Plugin-Callback` capability
+on a request-scoped client. It refuses a separate `PHOENIX_INTAKE_URL` or
+`PHOENIX_INTAKE_TOKEN`; it never receives the platform user's bearer or cookies. Span listing needs
 `intake.spans.list`, project grouping needs `intake.spans.read`, and ingestion
 needs `intake.ingest.create`. These are distinct permissions. For a read-only `default` deployment, request
 `permissions: [workspaces.read, intake.spans.list, intake.spans.read]` (Intake checks workspace metadata before reading spans) with
 `callback_workspaces: [default]`. The latter is an admin-reviewed ceiling on
-Phoenix's **service** grant, not a list of workspaces the invoking user can
-access. `PHOENIX_WORKSPACE` configures the adapter; it does not grant access.
+what Phoenix can request; the gateway also binds the callback to the current
+invocation workspace, and Intake enforces the invoking user's own permissions. `PHOENIX_WORKSPACE` configures the adapter; it does not grant access.
 
 To install the image on an authenticated Docker platform, enable OIDC workload
 token exchange and the embedded PDP, configure a Docker-reachable HTTPS
-`platform.advertised_base_url` (including the workload token endpoint in Auth
-discovery), and make sure both the Phoenix and `nhx-api` auth-proxy images trust
-the TLS CA. Use a platform signing key as for other image plugins. Do not
+`platform.advertised_base_url`, and make sure the Phoenix image trusts its TLS CA.
+No `nhx-api` sidecar image or workload proof is used. Use a platform signing key as for other image plugins. Do not
 supply an Intake token or trust the caller's identity headers.
 
 ```bash
@@ -93,15 +93,16 @@ uv run python -m http.server 6011 --bind 127.0.0.1 --directory "$publisher"
 As a signed-in HelixAdmin, preview and install `http://127.0.0.1:6011/plugin.json`
 using `nemo plugins preview` and `nemo plugins install`. The read-only example
 supports `nemo plugins call phoenix projects` and `nemo plugins call phoenix spans
--q project=example`. Enable/disable controls both the workload and its IAM
-bindings. For an external adapter without managed callbacks, use the flow below.
+-q project=example`. Disable withdraws the routes and invalidates active callbacks; there are no
+plugin IAM bindings to maintain. For an external adapter without managed callbacks, use the flow below.
 
 To rerun the callback acceptance test, point `NHX_TEST_PHOENIX_IMAGE` at the
 digest and set `NHX_ACCESS_TOKEN` to a test HelixAdmin credential for a disposable
 auth-enabled platform on `127.0.0.1:8080`. Run `uv run --frozen pytest
 packages/nhx_platform_runner/tests/test_community_plugin_authenticated_callbacks.py`.
-It installs under a unique name, verifies allowed reads and denied ingestion,
-then disables, re-enables, and uninstalls the workload.
+It installs under a unique name, checks the single container, verifies allowed reads and denied ingestion,
+then disables, re-enables, and uninstalls the workload. Set `NHX_TEST_PLUGIN_ONLY_USER_TOKEN`
+to a test user token with plugin read access but no Intake scope to check the user-side denial too.
 
 ## Local demo
 

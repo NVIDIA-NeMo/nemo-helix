@@ -5,7 +5,6 @@
 
 import asyncio
 import contextvars
-import json
 import socket
 from datetime import datetime, timezone
 
@@ -14,13 +13,11 @@ import pytest
 import pytest_asyncio
 import uvicorn
 from fastapi import FastAPI
-from nemo_helix_plugin.community_plugins.deployable import DeploymentManifest, EnvSetting, review_manifest
 from nemo_helix_plugin.config import Configuration
 from nhx.common.config.base import DatabaseConfig
 from nhx.core.auth.api.v2.authz.endpoints import router
 from nhx.core.auth.app.embedded_pdp import data as policy_data
 from nhx.core.auth.app.embedded_pdp.engine import _reset_policy_state_for_testing, evaluate
-from nhx.core.auth.app.embedded_pdp.plugin_grants import validate_callback_binding
 from nhx.core.auth.config import AuthServiceConfig
 from nhx.core.entities.app.repository import (
     dispose_async_engine,
@@ -57,16 +54,14 @@ async def policy_store(tmp_path, monkeypatch):
         await dispose_async_engine()
 
 
-async def add_binding(
-    session_maker, *, name="viewer", principal="viewer@example.com", role="Viewer", workspace="default", **data
-):
+async def add_binding(session_maker, *, name="viewer", principal="viewer@example.com", role="Viewer", **data):
     now = datetime.now(timezone.utc).isoformat()
     async with session_maker() as session:
         session.add(
             DBEntity(
                 id=name,
                 name=name,
-                workspace=workspace,
+                workspace="default",
                 entity_type="role_binding",
                 data={"principal": principal, "role": role, "granted_by": "admin", "granted_at": now, **data},
             )
@@ -167,109 +162,6 @@ async def test_zero_cache_over_independent_http_contexts(policy_store):
         server.should_exit = True
         await asyncio.wait_for(task, 10)
         sock.close()
-
-
-@pytest.mark.asyncio
-async def test_plugin_roles_require_consent_and_live_workspace_binding(policy_store):
-    actor = "service:plugin-phoenix"
-    generation = "aaaaaaaa-1111-4222-8333-444444444444"
-    role = f"PluginCallback:{actor}:{generation}:default"
-    await add_binding(policy_store, name="plugin-callback", principal=actor, role=role)
-    snapshot = DeploymentManifest[EnvSetting].model_validate(
-        {
-            "schema_version": 2,
-            "plugin": {
-                "name": "phoenix",
-                "title": "Phoenix",
-                "permissions": ["intake.spans.list"],
-                "callback_workspaces": ["default"],
-                "components": {
-                    "api": {
-                        "source": {"image": "repo/phoenix@sha256:" + "a" * 64},
-                        "port": 6007,
-                        "health": "/health",
-                        "env": [{"name": "MODE", "value": "private-snapshot-value"}],
-                    }
-                },
-            },
-        }
-    )
-    state = {
-        "snapshot": snapshot.model_dump(mode="json", by_alias=True),
-        "consent_sha256": review_manifest(snapshot)[1],
-        "desired": "enabled",
-        "phase": "ready",
-        "approved_by": "admin",
-        "authenticated_workload": True,
-        "resources": {"installation_id": generation, "deployment_id": "dep", "config_id": "cfg"},
-    }
-    async with policy_store() as session:
-        session.add(DBWorkspace(id="workspace-system", name="system"))
-        session.add(DBWorkspace(id="workspace-other", name="other"))
-        await session.commit()
-        session.add(
-            DBEntity(
-                id="registration", name="phoenix", workspace="system", entity_type="plugins_installation", data=state
-            )
-        )
-        await session.commit()
-    other_role = f"PluginCallback:{actor}:{generation}:other"
-    await add_binding(policy_store, name="out-of-scope", principal=actor, role=other_role, workspace="other")
-    Configuration.set_override(AuthServiceConfig(enabled=True, bundle_cache_seconds=60))
-    document = await policy_data.apply_embedded_policy_document()
-    assert document["authz"]["roles"][role] == {"service_only": True, "permissions": ["intake.spans.list"]}
-    assert await validate_callback_binding(actor, "default", role)
-    assert not await validate_callback_binding(actor, "other", other_role)
-    assert not await validate_callback_binding(actor, "default", "Editor")
-    assert other_role not in document["authz"]["roles"]
-    assert "private-snapshot-value" not in json.dumps(document)
-    legacy_doc = snapshot.model_dump(mode="json", by_alias=True, exclude={"plugin": {"callback_workspaces"}})
-    legacy_snapshot = DeploymentManifest[EnvSetting].model_validate(legacy_doc)
-    unknown_doc = snapshot.model_dump(mode="json", by_alias=True)
-    unknown_doc["plugin"]["permissions"] = ["intake.not-in-catalog"]
-    unknown_snapshot = DeploymentManifest[EnvSetting].model_validate(unknown_doc)
-    for invalid in (
-        {"snapshot": legacy_doc, "consent_sha256": review_manifest(legacy_snapshot)[1]},
-        {"snapshot": unknown_doc, "consent_sha256": review_manifest(unknown_snapshot)[1]},
-        {"approved_by": "local-operator"},
-        {"authenticated_workload": False},
-        {"phase": "pending"},
-        {"desired": "disabled"},
-        {"consent_sha256": "0" * 64},
-    ):
-        async with policy_store() as session:
-            await session.execute(update(DBEntity).where(DBEntity.id == "registration").values(data=state | invalid))
-            await session.commit()
-        assert role not in (await policy_data.apply_embedded_policy_document())["authz"]["roles"]
-        assert (await validate_callback_binding(actor, "default", role)) == (invalid.get("phase") == "pending")
-    async with policy_store() as session:
-        await session.execute(update(DBEntity).where(DBEntity.id == "registration").values(data=state))
-        await session.commit()
-    await policy_data.apply_embedded_policy_document()
-    app = FastAPI()
-    app.include_router(router, prefix="/apis/auth")
-    query = {
-        "principal_id": actor,
-        "verified_plugin_installation_id": generation,
-        "method": "GET",
-        "path": "/apis/intake/v2/workspaces/default/spans",
-    }
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://pdp") as client:
-
-        async def allowed(**overrides):
-            result = await client.post("/apis/auth/v2/authz/allow", json={"input": query | overrides})
-            assert result.status_code == 200, result.text
-            return result.json()["result"]["allowed"]
-
-        assert await allowed()
-        assert not await allowed(path=query["path"] + "/groups")
-        assert not await allowed(path="/apis/intake/v2/workspaces/other/spans")
-        assert not await allowed(verified_plugin_installation_id="bbbbbbbb-1111-4222-8333-444444444444")
-        async with policy_store() as session:
-            await session.execute(delete(DBEntity).where(DBEntity.id == "registration"))
-            await session.commit()
-        # Neither a stale IAM binding nor a cached policy allow can outlive uninstall.
-        assert not await allowed()
 
 
 @pytest.mark.asyncio

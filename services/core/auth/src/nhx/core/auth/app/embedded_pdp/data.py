@@ -17,7 +17,6 @@ from sqlalchemy import select
 
 from ..bundle import build_authorization_data
 from .engine import set_policy_data
-from .plugin_grants import load_callback_roles
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +85,6 @@ async def apply_embedded_policy_document() -> dict[str, Any]:
         state.started += 1
         bindings = await _read_role_bindings()
         data = await build_authorization_data(role_bindings=bindings)
-        await load_callback_roles(data, bindings)
         set_policy_data(data)
         state.document = data
         state.published = state.started

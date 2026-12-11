@@ -14,9 +14,9 @@ req := {"principal_id": actor, "verified_plugin_installation_id": generation, "p
 principals := {actor: {"workspaces": {"demo": [role, "Editor"], "system": ["HelixAdmin"]}}, "*": {"workspaces": {"demo": ["Editor"]}}, "admin": {"workspaces": {"system": ["HelixAdmin"]}}}
 grant := {"service_only": true, "permissions": ["intake.spans.list"]}
 
-test_exact_callback_grant if {
+test_retired_sidecar_denied_even_with_matching_proof_and_role if {
 	result := authz.allow with input as req with data.authz.principals as principals with data.authz.roles as {role: grant}
-	result.allowed
+	not result.allowed
 }
 
 test_intake_write_and_unscoped_paths_are_not_implied_by_read if {
@@ -59,7 +59,7 @@ test_callback_role_cannot_be_transferred_to_another_holder_or_workspace if {
 
 test_callback_permission_queries_use_the_same_ceiling if {
 	result := authz.has_permissions with input as object.union(req, {"workspaces": ["demo", "other", "-"], "actor_permissions": ["intake.spans.list"]}) with data.authz.principals as principals with data.authz.roles as {role: grant}
-	result.allowed_workspaces == ["demo"]
+	result.allowed_workspaces == []
 	every change in [
 		{"permissions": ["intake.spans.list", "intake.ingest.create"]},
 		{"actor_permissions": ["intake.spans.list"], "subject_permissions": ["intake.spans.list"]},

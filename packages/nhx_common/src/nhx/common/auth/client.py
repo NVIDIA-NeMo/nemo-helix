@@ -12,10 +12,7 @@ from typing import Any, List, Optional
 import httpx
 from nemo_helix_plugin.auth import SERVICE_ATTRIBUTES_CLAIM
 from nemo_helix_plugin.community_plugins.callback_identity import (
-    PLUGIN_INSTALLATION_CLAIM,
-    PLUGIN_INSTALLATION_POLICY_FIELD,
     PLUGIN_PRINCIPAL_PREFIX,
-    canonical_installation_id,
 )
 from nhx.common.config import AuthConfig
 from nhx.common.platform_endpoint import parse_platform_endpoint, require_authorization_header_endpoint
@@ -215,21 +212,6 @@ class AuthClient(BaseModel):
         principal: Principal,
         include_identity_resolution: bool,
     ) -> None:
-        # A service identity string (or a forwarded header) is not evidence of a
-        # plugin installation. Only the direct, validated exchange token can bind
-        # this request to the registration generation used in the PDP role.
-        resolved = self.resolved_bearer_token
-        if (
-            resolved is not None
-            and resolved.token_kind == ResolvedTokenKind.WORKLOAD_ACCESS_TOKEN
-            and resolved.claims.actor is None
-            and not self.principal.on_behalf_of
-            and principal.id == self.principal.id == resolved.claims.subject
-            and principal.id.startswith(PLUGIN_PRINCIPAL_PREFIX)
-        ):
-            installation_id = canonical_installation_id(resolved.claims.raw_claims.get(PLUGIN_INSTALLATION_CLAIM))
-            if installation_id:
-                auth_input[PLUGIN_INSTALLATION_POLICY_FIELD] = installation_id
         if principal.on_behalf_of:
             if principal.email:
                 auth_input["actor_email"] = principal.email

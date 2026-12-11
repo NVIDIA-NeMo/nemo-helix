@@ -23,6 +23,7 @@ from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NemoClientError, NemoHTTPError, NemoTransportError
 from nemo_helix_plugin.client.tls import client_verify_from_env
 from nemo_helix_plugin.community_plugins.callback_identity import PLUGIN_CALLBACK_URL_ENV
+from nemo_helix_plugin.community_plugins.invocation import CALLBACK_PREFIX, CAPABILITY_HEADER
 from nemo_helix_plugin.community_plugins.registry import (
     BundleSpec,
     EndpointMapping,
@@ -73,21 +74,18 @@ class Settings(BaseSettings):
 
 
 def callback_origin(settings: Settings) -> str:
-    """In managed callback mode use only the platform-injected loopback auth-proxy."""
+    """Only send a callback capability to the configured gateway's HTTPS origin."""
     proxy = os.environ.get(PLUGIN_CALLBACK_URL_ENV)
     if proxy is None:
         return settings.intake_url.rstrip("/")
     if not gateway_configured():
         raise ValueError("Managed callbacks require gateway JWT verification")
     validate_remote_url(proxy)
-    parsed = urlsplit(proxy)
-    if (
-        parsed.scheme != "http"
-        or parsed.hostname not in {"127.0.0.1", "::1"}
-        or parsed.path not in {"", "/"}
-        or not parsed.port
-    ):
-        raise ValueError("Managed callback URL must be a loopback auth-proxy origin")
+    jwks = os.environ.get(PLUGIN_JWKS_ENV, "")
+    name = os.environ.get(PLUGIN_AUDIENCE_ENV, "").removeprefix("nhx-plugin:")
+    expected = jwks.removesuffix("/apis/auth/jwks") + CALLBACK_PREFIX + "/" + name
+    if urlsplit(proxy).scheme != "https" or not jwks.endswith("/apis/auth/jwks") or proxy != expected:
+        raise ValueError("Managed callback URL must be the plugin callback endpoint on the configured HTTPS gateway")
     if settings.intake_token is not None or "intake_url" in settings.model_fields_set:
         raise ValueError("Do not configure an Intake credential or origin alongside the managed callback proxy")
     return proxy.rstrip("/")
@@ -165,7 +163,7 @@ def plugin_manifest(settings: Settings) -> dict:
 def create_app(settings: Settings | None = None, *, intake_client: AsyncIntakeClient | None = None) -> FastAPI:
     settings = settings or Settings()
     intake_origin = callback_origin(settings)
-    needs_proxy = PLUGIN_CALLBACK_URL_ENV in os.environ
+    invocation_mode = PLUGIN_CALLBACK_URL_ENV in os.environ
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
@@ -226,15 +224,17 @@ def create_app(settings: Settings | None = None, *, intake_client: AsyncIntakeCl
 
     @app.get("/health")
     async def health() -> dict[str, str]:
-        if needs_proxy:
-            # Docker's API probe must not declare readiness while the sidecar
-            # is still starting (or its token-exchange discovery failed).
-            async with httpx.AsyncClient(timeout=1, trust_env=False) as probe:
-                try:
-                    (await probe.get(f"{intake_origin}/healthz")).raise_for_status()
-                except httpx.HTTPError as exc:
-                    raise HTTPException(503, "Callback proxy is not ready") from exc
         return {"status": "ok"}
+
+    def intake_for_request(request: Request) -> AsyncIntakeClient:
+        client: AsyncIntakeClient = request.app.state.intake
+        if not invocation_mode:
+            return client
+        tickets = request.headers.getlist(CAPABILITY_HEADER)
+        if len(tickets) != 1 or not tickets[0]:
+            raise HTTPException(403, "This invocation has no callback capability")
+        # with_headers returns a copy sharing only the pool, not per-user headers.
+        return client.with_headers({"authorization": "Bearer " + tickets[0]})
 
     access = [Depends(verifier if verifier is not None else require_adapter_key), Depends(require_workspace)]
 
@@ -246,7 +246,7 @@ def create_app(settings: Settings | None = None, *, intake_client: AsyncIntakeCl
         cursor: Annotated[str | None, Query(max_length=4096)] = None,
     ) -> ProjectsPage:
         page = page_number(cursor, limit=limit, workspace=workspace, project=None)
-        client: AsyncIntakeClient = request.app.state.intake
+        client = intake_for_request(request)
         result = await client.list_span_groups(
             workspace=settings.workspace,
             query_params={"by": "project", "page": page, "page_size": limit, "sort": "started_at"},
@@ -268,7 +268,7 @@ def create_app(settings: Settings | None = None, *, intake_client: AsyncIntakeCl
         cursor: Annotated[str | None, Query(max_length=4096)] = None,
     ) -> SpansPage:
         page = page_number(cursor, limit=limit, workspace=workspace, project=project)
-        client: AsyncIntakeClient = request.app.state.intake
+        client = intake_for_request(request)
         result = await client.list_spans(
             workspace=settings.workspace,
             query_params={
@@ -297,7 +297,7 @@ def create_app(settings: Settings | None = None, *, intake_client: AsyncIntakeCl
         project: Annotated[str, Query(max_length=4096)],
         body: SpanBatch,
     ) -> Response:
-        client: AsyncIntakeClient = request.app.state.intake
+        client = intake_for_request(request)
         await client.create_spans(
             workspace=settings.workspace,
             body=DirectSpansIngestRequest(

@@ -11320,6 +11320,105 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /apis/plugins/-/callbacks/{name}/apis/intake/v2/workspaces/{workspace}/ingest/spans:
+    post:
+      tags:
+      - External Plugins
+      summary: Ingest
+      description: Ingest a DirectSpansIngestRequest for the invoking user. Requires
+        a write invocation and the manifest's intake.ingest.create permission.
+      operationId: plugin_invocation_ingest_spans
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/plugins/-/callbacks/{name}/apis/intake/v2/workspaces/{workspace}/spans:
+    get:
+      tags:
+      - External Plugins
+      summary: List Spans
+      description: List spans using a live invocation capability. Accepts Intake page,
+        page_size, sort and filter parameters; not a platform-bearer endpoint.
+      operationId: plugin_invocation_list_spans
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/plugins/-/callbacks/{name}/apis/intake/v2/workspaces/{workspace}/spans/groups:
+    get:
+      tags:
+      - External Plugins
+      summary: Groups
+      description: Group spans for the invoking user and workspace. Requires a live
+        invocation capability and the manifest's intake.spans.read permission.
+      operationId: plugin_invocation_list_span_groups
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /apis/plugins/-/catalog:
     get:
       tags:
@@ -15564,9 +15663,8 @@ components:
           type: array
           maxItems: 128
           title: Callback Workspaces
-          description: Temporary upper bound on this service identity's callback grants.
-            Empty grants none. Does not grant users access or restrict where the plugin
-            is installed.
+          description: Additional ceiling on invocation callbacks. Empty permits none.
+            The callback must also match the caller's workspace and permissions.
           default: []
         endpoints:
           items:
@@ -20646,9 +20744,8 @@ components:
           type: array
           maxItems: 128
           title: Callback Workspaces
-          description: Temporary upper bound on this service identity's callback grants.
-            Empty grants none. Does not grant users access or restrict where the plugin
-            is installed.
+          description: Additional ceiling on invocation callbacks. Empty permits none.
+            The callback must also match the caller's workspace and permissions.
           default: []
         endpoints:
           items:
