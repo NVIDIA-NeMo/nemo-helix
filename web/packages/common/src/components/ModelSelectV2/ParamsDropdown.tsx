@@ -80,7 +80,7 @@ export const ParamsDropdown: FC<ParamsDropdownProps> = ({
         className="w-[250px] max-h-[600px] overflow-y-auto p-4"
         data-testid="params-dropdown-content"
       >
-        <Stack gap="4">
+        <Stack gap="4" className="w-full">
           <Text kind="body/semibold/md" className="text-secondary">
             Inference Params
           </Text>

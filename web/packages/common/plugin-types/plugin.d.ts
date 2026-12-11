@@ -10801,6 +10801,7 @@ interface InferenceParametersProps {
 interface ReasoningSetting {
   enabled?: boolean;
   effort?: string;
+  max_tokens?: number;
 }
 interface ReasoningSelectProps {
   /** The selected model's reasoning controls; absent when the model has none known. */

@@ -13,11 +13,11 @@ import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
 import { Button, Flex, FormField, Tooltip } from '@nvidia/foundations-react-core';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import {
-  ANONYMIZER_PARAM_METADATA,
+  anonymizerParamMetadata,
   ROLE_LABELS,
 } from '@studio/routes/AnonymizerBuilderRoute/constants';
 import type { AnonymizerFormData } from '@studio/routes/AnonymizerBuilderRoute/schema';
-import { useCallback, useMemo, useState, type FC } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FC } from 'react';
 import { useController, useFormContext, useWatch } from 'react-hook-form';
 
 const toModelSelection = (modelId: string): ModelSelection | null => {
@@ -81,6 +81,12 @@ export const RoleModelSelect: FC<RoleModelSelectProps> = ({
     { query: { enabled: Boolean(baseModel?.name), retry: false } }
   );
 
+  const maxOutputTokens = modelEntity?.metadata?.max_output_tokens;
+  const paramMetadata = useMemo(() => anonymizerParamMetadata(maxOutputTokens), [maxOutputTokens]);
+  useEffect(() => {
+    setValue(`roleModels.${role}.maxOutputTokens`, maxOutputTokens);
+  }, [maxOutputTokens, role, setValue]);
+
   const isServed = useCallback(
     (model: ModelEntity) => servedModelIds.has(toInferenceModelEntityId(model)),
     [servedModelIds]
@@ -127,7 +133,7 @@ export const RoleModelSelect: FC<RoleModelSelectProps> = ({
             dropdownSide="bottom"
             aria-label={ROLE_LABELS[role] ?? role}
             showParams
-            paramsFieldMetadata={ANONYMIZER_PARAM_METADATA}
+            paramsFieldMetadata={paramMetadata}
             inferenceParams={params}
             onInferenceParamsChange={(next) => setValue(`roleModels.${role}.params`, next)}
             paramsReasoning={{

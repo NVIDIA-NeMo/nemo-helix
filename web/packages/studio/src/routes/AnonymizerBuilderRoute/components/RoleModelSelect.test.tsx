@@ -72,10 +72,10 @@ describe('RoleModelSelect reasoning', () => {
     });
   });
 
-  it('explains why reasoning is unavailable for a model without reasoning metadata', async () => {
+  it('leaves the reasoning choice out for a model without reasoning metadata', async () => {
     renderRole();
 
-    expect(await screen.findByRole('combobox', { name: /Reasoning/ })).toBeDisabled();
-    expect(screen.getByText('This model has no known reasoning settings.')).toBeInTheDocument();
+    expect(await screen.findByText('Temperature')).toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: /Reasoning/ })).not.toBeInTheDocument();
   });
 });

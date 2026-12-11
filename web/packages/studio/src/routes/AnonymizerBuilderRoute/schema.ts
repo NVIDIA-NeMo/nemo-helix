@@ -22,10 +22,10 @@ import {
   BUILTIN_DETECTOR_VALUE,
   DETECTION_ROLES,
   DETECTOR_ROLE,
-  DEFAULT_MODEL_MAX_TOKENS,
   DEFAULT_MODEL_TEMPERATURE,
   DEFAULT_MODEL_TIMEOUT_SECONDS,
   DEFAULT_MODEL_TOP_P,
+  defaultMaxTokens,
   DEFAULT_PREVIEW_ROWS,
   MAX_PREVIEW_ROWS,
   ENTITY_MODE_AUTO,
@@ -60,6 +60,7 @@ export const roleModelSchema = z.object({
   provider: z.string(),
   params: z.custom<Partial<InferenceParams>>().optional(),
   reasoning: z.custom<ReasoningSetting>().optional(),
+  maxOutputTokens: z.number().optional(),
 });
 
 export const anonymizerFormSchema = z
@@ -245,6 +246,7 @@ const buildRoleParams = (
   role: string,
   overrides: Partial<InferenceParams> = {},
   reasoning: ReasoningSetting | undefined,
+  maxOutputTokens: number | undefined,
   includeDefaultTimeout = true
 ): Record<string, unknown> => {
   const defaultTimeout = includeDefaultTimeout ? { timeout: DEFAULT_MODEL_TIMEOUT_SECONDS } : {};
@@ -257,12 +259,13 @@ const buildRoleParams = (
 
   // Data Designer rejects unknown inference parameters and sends extra_body keys at the top level.
   const reasoningBody = reasoning ? { extra_body: { reasoning } } : {};
+  const maxTokens = overrides.max_tokens ?? defaultMaxTokens(maxOutputTokens);
   return {
     ...defaultTimeout,
-    max_tokens: DEFAULT_MODEL_MAX_TOKENS,
     temperature: DEFAULT_MODEL_TEMPERATURE,
     top_p: DEFAULT_MODEL_TOP_P,
     ...overrides,
+    max_tokens: Math.min(maxTokens, maxOutputTokens ?? maxTokens),
     ...reasoningBody,
   };
 };
@@ -301,6 +304,7 @@ export const buildAnonymizerJobRequest = (
       role,
       roleModel?.params,
       roleModel?.reasoning,
+      roleModel?.maxOutputTokens,
       includeDefaultModelTimeout
     );
     const key = `${provider}::${model}::${JSON.stringify(params)}`;
