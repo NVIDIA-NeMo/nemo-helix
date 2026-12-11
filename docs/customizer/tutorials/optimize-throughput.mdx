@@ -338,7 +338,7 @@ job_with_sequence_packing = customization.automodel.jobs.create(
     spec=spec, workspace="default", name=JOB_NAME
 )
 
-print(f"Submitted job: {job_with_sequence_packing.job.name}")
+print(f"Submitted job: {job_with_sequence_packing.data().name}")
 print(f"Output adapter: {PACK_OUTPUT_NAME}")
 
 ```
@@ -708,7 +708,7 @@ def wait_for_job(
 # Wait for the job to complete
 job_with_sequence_packing_status = wait_for_job(
     workspace="default",
-    job_name=job_with_sequence_packing.job.name,
+    job_name=job_with_sequence_packing.data().name,
     timeout=TIMEOUT_SECONDS,
 )
 
@@ -755,7 +755,7 @@ job_without_sequence_packing = customization.automodel.jobs.create(
     spec=spec, workspace="default", name=JOB_NAME
 )
 
-print(f"Submitted job: {job_without_sequence_packing.job.name}")
+print(f"Submitted job: {job_without_sequence_packing.data().name}")
 print(f"Output adapter: {NO_PACK_OUTPUT_NAME}")
 
 ```
@@ -766,7 +766,7 @@ print(f"Output adapter: {NO_PACK_OUTPUT_NAME}")
 # Wait for the training step to complete
 job_without_sequence_packing_status = wait_for_job(
     workspace="default",
-    job_name=job_without_sequence_packing.job.name,
+    job_name=job_without_sequence_packing.data().name,
     timeout=TIMEOUT_SECONDS
 )
 
@@ -797,13 +797,13 @@ def get_elapsed_time(step: HelixJobStepResponse) -> float:
 step_with_sequence_packing = client.jobs.get_job_step(
     name=STEP_NAME,
     workspace="default",
-    job=job_with_sequence_packing.job.name,
+    job=job_with_sequence_packing.data().name,
 ).data()
 
 step_without_sequence_packing = client.jobs.get_job_step(
     name=STEP_NAME,
     workspace="default",
-    job=job_without_sequence_packing.job.name,
+    job=job_without_sequence_packing.data().name,
 ).data()
 
 time_to_complete_with_sequence_packing = get_elapsed_time(step_with_sequence_packing)

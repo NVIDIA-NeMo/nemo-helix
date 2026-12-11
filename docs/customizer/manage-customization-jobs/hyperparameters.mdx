@@ -77,6 +77,8 @@ Each processor bounds image size through its own keys, so there is no single pix
 
 Other processors use a fixed size or soft-token count (Gemma 3, Gemma 4), tile the image (Llama 3.2 Vision, Nemotron Nano VL, Phi-4), or take a token limit (Kimi-VL).
 
+`processor_arguments` applies to training only. A vLLM deployment of the result uses the processor's defaults unless you pass the same bound in its `additional_args`: `--mm-processor-kwargs` with the keys under `images_kwargs`, for Qwen3-VL `{"images_kwargs": {"size": {"longest_edge": 2621440, "shortest_edge": 65536}}}`. Without it, images are served at a larger size than the model was trained on, and a large image can exceed `--max-model-len`.
+
 A processor drops a key it does not read, so the platform rejects any key outside the model's processor config and lists the keys it does set. `use_fast` is also accepted. Models registered before the model spec recorded these keys are not checked, so a misspelled key is silently ignored for them.
 
 <Note>

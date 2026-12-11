@@ -27,7 +27,10 @@ DOWNLOAD_LINK_RE = re.compile(
     r'<a href="[^"]+\.ipynb" download="[^"]+\.ipynb">Download this tutorial as a Jupyter notebook</a>\s*',
     re.IGNORECASE,
 )
-FIRST_H1_RE = re.compile(r"\A# [^\n]+\n+")
+# The frontmatter title replaces the notebook's H1, which may follow comment lines.
+FIRST_H1_RE = re.compile(r"\A((?:\{/\*.*?\*/\}\n)*)# [^\n]+\n+")
+HTML_COMMENT_RE = re.compile(r"<!--(.*?)-->", re.DOTALL)
+CODE_FENCE_RE = re.compile(r"^```")
 
 _LINK_REWRITES: list[tuple[re.Pattern[str], str]] = [
     (
@@ -112,9 +115,11 @@ CUSTOMIZER_TUTORIALS: list[tuple[str, str]] = [
     ("sft-customization-job.ipynb", "Full SFT Customization"),
     ("lora-customization-job.ipynb", "LoRA Model Customization"),
     ("distillation-customization-job.ipynb", "Knowledge Distillation Customization"),
+    ("dpo-customization-job.ipynb", "DPO Customization"),
     ("embedding-customization-job.ipynb", "Embedding Model Customization"),
     ("embedding-triplet-dataset.ipynb", "Train on SPECTER or Triplet JSONL"),
     ("optimize-throughput.ipynb", "Optimize for Tokens/GPU Throughput"),
+    ("cord-v2-vision-lora.ipynb", "Vision LoRA on CORD-v2"),
 ]
 
 DATA_DESIGNER_TUTORIALS: list[tuple[str, str]] = [
@@ -136,12 +141,37 @@ def strip_jupyter_shell_magics(text: str) -> str:
     return _JUPYTER_SHELL_MAGIC_RE.sub(r"\1", text)
 
 
-def convert_notebook_to_mdx(ipynb_path: Path, *, title: str) -> str:
-    body = NotebookConverter().convert(ipynb_path)
+def mdx_comments(text: str) -> str:
+    """Rewrite HTML comments as MDX comments. MDX does not parse ``<!-- -->``; code blocks keep theirs."""
+    parts: list[str] = []
+    prose: list[str] = []
+    in_code = False
+    for line in text.splitlines(keepends=True):
+        if CODE_FENCE_RE.match(line):
+            if not in_code:
+                parts.append(HTML_COMMENT_RE.sub(r"{/*\1*/}", "".join(prose)))
+                prose = []
+            in_code = not in_code
+            parts.append(line)
+        elif in_code:
+            parts.append(line)
+        else:
+            prose.append(line)
+    parts.append(HTML_COMMENT_RE.sub(r"{/*\1*/}", "".join(prose)))
+    return "".join(parts)
+
+
+def postprocess_body(body: str) -> str:
+    """Turn nemo-nb markdown into the Fern MDX page body."""
     body = DOWNLOAD_LINK_RE.sub("", body).lstrip("\n")
-    body = FIRST_H1_RE.sub("", body, count=1)
+    body = mdx_comments(body)
+    body = FIRST_H1_RE.sub(r"\1", body, count=1)
     body = rewrite_links(body)
-    body = strip_jupyter_shell_magics(body)
+    return strip_jupyter_shell_magics(body)
+
+
+def convert_notebook_to_mdx(ipynb_path: Path, *, title: str) -> str:
+    body = postprocess_body(NotebookConverter().convert(ipynb_path))
 
     return (
         "---\n"

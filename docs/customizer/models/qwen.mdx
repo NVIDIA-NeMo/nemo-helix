@@ -94,7 +94,7 @@ LoRA fits one 48GB GPU. Full-weight SFT does not. This is not a Super VL result;
 
 ### Deployment Configuration
 
-vLLM, 1x 48GB, `--max-model-len 8192`.
+vLLM, 1x 48GB, `--max-model-len 8192`. For an image model, also pass the training `processor_arguments` to vLLM with `--mm-processor-kwargs` under `images_kwargs`, as in the job below. Without it, vLLM sizes Qwen3-VL images with the checkpoint's default of up to 16,777,216 pixels (16,384 image tokens), and a large image exceeds `--max-model-len 8192`.
 
 ### CORD-v2 LoRA job
 
@@ -117,7 +117,10 @@ vLLM, 1x 48GB, `--max-model-len 8192`.
   "deployment_config": {
     "engine": "vllm",
     "gpu": 1,
-    "additional_args": ["--max-model-len", "8192"]
+    "additional_args": [
+      "--max-model-len", "8192",
+      "--mm-processor-kwargs", "{\"images_kwargs\": {\"size\": {\"longest_edge\": 2621440, \"shortest_edge\": 65536}}}"
+    ]
   }
 }
 ```

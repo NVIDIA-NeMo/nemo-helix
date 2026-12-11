@@ -272,7 +272,7 @@ spec = RlJobInput(
 
 # `rl` auto-generates the job id (rl-<hex>); do not pass name=.
 job = customization.rl.jobs.create(spec=spec, workspace="default")
-print(f"Job ID: {job.job.name}")
+print(f"Job ID: {job.data().name}")
 print(f"Output model: {OUTPUT_NAME}")
 ```
 
@@ -285,7 +285,7 @@ import time
 
 status = None
 while True:
-    status = client.jobs.get_job_status(name=job.job.name, workspace="default").data()
+    status = client.jobs.get_job_status(name=job.data().name, workspace="default").data()
     print(f"Status: {status.status}")
     if status.status.lower() in ("completed", "failed", "cancelled", "error"):
         break

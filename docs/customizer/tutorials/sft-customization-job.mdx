@@ -11,6 +11,7 @@ description: ""
   </a>
 </div>
 
+{/* Temporarily disabled in E2E: the post-training deployment wait exceeded the 1800-second cell timeout in validation run 39628634309. */}
 Learn how to fine-tune all model weights using supervised fine-tuning (SFT) to customize LLM behavior for your specific tasks.
 
 ## About
@@ -425,7 +426,7 @@ job = customization.automodel.jobs.create(
     spec=spec, workspace="default", name=JOB_NAME
 )
 
-print(f"Submitted job: {job.job.name}")
+print(f"Submitted job: {job.data().name}")
 print(f"Output model: {OUTPUT_NAME}")
 
 ```
@@ -439,7 +440,7 @@ import time
 
 # Poll the job until it reaches a terminal state
 while True:
-    status = client.jobs.get_job_status(name=job.job.name, workspace="default").data()
+    status = client.jobs.get_job_status(name=job.data().name, workspace="default").data()
     print(f"Status: {status.status}")
     if status.status.lower() in ("completed", "failed", "cancelled", "error"):
         break
@@ -593,7 +594,7 @@ For detailed information on all available hyperparameters, recommended values, a
 - Confirm the model fileset uses `token_secret=hf_secret.name` for gated models
 - Check `AutomodelJobInput` references use the `workspace/name` format: `model=f"default/{MODEL_NAME}"` and `dataset={"training": f"default/{DATASET_NAME}"}` (for example, `default/qwen3-0.6b`, `default/sft-dataset`)
 - Verify the model entity points at the fileset: `fileset=f"default/{MODEL_NAME}"`
-- Check job status: `client.jobs.get_job_status(name=job.job.name).data()`
+- Check job status: `client.jobs.get_job_status(name=job.data().name).data()`
 
 **Job fails with OOM (Out of Memory) error:**
 1. **First try:** Reduce `global_batch_size` from 64 to 32 or 16 in `batch={...}`
@@ -621,7 +622,7 @@ For detailed information on all available hyperparameters, recommended values, a
 
 **Deployment fails:**
 - Verify output model exists: `client.models.get_model(name=OUTPUT_NAME)`
-- Check job logs: `client.jobs.list_job_logs(name=job.job.name).items()`
+- Check job logs: `client.jobs.list_job_logs(name=job.data().name).items()`
 - Check deployment status: `client.models.get_deployment(name=deployment.name)`
 - Ensure sufficient GPU resources for the job's `deployment_config={"engine": "vllm", "gpu": 1}`
 - Check the deployment config the job created: `client.models.get_deployment_config(name=deployment.config)`
