@@ -4,8 +4,8 @@
 """A task Job's create request matches the Jobs API contract."""
 
 from nemo_agents_plugin.config import AgentsConfig, DeploymentsRunnerConfig
+from nemo_evals.job_sources import TASK_JOB_SOURCE
 from nemo_evals.jobs.gateway_models import GATEWAY_URL_OVERRIDE_ENVVAR
-from nemo_evals.jobs.harbor_task_dispatch import TASK_JOB_SOURCE
 from nemo_evals.jobs.harbor_task_spec import HarborTaskJobSpec, PreparedHarborEnvironment, PreparedImage
 from nemo_evals.taskset_runs.specs import TasksetRunPlan
 from nemo_evals.taskset_runs.task_jobs import task_job_request

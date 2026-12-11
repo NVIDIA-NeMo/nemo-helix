@@ -133,10 +133,14 @@ def build_docker_opaque_workload_delegation(
     ttl_seconds_active: int,
     now: datetime.datetime | None = None,
     job_id: str | None = None,
+    job_uid: str | None = None,
     attempt_id: str | None = None,
     step_id: str | None = None,
 ) -> tuple[WorkloadDelegationEntity, str]:
-    """Build a Docker opaque-proof delegation row and the corresponding proof token."""
+    """Build a Docker opaque-proof delegation row and the corresponding proof token.
+
+    ``job_uid`` is the Job's immutable ID, which Auth mints into the exchanged token with ``attempt_id``.
+    """
     _validate_optional_job_fields(job_id=job_id, attempt_id=attempt_id, step_id=step_id)
     delegation_name = _docker_delegation_name_for_workload(
         scope=scope,
@@ -158,6 +162,7 @@ def build_docker_opaque_workload_delegation(
             workload_claim_id=scope.workload_claim_id,
             workload_generation=workload_generation,
             job_id=job_id,
+            job_uid=job_uid,
             attempt_id=attempt_id,
             step_id=step_id,
             auth_context=_copy_auth_context(auth_context),

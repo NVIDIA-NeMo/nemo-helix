@@ -60,9 +60,6 @@ from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
-TASK_JOB_SOURCE = "evals.harbor-task"
-"""Jobs ``source`` of every task Job; with the name, spec and platform spec it marks a Job as ours."""
-
 DISPATCH_STEP_NAME = "harbor-task-dispatch"
 DISPATCH_ENTRYPOINT = ["python", "-m"]
 DISPATCH_COMMAND = ["nemo_evals.tasks.harbor_task_dispatch"]
