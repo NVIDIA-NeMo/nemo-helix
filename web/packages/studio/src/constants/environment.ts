@@ -46,6 +46,7 @@ export const DASHBOARD_SANDBOX_ENABLED = featureFlags.dashboardSandboxEnabled !=
 // constant so the two flags can't drift out of sync across the route table, the side-nav
 // link, and the default-landing redirect (each of which needs this exact condition).
 export const DASHBOARD_ROUTE_ENABLED = ASSISTANT_STUDIO_ENABLED || DASHBOARD_SANDBOX_ENABLED;
+export const DATA_VIEW_LAYOUT_TOGGLE_ENABLED = featureFlags.dataViewLayoutToggleEnabled === true;
 export const EVALS_ENABLED = featureFlags.evalsEnabled !== false;
 export const EVALS_BENCHMARKS_ENABLED = featureFlags.evalsBenchmarksEnabled !== false;
 export const EXPERIMENT_ENABLED = featureFlags.experiment !== false;
