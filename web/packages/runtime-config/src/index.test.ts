@@ -10,6 +10,7 @@ import {
   readAllEnv,
   readBaseUrl,
   readEnv,
+  readMode,
   readPageEnv,
   resetRuntimeConfig,
   setRuntimeConfig,
@@ -109,6 +110,13 @@ describe('readBaseUrl', () => {
     vi.stubEnv('BASE_URL', '/studio/');
     writeRuntimeConfig('{"BASE_URL":"/elsewhere/"}');
     expect(readBaseUrl()).toBe('/studio/');
+  });
+});
+
+describe('readMode', () => {
+  it("returns the build's mode, ignoring the runtime config", () => {
+    writeRuntimeConfig('{"MODE":"production"}');
+    expect(readMode()).toBe('test');
   });
 });
 

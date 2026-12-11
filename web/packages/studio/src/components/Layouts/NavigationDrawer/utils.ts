@@ -56,3 +56,12 @@ export const prefetchHandlers = (prefetch: (() => Promise<void>) | undefined): P
   prefetch === undefined
     ? {}
     : { onMouseEnter: () => void prefetch(), onFocus: () => void prefetch() };
+
+/** Every distinct prefetch in the drawer, in row order (parents before their children). */
+export const collectNavPrefetchers = (items: NavInputItem[]): (() => Promise<void>)[] => {
+  const prefetchers = toGroups(items)
+    .flatMap((group) => group.items)
+    .flatMap((item) => [item.prefetch, ...(item.subItems ?? []).map((sub) => sub.prefetch)])
+    .filter((prefetch): prefetch is () => Promise<void> => prefetch !== undefined);
+  return [...new Set(prefetchers)];
+};
