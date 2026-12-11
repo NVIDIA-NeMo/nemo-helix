@@ -17,9 +17,17 @@ import pytest
 import typer
 import yaml
 from click.testing import Result
-from nemo_evals.api.sandbox_profile_schemas import HarborSandboxProfile
+from nemo_evals.api.sandbox_profile_schemas import HarborSandboxProfile, SandboxNetworkPreview, TaskSandboxNetwork
 from nemo_evals.runs_cli import add_runs_commands
-from nemo_evals.sandbox_profiles_cli import RUNS_OFF, access_cell, gpus_cell, network_cell, table_rows
+from nemo_evals.sandbox_profiles_cli import (
+    RUNS_OFF,
+    access_cell,
+    gpus_cell,
+    network_cell,
+    network_notes,
+    network_rows,
+    table_rows,
+)
 from nemo_helix_plugin.client.client import NemoClient
 from typer.testing import CliRunner
 
@@ -59,16 +67,61 @@ WEB: dict[str, object] = {
 }
 
 
+def _phase(phase: str, mode: str, allowed: list[str], uncovered: list[str] | None = None) -> dict[str, object]:
+    return {
+        "step": None,
+        "phase": phase,
+        "network_mode": mode,
+        "allowed_hosts": allowed,
+        "uncovered_hosts": uncovered or [],
+    }
+
+
+def _task(name: str, index: int, *phases: dict[str, object]) -> dict[str, object]:
+    refused = any(phase["uncovered_hosts"] for phase in phases)
+    return {"task": f"default/{name}", "task_index": index, "refused": refused, "phases": list(phases)}
+
+
+def _same(mode: str, allowed: list[str], uncovered: list[str] | None = None) -> list[dict[str, object]]:
+    return [_phase(phase, mode, allowed, uncovered) for phase in ("environment", "agent", "verifier")]
+
+
+PUBLIC_HOSTS = [API_HOST, "*.wikipedia.org"]
+PREVIEW: dict[str, object] = {
+    "profile": "harbor-web",
+    "taskset": "default/suite#" + "0" * 64,
+    "egress_verification": "strict",
+    "enforced": True,
+    "agent_setup_hosts": ["pypi.org"],
+    "tasks": [
+        _task("open-1", 0, *_same("public", PUBLIC_HOSTS)),
+        _task("open-2", 1, *_same("public", PUBLIC_HOSTS)),
+        _task("offline", 2, *_same("no-network", [API_HOST])),
+        _task("pypi", 3, *_same("allowlist", ["pypi.org", API_HOST], ["pypi.org"])),
+        _task(
+            "quiet-agent",
+            4,
+            _phase("environment", "public", PUBLIC_HOSTS),
+            _phase("agent", "no-network", [API_HOST]),
+            _phase("verifier", "public", PUBLIC_HOSTS),
+        ),
+    ],
+}
+
+
 @dataclass
 class _Api:
     profiles: list[dict[str, object]] = field(default_factory=lambda: [STANDARD, WEB])
     status: int = 200
+    preview: dict[str, object] = field(default_factory=lambda: PREVIEW)
     requests: list[httpx.Request] = field(default_factory=list)
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         if self.status != 200:
             return httpx.Response(self.status, json={"detail": "Forbidden"})
+        if request.url.path.endswith("/network"):
+            return httpx.Response(200, json=self.preview)
         return httpx.Response(200, json={"data": self.profiles})
 
 
@@ -101,14 +154,16 @@ def api() -> _Api:
     return _Api()
 
 
-def _invoke(api: _Api, *args: str, output_format: str = "json", no_truncate: bool = False) -> Result:
+def _invoke(
+    api: _Api, *args: str, output_format: str = "json", no_truncate: bool = False, command: str = "list"
+) -> Result:
     """Run ``runs sandbox-profiles list`` with a client over ``api``, injected the way the runs commands take it."""
     app = typer.Typer()
     with httpx.Client(transport=httpx.MockTransport(api)) as http_client:
         client = NemoClient(base_url=BASE_URL, http_client=http_client)
         add_runs_commands(app, lambda: client)
         state = _State(api, output_format, no_truncate)
-        return CliRunner().invoke(app, ["runs", "sandbox-profiles", "list", *args], obj=state)
+        return CliRunner().invoke(app, ["runs", "sandbox-profiles", command, *args], obj=state)
 
 
 def _path(workspace: str) -> str:
@@ -337,3 +392,115 @@ def test_json_is_an_empty_list_when_there_are_no_profiles() -> None:
 def test_an_api_error_exits_3() -> None:
     result = _invoke(_Api(status=403))
     assert result.exit_code == 3
+
+
+# --- network ------------------------------------------------------------------------------------------------
+
+
+def _preview(**overrides: object) -> SandboxNetworkPreview:
+    return SandboxNetworkPreview.model_validate(PREVIEW | overrides)
+
+
+def test_network_rows_group_tasks_that_get_the_same_network() -> None:
+    assert network_rows(_preview().tasks) == [
+        {
+            "tasks": "2",
+            "task": "default/open-1 (+1 more)",
+            "phases": "all",
+            "mode": "public",
+            "allowed": f"{API_HOST}, *.wikipedia.org",
+            "uncovered": "-",
+        },
+        {
+            "tasks": "1",
+            "task": "default/offline",
+            "phases": "all",
+            "mode": "no-network",
+            "allowed": API_HOST,
+            "uncovered": "-",
+        },
+        {
+            "tasks": "1",
+            "task": "default/pypi",
+            "phases": "all",
+            "mode": "allowlist",
+            "allowed": f"pypi.org, {API_HOST}",
+            "uncovered": "pypi.org",
+        },
+        {
+            "tasks": "1",
+            "task": "default/quiet-agent",
+            "phases": "environment, verifier",
+            "mode": "public",
+            "allowed": f"{API_HOST}, *.wikipedia.org",
+            "uncovered": "-",
+        },
+        {
+            "tasks": "1",
+            "task": "default/quiet-agent",
+            "phases": "agent",
+            "mode": "no-network",
+            "allowed": API_HOST,
+            "uncovered": "-",
+        },
+    ]
+
+
+def test_a_sandbox_that_reaches_nothing_says_none() -> None:
+    task = TaskSandboxNetwork.model_validate(_task("closed", 0, *_same("no-network", [])))
+    assert [row["allowed"] for row in network_rows([task])] == ["none"]
+
+
+def test_a_multi_step_task_labels_its_phases_with_the_step() -> None:
+    build = _phase("agent", "public", PUBLIC_HOSTS) | {"step": "build"}
+    solve = _phase("agent", "no-network", [API_HOST]) | {"step": "solve"}
+    task = TaskSandboxNetwork.model_validate(_task("steps", 0, build, solve))
+    assert [row["phases"] for row in network_rows([task])] == ["build/agent", "solve/agent"]
+
+
+def test_network_notes_name_the_setup_hosts_and_the_refused_tasks() -> None:
+    preview = _preview()
+    notes = network_notes(preview, preview.tasks)
+    assert notes[0] == f"Profile harbor-web, taskset {PREVIEW['taskset']}, egress check strict."
+    assert any("pypi.org" in note and "installs itself" in note for note in notes)
+    assert any(note.startswith("1 task(s) ask for hosts") and "default/pypi" in note for note in notes)
+    assert not any("unenforced" in note for note in notes)
+
+
+def test_network_notes_warn_when_the_egress_check_is_off() -> None:
+    preview = _preview(egress_verification="off", enforced=False, agent_setup_hosts=[])
+    notes = network_notes(preview, preview.tasks)
+    assert any("unenforced" in note for note in notes)
+    assert not any("installs itself" in note for note in notes)
+
+
+def test_network_requests_the_profile_and_taskset(api: _Api) -> None:
+    result = _invoke(api, "harbor-web", "--taskset", "default/suite", "--workspace", "team-a", command="network")
+    assert result.exit_code == 0, result.output
+    (request,) = api.requests
+    assert request.url.path == "/apis/evals/v2/workspaces/team-a/agent-evaluate/sandbox-profiles/harbor-web/network"
+    assert request.url.params["taskset"] == "default/suite"
+    assert json.loads(result.stdout) == PREVIEW
+
+
+def test_network_table_has_the_columns_and_one_row_per_distinct_network(api: _Api) -> None:
+    result = _invoke(
+        api, "harbor-web", "--taskset", "default/suite", "--no-truncate", output_format="table", command="network"
+    )
+    assert result.exit_code == 0, result.output
+    for header in ("TASKS", "TASK", "PHASES", "MODE", "ALLOWED HOSTS", "NOT COVERED"):
+        assert header in result.stdout
+    assert "default/open-1 (+1 more)" in result.stdout
+    assert "default/open-2" not in result.stdout
+
+
+def test_network_task_filters_to_one_task_by_name(api: _Api) -> None:
+    result = _invoke(api, "harbor-web", "--taskset", "default/suite", "--task", "pypi", command="network")
+    assert result.exit_code == 0, result.output
+    assert [task["task"] for task in json.loads(result.stdout)["tasks"]] == ["default/pypi"]
+
+
+def test_network_task_that_is_not_in_the_taskset_is_a_usage_error(api: _Api) -> None:
+    result = _invoke(api, "harbor-web", "--taskset", "default/suite", "--task", "absent", command="network")
+    assert result.exit_code != 0
+    assert "has no task 'absent'" in result.output

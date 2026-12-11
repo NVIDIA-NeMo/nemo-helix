@@ -4,7 +4,8 @@
 """``nemo evals runs sandbox-profiles``: the sandbox profiles a Kubernetes taskset run may name.
 
 ``list`` shows each profile's network rules and resource ceilings, so a user can choose one for
-``runs submit --sandbox-profile`` without asking the operator.
+``runs submit --sandbox-profile`` without asking the operator. ``network`` shows what each task of a
+taskset would reach under one profile.
 """
 
 from __future__ import annotations
@@ -14,7 +15,12 @@ from typing import Annotated, Optional
 
 import click
 import typer
-from nemo_evals.api.sandbox_profile_schemas import HarborSandboxProfile
+from nemo_evals.api.sandbox_profile_schemas import (
+    HarborSandboxProfile,
+    SandboxNetworkPreview,
+    TaskPhaseNetwork,
+    TaskSandboxNetwork,
+)
 from nemo_evals.sdk.resources import Evaluator
 from nemo_helix_plugin.cli import create_typer_app
 from nemo_helix_plugin.cli_error_handling import handle_errors
@@ -97,8 +103,84 @@ def table_rows(profiles: Sequence[HarborSandboxProfile]) -> list[dict[str, str]]
     ]
 
 
+_NETWORK_COLUMNS = [
+    Column("tasks", "TASKS"),
+    Column("task", "TASK"),
+    Column("phases", "PHASES"),
+    Column("mode", "MODE"),
+    Column("allowed", "ALLOWED HOSTS"),
+    Column("uncovered", "NOT COVERED"),
+]
+
+_Outcome = tuple[str, str, tuple[str, ...], tuple[str, ...]]
+"""One table line of a task: its phases label, network mode, allowed hosts and uncovered hosts."""
+
+
+def _phase_label(phase: TaskPhaseNetwork) -> str:
+    return phase.phase if phase.step is None else f"{phase.step}/{phase.phase}"
+
+
+def task_outcomes(task: TaskSandboxNetwork) -> tuple[_Outcome, ...]:
+    """The task's phases with the ones that get the same network merged; ``all`` when every phase does."""
+    merged: dict[tuple[str, tuple[str, ...], tuple[str, ...]], list[str]] = {}
+    for phase in task.phases:
+        key = (phase.network_mode, tuple(phase.allowed_hosts), tuple(phase.uncovered_hosts))
+        merged.setdefault(key, []).append(_phase_label(phase))
+    if len(merged) == 1:
+        return tuple(("all", *key) for key in merged)
+    return tuple((", ".join(labels), *key) for key, labels in merged.items())
+
+
+def network_rows(tasks: Sequence[TaskSandboxNetwork]) -> list[dict[str, str]]:
+    """Table rows for a preview: tasks that get the same network share a row, in first-seen order.
+
+    TASK names the first such task and says how many more there are; a task whose phases differ takes
+    one row per distinct network.
+    """
+    groups: dict[tuple[_Outcome, ...], list[TaskSandboxNetwork]] = {}
+    for task in tasks:
+        groups.setdefault(task_outcomes(task), []).append(task)
+    rows: list[dict[str, str]] = []
+    for outcomes, members in groups.items():
+        more = f" (+{len(members) - 1} more)" if len(members) > 1 else ""
+        for phases, mode, allowed, uncovered in outcomes:
+            rows.append(
+                {
+                    "tasks": str(len(members)),
+                    "task": f"{members[0].task}{more}",
+                    "phases": phases,
+                    "mode": mode,
+                    "allowed": ", ".join(allowed) or "none",
+                    "uncovered": ", ".join(uncovered) or "-",
+                }
+            )
+    return rows
+
+
+def network_notes(preview: SandboxNetworkPreview, shown: Sequence[TaskSandboxNetwork]) -> list[str]:
+    """What the table can't show: the profile and revision, the setup hosts, and what would fail or isn't enforced."""
+    notes = [f"Profile {preview.profile}, taskset {preview.taskset}, egress check {preview.egress_verification}."]
+    if preview.agent_setup_hosts:
+        notes.append(
+            "Also open only while the agent installs itself (not on an agent layer): "
+            + ", ".join(preview.agent_setup_hosts)
+        )
+    if not preview.enforced:
+        notes.append(
+            "Egress check is off: these rules are sent to each sandbox but never read back. Treat them as unenforced."
+        )
+    refused = [task.task for task in shown if task.refused]
+    if refused:
+        notes.append(
+            f"{len(refused)} task(s) ask for hosts this profile doesn't cover (NOT COVERED) and would fail: "
+            + ", ".join(refused[:5])
+            + (", ..." if len(refused) > 5 else "")
+        )
+    return notes
+
+
 def add_sandbox_profiles_commands(runs: typer.Typer, client_factory: Callable[[], NemoClient]) -> None:
-    """Register ``sandbox-profiles list`` under the ``runs`` group."""
+    """Register ``sandbox-profiles list`` and ``network`` under the ``runs`` group."""
     profiles_app = create_typer_app(help="Sandbox profiles for Harbor taskset runs on Kubernetes.")
     runs.add_typer(profiles_app, name="sandbox-profiles")
 
@@ -160,5 +242,69 @@ def add_sandbox_profiles_commands(runs: typer.Typer, client_factory: Callable[[]
             is_list=True,
             output_format=resolved_output_format,
             output_columns=_COLUMNS,
+            no_truncate=state.get_no_truncate(no_truncate),
+        )
+
+    @profiles_app.command("network")
+    @collect_warnings
+    @handle_errors
+    def network(
+        ctx: typer.Context,
+        profile: Annotated[str, typer.Argument(help="Sandbox profile name, from `sandbox-profiles list`.")],
+        taskset: Annotated[
+            str,
+            typer.Option("--taskset", help="Stored Harbor taskset: name or workspace/name, optionally #revision."),
+        ],
+        task: Annotated[
+            Optional[str],
+            typer.Option("--task", help="Show only this task of the taskset: its name or workspace/name."),
+        ] = None,
+        workspace: WorkspaceOption = None,
+        output_format: _OutputFormatOption = None,
+        no_truncate: NoTruncateOption = None,
+    ) -> None:
+        """Show the network each task of a taskset would get under a sandbox profile, before a run.
+
+        `sandbox-profiles list` shows a profile's configured rules. What a task's sandbox may reach
+        also depends on the network mode in its task.toml, and this command combines the two the
+        way task Jobs do: a public task gets the profile's hosts, an allowlist task its own hosts
+        plus the profile's agent channel, and a no-network task the agent channel only.
+
+        Tasks that get the same network share a row: TASKS is how many, TASK names the first.
+        PHASES is all when the task's sandbox start, agent run and verifier get the same network;
+        otherwise each distinct one has its own row. ALLOWED HOSTS is everything the sandbox may
+        reach; none means no host. NOT COVERED lists hosts an allowlist task asks for that the
+        profile doesn't cover: such a task's trials fail, so pick another profile or ask your
+        operator to add the hosts. Submit does not check this.
+
+        Host names only: each sandbox also denies private address ranges. The JSON and YAML outputs
+        list every task and phase separately.
+        """
+        state = cli_state(ctx)
+        resolved_output_format = resolve_output_format(ctx, output_format)
+        if resolved_output_format == "code":
+            raise click.UsageError(
+                "runs sandbox-profiles network has no code output; pass --output-format json or yaml."
+            )
+        evaluator = Evaluator.from_client(client_factory())
+        preview = evaluator.taskset_runs.sandbox_profiles.network(
+            profile, taskset=taskset, workspace=resolve_cli_workspace(ctx, workspace)
+        )
+        shown = preview.tasks
+        if task is not None:
+            shown = [item for item in preview.tasks if task in (item.task, item.task.split("/", 1)[-1])]
+            if not shown:
+                raise click.UsageError(f"taskset {preview.taskset} has no task {task!r}")
+            preview = preview.model_copy(update={"tasks": shown})
+        if resolved_output_format not in _TABLE_FORMATS:
+            format_output(preview, is_list=False, output_format=resolved_output_format)
+            return
+        for note in network_notes(preview, shown):
+            typer.echo(note, err=True)
+        format_output(
+            network_rows(shown),
+            is_list=True,
+            output_format=resolved_output_format,
+            output_columns=_NETWORK_COLUMNS,
             no_truncate=state.get_no_truncate(no_truncate),
         )

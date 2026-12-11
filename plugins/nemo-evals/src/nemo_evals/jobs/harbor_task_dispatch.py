@@ -29,6 +29,7 @@ from nemo_evals.harbor.agent_setup_egress import (
 )
 from nemo_evals.harbor.compose.models import ComposeError
 from nemo_evals.harbor.compose.spec import compose_services_kwarg
+from nemo_evals.harbor.remote.network import agent_setup_hosts, trusted_hosts
 from nemo_evals.harbor.remote.profile import resource_defaults
 from nemo_evals.harbor.trial_progress import TrialProgressReporter
 from nemo_evals.intake.mapping import session_id_for
@@ -311,13 +312,9 @@ def configure_runtime(
         "request_timeout_sec": connection.request_timeout_s,
         "sandbox_timeout_sec": policy.max_sandbox_lifetime_s,
         "sandbox_expires_at": deadline.isoformat(),
-        "trusted_allowed_hosts": [*policy.egress_allow, *policy.request_egress_allow],
+        "trusted_allowed_hosts": trusted_hosts(policy),
         AGENT_CHANNEL_HOSTS_KWARG: list(policy.agent_channel),
-        # A trial on its agent layer finds the agent installed: its setup reaches no setup host. Nor does one
-        # whose sandbox has no policy to open them in.
-        "agent_setup_hosts": []
-        if spec.environment.agent_preinstalled or unenforced
-        else list(policy.agent_setup_egress),
+        "agent_setup_hosts": agent_setup_hosts(policy, agent_preinstalled=spec.environment.agent_preinstalled),
         "egress_verification": policy.egress_verification,
         "enforce_disk_limit": policy.enforce_disk_limit,
         "max_disk_mb": policy.max_disk_mb,

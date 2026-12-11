@@ -1,20 +1,36 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""List the sandbox profiles a Harbor taskset run may name, under agent-evaluate."""
+"""List the sandbox profiles a Harbor taskset run may name, and preview a taskset's network under one."""
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from nemo_evals.api.fields import TasksetRef
 from nemo_evals.api.sandbox_profile_access import RestrictedProfileAccess, get_restricted_profile_access
-from nemo_evals.api.sandbox_profile_schemas import HarborSandboxProfileList, list_public_profiles
+from nemo_evals.api.sandbox_profile_schemas import (
+    HarborSandboxProfileList,
+    SandboxNetworkPreview,
+    list_public_profiles,
+)
+from nemo_evals.api.service.sandbox_network_service import UnknownSandboxProfileError, preview_sandbox_network
+from nemo_evals.api.service.taskset_run_service import TasksetRunResolutionError
 from nemo_evals.authz import scope
-from nemo_evals.config import EvaluatorConfig, get_config
+from nemo_evals.config import EvaluatorConfig, get_config, platform_config
 from nemo_helix_plugin.authz import CallerKind, PermissionSet, path_rule, perm
+from nemo_helix_plugin.config import NemoHelixConfig
+from nemo_helix_plugin.dependencies import RequestAuthorizer, get_request_authorizer
+from nemo_helix_plugin.entity_client import NemoEntitiesClient, get_entity_client
 
 
 class SandboxProfilePerms(PermissionSet, namespace="evaluator.sandbox-profiles"):
     """Permissions for reading the deployment's sandbox profile catalog."""
 
     LIST = perm("List sandbox profiles")
+    READ = perm("Preview the network a taskset's tasks get under a sandbox profile")
+
+
+def get_sandbox_platform() -> NemoHelixConfig:
+    """The platform configuration a profile is frozen against, as at submit."""
+    return platform_config
 
 
 # The cross-workspace path segment. Core Auth admits a GET on it without checking a workspace permission
@@ -69,3 +85,80 @@ async def list_sandbox_profiles(
     any_restricted = harbor is not None and any(profile.restricted for profile in harbor.sandbox_profiles.values())
     can_use_restricted = any_restricted and await restricted_profiles.can_use(workspace)
     return list_public_profiles(harbor, can_use_restricted=can_use_restricted)
+
+
+@router.get(
+    "/agent-evaluate/sandbox-profiles/{profile}/network",
+    summary="Preview Sandbox Network",
+    response_model=SandboxNetworkPreview,
+    responses={
+        400: {"description": "The workspace is `-`: name the workspace to preview in."},
+        403: {"description": "Caller lacks permission to preview, or to read the taskset or one of its tasks."},
+        404: {"description": "The deployment has no sandbox profile of that name."},
+        422: {
+            "description": (
+                "Kubernetes taskset runs aren't configured, the taskset or one of its tasks is missing or isn't "
+                "a Harbor task, or a task's task.toml config is invalid."
+            )
+        },
+    },
+)
+@scope.read
+@path_rule(callers=[CallerKind.PRINCIPAL], permissions=[SandboxProfilePerms.READ])
+async def preview_sandbox_profile_network(
+    workspace: str,
+    profile: str,
+    taskset: str = Query(
+        description=(
+            "The stored Harbor taskset to preview: `name` or `workspace/name`, optionally with `#revision` "
+            "(a tag or content digest). Without a revision, the latest."
+        ),
+        examples=["default/sort-suite"],
+    ),
+    config: EvaluatorConfig = Depends(get_config),
+    platform: NemoHelixConfig = Depends(get_sandbox_platform),
+    entity_client: NemoEntitiesClient = Depends(get_entity_client),
+    authorize: RequestAuthorizer = Depends(get_request_authorizer),
+) -> SandboxNetworkPreview:
+    """Preview the network each task of a taskset would get under a sandbox profile, before submitting a run.
+
+    A profile's listing shows its configured rules. What one task's sandbox may reach also depends on the
+    network mode in its `task.toml`: a `public` task gets the profile's `egress_allow`, an `allowlist` task
+    its own hosts plus the profile's `agent_channel`, and a `no-network` task the `agent_channel` only.
+    This combines them with the code task Jobs build each sandbox's policy with, for the deployment's
+    current configuration, and writes nothing.
+
+    Each task lists the phases of its trial: the policy its sandbox starts with, the agent's run and the
+    verifier's, per step for a multi-step task. A phase with `uncovered_hosts` asks for hosts the profile
+    doesn't cover, which fails the task's trials; the task is then marked `refused`. A submit does not
+    check this: it is reported here so it can be fixed first.
+
+    Only host names are reported. The policy a sandbox is sent also denies private address ranges. When
+    `enforced` is false the profile's rules are never read back from the sandbox, so treat the hosts as
+    unenforced.
+
+    The caller must be able to read the taskset and each of its tasks.
+    """
+    if workspace == ALL_WORKSPACES:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            detail="A sandbox network can't be previewed across workspaces; name a workspace you can read.",
+        )
+    try:
+        ref = TasksetRef(taskset)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"invalid taskset {taskset!r}") from exc
+    try:
+        return await preview_sandbox_network(
+            workspace=workspace,
+            profile=profile,
+            taskset=ref,
+            harbor=config.runs.harbor,
+            platform=platform,
+            entity_client=entity_client,
+            authorize=authorize,
+        )
+    except UnknownSandboxProfileError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except TasksetRunResolutionError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
