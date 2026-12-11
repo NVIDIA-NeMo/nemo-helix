@@ -3403,7 +3403,7 @@ wheels = [
 
 [[package]]
 name = "langgraph"
-version = "1.2.11"
+version = "1.2.25"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "langchain-core" },
@@ -3413,22 +3413,22 @@ dependencies = [
     { name = "pydantic" },
     { name = "xxhash" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/56/0d/c8e7ee98896659e1b6555db0ab115a9ca899844744645d5d894032bab1d7/langgraph-1.2.11.tar.gz", hash = "sha256:9ecfe11e50d338b34b15cf4d8a442642de103e8ae6971320efba84e4542eb363", size = 725753, upload-time = "2026-08-11T14:00:36.945Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ce/4a/50117deccec1d56aad4019c623b809083ea0c39aa45e43741e3c42d6d2a0/langgraph-1.2.25.tar.gz", hash = "sha256:7bc29df1258c46fb4d55dcfa0f9fb5aae4753741569ba8843ac74c1d21e1b119", size = 812396, upload-time = "2026-12-01T15:43:04.859Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0a/7f/c5c30e4be99ff821029c7ac872a480676bb179c9f3df85ea3f38d13f86d4/langgraph-1.2.11-py3-none-any.whl", hash = "sha256:8bab70de7b2d00b5300fb289bcf38d8b241400f3184c1e95e8ce706fb0e8686b", size = 248854, upload-time = "2026-08-11T14:00:35.494Z" },
+    { url = "https://files.pythonhosted.org/packages/97/29/7fa3c2a228b51161ec015474b1ba8159c2ebd50e9d4f9398d9fd57d6653e/langgraph-1.2.25-py3-none-any.whl", hash = "sha256:0a715309a4b379e5006f0bd0226f8c11cf7d8a18e09c5dbaed82d153d639965c", size = 265953, upload-time = "2026-12-01T15:43:03.509Z" },
 ]
 
 [[package]]
 name = "langgraph-checkpoint"
-version = "4.1.1"
+version = "4.3.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "langchain-core" },
     { name = "ormsgpack" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/83/47/886af6f886f0bff2273164a45f008694e48a96ff3cd25ff0228f2aa9480e/langgraph_checkpoint-4.1.1.tar.gz", hash = "sha256:6c2bdb530c91f91d7d9c1bd100925d0fc4f498d418c17f3587d1526279482a25", size = 184020, upload-time = "2026-05-22T16:57:38.503Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/27/1e/8c885180ba6a57bff177b9ecb2e273aa32d9d29a093ba0a5214ef8f5136f/langgraph_checkpoint-4.3.2.tar.gz", hash = "sha256:fcab8468c7e965d7055e2a35c253d73a145624ef4728b150ca7c361f4afca286", size = 185401, upload-time = "2026-11-14T01:31:05.25Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/bd/b4/71425e3e38be92611300b9cc5e46a5bf98ab23f5ea8a75b73d02a2f1413c/langgraph_checkpoint-4.1.1-py3-none-any.whl", hash = "sha256:25d29144b082827218e7bc3f1e9b0566a4bb007895cd6cc26f66a8428739f56e", size = 56212, upload-time = "2026-05-22T16:57:37.203Z" },
+    { url = "https://files.pythonhosted.org/packages/d5/f1/c84ac1431857640bfb9ea811a58ab5b9c040da3842fd1bcf080655184db0/langgraph_checkpoint-4.3.2-py3-none-any.whl", hash = "sha256:60e02eb2c2eefc4c22fb1549f1c90b85ce9617377604596c5f34fbd6af0bd6e9", size = 58321, upload-time = "2026-11-14T01:31:03.733Z" },
 ]
 
 [[package]]
@@ -3447,15 +3447,15 @@ wheels = [
 
 [[package]]
 name = "langgraph-prebuilt"
-version = "1.1.0"
+version = "1.1.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "langchain-core" },
     { name = "langgraph-checkpoint" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/29/66/ed9b93f56bc17ef22d551892f0ac2b225a97fe0fcf23a511b857f70d590b/langgraph_prebuilt-1.1.0.tar.gz", hash = "sha256:3c579cf6eed2d17f9c157c2d0fcaddcd8688524e7022d3b22b37a3bf4589d528", size = 178833, upload-time = "2026-05-12T03:37:49.332Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b5/51/e44110cba9383391e5fd41ff3a5832712f988bb9152a95f6ccb8e7b89bba/langgraph_prebuilt-1.1.3.tar.gz", hash = "sha256:7ee72332e925000e3d24d2d491dd0ebb9d3a44dbffe650185943b730a832cf6d", size = 183612, upload-time = "2026-11-19T05:26:06.632Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e9/43/3fe1a700b8490ed02679cdbbc8c915eb23a092faf496c9c1118abcd10be3/langgraph_prebuilt-1.1.0-py3-none-any.whl", hash = "sha256:51e311747d755b751d5c6b39b0c1446124d3a7643d2515017e6714b323508fc9", size = 41043, upload-time = "2026-05-12T03:37:48.007Z" },
+    { url = "https://files.pythonhosted.org/packages/bc/f3/f1d3426c239dc7eca37e1e49586f7559cc224d3a12933e22e0070a4e8e13/langgraph_prebuilt-1.1.3-py3-none-any.whl", hash = "sha256:7b55eb1c2004348b73b9af9e2f81e5f3eda47dcf13d885ccb4195538426c55ce", size = 42512, upload-time = "2026-11-19T05:26:05.396Z" },
 ]
 
 [[package]]
@@ -3629,14 +3629,14 @@ wheels = [
 
 [[package]]
 name = "mako"
-version = "1.4.1"
+version = "1.4.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "markupsafe" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/2a/12/b5fa2353e2754cd67fb9f83793fa48ff42c213a5da7e719869d2301f6ab8/mako-1.4.1.tar.gz", hash = "sha256:d7904710b662996425a21627710c4777c45053146942cf8a7aebf757c92b8c27", size = 410165, upload-time = "2026-08-05T06:10:56.611Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/5a/09/e07c4b5579a79f4b16f8d4f29f6c54514ac787c4ad506b8c4f28a0e6b0bf/mako-1.4.3.tar.gz", hash = "sha256:cd6537fe88d5fec315c55c2f8529bc4ce7a9a352ad7db3eeaa6a66e2dd4ec37a", size = 412799, upload-time = "2026-09-22T20:54:31.509Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a5/54/12ed58d458474aaab5c3d180173e745a4fe131bb330370596876d19ff60f/mako-1.4.1-py3-none-any.whl", hash = "sha256:a359d9a94a541213958742b2698d0a7757bb83551767bc468a74b9905aba9617", size = 80010, upload-time = "2026-08-05T06:10:58.248Z" },
+    { url = "https://files.pythonhosted.org/packages/6d/a0/053d6af3e8f871e0073b4a36732d9e65be77a72e5434c31b94f6af78a6bb/mako-1.4.3-py3-none-any.whl", hash = "sha256:723296007c870bfd6b3f0c3230dba7198096e5269297ebf5e4eff9e7ffa39d4f", size = 80164, upload-time = "2026-09-22T20:54:33.128Z" },
 ]
 
 [[package]]
@@ -4327,12 +4327,12 @@ requires-dist = [
     { name = "nemo-relay", specifier = "==0.11.0" },
     { name = "nemo-relay-cli-bin", marker = "extra == 'claude'", specifier = ">=0.11.0,<0.12" },
     { name = "nemo-relay-cli-bin", marker = "extra == 'codex'", specifier = ">=0.11.0,<0.12" },
-    { name = "nvidia-nat-atif", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-config-optimizer", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-core", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-eval", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-langchain", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-opentelemetry", specifier = ">=1.9.0a20260811,<1.10" },
+    { name = "nvidia-nat-atif", specifier = "==1.10.0" },
+    { name = "nvidia-nat-config-optimizer", specifier = "==1.10.0" },
+    { name = "nvidia-nat-core", specifier = "==1.10.0" },
+    { name = "nvidia-nat-eval", specifier = "==1.10.0" },
+    { name = "nvidia-nat-langchain", specifier = "==1.10.0" },
+    { name = "nvidia-nat-opentelemetry", specifier = "==1.10.0" },
     { name = "pytest", marker = "extra == 'test'", specifier = ">=8.0" },
     { name = "pytest-asyncio", marker = "extra == 'test'", specifier = ">=0.23" },
     { name = "pytest-httpserver", marker = "extra == 'test'", specifier = ">=1.0.0" },
@@ -6795,60 +6795,60 @@ requires-dist = [
     { name = "numpy", marker = "extra == 'services'", specifier = ">=1.26.0" },
     { name = "nvidia-ml-py", marker = "extra == 'nemo-helix-ext'", specifier = ">=13.0.0" },
     { name = "nvidia-ml-py", marker = "extra == 'nhx-common'", specifier = ">=13.0.0" },
-    { name = "nvidia-nat-atif", marker = "extra == 'all'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-atif", marker = "extra == 'nemo-agents-plugin'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-atif", marker = "extra == 'nemo-agents-plugin-claude'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-atif", marker = "extra == 'nemo-agents-plugin-codex'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-atif", marker = "extra == 'nemo-agents-plugin-deepagents'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-atif", marker = "extra == 'nemo-agents-plugin-mini-swe-agent'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-atif", marker = "extra == 'nemo-agents-plugin-nooa'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-atif", marker = "extra == 'plugins'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-atif", marker = "extra == 'services'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-config-optimizer", marker = "extra == 'all'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-config-optimizer", marker = "extra == 'nemo-agents-plugin'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-config-optimizer", marker = "extra == 'nemo-agents-plugin-claude'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-config-optimizer", marker = "extra == 'nemo-agents-plugin-codex'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-config-optimizer", marker = "extra == 'nemo-agents-plugin-deepagents'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-config-optimizer", marker = "extra == 'nemo-agents-plugin-mini-swe-agent'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-config-optimizer", marker = "extra == 'nemo-agents-plugin-nooa'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-config-optimizer", marker = "extra == 'plugins'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-config-optimizer", marker = "extra == 'services'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-core", marker = "extra == 'all'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-core", marker = "extra == 'nemo-agents-plugin'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-core", marker = "extra == 'nemo-agents-plugin-claude'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-core", marker = "extra == 'nemo-agents-plugin-codex'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-core", marker = "extra == 'nemo-agents-plugin-deepagents'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-core", marker = "extra == 'nemo-agents-plugin-mini-swe-agent'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-core", marker = "extra == 'nemo-agents-plugin-nooa'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-core", marker = "extra == 'plugins'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-core", marker = "extra == 'services'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-eval", marker = "extra == 'all'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-eval", marker = "extra == 'nemo-agents-plugin'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-eval", marker = "extra == 'nemo-agents-plugin-claude'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-eval", marker = "extra == 'nemo-agents-plugin-codex'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-eval", marker = "extra == 'nemo-agents-plugin-deepagents'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-eval", marker = "extra == 'nemo-agents-plugin-mini-swe-agent'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-eval", marker = "extra == 'nemo-agents-plugin-nooa'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-eval", marker = "extra == 'plugins'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-eval", marker = "extra == 'services'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-langchain", marker = "extra == 'all'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-langchain", marker = "extra == 'nemo-agents-plugin'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-langchain", marker = "extra == 'nemo-agents-plugin-claude'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-langchain", marker = "extra == 'nemo-agents-plugin-codex'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-langchain", marker = "extra == 'nemo-agents-plugin-deepagents'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-langchain", marker = "extra == 'nemo-agents-plugin-mini-swe-agent'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-langchain", marker = "extra == 'nemo-agents-plugin-nooa'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-langchain", marker = "extra == 'plugins'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-langchain", marker = "extra == 'services'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-opentelemetry", marker = "extra == 'all'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-opentelemetry", marker = "extra == 'nemo-agents-plugin'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-opentelemetry", marker = "extra == 'nemo-agents-plugin-claude'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-opentelemetry", marker = "extra == 'nemo-agents-plugin-codex'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-opentelemetry", marker = "extra == 'nemo-agents-plugin-deepagents'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-opentelemetry", marker = "extra == 'nemo-agents-plugin-mini-swe-agent'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-opentelemetry", marker = "extra == 'nemo-agents-plugin-nooa'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-opentelemetry", marker = "extra == 'plugins'", specifier = ">=1.9.0a20260811,<1.10" },
-    { name = "nvidia-nat-opentelemetry", marker = "extra == 'services'", specifier = ">=1.9.0a20260811,<1.10" },
+    { name = "nvidia-nat-atif", marker = "extra == 'all'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-atif", marker = "extra == 'nemo-agents-plugin'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-atif", marker = "extra == 'nemo-agents-plugin-claude'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-atif", marker = "extra == 'nemo-agents-plugin-codex'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-atif", marker = "extra == 'nemo-agents-plugin-deepagents'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-atif", marker = "extra == 'nemo-agents-plugin-mini-swe-agent'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-atif", marker = "extra == 'nemo-agents-plugin-nooa'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-atif", marker = "extra == 'plugins'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-atif", marker = "extra == 'services'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-config-optimizer", marker = "extra == 'all'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-config-optimizer", marker = "extra == 'nemo-agents-plugin'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-config-optimizer", marker = "extra == 'nemo-agents-plugin-claude'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-config-optimizer", marker = "extra == 'nemo-agents-plugin-codex'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-config-optimizer", marker = "extra == 'nemo-agents-plugin-deepagents'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-config-optimizer", marker = "extra == 'nemo-agents-plugin-mini-swe-agent'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-config-optimizer", marker = "extra == 'nemo-agents-plugin-nooa'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-config-optimizer", marker = "extra == 'plugins'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-config-optimizer", marker = "extra == 'services'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-core", marker = "extra == 'all'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-core", marker = "extra == 'nemo-agents-plugin'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-core", marker = "extra == 'nemo-agents-plugin-claude'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-core", marker = "extra == 'nemo-agents-plugin-codex'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-core", marker = "extra == 'nemo-agents-plugin-deepagents'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-core", marker = "extra == 'nemo-agents-plugin-mini-swe-agent'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-core", marker = "extra == 'nemo-agents-plugin-nooa'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-core", marker = "extra == 'plugins'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-core", marker = "extra == 'services'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-eval", marker = "extra == 'all'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-eval", marker = "extra == 'nemo-agents-plugin'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-eval", marker = "extra == 'nemo-agents-plugin-claude'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-eval", marker = "extra == 'nemo-agents-plugin-codex'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-eval", marker = "extra == 'nemo-agents-plugin-deepagents'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-eval", marker = "extra == 'nemo-agents-plugin-mini-swe-agent'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-eval", marker = "extra == 'nemo-agents-plugin-nooa'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-eval", marker = "extra == 'plugins'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-eval", marker = "extra == 'services'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-langchain", marker = "extra == 'all'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-langchain", marker = "extra == 'nemo-agents-plugin'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-langchain", marker = "extra == 'nemo-agents-plugin-claude'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-langchain", marker = "extra == 'nemo-agents-plugin-codex'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-langchain", marker = "extra == 'nemo-agents-plugin-deepagents'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-langchain", marker = "extra == 'nemo-agents-plugin-mini-swe-agent'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-langchain", marker = "extra == 'nemo-agents-plugin-nooa'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-langchain", marker = "extra == 'plugins'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-langchain", marker = "extra == 'services'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-opentelemetry", marker = "extra == 'all'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-opentelemetry", marker = "extra == 'nemo-agents-plugin'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-opentelemetry", marker = "extra == 'nemo-agents-plugin-claude'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-opentelemetry", marker = "extra == 'nemo-agents-plugin-codex'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-opentelemetry", marker = "extra == 'nemo-agents-plugin-deepagents'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-opentelemetry", marker = "extra == 'nemo-agents-plugin-mini-swe-agent'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-opentelemetry", marker = "extra == 'nemo-agents-plugin-nooa'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-opentelemetry", marker = "extra == 'plugins'", specifier = "==1.10.0" },
+    { name = "nvidia-nat-opentelemetry", marker = "extra == 'services'", specifier = "==1.10.0" },
     { name = "openai", marker = "extra == 'all'", specifier = ">=1.61.0" },
     { name = "openai", marker = "extra == 'guardrails-service'", specifier = ">=1.61.0" },
     { name = "openai", marker = "extra == 'harbor'", specifier = ">=1.61.0" },
@@ -8310,7 +8310,7 @@ dev = [
     { name = "nhx-secrets", editable = "services/core/secrets" },
     { name = "nhx-testing", editable = "packages/nhx_testing" },
     { name = "nox" },
-    { name = "nvidia-nat-atif", specifier = ">=1.9.0a20260811,<1.10" },
+    { name = "nvidia-nat-atif", specifier = "==1.10.0" },
     { name = "papermill", specifier = ">=2.6.0" },
     { name = "pre-commit", specifier = ">=3.8.0" },
     { name = "pydantic-settings", specifier = ">=2.6.1" },
@@ -9889,18 +9889,21 @@ wheels = [
 
 [[package]]
 name = "nvidia-nat-atif"
-version = "1.9.0a20260811"
+version = "1.10.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/9e/6d/3888e0d9e8c2b29d08c4f1662b6845cfa2bebf0dfacef0ded09c80f0f726/nvidia_nat_atif-1.9.0a20260811.tar.gz", hash = "sha256:0d88971a99e0f24b04949392e4df94c3971abee7e7ac95d9d7e15b83a5ae9661", size = 41832, upload-time = "2026-08-11T10:08:05.953Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b6/80/80dfdf27d9a79e67387364ca6c2aba751532b478b6bdc1f6b13eb8b3bd80/nvidia_nat_atif-1.10.0-py3-none-any.whl", hash = "sha256:9bd62ffdfec3eaa6b8744020695e03cd12e683d35627e55e3a141b7f73523d02", size = 108148, upload-time = "2026-12-08T01:47:09.118Z" },
+]
 
 [[package]]
 name = "nvidia-nat-config-optimizer"
-version = "1.9.0a20260811"
+version = "1.10.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
+    { name = "mako" },
     { name = "numpy" },
     { name = "nvidia-nat-core" },
     { name = "nvidia-nat-eval" },
@@ -9909,76 +9912,93 @@ dependencies = [
     { name = "pydantic" },
     { name = "pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/96/22/e21d4be22a645f7c3f2ddc7fd42dd548b3e29e11c41081556817a618d20a/nvidia_nat_config_optimizer-1.9.0a20260811.tar.gz", hash = "sha256:38306fe2a096128c2af405c21c3a5fa39e096ba79ab73a4d7635b833fa676567", size = 1452, upload-time = "2026-08-11T10:07:15.481Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d2/f5/84961a506df1261330d25b1bc94cf0fe6aea402678b72c5f58cbdb43c023/nvidia_nat_config_optimizer-1.10.0-py3-none-any.whl", hash = "sha256:ed71f53e89ad20c7eaa7509a1fabd5a6161c56495d63cb959313c68506375e7b", size = 41389, upload-time = "2026-12-08T01:46:35.35Z" },
+]
 
 [[package]]
 name = "nvidia-nat-core"
-version = "1.9.0a20260811"
+version = "1.10.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiofiles" },
+    { name = "anyio" },
     { name = "authlib" },
+    { name = "certifi" },
     { name = "click" },
     { name = "colorama" },
     { name = "cryptography" },
     { name = "expandvars" },
     { name = "fastapi" },
     { name = "httpx" },
+    { name = "httpx2" },
+    { name = "idna" },
     { name = "jinja2" },
     { name = "jsonpath-ng" },
     { name = "nest-asyncio2" },
     { name = "networkx" },
     { name = "numpy" },
     { name = "nvidia-nat-atif" },
+    { name = "packaging" },
     { name = "pandas" },
     { name = "pip" },
     { name = "pkce" },
     { name = "pkginfo" },
     { name = "platformdirs" },
     { name = "pydantic" },
+    { name = "pygments" },
     { name = "pyjwt" },
     { name = "pymilvus" },
     { name = "python-dotenv" },
     { name = "python-multipart" },
     { name = "pyyaml" },
     { name = "rich" },
+    { name = "setuptools" },
     { name = "starlette" },
     { name = "tabulate" },
     { name = "tzlocal" },
     { name = "urllib3" },
     { name = "uvicorn", extra = ["standard"] },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/dd/97/44b5e486474d7dd7f5036fec0a51c2cb2e483be406a2499687ef6b03d392/nvidia_nat_core-1.9.0a20260811.tar.gz", hash = "sha256:3c2ee4cd30591929ade7ce37ffc9c9da820e0187f2918c0b364d7d1f93c82e7d", size = 3003, upload-time = "2026-08-11T10:07:35.864Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c5/ca/f6431726eff0fab47ec6a67200dd6625107340081e12b9e282f97c6e97c4/nvidia_nat_core-1.10.0-py3-none-any.whl", hash = "sha256:2194f2e116b484b48c1c25681cd1fbaf8276882fbf17da14ff9e9037a8a1c90b", size = 832264, upload-time = "2026-12-08T01:46:52.445Z" },
+]
 
 [[package]]
 name = "nvidia-nat-eval"
-version = "1.9.0a20260811"
+version = "1.10.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "nvidia-nat-atif" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/96/fa/b5341795a70df753e4efdfca4e3f597ee304626ee777f6e66b49aab5b4cf/nvidia_nat_eval-1.9.0a20260811.tar.gz", hash = "sha256:89f54970fa9bbac3a609e89a4d85c9dc7e401b50f0a6f447f3656935bd34906f", size = 1401, upload-time = "2026-08-11T10:07:40.084Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ae/83/dee4ec250566fc166b3446c03d9f75956fc6a092f318d319de96c67dbaa4/nvidia_nat_eval-1.10.0-py3-none-any.whl", hash = "sha256:ce35ffaea7b1054a1dc71aa41af83466c20e972880e8a41a6dca73abbdbe42a6", size = 76040, upload-time = "2026-12-08T01:46:54.561Z" },
+]
 
 [[package]]
 name = "nvidia-nat-langchain"
-version = "1.9.0a20260811"
+version = "1.10.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "langchain" },
     { name = "langchain-classic" },
     { name = "langchain-core" },
     { name = "langgraph" },
+    { name = "langgraph-checkpoint" },
+    { name = "langgraph-sdk" },
     { name = "langsmith" },
     { name = "nvidia-nat-core" },
     { name = "nvidia-nat-eval" },
     { name = "nvidia-nat-opentelemetry" },
     { name = "pyopenssl" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7f/58/8797ba298ce3eed248fcedb33c2195da67fd88c6809caa6a431a2fd1f772/nvidia_nat_langchain-1.9.0a20260811.tar.gz", hash = "sha256:d55c2d81161c1ce57845b9eceac94c46df977e832e5d9b2000a7c71773de1659", size = 42183, upload-time = "2026-08-11T10:07:51.214Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/aa/c2/321943dfab5e79bfbe9a5489b4ff666515c1cd704ecca2e3ae326b8ff76b/nvidia_nat_langchain-1.10.0-py3-none-any.whl", hash = "sha256:c40657927c0675ceade8078f83cb1e1c6d91c6e17e66758761b3d528beb92927", size = 214690, upload-time = "2026-12-08T01:46:58.523Z" },
+]
 
 [[package]]
 name = "nvidia-nat-opentelemetry"
-version = "1.9.0a20260811"
+version = "1.10.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "nvidia-nat-core" },
@@ -9986,8 +10006,11 @@ dependencies = [
     { name = "opentelemetry-api" },
     { name = "opentelemetry-exporter-otlp" },
     { name = "opentelemetry-sdk" },
+    { name = "requests" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/fd/ac/87b9f93da62d85984576bd872b6610db24a05babc6adc73fc562abd68905/nvidia_nat_opentelemetry-1.9.0a20260811.tar.gz", hash = "sha256:6b600a7d5bab52b21d77f771f400602c7dcae470f94821c6398907bc02f0c8f0", size = 41891, upload-time = "2026-08-11T10:07:34.786Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/33/3c/a31271424572fab0a84d1d4d53ed8f890ec03718adaf6fbe24afd84abe42/nvidia_nat_opentelemetry-1.10.0-py3-none-any.whl", hash = "sha256:639a477a5e59a6dc2d5a9ecff4caf4c93a638f6006adf3b8330c0617df95d328", size = 70994, upload-time = "2026-12-08T01:47:10.342Z" },
+]
 
 [[package]]
 name = "nvidia-nccl-cu13"
@@ -11396,11 +11419,11 @@ wheels = [
 
 [[package]]
 name = "pygments"
-version = "2.20.0"
+version = "2.21.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/c3/b2/bc9c9196916376152d655522fdcebac55e66de6603a76a02bca1b6414f6c/pygments-2.20.0.tar.gz", hash = "sha256:6757cd03768053ff99f3039c1a36d6c0aa0b263438fcab17520b30a303a82b5f", size = 4955991, upload-time = "2026-03-29T13:29:33.898Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/49/2e/ced460408999b33da6b31b0021b0f37d329e202d4169aeb164493778f25b/pygments-2.21.0.tar.gz", hash = "sha256:610ca751c9bc2492b38eb9a38a7fbc93edbbb2d7182edaf34e66ae493dee5c8c", size = 5005329, upload-time = "2026-08-17T08:02:48.824Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f4/7e/a72dd26f3b0f4f2bf1dd8923c85f7ceb43172af56d63c7383eb62b332364/pygments-2.20.0-py3-none-any.whl", hash = "sha256:81a9e26dd42fd28a23a2d169d86d7ac03b46e2f8b59ed4698fb4785f946d0176", size = 1231151, upload-time = "2026-03-29T13:29:30.038Z" },
+    { url = "https://files.pythonhosted.org/packages/71/46/17f022dd3e953bf20a04a028a21ec746d942f8d2af30fa0f124fa0e6a684/pygments-2.21.0-py3-none-any.whl", hash = "sha256:2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9", size = 1250147, upload-time = "2026-08-17T08:02:44.912Z" },
 ]
 
 [[package]]
