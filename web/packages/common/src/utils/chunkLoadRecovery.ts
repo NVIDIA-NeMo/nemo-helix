@@ -82,8 +82,10 @@ export const reloadForChunkLoadError = (now: number = Date.now()): boolean => {
  * the redirect to sign in.
  *
  * Browsers do not all name the file in the error, so the listener skips every failure while such
- * an import is in flight. A Studio file that fails in that window still reloads through
- * useReloadOnChunkLoadError when its route renders the error.
+ * an import is in flight. Plugins load once, at startup, so the window is short. A Studio file that
+ * fails in it still reloads when a route error element (RootErrorElement, RouteErrorPanel) catches
+ * the error, through useReloadOnChunkLoadError. Anywhere else, such as a component's own error
+ * boundary or an import outside React, the error is shown instead.
  */
 export const importOutsideStudioBuild = async <T>(load: () => Promise<T>): Promise<T> => {
   importsOutsideStudioBuild += 1;
