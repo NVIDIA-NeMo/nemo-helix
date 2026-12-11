@@ -51,6 +51,7 @@ from nemo_helix_plugin.models.types import (
     UpdateModelDeploymentRequest,
     UpdateModelDeploymentStatusRequest,
     UpdateModelEntityRequest,
+    UpdateModelMetadataRequest,
     UpdateModelProviderStatusRequest,
     UpdatePromptRequest,
     UpsertModelProviderRequest,
@@ -99,6 +100,11 @@ def update_model(
     body: UpdateModelEntityRequest,
     query_params: GetModelQueryParams | None = None,
 ) -> ModelEntity: ...
+
+
+@patch(_MODELS + "/models/{model_id}/metadata")
+@abstractmethod
+def update_model_metadata(*, workspace: str | None = None, model_id: str, body: UpdateModelMetadataRequest) -> None: ...
 
 
 @delete(_MODELS + "/models/{name}")
