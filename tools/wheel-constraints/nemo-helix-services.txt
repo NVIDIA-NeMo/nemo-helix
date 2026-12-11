@@ -18,7 +18,7 @@ botocore==1.43.46
 certifi==2026.10.19
 clickhouse-connect==1.11.0
 cloudpickle==3.1.2
-cryptography==48.0.1
+cryptography==50.0.0
 data-designer==0.9.7
 datasets==5.1.0
 docker==7.2.0
@@ -68,12 +68,12 @@ ngcsdk==4.37.0
 nooa==0.0.10
 numpy==2.5.4
 nvidia-ml-py==13.615.71
-nvidia-nat-atif==1.9.0a20260811
-nvidia-nat-config-optimizer==1.9.0a20260811
-nvidia-nat-core==1.9.0a20260811
-nvidia-nat-eval==1.9.0a20260811
-nvidia-nat-langchain==1.9.0a20260811
-nvidia-nat-opentelemetry==1.9.0a20260811
+nvidia-nat-atif==1.10.0
+nvidia-nat-config-optimizer==1.10.0
+nvidia-nat-core==1.10.0
+nvidia-nat-eval==1.10.0
+nvidia-nat-langchain==1.10.0
+nvidia-nat-opentelemetry==1.10.0
 openai==2.54.0
 opentelemetry-distro==0.64b0
 opentelemetry-exporter-otlp-proto-grpc==1.43.0
