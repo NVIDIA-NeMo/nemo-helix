@@ -229,6 +229,6 @@ class ConcurrencyAdmission:
         """Undo an admission recorded in this pass before dispatch."""
         self._by_executor[extract_provider_profile(step)] -= 1
         self._by_workspace[step.workspace] -= 1
-        principal = principal_of(step)
+        principal = quota_key(step)
         if principal is not None:
             self._by_user[principal] -= 1
