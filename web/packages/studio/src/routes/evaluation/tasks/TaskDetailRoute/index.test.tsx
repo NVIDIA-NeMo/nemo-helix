@@ -1,14 +1,17 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { ROUTES } from '@studio/constants/routes';
 import { server } from '@studio/mocks/node';
 import { TaskDetailRoute } from '@studio/routes/evaluation/tasks/TaskDetailRoute';
 import { renderRoute } from '@studio/tests/util/render';
-import { screen, within } from '@testing-library/react';
+import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { useSearchParams } from 'react-router';
+
+vi.mock('@studio/components/CommandPalette/pageCommands', () => ({ usePageCommands: vi.fn() }));
 
 const TasksetPage = () => <div>taskset page {useSearchParams()[0].get('task')}</div>;
 
@@ -54,6 +57,21 @@ describe('TaskDetailRoute', () => {
     await userEvent.click(screen.getByRole('button', { name: 'View all' }));
     expect(screen.getByRole('tab', { name: 'Used By', selected: true })).toBeInTheDocument();
     expect(await screen.findByRole('row', { name: /\bphishing-triage\b/ })).toBeInTheDocument();
+  });
+
+  it('offers the other tabs in the command palette', async () => {
+    renderDetail();
+    await screen.findByRole('tab', { name: 'Overview', selected: true });
+    const actions = vi.mocked(usePageCommands).mock.lastCall?.[0] ?? [];
+    expect(actions.filter((a) => a.enabled !== false).map((a) => a.id)).toEqual([
+      'tab.revisions',
+      'tab.used-by',
+    ]);
+
+    act(() => {
+      actions.find((a) => a.id === 'tab.used-by')!.perform();
+    });
+    expect(await screen.findByRole('tab', { name: 'Used By', selected: true })).toBeInTheDocument();
   });
 
   it('shows revision history with the tags on each revision', async () => {

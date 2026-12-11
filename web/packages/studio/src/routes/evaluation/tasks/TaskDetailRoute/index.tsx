@@ -6,6 +6,7 @@ import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { useEvalsGetTask } from '@nemo/sdk/generated/evals/evals-plugin-tasks-routes';
 import { Block, Flex, PageHeader, Stack, Tabs, Tag } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { FeatureFlagBadge } from '@studio/components/FeatureFlagBadge';
 import { Loading } from '@studio/components/Layouts/Loading';
 import { ROUTE_PARAMS } from '@studio/constants/routes';
@@ -36,6 +37,17 @@ export const TaskDetailRoute: FC = () => {
   });
 
   const { data: task, isPending, error } = useEvalsGetTask(workspace, taskName);
+
+  usePageCommands(
+    TASK_DETAIL_TABS.map(({ value, label }) => ({
+      id: `tab.${value}`,
+      title: `Go to ${label} tab`,
+      keywords: [taskName, 'tab'],
+      // Tabs render only once the task loads.
+      enabled: !!task && value !== tab,
+      perform: () => navigate(getTaskDetailRoute(workspace, taskName, value)),
+    }))
+  );
 
   if (!isTaskDetailTab(tab)) {
     return <Navigate to={getTaskDetailRoute(workspace, taskName)} replace />;

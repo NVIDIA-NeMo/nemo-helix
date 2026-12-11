@@ -11,6 +11,7 @@ import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema/AgentDep
 import { Badge, Block, Button, Flex, Stack, TabsContent } from '@nvidia/foundations-react-core';
 import { hasAgentConfig } from '@studio/api/agents/hasAgentConfig';
 import { agentSpecSource, useAgentSpecFileset } from '@studio/api/agents/useAgentSpecFileset';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { ImportTracesModal } from '@studio/components/ImportTracesModal';
 import { DetailPageLayout } from '@studio/components/Layouts/DetailPageLayout';
 import {
@@ -263,6 +264,52 @@ export const AgentDetailRoute: FC = () => {
       error('Error copying agent ID', { durationMs: 3000 });
     }
   };
+
+  // Same gates as the header buttons, so the palette never offers what the page would refuse.
+  usePageCommands([
+    {
+      id: 'agent.deploy',
+      title: canDeploy ? 'Deploy agent' : 'Upload agent config',
+      keywords: ['deployment', 'run'],
+      enabled: !!agentName && !isDeploying && !isAgentPending,
+      perform: onDeploy,
+    },
+    {
+      id: 'agent.run-evaluation',
+      title: 'Run evaluation',
+      keywords: ['evaluate', 'eval', 'benchmark'],
+      enabled: canRunEvaluation,
+      perform: runEvaluation,
+    },
+    {
+      id: 'agent.optimize',
+      title: 'Optimize agent',
+      keywords: ['optimization', 'tune'],
+      // The deep link's gate plus the button's, so a traces-only agent is never offered it.
+      enabled: AGENT_OPTIMIZATIONS_ENABLED && canDeploy && !isCreatingOptimization,
+      perform: openOptimize,
+    },
+    {
+      id: 'agent.import-traces',
+      title: 'Import traces',
+      keywords: ['telemetry', 'upload'],
+      enabled: INTAKE_ENABLED && !!agentName,
+      perform: () => setImportTracesOpen(true),
+    },
+    {
+      id: 'agent.config',
+      title: 'Open agent config',
+      keywords: ['settings', 'configuration', 'yaml'],
+      perform: () => setConfigOpen(true),
+    },
+    {
+      id: 'agent.copy-id',
+      title: 'Copy agent ID',
+      keywords: ['clipboard'],
+      enabled: !!agent?.id,
+      perform: () => void copyAgentId(),
+    },
+  ]);
 
   return (
     <AccessibleTitle title={`${agentName ?? 'Agent'} details for ${workspace}`}>

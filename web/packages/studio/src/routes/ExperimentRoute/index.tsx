@@ -35,6 +35,8 @@ import {
   Stack,
   Text,
 } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
+import { CREATE_SHORTCUT } from '@studio/components/CommandPalette/shortcuts';
 import { ExperimentCreateModal } from '@studio/components/ExperimentCreateModal';
 import { FeatureFlagBadge } from '@studio/components/FeatureFlagBadge';
 import { Loading } from '@studio/components/Layouts/Loading';
@@ -112,6 +114,16 @@ export const ExperimentRoute: FC = () => {
 
   const workspace = useWorkspaceFromPath();
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+
+  usePageCommands([
+    {
+      id: 'create',
+      title: 'New experiment',
+      keywords: ['new', 'create', 'add'],
+      shortcut: CREATE_SHORTCUT,
+      perform: () => setIsCreateModalOpen(true),
+    },
+  ]);
 
   const dataViewState = useStudioDataViewState<ExperimentColumnFilters>({
     defaultPageSize: DEFAULT_PAGE_SIZE,

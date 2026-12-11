@@ -2,14 +2,30 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { TasksetInput } from '@nemo/sdk/generated/evals/schema';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
 import { server } from '@studio/mocks/node';
 import { TasksetDetailRoute } from '@studio/routes/evaluation/tasksets/TasksetDetailRoute';
 import { renderRoute } from '@studio/tests/util/render';
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
+
+vi.mock('@studio/components/CommandPalette/pageCommands', () => ({ usePageCommands: vi.fn() }));
+
+const pageActions = () => vi.mocked(usePageCommands).mock.lastCall?.[0] ?? [];
+const enabledCommandIds = () =>
+  pageActions()
+    .filter((action) => action.enabled !== false)
+    .map((action) => action.id);
+
+const runCommand = (id: string) =>
+  act(() => {
+    pageActions()
+      .find((action) => action.id === id)!
+      .perform();
+  });
 
 const EVALS_URL = `${PLATFORM_BASE_URL}/apis/evals/v2/workspaces/:workspace`;
 const TASKSET_URL = `${EVALS_URL}/tasksets/:name`;
@@ -111,6 +127,23 @@ describe('TasksetDetailRoute', () => {
     await userEvent.click(await screen.findByRole('tab', { name: 'Revisions' }));
     const r1 = await screen.findByRole('row', { name: /\br1\b/ });
     expect(within(r1).getByText('stable')).toBeInTheDocument();
+  });
+
+  it('offers editing and the other tabs in the command palette', async () => {
+    renderDetail();
+    await screen.findByText('Sorting algorithm tasks');
+    expect(enabledCommandIds()).toEqual(['taskset.edit', 'tab.revisions']);
+
+    runCommand('tab.revisions');
+    expect(
+      await screen.findByRole('tab', { name: 'Revisions', selected: true })
+    ).toBeInTheDocument();
+    expect(enabledCommandIds()).toEqual(['taskset.edit', 'tab.tasks']);
+
+    runCommand('taskset.edit');
+    expect(
+      await screen.findByRole('dialog', { name: 'Edit Taskset: sort-suite' })
+    ).toBeInTheDocument();
   });
 
   it('shows an error for an unknown taskset', async () => {

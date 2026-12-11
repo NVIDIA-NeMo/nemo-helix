@@ -16,6 +16,7 @@ import {
   TabsTrigger,
   Text,
 } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { DataDesignerJobActionsMenu } from '@studio/components/DataDesignerJobActionsMenu';
 import { DataDesignerTransformModal } from '@studio/components/DataDesignerTransformModal';
 import { CreateFileSplitsModal } from '@studio/components/FilesTable/CreateFileSplitsModal';
@@ -35,6 +36,13 @@ import { useRef, useState, type FC } from 'react';
 import { Link, useNavigate } from 'react-router';
 
 type JobDetailsTab = 'profile' | 'data' | 'output' | 'logs';
+
+const JOB_DETAILS_TABS: { value: JobDetailsTab; label: string }[] = [
+  { value: 'profile', label: 'Profile' },
+  { value: 'data', label: 'Data' },
+  { value: 'output', label: 'Output files' },
+  { value: 'logs', label: 'Logs' },
+];
 
 export const DataDesignerJobDetailsRoute: FC = () => {
   const {
@@ -83,6 +91,32 @@ export const DataDesignerJobDetailsRoute: FC = () => {
     ],
   });
 
+  // Mirrors the early returns below: the header and tabs only render for a loaded job.
+  const isJobShown = !!job && !isError;
+  usePageCommands([
+    {
+      id: 'job.transform',
+      title: 'Transform dataset',
+      keywords: ['generate', 'modify'],
+      enabled: isJobShown && canTransform,
+      perform: () => setIsTransformModalOpen(true),
+    },
+    {
+      id: 'job.split',
+      title: 'Split dataset',
+      keywords: ['train', 'test', 'validation', 'splits'],
+      enabled: isJobShown && canSplit,
+      perform: () => setIsSplitModalOpen(true),
+    },
+    ...JOB_DETAILS_TABS.map((tab) => ({
+      id: `tab.${tab.value}`,
+      title: `Go to ${tab.label} tab`,
+      keywords: [job?.name ?? dataDesignerJobName, 'tab'],
+      enabled: isJobShown && tab.value !== activeTab,
+      perform: () => setSelectedTab(tab.value),
+    })),
+  ]);
+
   if (isLoading && !job) {
     return <Loading description="Loading job..." />;
   }
@@ -123,6 +157,7 @@ export const DataDesignerJobDetailsRoute: FC = () => {
               <DataDesignerJobActionsMenu
                 job={job}
                 variant="labeled"
+                pageCommands
                 additionalActions={[
                   {
                     label: 'Transform',
@@ -166,10 +201,11 @@ export const DataDesignerJobDetailsRoute: FC = () => {
           className="flex min-h-0 w-full min-w-0 flex-1 flex-col"
         >
           <TabsList>
-            <TabsTrigger value="profile">Profile</TabsTrigger>
-            <TabsTrigger value="data">Data</TabsTrigger>
-            <TabsTrigger value="output">Output files</TabsTrigger>
-            <TabsTrigger value="logs">Logs</TabsTrigger>
+            {JOB_DETAILS_TABS.map((tab) => (
+              <TabsTrigger key={tab.value} value={tab.value}>
+                {tab.label}
+              </TabsTrigger>
+            ))}
           </TabsList>
 
           <TabsContent value="profile" className="min-h-0 flex-1 overflow-y-auto px-0">

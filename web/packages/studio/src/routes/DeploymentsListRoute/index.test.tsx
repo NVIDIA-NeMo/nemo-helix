@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
 import { server } from '@studio/mocks/node';
@@ -9,6 +10,9 @@ import { renderRoute } from '@studio/tests/util/render';
 import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
+import { useLocation } from 'react-router';
+
+vi.mock('@studio/components/CommandPalette/pageCommands', () => ({ usePageCommands: vi.fn() }));
 
 const DEPLOYMENT_NAME = 'codellama-70b';
 const DETAILS_PATH = `/workspaces/default/deployments/${DEPLOYMENT_NAME}/details`;
@@ -89,5 +93,32 @@ describe('DeploymentsListRoute details side panel', () => {
     expect(dialog).toHaveAttribute('data-state', 'closed');
 
     showModalSpy.mockRestore();
+  });
+});
+
+describe('DeploymentsListRoute palette commands', () => {
+  const LocationProbe = () => {
+    const location = useLocation();
+    return <div data-testid="location">{location.pathname}</div>;
+  };
+
+  it('offers Create deployment, opening the create wizard', async () => {
+    renderRoute(undefined, {
+      history: '/workspaces/default/deployments',
+      routes: [
+        { path: ROUTES.workspace.deployments, element: <DeploymentsListRoute /> },
+        { path: ROUTES.workspace.deploymentsNew, element: <LocationProbe /> },
+      ],
+    });
+    await screen.findByRole('button', { name: 'Create Deployment' });
+
+    const actions = vi.mocked(usePageCommands).mock.lastCall?.[0] ?? [];
+    expect(actions.filter((a) => a.enabled !== false).map((a) => a.id)).toEqual(['create']);
+
+    await act(async () => actions.find((a) => a.id === 'create')!.perform());
+
+    expect(await screen.findByTestId('location')).toHaveTextContent(
+      '/workspaces/default/deployments/~new'
+    );
   });
 });

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { Flex } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import type { SessionDetailRouteContext } from '@studio/components/IntakeDetail/SessionDetailView';
 import { ROUTE_PARAMS } from '@studio/constants/routes';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
@@ -150,6 +151,16 @@ export const EvaluationSessionDetailRoute: FC = () => {
       return next;
     });
   }, [setSearchParams]);
+
+  usePageCommands([
+    {
+      id: 'session.clear-compare',
+      title: 'Clear comparison',
+      keywords: ['compare', 'stop comparing', 'close'],
+      enabled: !!compareWith,
+      perform: onClearCompare,
+    },
+  ]);
 
   const routeContext = useMemo<SessionDetailRouteContext>(
     () => ({
