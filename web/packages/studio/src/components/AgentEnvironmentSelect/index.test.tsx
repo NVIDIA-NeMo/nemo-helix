@@ -56,6 +56,17 @@ describe('AgentEnvironmentSelect', () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
+  it('shows a failed request without a search', async () => {
+    server.use(
+      http.get(environmentsUrl, () =>
+        HttpResponse.json({ detail: 'environments unavailable' }, { status: 500 })
+      )
+    );
+    renderRoute(<Harness />);
+
+    expect(await screen.findByText(/environments unavailable/)).toBeInTheDocument();
+  });
+
   it('offers None and loads environments past the first page', async () => {
     const user = userEvent.setup();
     renderRoute(<Harness />);

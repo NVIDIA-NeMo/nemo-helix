@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { getNextPageParam } from '@nemo/common/src/api/common/utils';
+import { getErrorMessage, getNextPageParam } from '@nemo/common/src/api/common/utils';
 import {
   ControlledSearchableSelect,
   type SelectItemOption,
@@ -31,7 +31,7 @@ export const AgentEnvironmentSelect: FC<AgentEnvironmentSelectProps> = ({
   useControllerProps,
   formFieldProps,
 }) => {
-  const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading, isError } =
+  const { data, error, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading } =
     useInfiniteQuery({
       queryKey: [...getAgentsListEnvironmentsQueryKey(workspace), 'infinite'] as const,
       queryFn: ({ signal, pageParam }) =>
@@ -67,9 +67,15 @@ export const AgentEnvironmentSelect: FC<AgentEnvironmentSelectProps> = ({
       isLoadingMore={isFetchingNextPage}
       disabled={disabled}
       searchPlaceholder="Search environments..."
-      emptyMessage={isError ? 'Failed to load environments' : 'No environments found'}
+      emptyMessage="No environments found"
       triggerPlaceholder="None"
-      formFieldProps={{ slotLabel: 'Environment', ...formFieldProps }}
+      formFieldProps={{
+        slotLabel: 'Environment',
+        ...formFieldProps,
+        ...(error
+          ? { slotError: getErrorMessage(error, 'Could not load environments.'), status: 'error' }
+          : {}),
+      }}
     />
   );
 };
