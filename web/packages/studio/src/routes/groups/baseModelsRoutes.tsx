@@ -22,6 +22,11 @@ const ModelDetailRoute = lazy(() =>
     default: module.ModelDetailRoute,
   }))
 );
+const NewModelRoute = lazy(() =>
+  import('@studio/routes/NewModelRoute').then((module) => ({
+    default: module.NewModelRoute,
+  }))
+);
 
 export const baseModelsRoutes: RouteObject[] = [
   {
@@ -30,6 +35,11 @@ export const baseModelsRoutes: RouteObject[] = [
       { path: ROUTES.workspace.baseModels, element: null },
       ...(MODEL_DETAILS_ENABLED ? [] : [{ path: ROUTES.workspace.baseModelsModel, element: null }]),
     ],
+  },
+  {
+    path: ROUTES.workspace.baseModelsNew,
+    element: <NewModelRoute />,
+    errorElement: <RouteErrorPanel title="Create Model" />,
   },
   ...gateModelDetailsRoutes({
     path: ROUTES.workspace.baseModelsModel,

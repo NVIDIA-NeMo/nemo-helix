@@ -33,6 +33,7 @@ import {
   Tooltip,
 } from '@nvidia/foundations-react-core';
 import { BaseModelCard } from '@studio/components/BaseModelCard';
+import { CreateModelButton } from '@studio/components/CreateModelButton';
 import { CustomizeModelButton } from '@studio/components/dataViews/CustomModelsDataView/CustomizeModelButton';
 import {
   ModelPanel,
@@ -249,7 +250,11 @@ export const WorkspaceBaseModelsRoute: FC = () => {
         onOpenChange={(open) => !open && handleClosePanel()}
       />
       <Stack className="h-full min-h-0" gap="density-2xl" padding="density-2xl">
-        <PageHeader className="p-0 shrink-0" slotHeading="Model Catalog" />
+        <PageHeader
+          className="p-0 shrink-0"
+          slotHeading="Model Catalog"
+          slotActions={<CreateModelButton />}
+        />
         <StudioDataView<ModelEntity>
           dataViewState={dataViewState}
           makeColumns={makeColumns}

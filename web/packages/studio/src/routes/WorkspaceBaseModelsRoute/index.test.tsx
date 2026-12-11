@@ -439,3 +439,20 @@ describe('WorkspaceBaseModelsRoute card prop wiring', () => {
     expect(byId.get('recent-id')).toHaveAttribute('data-is-chat-available', 'false');
   });
 });
+
+describe('WorkspaceBaseModelsRoute header', () => {
+  let WorkspaceBaseModelsRoute: React.FC;
+  beforeAll(async () => {
+    ({ WorkspaceBaseModelsRoute } = await import('@studio/routes/WorkspaceBaseModelsRoute/index'));
+  }, 30000);
+
+  it('offers a Create Model action', () => {
+    render(
+      <TestWrapper initialEntry="/workspaces/ws1/base-models">
+        <WorkspaceBaseModelsRoute />
+      </TestWrapper>
+    );
+
+    expect(screen.getByRole('button', { name: 'Create Model' })).toBeInTheDocument();
+  });
+});
