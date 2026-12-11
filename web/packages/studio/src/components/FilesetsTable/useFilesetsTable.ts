@@ -108,22 +108,34 @@ export function useFilesetsTable({
     ? (getSortParam(dataViewState.sorting.state) as GenericSortField)
     : undefined;
   // The Purpose column is a multi-select, so its filter value is `{ [purpose]: true }`.
-  const selectedPurposes = checkedPurposes(
-    enableFilters ? dataViewState.apiFilter.filter?.purpose : undefined
-  );
+  const { purpose: purposeValue, ...columnFilters } = enableFilters
+    ? (dataViewState.apiFilter.filter ?? {})
+    : {};
+  const selectedPurposes = checkedPurposes(purposeValue);
+  // Until the seeded default clears the filter debounce, request it directly so generic filesets
+  // never flash in. An empty selection after that (the chip removed) lists every purpose.
+  const purposeDebounced = useRef(false);
+  useEffect(() => {
+    if (purposeValue !== undefined) {
+      purposeDebounced.current = true;
+    }
+  }, [purposeValue]);
+  const awaitingDefaultPurposes =
+    enablePurposeFilter &&
+    purposeValue === undefined &&
+    !purposeDebounced.current &&
+    (!seededDefaults.current ||
+      dataViewState.columnFiltering.state.some((f) => f.id === 'purpose'));
+  const requestedPurposes = awaitingDefaultPurposes ? VISIBLE_PURPOSES : selectedPurposes;
   const filter: FilesetFilter = {
-    ...(enableFilters ? dataViewState.apiFilter.filter : undefined),
+    ...columnFilters,
     ...(enableFilters && dataViewState.apiFilter.searchText
       ? withOperators<FilesetFilter>({
           name: { $like: `%${dataViewState.apiFilter.searchText}%` },
         })
       : {}),
-    // Management view only: nothing checked means every purpose except "generic". Pickers
-    // (filters off) list everything unless `purposeFilter` narrows them.
-    ...(enablePurposeFilter
-      ? withOperators<FilesetFilter>({
-          purpose: { $in: selectedPurposes.length > 0 ? selectedPurposes : VISIBLE_PURPOSES },
-        })
+    ...(enablePurposeFilter && requestedPurposes.length > 0
+      ? withOperators<FilesetFilter>({ purpose: { $in: [...requestedPurposes] } })
       : {}),
     ...(purposeFilter !== undefined ? { purpose: purposeFilter } : {}),
   };

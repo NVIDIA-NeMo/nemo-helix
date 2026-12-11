@@ -24,9 +24,15 @@ import { MemoryRouter } from 'react-router';
 // Signed-out by default; the owned-first ordering is covered by useOwnedFirstFilesets.test.tsx
 vi.mock('@studio/providers/auth/useAuthProfile', () => ({ useAuthProfile: () => undefined }));
 
-vi.mock('use-debounce', () => ({
-  useDebounce: (value: unknown) => [value, () => {}],
-}));
+const debounce = vi.hoisted(() => ({ real: false }));
+vi.mock('use-debounce', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('use-debounce')>();
+  return {
+    ...actual,
+    useDebounce: (value: unknown, wait: number) =>
+      debounce.real ? actual.useDebounce(value, wait) : [value, () => {}],
+  };
+});
 
 vi.mock('@nemo/common/src/components/DeleteConfirmationModal', () => ({
   DeleteConfirmationModal: vi.fn(
@@ -137,10 +143,11 @@ const pageEnvelope = (datasets: FilesetOutput[]) => ({
  * tests can assert on outgoing params (sort, page, page_size, etc.) and count.
  */
 const installListHandler = (datasets: FilesetOutput[] = defaultDatasets) => {
-  const state = { lastUrl: null as URL | null, requestCount: 0 };
+  const state = { lastUrl: null as URL | null, requestCount: 0, urls: [] as URL[] };
   server.use(
     http.get(FILESETS_URL, ({ request }) => {
       state.lastUrl = new URL(request.url);
+      state.urls.push(state.lastUrl);
       state.requestCount += 1;
       return HttpResponse.json(pageEnvelope(datasets));
     })
@@ -414,6 +421,65 @@ describe('FilesetsTable', () => {
           ]);
         },
         { timeout: LG_SELECTOR_TIMEOUT }
+      );
+    });
+
+    it('restricts the first request to the default purposes before the seed is debounced', async () => {
+      debounce.real = true;
+      try {
+        const state = installListHandler();
+        renderTable({ enableFilters: true });
+        await screen.findByText('dataset-1', undefined, { timeout: LG_SELECTOR_TIMEOUT });
+        expect(state.urls.length).toBeGreaterThan(0);
+        for (const url of state.urls) {
+          expect(url.searchParams.getAll('filter[purpose][$in]').sort()).toEqual([
+            'dataset',
+            'environment',
+            'model',
+          ]);
+        }
+      } finally {
+        debounce.real = false;
+      }
+    });
+
+    it('refetches every purpose when the default Purpose chip is removed', async () => {
+      const state = installListHandler();
+      renderTable({ enableFilters: true });
+      await waitFor(
+        () => {
+          expect(state.lastUrl?.searchParams.getAll('filter[purpose][$in]')).toHaveLength(3);
+        },
+        { timeout: LG_SELECTOR_TIMEOUT }
+      );
+      const requestsBefore = state.requestCount;
+
+      await user.click(screen.getByText('Purpose:', { exact: false, selector: 'b' }));
+
+      await waitFor(
+        () => {
+          expect(state.requestCount).toBeGreaterThan(requestsBefore);
+          expect(state.lastUrl?.searchParams.has('filter[purpose][$in]')).toBe(false);
+        },
+        { timeout: LG_SELECTOR_TIMEOUT }
+      );
+    });
+
+    it('ignores a purpose value with nothing checked', async () => {
+      const state = installListHandler();
+      const filtersParam = encodeURIComponent(
+        JSON.stringify([{ id: 'purpose', value: { dataset: false } }])
+      );
+      render(
+        <TestProviders>
+          <MemoryRouter initialEntries={[`/?filters=${filtersParam}`]}>
+            <FilesetsTable enableFilters />
+          </MemoryRouter>
+        </TestProviders>
+      );
+      await screen.findByText('dataset-1', undefined, { timeout: LG_SELECTOR_TIMEOUT });
+      expect([...state.lastUrl!.searchParams.keys()].some((k) => k.includes('purpose'))).toBe(
+        false
       );
     });
 
