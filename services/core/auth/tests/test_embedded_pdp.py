@@ -1556,3 +1556,51 @@ class TestPolicyModuleCache:
 
         assert errors.empty(), errors.get()
         assert len(built) == 1
+
+
+@pytest.mark.parametrize(
+    "method,suffix,permission",
+    [
+        ("PUT", "", "prepare"),
+        ("POST", "/publish", "publish"),
+        ("POST", "/cancel", "cancel"),
+    ],
+)
+@pytest.mark.parametrize("delegated", [False, True])
+def test_group_attempt_routes_require_service_actor(static_authz_data, method, suffix, permission, delegated):
+    path = f"/apis/jobs/v2/workspaces/my-ws/jobs/job-1/attempts/att-1{suffix}"
+    static_authz_data["authz"]["principals"] = {
+        "editor@test.com": {"workspaces": {"my-ws": ["Editor", "JobsController"]}},
+    }
+    set_policy_data(static_authz_data)
+    assert static_authz_data["authz"]["roles"]["JobsController"]["service_only"] is True
+    assert f"jobs.attempts.{permission}" in static_authz_data["authz"]["roles"]["JobsController"]["permissions"]
+    request = {"principal_id": "service:jobs", "method": method, "path": path}
+    if delegated:
+        request["on_behalf_of_principal_id"] = "editor@test.com"
+    assert evaluate("allow", request)["allowed"] is True
+    request["principal_id"] = "editor@test.com"
+    request.pop("on_behalf_of_principal_id", None)
+    assert evaluate("allow", request)["allowed"] is False
+
+
+@pytest.mark.parametrize("delegated", [False, True])
+@pytest.mark.parametrize("subject_can_create", [False, True])
+def test_group_member_creation_requires_service_actor(static_authz_data, delegated, subject_can_create):
+    static_authz_data["authz"]["principals"] = {
+        "submitter": {"workspaces": {"my-ws": ["Editor"] if subject_can_create else ["Viewer"]}},
+        "human": {"workspaces": {"my-ws": ["Editor", "JobsController"]}},
+    }
+    set_policy_data(static_authz_data)
+    request = {
+        "principal_id": "service:jobs",
+        "method": "PUT",
+        "path": "/apis/jobs/v2/workspaces/my-ws/job-groups/group-1/members/0/job",
+    }
+    if delegated:
+        request["on_behalf_of_principal_id"] = "submitter"
+    # Both policy and handler enforce the submitter's current create grant.
+    assert evaluate("allow", request)["allowed"] is (not delegated or subject_can_create)
+    request["principal_id"] = "human"
+    request.pop("on_behalf_of_principal_id", None)
+    assert evaluate("allow", request)["allowed"] is False

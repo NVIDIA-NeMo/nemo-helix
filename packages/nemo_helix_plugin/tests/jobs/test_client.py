@@ -15,8 +15,9 @@ import pytest
 from nemo_helix_plugin.client.errors import NotFoundError
 from nemo_helix_plugin.jobs.client import AsyncJobsClient, JobsClient
 from nemo_helix_plugin.jobs.execution_profiles import OpenShellJobExecutionProfile
+from nemo_helix_plugin.jobs.group_types import CreateJobGroupMemberRequest
 from nemo_helix_plugin.jobs.spec import HelixJobSpec
-from nemo_helix_plugin.jobs.types import CreateHelixJobRequest
+from nemo_helix_plugin.jobs.types import AuthContext, CreateHelixJobRequest
 
 BASE = "http://test:8000"
 
@@ -287,3 +288,66 @@ async def test_async_get_execution_profiles_parses_list_response() -> None:
 
     assert isinstance(profiles, list)
     assert {p.backend for p in profiles} == {"subprocess", "e2e"}
+
+
+@pytest.mark.parametrize(
+    "operation,verb,suffix",
+    [
+        ("prepare_job_attempt", "PUT", ""),
+        ("publish_job_attempt", "POST", "/publish"),
+        ("cancel_job_attempt", "POST", "/cancel"),
+    ],
+)
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_attempt_operations_use_explicit_job_and_attempt(operation, verb, suffix, asynchronous):
+    path = f"/apis/jobs/v2/workspaces/default/jobs/job-1/attempts/att-1{suffix}"
+    seen = []
+
+    def handle(request):
+        seen.append(request)
+        return httpx.Response(200, json=_ATTEMPT_JSON if operation == "prepare_job_attempt" else None)
+
+    transport = httpx.MockTransport(handle)
+    if asynchronous:
+        async with httpx.AsyncClient(transport=transport) as http:
+            client = AsyncJobsClient(base_url=BASE, workspace="default", http_client=http)
+            response = await getattr(client, operation)(job="job-1", attempt="att-1")
+    else:
+        with httpx.Client(transport=transport) as http:
+            client = JobsClient(base_url=BASE, workspace="default", http_client=http)
+            response = getattr(client, operation)(job="job-1", attempt="att-1")
+    assert len(seen) == 1
+    assert seen[0].method == verb
+    assert seen[0].url.path == path
+    if operation == "prepare_job_attempt":
+        assert response.data().id == "att-1"
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_group_member_creation_serializes_request(asynchronous):
+    seen = []
+
+    def handle(request):
+        seen.append(request)
+        return httpx.Response(200, json=_JOB_JSON)
+
+    body = CreateJobGroupMemberRequest(
+        job=CreateHelixJobRequest(
+            spec={}, source="test", platform_spec=HelixJobSpec.model_validate(_JOB_JSON["platform_spec"])
+        ),
+        submitter=AuthContext(principal_id="submitter"),
+    )
+    transport = httpx.MockTransport(handle)
+    if asynchronous:
+        async with httpx.AsyncClient(transport=transport) as http:
+            client = AsyncJobsClient(base_url=BASE, workspace="default", http_client=http)
+            response = await client.create_job_group_member(group="group-id", index=4, body=body)
+    else:
+        with httpx.Client(transport=transport) as http:
+            client = JobsClient(base_url=BASE, workspace="default", http_client=http)
+            response = client.create_job_group_member(group="group-id", index=4, body=body)
+    assert response.data().id == "job-1"
+    assert len(seen) == 1
+    assert seen[0].method == "PUT"
+    assert seen[0].url.path == "/apis/jobs/v2/workspaces/default/job-groups/group-id/members/4/job"
+    assert b'"source":"test"' in seen[0].content
