@@ -120,7 +120,7 @@ async def test_migrate_provider_connection_preserves_representation_and_status(m
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stored_nested", [False, True])
-@pytest.mark.parametrize("legacy,nested", [("B", "A"), ("A", "B"), ("B", "B")])
+@pytest.mark.parametrize("legacy,nested", [("B", None), (None, "B"), ("B", "B")])
 async def test_update_authorizes_resolved_configuration_and_persists_only_nested(
     mock_entity_client, stored_nested, legacy, nested
 ):
@@ -135,9 +135,17 @@ async def test_update_authorizes_resolved_configuration_and_persists_only_nested
         "provider",
         UpsertModelProviderRequest.model_validate(
             {
-                "host_url": f"https://{legacy}.example",
-                "api_key_secret_name": f"{legacy}-key",
-                "backend_config": {"host_url": f"https://{nested}.example", "api_key_secret_name": f"{nested}-key"},
+                **({"host_url": f"https://{legacy}.example", "api_key_secret_name": f"{legacy}-key"} if legacy else {}),
+                **(
+                    {
+                        "backend_config": {
+                            "host_url": f"https://{nested}.example",
+                            "api_key_secret_name": f"{nested}-key",
+                        }
+                    }
+                    if nested
+                    else {}
+                ),
             }
         ),
         authorize_connection=authorize,
@@ -156,7 +164,7 @@ async def test_update_authorizes_resolved_configuration_and_persists_only_nested
     "invalid_field,invalid_value",
     [("host_url", "historical-host"), ("auth_header_format", "X-Key: {{ auth_secret | upper }}")],
 )
-async def test_update_repairs_historical_invalid_mirror(
+async def test_update_repairs_historical_connection_using_one_representation(
     mock_entity_client, repair_nested, invalid_field, invalid_value
 ):
     old: dict[str, Any] = {"host_url": "https://example.com", "auth_header_format": "X-Key: <auth_secret>"}
@@ -165,12 +173,7 @@ async def test_update_repairs_historical_invalid_mirror(
     entity = create_provider_entity(name="provider", workspace="default", **old)
     mock_entity_client.get.return_value = entity
     mock_entity_client.update.side_effect = lambda value: value
-    request = UpsertModelProviderRequest.model_validate(
-        {
-            **(old if repair_nested else repaired),
-            "backend_config": repaired if repair_nested else old,
-        }
-    )
+    request = UpsertModelProviderRequest.model_validate({"backend_config": repaired} if repair_nested else repaired)
     result = await ModelProviderService(mock_entity_client).upsert_model_provider("default", "provider", request)
     assert result.http_config.model_dump()[invalid_field] == repaired[invalid_field]
 

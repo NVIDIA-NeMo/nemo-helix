@@ -2169,30 +2169,12 @@ def _provider_host_filter(operation: FilterOperation) -> FilterOperation:
     if isinstance(operation, LogicalOperation):
         return operation.model_copy(update={"operations": [_provider_host_filter(op) for op in operation.operations]})
     if isinstance(operation, ComparisonOperation) and operation.field == "data.host_url":
-        return LogicalOperation(
-            operator=FilterOperator.OR,
-            operations=[
-                LogicalOperation(
-                    operator=FilterOperator.AND,
-                    operations=[
-                        ComparisonOperation(operator=FilterOperator.EQ, field="data.backend_config", value=None),
-                        operation,
-                    ],
-                ),
-                LogicalOperation(
-                    operator=FilterOperator.AND,
-                    operations=[
-                        LogicalOperation(
-                            operator=FilterOperator.NOT,
-                            operations=[
-                                ComparisonOperation(operator=FilterOperator.EQ, field="data.backend_config", value=None)
-                            ],
-                        ),
-                        operation.model_copy(update={"field": "data.backend_config.host_url"}),
-                    ],
-                ),
-            ],
-        )
+        config_absent = ComparisonOperation(operator=FilterOperator.EQ, field="data.backend_config", value=None)
+        config_present = LogicalOperation(operator=FilterOperator.NOT, operations=[config_absent])
+        nested_host_match = operation.model_copy(update={"field": "data.backend_config.host_url"})
+        legacy_match = LogicalOperation(operator=FilterOperator.AND, operations=[config_absent, operation])
+        nested_match = LogicalOperation(operator=FilterOperator.AND, operations=[config_present, nested_host_match])
+        return LogicalOperation(operator=FilterOperator.OR, operations=[legacy_match, nested_match])
     return operation
 
 
