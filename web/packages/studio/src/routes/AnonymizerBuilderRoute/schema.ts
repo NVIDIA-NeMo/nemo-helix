@@ -55,9 +55,9 @@ import { trimToUndefined } from '@studio/util/strings';
 import { z } from 'zod';
 
 export const roleModelSchema = z.object({
-  modelId: z.string(),
-  model: z.string(),
-  provider: z.string(),
+  modelId: z.string().default(''),
+  model: z.string().default(''),
+  provider: z.string().default(''),
   params: z.custom<Partial<InferenceParams>>().optional(),
   reasoning: z.custom<ReasoningSetting>().optional(),
   maxOutputTokens: z.number().optional(),

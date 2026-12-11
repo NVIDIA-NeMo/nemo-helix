@@ -430,4 +430,16 @@ describe('anonymizerFormSchema', () => {
       result.error?.issues.some((i) => i.path.join('.') === `roleModels.${DETECTOR_ROLE}.modelId`)
     ).toBe(true);
   });
+
+  it('flags only the model picker for a role that has settings but no model', () => {
+    const models = roleModels('nvidia/nemotron-3-nano-30b-a3b', 'default/nvidia');
+    models[REPLACE_ROLE] = {
+      maxOutputTokens: undefined,
+    } as AnonymizerFormData['roleModels'][string];
+    const result = parse({ roleModels: models });
+    expect(result.success).toBe(false);
+    expect(result.error?.issues.map((i) => i.path.join('.'))).toEqual([
+      `roleModels.${REPLACE_ROLE}.modelId`,
+    ]);
+  });
 });
