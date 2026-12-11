@@ -169,8 +169,16 @@ async def list_experiments(
     parsed: ExperimentFilterDep,
     page_params: PageParams = Depends(make_page_dep()),
     sort: ExperimentSortField = Query(default="-created_at", description="Sort field; prefix with '-' for descending."),
+    include_evaluation_count: bool = Query(
+        default=True,
+        description=(
+            "Whether to compute each experiment's `evaluation_count`. Counting reads every live evaluation "
+            "in the returned experiments, so pass false when only the experiments (or the pagination "
+            "totals) are needed. When false, `evaluation_count` is reported as 0."
+        ),
+    ),
 ) -> Page[ExperimentResponse]:
-    validate_list_query_params(request)
+    validate_list_query_params(request, additional_params={"include_evaluation_count"})
     _apply_is_deleted_filter(parsed)
     _apply_default_false_boolean_filter(parsed, "is_favorite")
     _apply_default_false_boolean_filter(parsed, "show_evaluations_over_time")
@@ -183,11 +191,12 @@ async def list_experiments(
         page_size=page_params.page_size,
     )
     responses = [ExperimentResponse.from_entity(e) for e in result.data]
-    counts = await _count_live_evaluations_by_group(
-        entity_client, workspace=workspace, group_ids=[g.id for g in result.data]
-    )
-    for response in responses:
-        response.evaluation_count = counts.get(response.id, 0)
+    if include_evaluation_count:
+        counts = await _count_live_evaluations_by_group(
+            entity_client, workspace=workspace, group_ids=[g.id for g in result.data]
+        )
+        for response in responses:
+            response.evaluation_count = counts.get(response.id, 0)
     return Page(
         data=responses,
         pagination=PaginationData(**result.pagination.model_dump()),
