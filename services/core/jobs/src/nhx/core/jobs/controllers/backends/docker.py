@@ -124,6 +124,7 @@ from nhx.core.jobs.controllers.backends.base import (
     get_logs_endpoint_from_fileset,
     is_workload_identity_token_exchange_enabled,
     resolve_gpu_job_shm_size,
+    resolve_launcher_image,
     resolve_task_image,
     staleness_error_message,
     step_ttl_seconds_active,
@@ -141,6 +142,7 @@ from nhx.core.jobs.controllers.backends.workload_tokens import (
 )
 from opentelemetry import trace
 from pydantic import Field
+from requests.exceptions import RequestException
 
 import docker
 from docker import from_env as docker_from_env
@@ -199,6 +201,27 @@ def _resolve_jobs_controller_instance_id() -> str:
     return hashlib.sha256(owner_source.encode("utf-8")).hexdigest()[:32]
 
 
+def _no_launcher_error(path: str, image: str, reason: str) -> FailedToScheduleError:
+    message = (
+        f"No jobs-launcher for the job container: {path} is not on this machine and could not be copied from "
+        f"{image} ({reason}). Set the execution profile's launcher_image, or launcher_tool_path to a built "
+        "jobs-launcher."
+    )
+    return FailedToScheduleError(message, error_details={"message": message})
+
+
+def _launcher_archive(launcher: bytes) -> io.BytesIO:
+    """*launcher* as a tar archive of one executable ``jobs-launcher``, for ``Container.put_archive``."""
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w") as tar:
+        info = tarfile.TarInfo(name="jobs-launcher")
+        info.size = len(launcher)
+        info.mode = 0o755
+        tar.addfile(info, io.BytesIO(launcher))
+    archive.seek(0)
+    return archive
+
+
 @dataclass(frozen=True, slots=True)
 class DockerTimestampParseResult:
     parsed: datetime.datetime | None
@@ -249,6 +272,9 @@ class DockerJobBackend(JobBackend[ProviderT, DockerJobExecutionProfileConfig], G
         self._jobs_controller_instance_id = _resolve_jobs_controller_instance_id()
         self._container_start_admission = threading.BoundedSemaphore(DOCKER_CONTAINER_START_WORKERS)
         self._container_run_threadpool = ThreadPoolExecutor(max_workers=DOCKER_CONTAINER_START_WORKERS)
+        # The jobs-launcher copied out of each launcher image, so each image is read once.
+        self._launchers_from_images: dict[str, bytes] = {}
+        self._launchers_from_images_lock = threading.Lock()
         # Short probe first — avoid docker.from_env(timeout=180) hanging when the
         # daemon is down. CapabilityUnavailableError is soft-skipped by the registry.
         probe = probe_docker()
@@ -1212,23 +1238,73 @@ chmod -R 777 {job_vol}/{storage_subpath}
             )
         return is_cancelling_or_pausing
 
-    def get_jobs_launcher_binary(self) -> io.BytesIO | None:
-        """Get a copy of the jobs-launcher binary as a tar stream to include in the job container."""
-        jobs_launcher_stream = None
-        if os.path.exists(self._execution_profile_config.launcher_tool_path):
-            jobs_launcher_stream = io.BytesIO()
-            with (
-                tarfile.open(fileobj=jobs_launcher_stream, mode="w") as tar,
-                open(self._execution_profile_config.launcher_tool_path, "rb") as f,
-            ):
-                file_data = f.read()
-                tarinfo = tarfile.TarInfo(name="jobs-launcher")
-                tarinfo.size = len(file_data)
-                tarinfo.mode = 0o755  # Make it executable
-                tar.addfile(tarinfo, io.BytesIO(file_data))
-            jobs_launcher_stream.seek(0)
-            return jobs_launcher_stream
-        return None
+    def get_jobs_launcher_binary(self) -> io.BytesIO:
+        """The jobs-launcher as a tar archive of one executable ``jobs-launcher``, to put in a job container.
+
+        It is read from ``launcher_tool_path`` on this machine when it is there: the platform runs in its API image,
+        or a source checkout built it. Otherwise it is copied out of the launcher image at that same path, as the
+        Kubernetes backends do. A job container without it has no logs in the job logs API and none of its Secrets,
+        so when neither has it, scheduling fails.
+        """
+        path = self._execution_profile_config.launcher_tool_path
+        if os.path.isfile(path):
+            with open(path, "rb") as f:
+                return _launcher_archive(f.read())
+        image = resolve_launcher_image(self._execution_profile_config.launcher_image)
+        with self._launchers_from_images_lock:
+            # Keyed by the image the tag points at on the daemon, so pulling a fixed image under the same tag
+            # takes effect for the next job.
+            image_id = self._local_image_id(image)
+            launcher = self._launchers_from_images.get(image_id) if image_id is not None else None
+            if launcher is None:
+                launcher = self._copy_launcher_from_image(image, path)
+                if (image_id := self._local_image_id(image)) is not None:
+                    self._launchers_from_images[image_id] = launcher
+        return _launcher_archive(launcher)
+
+    def _local_image_id(self, image: str) -> str | None:
+        """The ID of the image *image* names on the daemon, or None when it is not there."""
+        try:
+            return self._client.images.get(image).id
+        except (DockerException, RequestException):
+            return None
+
+    def _copy_launcher_from_image(self, image: str, path: str) -> bytes:
+        """Read the file at *path* in *image*, from a container created from it and never started."""
+        started_at = time.monotonic()
+        container = None
+        launcher: bytes | None = None
+        try:
+            container_args = {
+                "image": image,
+                # Never run; an entrypoint only lets Docker create a container from an image that has none.
+                "entrypoint": [path],
+                "name": f"jobs-launcher-copy-{uuid.uuid4().hex[:12]}",
+                # Marks it as the platform's if it outlives this method, like the other helper containers.
+                "labels": {JOB_MANAGED_BY_LABEL: JOB_MANAGED_BY_JOBS_CONTROLLER},
+            }
+            container = self._create_container_with_image_pull(container_args=container_args, image=image).container
+            chunks, _ = container.get_archive(path)
+            with tarfile.open(fileobj=io.BytesIO(b"".join(chunks))) as archive:
+                member = next((m for m in archive.getmembers() if m.isfile()), None)
+                extracted = archive.extractfile(member) if member is not None else None
+                launcher = extracted.read() if extracted is not None else None
+        # A dropped daemon connection while the archive streams raises a requests error, not a DockerException.
+        except (DockerException, RequestException, tarfile.TarError) as error:
+            raise _no_launcher_error(path, image, str(error)) from error
+        finally:
+            if container is not None:
+                try:
+                    container.remove(force=True)
+                except DockerException:
+                    logger.warning("Could not remove the container the jobs-launcher was copied from", exc_info=True)
+        if not launcher:
+            raise _no_launcher_error(path, image, "it is not a file there")
+        logger.info(
+            "Copied the jobs-launcher from the launcher image",
+            extra={"image": image, "path": path, "duration_seconds": time.monotonic() - started_at},
+        )
+        return launcher
 
     def run_container(
         self,
@@ -1264,7 +1340,9 @@ chmod -R 777 {job_vol}/{storage_subpath}
                     )
                 except Exception:
                     logger.exception("Failed to persist scheduling error for job step")
-                if self._remove_container_after_failed_schedule(step, reason="scheduling_error"):
+                if self._remove_container_after_failed_schedule(
+                    step, reason="scheduling_error", container_args=container_args
+                ):
                     self._release_step_resources(step, reason="scheduling_error")
             except Exception as e:
                 logger.exception("Unexpected error while scheduling container for job step")
@@ -1273,7 +1351,9 @@ chmod -R 777 {job_vol}/{storage_subpath}
                     reason="container scheduling failure",
                     cause=e,
                 )
-                if self._remove_container_after_failed_schedule(step, reason="unexpected_scheduling_error"):
+                if self._remove_container_after_failed_schedule(
+                    step, reason="unexpected_scheduling_error", container_args=container_args
+                ):
                     self._release_step_resources(step, reason="unexpected_scheduling_error")
             finally:
                 self._container_start_admission.release()
@@ -1479,10 +1559,16 @@ chmod -R 777 {job_vol}/{storage_subpath}
             )
         return True
 
-    def _remove_container_after_failed_schedule(self, step: HelixJobStepWithContext, *, reason: str) -> bool:
+    def _remove_container_after_failed_schedule(
+        self, step: HelixJobStepWithContext, *, reason: str, container_args: dict | None = None
+    ) -> bool:
         container = self.get_container(step)
         if container is None or not self._matches_step_identity(container, step):
-            # A same-name collision isn't a workload or GPU allocation for this step.
+            # A same-name collision isn't a workload or GPU allocation for this step. With no container of this
+            # step, removing one does not remove the task volumes prepared for it, so remove them here.
+            task = ((container_args or {}).get("labels") or {}).get(JOB_TASK_ID_LABEL)
+            if task:
+                self.cleanup_task_storage_volumes(step.workspace, step.job, task)
             return True
         return self._remove_container_before_resource_release(step, container, reason=reason)
 
@@ -1554,7 +1640,7 @@ chmod -R 777 {job_vol}/{storage_subpath}
             # Container not found, create it
             logger.debug("Creating container for job step")
 
-            # Find the jobs launcher binary inside this running python container and also include it in the job container
+            # The job container runs its entrypoint under the jobs-launcher, which exports its logs and Secrets.
             launcher_lookup_started_at = time.monotonic()
             jobs_launcher_stream = self.get_jobs_launcher_binary()
             logger.debug(
@@ -1562,20 +1648,11 @@ chmod -R 777 {job_vol}/{storage_subpath}
                 extra={
                     "job": step.job,
                     "step": step.name,
-                    "found": jobs_launcher_stream is not None,
                     "duration_seconds": time.monotonic() - launcher_lookup_started_at,
                 },
             )
-            if jobs_launcher_stream is not None:
-                # Modify the container entrypoint and command to use the jobs-launcher
-                original_entrypoint = container_args.get("entrypoint", [])
-                container_args["entrypoint"] = ["/jobs-launcher", "run", "--"] + original_entrypoint
-                logger.debug("Jobs launcher found, will be included in container")
-            else:
-                logger.warning(
-                    "Jobs launcher not found, container will use original entrypoint",
-                    extra={"launcher_tool_path": self._execution_profile_config.launcher_tool_path},
-                )
+            original_entrypoint = container_args.get("entrypoint", [])
+            container_args["entrypoint"] = ["/jobs-launcher", "run", "--"] + original_entrypoint
 
             container = self._create_job_step_container(
                 step=step,
@@ -1594,27 +1671,26 @@ chmod -R 777 {job_vol}/{storage_subpath}
                     message = "Failed to persist Docker workload delegation binding"
                     raise FailedToScheduleError(message, error_details={"message": message}) from exc
 
-            # Insert the jobs-launcher into the container if the launcher exists
-            if jobs_launcher_stream is not None:
-                try:
-                    put_archive_started_at = time.monotonic()
-                    container.put_archive(path="/", data=jobs_launcher_stream)
-                    logger.debug(
-                        "Jobs launcher inserted into container successfully",
-                        extra={
-                            "job": step.job,
-                            "step": step.name,
-                            "container_name": container.name,
-                            "duration_seconds": time.monotonic() - put_archive_started_at,
-                        },
-                    )
-                except APIError as e:
-                    raise FailedToScheduleError(
-                        "Failed to insert jobs-launcher into container",
-                        error_details={"message": f"Failed to add jobs-launcher to job container: {e}"},
-                    ) from e
+            # Insert the jobs-launcher into the container
+            try:
+                put_archive_started_at = time.monotonic()
+                container.put_archive(path="/", data=jobs_launcher_stream)
+                logger.debug(
+                    "Jobs launcher inserted into container successfully",
+                    extra={
+                        "job": step.job,
+                        "step": step.name,
+                        "container_name": container.name,
+                        "duration_seconds": time.monotonic() - put_archive_started_at,
+                    },
+                )
+            except APIError as e:
+                raise FailedToScheduleError(
+                    "Failed to insert jobs-launcher into container",
+                    error_details={"message": f"Failed to add jobs-launcher to job container: {e}"},
+                ) from e
 
-        # At this point we now have container created successfully, including the jobs launcher container if applicable
+        # At this point we now have container created successfully, including the jobs launcher
         logger.info("Created container for job step", extra={"container_name": container.name})
 
         # If a request to pause or cancel came in while we were waiting for scheduling loop,

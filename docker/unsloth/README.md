@@ -186,7 +186,7 @@ export NHX_UNSLOTH_TRAINING_IMAGE="${IMAGE_REGISTRY}/nhx-unsloth-training:${BAKE
 nemo services restart
 ```
 
-Or persist in `~/.nemo/config.yaml`:
+Or persist it in the platform config file the services run with (their `--config` file or `NHX_CONFIG_FILE_PATH`):
 
 ```yaml
 unsloth:
@@ -293,7 +293,7 @@ nemo models adapters retrieve qwen-unsloth-smoke-out \
 
 | Symptom | Fix |
 |---|---|
-| `compile()` errors with "platform.runtime: docker" | Set `platform.runtime: docker` in `~/.nemo/config.yaml` and restart services. |
+| `compile()` errors with "platform.runtime: docker" | Set `platform.runtime: docker` in the platform config file the services run with (their `--config` file or `NHX_CONFIG_FILE_PATH`) and restart services. |
 | `compile()` errors with "Docker daemon unreachable" | Confirm `docker info` works as the user running `nemo services`. |
 | First job step errors with `Model 'X' has no fileset attached` | Attach a fileset to the model entity (`nemo models update --fileset ...`). |
 | `training` step errors with `bitsandbytes`/CUDA mismatch (`libbitsandbytes_cuda*.so` not found) | Rebuild `nhx-unsloth-training` — the image compiles bitsandbytes from source against NGC CUDA 13.4 (same pattern as `nhx-automodel-base`). Override `BNB_MAX_JOBS` at build time if nvcc OOMs. |
