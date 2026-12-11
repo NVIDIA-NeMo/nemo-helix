@@ -5,4 +5,4 @@ export { ReasoningSelect } from '@nemo/common/src/components/ReasoningSelect/Rea
 export type {
   ReasoningSelectProps,
   ReasoningSetting,
-} from '@nemo/common/src/components/ReasoningSelect/ReasoningSelect';
+} from '@nemo/common/src/components/ReasoningSelect/types';

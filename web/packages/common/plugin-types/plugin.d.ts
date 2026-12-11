@@ -10796,7 +10796,7 @@ interface InferenceParametersProps {
   fields?: readonly InferenceParameterField[];
 }
 //#endregion
-//#region src/components/ReasoningSelect/ReasoningSelect.d.ts
+//#region src/components/ReasoningSelect/types.d.ts
 /** The inference gateway's unified `reasoning` request field. */
 interface ReasoningSetting {
   enabled?: boolean;
