@@ -1,0 +1,130 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Opt-in against a disposable signed, auth-enabled localhost Helix (not an auth mock)."""
+
+import asyncio
+import json
+import os
+from datetime import datetime, timezone
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread
+from uuid import uuid4
+
+import httpx
+import pytest
+from nemo_helix_plugin.client.auth import StaticToken
+from nemo_helix_plugin.client.client import AsyncNemoClient
+from nemo_helix_plugin.client.errors import NotFoundError
+from nemo_helix_plugin.community_plugins.client import AsyncCommunityPluginsClient
+from nemo_helix_plugin.community_plugins.types import (
+    EnableRequest,
+    InstalledImagePlugin,
+    InstallRequest,
+    ManifestSource,
+)
+from nemo_helix_plugin.deployments.client import AsyncDeploymentsClient
+
+
+@pytest.mark.skipif(
+    not os.environ.get("NHX_TEST_PHOENIX_IMAGE"),
+    reason="requires an auth-enabled local Helix, a trusted Phoenix image and a test HelixAdmin token",
+)
+async def test_installed_phoenix_callbacks(tmp_path: Path) -> None:
+    image = os.environ["NHX_TEST_PHOENIX_IMAGE"]
+    name = f"phoenix-{uuid4().hex[:12]}"
+    manifest = {
+        "schema_version": 2,
+        "plugin": {
+            "name": name,
+            "title": "Callback verification",
+            "components": {"api": {"source": {"image": image}, "port": 6007, "health": "/health"}},
+            "permissions": ["workspaces.read", "intake.spans.list", "intake.spans.read"],
+            "callback_workspaces": ["default"],
+            "endpoints": [
+                {
+                    "method": method,
+                    "access": "read" if method == "GET" else "write",
+                    "path": "/v2/workspaces/{workspace}/" + suffix,
+                    "upstream": {"component": "api", "path": "/v1/workspaces/{workspace}/" + suffix},
+                }
+                for method, suffix in [("GET", "projects"), ("GET", "spans"), ("POST", "spans")]
+            ],
+        },
+    }
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    base = "http://127.0.0.1:8080"
+    token = os.environ["NHX_ACCESS_TOKEN"]
+    with ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=tmp_path)) as publisher:
+        thread = Thread(target=publisher.serve_forever, daemon=True)
+        thread.start()
+        try:
+            source = ManifestSource(url=f"http://127.0.0.1:{publisher.server_port}/manifest.json")
+            async with (
+                AsyncNemoClient(base_url=base, auth=StaticToken(token)) as client,
+                httpx.AsyncClient(
+                    base_url=base, headers={"authorization": f"Bearer {token}"}, trust_env=False, timeout=20
+                ) as caller,
+            ):
+                plugins_client = AsyncCommunityPluginsClient.from_client(client)
+                deployments_client = AsyncDeploymentsClient.from_client(client)
+                preview = (await plugins_client.preview_plugin(body=source)).data()
+
+                async def wait(status: str) -> None:
+                    async with asyncio.timeout(180):
+                        while True:
+                            record = next(
+                                (
+                                    p
+                                    for p in (await plugins_client.list_installed_plugins()).data().plugins
+                                    if p.name == name
+                                ),
+                                None,
+                            )
+                            assert isinstance(record, InstalledImagePlugin) and record.status != "failed"
+                            if record.status == status:
+                                return
+                            await asyncio.sleep(1)
+
+                await plugins_client.install_plugin(
+                    body=InstallRequest(url=source.url, manifest_sha256=preview.manifest_sha256, consent=True)
+                )
+                prefix = f"/apis/plugins/{name}/v2/workspaces/default"
+                try:
+                    await wait("ready")
+                    assert "data" in (await caller.get(prefix + "/projects")).raise_for_status().json()
+                    assert (
+                        "data"
+                        in (await caller.get(prefix + "/spans", params={"project": name})).raise_for_status().json()
+                    )
+                    span = {
+                        "name": "denied callback",
+                        "context": {"trace_id": uuid4().hex, "span_id": uuid4().hex[:16]},
+                        "span_kind": "AGENT",
+                        "start_time": datetime.now(timezone.utc).isoformat(),
+                    }
+                    denied = await caller.post(prefix + "/spans", params={"project": name}, json={"spans": [span]})
+                    assert denied.status_code == 403 and "Intake request failed" in denied.text
+                    await plugins_client.set_plugin_enabled(name=name, body=EnableRequest(enabled=False))
+                    assert (await caller.get(prefix + "/projects")).status_code == 404
+                    await wait("disabled")
+                    await plugins_client.set_plugin_enabled(name=name, body=EnableRequest(enabled=True))
+                    await wait("ready")
+                    assert (await caller.get(prefix + "/projects")).status_code == 200
+                finally:
+                    await plugins_client.uninstall_plugin(name=name)
+                    assert (await caller.get(prefix + "/projects")).status_code == 404
+                    async with asyncio.timeout(180):
+                        while True:
+                            try:
+                                await deployments_client.get_deployment_config(
+                                    workspace="system", name=f"plugin-{name}-api"
+                                )
+                            except NotFoundError:
+                                break
+                            await asyncio.sleep(1)
+        finally:
+            publisher.shutdown()
+            thread.join(timeout=5)
