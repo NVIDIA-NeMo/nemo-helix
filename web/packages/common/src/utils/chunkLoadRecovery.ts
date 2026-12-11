@@ -14,11 +14,13 @@ import { logger } from '@nemo/common/src/utils/logger';
  * reloaded page fails the same way within CHUNK_RELOAD_GUARD_MS, the error is shown instead.
  *
  * Vite reports every failed dynamic import this way, including files that are not part of Studio's
- * build, such as plugin bundles. Those go through importOutsideStudioBuild so they never reload.
+ * build, such as plugin bundles. Those go through importPluginBundle so they don't reload.
  */
 
 export const CHUNK_RELOAD_GUARD_KEY = 'nemo-studio:chunk-load-reload-at';
 export const CHUNK_RELOAD_GUARD_MS = 60_000;
+/** Longest a plugin import keeps the listener from reloading, even if it never settles. */
+export const PLUGIN_IMPORT_WINDOW_MS = 10_000;
 
 // Each browser words a failed dynamic import differently; Vite adds its own for CSS.
 const CHUNK_LOAD_ERROR_PATTERNS: readonly RegExp[] = [
@@ -29,7 +31,7 @@ const CHUNK_LOAD_ERROR_PATTERNS: readonly RegExp[] = [
 ];
 
 let reloadInProgress = false;
-let importsOutsideStudioBuild = 0;
+let pluginImportsInFlight = 0;
 
 /** Whether *error* is a browser's report that a lazily loaded JS or CSS file failed to load. */
 export const isChunkLoadError = (error: unknown): boolean =>
@@ -76,23 +78,26 @@ export const reloadForChunkLoadError = (now: number = Date.now()): boolean => {
 };
 
 /**
- * Runs *load*, a dynamic import of a file that is not part of Studio's build, such as a plugin
- * bundle. If it fails, the error reaches the caller and the page is not reloaded: a reload cannot
- * bring back a file the server never had, and it would cancel any navigation under way, such as
- * the redirect to sign in.
- *
- * Browsers do not all name the file in the error, so the listener skips every failure while such
- * an import is in flight. Plugins load once, at startup, so the window is short. A Studio file that
- * fails in it still reloads when a route error element (RootErrorElement, RouteErrorPanel) catches
- * the error, through useReloadOnChunkLoadError. Anywhere else, such as a component's own error
- * boundary or an import outside React, the error is shown instead.
+ * Imports a plugin bundle with *load*. A missing plugin bundle is not a sign of a stale Studio
+ * build, so the listener ignores failures while this import runs, for at most
+ * PLUGIN_IMPORT_WINDOW_MS. A reload would also cancel any navigation under way, such as the
+ * redirect to sign in.
  */
-export const importOutsideStudioBuild = async <T>(load: () => Promise<T>): Promise<T> => {
-  importsOutsideStudioBuild += 1;
+export const importPluginBundle = async <T>(load: () => Promise<T>): Promise<T> => {
+  let inFlight = true;
+  const end = () => {
+    if (inFlight) {
+      inFlight = false;
+      pluginImportsInFlight -= 1;
+    }
+  };
+  pluginImportsInFlight += 1;
+  const timer = setTimeout(end, PLUGIN_IMPORT_WINDOW_MS);
   try {
     return await load();
   } finally {
-    importsOutsideStudioBuild -= 1;
+    clearTimeout(timer);
+    end();
   }
 };
 
@@ -102,7 +107,7 @@ export const importOutsideStudioBuild = async <T>(load: () => Promise<T>): Promi
  */
 export const installChunkLoadRecovery = (): (() => void) => {
   const onPreloadError = (event: VitePreloadErrorEvent) => {
-    if (importsOutsideStudioBuild > 0) {
+    if (pluginImportsInFlight > 0) {
       return;
     }
     if (isChunkLoadError(event.payload) && reloadForChunkLoadError()) {
@@ -113,8 +118,8 @@ export const installChunkLoadRecovery = (): (() => void) => {
   return () => window.removeEventListener('vite:preloadError', onPreloadError);
 };
 
-/** Forgets an in-progress reload and any imports outside the build. For tests. */
+/** Forgets an in-progress reload and any plugin imports in flight. For tests. */
 export const resetChunkLoadRecovery = (): void => {
   reloadInProgress = false;
-  importsOutsideStudioBuild = 0;
+  pluginImportsInFlight = 0;
 };

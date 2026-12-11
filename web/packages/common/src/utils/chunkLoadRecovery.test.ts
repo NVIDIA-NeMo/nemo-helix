@@ -5,7 +5,8 @@ import { browserPage } from '@nemo/common/src/utils/browserPage';
 import {
   CHUNK_RELOAD_GUARD_KEY,
   CHUNK_RELOAD_GUARD_MS,
-  importOutsideStudioBuild,
+  importPluginBundle,
+  PLUGIN_IMPORT_WINDOW_MS,
   installChunkLoadRecovery,
   isChunkLoadError,
   isChunkReloadInProgress,
@@ -131,9 +132,7 @@ describe('installChunkLoadRecovery', () => {
     );
 
     try {
-      await expect(importOutsideStudioBuild(viteWrappedImport(pluginError))).rejects.toBe(
-        pluginError
-      );
+      await expect(importPluginBundle(viteWrappedImport(pluginError))).rejects.toBe(pluginError);
       expect(reload).not.toHaveBeenCalled();
       expect(isChunkReloadInProgress()).toBe(false);
       expect(window.sessionStorage.getItem(CHUNK_RELOAD_GUARD_KEY)).toBeNull();
@@ -144,6 +143,50 @@ describe('installChunkLoadRecovery', () => {
       expect(reload).toHaveBeenCalledTimes(1);
     } finally {
       uninstall();
+    }
+  });
+
+  it('recovers Studio files again once a stalled plugin import outlasts its window', async () => {
+    vi.useFakeTimers();
+    const reload = mockReload();
+    const uninstall = installChunkLoadRecovery();
+    let settleStalled = () => {};
+
+    try {
+      const stalled = importPluginBundle(
+        () =>
+          new Promise<void>((resolve) => {
+            settleStalled = resolve;
+          })
+      );
+      const during = preloadError(chunkError());
+      window.dispatchEvent(during);
+      expect(during.defaultPrevented).toBe(false);
+
+      vi.advanceTimersByTime(PLUGIN_IMPORT_WINDOW_MS);
+      const after = preloadError(chunkError());
+      window.dispatchEvent(after);
+      expect(after.defaultPrevented).toBe(true);
+      expect(reload).toHaveBeenCalledTimes(1);
+
+      // The late settlement must not end the window of another import that is still running.
+      settleStalled();
+      await stalled;
+      let settleNext = () => {};
+      const next = importPluginBundle(
+        () =>
+          new Promise<void>((resolve) => {
+            settleNext = resolve;
+          })
+      );
+      const duringNext = preloadError(chunkError());
+      window.dispatchEvent(duringNext);
+      expect(duringNext.defaultPrevented).toBe(false);
+      settleNext();
+      await next;
+    } finally {
+      uninstall();
+      vi.useRealTimers();
     }
   });
 
