@@ -86,16 +86,19 @@ from nhx.core.jobs.controllers.backends.base import (
     step_ttl_seconds_active,
     validate_step_environment,
 )
+from nhx.core.jobs.controllers.backends.exceptions import ExecutionProfileConfigError
 from nhx.core.jobs.controllers.backends.openshell.policy import (
     DEFAULT_EGRESS_BINARIES,
     HelixEgress,
     SandboxFilesystem,
+    SandboxPolicyError,
     build_sandbox_policy,
     generate_policy_dict,
     inject_platform_egress,
     layer_policy_dict,
     load_policy_dict,
 )
+from pydantic import ValidationError
 
 _OPENSHELL_IMPORT_ERROR: ImportError | None = None
 try:
@@ -247,7 +250,16 @@ class OpenShellJobBackend(JobBackend[OpenShellExecutionProvider, PluginOpenShell
 
     def init(self) -> None:
         _ensure_openshell()
-        self._executor_config = PluginOpenShellJobExecutionProfileConfig.model_validate(self._execution_profile_config)
+        try:
+            self._executor_config = PluginOpenShellJobExecutionProfileConfig.model_validate(
+                self._execution_profile_config
+            )
+        except ValidationError as exc:
+            # A rejected profile config is operator data, not a controller failure:
+            # report it against this profile so the registry can skip just this one.
+            raise ExecutionProfileConfigError(
+                f"profile '{self._profile_name}' has an invalid OpenShell execution profile config: {exc}"
+            ) from exc
         self._workspace = self._executor_config.workspace
         self._client = self._create_client()
         self._policy = self._build_executor_policy()
@@ -288,11 +300,17 @@ class OpenShellJobBackend(JobBackend[OpenShellExecutionProvider, PluginOpenShell
         )
         policy_dict = generate_policy_dict(filesystem=SandboxFilesystem(), egress=egress)
         path = self._executor_config.policy_path
-        if path:
-            policy_dict = layer_policy_dict(policy_dict, load_policy_dict(path))
-        if egress is not None:
-            inject_platform_egress(policy_dict, egress)
-        return build_sandbox_policy(policy_dict)
+        try:
+            if path:
+                policy_dict = layer_policy_dict(policy_dict, load_policy_dict(path))
+            if egress is not None:
+                inject_platform_egress(policy_dict, egress)
+            return build_sandbox_policy(policy_dict)
+        except SandboxPolicyError as exc:
+            # Name the profile and the file: the raise site only knows the rule, and
+            # "which profile is broken" is the one thing the operator needs.
+            source = f"policy_path {path!r}" if path else "generated policy"
+            raise SandboxPolicyError(f"profile '{self._profile_name}', {source}: {exc}") from exc
 
     # --- client ---
 

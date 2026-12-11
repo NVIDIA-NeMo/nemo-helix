@@ -32,3 +32,16 @@ class AdmissionDeferred(SchedulingDeferred):
 
 class JobStorageError(Exception):
     """Exception raised when there's an issue with job storage."""
+
+
+class ExecutionProfileConfigError(ValueError):
+    """Raised when an execution profile's own configuration is invalid.
+
+    This is operator data, not a bug in the backend: a malformed ``policy_path``
+    file, an unknown enum value, or a config key the profile schema rejects. It is
+    reported against the profile that carries it, and the registry skips that
+    profile instead of taking the whole jobs controller down with it.
+
+    Subclasses ``ValueError`` so callers that already catch ``ValueError`` keep
+    working.
+    """
