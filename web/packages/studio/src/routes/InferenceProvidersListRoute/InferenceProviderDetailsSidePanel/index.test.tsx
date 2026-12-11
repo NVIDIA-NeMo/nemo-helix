@@ -45,6 +45,21 @@ describe('InferenceProviderDetailsSidePanel', () => {
     expect(screen.getByText('Served models')).toBeInTheDocument();
   });
 
+  it.each([undefined, 'generic_http'] as const)(
+    'keeps the host placeholder for an HTTP provider with type %s and no URL',
+    async (backend_type) => {
+      render(
+        <InferenceProviderDetailsSidePanel
+          open
+          onClose={mockOnClose}
+          provider={baseProvider({ backend_type, host_url: null })}
+        />
+      );
+      await screen.findByRole('dialog');
+      expect(screen.getByText('Host URL').parentElement).toHaveTextContent('—');
+    }
+  );
+
   it('renders API key secret row only when api_key_secret_name is set', async () => {
     const { rerender } = render(
       <InferenceProviderDetailsSidePanel open onClose={mockOnClose} provider={baseProvider()} />
@@ -125,7 +140,7 @@ describe('InferenceProviderDetailsSidePanel', () => {
 });
 
 it.each(['aws_bedrock_runtime', 'aws_bedrock_mantle'] as const)(
-  'uses the existing empty host placeholder for %s',
+  'hides the inapplicable host row for %s',
   async (backend_type) => {
     render(
       <InferenceProviderDetailsSidePanel
@@ -138,8 +153,7 @@ it.each(['aws_bedrock_runtime', 'aws_bedrock_mantle'] as const)(
       />
     );
     await screen.findByRole('dialog');
-    const hostRow = screen.getByText('Host URL').parentElement;
-    expect(hostRow).toHaveTextContent('—');
+    expect(screen.queryByText('Host URL')).not.toBeInTheDocument();
     expect(screen.queryByText('https://private.example')).not.toBeInTheDocument();
     expect(screen.queryByText('us-east-1')).not.toBeInTheDocument();
     expect(screen.queryByText(/Manage AWS/)).not.toBeInTheDocument();
