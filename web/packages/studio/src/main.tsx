@@ -3,15 +3,10 @@
 
 import '@studio/index.css';
 
-import { installChunkLoadRecovery } from '@nemo/common/src/utils/chunkLoadRecovery';
 import { logger } from '@nemo/common/src/utils/logger';
 import { App } from '@studio/App';
 import { UI_THEME } from '@studio/util/localStorage';
 import ReactDOM from 'react-dom/client';
-
-// Reload rather than fail when a lazily loaded file is gone after an upgrade. Installed before
-// the first dynamic import below.
-installChunkLoadRecovery();
 
 // OpenTelemetry patches fetch/XHR globally, so this must settle before React
 // renders and issues the first requests.
