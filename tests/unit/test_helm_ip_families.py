@@ -69,7 +69,7 @@ def test_every_service_and_listener(profile, families, policy, bind, dns):
             assert f"--host={bind}" in doc["spec"]["template"]["spec"]["containers"][0]["args"]
 
 
-@pytest.mark.parametrize("legacy_args", [[], ["--set", "global=null"]])
+@pytest.mark.parametrize("legacy_args", [[], ["--set", "networking=null"]])
 def test_defaults_preserve_service_allocation_and_bind(legacy_args):
     docs = render(*all_services_args(), *legacy_args)
     for doc in docs:
@@ -92,15 +92,15 @@ def test_defaults_preserve_service_allocation_and_bind(legacy_args):
         '{"ipFamilies":["IPv4","IPv6"]}',
     ],
 )
-def test_invalid_global_settings_rejected(settings):
+def test_invalid_networking_settings_rejected(settings):
     result = subprocess.run(
-        ["helm", "template", "test", str(CHART), "--set-json", f"global={settings}"],
+        ["helm", "template", "test", str(CHART), "--set-json", f"networking={settings}"],
         capture_output=True,
         text=True,
         timeout=60,
     )
     assert result.returncode != 0
-    assert "global" in result.stderr or "SingleStack" in result.stderr or "RequireDualStack" in result.stderr
+    assert "networking.ip" in result.stderr
 
 
 @pytest.mark.parametrize("host", ["2001:db8::1", "[2001:db8::1]"])
@@ -121,7 +121,7 @@ def test_external_clickhouse_ipv6_url(host):
 
 
 def test_ipv6_postgres_probes_use_local_socket():
-    docs = render("--set", "global.ipFamilies[0]=IPv6")
+    docs = render("--set", "networking.ipFamilies[0]=IPv6")
     pg = next(d for d in docs if d["kind"] == "StatefulSet" and d["metadata"]["name"].endswith("-postgres"))
     for probe in ("livenessProbe", "readinessProbe"):
         assert "/var/run/postgresql" in pg["spec"]["template"]["spec"]["containers"][0][probe]["exec"]["command"]
@@ -156,7 +156,9 @@ def test_internal_gua_overlay_excludes_private_destinations():
 @pytest.mark.parametrize("policy, families", [("PreferDualStack", []), ("RequireDualStack", ["IPv4"])])
 def test_dual_policy_configures_both_families_but_only_prefer_enables_fallback(policy, families):
     docs = render(
-        *all_services_args(), "--set-json", "global=" + json.dumps({"ipFamilyPolicy": policy, "ipFamilies": families})
+        *all_services_args(),
+        "--set-json",
+        "networking=" + json.dumps({"ipFamilyPolicy": policy, "ipFamilies": families}),
     )
     configs = next(d["data"] for d in docs if "envoy.yaml" in d.get("data", {}))
     resources = yaml.safe_load(configs["envoy.yaml"])["static_resources"]
@@ -215,7 +217,8 @@ def test_remote_admin_requires_explicit_opt_in():
 
 
 @pytest.mark.parametrize(
-    "family_args", [[], ["--set", "global.ipFamilies[0]=IPv6"], ["--set", "global.ipFamilyPolicy=PreferDualStack"]]
+    "family_args",
+    [[], ["--set", "networking.ipFamilies[0]=IPv6"], ["--set", "networking.ipFamilyPolicy=PreferDualStack"]],
 )
 def test_service_family_does_not_expand_managed_job_allowlist(family_args):
     allowed = [{"cidr": "192.0.2.42/32"}]
@@ -237,7 +240,7 @@ def test_routable_private_ipv6_cidrs_can_be_excluded():
         "--set",
         "networkPolicies.enabled=true",
         "--set",
-        "global.ipFamilies[0]=IPv6",
+        "networking.ipFamilies[0]=IPv6",
         "--set-json",
         "networkPolicies.jobs.externalEgress.ipv6IPBlocks=" + json.dumps(blocks),
     )
@@ -262,7 +265,7 @@ def test_explicit_bind_override_is_preserved():
         "-f",
         str(CHART / "ci/29-ipv6.yaml"),
         "--set",
-        "global.ipFamilyPolicy=PreferDualStack",
+        "networking.ipFamilyPolicy=PreferDualStack",
         "--set",
         "platformConfig.service.host=2001:db8::5",
     )

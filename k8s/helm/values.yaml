@@ -5,12 +5,6 @@
 
 ## Helm global configuration settings
 
-global:
-  # -- Service IP family policy: empty (cluster default), SingleStack, PreferDualStack, or RequireDualStack. Empty preserves existing Service allocations on upgrade.
-  ipFamilyPolicy: ""
-  # -- Ordered Service IP families (IPv4 and/or IPv6). Empty uses the cluster default. Set explicitly for IPv6-only clusters; the first family is the primary family and cannot be changed on an existing Service.
-  ipFamilies: []
-
 # -- Overrides for name and fullname templates
 nameOverride: ""
 fullnameOverride: ""
@@ -234,6 +228,13 @@ builder:
     username: builder
     # -- The password the registry takes. Required when enabled.
     password: null
+
+# -- IP family settings for Helix Services and listeners.
+networking:
+  # -- Service IP family policy: empty (cluster default), SingleStack, PreferDualStack, or RequireDualStack. Empty preserves existing Service allocations on upgrade.
+  ipFamilyPolicy: ""
+  # -- Ordered Service IP families (IPv4 and/or IPv6). Empty uses the cluster default. Set explicitly for IPv6-only clusters; the first family is the primary family and cannot be changed on an existing Service.
+  ipFamilies: []
 
 # -- Multi-node networking configuration for distributed GPU training.
 # These settings control Kyverno policies that inject cloud-specific networking and NCCL configurations.
