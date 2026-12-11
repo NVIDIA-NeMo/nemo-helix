@@ -41,6 +41,7 @@ from nhx.core.entities.app.repository.account_identity import (
 Mode = Literal["no-auth", "headers", "token"]
 Fault = Literal["none", "connect", "timeout", "outer401", "outer403", "database", "inactive", "conflict", "engine"]
 MODEL_PATH = "/apis/models/v2/workspaces/{workspace}/models"
+PROVIDER_PATH = "/apis/models/v2/workspaces/{workspace}/providers"
 
 pytestmark = pytest.mark.asyncio
 
@@ -179,6 +180,7 @@ def scenarios(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> ScenarioFactor
             app = FastAPI()
 
             @app.get(MODEL_PATH)
+            @app.get(PROVIDER_PATH)
             async def business(workspace: str) -> dict[str, str | None]:
                 calls.append(workspace)
                 auth_client = auth_client_context.get()
@@ -229,6 +231,22 @@ async def test_request_decision(scenarios: ScenarioFactory, mode: Mode, workspac
             else:
                 assert sent.headers["x-nhx-principal-id"] == "service:models"
             assert json.loads(sent.content)["input"]["on_behalf_of_principal_id"] == "creator"
+
+
+@pytest.mark.parametrize("mode", ["headers", "token"])
+async def test_model_metadata_controller_can_list_providers(scenarios: ScenarioFactory, mode: Mode) -> None:
+    async with scenarios(mode, "none") as case:
+        if mode == "token":
+            token = await issue_service_workload_access_token_async(case.config, service_name="model-metadata")
+            headers = {"Authorization": f"Bearer {token}"}
+        else:
+            headers = {"X-NHX-Principal-Id": "service:model-metadata"}
+
+        response = await case.caller.get(PROVIDER_PATH.format(workspace="-"), headers=headers)
+
+        assert response.status_code == 200, response.text
+        assert response.json() == {"actor": "service:model-metadata", "subject": None}
+        assert case.handler_calls == ["-"]
 
 
 @pytest.mark.parametrize("mode", ["no-auth", "headers", "token"])
