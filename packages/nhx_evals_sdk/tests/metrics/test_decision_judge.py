@@ -654,6 +654,27 @@ class TestDecisionJudgeScores:
         }
         assert "secret-token" not in row.model_dump_json()
 
+    @respx.mock
+    @pytest.mark.parametrize("ignore_request_failure", [False, True])
+    async def test_a_failure_after_the_last_retry_keeps_its_http_status(self, ignore_request_failure: bool):
+        # A retryable status is raised as an attempts-exhausted error that wraps the HTTP error.
+        respx.post("https://decide.example.test/v1/systemone").mock(return_value=httpx.Response(503))
+        model = Model(url="https://decide.example.test/v1?sig=secret-token", name="decision-model")
+        metric = _metric(_grounded(), model=model, max_retries=0, ignore_request_failure=ignore_request_failure)
+        cause = "ResilienceMaxAttemptsExceededError: Retry attempts exhausted: 1 out of 1 (503 Service Unavailable)"
+
+        _, _, row = await score_row(
+            metric, ITEM, SAMPLE, index=0, metric_key="decision-judge", fail_fast=False, generation_requests=[]
+        )
+
+        if ignore_request_failure:
+            assert row.metric_diagnostics is not None
+            details = row.metric_diagnostics["decision-judge"][0].details
+            assert details == {"reason": "request_failed", "error": cause}
+        else:
+            assert row.metric_errors == {"decision-judge": f"Decision judge request failed: {cause}"}
+        assert "secret-token" not in row.model_dump_json()
+
     async def test_request_failure_is_nan_when_ignored(self, mocker: MockerFixture):
         metric = _metric(ignore_request_failure=True)
         metric.set_decision_fn(mocker.AsyncMock(side_effect=RuntimeError("endpoint down")))
