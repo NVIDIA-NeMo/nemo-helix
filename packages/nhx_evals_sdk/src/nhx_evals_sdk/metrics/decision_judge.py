@@ -5,9 +5,9 @@
 
 import logging
 import math
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from httpx import HTTPStatusError
@@ -20,11 +20,12 @@ from nhx_evals_sdk.metrics.protocol import (
     MetricOutputSpec,
     MetricResult,
 )
-from nhx_evals_sdk.metrics.remote import _post_to_remote_endpoint
-from nhx_evals_sdk.metrics.resolution import collect_model_refs, resolve_model_refs
+from nhx_evals_sdk.metrics.remote import post_json
+from nhx_evals_sdk.metrics.resolution import JudgeModelMixin, collect_model_refs, resolve_model_refs
 from nhx_evals_sdk.metrics.template_rendering import (
     build_template_context,
     render_template_or_raise,
+    template_metric_repr,
 )
 from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
 from nhx_evals_sdk.resolver_protocols import ModelResolver, SecretResolver
@@ -36,20 +37,20 @@ from nhx_evals_sdk.values.metrics import (
     DecisionNoulQuestion,
     DecisionScoreQuestion,
 )
-from nhx_evals_sdk.values.models import Model, ModelRef, filter_auth_headers
+from nhx_evals_sdk.values.models import Model, ModelRef
 from nhx_evals_sdk.values.params import RunConfig
 from nhx_evals_sdk.values.protocol import REASON_DETAIL
 from nhx_evals_sdk.values.scores import RubricScore
-from pydantic import Field, PrivateAttr, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, SecretStr, ValidationError
 
 __all__ = ["DecisionFn", "DecisionJudgeMetric"]
 
 _logger = logging.getLogger(__name__)
 
-SYSTEMONE_PATH = "systemone"
-"""Path of the System One decision API, relative to the model's `/v1` URL."""
+# Relative to the model's `/v1` URL. Inference Gateway routes the same API as `v1/systemone`
+# (`nemo_helix_plugin.inference_middleware.SYSTEMONE_PATH`); this package does not depend on that one.
+_SYSTEMONE_PATH = "systemone"
 
-_PROBABILITY_SUM_TOLERANCE = 0.02
 _LEVEL_TOLERANCE = 1e-6
 
 DecisionFn = Callable[..., Awaitable[dict[str, Any]]]
@@ -59,6 +60,33 @@ Called with `url`, `payload`, `api_key`, `timeout`, `max_retries`, `extra_header
 """
 
 _Question = DecisionChoiceQuestion | DecisionScoreQuestion | DecisionNoulQuestion
+
+_Probability = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
+
+
+class _Answer(BaseModel):
+    """One System One answer. Strict, so text or a boolean is not read as a number."""
+
+    model_config = ConfigDict(strict=True)
+
+
+class _ChoiceAnswer(_Answer):
+    type: Literal["choice"] = "choice"
+    choice: str
+    confidence: _Probability
+    probabilities: dict[str, _Probability]
+
+
+class _ScoreAnswer(_Answer):
+    type: Literal["score"] = "score"
+    score: float = Field(allow_inf_nan=False)
+    confidence: _Probability
+    probabilities: dict[str, _Probability]
+
+
+class _NoulAnswer(_Answer):
+    type: Literal["noul"] = "noul"
+    noul: _Probability
 
 
 @dataclass(frozen=True)
@@ -71,7 +99,7 @@ class _Verdict:
     label: str | None = None
 
 
-class DecisionJudgeMetric(DecisionJudge):
+class DecisionJudgeMetric(JudgeModelMixin, DecisionJudge):
     """Runtime metric that scores rows with a decision model over the System One API."""
 
     fallback: LLMJudgeMetric | None = Field(
@@ -90,7 +118,7 @@ class DecisionJudgeMetric(DecisionJudge):
     @property
     def decision_fn(self) -> DecisionFn:
         """Get the request function, defaulting to the HTTP call if not injected."""
-        return self._decision_fn or _post_to_remote_endpoint
+        return self._decision_fn or post_json
 
     @property
     def scores(self) -> list[RubricScore]:
@@ -101,18 +129,9 @@ class DecisionJudgeMetric(DecisionJudge):
             if isinstance(question, DecisionChoiceQuestion)
         ]
 
-    def _require_model(self) -> Model:
-        """Return the resolved model or fail clearly when a ModelRef remains unresolved."""
-        if isinstance(self.model, Model):
-            return self.model
-        raise ValueError(
-            f"Model reference '{self.model.root}' has not been resolved. "
-            "Register it with LocalBackend.model_resolver.register_model() before local execution."
-        )
-
     def model_refs(self) -> dict[str, ModelRef]:
         """Return model references present on this metric and on its fallback judge."""
-        refs = collect_model_refs(self)
+        refs = super().model_refs()
         if self.fallback is not None:
             refs.update({f"fallback.{field}": ref for field, ref in self.fallback.model_refs().items()})
         return refs
@@ -136,9 +155,7 @@ class DecisionJudgeMetric(DecisionJudge):
 
     def secrets(self) -> dict[str, SecretRef]:
         """Return secret env mappings required by this metric and by its fallback judge."""
-        secrets: dict[str, SecretRef] = {}
-        if isinstance(self.model, Model) and self.model.api_key_secret and self.model.api_key_env:
-            secrets[self.model.api_key_env] = self.model.api_key_secret
+        secrets = super().secrets()
         if self.fallback is not None:
             for env_name, secret in self.fallback.secrets().items():
                 # Two references can normalize to one variable name, which can hold only one of them.
@@ -185,12 +202,10 @@ class DecisionJudgeMetric(DecisionJudge):
                 specs.append(
                     MetricOutputSpec.label(f"{question.name}.label", description=f"Chosen label for {question.name}")
                 )
-            specs.append(
-                MetricOutputSpec.continuous_score(
-                    f"{question.name}.confidence",
-                    description=f"Confidence of the decision model in its answer for {question.name}",
-                )
-            )
+            confidence = f"Confidence of the decision model in its answer for {question.name}"
+            if isinstance(question, DecisionNoulQuestion):
+                confidence = f"Confidence in the answer for {question.name}, derived as max(p, 1 - p)"
+            specs.append(MetricOutputSpec.continuous_score(f"{question.name}.confidence", description=confidence))
         if self.fallback is not None:
             specs.append(
                 MetricOutputSpec.boolean(
@@ -218,24 +233,17 @@ class DecisionJudgeMetric(DecisionJudge):
 
     def _handle_failure(self, error: Exception, message: str, reason: str) -> MetricResult:
         if not self.ignore_request_failure:
-            if _http_status_error(error) is not None:
-                # A run that continues after a scoring failure saves the raised error's text on the
-                # row, so it gets the same status-only description as an ignored failure. Not
-                # chained: the HTTP error's message names the request URL.
-                raise RuntimeError(f"{message.partition(',')[0]}: {_describe_error(error)}") from None
             raise error
-        cause = _describe_error(error)
-        _logger.warning("%s: %s", message, cause)
+        _logger.warning("%s: %s", message, error)
         # The row is saved with NaN scores, so it carries why: the log line is gone by then.
-        return self._nan_result([MetricDiagnostic(message=message, details={REASON_DETAIL: reason, "error": cause})])
+        details = {REASON_DETAIL: reason, "error": f"{type(error).__name__}: {error}"}
+        return self._nan_result([MetricDiagnostic(message=message, details=details)])
 
     def _render_payload(self, input: MetricInput, model: Model) -> dict[str, Any]:
         item = input.row.data
         sample = input.candidate
         context = build_template_context(item, sample)
-        # Names the metric by its questions. The full config includes the model URL, and this text
-        # ends up in an error that is saved on the row.
-        metric_repr = f"{type(self).__name__}(questions={[question.name for question in self.questions]})"
+        metric_repr = template_metric_repr(self)
 
         def render(template_name: str, template: str | dict[str, Any] | list[Any]) -> object:
             return render_template_or_raise(
@@ -252,15 +260,16 @@ class DecisionJudgeMetric(DecisionJudge):
         state = render("state_template", self.state_template)
         if not isinstance(state, (str, dict, list)):
             raise ValueError(
-                f"{metric_repr} rendered its 'state_template' to {type(state).__name__}; "
+                f"The 'state_template' of the decision judge rendered to {type(state).__name__}; "
                 "the state must be a string, an object or a list."
             )
+
         questions: dict[str, dict[str, Any]] = {}
         for question in self.questions:
             instructions = render(f"questions.{question.name}.instructions", question.instructions)
             if not isinstance(instructions, str):
                 raise ValueError(
-                    f"{metric_repr} rendered the instructions of question '{question.name}' to "
+                    f"The instructions of decision judge question '{question.name}' rendered to "
                     f"{type(instructions).__name__}; instructions must be a string."
                 )
             payload = _question_payload(question)
@@ -284,18 +293,17 @@ class DecisionJudgeMetric(DecisionJudge):
                 api_key=self._resolved_api_key(model),
                 timeout=self.timeout_seconds,
                 max_retries=self.max_retries,
-                # Credentials travel as `api_key` only; a default header must not stand in for one.
-                extra_headers=filter_auth_headers(model.default_headers),
+                extra_headers=model.default_headers,
                 model_id=model.name,
             )
         except ResilienceCancelledError:
             # The run is shutting down. That is not a failed request, so it is never a NaN row.
             raise
         except Exception as error:
-            requests_log_var.get([]).append(
-                {"request": payload, "response": None, REQUEST_ERROR_KEY: _describe_error(error)}
+            requests_log_var.get([]).append({"request": payload, "response": None, REQUEST_ERROR_KEY: str(error)})
+            return self._handle_failure(
+                _explain_request_error(error, model), "Decision judge request failed, marking as NaN", "request_failed"
             )
-            return self._handle_failure(error, "Decision judge request failed, marking as NaN", "request_failed")
         requests_log_var.get([]).append({"request": payload, "response": response})
 
         try:
@@ -325,7 +333,7 @@ class DecisionJudgeMetric(DecisionJudge):
                     raise
                 # The row did escalate, and the decision model's verdict was not trusted, so it has no score.
                 message = "Fallback judge failed on an escalated row, marking as NaN"
-                cause = _describe_error(error)
+                cause = f"{type(error).__name__}: {error}"
                 _logger.warning("%s: %s", message, cause)
                 fallback_result = MetricResult(
                     outputs=[],
@@ -365,11 +373,10 @@ def _adopt_fallback_score(question: _Question, value: object, label: object) -> 
     answer to that range, so the range is enforced here, where the answer becomes the row's score.
     """
     unusable: tuple[float, str | None] = (float("nan"), None)
-    try:
-        number = _finite(value, question.name, "fallback score")
-    except ValueError:
-        # NaN is how the fallback reports an answer it could not parse.
+    # NaN is how the fallback reports an answer it could not parse.
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         return unusable
+    number = float(value)
     if isinstance(question, DecisionChoiceQuestion):
         values = {rubric.label: float(rubric.value) for rubric in question.criteria}
         if not isinstance(label, str) or values.get(label) != number:
@@ -389,39 +396,28 @@ def _adopt_fallback_score(question: _Question, value: object, label: object) -> 
     return number, None
 
 
-_MAX_ERROR_LENGTH = 500
-
-
 def _key_binding(model: Model) -> tuple[str, str | None]:
     """Return what a resolved API key is bound to: the endpoint and the secret it was resolved from."""
     return (model.url, model.api_key_secret.root if model.api_key_secret else None)
 
 
-def _describe_error(error: Exception) -> str:
-    """Return an error as bounded text to save on a row."""
-    http_error = _http_status_error(error)
-    if http_error is None:
-        text = f"{type(error).__name__}: {error}"
-    else:
-        # The status says what happened. The HTTP error's own message also names the request URL,
-        # which is not kept on the row.
-        status = f"{http_error.response.status_code} {http_error.response.reason_phrase}"
-        text = f"{type(error).__name__}: {status if http_error is error else f'{error} ({status})'}"
-    return text if len(text) <= _MAX_ERROR_LENGTH else f"{text[:_MAX_ERROR_LENGTH]}..."
-
-
-def _http_status_error(error: Exception) -> HTTPStatusError | None:
-    """Return the HTTP failure behind an error. The retry layer wraps it once the attempts run out."""
-    if isinstance(error, HTTPStatusError):
-        return error
-    cause = error.__cause__
-    return cause if isinstance(cause, HTTPStatusError) else None
+def _explain_request_error(error: Exception, model: Model) -> Exception:
+    """Say what a 404 or 405 most likely means: the endpoint does not serve the System One API."""
+    if isinstance(error, HTTPStatusError) and error.response.status_code in (404, 405):
+        explained = ValueError(
+            f"Model '{model.name}' did not accept a System One request (HTTP {error.response.status_code}). "
+            "The decision judge needs a model that serves POST /v1/systemone, and the URL of an inline "
+            "model must be its /v1 base."
+        )
+        explained.__cause__ = error
+        return explained
+    return error
 
 
 def _systemone_url(model_url: str) -> str:
     """Return the System One URL for a model's `/v1` URL, keeping any query string it carries."""
     parts = urlsplit(model_url)
-    return parts._replace(path=f"{parts.path.rstrip('/')}/{SYSTEMONE_PATH}").geturl()
+    return parts._replace(path=f"{parts.path.rstrip('/')}/{_SYSTEMONE_PATH}").geturl()
 
 
 def _question_payload(question: _Question) -> dict[str, Any]:
@@ -454,106 +450,71 @@ def _parse_response(questions: list[_Question], response: object) -> dict[str, _
     """Map a System One response to one verdict per question, or raise ValueError if any answer is unusable."""
     answers = response.get("answers") if isinstance(response, Mapping) else None
     if not isinstance(answers, Mapping):
-        raise ValueError(f"Decision judge response has no answers. Response: {response}.")
-
+        raise ValueError("Decision judge response has no answers.")
     verdicts: dict[str, _Verdict] = {}
     for question in questions:
-        answer = answers.get(question.name)
-        if not isinstance(answer, Mapping):
-            raise ValueError(f"Decision judge response has no answer for question '{question.name}'.")
-        answer_type = answer.get("type", question.type)
-        if answer_type != question.type:
+        try:
+            if isinstance(question, DecisionChoiceQuestion):
+                verdict = _choice_verdict(question, _ChoiceAnswer.model_validate(answers.get(question.name)))
+            elif isinstance(question, DecisionScoreQuestion):
+                verdict = _score_verdict(question, _ScoreAnswer.model_validate(answers.get(question.name)))
+            else:
+                verdict = _noul_verdict(_NoulAnswer.model_validate(answers.get(question.name)))
+        except ValidationError as error:
             raise ValueError(
-                f"Decision judge answered question '{question.name}' as '{answer_type}', expected '{question.type}'."
-            )
-        if isinstance(question, DecisionChoiceQuestion):
-            verdicts[question.name] = _choice_verdict(question, answer)
-        elif isinstance(question, DecisionScoreQuestion):
-            verdicts[question.name] = _score_verdict(question, answer)
-        else:
-            verdicts[question.name] = _noul_verdict(question, answer)
+                f"Decision judge returned an invalid answer for question '{question.name}': {error}"
+            ) from error
+        verdicts[question.name] = verdict
     return verdicts
 
 
-def _choice_verdict(question: DecisionChoiceQuestion, answer: Mapping[str, Any]) -> _Verdict:
+def _choice_verdict(question: DecisionChoiceQuestion, answer: _ChoiceAnswer) -> _Verdict:
+    # The model's `choice` and `confidence` are taken as returned. The probabilities are reported
+    # with them and are not checked against them.
     values = {rubric.label: float(rubric.value) for rubric in question.criteria}
-    label = answer.get("choice")
-    if not isinstance(label, str) or label not in values:
-        raise ValueError(f"Decision judge chose unknown label {label!r} for question '{question.name}'.")
+    if answer.choice not in values:
+        raise ValueError(f"Decision judge chose unknown label {answer.choice!r} for question '{question.name}'.")
     return _Verdict(
-        value=values[label],
-        confidence=_unit_interval(answer.get("confidence"), question.name, "confidence"),
-        probabilities=_probabilities(answer.get("probabilities"), set(values), question.name),
-        label=label,
+        value=values[answer.choice],
+        confidence=answer.confidence,
+        probabilities=_label_probabilities(answer.probabilities, values, question.name),
+        label=answer.choice,
     )
 
 
-def _score_verdict(question: DecisionScoreQuestion, answer: Mapping[str, Any]) -> _Verdict:
+def _score_verdict(question: DecisionScoreQuestion, answer: _ScoreAnswer) -> _Verdict:
     top_level = len(question.levels) - 1
-    level = _finite(answer.get("score"), question.name, "score")
-    if not -_LEVEL_TOLERANCE <= level <= top_level + _LEVEL_TOLERANCE:
+    if not -_LEVEL_TOLERANCE <= answer.score <= top_level + _LEVEL_TOLERANCE:
         raise ValueError(
-            f"Decision judge score {level} for question '{question.name}' is outside the levels 0 to {top_level}."
+            f"Decision judge score {answer.score} for question '{question.name}' is outside the levels "
+            f"0 to {top_level}."
         )
-    # A score accepted just outside the levels must not rescale to a value outside the range.
-    level = min(max(level, 0.0), float(top_level))
+    level = min(max(answer.score, 0.0), float(top_level))
     minimum, maximum = question.value_range()
     return _Verdict(
-        # Weighted this way, the result stays finite when `maximum - minimum` would overflow.
-        value=minimum * (1.0 - level / top_level) + maximum * (level / top_level),
-        confidence=_unit_interval(answer.get("confidence"), question.name, "confidence"),
-        probabilities=_probabilities(
-            answer.get("probabilities"), {str(index) for index in range(len(question.levels))}, question.name
+        value=minimum + (maximum - minimum) * level / top_level,
+        confidence=answer.confidence,
+        probabilities=_label_probabilities(
+            answer.probabilities, [str(index) for index in range(len(question.levels))], question.name
         ),
     )
 
 
-def _noul_verdict(question: DecisionNoulQuestion, answer: Mapping[str, Any]) -> _Verdict:
-    probability = _unit_interval(answer.get("noul"), question.name, "noul")
-    # A noul answer carries no confidence of its own: it is as confident as it is far from 0.5.
+def _noul_verdict(answer: _NoulAnswer) -> _Verdict:
+    # A noul answer carries no confidence of its own, so one is derived: how far it is from 0.5.
     return _Verdict(
-        value=probability,
-        confidence=max(probability, 1.0 - probability),
-        probabilities={"true": probability, "false": 1.0 - probability},
+        value=answer.noul,
+        confidence=max(answer.noul, 1.0 - answer.noul),
+        probabilities={"true": answer.noul, "false": 1.0 - answer.noul},
     )
 
 
-def _finite(value: object, question_name: str, field: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"Decision judge returned invalid {field} {value!r} for question '{question_name}'.")
-    try:
-        number = float(value)
-    except OverflowError:
-        # JSON allows integers too large for a float.
-        number = math.inf
-    if not math.isfinite(number):
-        raise ValueError(f"Decision judge returned non-finite {field} for question '{question_name}'.")
-    return number
-
-
-def _unit_interval(value: object, question_name: str, field: str) -> float:
-    number = _finite(value, question_name, field)
-    if not 0.0 <= number <= 1.0:
-        raise ValueError(f"Decision judge returned {field} {number} outside 0 to 1 for question '{question_name}'.")
-    return number
-
-
-def _probabilities(value: object, known_labels: set[str], question_name: str) -> dict[str, float]:
-    if not isinstance(value, Mapping) or not value:
-        raise ValueError(f"Decision judge returned no probabilities for question '{question_name}'.")
-    # Every configured label needs a probability: a map that leaves one out can sum to 1 and still
-    # say nothing about the label the model chose.
-    if set(value) != known_labels:
-        unknown = sorted(str(label) for label in set(value) - known_labels)
-        missing = sorted(known_labels - set(value))
-        raise ValueError(
-            f"Decision judge probabilities for question '{question_name}' do not match its labels: "
-            f"unknown {unknown}, missing {missing}."
-        )
-    probabilities = {
-        label: _unit_interval(probability, question_name, f"probability of {label!r}")
-        for label, probability in value.items()
-    }
-    if abs(sum(probabilities.values()) - 1.0) > _PROBABILITY_SUM_TOLERANCE:
-        raise ValueError(f"Decision judge probabilities for question '{question_name}' do not sum to 1.")
-    return probabilities
+def _label_probabilities(
+    probabilities: dict[str, float], labels: Iterable[str], question_name: str
+) -> dict[str, float]:
+    """Return a probability for every label. A label the model leaves out has probability 0."""
+    known = list(labels)
+    unknown = sorted(set(probabilities) - set(known))
+    if unknown:
+        raise ValueError(f"Decision judge returned probabilities for unknown labels {unknown} of '{question_name}'.")
+    return {label: probabilities.get(label, 0.0) for label in known}
