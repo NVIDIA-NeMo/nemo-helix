@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -17,6 +18,8 @@ from nemo_evals.jobs.agent_files_snapshot import (
     discard_registered_agent_files_sync,
     snapshot_registered_agent_files,
 )
+from nemo_evals.jobs.harbor_agent_skills import _copy_skills
+from nemo_helix_plugin.agents.types import FilesetSkillSource
 from nemo_helix_plugin.client.client import NemoClient
 from pytest_mock import MockerFixture
 
@@ -75,6 +78,27 @@ async def test_a_failed_copy_deletes_the_half_made_snapshot(mocker: MockerFixtur
 
     deleted = files.delete_fileset_by_id.await_args.kwargs
     assert deleted["workspace"] == "dev" and deleted["fileset_id"] == "snapshot-id"
+
+
+async def test_a_cancelled_copy_deletes_the_half_made_copy(mocker: MockerFixture) -> None:
+    files = _files(mocker)
+    mocker.patch(
+        "nemo_evals.jobs.agent_files_snapshot._download_fileset_ref",
+        side_effect=_fake_download({"skills/a/SKILL.md": "a"}),
+    )
+    files.upload_file.side_effect = asyncio.CancelledError
+    with pytest.raises(asyncio.CancelledError):
+        await snapshot_registered_agent_files(files, workspace="dev", agent_name="calc")
+    assert files.delete_fileset_by_id.await_args.kwargs["fileset_id"] == "snapshot-id"
+
+    skills_files = _files(mocker)
+    fs = mocker.patch("nemo_evals.jobs.harbor_agent_skills.AsyncFilesetFileSystem").return_value
+    fs._find = AsyncMock(side_effect=asyncio.CancelledError)
+    skill = mocker.Mock(source=FilesetSkillSource(fileset="dev/skills", path="calc"))
+    skill.name = "calc"
+    with pytest.raises(asyncio.CancelledError):
+        await _copy_skills(skills_files, [skill], workspace="dev", snapshot="skills-copy")
+    assert skills_files.delete_fileset_by_id.await_args.kwargs["fileset_id"] == "snapshot-id"
 
 
 async def test_discard_logs_rather_than_fails_the_job(mocker: MockerFixture, caplog: pytest.LogCaptureFixture) -> None:

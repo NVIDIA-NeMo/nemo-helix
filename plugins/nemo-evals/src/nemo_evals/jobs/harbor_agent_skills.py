@@ -24,7 +24,7 @@ from filesets import AsyncFilesetFileSystem
 from nemo_evals._fileset_receipt import FilesetReceipt
 from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
 from nemo_evals.filesets import FilesetRef
-from nemo_evals.jobs.agent_files_snapshot import discard_registered_agent_files, snapshot_fileset_name
+from nemo_evals.jobs.agent_files_snapshot import discard_on_failure, snapshot_fileset_name
 from nemo_evals.jobs.agent_spec import (
     HarborBuiltinAgentSource,
     HarborRunnerTarget,
@@ -230,8 +230,8 @@ async def _copy_skills(
 ) -> tuple[FilesetReceipt, list[HarborSkillRef]]:
     """Copy each skill into ``<skill name>/`` of a fresh job-owned FileSet, and return the skills with digests.
 
-    A failure after the FileSet was created deletes it again, so a failed submission leaves no half-copied
-    FileSet behind.
+    A failure or cancellation after the FileSet was created deletes it again, so the submission leaves no
+    half-copied FileSet behind.
 
     Raises:
         ValueError: A skill's folder no longer holds a ``SKILL.md``.
@@ -244,7 +244,7 @@ async def _copy_skills(
     ).data()
     receipt = FilesetReceipt(ref=f"{workspace}/{snapshot}", fileset_id=allocated.id)
     copied: list[HarborSkillRef] = []
-    try:
+    async with discard_on_failure(files, receipt):
         fs = AsyncFilesetFileSystem(client=files)
         for skill in skills:
             source = skill_source(skill)
@@ -267,7 +267,4 @@ async def _copy_skills(
                     workspace=workspace, name=snapshot, path=f"{skill.name}/{relative}", content=content
                 )
             copied.append(skill.model_copy(update={"digest": digest.hexdigest()}))
-    except Exception:
-        await discard_registered_agent_files(files, receipt)
-        raise
     return receipt, copied
