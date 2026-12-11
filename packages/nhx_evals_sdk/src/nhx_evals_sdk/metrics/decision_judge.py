@@ -160,10 +160,10 @@ class DecisionJudgeMetric(DecisionJudge):
 
     def _handle_failure(self, error: Exception, message: str, reason: str) -> MetricResult:
         if not self.ignore_request_failure:
-            if isinstance(error, HTTPStatusError):
+            if _http_status_error(error) is not None:
                 # A run that continues after a scoring failure saves the raised error's text on the
                 # row, so it gets the same status-only description as an ignored failure. Not
-                # chained: the original's message names the request URL.
+                # chained: the HTTP error's message names the request URL.
                 raise RuntimeError(f"{message.partition(',')[0]}: {_describe_error(error)}") from None
             raise error
         cause = _describe_error(error)
@@ -264,13 +264,23 @@ _MAX_ERROR_LENGTH = 500
 
 def _describe_error(error: Exception) -> str:
     """Return an error as bounded text to save on a row."""
-    if isinstance(error, HTTPStatusError):
-        # The status says what happened. The error's own message also names the request URL,
-        # which is not kept on the row.
-        text = f"{type(error).__name__}: {error.response.status_code} {error.response.reason_phrase}"
-    else:
+    http_error = _http_status_error(error)
+    if http_error is None:
         text = f"{type(error).__name__}: {error}"
+    else:
+        # The status says what happened. The HTTP error's own message also names the request URL,
+        # which is not kept on the row.
+        status = f"{http_error.response.status_code} {http_error.response.reason_phrase}"
+        text = f"{type(error).__name__}: {status if http_error is error else f'{error} ({status})'}"
     return text if len(text) <= _MAX_ERROR_LENGTH else f"{text[:_MAX_ERROR_LENGTH]}..."
+
+
+def _http_status_error(error: Exception) -> HTTPStatusError | None:
+    """Return the HTTP failure behind an error. The retry layer wraps it once the attempts run out."""
+    if isinstance(error, HTTPStatusError):
+        return error
+    cause = error.__cause__
+    return cause if isinstance(cause, HTTPStatusError) else None
 
 
 def _systemone_url(model_url: str) -> str:
