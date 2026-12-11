@@ -3,14 +3,19 @@
 
 """Accept JobGroup submissions and record controller actions."""
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.entities.base import ID_PATTERN
 from nemo_helix_plugin.entities.client import AsyncEntitiesClient
-from nemo_helix_plugin.jobs.group_types import CreateJobGroupMemberRequest
+from nemo_helix_plugin.jobs.group_types import (
+    CreateJobGroupMemberRequest,
+    JobGroupMemberChange,
+    JobGroupMembersUpdateResponse,
+)
 from nemo_helix_plugin.jobs.types import HelixJobListSortField
 from nemo_helix_plugin.workspaces.client import AsyncWorkspacesClient
 from nhx.common.api.common import Page, PaginationData
@@ -30,6 +35,7 @@ from nhx.core.jobs.api.v2.jobs.endpoints import (
     validate_job_spec,
 )
 from nhx.core.jobs.api.v2.jobs.schemas import HelixJobResponse, get_model_id
+from nhx.core.jobs.app import job_groups as group_operations
 from nhx.core.jobs.app.dispatcher import (
     JobDispatcher,
     JobEnvironmentValidationError,
@@ -106,43 +112,44 @@ def require_open(group: HelixJobGroup) -> None:
         raise conflict("JobGroup deletion is pending")
 
 
-async def find_group(store: EntityClient, workspace: str, identifier: str) -> HelixJobGroup:
+@contextmanager
+def group_operation_errors() -> Iterator[None]:
     try:
-        group = await store.get_by_id(HelixJobGroup, identifier)
-        if group.workspace == workspace:
-            return group
-    except EntityNotFoundError:
-        pass
-    try:
-        group = await store.get(HelixJobGroup, name=identifier, workspace=workspace)
-        if group.workspace != workspace:
-            raise EntityNotFoundError(identifier)
-        return group
+        yield
     except EntityNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="JobGroup not found") from exc
+    except (EntityConflictError, JobGroupTransitionError) as exc:
+        raise conflict(str(exc)) from exc
 
 
-async def mutate_group(
-    store: EntityClient,
-    workspace: str,
-    identifier: str,
-    change: Callable[[HelixJobGroup], bool],
+async def find_group(store: EntityClient, workspace: str, identifier: str) -> HelixJobGroup:
+    with group_operation_errors():
+        return await group_operations.find_group(store, workspace, identifier)
+
+
+async def group_mutation_response(
+    store: EntityClient, workspace: str, identifier: str, change: Callable[[HelixJobGroup], bool]
 ) -> JobGroupResponse:
-    group = await find_group(store, workspace, identifier)
-    for _ in range(3):
-        if not change(group):
-            return JobGroupResponse.from_entity(group)
-        try:
-            updated = await store.update(group)
-            return JobGroupResponse.from_entity(updated)
-        except EntityConflictError:
-            try:
-                group = await store.get_by_id(HelixJobGroup, group.id)
-            except EntityNotFoundError as exc:
-                raise HTTPException(status.HTTP_404_NOT_FOUND, detail="JobGroup not found") from exc
-        except EntityNotFoundError as exc:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="JobGroup not found") from exc
-    raise conflict("JobGroup changed concurrently")
+    with group_operation_errors():
+        return JobGroupResponse.from_entity(await group_operations.mutate_group(store, workspace, identifier, change))
+
+
+@router.put("/{identifier}/admissions/{attempt}", dependencies=[Depends(require_jobs_service)])
+async def admit_job_group_attempt(workspace: str, identifier: str, attempt: str, store: Store) -> None:
+    """Hold a group slot, or return 409 so the scheduler waits."""
+    try:
+        await group_operations.admit_attempt(store, workspace, identifier, attempt)
+    except (EntityNotFoundError, EntityConflictError, JobGroupTransitionError) as exc:
+        raise conflict(str(exc)) from exc
+
+
+@router.patch("/{identifier}/members", dependencies=[Depends(require_jobs_service)])
+async def update_job_group_members(
+    workspace: str, identifier: str, changes: list[JobGroupMemberChange], store: Store
+) -> JobGroupMembersUpdateResponse:
+    """Apply a controller's ordered reports to the latest group, with per-report refusals."""
+    with group_operation_errors():
+        return await group_operations.report_members(store, workspace, identifier, changes)
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
@@ -406,7 +413,7 @@ async def update_job_group(
             group.custom_fields = request.custom_fields
         return True
 
-    return await mutate_group(store, workspace, identifier, update)
+    return await group_mutation_response(store, workspace, identifier, update)
 
 
 @router.post(
@@ -423,7 +430,7 @@ async def cancel_job_group(workspace: str, identifier: str, store: Store) -> Job
         except JobGroupTransitionError as exc:
             raise conflict(str(exc)) from exc
 
-    return await mutate_group(store, workspace, identifier, cancel)
+    return await group_mutation_response(store, workspace, identifier, cancel)
 
 
 @router.post(
@@ -439,15 +446,32 @@ async def retry_job_group(workspace: str, identifier: str, store: Store) -> JobG
         except JobGroupTransitionError as exc:
             raise conflict(str(exc)) from exc
 
-    return await mutate_group(store, workspace, identifier, retry)
+    return await group_mutation_response(store, workspace, identifier, retry)
 
 
 @router.delete(
     "/{identifier}",
     status_code=status.HTTP_202_ACCEPTED,
+    response_model=JobGroupResponse,
+    responses={
+        status.HTTP_204_NO_CONTENT: {"description": "Controller finalized deletion; no member Jobs remain"},
+        status.HTTP_403_FORBIDDEN: {"description": "Finalization requires a service principal"},
+        status.HTTP_409_CONFLICT: {"description": "Group changed or is not ready for deletion"},
+    },
 )
-async def delete_job_group(workspace: str, identifier: str, store: Store) -> JobGroupResponse:
-    """Request deletion of a settled JobGroup and its owned Jobs."""
+async def delete_job_group(
+    workspace: str,
+    identifier: str,
+    store: Store,
+    auth: Annotated[AuthClient, Depends(get_auth_client)],
+    finalize: Annotated[bool, Query(description="Service-only final cleanup, using the canonical group ID")] = False,
+) -> JobGroupResponse | Response:
+    """Request deletion, or finalize a deletion-pending group after member cleanup."""
+    if finalize:
+        require_jobs_service(auth)
+        with group_operation_errors():
+            await group_operations.finalize_group_deletion(store, workspace, identifier)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     def delete(group: HelixJobGroup) -> bool:
         try:
@@ -455,4 +479,4 @@ async def delete_job_group(workspace: str, identifier: str, store: Store) -> Job
         except JobGroupTransitionError as exc:
             raise conflict(str(exc)) from exc
 
-    return await mutate_group(store, workspace, identifier, delete)
+    return await group_mutation_response(store, workspace, identifier, delete)

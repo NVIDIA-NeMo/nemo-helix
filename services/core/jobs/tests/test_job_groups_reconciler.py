@@ -11,10 +11,8 @@ from httpx import AsyncClient, Response
 from nemo_helix_plugin.client.errors import InternalServerError, PermissionDeniedError
 from nemo_helix_plugin.entities.types import EntityUpdate
 from nemo_helix_plugin.jobs.spec import HelixJobEnvironmentVariable, HelixJobSecretEnvironmentVariableRef
-from nemo_helix_plugin.jobs.types import HelixJobStepWithContext
 from nhx.common.api.parsed_filter import ParsedFilter
 from nhx.common.auth import AuthContext
-from nhx.common.entities import SyncEntityClient
 from nhx.common.entities.client import EntityClient, EntityConflictError, EntityNotFoundError
 from nhx.common.jobs.schemas import HelixJobStatus
 from nhx.core.jobs.api.v2.jobs.schemas import HelixJobSortField
@@ -24,9 +22,8 @@ from nhx.core.jobs.app.dispatcher import (
     JobOperationConflictError,
     JobSecretValidationError,
 )
+from nhx.core.jobs.app.job_groups import admit_attempt
 from nhx.core.jobs.controllers import job_groups
-from nhx.core.jobs.controllers.backends.exceptions import AdmissionDeferred, SchedulingDeferred
-from nhx.core.jobs.controllers.job_group_admission import JobGroupAdmission
 from nhx.core.jobs.controllers.job_groups import JobGroupReconciler, member_request
 from nhx.core.jobs.entities import (
     HelixJob,
@@ -40,6 +37,7 @@ from nhx.core.jobs.job_groups import (
     JobGroupMemberOutcome,
     JobGroupStatus,
     JobGroupSubmission,
+    JobGroupTransitionError,
 )
 
 
@@ -311,40 +309,13 @@ async def test_scheduler_reserves_slots_only_for_admitted_attempts(
     assert first.job_id and first.attempt_id
     job = await store.get_by_id(HelixJob, first.job_id)
     attempt = await store.get_by_id(HelixJobAttempt, first.attempt_id)
-    step = HelixJobStepWithContext(
-        id="step",
-        job="first",
-        job_id=first.job_id,
-        attempt_id=attempt.id,
-        fileset="artifacts",
-        workspace=group.workspace,
-        name="first",
-    )
-    job = job.model_copy(update={"name": "renamed-job"})
-    sync_store = Mock(spec=SyncEntityClient)
-    admission = JobGroupAdmission(sync_store)
-    sync_store.get_by_id.side_effect = [job, group]
-    sync_store.find_one.return_value = attempt
-    admission.reserve(step, job_id=first.job_id, current_attempt_id=attempt.id)
-    assert sync_store.get_by_id.call_args.args == (HelixJobGroup, group.id)
-    sync_store.find_one.assert_called_once_with(
-        HelixJobAttempt,
-        workspace=job.workspace,
-        filter_str=json.dumps({"id": attempt.id, "parent": job.id}),
-    )
-    reserved = sync_store.update.call_args.args[0]
-    assert reserved.member_state(0).phase == "admitted"
-    group = await store.update(reserved)
-
-    sync_store.reset_mock()
-    sync_store.get_by_id.side_effect = [job, group]
-    sync_store.find_one.return_value = attempt
-    JobGroupAdmission(sync_store).reserve(
-        step.model_copy(update={"id": "next-step", "name": "next-step"}),
-        job_id=first.job_id,
-        current_attempt_id=attempt.id,
-    )
-    sync_store.update.assert_not_called()
+    job = await store.update(job.model_copy(update={"name": "renamed-job"}))
+    await admit_attempt(store, group.workspace, group.id, attempt.id)
+    group = await store.get_by_id(HelixJobGroup, group.id)
+    assert group.member_state(0).phase == "admitted"
+    version = group.db_version
+    await admit_attempt(store, group.workspace, group.id, attempt.id)
+    assert (await store.get_by_id(HelixJobGroup, group.id)).db_version == version
 
     untracked = await store.create(
         HelixJobAttempt(
@@ -356,13 +327,11 @@ async def test_scheduler_reserves_slots_only_for_admitted_attempts(
         )
     )
     untracked_job = job.model_copy(update={"current_attempt_id": untracked.id})
-    sync_store.reset_mock()
-    sync_store.get_by_id.side_effect = [untracked_job, group]
-    sync_store.find_one.return_value = untracked
-    untracked_step = step.model_copy(update={"attempt_id": untracked.id})
-    with pytest.raises(AdmissionDeferred, match="Attempt is not recorded"):
-        admission.reserve(untracked_step, job_id=first.job_id, current_attempt_id=untracked.id)
-    sync_store.update.assert_not_called()
+    untracked_job = await store.update(untracked_job)
+    with pytest.raises(JobGroupTransitionError, match="Attempt is not recorded"):
+        await admit_attempt(store, group.workspace, group.id, untracked.id)
+    untracked_job.current_attempt_id = attempt.id
+    await store.update(untracked_job)
 
     attempt.status = HelixJobStatus.COMPLETED
     await store.update(attempt)
@@ -492,24 +461,11 @@ async def test_scheduler_checks_capacity_and_group_version_before_dispatch(
     group.controller_state.admit_attempt(first.job_id, first.attempt_id, limit=1)
     job = await store.get_by_id(HelixJob, second.job_id)
     attempt = await store.get_by_id(HelixJobAttempt, second.attempt_id)
-    step = HelixJobStepWithContext(
-        id="step",
-        job="second",
-        job_id=second.job_id,
-        attempt_id=attempt.id,
-        fileset="artifacts",
-        workspace=group.workspace,
-        name="second",
-    )
-    sync_store = Mock(spec=SyncEntityClient)
-    sync_store.get_by_id.side_effect = [job, group]
-    sync_store.find_one.return_value = attempt
-    admission = JobGroupAdmission(sync_store)
-    with pytest.raises(AdmissionDeferred, match="capacity"):
-        admission.reserve(step, job_id=second.job_id, current_attempt_id=attempt.id)
-    sync_store.update.assert_not_called()
-
-    group = spare_capacity
+    group = await store.update(group)
+    with pytest.raises(JobGroupTransitionError, match="capacity"):
+        await admit_attempt(store, group.workspace, group.id, attempt.id)
+    group.controller_state = spare_capacity.controller_state
+    group = await store.update(group)
     found = await store.find_one(
         HelixJobAttempt,
         workspace=job.workspace,
@@ -532,35 +488,22 @@ async def test_scheduler_checks_capacity_and_group_version_before_dispatch(
             status=HelixJobStatus.CANCELLED,
         )
     )
-    old_job = job.model_copy(update={"current_attempt_id": earlier_attempt.id})
-    old_step = step.model_copy(update={"attempt_id": earlier_attempt.id})
-    sync_store.get_by_id.side_effect = [old_job, group]
-    sync_store.find_one.return_value = earlier_attempt
-    with pytest.raises(SchedulingDeferred, match="has settled"):
-        admission.reserve(old_step, job_id=second.job_id, current_attempt_id=earlier_attempt.id)
-    sync_store.update.assert_not_called()
+    job.current_attempt_id = earlier_attempt.id
+    job = await store.update(job)
+    with pytest.raises(JobGroupTransitionError, match="has settled"):
+        await admit_attempt(store, group.workspace, group.id, earlier_attempt.id)
+    job.current_attempt_id = attempt.id
+    await store.update(job)
 
-    unrecorded_group = group.model_copy(deep=True)
-    del unrecorded_group.controller_state.members[1]
-    sync_store.get_by_id.side_effect = [job, unrecorded_group]
-    sync_store.find_one.return_value = attempt
-    with pytest.raises(AdmissionDeferred, match="not recorded as a JobGroup member"):
-        admission.reserve(step, job_id=job.id, current_attempt_id=attempt.id)
-    sync_store.update.assert_not_called()
-
-    sync_store.get_by_id.side_effect = [job, group]
-    sync_store.find_one.return_value = attempt
-    sync_store.update.side_effect = EntityConflictError("Cancel won the version check")
-    with pytest.raises(SchedulingDeferred, match="confirm"):
-        admission.reserve(step, job_id=second.job_id, current_attempt_id=attempt.id)
-
+    saved_member = group.controller_state.members.pop(1)
+    group = await store.update(group)
+    with pytest.raises(JobGroupTransitionError, match="not recorded as a JobGroup member"):
+        await admit_attempt(store, group.workspace, group.id, attempt.id)
+    group.controller_state.members[1] = saved_member
     group.controller_state.status = JobGroupStatus.CANCELLING
-    sync_store.get_by_id.side_effect = [job, group]
-    sync_store.find_one.return_value = attempt
-    sync_store.update.reset_mock()
-    with pytest.raises(SchedulingDeferred, match="no longer accepting"):
-        admission.reserve(step, job_id=second.job_id, current_attempt_id=attempt.id)
-    sync_store.update.assert_not_called()
+    await store.update(group)
+    with pytest.raises(JobGroupTransitionError, match="no longer accepting"):
+        await admit_attempt(store, group.workspace, group.id, attempt.id)
 
 
 @pytest.mark.parametrize("attempt_inserted", [False, True])
@@ -649,20 +592,9 @@ async def test_interrupted_initial_publication_resumes_from_recorded_attempt(
     assert [attempt.id for attempt in (await store.list(HelixJobAttempt)).data] == [initial.id]
 
     saved_job = await store.get_by_id(HelixJob, pending.id)
-    sync_store = Mock(spec=SyncEntityClient)
-    sync_store.get_by_id.side_effect = [saved_job, group]
-    sync_store.find_one.return_value = initial
-    step = HelixJobStepWithContext(
-        id="step",
-        job=saved_job.name,
-        job_id=saved_job.id,
-        attempt_id=initial.id,
-        fileset=saved_job.fileset,
-        workspace=group.workspace,
-        name="first",
-    )
-    JobGroupAdmission(sync_store).reserve(step, job_id=saved_job.id, current_attempt_id=initial.id)
-    sync_store.update.assert_called_once_with(group)
+    assert saved_job.current_attempt_id == initial.id
+    await admit_attempt(store, group.workspace, group.id, initial.id)
+    group = await store.get_by_id(HelixJobGroup, group.id)
     assert group.controller_state.occupied_slots() == 1
 
 
