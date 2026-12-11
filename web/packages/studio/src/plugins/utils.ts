@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { importOutsideStudioBuild } from '@nemo/common/src/utils/chunkLoadRecovery';
 import { logger } from '@nemo/common/src/utils/logger';
 import { platformFetch } from '@nemo/sdk/src/utils/platformRequest';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
@@ -45,7 +46,10 @@ export async function loadPlugin(
   // host, not the Studio dev server (which may run on a different origin).
   const absoluteUrl = `${baseUrl}${manifest.bundleUrl}`;
   try {
-    const module: unknown = await import(/* @vite-ignore */ absoluteUrl);
+    // Outside Studio's build: a missing bundle must not trigger the reload for a stale Studio file.
+    const module: unknown = await importOutsideStudioBuild(
+      () => import(/* @vite-ignore */ absoluteUrl)
+    );
     if (!isPluginModule(module)) {
       logger.warn(`[plugins] Plugin "${manifest.name}" missing required exports (Root, navItems)`);
       return null;

@@ -5,6 +5,7 @@ import { browserPage } from '@nemo/common/src/utils/browserPage';
 import {
   CHUNK_RELOAD_GUARD_KEY,
   CHUNK_RELOAD_GUARD_MS,
+  importOutsideStudioBuild,
   installChunkLoadRecovery,
   isChunkLoadError,
   isChunkReloadInProgress,
@@ -20,6 +21,16 @@ const chunkError = () =>
 const preloadError = (payload: Error) =>
   Object.assign(new Event('vite:preloadError', { cancelable: true }), { payload });
 const mockReload = () => vi.spyOn(browserPage, 'reload').mockImplementation(() => {});
+// What Vite's build makes of `import(url)`: a failure is announced as vite:preloadError first,
+// then rethrown unless a listener called preventDefault.
+const viteWrappedImport = (error: Error) => () =>
+  Promise.reject(error).catch((reason: unknown) => {
+    const event = preloadError(reason as Error);
+    window.dispatchEvent(event);
+    if (!event.defaultPrevented) {
+      throw reason;
+    }
+  });
 
 beforeEach(() => {
   resetChunkLoadRecovery();
@@ -110,6 +121,30 @@ describe('installChunkLoadRecovery', () => {
     expect(event.defaultPrevented).toBe(false);
     expect(reload).not.toHaveBeenCalled();
     uninstall();
+  });
+
+  it('leaves a missing plugin bundle to its loader and recovers Studio files afterwards', async () => {
+    const reload = mockReload();
+    const uninstall = installChunkLoadRecovery();
+    const pluginError = new TypeError(
+      'Failed to fetch dynamically imported module: http://localhost/plugin-ui/example/index.js'
+    );
+
+    try {
+      await expect(importOutsideStudioBuild(viteWrappedImport(pluginError))).rejects.toBe(
+        pluginError
+      );
+      expect(reload).not.toHaveBeenCalled();
+      expect(isChunkReloadInProgress()).toBe(false);
+      expect(window.sessionStorage.getItem(CHUNK_RELOAD_GUARD_KEY)).toBeNull();
+
+      const studioFile = preloadError(chunkError());
+      window.dispatchEvent(studioFile);
+      expect(studioFile.defaultPrevented).toBe(true);
+      expect(reload).toHaveBeenCalledTimes(1);
+    } finally {
+      uninstall();
+    }
   });
 
   it('ignores errors that are not missing files, and stops after uninstall', () => {
