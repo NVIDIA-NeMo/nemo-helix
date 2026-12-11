@@ -2704,6 +2704,27 @@ authz:
         scopes:
         - models:write
         - platform:write
+    /apis/models/v2/workspaces/{workspace}/models/{model_id}/metadata:
+      get:
+        x-not-in-openapi: true
+        allowed_restricted_services: [service:model-metadata]
+        callers: [service_principal]
+        direct:
+          actor_perms:
+          - models.read
+        scopes:
+        - models:read
+        - platform:read
+      patch:
+        x-not-in-openapi: true
+        allowed_restricted_services: [service:model-metadata]
+        callers: [service_principal]
+        direct:
+          actor_perms:
+          - models.update
+        scopes:
+        - models:write
+        - platform:write
     /apis/models/v2/workspaces/{workspace}/models/{name}:
       delete:
         direct:

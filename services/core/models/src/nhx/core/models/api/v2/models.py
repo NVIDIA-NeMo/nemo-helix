@@ -25,6 +25,7 @@ from nemo_helix_plugin.jobs.client import AsyncJobsClient
 from nemo_helix_plugin.jobs.image import get_qualified_image
 from nemo_helix_plugin.jobs.spec import HelixJobSpec as HelixJobSpecModel
 from nemo_helix_plugin.jobs.types import CreateHelixJobRequest
+from nemo_helix_plugin.models.types import UpdateModelMetadataRequest
 from nhx.common.api.common import ErrorResponse, Page
 from nhx.common.api.parsed_filter import ParsedFilter, make_filter_dep
 from nhx.common.api.utils import generate_openapi_extra_params
@@ -488,6 +489,41 @@ async def update_model(
         await start_update_model_spec_job(updated_model)
 
     return updated_model
+
+
+@router.get(
+    "/v2/workspaces/{workspace}/models/{model_id}/metadata",
+    include_in_schema=False,
+    response_model_include={
+        "id": True,
+        "workspace": True,
+        "name": True,
+        "db_version": True,
+        "model_providers": True,
+        "metadata": True,
+        "api_endpoint": {"model_id"},
+    },
+)
+async def get_model_metadata_snapshot(
+    workspace: str,
+    model_id: str,
+    service: ModelEntityService = Depends(get_model_entity_service),
+) -> Model:
+    return await service.get_model_by_id(workspace, model_id)
+
+
+@router.patch(
+    "/v2/workspaces/{workspace}/models/{model_id}/metadata",
+    status_code=status.HTTP_204_NO_CONTENT,
+    include_in_schema=False,
+)
+async def update_model_metadata(
+    workspace: str,
+    model_id: str,
+    request: UpdateModelMetadataRequest,
+    service: ModelEntityService = Depends(get_model_entity_service),
+) -> None:
+    await service.update_model_metadata(workspace, model_id, request)
 
 
 @router.delete(

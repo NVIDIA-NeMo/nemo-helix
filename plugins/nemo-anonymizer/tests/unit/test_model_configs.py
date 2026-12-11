@@ -8,6 +8,7 @@ from __future__ import annotations
 import data_designer.config as dd
 import pytest
 import yaml
+from anonymizer.engine.ndd.model_loader import parse_model_configs
 from nemo_anonymizer_plugin.app.errors import AnonymizerInvalidConfigError
 from nemo_anonymizer_plugin.app.model_configs import (
     SelectedModelsOverrides,
@@ -45,6 +46,20 @@ def test_skips_empty_overrides() -> None:
     yaml_body = build_model_configs_yaml(model_configs=[_mc("a")], selected_models=overrides)
     parsed = yaml.safe_load(yaml_body)
     assert "selected_models" not in parsed
+
+
+def test_keeps_a_reasoning_setting_in_the_request_extra_body() -> None:
+    reasoning = {"effort": "low"}
+    config = dd.ModelConfig(
+        alias="a",
+        model="test/model",
+        provider="ws/p",
+        inference_parameters=dd.ChatCompletionInferenceParams(extra_body={"reasoning": reasoning}),
+    )
+
+    parsed = parse_model_configs(build_model_configs_yaml(model_configs=[config]))
+
+    assert parsed.model_configs[0].inference_parameters.generate_kwargs["extra_body"] == {"reasoning": reasoning}
 
 
 def test_rejects_selected_models_without_model_configs() -> None:

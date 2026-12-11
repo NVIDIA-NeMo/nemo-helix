@@ -5,6 +5,10 @@ import {
   InferenceParameters,
   type InferenceParametersProps,
 } from '@nemo/common/src/components/ModelSelectV2/InferenceParameters';
+import {
+  ReasoningSelect,
+  type ReasoningSelectProps,
+} from '@nemo/common/src/components/ReasoningSelect';
 import { ChevronDown, Sliders } from '@nemo/icons/icons';
 import type { InferenceParams } from '@nemo/sdk/generated/platform/schema';
 import {
@@ -30,6 +34,8 @@ export interface ParamsDropdownProps {
   fields?: InferenceParametersProps['fields'];
   /** Show only the icon, with the name in a tooltip, for tight layouts. */
   iconOnly?: boolean;
+  /** Add a reasoning choice, for callers whose request carries the gateway's `reasoning` field. */
+  reasoning?: Omit<ReasoningSelectProps, 'disabled'>;
 }
 
 export const ParamsDropdown: FC<ParamsDropdownProps> = ({
@@ -41,6 +47,7 @@ export const ParamsDropdown: FC<ParamsDropdownProps> = ({
   fieldMetadata,
   fields,
   iconOnly = false,
+  reasoning,
 }) => {
   const trigger = (
     <DropdownTrigger asChild showChevron={false}>
@@ -73,7 +80,7 @@ export const ParamsDropdown: FC<ParamsDropdownProps> = ({
         className="w-[250px] max-h-[600px] overflow-y-auto p-4"
         data-testid="params-dropdown-content"
       >
-        <Stack gap="4">
+        <Stack gap="4" className="w-full">
           <Text kind="body/semibold/md" className="text-secondary">
             Inference Params
           </Text>
@@ -84,6 +91,7 @@ export const ParamsDropdown: FC<ParamsDropdownProps> = ({
             fieldMetadata={fieldMetadata}
             fields={fields}
           />
+          {reasoning ? <ReasoningSelect {...reasoning} disabled={disabled} /> : null}
         </Stack>
       </DropdownContent>
     </DropdownRoot>

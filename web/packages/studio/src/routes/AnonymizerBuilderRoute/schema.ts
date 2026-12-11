@@ -5,6 +5,7 @@ import {
   INFERENCE_PARAMETER_FIELDS,
   type InferenceParameterField,
 } from '@nemo/common/src/components/ModelSelectV2/InferenceParameters';
+import type { ReasoningSetting } from '@nemo/common/src/components/ReasoningSelect';
 import { generateDefaultName } from '@nemo/common/src/utils/generateDefaultName';
 import type {
   AnonymizerConfig,
@@ -21,10 +22,10 @@ import {
   BUILTIN_DETECTOR_VALUE,
   DETECTION_ROLES,
   DETECTOR_ROLE,
-  DEFAULT_MODEL_MAX_TOKENS,
   DEFAULT_MODEL_TEMPERATURE,
   DEFAULT_MODEL_TIMEOUT_SECONDS,
   DEFAULT_MODEL_TOP_P,
+  defaultMaxTokens,
   DEFAULT_PREVIEW_ROWS,
   MAX_PREVIEW_ROWS,
   ENTITY_MODE_AUTO,
@@ -54,10 +55,12 @@ import { trimToUndefined } from '@studio/util/strings';
 import { z } from 'zod';
 
 export const roleModelSchema = z.object({
-  modelId: z.string(),
-  model: z.string(),
-  provider: z.string(),
+  modelId: z.string().default(''),
+  model: z.string().default(''),
+  provider: z.string().default(''),
   params: z.custom<Partial<InferenceParams>>().optional(),
+  reasoning: z.custom<ReasoningSetting>().optional(),
+  maxOutputTokens: z.number().optional(),
 });
 
 export const anonymizerFormSchema = z
@@ -242,6 +245,8 @@ const buildDetectConfig = (
 const buildRoleParams = (
   role: string,
   overrides: Partial<InferenceParams> = {},
+  reasoning: ReasoningSetting | undefined,
+  maxOutputTokens: number | undefined,
   includeDefaultTimeout = true
 ): Record<string, unknown> => {
   const defaultTimeout = includeDefaultTimeout ? { timeout: DEFAULT_MODEL_TIMEOUT_SECONDS } : {};
@@ -252,12 +257,16 @@ const buildRoleParams = (
     return { ...defaultTimeout, ...Object.fromEntries(kept) };
   }
 
+  // Data Designer rejects unknown inference parameters and sends extra_body keys at the top level.
+  const reasoningBody = reasoning ? { extra_body: { reasoning } } : {};
+  const maxTokens = overrides.max_tokens ?? defaultMaxTokens(maxOutputTokens);
   return {
     ...defaultTimeout,
-    max_tokens: DEFAULT_MODEL_MAX_TOKENS,
     temperature: DEFAULT_MODEL_TEMPERATURE,
     top_p: DEFAULT_MODEL_TOP_P,
     ...overrides,
+    max_tokens: Math.min(maxTokens, maxOutputTokens ?? maxTokens),
+    ...reasoningBody,
   };
 };
 
@@ -291,7 +300,13 @@ export const buildAnonymizerJobRequest = (
     const roleModel = form.roleModels[role];
     const model = roleModel?.model.trim() ?? '';
     const provider = roleModel?.provider.trim() ?? '';
-    const params = buildRoleParams(role, roleModel?.params, includeDefaultModelTimeout);
+    const params = buildRoleParams(
+      role,
+      roleModel?.params,
+      roleModel?.reasoning,
+      roleModel?.maxOutputTokens,
+      includeDefaultModelTimeout
+    );
     const key = `${provider}::${model}::${JSON.stringify(params)}`;
     let alias = aliasByModel.get(key);
     if (!alias) {
