@@ -8,17 +8,20 @@ import json
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
 
 import httpx
 import nemo_evals.taskset_runs.controller as controller_module
 import pytest
 from nemo_evals.agent_layers.models import AgentLayerEntity, AgentLayerRequest, image_digest
+from nemo_evals.agent_layers.runner import AgentLayerBuildSpec
 from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
 from nemo_evals.config import RunControllerConfig
 from nemo_evals.entities import AgentEvalResultEntity
 from nemo_evals.image_builds.models import BuildImage, BuildStatus
+from nemo_evals.image_builds.service import BuildJob, BuildJobs
+from nemo_evals.jobs.agent_layer_build import agent_layer_build_job_request
 from nemo_evals.taskset_runs.controller import (
     LIST_CHUNK,
     TERMINAL_JOB_STATUSES,
@@ -28,6 +31,7 @@ from nemo_evals.taskset_runs.controller import (
     JobsUnavailableError,
     StuckJob,
     TasksetRunReconciler,
+    settle_layer,
 )
 from nemo_evals.taskset_runs.entities import (
     MemberPhase,
@@ -58,6 +62,7 @@ from nemo_helix_plugin.client.errors import (
     PermissionDeniedError,
     UnprocessableEntityError,
 )
+from nemo_helix_plugin.entities import EntityClient
 from nemo_helix_plugin.entity_client import NemoEntityConflictError
 from nemo_helix_plugin.jobs.providers import CPUExecutionProvider
 from nemo_helix_plugin.jobs.schemas import FileStorageType, HelixJobResultResponse
@@ -2194,6 +2199,78 @@ async def test_a_layer_job_check_that_times_out_doesnt_stop_the_runs_task_job_re
     assert (await harness.phases(run))[0] == "image_preparing"
     assert (await harness.phases(run))[1] != "registered"  # its Job was read and settled
     assert report.jobs_reads > 0
+
+
+class LayerCheck:
+    """The Jobs and Entity Store calls of one building agent layer's check, its Job having ended without a result.
+    The call named ``stall`` never answers, as a hung connection doesn't, until the test sets ``release``."""
+
+    def __init__(self, layer: AgentLayerEntity, stall: str | None = None, job_status: str = "error") -> None:
+        self.layer, self.stall, self.job_status = layer, stall, job_status
+        self.stalled = asyncio.Event()
+        self.release = asyncio.Event()
+        workspace, _, name = layer.task.partition("/")
+        spec = AgentLayerBuildSpec(
+            workspace=workspace,
+            task=name,
+            revision_digest=layer.revision_digest,
+            agent_key=layer.agent_key,
+            attempt=layer.attempt,
+        )
+        self.custom_fields = agent_layer_build_job_request(spec, name=layer.job, record_id="1").custom_fields
+
+    async def _answer(self, call: str) -> None:
+        if call == self.stall:
+            self.stalled.set()
+            await self.release.wait()
+
+    async def get(self, name: str) -> BuildJob:  # the layer's Job
+        await self._answer("jobs-get")
+        return BuildJob(id=f"id-{name}", status=self.job_status, custom_fields=self.custom_fields)
+
+    async def update(self, entity: AgentLayerEntity) -> AgentLayerEntity:  # the failure write
+        await self._answer("update")
+        return entity
+
+    async def lookup(self, task: str, revision: str, key: str, breaker: JobsBreaker | None) -> AgentLayerEntity | None:
+        if breaker is None:
+            return self.layer
+        return await settle_layer(cast(EntityClient, self), cast(BuildJobs, self), self.layer, breaker)
+
+
+@pytest.mark.parametrize(
+    ("stall", "jobs_timeouts", "settle_timeouts"), [("jobs-get", 1, 0), ("update", 0, 1)], ids=["jobs-get", "update"]
+)
+async def test_a_stalled_layer_check_doesnt_hold_another_runs_grant(
+    harness, harbor_plan, jobs, monkeypatch, stall, jobs_timeouts, settle_timeouts
+):
+    """Every run's settle ends before any grant: a stalled layer check gets its budget, not the client timeout, so a
+    ready run whose queue deadline falls between the two still gets its slot. Only a stalled Jobs GET is a Jobs
+    timeout; a stalled failure write is a layer settle timeout."""
+    monkeypatch.setattr(controller_module, "_LAYER_SETTLE_SECONDS", 0.05)
+    plan = layered(harbor_plan)
+    check = LayerCheck(agent_layer(plan, 0, "running"), stall)
+    harness.reconciler._agent_layers = check.lookup
+    waiting = await harness.submit(sized(plan, 1), name="run-a")
+    deadline = T0 + timedelta(seconds=controller_module.READ_TIMEOUT_SECONDS / 2)  # past the budget, before a timeout
+    ready = await harness.submit(sized(harbor_plan, 1), name="run-b", execution_deadline_at=deadline)
+
+    report = await asyncio.wait_for(harness.cycle(), timeout=5)  # the stalled call never answers: no client timeout
+
+    assert check.stalled.is_set() and not check.release.is_set()
+    assert [r.name for r in jobs.created] == [task(ready, 0)]
+    assert await harness.phases(waiting) == ["image_preparing"]  # its layer is still building as far as it knows
+    assert (report.jobs_timeouts, report.layer_settle_timeouts) == (jobs_timeouts, settle_timeouts)
+
+
+async def test_a_cycle_reports_its_layer_job_reads(harness, harbor_plan, jobs):
+    plan = layered(harbor_plan)
+    harness.reconciler._agent_layers = LayerCheck(agent_layer(plan, 0, "running"), job_status="running").lookup
+    await harness.submit(sized(plan, 1), name="run-a")
+    within = await harness.cycle(at=WAIT_UNTIL - CYCLE)  # within the wait: the layer's Job is read
+    past = await harness.cycle()  # past it: only the layer is read
+    assert within.jobs_reads - past.jobs_reads == 1
+    assert within.jobs_timeouts == 0 and within.layer_settle_timeouts == 0
 
 
 async def test_a_failed_layer_read_keeps_the_task_waiting_until_the_deadline(harness, harbor_plan, jobs):

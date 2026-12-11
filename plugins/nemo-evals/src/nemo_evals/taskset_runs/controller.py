@@ -209,6 +209,7 @@ class JobsBreaker:
         self.tripped = False
         self.timeouts = 0
         self.reads = 0  # Jobs read requests it let through: lists, GETs, results, step listings
+        self.settle_timeouts = 0  # agent-layer checks whose failure write or reread ran out of time (layer breaker)
 
     def trip(self) -> None:
         self.tripped = True
@@ -348,6 +349,7 @@ class CycleReport:
     oldest_queued_wait: timedelta | None = None
     jobs_timeouts: int = 0
     jobs_reads: int = 0  # Jobs read requests: lists, GETs, results, step listings
+    layer_settle_timeouts: int = 0  # agent-layer checks whose failure write or reread ran out of time
     created: int = 0
     # Runs whose changed snapshot was stored by a write of its own; one carried by a start or terminal write
     # isn't counted.
@@ -383,6 +385,9 @@ class MemberListingIncompleteError(RuntimeError):
 #: Agent layer reads a run's settle sends at once.
 _LAYER_READS = 8
 
+#: How long one agent layer's Job check may take, from its Jobs GET through the failure write and a conflict's reread.
+_LAYER_SETTLE_SECONDS = 2.0
+
 #: A task revision's newest agent layer for an install key: ``(task entity name, revision digest, key, breaker)``.
 #: With a breaker, a layer whose Job has ended without a result comes back failed; with None, it's only read.
 AgentLayerLookup = Callable[[str, str, str, "JobsBreaker | None"], Awaitable["AgentLayerEntity | None"]]
@@ -406,24 +411,49 @@ def agent_layer_lookup(entities: EntityClient, jobs_in: Callable[[str], BuildJob
             return None  # the task or revision is gone: its members run on the plan's image
         if layer is None or breaker is None or breaker.tripped:
             return layer
-        try:
-            return await settle_abandoned(entities, _GuardedBuildJobs(jobs_in(workspace), breaker), layer)
-        except Exception as exc:  # e.g. the failure write's outcome is unknown: wait, and read the layer again
-            logger.warning("Checking agent layer %s's Job %s failed: %s", layer.name, layer.job, exc)
-            return layer
+        return await settle_layer(entities, jobs_in(workspace), layer, breaker)
 
     return lookup
+
+
+async def settle_layer(
+    entities: EntityClient, jobs: BuildJobs, layer: AgentLayerEntity, breaker: JobsBreaker
+) -> AgentLayerEntity:
+    """``layer``, failed when its Job has ended without a result (:func:`settle_abandoned`); else as read.
+
+    The check gets ``_LAYER_SETTLE_SECONDS`` in all, its Jobs GET, failure write and a conflict's reread together:
+    every run's settle ends before any grant, so a stalled check must not hold the slots of runs ready to run. Past
+    the budget the layer comes back as read; a failure write stored anyway is read next cycle. A stalled Jobs GET
+    trips ``breaker`` as a Jobs timeout; a stalled write or reread counts in its ``settle_timeouts``.
+    """
+    guarded = _GuardedBuildJobs(jobs, breaker)
+    budget = asyncio.timeout(_LAYER_SETTLE_SECONDS)
+    try:
+        async with budget:
+            return await settle_abandoned(entities, guarded, layer)
+    except Exception as exc:
+        if not budget.expired():  # e.g. the failure write's outcome is unknown: wait, and read the layer again
+            logger.warning("Checking agent layer %s's Job %s failed: %s", layer.name, layer.job, exc)
+        elif guarded.waiting:
+            breaker.trip()
+            logger.warning("Agent layer %s's Job %s didn't answer in %ss", layer.name, layer.job, _LAYER_SETTLE_SECONDS)
+        else:
+            breaker.settle_timeouts += 1
+            logger.warning("Failing agent layer %s didn't finish in %ss", layer.name, _LAYER_SETTLE_SECONDS)
+        return layer
 
 
 class _GuardedBuildJobs:
     """:class:`BuildJobs` whose reads ``breaker`` counts and stops; creating a Job isn't a lookup's business.
 
     A read that times out or can't connect trips the breaker and finds no Job, so the layer stays building.
+    ``waiting`` says a read is still out, as when a budget around it runs out.
     """
 
     def __init__(self, inner: BuildJobs, breaker: JobsBreaker) -> None:
         self._inner = inner
         self._breaker = breaker
+        self.waiting = False
 
     async def create(self, request: CreateHelixJobRequest) -> str:
         raise NotImplementedError("a layer lookup only reads Jobs")
@@ -432,11 +462,14 @@ class _GuardedBuildJobs:
         if self._breaker.tripped:
             return None
         self._breaker.reads += 1
+        self.waiting = True  # left set when the read is cancelled: it never answered
         try:
-            return await self._inner.get(name)
+            job = await self._inner.get(name)
         except (NemoTransportError, httpx.TransportError, TimeoutError):
             self._breaker.trip()
-            return None
+            job = None
+        self.waiting = False
+        return job
 
 
 def _task_revision(plan: TasksetRunPlan, index: int) -> tuple[str, str] | None:
@@ -696,7 +729,7 @@ class TasksetRunReconciler:
         report.progress_behind += len(still_behind)
         report.progress_unverified = len(unsettled - still_behind)
         self._left_behind = set(report.behind) | still_behind
-        self._report(report, ordered, stuck_by_creator, breaker, now, started, runs)
+        self._report(report, ordered, stuck_by_creator, breaker, layer_breaker, now, started, runs)
         return report
 
     # ---- settle phase -----------------------------------------------------------------------------------
@@ -1424,6 +1457,7 @@ class TasksetRunReconciler:
         ordered: list[_RunState],
         stuck_by_creator: Counter[str],
         breaker: JobsBreaker,
+        layer_breaker: JobsBreaker,
         now: datetime,
         started: float,
         runs: list[TasksetRunEntity],
@@ -1444,13 +1478,14 @@ class TasksetRunReconciler:
         report.queued = queued
         report.held_by_creator = dict(held_by_creator)
         report.oldest_queued_wait = oldest
-        report.jobs_timeouts += breaker.timeouts
-        report.jobs_reads += breaker.reads
+        report.jobs_timeouts += breaker.timeouts + layer_breaker.timeouts
+        report.jobs_reads += breaker.reads + layer_breaker.reads
+        report.layer_settle_timeouts += layer_breaker.settle_timeouts
         logger.info(
             "Taskset runs: task slots %d/%d, queued tasks %d, open runs %d, oldest queued run waited %s, "
             "held per creator %s, stuck Jobs %d, created %d, progress writes %d, progress behind %d, "
             "progress unverified %d, cycle %.1fs, "
-            "Jobs timeouts %d, Jobs reads %d%s",
+            "Jobs timeouts %d, Jobs reads %d, layer settle timeouts %d%s",
             report.used,
             report.cap,
             report.queued,
@@ -1465,6 +1500,7 @@ class TasksetRunReconciler:
             time.monotonic() - started,
             report.jobs_timeouts,
             report.jobs_reads,
+            report.layer_settle_timeouts,
             f", grant phase skipped: {report.grant_skipped}" if report.grant_skipped else "",
         )
 
