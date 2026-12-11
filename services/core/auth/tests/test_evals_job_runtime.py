@@ -233,17 +233,17 @@ def _pod_token(
     attributes: Attributes | None,
     subject: Principal = CREATOR,
     *,
-    job_uid: str | None = None,
+    job_id: str | None = None,
     attempt_id: str | None = None,
     actor: dict | None = None,
 ) -> str:
-    """The shape of a token exchanged for a Kubernetes or Docker Job's delegation, naming its Job when ``job_uid``
+    """The shape of a token exchanged for a Kubernetes or Docker Job's delegation, naming its Job when ``job_id``
     and its attempt when ``attempt_id``. A pod's service account acts unless ``actor`` says otherwise."""
     claims: dict = {"sub": subject.id, "email": subject.email, "act": actor or POD_ACTOR}
     if attributes is not None:
         claims[SERVICE_ATTRIBUTES_CLAIM] = attributes
-    if job_uid is not None:
-        claims["nhx_workload_job_id"] = job_uid
+    if job_id is not None:
+        claims["nhx_workload_job_id"] = job_id
     if attempt_id is not None:
         claims["nhx_workload_attempt_id"] = attempt_id
     return _encode_access_token(
@@ -277,7 +277,7 @@ def _job_token(auth: AuthConfig, kind: str, *, job_id: str | None = None, attemp
     if kind == "subprocess":
         return _subprocess_token(auth, None, job_id=job_id, attempt_id=attempt_id)
     actor = DOCKER_ACTOR if kind == "docker" else POD_ACTOR
-    return _pod_token(auth, None, job_uid=job_id, attempt_id=attempt_id, actor=actor)
+    return _pod_token(auth, None, job_id=job_id, attempt_id=attempt_id, actor=actor)
 
 
 _MINTS = pytest.mark.parametrize("mint", [_pod_token, _subprocess_token], ids=["pod", "subprocess"])
@@ -371,12 +371,12 @@ def test_a_token_naming_another_job_is_refused_on_the_build_route(platform: Plat
     with _workload_exchange(platform) as auth:
         grant = _build_grant(platform)
         loaded = platform.ctx.test_client.get(platform.build_path, headers=_bearer(_pod_token(auth, grant)))
-        job_uid = loaded.json()["build"]["job_id"]
-        assert job_uid
+        job_id = loaded.json()["build"]["job_id"]
+        assert job_id
 
-        own = _bearer(_pod_token(auth, grant, job_uid=job_uid))
+        own = _bearer(_pod_token(auth, grant, job_id=job_id))
         assert platform.ctx.test_client.get(platform.build_path, headers=own).status_code == 200
-        other = _bearer(_pod_token(auth, grant, job_uid="another-job"))
+        other = _bearer(_pod_token(auth, grant, job_id="another-job"))
         assert platform.ctx.test_client.get(platform.build_path, headers=other).status_code == 403
         refused = platform.ctx.test_client.put(platform.build_path, headers=other, json=_progress(platform.build))
         assert refused.status_code == 403
@@ -676,7 +676,7 @@ def test_the_result_write_checks_the_submitters_workspace_access(platform: Platf
     the submitter can't write stays closed."""
     job, ref = result_job("eval-elsewhere", workspace="other")
     with _workload_exchange(platform) as auth:
-        token = _pod_token(auth, None, job_uid=job.id, attempt_id=job.attempt_id)
+        token = _pod_token(auth, None, job_id=job.id, attempt_id=job.attempt_id)
         response = platform.ctx.test_client.put(
             _result_path(job.name, "other"), headers=_bearer(token), json=_report(ref)
         )
