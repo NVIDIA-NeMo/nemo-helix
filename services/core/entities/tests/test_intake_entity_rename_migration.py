@@ -252,3 +252,50 @@ def test_downgrade_leaves_an_evaluation_row_that_is_not_an_intake_evaluation(con
     downgrade(config, PRE_REVISION)
     with _connect(config) as connection:
         assert _snapshot(connection)["evaluation-foreign"][:2] == ("evaluation", "not-intake")
+
+
+def test_an_unrelated_experiment_row_under_another_parent_does_not_block_the_upgrade(config: Config) -> None:
+    """The vacating check is per parent: a same-named ``experiment`` elsewhere is not a collision."""
+    upgrade(config, PRE_REVISION)
+    with _connect(config) as connection:
+        _seed(connection, [("task-p", "task", "p", {}), ("task-q", "task", "q", {})])
+        entities = sa.Table("entities", sa.MetaData(), autoload_with=connection)
+        connection.execute(
+            sa.insert(entities),
+            [
+                # Under parent p: a group and an Evaluation of the same name; the Evaluation vacates first.
+                {
+                    "id": "experiment_group-1",
+                    "workspace": "default",
+                    "entity_type": "experiment_group",
+                    "name": "n",
+                    "parent": "task-p",
+                    "data": GROUP,
+                },
+                {
+                    "id": "experiment-1",
+                    "workspace": "default",
+                    "entity_type": "experiment",
+                    "name": "n",
+                    "parent": "task-p",
+                    "data": EVALUATION,
+                },
+                # Under parent q: an unrelated row of the same name that is not Evaluation-shaped.
+                {
+                    "id": "experiment-2",
+                    "workspace": "default",
+                    "entity_type": "experiment",
+                    "name": "n",
+                    "parent": "task-q",
+                    "data": GROUP,
+                },
+            ],
+        )
+
+    upgrade(config, RENAME_REVISION)
+
+    with _connect(config) as connection:
+        rows = _snapshot(connection)
+    assert rows["experiment_group-1"][0] == "experiment"
+    assert rows["experiment-1"][0] == "evaluation"
+    assert rows["experiment-2"][0] == "experiment"

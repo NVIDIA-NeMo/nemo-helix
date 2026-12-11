@@ -188,7 +188,7 @@ def _collisions(connection: sa.Connection, *, source: str, destination: str, sou
     """Rows of ``source`` (satisfying ``source_matches``) whose ``(workspace, name, parent)`` is taken in ``destination``."""
     taken = _entities.alias("taken")
     candidates = connection.execute(
-        sa.select(_entities.c.workspace, _entities.c.name, _entities.c.data)
+        sa.select(_entities.c.workspace, _entities.c.name, _entities.c.parent, _entities.c.data)
         .select_from(
             _entities.join(
                 taken,
@@ -233,7 +233,9 @@ def _check_can_migrate_up(connection: sa.Connection) -> None:
     )
     # ``experiment`` rows that look like Evaluations are about to vacate it, so only the rest can clash.
     experiment_clashes = [
-        row for row in experiment_clashes if not _evaluation_is_vacating(connection, row.workspace, row.name)
+        row
+        for row in experiment_clashes
+        if not _evaluation_is_vacating(connection, row.workspace, row.name, row.parent)
     ]
     if experiment_clashes:
         problems.append(
@@ -246,11 +248,14 @@ def _check_can_migrate_up(connection: sa.Connection) -> None:
         )
 
 
-def _evaluation_is_vacating(connection: sa.Connection, workspace: str, name: str) -> bool:
-    """Whether the ``experiment`` row at ``(workspace, name)`` is an Evaluation that step 1 will move away."""
+def _evaluation_is_vacating(connection: sa.Connection, workspace: str, name: str, parent: str | None) -> bool:
+    """Whether the ``experiment`` row at ``(workspace, name, parent)`` is an Evaluation that step 1 will move away."""
     rows = connection.execute(
         sa.select(_entities.c.data).where(
-            _entities.c.entity_type == "experiment", _entities.c.workspace == workspace, _entities.c.name == name
+            _entities.c.entity_type == "experiment",
+            _entities.c.workspace == workspace,
+            _entities.c.name == name,
+            sa.func.coalesce(_entities.c.parent, "") == (parent or ""),
         )
     ).all()
     return bool(rows) and all(_looks_like_evaluation(row.data) for row in rows)
