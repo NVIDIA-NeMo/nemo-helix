@@ -115,7 +115,8 @@ describe('CommunityPluginsRoute', () => {
             plugin: {
               name: 'calendar',
               title: 'Calendar',
-              permissions: ['intake.read'],
+              permissions: ['intake.spans.read'],
+              callback_workspaces: ['research'],
               components: {
                 controller: { source: { image }, replicas: 1, env: [{ name: 'MODE' }] },
               },
@@ -132,7 +133,15 @@ describe('CommunityPluginsRoute', () => {
     await user.click(form.getByRole('button', { name: 'Preview' }));
     await screen.findByText('Deployment manifest');
     const dialog = await screen.findByRole('dialog');
-    for (const text of [image, 'intake.read', 'MODE', 'replicas', 'not yet supported']) {
+    for (const text of [
+      image,
+      'intake.spans.read',
+      'research',
+      'callback_workspaces',
+      'MODE',
+      'replicas',
+      'not yet supported',
+    ]) {
       expect(dialog).toHaveTextContent(text);
     }
   });

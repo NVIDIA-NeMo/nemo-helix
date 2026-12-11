@@ -98,11 +98,15 @@ to inject no proxy.
 
 The embedded PDP uses normal IAM workspace bindings and route permissions. A
 reserved callback role is specific to the plugin, the installation UUID and one
-concrete workspace. It contains only catalog permissions from the matching,
-consented, ready registration; neither token claims nor caller-supplied lists
-can enlarge it. Removal or disable invalidates the role, even if a binding or
+concrete workspace. That workspace must be in `plugin.callback_workspaces`
+**and** have a matching IAM binding. Omitting the list grants no callbacks.
+The role contains only catalog permissions from the consented, ready registration;
+adding a workspace or permission changes the consent digest. Removal or disable invalidates the role, even if a binding or
 signed token remains. A missing role never grants `ServiceSystem`. This path
-does not grant an IAM role to the human invoking the gateway.
+does not grant an IAM role to the human invoking the gateway. The list is a
+temporary service-identity limit, not the user's workspace boundary: the
+gateway authorizes the caller, but downstream Intake calls run as the plugin.
+Do not treat this as enforcing the user's own Intake permissions.
 
 The public installer still rejects authenticated image installs and nonempty
 callback permissions. Issuance and policy checks are tested with a binding in

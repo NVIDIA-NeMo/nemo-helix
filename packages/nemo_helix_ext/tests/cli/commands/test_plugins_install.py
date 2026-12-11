@@ -113,12 +113,28 @@ def test_preview_posts_manifest_url_and_shows_what_is_approved() -> None:
 
 def test_preview_v2_shows_the_reviewed_components_and_permissions() -> None:
     controller = {"source": {"image": f"registry.example/demo@sha256:{BUNDLE_SHA}"}, "env": [{"name": "MODE"}]}
-    plugin = {"name": "demo", "title": "Demo", "components": {"controller": controller}, "permissions": ["intake.read"]}
+    plugin = {
+        "name": "demo",
+        "title": "Demo",
+        "components": {"controller": controller},
+        "permissions": ["intake.spans.read"],
+        "callback_workspaces": ["research"],
+    }
     review = PREVIEW | {"manifest": {"schema_version": 2, "plugin": plugin}}
     runner, state = make_runner(Recorder([httpx.Response(200, json=review)]))
     result = runner.invoke(app, ["plugins", "preview", MANIFEST_URL, "-f", "raw"], obj=state)
     assert result.exit_code == 0, result.output
-    for text in ("controller", BUNDLE_SHA, "MODE", "replicas", "intake.read", DIGEST, "not in a sandbox"):
+    for text in (
+        "controller",
+        BUNDLE_SHA,
+        "MODE",
+        "replicas",
+        "intake.spans.read",
+        "callback_workspaces",
+        "research",
+        DIGEST,
+        "not in a sandbox",
+    ):
         assert text in result.output
 
 

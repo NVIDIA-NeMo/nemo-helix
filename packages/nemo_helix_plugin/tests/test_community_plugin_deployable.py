@@ -73,6 +73,31 @@ def test_invalid_source(source: dict) -> None:
         DeploymentManifest[EnvSetting].model_validate(document(components={"api": API | {"source": source}}))
 
 
+def test_callback_workspace_scope_is_explicit_and_consented() -> None:
+    def review(**fields: object):
+        return review_manifest(
+            DeploymentManifest[EnvSetting].model_validate(document(permissions=["intake.spans.list"], **fields))
+        )
+
+    legacy, digest = review()
+    assert "callback_workspaces" not in legacy.plugin.model_dump()
+    assert review(callback_workspaces=[]) == (legacy, digest)
+    public, scoped_digest = review(callback_workspaces=["default"])
+    assert public.plugin.callback_workspaces == ("default",)
+    assert scoped_digest != digest
+    assert review(callback_workspaces=["default", "research"])[1] != scoped_digest
+
+
+@pytest.mark.parametrize(
+    "workspaces", [["*"], ["-"], ["system"], ["{workspace}"], ["other/team"], ["default", "default"]]
+)
+def test_callback_workspaces_require_distinct_concrete_tenants(workspaces: list[str]) -> None:
+    with pytest.raises(ValidationError):
+        DeploymentManifest[EnvSetting].model_validate(
+            document(permissions=["intake.spans.list"], callback_workspaces=workspaces)
+        )
+
+
 @pytest.mark.parametrize(
     "components",
     [
@@ -110,6 +135,7 @@ def test_invalid_components(components: dict) -> None:
         },
         {"endpoints": [ROUTE | {"upstream": TARGET}, ROUTE | {"upstream_url": "https://example.com/x"}]},
         {"permissions": ["*"]},
+        {"callback_workspaces": ["default"]},
         {"permissions": ["intake.read", "intake.read"]},
     ],
 )

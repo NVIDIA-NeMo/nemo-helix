@@ -133,6 +133,11 @@ async def review_snapshot(client: httpx.AsyncClient, source: ManifestSource) -> 
                 TRUST_WARNING
                 + " Deployable plugins run publisher code with the approved secrets and permissions. Local Docker supports one digest-pinned API image and requires a platform signing key published by the Auth service. Other sources and callback permissions are preview-only."
             )
+            if authored.plugin.permissions:
+                if authored.plugin.callback_workspaces:
+                    warning += " Callback permissions apply to the plugin service identity in each listed workspace, not to the invoking user."
+                else:
+                    warning += " No callback workspaces were requested; no callback access can be granted."
             if any(isinstance(source, BootSource) for source in sources):
                 warning += " Boot pins the wheel, not its dependencies; resolution at startup may change."
             if any(isinstance(source, BuildSource) for source in sources):
