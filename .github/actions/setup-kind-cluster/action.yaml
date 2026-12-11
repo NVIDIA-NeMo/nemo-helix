@@ -11,12 +11,6 @@ inputs:
   kind-ip-family:
     description: Kind IP family (ipv4, ipv6, or dual)
     default: ipv4
-  kind-pod-subnet:
-    description: Optional custom pod CIDRs (comma separated for dual stack)
-    default: ""
-  kind-service-subnet:
-    description: Optional custom Service CIDRs (comma separated for dual stack)
-    default: ""
   kind-cluster-name:
     description: Kind cluster name
     required: true
@@ -158,8 +152,6 @@ runs:
         KIND_ENABLE_GATEWAY: ${{ inputs['kind-enable-gateway'] }}
         KIND_ENABLE_NETWORK_POLICIES: ${{ inputs['kind-enable-network-policies'] }}
         KIND_IP_FAMILY: ${{ inputs['kind-ip-family'] }}
-        KIND_NETWORK_POLICY_POD_SUBNET: ${{ inputs['kind-pod-subnet'] }}
-        KIND_SERVICE_SUBNET: ${{ inputs['kind-service-subnet'] }}
       run: bash e2e/k8s/scripts/setup_local_kind_cpu.sh
 
     - name: Set default kubectl namespace
