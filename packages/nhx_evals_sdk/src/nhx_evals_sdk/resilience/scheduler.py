@@ -65,7 +65,10 @@ class ResilienceMaxAttemptsExceededError(ResilienceError):
 
 
 class ResilienceCancelledError(ResilienceError):
-    """Raised when operation is cancelled during scheduler flow."""
+    """Raised when the scheduler refuses an operation because it is shutting down.
+
+    Cancelling the task that runs an operation raises ``asyncio.CancelledError``, not this.
+    """
 
 
 @dataclass
@@ -238,17 +241,14 @@ class ResilienceScheduler:
             result = await operation(*args, **kwargs)
             succeeded = True
             return result
-        except asyncio.CancelledError as exc:
+        except asyncio.CancelledError:
+            # Re-raised as is: an Exception subclass would let callers that tolerate failed requests turn the
+            # cancellation into a failed row instead of stopping.
             cancelled = True
             async with controller.lock, self._lock:
                 self._metrics.cancellations += 1
                 controller.state.counters.cancellations += 1
-            raise ResilienceCancelledError(
-                "Operation cancelled",
-                endpoint_key=endpoint_key,
-                attempt=attempt,
-                cause=exc,
-            ) from exc
+            raise
         finally:
             elapsed = 0.0
             if dispatched_at is not None:

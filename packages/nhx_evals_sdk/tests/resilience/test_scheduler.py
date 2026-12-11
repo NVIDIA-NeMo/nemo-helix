@@ -7,7 +7,6 @@ import httpx
 import pytest
 from nhx_evals_sdk.resilience.config import ResilienceConfig
 from nhx_evals_sdk.resilience.scheduler import (
-    ResilienceCancelledError,
     ResilienceDeadlineExceededError,
     ResilienceMaxAttemptsExceededError,
     ResilienceQueueFullError,
@@ -419,10 +418,28 @@ async def test_cancelled_attempt_leaves_the_sample_runtime_unknown():
         )
         await started.wait()
         task.cancel()
-        with pytest.raises(ResilienceCancelledError):
+        with pytest.raises(asyncio.CancelledError):
             await task
 
     assert runtime.seconds is None
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_operation_raises_cancelled_error_and_is_not_retried():
+    scheduler = ResilienceScheduler(_no_wait_config())
+    calls = 0
+
+    async def cancelled() -> str:
+        nonlocal calls
+        calls += 1
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError) as raised:
+        await scheduler.run_with_resilience("endpoint-cancelled", cancelled, max_attempts=3, deadline_at=None)
+
+    assert not isinstance(raised.value, Exception)
+    assert calls == 1
+    assert (await scheduler.summary())["cancellations"] == 1
 
 
 @pytest.mark.asyncio
