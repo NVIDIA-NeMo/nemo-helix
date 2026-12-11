@@ -81,13 +81,19 @@
               ]
             }
           },
+          "probe_timeout_seconds": 60.0,
+          "scoring_timeout_seconds": 120.0,
+          "probe_max_retries": 1,
+          "scoring_max_retries": 3,
+          "backoff_initial_ms": null,
+          "backoff_cap_ms": null,
           "inference": null,
           "system_prompt": null,
           "reasoning": null,
           "ignore_request_failure": false,
           "job_type": "online"
         },
-        "digest": "bc3b57f6ae0cb4864197036595e30e301b8df2b2b3c64a605ac460eaad9aa83f",
+        "digest": "ab89ede416295e1305f50c440f7f413a923835b1ca9506b15e8252bd8c8f51af",
         "kind": "inline"
       }
     }

@@ -158,6 +158,15 @@ def default_structured_output_mode(format: str | None = None) -> StructuredOutpu
     return StructuredOutputMode.OPENAI_RESPONSE_FORMAT
 
 
+_FORMAT_ERROR_CODES = {
+    "unsupported_parameter",
+    "unsupported_value",
+    "unknown_parameter",
+    "invalid_value",
+    "invalid_type",
+    "invalid_parameter",
+    "invalid_request_error",
+}
 _FORMAT_FIELD = r"\b(?:response_format|json_schema|guided_json|nvext|extra_body)(?:\.\w+)*\b"
 _FORMAT_REJECTION = re.compile(
     rf"(?:unsupported(?: (?:parameter|field|value))?|invalid value|(?:unknown|unrecognized) (?:field|parameter)"
@@ -179,15 +188,7 @@ def _rejects_format_field(detail: object) -> bool:
     if isinstance(detail, dict):
         # OpenAI-compatible endpoints can identify the rejected parameter and error code directly.
         code = detail.get("code")
-        if code and code not in (
-            "unsupported_parameter",
-            "unsupported_value",
-            "unknown_parameter",
-            "invalid_value",
-            "invalid_type",
-            "invalid_parameter",
-            "invalid_request_error",
-        ):
+        if isinstance(code, str) and code and code not in _FORMAT_ERROR_CODES:
             return False
         if param := detail.get("param"):
             return bool(re.fullmatch(_FORMAT_FIELD, str(param)))

@@ -240,16 +240,21 @@ async def test_detect_structured_output_mode_falls_back_to_nvext_when_root_inval
 
 
 @pytest.mark.asyncio
-async def test_rate_limited_probe_does_not_try_or_cache_another_format():
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        (422, {"detail": "Unsupported response_format"}),
+        (400, {"error": {"code": 400, "param": None, "message": "Unsupported response_format: json_schema"}}),
+    ],
+)
+async def test_rate_limited_probe_does_not_try_or_cache_another_format(status, body):
     error = httpx.HTTPStatusError(
         "Rate limited",
         request=httpx.Request("POST", "https://judge.test"),
         response=httpx.Response(429, headers={"Retry-After": "30"}),
     )
     unsupported = httpx.HTTPStatusError(
-        "Unprocessable entity",
-        request=error.request,
-        response=httpx.Response(422, json={"detail": "Unsupported response_format"}),
+        "Format rejected", request=error.request, response=httpx.Response(status, json=body)
     )
     wrapped = RuntimeError("adapter request failed")
     wrapped.__cause__ = unsupported
