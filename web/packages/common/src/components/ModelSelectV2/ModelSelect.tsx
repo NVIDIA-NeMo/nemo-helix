@@ -15,6 +15,7 @@ export const ModelSelect: FC<ModelSelectProps> = ({
   paramsFieldMetadata,
   paramsFields,
   paramsIconOnly,
+  paramsReasoning,
   onOpenChange,
   'aria-label': ariaLabel,
   ...dropdownProps
@@ -61,6 +62,7 @@ export const ModelSelect: FC<ModelSelectProps> = ({
         fieldMetadata={paramsFieldMetadata}
         fields={paramsFields}
         iconOnly={paramsIconOnly}
+        reasoning={paramsReasoning}
       />
     </Group>
   );

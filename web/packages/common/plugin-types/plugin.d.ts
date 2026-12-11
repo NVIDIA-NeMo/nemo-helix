@@ -3,7 +3,7 @@
 import * as React$2 from "react";
 import React$1, { AriaAttributes, CSSProperties, ChangeEvent, ComponentProps, ComponentPropsWithRef, ComponentPropsWithoutRef, ComponentType, ElementType, FC, ForwardRefExoticComponent, JSX as JSX$1, JSXElementConstructor, KeyboardEventHandler, LabelHTMLAttributes, MouseEventHandler, PropsWithChildren, ReactElement, ReactNode, Ref, RefAttributes, RefObject, SVGProps } from "react";
 import { ThreadMessageLike, ThreadPrimitive, ToolCallMessagePartComponent } from "@assistant-ui/react";
-import { FilesListFilesetFilesParams, FilesListFilesetsParams, FilesetFileOutput, FilesetOutput, FilesetOutputsPage, FilesetPurpose, HelixJobLog, HelixJobStatus, InferenceParams, ListFilesetFilesResponse, ModelEntity, ModelEntityFilter, ModelEntitysPage, ModelProvidersPage, ModelsListModelsParams, ModelsListProvidersParams, PromptData } from "@nemo/sdk/generated/platform/schema";
+import { FilesListFilesetFilesParams, FilesListFilesetsParams, FilesetFileOutput, FilesetOutput, FilesetOutputsPage, FilesetPurpose, HelixJobLog, HelixJobStatus, InferenceParams, ListFilesetFilesResponse, ModelEntity, ModelEntityFilter, ModelEntitysPage, ModelProvidersPage, ModelReasoning, ModelsListModelsParams, ModelsListProvidersParams, PromptData } from "@nemo/sdk/generated/platform/schema";
 import { Agent } from "@nemo/sdk/generated/agents/schema";
 import { VariantProps } from "class-variance-authority";
 import { ModelCapability } from "@nemo/sdk/generated/platform/schema/ModelCapability";
@@ -10796,6 +10796,22 @@ interface InferenceParametersProps {
   fields?: readonly InferenceParameterField[];
 }
 //#endregion
+//#region src/components/ReasoningSelect/types.d.ts
+/** The inference gateway's unified `reasoning` request field. */
+interface ReasoningSetting {
+  enabled?: boolean;
+  effort?: string;
+  max_tokens?: number;
+}
+interface ReasoningSelectProps {
+  /** The selected model's reasoning controls; absent when the model has none known. */
+  controls?: ModelReasoning;
+  loading?: boolean;
+  value?: ReasoningSetting;
+  onChange: (value: ReasoningSetting | undefined) => void;
+  disabled?: boolean;
+}
+//#endregion
 //#region src/components/ModelSelectV2/types.d.ts
 interface ModelSelection {
   /** Model URN (e.g. "workspace/model_name") */
@@ -10828,6 +10844,8 @@ interface ModelSelectParamsProps {
   paramsFields?: InferenceParametersProps['fields'];
   /** Show only the icon on the params button, for tight layouts. */
   paramsIconOnly?: boolean;
+  /** Add a reasoning choice to the params control. Omit to leave it out. */
+  paramsReasoning?: Omit<ReasoningSelectProps, 'disabled'>;
 }
 interface ModelSelectProps extends ModelSelectParamsProps {
   /** Currently selected model (and optional adapter) */
