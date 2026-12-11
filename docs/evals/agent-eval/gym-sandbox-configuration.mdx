@@ -220,38 +220,90 @@ platformConfig:
 
 ## Install an agent CLI into the Gym host
 
-Gym's CLI agents, such as Codex, Claude Code, and OpenCode, install their CLI at startup unless it
-is already on `PATH`. To skip that download or pin a version without rebuilding `nhx-gym-host`,
-install the CLI from an agent bundle image:
+Gym's CLI agents, such as Codex, Claude Code, and OpenCode, download their CLI when the host starts
+unless it is already on `PATH`. To pin a version and skip the download without rebuilding
+`nhx-gym-host`, install the CLI from an agent bundle: an image with an installer that copies the CLI
+into the directory it is given.
 
-```yaml
-platformConfig:
-  evals:
-    sandbox_host_provider_options:
-      agent_bundle:
-        image: registry.example.com/agent-bundles/codex:0.142.5
-        installer: /bundle/install
-        entrypoint: bin/codex
-```
+1. Build and push a bundle. This one packages Codex with its own Node.js runtime. Save the installer
+   as `install`:
 
-The OpenSandbox server's `nemo-agent-bundle` extension runs `installer /installed-agent` from
-`image` in an init container and mounts the result read-only into the host. The host puts the
-directory containing `entrypoint` first on `PATH` and runs `entrypoint --version` before starting
-Gym. On the `nhx-gym-host-podman` image, it does both only after dropping root and every capability.
-If the check fails or takes over two minutes, the host reports a bootstrap failure and the job
-fails. `gym_host.sh` runs the check itself before the host's server starts, and needs coreutils
-`timeout` to bound it; when its check fails, the host exits and the job fails at its startup
-timeout. `gym_host.sh` refuses the `nhx-gym-host-podman` image, which must start with its default
-command. The Gym host has to start with its image's default command or with `gym_host.sh`, which do
-this; a host image that starts its own server instead gets neither the check nor the `PATH` change.
-A host image from before agent bundle support ignores the bundle, and its Gym would install its own
-agent CLI at the first rollout. The provider refuses such a host as soon as it reports ready, and the
-job fails with a bootstrap error that names the bundle.
+   ```sh
+   #!/bin/sh
+   set -eu
+   target="${1:?usage: install <dir>}"
+   cp -R /bundle/runtime/. "$target/"
+   PATH="$target/bin:$PATH" "$target/bin/codex" --version
+   ```
 
-The bundle is a deployment setting: every Gym job on the deployment gets the same CLI. It requires
-the OpenSandbox provider with the NeMo extension installed, and a bundle built for the
-`nhx-gym-host` image's architecture and C library. Evaluator rejects `agent_bundle` with the
-`docker` provider.
+   Save this next to it as `Dockerfile`:
+
+   ```dockerfile
+   FROM node:22.15.0-bookworm-slim AS build
+   RUN npm install -g @openai/codex@0.160.1 && \
+       mkdir -p /bundle/runtime/bin /bundle/runtime/lib && \
+       cp /usr/local/bin/node /bundle/runtime/bin/node && \
+       cp -a /usr/local/bin/codex /bundle/runtime/bin/codex && \
+       cp -a /usr/local/lib/node_modules /bundle/runtime/lib/node_modules
+
+   FROM debian:bookworm-slim
+   COPY --from=build /bundle/runtime /bundle/runtime
+   COPY install /bundle/install
+   RUN chmod 0555 /bundle/install
+   ```
+
+   Build it for the Gym host's platform, and push it to a registry that the sandbox template's
+   `imagePullSecrets` can pull from:
+
+   ```sh
+   docker build --platform linux/amd64 -t registry.example.com/agent-bundles/codex:0.160.1 .
+   docker push registry.example.com/agent-bundles/codex:0.160.1
+   ```
+
+2. Add the bundle to your Helm values and upgrade the release:
+
+   ```yaml
+   opensandbox:
+     composeServices:
+       enabled: true
+       serverServiceAccount: opensandbox-server
+   platformConfig:
+     evals:
+       sandbox_host_provider_options:
+         agent_bundle:
+           image: registry.example.com/agent-bundles/codex:0.160.1
+           installer: /bundle/install
+           entrypoint: bin/codex
+   ```
+
+   `composeServices.enabled` installs the NeMo OpenSandbox extension, which runs the installer. Set
+   `serverServiceAccount` to the OpenSandbox server's ServiceAccount. Skip `opensandbox` if you
+   installed the extension another way.
+
+3. Restart the OpenSandbox server so it loads the extension, then check its log:
+
+   ```sh
+   kubectl rollout restart deployment/opensandbox-server -n "$OPENSANDBOX_NAMESPACE"
+   kubectl logs deployment/opensandbox-server -n "$OPENSANDBOX_NAMESPACE" | grep nemo-ext
+   ```
+
+   Expect `nemo-ext: compose services extension loaded`. If it is missing, the server isn't loading
+   the `nemo-opensandbox-ext` ConfigMap; the server values in `k8s/helm/examples/opensandbox` show
+   how to mount it.
+
+The extension runs `installer /installed-agent` in an init container and mounts the result read-only
+into the host. The host puts the directory containing `entrypoint` first on `PATH` and runs
+`entrypoint --version` before Gym starts. The job fails with a bootstrap error when:
+
+- The OpenSandbox server doesn't run the extension.
+- `entrypoint --version` fails or takes over two minutes, for example because the bundle was built
+  for another architecture or C library.
+- The host image predates agent bundle support.
+
+The bundle applies to every Gym job on the deployment. It needs the OpenSandbox provider, the default;
+Evaluator rejects `agent_bundle` with any other `sandbox_host_provider`, including `docker` and
+[`sandbox-backend`](#sandbox-backend-provider). A custom host image must start with its default
+command or with `gym_host.sh`; otherwise it gets neither the `--version` check nor the `PATH` change.
 
 ## Run Docker in Gym servers
 
