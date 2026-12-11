@@ -7,8 +7,8 @@ import logging
 import os
 import tarfile
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Generator, Mapping
-from contextlib import contextmanager
+from collections.abc import AsyncGenerator, Awaitable, Generator, Mapping
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum, auto
@@ -38,6 +38,8 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from nemo_helix_plugin.api.filter import ComparisonOperation, FilterOperation, FilterOperator, LogicalOperation
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.api.parsed_filter import ParsedFilter, make_filter_dep
+from nemo_helix_plugin.auth import RuntimePrincipal, current_auth_context, platform_auth_enabled
+from nemo_helix_plugin.auth.access_keys.types import validate_service_attributes
 from nemo_helix_plugin.authz import GENERATED_ROUTE_CALLERS, AuthzScope, path_rule
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import HTTPClientError, NemoHTTPError, NemoTransportError
@@ -115,6 +117,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    JsonValue,
     RootModel,
     TypeAdapter,
     ValidationError,
@@ -661,6 +664,12 @@ DryRunChecks = Callable[[Any, HelixJobSpec, str, AsyncNemoClient, bool], Awaitab
 # writes what a new job keeps outside its record and returns the spec it stores instead (``None`` stores the
 # canonical spec). Runs on a create, after compile.
 SpecStorer = Callable[[Any, str, str | None, AsyncNemoClient], Awaitable[StoredJobSpec | None]]
+# Given the canonical spec, workspace and job name (``None`` when the Jobs service will name the job), returns the
+# ``service_attributes`` a new job is created with (``None`` or empty sends none). Runs on a create, after compile.
+type JobServiceAttributes = dict[str, JsonValue]
+ServiceAttributesProvider = Callable[
+    [Any, str, str | None], JobServiceAttributes | None | Awaitable[JobServiceAttributes | None]
+]
 
 
 def _unwrap_annotated_schema(obj: object) -> object:
@@ -891,6 +900,61 @@ async def _store_job_spec(
         return await store_spec(spec, workspace, job_name, async_client)
 
 
+async def _job_service_attributes(
+    provider: ServiceAttributesProvider,
+    spec: JobSchemaLike,
+    workspace: str,
+    job_name: str | None,
+    service_name: str,
+) -> JobServiceAttributes | None:
+    """Run the job type's :data:`ServiceAttributesProvider`, mapping its failures as a deferred write's are.
+
+    Raises:
+        HTTPException: 403 when it raises ``PermissionError``, 422 for any other failure.
+    """
+    with _submission_write_errors(service_name):
+        attributes = provider(spec, workspace, job_name)
+        if inspect.isawaitable(attributes):
+            attributes = await attributes
+        if not attributes:
+            return None
+        validate_service_attributes(attributes)
+        return attributes
+
+
+async def _principal_to_create_for(
+    acting_service: str, workspace: str, authorize: RequestAuthorizer | None
+) -> RuntimePrincipal | None:
+    """The caller's principal, for a job the plugin's service creates for them; ``None`` when the caller creates it.
+
+    The Jobs service accepts ``service_attributes`` only from a platform service acting for a principal, so a job
+    that sets them is created by ``service:<acting_service>`` for the caller's full principal. Jobs then checks the
+    caller's ``jobs.create`` permission but not the scopes of the caller's token, so those are checked here first,
+    with the request's authorizer. With auth off, or with no request principal, the caller creates the job: Jobs
+    ignores the attributes then.
+    """
+    caller = current_auth_context() if platform_auth_enabled() else None
+    if caller is None:
+        return None
+    if authorize is not None:
+        await authorize("POST", f"/apis/jobs/v2/workspaces/{quote(workspace, safe='')}/jobs")
+    return caller.to_principal()
+
+
+@asynccontextmanager
+async def _job_creating_client(
+    async_client: AsyncNemoClient, acting_service: str | None, create_for: RuntimePrincipal | None
+) -> AsyncGenerator[AsyncNemoClient]:
+    """The client that creates a job: the caller's, or ``service:<acting_service>`` acting for ``create_for``."""
+    if acting_service is None or create_for is None:
+        yield async_client
+        return
+    async with get_async_nemo_client(
+        as_service=acting_service, internal=True, on_behalf_of=create_for
+    ) as service_client:
+        yield service_client
+
+
 async def _discard_stored_spec(stored: StoredJobSpec, *, workspace: str, job_name: str | None) -> None:
     """Undo what storing a refused job's spec wrote, logging rather than raising, so the refusal surfaces."""
     if stored.discard is None:
@@ -1043,6 +1107,8 @@ def job_route_factory(
     dry_run_checks: DryRunChecks | None = None,
     *,
     store_spec: SpecStorer | None = None,
+    service_attributes: ServiceAttributesProvider | None = None,
+    acting_service: str | None = None,
 ) -> APIRouter:
     """Create a job router with standard CRUD operations.
 
@@ -1103,6 +1169,15 @@ def job_route_factory(
             unknown, so the writes stay. A job route that stores its spec refuses
             a ``PATCH`` that sets ``spec`` with 422, since an update would store a canonical spec as is;
             ``description`` can still change.
+        service_attributes: Supplies the ``service_attributes`` a new job is created with, given the canonical
+            spec, workspace and job name, such as a grant the job's own tokens then carry in the
+            ``nhx_service_attributes`` claim. It runs after compile, never on a dry run. A job that sets them is
+            created by ``service:<acting_service>`` acting for the caller, which the Jobs service requires before
+            it accepts them; the caller's permission to create jobs is still checked. Without it, or when it
+            returns none, the job is created by the caller and sends none. Requires ``acting_service``.
+        acting_service: The plugin's platform service name, such as ``"evals"``: the service that creates a job
+            with ``service_attributes``, and the name the Jobs service stores them under. Not ``service_name``,
+            which is the job's ``source``.
 
     Example with separate input/output types:
         ```python
@@ -1139,6 +1214,9 @@ def job_route_factory(
         ```
     """
     _validate_basemodel_or_union(job_input, "job_input")
+
+    if service_attributes is not None and not acting_service:
+        raise ValueError("service_attributes requires acting_service")
 
     if legacy_job_filter is not None and job_discriminator is None:
         raise ValueError("legacy_job_filter requires job_discriminator")
@@ -1541,6 +1619,18 @@ def job_route_factory(
             # bundle's raw ``bytes``, whose ``ser_json_bytes="base64"`` never runs) that then fail to
             # JSON-encode on the wire (invalid utf-8 on the pickle marker). ``mode="json"`` runs each
             # nested model's own JSON serializer, so bytes base64-encode and round-trip on read.
+            #
+            # A job type's ``service_attributes`` are resolved, and the caller's permission to create the job
+            # checked, before the spec is stored: a refusal here leaves nothing to undo.
+            attributes: JobServiceAttributes | None = None
+            create_for: RuntimePrincipal | None = None
+            if service_attributes is not None and acting_service is not None:
+                attributes = await _job_service_attributes(
+                    service_attributes, job_spec, workspace, job_name, service_name
+                )
+                if attributes is not None:
+                    create_for = await _principal_to_create_for(acting_service, workspace, authorize)
+
             stored: StoredJobSpec | None = None
             if store_spec is not None:
                 stored = await _store_job_spec(store_spec, job_spec, workspace, job_name, async_client, service_name)
@@ -1573,23 +1663,27 @@ def job_route_factory(
             if request.output_location is not None:
                 create_fields["output_location"] = request.output_location
 
-            jobs = AsyncJobsClient.from_client(async_client).with_retry(
-                _STORED_SPEC_CREATE_RETRY if stored is not None else _JOB_CREATE_RETRY
-            )
-            try:
-                job_resp = (
-                    await jobs.create_job(workspace=workspace, body=CreateHelixJobRequest(**create_fields))
-                ).data()
-            except (NemoHTTPError, NemoTransportError) as exc:
-                if stored is not None:
-                    if isinstance(exc, HTTPClientError) or (
-                        isinstance(exc, NemoTransportError) and not body_was_sent(exc.error)
-                    ):
-                        # Only a definite refusal or a connection that never opened can discard the stored spec.
-                        await _discard_stored_spec(stored, workspace=workspace, job_name=job_name)
-                if (reply := _job_may_exist_error(exc)) is not None:
-                    raise reply from exc
-                raise
+            if attributes is not None:
+                create_fields["service_attributes"] = attributes
+
+            async with _job_creating_client(async_client, acting_service, create_for) as creating_client:
+                jobs = AsyncJobsClient.from_client(creating_client).with_retry(
+                    _STORED_SPEC_CREATE_RETRY if stored is not None else _JOB_CREATE_RETRY
+                )
+                try:
+                    job_resp = (
+                        await jobs.create_job(workspace=workspace, body=CreateHelixJobRequest(**create_fields))
+                    ).data()
+                except (NemoHTTPError, NemoTransportError) as exc:
+                    if stored is not None:
+                        if isinstance(exc, HTTPClientError) or (
+                            isinstance(exc, NemoTransportError) and not body_was_sent(exc.error)
+                        ):
+                            # Only a definite refusal or a connection that never opened can discard the stored spec.
+                            await _discard_stored_spec(stored, workspace=workspace, job_name=job_name)
+                    if (reply := _job_may_exist_error(exc)) is not None:
+                        raise reply from exc
+                    raise
             return from_response(job_resp)
 
         async def list_jobs(

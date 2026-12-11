@@ -34,7 +34,7 @@ Example::
 
     # my_plugin/jobs/train.py
     from nemo_helix_plugin.job import NemoJob
-    from pydantic import BaseModel
+    from pydantic import BaseModel, JsonValue
 
     class TrainSpec(BaseModel):
         model: str
@@ -75,7 +75,7 @@ from nemo_helix_plugin.job_context import JobContext
 from nemo_helix_plugin.jobs.list_filter import BaseJobsListFilter
 from nemo_helix_plugin.jobs.spec import HelixJobSpec
 from nemo_helix_plugin.jobs.types import JobDryRunCheck, StoredJobSpec
-from pydantic import BaseModel
+from pydantic import BaseModel, JsonValue
 
 logger = logging.getLogger(__name__)
 
@@ -384,6 +384,35 @@ class NemoJob(_NamedPlugin):
             ``None``, the default, stores ``spec`` as is.
         """
         del spec, workspace, job_name, async_sdk
+        return None
+
+    @classmethod
+    def service_attributes(
+        cls,
+        spec: BaseModel,
+        *,
+        workspace: str,
+        job_name: str | None,
+    ) -> dict[str, JsonValue] | None:
+        """The ``service_attributes`` a new job is created with, such as a grant for the job's own tokens.
+
+        The job route calls this on a create, after :meth:`to_spec` and :meth:`compile`, and never on a dry run.
+        A job that sets attributes is created by the plugin's service acting for the submitter
+        (``add_job_routes(..., acting_service=...)``), which the Jobs service requires before it accepts them. It
+        stores them under that service's name, and Auth signs them into the job's workload access tokens in the
+        ``nhx_service_attributes`` claim, so the plugin's own routes can tell a job it submitted from any other.
+
+        Args:
+            spec: Canonical :attr:`spec_schema` instance, as :meth:`compile` received it.
+            workspace: Workspace scope.
+            job_name: The new job's name, or ``None`` when it was submitted without one and the Jobs service
+                will name it.
+
+        Returns:
+            The attributes, within the limits ``CreateHelixJobRequest.service_attributes`` states. ``None``, the
+            default, sends none, and the submitter creates the job.
+        """
+        del spec, workspace, job_name
         return None
 
     # ------------------------------------------------------------------ #

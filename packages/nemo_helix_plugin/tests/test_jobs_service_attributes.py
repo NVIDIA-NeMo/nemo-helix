@@ -1,0 +1,235 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""A job type's ``service_attributes`` on the job create route: what the Jobs create request carries, and who sends it."""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from fastapi import FastAPI, HTTPException, status
+from nemo_helix_plugin.dependencies import get_entity_client, get_nemo_client, get_submission_authorizer
+from nemo_helix_plugin.jobs.api_factory import (
+    ContainerSpec,
+    GPUExecutionProviderSpec,
+    HelixJobSpec,
+    HelixJobStep,
+    JobRouteOption,
+    ServiceAttributesProvider,
+    job_route_factory,
+)
+from nemo_helix_plugin.jobs.types import StoredJobSpec
+from pydantic import BaseModel
+from starlette.testclient import TestClient
+
+_CREATE_URL = "/apis/widgets/v2/workspaces/team%2Fa/jobs"
+_FACTORY = "nemo_helix_plugin.jobs.api_factory"
+_GRANT = {"widget_grant": {"kind": "x"}}
+
+
+class _Spec(BaseModel):
+    label: str
+
+
+def _compile(workspace: str, input_spec: _Spec, spec: _Spec, *args: object) -> HelixJobSpec:
+    del workspace, input_spec, args
+    executor = GPUExecutionProviderSpec(provider="gpu", profile="default", container=ContainerSpec(image="w:1"))
+    return HelixJobSpec(steps=[HelixJobStep(name="work", executor=executor, config={"label": spec.label})])
+
+
+def _grant(spec: _Spec, workspace: str, job_name: str | None) -> dict[str, Any]:
+    del workspace, job_name
+    return {"widget_grant": {"kind": spec.label}}
+
+
+class _Submission:
+    """One create request, and what the route did with it."""
+
+    def __init__(self) -> None:
+        self.caller_client = MagicMock(name="caller_client")
+        self.service_client = MagicMock(name="service_client")
+        self.jobs = MagicMock()
+        self.jobs.with_retry = MagicMock(return_value=self.jobs)
+        # The route's reply needs a whole job record; these tests read what it sent instead.
+        self.jobs.create_job = AsyncMock(side_effect=RuntimeError("stop after create"))
+        self.jobs.list_execution_profiles = AsyncMock(return_value=[SimpleNamespace(provider="gpu", profile="default")])
+        self.from_client = MagicMock(return_value=self.jobs)
+        self.service_clients: list[dict[str, Any]] = []
+        self.authorized: list[tuple[str, str]] = []
+        self.discarded = 0
+        self.response: Any = None
+
+    @property
+    def sent(self) -> Any:
+        return self.jobs.create_job.await_args.kwargs["body"]
+
+    @property
+    def sender(self) -> Any:
+        """The client the create request went through."""
+        return self.from_client.call_args.args[0]
+
+
+def _post(
+    provider: ServiceAttributesProvider | None,
+    *,
+    caller: object | None = None,
+    auth_enabled: bool = True,
+    denied: bool = False,
+    dry_run: bool = False,
+    stores_spec: bool = False,
+) -> _Submission:
+    submission = _Submission()
+
+    @asynccontextmanager
+    async def service_client(**kwargs: Any):
+        submission.service_clients.append(kwargs)
+        yield submission.service_client
+
+    async def authorize(method: str, path: str) -> None:
+        submission.authorized.append((method, path))
+        if denied:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "token scope does not allow creating jobs")
+
+    async def discard() -> None:
+        submission.discarded += 1
+
+    async def store_spec(spec: _Spec, *args: object) -> StoredJobSpec:
+        del args
+        return StoredJobSpec(spec=spec, discard=discard)
+
+    router = job_route_factory(
+        service_name="widgets-source",
+        job_type="Widget",
+        job_input=_Spec,
+        platform_job_config_compiler=_compile,
+        route_options=[JobRouteOption.CORE, JobRouteOption.DRY_RUN],
+        store_spec=store_spec if stores_spec else None,
+        service_attributes=provider,
+        acting_service="widgets" if provider is not None else None,
+    )
+    app = FastAPI()
+    app.include_router(router, prefix="/apis/widgets/v2/workspaces/{workspace:path}")
+    app.dependency_overrides[get_nemo_client] = lambda: submission.caller_client
+    app.dependency_overrides[get_entity_client] = lambda: MagicMock()
+    app.dependency_overrides[get_submission_authorizer] = lambda: authorize
+    with (
+        patch(f"{_FACTORY}.AsyncJobsClient.from_client", submission.from_client),
+        patch(f"{_FACTORY}.get_async_nemo_client", service_client),
+        patch(f"{_FACTORY}.platform_auth_enabled", return_value=auth_enabled),
+        patch(f"{_FACTORY}.current_auth_context", return_value=caller),
+    ):
+        client = TestClient(app, raise_server_exceptions=False)
+        submission.response = client.post(
+            _CREATE_URL,
+            params={"dry_run": "true"} if dry_run else None,
+            json={"name": "widget-1", "spec": {"label": "x"}},
+        )
+    return submission
+
+
+def _caller() -> MagicMock:
+    caller = MagicMock(name="auth_context")
+    caller.to_principal.return_value = "user-principal"
+    return caller
+
+
+def test_the_attributes_reach_the_jobs_create_request() -> None:
+    submission = _post(_grant, caller=_caller())
+
+    assert submission.sent.service_attributes == _GRANT
+    assert submission.sent.source == "widgets-source"
+
+
+def test_a_job_with_attributes_is_created_by_the_plugins_service_acting_for_the_caller() -> None:
+    submission = _post(_grant, caller=_caller())
+
+    assert submission.service_clients == [{"as_service": "widgets", "internal": True, "on_behalf_of": "user-principal"}]
+    assert submission.sender is submission.service_client
+    # Jobs checks the caller's permission, not the scopes of the caller's token, so the route checks those first.
+    assert submission.authorized == [("POST", "/apis/jobs/v2/workspaces/team%2Fa/jobs")]
+
+
+def test_a_job_type_without_the_hook_sends_none_and_the_caller_creates_the_job() -> None:
+    submission = _post(None, caller=_caller())
+
+    assert submission.sent.service_attributes is None
+    assert "service_attributes" not in submission.sent.model_dump(exclude_unset=True)
+    assert submission.service_clients == []
+    assert submission.sender is submission.caller_client
+    assert submission.authorized == []
+
+
+@pytest.mark.parametrize("nothing", [None, {}])
+def test_a_hook_that_returns_none_sends_none_and_the_caller_creates_the_job(nothing: dict[str, Any] | None) -> None:
+    submission = _post(lambda spec, workspace, job_name: nothing, caller=_caller())
+
+    assert "service_attributes" not in submission.sent.model_dump(exclude_unset=True)
+    assert submission.service_clients == []
+    assert submission.sender is submission.caller_client
+
+
+def test_an_async_hook_is_awaited() -> None:
+    async def grant(spec: _Spec, workspace: str, job_name: str | None) -> dict[str, Any]:
+        return {"widget_grant": {"job": job_name, "workspace": workspace, "kind": spec.label}}
+
+    submission = _post(grant, caller=_caller())
+
+    assert submission.sent.service_attributes == {
+        "widget_grant": {"job": "widget-1", "workspace": "team/a", "kind": "x"}
+    }
+
+
+@pytest.mark.parametrize(
+    ("auth_enabled", "caller"),
+    [(False, _caller()), (True, None)],
+    ids=["auth off", "no request principal"],
+)
+def test_without_a_caller_to_act_for_the_caller_creates_the_job(auth_enabled: bool, caller: object | None) -> None:
+    # Jobs ignores the attributes with auth off, so sending them as the caller is harmless.
+    submission = _post(_grant, caller=caller, auth_enabled=auth_enabled)
+
+    assert submission.sent.service_attributes == _GRANT
+    assert submission.service_clients == []
+    assert submission.sender is submission.caller_client
+    assert submission.authorized == []
+
+
+def test_a_caller_whose_token_may_not_create_jobs_is_refused_before_anything_is_stored_or_sent() -> None:
+    submission = _post(_grant, caller=_caller(), denied=True, stores_spec=True)
+
+    assert submission.response.status_code == 403
+    submission.jobs.create_job.assert_not_awaited()
+    assert submission.service_clients == []
+    assert submission.discarded == 0
+
+
+def test_a_dry_run_asks_for_no_attributes() -> None:
+    provider = MagicMock(return_value=_GRANT)
+
+    submission = _post(provider, caller=_caller(), dry_run=True)
+
+    assert submission.response.status_code == 200
+    provider.assert_not_called()
+    assert submission.service_clients == []
+
+
+def test_attributes_the_jobs_service_would_refuse_fail_the_create_as_unprocessable() -> None:
+    submission = _post(lambda spec, workspace, job_name: {"not a valid name": 1}, caller=_caller())
+
+    assert submission.response.status_code == 422
+    submission.jobs.create_job.assert_not_awaited()
+
+
+def test_a_hook_needs_the_service_that_creates_its_jobs() -> None:
+    with pytest.raises(ValueError, match="service_attributes requires acting_service"):
+        job_route_factory(
+            service_name="widgets-source",
+            job_type="Widget",
+            job_input=_Spec,
+            platform_job_config_compiler=_compile,
+            service_attributes=_grant,
+        )
