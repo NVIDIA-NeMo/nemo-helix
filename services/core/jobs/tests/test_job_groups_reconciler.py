@@ -1,20 +1,35 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
 import json
-from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
+import httpx
 import pytest
-from httpx import AsyncClient, Response
-from nemo_helix_plugin.client.errors import InternalServerError, PermissionDeniedError
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from httpx import ASGITransport, AsyncClient, Response
+from nemo_helix_plugin.client.errors import (
+    ConflictError,
+    InternalServerError,
+    NemoHTTPError,
+    PermissionDeniedError,
+)
+from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.entities.types import EntityUpdate
+from nemo_helix_plugin.jobs.client import AsyncJobsClient
 from nemo_helix_plugin.jobs.spec import HelixJobEnvironmentVariable, HelixJobSecretEnvironmentVariableRef
+from nemo_helix_plugin.jobs.types import UpdateHelixJobRequest
 from nhx.common.api.parsed_filter import ParsedFilter
-from nhx.common.auth import AuthContext
+from nhx.common.auth import AuthClient, AuthContext, Principal, get_auth_client
+from nhx.common.config import AuthConfig
 from nhx.common.entities.client import EntityClient, EntityConflictError, EntityNotFoundError
 from nhx.common.jobs.schemas import HelixJobStatus
+from nhx.core.jobs.api.dependencies import dep_dispatcher
+from nhx.core.jobs.api.v2.job_groups import endpoints as group_endpoints
+from nhx.core.jobs.api.v2.jobs.endpoints import router as jobs_router
 from nhx.core.jobs.api.v2.jobs.schemas import HelixJobSortField
 from nhx.core.jobs.app.constants import STORAGE_RECLAIMED_AT
 from nhx.core.jobs.app.dispatcher import (
@@ -23,12 +38,16 @@ from nhx.core.jobs.app.dispatcher import (
     JobSecretValidationError,
 )
 from nhx.core.jobs.app.job_groups import admit_attempt
+from nhx.core.jobs.config import JobsStorageConfig
 from nhx.core.jobs.controllers import job_groups
+from nhx.core.jobs.controllers.concurrency_admission import ConcurrencyAdmission, quota_key
 from nhx.core.jobs.controllers.job_groups import JobGroupReconciler, member_request
+from nhx.core.jobs.controllers.reconciler import JobReconciler
 from nhx.core.jobs.entities import (
     HelixJob,
     HelixJobAttempt,
     HelixJobStep,
+    JobsUserConcurrencyLimit,
 )
 from nhx.core.jobs.job_groups import (
     HelixJobGroup,
@@ -41,17 +60,55 @@ from nhx.core.jobs.job_groups import (
 )
 
 
-@pytest.fixture
-def reconciler(mock_dispatcher: JobDispatcher, monkeypatch: pytest.MonkeyPatch) -> JobGroupReconciler:
-    @asynccontextmanager
-    async def delegated_dispatcher(group: HelixJobGroup, store: EntityClient) -> AsyncGenerator[JobDispatcher]:
-        assert group.auth_context is not None
-        assert group.auth_context.principal_id == "submitter"
-        yield mock_dispatcher
+class GroupControllerHarness(JobGroupReconciler):
+    def __init__(self, jobs_client: AsyncJobsClient):
+        super().__init__()
+        self.jobs_client = jobs_client
 
-    controller = JobGroupReconciler()
-    monkeypatch.setattr(controller, "delegated_dispatcher", delegated_dispatcher)
-    return controller
+
+@pytest.fixture
+async def group_jobs_client(mock_dispatcher, mock_store, monkeypatch):
+    """Real HTTP serialization/routes/dispatcher; only external files/secrets are faked."""
+    app = FastAPI()
+    app.include_router(jobs_router, prefix="/apis/jobs")
+    app.include_router(group_endpoints.router, prefix="/apis/jobs")
+    app.dependency_overrides[dep_dispatcher] = lambda: mock_dispatcher
+    app.dependency_overrides[group_endpoints.get_job_group_store] = lambda: mock_store
+
+    def auth(request: Request):
+        return AuthClient(
+            principal=Principal(id="service:jobs", on_behalf_of=request.headers.get("x-test-submitter")),
+            config=AuthConfig(enabled=False),
+        )
+
+    app.dependency_overrides[get_auth_client] = auth
+
+    @app.exception_handler(NemoHTTPError)
+    async def downstream_error(request, exc):
+        return JSONResponse(status_code=exc.status_code, content=exc.body or {"detail": exc.detail})
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test"
+    ) as http:
+        client = AsyncJobsClient(base_url="http://test", http_client=http, retry=RetryPolicy(max_retries=0))
+
+        @asynccontextmanager
+        async def delegated(group):
+            assert group.auth_context is not None
+            yield AsyncJobsClient(
+                base_url="http://test",
+                http_client=http,
+                retry=RetryPolicy(max_retries=0),
+            ).with_headers({"x-test-submitter": group.auth_context.to_principal().effective_id})
+
+        controller = GroupControllerHarness(client)
+        monkeypatch.setattr(controller, "delegated_jobs_client", delegated)
+        yield controller, client
+
+
+@pytest.fixture
+def reconciler(group_jobs_client):
+    return group_jobs_client[0]
 
 
 @pytest.fixture
@@ -74,7 +131,8 @@ async def group(mock_store, sample_platform_job_request) -> HelixJobGroup:
 
 
 async def reconcile(controller: JobGroupReconciler, dispatcher: JobDispatcher, group: HelixJobGroup) -> HelixJobGroup:
-    await controller.reconcile_group(group, dispatcher)
+    assert isinstance(controller, GroupControllerHarness)
+    await controller.reconcile_group(group, dispatcher.store, controller.jobs_client)
     return await dispatcher.store.get_by_id(HelixJobGroup, group.id)
 
 
@@ -95,10 +153,10 @@ async def test_deferred_authorization_uses_current_grants_without_saved_groups(
     monkeypatch.setattr(job_groups, "get_auth_config", Mock())
     client = Mock(side_effect=RuntimeError("delegated client reached"))
     monkeypatch.setattr(job_groups, "get_async_nemo_client", client)
-    error = RuntimeError if current_grant else JobOperationConflictError
+    error = RuntimeError if current_grant else JobGroupTransitionError
 
     with pytest.raises(error):
-        async with JobGroupReconciler().delegated_dispatcher(group, mock_store):
+        async with JobGroupReconciler().delegated_jobs_client(group):
             pytest.fail("dispatch must not reach member creation in this test")
 
     permission.assert_awaited_once_with(group.workspace, subject=["jobs.create"])
@@ -121,6 +179,7 @@ async def test_controller_skips_unsupported_group_and_advances_page(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    assert isinstance(reconciler, GroupControllerHarness)
     entities_client = mock_store._client
     unsupported = (
         await entities_client.update_entity_by_id(
@@ -147,8 +206,9 @@ async def test_controller_skips_unsupported_group_and_advances_page(
 
     @asynccontextmanager
     async def test_client(**kwargs):
-        yield entities_client
+        yield reconciler.jobs_client
 
+    monkeypatch.setattr(job_groups, "EntityClient", lambda client: mock_store)
     monkeypatch.setattr(job_groups, "get_async_nemo_client", test_client)
     monkeypatch.setattr(job_groups, "PAGE_SIZE", 2)
     with caplog.at_level("ERROR"):
@@ -193,7 +253,7 @@ async def test_group_recovers_store_assigned_job_id_after_lost_write(
 
     with monkeypatch.context() as patch:
         patch.setattr(store, "update", lose_group_write)
-        with pytest.raises(EntityConflictError):
+        with pytest.raises(ConflictError):
             await reconcile(reconciler, mock_dispatcher, group)
 
     group = await store.get_by_id(HelixJobGroup, group.id)
@@ -259,7 +319,8 @@ async def test_first_pass_recovers_an_insert_before_making_the_attempt_runnable(
 
     assert await mock_dispatcher.has_first_attempt_step(prepared)
     assert (await store.get_by_id(HelixJob, job.id)).current_attempt_id == prepared.id
-    assert (await mock_dispatcher.get_job(job.id, job.workspace)).id == job.id
+    response = await mock_dispatcher.get_job(job.id, job.workspace)
+    assert response is not None and response.id == job.id
     steps = await mock_dispatcher.list_attempt_steps(
         job.id,
         prepared.id,
@@ -685,7 +746,10 @@ async def test_retryable_member_error_leaves_peers_progressing(
     with monkeypatch.context() as patch:
         patch.setattr(mock_dispatcher, "create_group_member", create)
         progress = Mock()
-        await reconciler.reconcile_group(group, mock_dispatcher, on_progress=progress)
+        async with reconciler.delegated_jobs_client(group) as jobs_client:
+            await reconciler.reconcile_group(
+                group, store=mock_dispatcher.store, jobs_client=jobs_client, on_progress=progress
+            )
         assert progress.call_count == 2
 
     group = await mock_dispatcher.store.get_by_id(HelixJobGroup, group.id)
@@ -712,8 +776,18 @@ async def test_retry_recovers_exact_attempt_and_preserves_submission(
     original_attempt = await store.get_by_id(HelixJobAttempt, member.attempt_id)
     original_attempt.status = HelixJobStatus.ERROR
     await store.update(original_attempt)
-    job.spec = {"value": "independent edit"}
-    job = await store.update(job)
+    # The former raw-store edit is not a supported API mutation: group members
+    # now reject standalone edits, preserving the immutable submission on Job.
+    with pytest.raises(JobOperationConflictError, match="JobGroup"):
+        await mock_dispatcher.update_job(
+            job.id,
+            job.workspace,
+            UpdateHelixJobRequest(spec={"value": "independent edit"}, platform_spec=job.platform_spec),
+            auth_context=AuthContext(principal_id="editor"),
+        )
+    job = await store.get_by_id(HelixJob, job.id)
+    assert job.spec == {"value": "submitted"}
+    assert job.auth_context.principal_id == "submitter"
 
     claim_first_for_retry(group)
     group = await store.update(group)
@@ -725,8 +799,8 @@ async def test_retry_recovers_exact_attempt_and_preserves_submission(
     attempt = await mock_dispatcher.prepare_group_attempt(job, request, name)
     monkeypatch.setattr(
         reconciler,
-        "delegated_dispatcher",
-        Mock(side_effect=JobOperationConflictError("Submitter can no longer create Jobs.")),
+        "delegated_jobs_client",
+        Mock(side_effect=JobGroupTransitionError("Submitter can no longer create Jobs.")),
     )
     group = await reconcile(reconciler, mock_dispatcher, group)
     assert group.member_state(0).attempt_id == attempt.id
@@ -738,6 +812,89 @@ async def test_retry_recovers_exact_attempt_and_preserves_submission(
     assert steps == []
     await reconcile(reconciler, mock_dispatcher, group)
     assert await mock_dispatcher.has_first_attempt_step(attempt)
+
+
+@pytest.mark.parametrize("service_origin", [False, True])
+async def test_member_identity_survives_http_creation_publication_and_retry(
+    reconciler, mock_dispatcher, group, service_origin
+):
+    store = mock_dispatcher.store
+    saved = AuthContext(
+        principal_id="service:evals" if service_origin else "alice",
+        principal_on_behalf_of="alice" if service_origin else None,
+        principal_account_id="actor-account",
+        principal_on_behalf_of_account_id="alice-account" if service_origin else None,
+        principal_authz_aliases=["actor-alias"],
+    )
+    group.with_auth_context(saved)
+    group = await store.update(group)
+    for _ in range(4):
+        group = await reconcile(reconciler, mock_dispatcher, group)
+    member = group.member_state(0)
+    job = await store.get_by_id(HelixJob, member.job_id)
+    # This harness disables auth: retain the quota identity, but never turn the
+    # saved account/aliases into runtime authority without authenticated evidence.
+    expected = AuthContext(principal_id=saved.principal_id, principal_on_behalf_of=saved.principal_on_behalf_of)
+    assert job.auth_context == expected
+    original = await store.get_by_id(HelixJobAttempt, member.attempt_id)
+    original.status = HelixJobStatus.ERROR
+    await store.update(original)
+    claim_first_for_retry(group)
+    group = await store.update(group)
+    for _ in range(3):
+        group = await reconcile(reconciler, mock_dispatcher, group)
+    job = await store.get_by_id(HelixJob, member.job_id)
+    assert job.current_attempt_id != original.id
+    assert job.auth_context == expected
+
+
+async def test_group_members_share_submitter_quota_with_standalone_jobs(
+    reconciler, mock_dispatcher, group, sample_platform_job_request
+):
+    store = mock_dispatcher.store
+    groups = []
+    for user in ("alice", "bob"):
+        submitted = await store.create(
+            HelixJobGroup(
+                name=f"quota-{user}",
+                workspace="default",
+                submission=group.submission,
+                controller_state=JobGroupControllerState(),
+            ).with_auth_context(AuthContext(principal_id=user))
+        )
+        for _ in range(4):
+            submitted = await reconcile(reconciler, mock_dispatcher, submitted)
+        groups.append(submitted)
+    standalone = await mock_dispatcher.create_job(
+        sample_platform_job_request, "default", auth_context=AuthContext(principal_id="alice")
+    )
+    steps = [step async for step in await reconciler.jobs_client.list_steps(name="-", workspace="default")]
+    by_job = {step.job: step for step in steps}
+    members = [by_job[g.member_state(0).job_id] for g in groups]
+    standalone_step = next(step for step in steps if step.job in (standalone.id, standalone.name))
+    assert [quota_key(step) for step in members] == ["alice", "bob"]
+    assert quota_key(standalone_step) == "alice"
+    jobs_client = MagicMock()
+    jobs_client.list_steps.return_value.items.return_value = iter([standalone_step])
+    workspaces = MagicMock()
+    workspaces.get_workspace.return_value.data.return_value.limits = None
+    entities = MagicMock()
+    entities.list.return_value = Mock(
+        data=[JobsUserConcurrencyLimit(name="alice-limit", workspace="system", user_id="alice", max_concurrent_jobs=1)],
+        pagination=Mock(total_pages=1),
+    )
+    admission = ConcurrencyAdmission(
+        jobs_client,
+        workspaces,
+        executor_limits={},
+        max_active_jobs_per_workspace=100,
+        max_active_jobs_per_user=100,
+        system_entities=entities,
+    )
+    admission.begin_pass()
+    decision = admission.check(members[0])
+    assert not decision.admitted and decision.reason is not None and "custom limit" in decision.reason
+    assert admission.check(members[1]).admitted
 
 
 async def test_retry_recovers_a_published_attempt_before_its_first_step(
@@ -891,7 +1048,8 @@ async def test_delete_waits_for_owned_jobs_and_preserves_unrelated_jobs(
     assert (await store.get_by_id(HelixJob, unrelated.id)).status == HelixJobStatus.CREATED
 
     await store.delete_by_id(HelixJob, owned.id, expected_db_version=owned.db_version)
-    await reconciler.reconcile_group(group, mock_dispatcher)
+    async with reconciler.delegated_jobs_client(group) as jobs_client:
+        await reconciler.reconcile_group(group, mock_dispatcher.store, jobs_client)
     with pytest.raises(EntityNotFoundError):
         await store.get_by_id(HelixJobGroup, group.id)
     assert (await store.get_by_id(HelixJob, unrelated.id)).id == unrelated.id
@@ -923,6 +1081,236 @@ async def test_retry_reports_reclaimed_member_storage(
     assert [item.id for item in (await store.list(HelixJobAttempt, filter_obj={"job": member.job_id})).data] == [
         attempt.id
     ]
+
+
+async def test_report_refusal_does_not_publish_an_unrecorded_attempt(reconciler, mock_dispatcher, group, monkeypatch):
+    store = mock_dispatcher.store
+    for _ in range(2):
+        group = await reconcile(reconciler, mock_dispatcher, group)
+    update = store.update
+    raced = False
+
+    async def concurrent_cleanup(entity):
+        nonlocal raced
+        if isinstance(entity, HelixJobGroup) and not raced:
+            raced = True
+            fresh = await store.get_by_id(HelixJobGroup, entity.id)
+            fresh.controller_state.finish_member(0, JobGroupMemberOutcome.ERROR, "creation abandoned")
+            await update(fresh)
+            raise EntityConflictError("cleanup won")
+        return await update(entity)
+
+    monkeypatch.setattr(store, "update", concurrent_cleanup)
+    group = await reconcile(reconciler, mock_dispatcher, group)
+    assert group.member_state(0).attempt_id is None
+    [attempt] = (await store.list(HelixJobAttempt)).data
+    assert not await mock_dispatcher.has_first_attempt_step(attempt)
+    await reconcile(reconciler, mock_dispatcher, group)
+    assert not await mock_dispatcher.has_first_attempt_step(attempt)
+
+
+async def test_one_ordered_report_batch_per_pass(reconciler, mock_dispatcher, group, monkeypatch):
+    report = AsyncMock(wraps=reconciler.jobs_client.update_job_group_members)
+    monkeypatch.setattr(reconciler.jobs_client, "update_job_group_members", report)
+    for expected_phase in ("preparing", "preparing", "tracking", "tracking"):
+        report.reset_mock()
+        group = await reconcile(reconciler, mock_dispatcher, group)
+        assert group.member_state(0).phase == expected_phase
+        assert report.await_count <= 1
+    assert report.await_count == 0  # publish has no group-state write
+
+
+async def test_lost_create_response_is_recovered_without_duplicate_job(reconciler, mock_dispatcher, group, monkeypatch):
+    group = await reconcile(reconciler, mock_dispatcher, group)
+    http = reconciler.jobs_client.http_client
+    send = http.send
+    lost = False
+
+    async def lose_response(request, **kwargs):
+        nonlocal lost
+        response = await send(request, **kwargs)
+        if request.method == "PUT" and request.url.path.endswith("/members/0/job") and not lost:
+            lost = True
+            raise httpx.ReadTimeout("response lost after server commit", request=request)
+        return response
+
+    monkeypatch.setattr(http, "send", lose_response)
+    group = await reconcile(reconciler, mock_dispatcher, group)
+    assert group.member_state(0).job_id is None
+    [job] = (await mock_dispatcher.store.list(HelixJob)).data
+    group = await reconcile(reconciler, mock_dispatcher, group)
+    assert group.member_state(0).job_id == job.id
+    assert [j.id for j in (await mock_dispatcher.store.list(HelixJob)).data] == [job.id]
+
+
+async def test_prepare_response_loss_then_cancel_recovers_reserved_attempt(
+    reconciler, mock_dispatcher, group, monkeypatch
+):
+    for _ in range(2):
+        group = await reconcile(reconciler, mock_dispatcher, group)
+    http = reconciler.jobs_client.http_client
+    send = http.send
+
+    async def lose_response(request, **kwargs):
+        response = await send(request, **kwargs)
+        if request.method == "PUT" and "/attempts/" in request.url.path:
+            raise httpx.ReadTimeout("response lost after prepare", request=request)
+        return response
+
+    with monkeypatch.context() as patch:
+        patch.setattr(http, "send", lose_response)
+        group = await reconcile(reconciler, mock_dispatcher, group)
+    assert group.member_state(0).attempt_id is None
+    [attempt] = (await mock_dispatcher.store.list(HelixJobAttempt)).data
+    group.controller_state.cancel()
+    group = await mock_dispatcher.store.update(group)
+    # Prepared, unrecorded initial Jobs are deleted instead of published.
+    group = await reconcile(reconciler, mock_dispatcher, group)
+    job = await mock_dispatcher.store.get_by_id(HelixJob, attempt.job)
+    assert job.status == HelixJobStatus.DELETION_PENDING
+    assert not await mock_dispatcher.has_first_attempt_step(attempt)
+
+
+async def test_cancel_waits_for_creation_still_running_after_client_timeout(
+    reconciler, mock_dispatcher, group, monkeypatch
+):
+    group = await reconcile(reconciler, mock_dispatcher, group)
+    allocating = asyncio.Event()
+    finish_allocation = asyncio.Event()
+    allocate = mock_dispatcher.files.create_fileset
+
+    async def slow_allocation(*args, **kwargs):
+        allocating.set()
+        await finish_allocation.wait()
+        return await allocate(*args, **kwargs)
+
+    http = reconciler.jobs_client.http_client
+    send = http.send
+    requests = []
+
+    async def timeout_while_server_continues(request, **kwargs):
+        if request.method != "PUT" or not request.url.path.endswith("/members/0/job"):
+            return await send(request, **kwargs)
+        task = asyncio.create_task(send(request, **kwargs))
+        requests.append(task)
+        signal = asyncio.create_task(allocating.wait())
+        try:
+            done, _ = await asyncio.wait({task, signal}, timeout=3, return_when=asyncio.FIRST_COMPLETED)
+            if task in done:
+                response = await task
+                response.raise_for_status()
+                pytest.fail("creation returned before reaching the allocation barrier")
+            assert signal in done, "creation never reached allocation"
+        finally:
+            signal.cancel()
+            await asyncio.gather(signal, return_exceptions=True)
+        raise httpx.ReadTimeout("client stopped waiting; server still allocating", request=request)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mock_dispatcher.files, "create_fileset", slow_allocation)
+        patch.setattr(http, "send", timeout_while_server_continues)
+        try:
+            group = await reconcile(reconciler, mock_dispatcher, group)
+            assert group.member_state(0).job_id is None
+            [job] = (await mock_dispatcher.store.list(HelixJob)).data
+            group.controller_state.cancel()
+            group = await mock_dispatcher.store.update(group)
+            group = await reconcile(reconciler, mock_dispatcher, group)
+            assert not group.controller_state.status.terminal
+            assert (await mock_dispatcher.store.get_by_id(HelixJob, job.id)).status == HelixJobStatus.DELETION_PENDING
+        finally:
+            finish_allocation.set()
+            try:
+                await asyncio.wait_for(asyncio.gather(*requests), timeout=3)
+            finally:
+                for task in requests:
+                    task.cancel()
+                await asyncio.wait_for(asyncio.gather(*requests, return_exceptions=True), timeout=3)
+    # The delayed creator cannot republish over the cleanup's Job version fence.
+    assert (await mock_dispatcher.store.get_by_id(HelixJob, job.id)).status == HelixJobStatus.DELETION_PENDING
+    assert (await mock_dispatcher.store.list(HelixJobAttempt)).data == []
+    await mock_dispatcher.store.delete_by_id(HelixJob, job.id)
+    group = await reconcile(reconciler, mock_dispatcher, group)
+    assert group.controller_state.status.terminal
+
+
+async def test_late_insert_after_cancellation_is_reclaimed_by_pending_job_cleanup(
+    reconciler, mock_dispatcher, group, monkeypatch, backend_registry, mock_nemo_client
+):
+    """Real pending cleanup and Entity Store; external Files deletion is observed via a mock."""
+    group = await reconcile(reconciler, mock_dispatcher, group)
+    validating, finish_validation = asyncio.Event(), asyncio.Event()
+    validate = mock_dispatcher.validate_job_secrets
+
+    async def slow_validation(*args, **kwargs):
+        validating.set()
+        await asyncio.wait_for(finish_validation.wait(), timeout=5)
+        return await validate(*args, **kwargs)
+
+    send = reconciler.jobs_client.http_client.send
+    requests = []
+
+    async def timeout_before_insertion(request, **kwargs):
+        if request.method != "PUT" or not request.url.path.endswith("/members/0/job"):
+            return await send(request, **kwargs)
+        task = asyncio.create_task(send(request, **kwargs))
+        requests.append(task)
+        signal = asyncio.create_task(validating.wait())
+        try:
+            done, _ = await asyncio.wait({task, signal}, timeout=3, return_when=asyncio.FIRST_COMPLETED)
+            if task in done:
+                response = await task
+                response.raise_for_status()
+                pytest.fail("creation returned before validation barrier")
+            assert signal in done
+        finally:
+            signal.cancel()
+            await asyncio.gather(signal, return_exceptions=True)
+        raise httpx.ReadTimeout("server still validating", request=request)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mock_dispatcher, "validate_job_secrets", slow_validation)
+        patch.setattr(reconciler.jobs_client.http_client, "send", timeout_before_insertion)
+        try:
+            group = await reconcile(reconciler, mock_dispatcher, group)
+            assert not (await mock_dispatcher.store.list(HelixJob)).data
+            group.controller_state.cancel()
+            group = await mock_dispatcher.store.update(group)
+            group = await reconcile(reconciler, mock_dispatcher, group)
+            assert group.controller_state.status.terminal
+        finally:
+            finish_validation.set()
+            try:
+                await asyncio.wait_for(asyncio.gather(*requests), timeout=3)
+            finally:
+                for task in requests:
+                    task.cancel()
+                await asyncio.wait_for(asyncio.gather(*requests, return_exceptions=True), timeout=3)
+    [late_job] = (await mock_dispatcher.store.list(HelixJob)).data
+    assert late_job.status == HelixJobStatus.CREATION_PENDING and late_job.fileset_id
+    loop = asyncio.get_running_loop()
+    sync_store = MagicMock()
+
+    def bridge(method):
+        def call(*args, **kwargs):
+            return asyncio.run_coroutine_threadsafe(method(*args, **kwargs), loop).result(timeout=3)
+
+        return call
+
+    for method in ("list", "get", "get_by_id", "update", "delete_by_id"):
+        getattr(sync_store, method).side_effect = bridge(getattr(mock_dispatcher.store, method))
+    cleanup = JobReconciler(
+        backend_registry,
+        mock_nemo_client,
+        system_entity_client=sync_store,
+        storage_config=JobsStorageConfig(creation_timeout_seconds=1),
+    )
+    cleanup._files = MagicMock()
+    await asyncio.sleep(1.1)
+    await asyncio.wait_for(asyncio.to_thread(cleanup._cleanup_pending_jobs), timeout=5)
+    assert not (await mock_dispatcher.store.list(HelixJob)).data
+    cleanup._files.delete_fileset_by_id.assert_called_once_with(fileset_id=late_job.fileset_id, workspace="default")
+    assert (await mock_dispatcher.store.get_by_id(HelixJobGroup, group.id)).controller_state.status.terminal
 
 
 async def test_retry_can_follow_an_attempt_retired_by_the_recovery_sweep(
