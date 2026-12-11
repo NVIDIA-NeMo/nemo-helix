@@ -464,17 +464,15 @@ def classify(github: GitHub, run: Run, summary: Summary, target: tuple[int, str,
 
 
 def slack_message(run: Run, summary: Summary, issue_url: str) -> str:
-    title = ":rotating_light: *Nightly taskset E2E failed"
+    title = "Nightly Evals taskset run E2E failed"
     if summary.total:
         title += f" — {len(summary.failures)} of {summary.total} jobs"
-    return "\n".join(
-        [
-            title + "*",
-            f"{html.escape(run.repo)} · <{run.commit_url}|{run.source_sha[:7]}>",
-            *(f"• <{link}|{html.escape(name)}>" for name, link in summary.failures),
-            f"<{run.url(run.run_id)}|View run> · <{issue_url}|Test matrix and rerun verdict>",
-        ]
-    )
+    lines = [f"*{title}*", f"{html.escape(run.repo)} · <{run.commit_url}|{run.source_sha[:7]}>"]
+    for name, link in summary.failures:
+        label = name.replace("Set up the Authentik demo with taskset runs", "Authentik with taskset runs")
+        lines.append(f"Failed job: <{link}|{html.escape(label)}>")
+    lines.append(f"<{run.url(run.run_id)}|View run> · <{issue_url}|Test matrix and rerun verdict>")
+    return "\n".join(lines)
 
 
 def post_slack(webhook: str, text: str) -> None:
