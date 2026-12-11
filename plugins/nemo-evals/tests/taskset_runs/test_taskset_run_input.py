@@ -386,6 +386,8 @@ def test_digest_hashes_the_exact_compact_json_projection(run_body, retention_set
                 "reward_key": "reward",
                 "agent_setup_timeout_multiplier": None,
                 "agent_timeout_multiplier": None,
+                "verifier_timeout_multiplier": None,
+                "timeout_multiplier": None,
             },
             "trials": None,
             "max_concurrent_tasks": 4,

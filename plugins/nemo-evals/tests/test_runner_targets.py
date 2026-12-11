@@ -58,14 +58,14 @@ HARBOR_CARRIED_VALUES = {
     "reward_key": "score",
     "agent_setup_timeout_multiplier": 12.0,
     "agent_timeout_multiplier": 5.0,
+    "verifier_timeout_multiplier": 3.0,
+    "timeout_multiplier": 2.0,
 }
 HARBOR_REJECTED_VALUES = {
     "job_name": "existing-job",
     "force_rerun": True,
     "quiet": False,
     "agent_dir": Path("local-agent"),
-    "timeout_multiplier": 2.0,
-    "verifier_timeout_multiplier": 2.0,
     "environment_build_timeout_multiplier": 2.0,
     "environment": HarborEnvironmentConfig(import_path="custom.environment:Environment"),
     # Local directories: a submitted run names a skills FileSet on its source instead.
