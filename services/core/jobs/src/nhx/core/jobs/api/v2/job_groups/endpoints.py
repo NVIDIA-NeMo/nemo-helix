@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.entities.base import ID_PATTERN
 from nemo_helix_plugin.entities.client import AsyncEntitiesClient
+from nemo_helix_plugin.jobs.group_types import CreateJobGroupMemberRequest
 from nemo_helix_plugin.jobs.types import HelixJobListSortField
 from nemo_helix_plugin.workspaces.client import AsyncWorkspacesClient
 from nhx.common.api.common import Page, PaginationData
@@ -20,15 +21,29 @@ from nhx.common.entities import ALL_WORKSPACES
 from nhx.common.entities.client import EntityClient, EntityConflictError, EntityNotFoundError, EntityValidationError
 from nhx.common.jobs.schemas import HelixJobStatus
 from nhx.common.service.dependencies import get_nemo_client
+from nhx.core.jobs.api.dependencies import dep_dispatcher, require_jobs_service
 from nhx.core.jobs.api.v2.jobs.endpoints import (
+    _format_create_job_conflict,
     configured_subprocess_translation_profiles,
+    require_delegated_create_permission,
     translate_cpu_container_steps_to_subprocess,
     validate_job_spec,
 )
-from nhx.core.jobs.api.v2.jobs.schemas import get_model_id
-from nhx.core.jobs.app.dispatcher import JobEnvironmentValidationError, generate_job_name, validate_job_environment
+from nhx.core.jobs.api.v2.jobs.schemas import HelixJobResponse, get_model_id
+from nhx.core.jobs.app.dispatcher import (
+    JobDispatcher,
+    JobEnvironmentValidationError,
+    JobOutputLocationError,
+    JobSecretValidationError,
+    PauseTTLLimitError,
+    create_platform_job_response,
+    generate_job_name,
+    validate_job_environment,
+)
 from nhx.core.jobs.config import profiles
+from nhx.core.jobs.entities import HelixJob
 from nhx.core.jobs.job_groups import (
+    MAX_JOB_GROUP_MEMBERS,
     MAX_JOB_GROUP_SUBMISSION_BYTES,
     CreateJobGroupRequest,
     HelixJobGroup,
@@ -40,6 +55,7 @@ from nhx.core.jobs.job_groups import (
     JobGroupSubmission,
     JobGroupTransitionError,
     UpdateJobGroupRequest,
+    group_member_job_name,
     log_unreadable_job_group,
 )
 
@@ -284,6 +300,96 @@ async def list_job_group_members(
             total_results=total,
         ),
     )
+
+
+def member_auth_context(body: CreateJobGroupMemberRequest, auth: AuthClient) -> AuthContext:
+    """Retain the original quota actor, but bind runtime authority to the request.
+
+    Account IDs, aliases and email become signed workload claims (and legacy
+    runtime headers). None may come from saved provenance, including metadata
+    for the non-effective actor. Only its ID is retained for quota accounting.
+    """
+    saved = body.submitter
+    effective_id = saved.principal_on_behalf_of or saved.principal_id
+    if auth.auth_enabled and effective_id != auth.principal.effective_id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Submitter must match the authenticated delegation.")
+    if not auth.auth_enabled:
+        # Local mode has no authenticated metadata; retain identity without grants.
+        return AuthContext(principal_id=saved.principal_id, principal_on_behalf_of=saved.principal_on_behalf_of)
+    principal = auth.principal.effective_principal
+    if saved.principal_on_behalf_of:
+        return AuthContext(
+            principal_id=saved.principal_id,
+            principal_on_behalf_of=principal.id,
+            principal_on_behalf_of_account_id=principal.account_id,
+            principal_on_behalf_of_email=principal.email,
+            principal_on_behalf_of_authz_aliases=principal.authz_aliases,
+            principal_on_behalf_of_groups=principal.groups,
+        )
+    return AuthContext.from_principal(principal)
+
+
+@router.put(
+    "/{identifier}/members/{index}/job",
+    dependencies=[Depends(require_jobs_service)],
+)
+async def create_job_group_member(
+    workspace: Annotated[str, Path(pattern=ID_PATTERN)],
+    identifier: Annotated[str, Path(pattern=ID_PATTERN)],
+    index: Annotated[int, Path(ge=0, lt=MAX_JOB_GROUP_MEMBERS)],
+    body: CreateJobGroupMemberRequest,
+    auth: Annotated[AuthClient, Depends(get_auth_client)],
+    dispatcher: Annotated[JobDispatcher, Depends(dep_dispatcher)],
+) -> HelixJobResponse:
+    """Ensure the member's unpublished Job exists, acting for the saved submitter.
+
+    The trusted controller supplies the canonical group ID, workspace and merged
+    submission. Only the Job is read here; this route does not resolve or validate
+    the group's type or workspace. Its ID and member index determine the Job name,
+    never the request body. Saved submitter IDs preserve quota accounting; runtime
+    account, email, aliases and groups come only from the authenticated request.
+    Saved metadata is discarded, including metadata for the original service actor.
+    """
+    auth_context = member_auth_context(body, auth)
+    await require_delegated_create_permission(auth, workspace)
+    request = body.job
+    name = group_member_job_name(identifier, index)
+
+    async def existing_member() -> HelixJobResponse | None:
+        try:
+            job = await dispatcher.store.get(HelixJob, name, workspace=workspace, parent=identifier)
+        except EntityNotFoundError:
+            return None
+        if job.workspace != workspace or job.parent != identifier:
+            raise conflict("The existing Job belongs to a different group or workspace.")
+        if job.status == HelixJobStatus.DELETION_PENDING:
+            raise conflict("The member Job is pending deletion.")
+        attempt = await dispatcher.get_attempt(job.current_attempt_id) if job.current_attempt_id else None
+        if attempt is not None and (attempt.job != job.id or attempt.workspace != workspace):
+            raise conflict("The member Job's current Attempt belongs to another Job or workspace.")
+        return create_platform_job_response(job, attempt)
+
+    existing = await existing_member()
+    if existing is not None:
+        return existing
+    platform_spec = translate_cpu_container_steps_to_subprocess(
+        request.platform_spec, configured_subprocess_translation_profiles()
+    )
+    request = request.model_copy(update={"name": name, "platform_spec": platform_spec})
+    validate_job_spec(platform_spec, profiles)
+    try:
+        return await dispatcher.create_group_member(request, workspace, group_id=identifier, auth_context=auth_context)
+    except EntityConflictError:
+        existing = await existing_member()
+        if existing is not None:
+            return existing
+        raise conflict("The member Job changed concurrently.") from None
+    except PauseTTLLimitError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=exc.detail) from exc
+    except (JobSecretValidationError, JobOutputLocationError, EntityValidationError) as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise conflict(_format_create_job_conflict(exc, job_name=name, workspace=workspace)) from exc
 
 
 @router.patch("/{identifier}")

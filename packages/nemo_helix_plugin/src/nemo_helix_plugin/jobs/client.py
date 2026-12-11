@@ -101,6 +101,7 @@ class _JobsMethods:
 
     # Job CRUD + lifecycle
     create_job = method(endpoints.create_job)
+    create_job_group_member = method(endpoints.create_job_group_member)
     list_jobs = method(endpoints.list_jobs)
     get_job = method(endpoints.get_job)
     update_job = method(endpoints.update_job)
@@ -117,6 +118,9 @@ class _JobsMethods:
     # Job attempts
     list_job_attempts = method(endpoints.list_job_attempts)
     get_job_attempt = method(endpoints.get_job_attempt)
+    prepare_job_attempt = method(endpoints.prepare_job_attempt)
+    publish_job_attempt = method(endpoints.publish_job_attempt)
+    cancel_job_attempt = method(endpoints.cancel_job_attempt)
     update_job_attempt_status_details = method(endpoints.update_job_attempt_status_details)
 
     # Job logs

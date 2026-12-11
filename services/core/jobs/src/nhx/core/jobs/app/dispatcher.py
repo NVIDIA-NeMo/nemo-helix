@@ -592,6 +592,8 @@ class JobDispatcher:
             if job.id != resolved.id:
                 return None
 
+            if job.parent is not None:
+                raise JobOperationConflictError("Group member definitions and metadata are managed by the JobGroup.")
             self._require_published(job)
             fields = update.model_fields_set
             if "spec" in fields:
