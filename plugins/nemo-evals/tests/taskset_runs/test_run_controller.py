@@ -2202,22 +2202,26 @@ async def test_a_layer_job_check_that_times_out_doesnt_stop_the_runs_task_job_re
 
 
 class LayerCheck:
-    """The Jobs and Entity Store calls of one building agent layer's check, its Job having ended without a result.
-    The call named ``stall`` never answers, as a hung connection doesn't, until the test sets ``release``."""
+    """The Jobs and Entity Store calls of building agent layers' checks, each layer's Job having ended without a
+    result. The call named ``stall`` never answers, as a hung connection doesn't, until the test sets ``release``."""
 
-    def __init__(self, layer: AgentLayerEntity, stall: str | None = None, job_status: str = "error") -> None:
-        self.layer, self.stall, self.job_status = layer, stall, job_status
+    def __init__(self, layers: list[AgentLayerEntity], stall: str | None = None, job_status: str = "error") -> None:
+        self.layers = {(layer.task, layer.revision_digest): layer for layer in layers}
+        self.stall, self.job_status = stall, job_status
         self.stalled = asyncio.Event()
         self.release = asyncio.Event()
-        workspace, _, name = layer.task.partition("/")
-        spec = AgentLayerBuildSpec(
-            workspace=workspace,
-            task=name,
-            revision_digest=layer.revision_digest,
-            agent_key=layer.agent_key,
-            attempt=layer.attempt,
-        )
-        self.custom_fields = agent_layer_build_job_request(spec, name=layer.job, record_id="1").custom_fields
+        self.custom_fields: dict[str, dict | None] = {}
+        for layer in layers:
+            workspace, _, name = layer.task.partition("/")
+            spec = AgentLayerBuildSpec(
+                workspace=workspace,
+                task=name,
+                revision_digest=layer.revision_digest,
+                agent_key=layer.agent_key,
+                attempt=layer.attempt,
+            )
+            request = agent_layer_build_job_request(spec, name=layer.job, record_id="1")
+            self.custom_fields[layer.job] = request.custom_fields
 
     async def _answer(self, call: str) -> None:
         if call == self.stall:
@@ -2226,16 +2230,17 @@ class LayerCheck:
 
     async def get(self, name: str) -> BuildJob:  # the layer's Job
         await self._answer("jobs-get")
-        return BuildJob(id=f"id-{name}", status=self.job_status, custom_fields=self.custom_fields)
+        return BuildJob(id=f"id-{name}", status=self.job_status, custom_fields=self.custom_fields[name])
 
     async def update(self, entity: AgentLayerEntity) -> AgentLayerEntity:  # the failure write
         await self._answer("update")
         return entity
 
     async def lookup(self, task: str, revision: str, key: str, breaker: JobsBreaker | None) -> AgentLayerEntity | None:
+        layer = self.layers[(task, revision)]
         if breaker is None:
-            return self.layer
-        return await settle_layer(cast(EntityClient, self), cast(BuildJobs, self), self.layer, breaker)
+            return layer
+        return await settle_layer(cast(EntityClient, self), cast(BuildJobs, self), layer, breaker)
 
 
 @pytest.mark.parametrize(
@@ -2249,7 +2254,7 @@ async def test_a_stalled_layer_check_doesnt_hold_another_runs_grant(
     timeout; a stalled failure write is a layer settle timeout."""
     monkeypatch.setattr(controller_module, "_LAYER_SETTLE_SECONDS", 0.05)
     plan = layered(harbor_plan)
-    check = LayerCheck(agent_layer(plan, 0, "running"), stall)
+    check = LayerCheck([agent_layer(plan, 0, "running")], stall)
     harness.reconciler._agent_layers = check.lookup
     waiting = await harness.submit(sized(plan, 1), name="run-a")
     deadline = T0 + timedelta(seconds=controller_module.READ_TIMEOUT_SECONDS / 2)  # past the budget, before a timeout
@@ -2263,9 +2268,47 @@ async def test_a_stalled_layer_check_doesnt_hold_another_runs_grant(
     assert (report.jobs_timeouts, report.layer_settle_timeouts) == (jobs_timeouts, settle_timeouts)
 
 
+def at_revisions(plan: TasksetRunPlan, tasks: int) -> TasksetRunPlan:
+    """``plan`` with ``tasks`` tasks, copies of its first, each at a revision of its own: each has its own layer."""
+    plan = sized(plan, tasks)
+    moved = []
+    for index, entry in enumerate(plan.spec.tasks):
+        provenance = entry.spec.provenance
+        assert provenance is not None
+        own = provenance.model_copy(update={"revision_digest": f"{index:064x}"})
+        moved.append(entry.model_copy(update={"spec": entry.spec.model_copy(update={"provenance": own})}))
+    return plan.model_copy(update={"spec": plan.spec.model_copy(update={"tasks": moved})})
+
+
+async def test_stalled_layer_checks_share_one_window_however_many_batches(harness, harbor_plan, jobs, monkeypatch):
+    """One more stalled failure write than a run's batch makes two batches. A window per check would hold the grants
+    for two windows, past a ready run's queue deadline; the cycle's checks share one, so it gets its slot."""
+    window = 0.2
+    monkeypatch.setattr(controller_module, "_LAYER_SETTLE_SECONDS", window)
+    count = controller_module._LAYER_READS + 1
+    plan = at_revisions(layered(harbor_plan), count)
+    layers = [
+        agent_layer(plan, i, "running").model_copy(update={"job": f"agent-layer-build-{i}"}) for i in range(count)
+    ]
+    check = LayerCheck(layers, stall="update")
+    harness.reconciler._agent_layers = check.lookup
+    waiting = await harness.submit(plan, name="run-a")
+    deadline = T0 + timedelta(seconds=1.5 * window)  # after one window, before two
+    ready = await harness.submit(sized(harbor_plan, 1), name="run-b", execution_deadline_at=deadline)
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    harness.reconciler._clock = lambda: T0 + timedelta(seconds=loop.time() - started)  # deadlines pass for real
+
+    report = await asyncio.wait_for(harness.cycle(), timeout=5)
+
+    assert [r.name for r in jobs.created] == [task(ready, 0)]
+    assert await harness.phases(waiting) == ["image_preparing"] * count
+    assert report.layer_settle_timeouts == count - 1  # the first batch ran out of time; the last check wasn't made
+
+
 async def test_a_cycle_reports_its_layer_job_reads(harness, harbor_plan, jobs):
     plan = layered(harbor_plan)
-    harness.reconciler._agent_layers = LayerCheck(agent_layer(plan, 0, "running"), job_status="running").lookup
+    harness.reconciler._agent_layers = LayerCheck([agent_layer(plan, 0, "running")], job_status="running").lookup
     await harness.submit(sized(plan, 1), name="run-a")
     within = await harness.cycle(at=WAIT_UNTIL - CYCLE)  # within the wait: the layer's Job is read
     past = await harness.cycle()  # past it: only the layer is read

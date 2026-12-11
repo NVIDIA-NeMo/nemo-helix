@@ -210,6 +210,14 @@ class JobsBreaker:
         self.timeouts = 0
         self.reads = 0  # Jobs read requests it let through: lists, GETs, results, step listings
         self.settle_timeouts = 0  # agent-layer checks whose failure write or reread ran out of time (layer breaker)
+        self._settle_by: float | None = None
+
+    def settle_deadline(self) -> float:
+        """The loop time by which the cycle's agent-layer checks end: ``_LAYER_SETTLE_SECONDS`` after the first
+        starts. One window for them all, so checks that stall can't add up across a run's batches or across runs."""
+        if self._settle_by is None:
+            self._settle_by = asyncio.get_running_loop().time() + _LAYER_SETTLE_SECONDS
+        return self._settle_by
 
     def trip(self) -> None:
         self.tripped = True
@@ -385,7 +393,7 @@ class MemberListingIncompleteError(RuntimeError):
 #: Agent layer reads a run's settle sends at once.
 _LAYER_READS = 8
 
-#: How long one agent layer's Job check may take, from its Jobs GET through the failure write and a conflict's reread.
+#: How long a cycle's agent-layer Job checks may take together, from the first one's start (see ``settle_deadline``).
 _LAYER_SETTLE_SECONDS = 2.0
 
 #: A task revision's newest agent layer for an install key: ``(task entity name, revision digest, key, breaker)``.
@@ -421,13 +429,17 @@ async def settle_layer(
 ) -> AgentLayerEntity:
     """``layer``, failed when its Job has ended without a result (:func:`settle_abandoned`); else as read.
 
-    The check gets ``_LAYER_SETTLE_SECONDS`` in all, its Jobs GET, failure write and a conflict's reread together:
-    every run's settle ends before any grant, so a stalled check must not hold the slots of runs ready to run. Past
-    the budget the layer comes back as read; a failure write stored anyway is read next cycle. A stalled Jobs GET
-    trips ``breaker`` as a Jobs timeout; a stalled write or reread counts in its ``settle_timeouts``.
+    Its Jobs GET, failure write and a conflict's reread end by ``breaker``'s settle deadline, shared by the cycle's
+    checks: every run's settle ends before any grant, so stalled checks must not hold the slots of runs ready to run.
+    Past it the layer comes back as read, and a check not yet started isn't made; a failure write stored anyway is
+    read next cycle. A stalled Jobs GET trips ``breaker`` as a Jobs timeout; a stalled write or reread counts in its
+    ``settle_timeouts``.
     """
+    deadline = breaker.settle_deadline()
+    if asyncio.get_running_loop().time() >= deadline:
+        return layer  # the cycle's window for layer checks has closed: the next cycle checks it
     guarded = _GuardedBuildJobs(jobs, breaker)
-    budget = asyncio.timeout(_LAYER_SETTLE_SECONDS)
+    budget = asyncio.timeout_at(deadline)
     try:
         async with budget:
             return await settle_abandoned(entities, guarded, layer)
@@ -436,10 +448,12 @@ async def settle_layer(
             logger.warning("Checking agent layer %s's Job %s failed: %s", layer.name, layer.job, exc)
         elif guarded.waiting:
             breaker.trip()
-            logger.warning("Agent layer %s's Job %s didn't answer in %ss", layer.name, layer.job, _LAYER_SETTLE_SECONDS)
+            logger.warning(
+                "Agent layer %s's Job %s didn't answer within the cycle's layer checks", layer.name, layer.job
+            )
         else:
             breaker.settle_timeouts += 1
-            logger.warning("Failing agent layer %s didn't finish in %ss", layer.name, _LAYER_SETTLE_SECONDS)
+            logger.warning("Failing agent layer %s didn't finish within the cycle's layer checks", layer.name)
         return layer
 
 
