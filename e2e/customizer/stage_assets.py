@@ -17,11 +17,12 @@ import logging
 import os
 import subprocess
 import tempfile
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from pathlib import Path
 
 import pytest
 from _pytest.skipping import evaluate_skip_marks
+from filelock import FileLock
 from filesets import transfer
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.files.client import FilesClient
@@ -48,23 +49,29 @@ def cache_dir() -> Path:
     return Path(os.environ.get("E2E_ASSETS_CACHE_DIR", _DEFAULT_CACHE_DIR))
 
 
-def _aws_sync(s3_uri: str, local_dir: Path, *, reuse: bool | None = None) -> None:
-    # Opt-in: trust a cache staged by hand instead of calling `aws s3 sync`. Off by default
-    # so CI always syncs. Callers pass reuse=False for a partial cache so the sync can finish it.
-    if reuse is None:
-        reuse = local_dir.is_dir() and any(local_dir.iterdir())
-    if os.environ.get(_REUSE_LOCAL_ENV) == "1" and reuse:
-        logger.info("Reusing staged %s (%s=1); skipping sync from %s", local_dir, _REUSE_LOCAL_ENV, s3_uri)
-        return
-    local_dir.mkdir(parents=True, exist_ok=True)
+def _has_files(local_dir: Path) -> bool:
+    return local_dir.is_dir() and any(local_dir.iterdir())
+
+
+def _aws_sync(s3_uri: str, local_dir: Path, *, ready: Callable[[Path], bool] = _has_files) -> None:
     cmd = ["aws"]
     endpoint = os.environ.get("S3_ENDPOINT_URL")
     if endpoint:
         cmd.extend(["--endpoint-url", endpoint])
     cmd.extend(["s3", "sync", s3_uri, str(local_dir), "--only-show-errors"])
-    logger.info("Syncing %s -> %s", s3_uri, local_dir)
+    local_dir.parent.mkdir(parents=True, exist_ok=True)
     try:
-        subprocess.run(cmd, check=True, stdin=subprocess.DEVNULL, timeout=_SYNC_TIMEOUT_S)
+        # Parallel pytest workers share this cache: one syncs while the rest wait, then find it current. Whether
+        # the cache is ready is decided under the lock too, so a worker never reuses a directory mid-sync.
+        with FileLock(local_dir.parent / f".{local_dir.name}.lock"):
+            # Opt-in: trust a cache staged by hand instead of calling `aws s3 sync`. Off by default so CI always
+            # syncs. ``ready`` says whether the cache is complete; a partial one is synced so the sync finishes it.
+            if os.environ.get(_REUSE_LOCAL_ENV) == "1" and ready(local_dir):
+                logger.info("Reusing staged %s (%s=1); skipping sync from %s", local_dir, _REUSE_LOCAL_ENV, s3_uri)
+                return
+            local_dir.mkdir(parents=True, exist_ok=True)
+            logger.info("Syncing %s -> %s", s3_uri, local_dir)
+            subprocess.run(cmd, check=True, stdin=subprocess.DEVNULL, timeout=_SYNC_TIMEOUT_S)
     except FileNotFoundError:
         pytest.fail("aws CLI is required to stage E2E assets from S3")
     except subprocess.TimeoutExpired:
@@ -99,8 +106,14 @@ def sync_dataset_format(format_name: str, *, manifest: dict | None = None) -> Pa
         ),
         (),
     )
-    ready = bool(required) and all((local_dir / name).exists() for name in required)
-    _aws_sync(f"s3://{bucket}/datasets/{format_name}/", local_dir, reuse=ready if required else None)
+    if required:
+        _aws_sync(
+            f"s3://{bucket}/datasets/{format_name}/",
+            local_dir,
+            ready=lambda path: all((path / name).exists() for name in required),
+        )
+    else:
+        _aws_sync(f"s3://{bucket}/datasets/{format_name}/", local_dir)
     return local_dir
 
 
@@ -142,7 +155,7 @@ def sync_model(s3_folder: str, *, manifest: dict | None = None) -> Path:
     manifest = manifest or load_manifest()
     bucket = s3_bucket(manifest)
     local_dir = cache_dir() / "models" / s3_folder
-    _aws_sync(f"s3://{bucket}/models/{s3_folder}/", local_dir, reuse=_model_snapshot_ready(local_dir))
+    _aws_sync(f"s3://{bucket}/models/{s3_folder}/", local_dir, ready=_model_snapshot_ready)
     return local_dir
 
 

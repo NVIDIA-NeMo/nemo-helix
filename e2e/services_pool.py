@@ -15,6 +15,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
+from functools import partial
 from importlib.metadata import entry_points
 from pathlib import Path
 from string import Template
@@ -24,6 +25,7 @@ import httpx
 import pytest
 import yaml
 from _pytest.nodes import Node
+from filelock import FileLock
 from nhx.testing.docker import remove_intake_clickhouse
 from nhx.testing.e2e import Docker as DockerE2EBackend
 from nhx.testing.e2e.config import deep_merge
@@ -37,6 +39,7 @@ _E2E_HARNESS_DEBUG = os.environ.get("E2E_HARNESS_DEBUG") == "1"
 _HEALTH_TIMEOUT = 180
 _HEALTH_POLL_INTERVAL = 1.0
 _AUTH_READY_TIMEOUT = 60
+_SHARED_PLATFORM_RELEASE_POLL_SECONDS = 5.0
 _E2E_ADMIN_EMAIL = "admin@example.com"
 _E2E_REPO_ROOT = Path(__file__).resolve().parents[1]
 _DEFAULT_E2E_PLATFORM_CONFIG = _E2E_REPO_ROOT / "packages/nhx_platform/config/local.yaml"
@@ -82,6 +85,19 @@ class E2EHarnessConfig(TypedDict, total=False):
     container_base_url_host: str
 
 
+@dataclass(frozen=True)
+class SharedPlatformLease:
+    """One xdist worker's use of a Docker platform that every worker of the run shares.
+
+    ``state_path`` records the platform and the workers using it; ``owner`` is the worker that
+    started it, and it stops the platform once no other worker uses it.
+    """
+
+    state_path: Path
+    worker: str
+    owner: bool
+
+
 @dataclass
 class RunningServices:
     url: str
@@ -96,6 +112,7 @@ class RunningServices:
     docker_container_port: int | None = None
     compose_project_name: str | None = None
     data_dir: Path | None = None
+    shared_lease: SharedPlatformLease | None = None
 
 
 @dataclass(frozen=True)
@@ -178,13 +195,18 @@ class E2EServicesPool:
         services = self._running_by_key.get(state.key)
         if services is None:
             log_path = self._get_log_dir() / f"services-{state.key.config_hash}-{uuid.uuid4().hex[:8]}.log"
-            services = _start_services(
+            start = partial(
+                _start_services,
                 state.config_path,
                 state.config_data,
                 state.harness_config,
                 state.key.config_hash,
                 log_path,
             )
+            if _shares_platform_across_workers(state.harness_config):
+                services = _acquire_shared_platform(self._shared_platform_dir(), state.key.config_hash, start)
+            else:
+                services = start()
             self._running_by_key[state.key] = services
         previous_key = self._active_service_key_by_module.get(owner_id)
         if previous_key is not None and previous_key != state.key:
@@ -228,6 +250,9 @@ class E2EServicesPool:
             },
         )
         if remaining:
+            return
+        if (services := self._running_by_key.get(state.key)) is not None and services.shared_lease is not None:
+            # Other workers may still use the shared platform; shutdown_all releases it at session end.
             return
         self._remaining_modules_by_key.pop(state.key, None)
         services = self._running_by_key.pop(state.key, None)
@@ -334,6 +359,12 @@ class E2EServicesPool:
             self._generated_config_dir.mkdir(parents=True, exist_ok=True)
         return self._generated_config_dir
 
+    def _shared_platform_dir(self) -> Path:
+        """The directory all xdist workers of this run share: the parent of each worker's base temp dir."""
+        if self._tmp_path_factory is None:
+            raise RuntimeError("E2E services pool used before tmp_path_factory was bound")
+        return self._tmp_path_factory.getbasetemp().parent
+
     def _get_log_dir(self) -> Path:
         if self._tmp_path_factory is None:
             raise RuntimeError("E2E services pool used before tmp_path_factory was bound")
@@ -343,6 +374,9 @@ class E2EServicesPool:
 
     @staticmethod
     def _terminate_services(services: RunningServices) -> None:
+        if services.shared_lease is not None:
+            _release_shared_platform(services)
+            return
         if services.proc is None:
             if services.close is not None:
                 services.close()
@@ -669,9 +703,27 @@ def _e2e_backend(harness_config: E2EHarnessConfig) -> Literal["subprocess", "doc
 def _render_e2e_config_for_backend(
     config_data: dict[str, Any], data_dir: Path, harness_config: E2EHarnessConfig, config_hash: str
 ) -> dict[str, Any]:
-    if _e2e_backend(harness_config) in {"docker", "docker_compose"}:
+    if _e2e_backend(harness_config) == "docker":
+        return _without_checkout_launcher_paths(deepcopy(config_data))
+    if _e2e_backend(harness_config) == "docker_compose":
         return deepcopy(config_data)
     return with_e2e_instance_paths(config_data, data_dir, resource_scope=f"e2e-{config_hash}")
+
+
+def _without_checkout_launcher_paths(config_data: dict[str, Any]) -> dict[str, Any]:
+    """Drop the jobs ``launcher_tool_path`` settings so the platform uses the launcher its image ships.
+
+    The local configs point at the launcher a source checkout builds. The Docker backend runs the API
+    image, which has it at the default path instead, and a missing launcher fails silently: job
+    containers run without it, so their logs never reach the job logs API.
+    """
+    jobs = config_data.get("jobs") or {}
+    for executor in jobs.get("executors") or []:
+        (executor.get("config") or {}).pop("launcher_tool_path", None)
+    for defaults in (jobs.get("executor_defaults") or {}).values():
+        if isinstance(defaults, dict):
+            defaults.pop("launcher_tool_path", None)
+    return config_data
 
 
 class DockerBackendOverrides(TypedDict, total=False):
@@ -992,6 +1044,99 @@ def _start_services_docker(
     )
 
     return services
+
+
+def _shares_platform_across_workers(harness_config: E2EHarnessConfig) -> bool:
+    """Whether this xdist worker shares one platform per pool with the run's other workers.
+
+    Helix runs one platform per Docker daemon: its jobs controller treats every job container on the
+    daemon with its owner label as its own, so a second platform would delete the first one's job
+    storage. Docker runs under ``pytest -n`` therefore share one platform, as Kubernetes runs do.
+    """
+    return _e2e_backend(harness_config) == "docker" and bool(os.environ.get("PYTEST_XDIST_WORKER"))
+
+
+def _acquire_shared_platform(
+    shared_dir: Path, config_hash: str, start: Callable[[], RunningServices]
+) -> RunningServices:
+    """Attach to the run's platform for ``config_hash``, starting it if no worker has yet.
+
+    The worker that starts it holds the lock until the platform is ready, so the others wait for it
+    instead of starting their own.
+    """
+    worker = os.environ["PYTEST_XDIST_WORKER"]
+    state_path = shared_dir / f"e2e-platform-{config_hash}.json"
+    # Poll once a second: the first worker holds the lock while the platform starts, for minutes.
+    with FileLock(state_path.with_suffix(".lock")).acquire(poll_interval=1.0):
+        state: dict[str, Any] | None = json.loads(state_path.read_text()) if state_path.exists() else None
+        if state is None:
+            services = start()
+            state = {"owner": worker, "users": {}, "services": _shared_services_fields(services)}
+        else:
+            services = _attached_services(state["services"], config_hash)
+        state["users"][worker] = os.getpid()
+        state_path.write_text(json.dumps(state))
+    services.shared_lease = SharedPlatformLease(state_path=state_path, worker=worker, owner=state["owner"] == worker)
+    return services
+
+
+def _release_shared_platform(services: RunningServices) -> None:
+    """Stop using the shared platform; the worker that started it stops it once no other worker uses it."""
+    lease = services.shared_lease
+    assert lease is not None
+    while True:
+        with FileLock(lease.state_path.with_suffix(".lock")).acquire(poll_interval=1.0):
+            state = json.loads(lease.state_path.read_text())
+            users = {worker: pid for worker, pid in state["users"].items() if worker != lease.worker}
+            if not lease.owner:
+                state["users"] = users
+                lease.state_path.write_text(json.dumps(state))
+                return
+            # A worker that crashed never releases the platform; don't wait for it.
+            users = {worker: pid for worker, pid in users.items() if _process_alive(pid)}
+            if not users:
+                lease.state_path.unlink()
+                if services.close is not None:
+                    services.close()
+                return
+        logger.info("Waiting for workers %s to finish with the shared platform", sorted(users))
+        time.sleep(_SHARED_PLATFORM_RELEASE_POLL_SECONDS)
+
+
+def _shared_services_fields(services: RunningServices) -> dict[str, Any]:
+    return {
+        "url": services.url,
+        "log_path": str(services.log_path) if services.log_path is not None else None,
+        "config_path": str(services.config_path) if services.config_path is not None else None,
+        "auth_enabled": services.auth_enabled,
+        "docker_network_name": services.docker_network_name,
+        "docker_container_alias": services.docker_container_alias,
+        "docker_container_port": services.docker_container_port,
+    }
+
+
+def _attached_services(fields: dict[str, Any], config_hash: str) -> RunningServices:
+    return RunningServices(
+        url=fields["url"],
+        log_path=Path(fields["log_path"]) if fields["log_path"] else None,
+        proc=None,
+        config_path=Path(fields["config_path"]) if fields["config_path"] else None,
+        auth_enabled=fields["auth_enabled"],
+        key=_services_pool_key(config_hash),
+        docker_network_name=fields["docker_network_name"],
+        docker_container_alias=fields["docker_container_alias"],
+        docker_container_port=fields["docker_container_port"],
+    )
+
+
+def _process_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 def _start_services_docker_compose(

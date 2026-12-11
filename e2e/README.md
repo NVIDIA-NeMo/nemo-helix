@@ -111,8 +111,10 @@ feature markers plus a suite marker:
 - **`smoke`** (`test_smoke.py`): checks functionality, not quality. Each backend trains a few
   steps on a small dataset (the first 64 rows of each shared JSONL file, or a dedicated small
   asset), and the job auto-deploys its output: the test passes an unbound vLLM deployment config
-  as the job's `deployment_config`, waits for the deployment, sends one chat completion (or one
-  embeddings request), and deletes it. A LoRA adapter is served from its base model's deployment.
+  as the job's `deployment_config`, waits for the deployment, asks `What is 2 + 2?` and checks the
+  answer contains 4 (or sends one embeddings request), and deletes it. The Base-checkpoint test asks
+  it as plain text (`Question: What is 2 + 2?\nAnswer:`): a few steps cannot teach a Base model the
+  chat format, so through the chat template it answers with noise even before training. A LoRA adapter is served from its base model's deployment.
   Automodel SFT outputs are then also served on the model-free NIM (NIM 2.x) without training
   again: the LoRA adapter from its base model, which also carries a custom chat template
   (checked through `usage.prompt_tokens`), and the full-weight output with tool calling.
@@ -131,19 +133,23 @@ feature markers plus a suite marker:
 | `test_smoke.py` | Automodel and Unsloth SFT (LoRA, all-weights), NeMo RL DPO (Kubernetes only); Automodel outputs also served on the model-free NIM | `Qwen/Qwen3-0.6B` | `gpu`, backend, `smoke` |
 | `test_smoke.py` | NeMo RL GRPO, `wheels-v1` `math_with_judge` environment (Kubernetes only) | `Qwen/Qwen3-0.6B` | `gpu`, `rl`, `grpo`, `smoke` |
 | `test_smoke.py` | Automodel `bi_encoder`, all-weights, served for embeddings | `nvidia/Nemotron-3-Embed-1B-BF16` | `gpu`, `automodel`, `smoke` |
-| `test_automodel.py` | Automodel SFT, LoRA and all-weights | `Qwen/Qwen3-0.6B` | `gpu`, `automodel`, `uplift` |
+| `test_smoke.py` | Automodel SFT, merged LoRA with sequence packing on a Base checkpoint. The pack size the job logs must match the token lengths of the data, measured with the model's tokenizer, and the merged export's `generation_config.json` must stop at `<\|im_end\|>` | `Qwen/Qwen3-0.6B-Base` | `gpu`, `automodel`, `smoke` |
+| `test_automodel.py` | Automodel SFT on SQuAD: LoRA, all-weights, and packed all-weights on the instruct checkpoint; packed LoRA and all-weights on the Base checkpoint. Each tuned model must beat its base by `E2E_MIN_UPLIFT` (F1) and end >= 95% of completions on a stop token | `Qwen/Qwen3-0.6B`, `Qwen/Qwen3-0.6B-Base` | `gpu`, `automodel`, `uplift` |
+| `test_automodel.py` | Automodel SFT on GSM8K: packed all-weights on the Base checkpoint, scored on the final answer (`number_check`; an answer with no number counts as wrong) with up to 512 tokens. The tuned model must beat its base by `E2E_GSM8K_MIN_UPLIFT` and stop generating | `Qwen/Qwen3-0.6B-Base` | `gpu`, `automodel`, `uplift` |
 | `test_unsloth.py` | Unsloth SFT, LoRA and all-weights | `Qwen/Qwen3-0.6B` | `gpu`, `unsloth`, `uplift` |
 | `test_rl_dpo.py` | NeMo RL DPO (Kubernetes only); held-out preference accuracy and reward margin | `Qwen/Qwen3-0.6B` | `gpu`, `rl`, `uplift` |
 | `test_rl_grpo.py` | NeMo RL GRPO, `wheels-v1` `math_with_judge` environment (Kubernetes only); `val_accuracy` and `train_reward` must increase | `Qwen/Qwen3-0.6B` | `gpu`, `rl`, `grpo`, `uplift` |
 | `test_automodel_embedding.py` | Automodel `bi_encoder`, all-weights on 4 GPUs, scored with `retrieve-eval`; requires nDCG@10 uplift >= 0.05 | `nvidia/Nemotron-3-Embed-1B-BF16` | `gpu`, `automodel`, `embedding`, `uplift` |
 | `test_automodel_nemotron.py` | Automodel LoRA on 4 GPUs (expert parallel 4), served on 4 GPUs | `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` | `gpu`, `automodel`, `h100`, `uplift` |
 
-A test runs only when all of its features are selected:
+A test runs only when all of its features are selected. The Automodel smoke tests count tokens with the
+model's chat template in the test process, so run them with `--group automodel-tests` (it adds
+`transformers`):
 
 ```bash
 # Against a Kubernetes cluster (review cluster in CI, or local minikube). Add
 # --config e2e/quickstart/auth.yaml when the cluster runs with auth (as CI smoke does).
-uv run pytest e2e/customizer/tests/ --kubernetes --feature gpu --feature automodel --feature unsloth --feature rl --feature smoke -v
+uv run --group automodel-tests pytest e2e/customizer/tests/ --kubernetes --feature gpu --feature automodel --feature unsloth --feature rl --feature smoke -v
 uv run pytest e2e/customizer/tests/ --kubernetes --feature gpu --feature automodel --feature unsloth --feature rl --feature uplift -v
 uv run pytest e2e/customizer/tests/ --kubernetes --feature gpu --feature rl --feature grpo --feature smoke -v
 # The embedding module alone: its features also select the automodel SFT uplift tests.
@@ -151,13 +157,37 @@ uv run pytest e2e/customizer/tests/test_automodel_embedding.py --kubernetes --fe
 uv run pytest e2e/customizer/tests/ --kubernetes --feature gpu --feature automodel --feature h100 --feature uplift -v
 ```
 
+**Running tests in parallel.** Each test trains on one GPU, so CI runs 4 at once with
+`pytest -n 4 --dist load` on its 8-GPU runner. Each worker is its own pytest session with its
+own workspace, datasets and model entities, so parallel tests share nothing on the platform.
+Workers share the local S3 asset cache: one syncs a directory while the others wait. Each worker
+writes its own `--log-file`, named `<stem>-gw<N><suffix>` (for example `pytest-debug-gw0.log`).
+
+- **Kubernetes:** all workers use the one installed platform, which schedules the GPUs.
+- **Docker:** all workers also share one platform, because Helix runs one platform per Docker
+  daemon. The first worker to need it starts it while the others wait, and that worker stops it
+  once every other worker is done. The platform schedules the GPUs.
+
+```bash
+uv run --group automodel-tests pytest e2e/customizer/tests/ --docker --feature gpu --feature automodel \
+    --feature unsloth --feature smoke -n 4 --dist load -v
+```
+
 **CI schedule** (Platform-Deploy `.github/workflows/docker.yaml`, `Run Kubernetes/Docker Customizer GPU E2E tests`):
 
 | Trigger | Suite | Failure handling |
 |---|---|---|
 | Nightly (`0 9 * * *`), Platform-Deploy PRs, `workflow_dispatch` with `run-e2e` (default) | `smoke` | Fails the run |
-| Weekly (`0 11 * * 6`), `workflow_dispatch` with `run-e2e` and `customizer-suite: uplift` | `uplift`, with `E2E_REQUIRE_UPLIFT=1` | Reported in the E2E summary; does not fail the run |
-| Weekly (`0 11 * * 6`) in its own Docker job (`Run Docker Customizer embedding uplift E2E tests`), `workflow_dispatch` with `run-e2e` and `customizer-embedding` | `test_automodel_embedding.py` (three epochs over the full mined set, ~10 h on 4 GPUs) | Reported in the E2E summary; does not fail the run |
+| Weekly (`0 11 * * 6`), `workflow_dispatch` with `run-e2e` and `customizer-suite: uplift` | `uplift` | Fails the run |
+| Weekly (`0 11 * * 6`) in its own Docker job (`Run Docker Customizer embedding uplift E2E tests`), `workflow_dispatch` with `run-e2e` and `customizer-embedding` | `test_automodel_embedding.py` (three epochs over the full mined set, ~10 h on 4 GPUs) | Fails the run |
+
+Every selected test runs even after one fails, and the E2E summary lists each failed test. The
+smoke and uplift jobs run 4 tests at once (`-n 4 --dist load`); the embedding job runs its one
+test alone.
+
+A release also runs `test_smoke.py::test_automodel_sft_smoke[lora]` on a GPU runner in the CI
+repository (`release-smoke-gpu.yaml`), against a platform started from the published wheel with no
+image overrides (see [RELEASING.md](../RELEASING.md)).
 
 On Kubernetes, smoke runs install the platform with auth enabled
 (`e2e/k8s/values/auth-overlay.yaml`), so job pods authenticate as their service principals, and
@@ -186,8 +216,8 @@ a Helm upgrade with `platformConfig.rl.sandbox_allow_internet=true` and the `nat
 The `h100` test (`test_automodel_nemotron.py`) is disabled in code with `pytest.mark.skip`;
 remove the marker to enable it.
 
-**Test assets.** SQuAD, HelpSteer3, the mined NVDocs data, the GRPO math datasets, and the
-Qwen3-0.6B, Nemotron 3 Embed 1B, and Nemotron 3.5 Lightning snapshots are staged from
+**Test assets.** SQuAD, GSM8K, HelpSteer3, the mined NVDocs data, the GRPO math datasets, and the
+Qwen3-0.6B, Qwen3-0.6B-Base, Nemotron 3 Embed 1B, and Nemotron 3.5 Lightning snapshots are staged from
 ``s3://aire-e2e-assets/`` into platform filesets before tests run (see
 ``e2e/customizer/stage_assets.py`` and ``assets_manifest.json``). The Lightning snapshot is
 ~66 GB and is synced only by the `h100` test.
@@ -214,6 +244,15 @@ NHX_BASE_URL=http://localhost:8080 PYTHONPATH=. uv run --frozen \
 PYTHONPATH=. uv run --frozen python e2e/customizer/generate_grpo_assets.py
 ```
 
+`publish_assets_to_s3.sh` publishes every dataset and model in the manifest, except the outputs of
+datasets marked `"s3_published": false`, which stay local. To publish only new assets, name their
+manifest dataset keys and model `s3_folder`s; the manifest itself is then not uploaded. An unknown
+name, a local-only dataset, or a value with no names fails before anything is written:
+
+```bash
+PUBLISH_ONLY=gsm8k,qwen3-0.6b-base ./e2e/customizer/publish_assets_to_s3.sh
+```
+
 The embedding uplift recipe was validated on the full mined set; `--max-train-rows` and
 `--max-eval-queries` subsample for quicker local runs, but then the uplift floor and
 `warmup_steps` no longer apply.
@@ -228,7 +267,8 @@ does not require GPUs or OpenSandbox.
 
 | Variable | Description | Default |
 |---|---|---|
-| `E2E_REQUIRE_UPLIFT` | SFT uplift tests: set to `1` to require tuned > base instead of tuned >= base - 0.02. The DPO, GRPO, and embedding tests always require their own uplift (embedding: nDCG@10 >= +0.05). CI sets `1` | unset |
+| `E2E_MIN_UPLIFT` | Minimum SFT uplift (F1 on SQuAD) that the Automodel and Unsloth SFT tests require; tuned must also beat base. Qwen3-0.6B gains 0.40-0.48, so 0.3 fails a model that did not learn without flaking on run-to-run noise (~0.01). The DPO, GRPO, and embedding tests always require their own uplift (embedding: nDCG@10 >= +0.05) | `0.3` |
+| `E2E_GSM8K_MIN_UPLIFT` | Minimum GSM8K answer-accuracy uplift the GSM8K SFT test requires; tuned must also beat base. No baseline run yet | `0.0` |
 | `E2E_MODEL_FREE_NIM_IMAGE` / `E2E_MODEL_FREE_NIM_TAG` | Model-free NIM that the Automodel smoke test serves its outputs on | `nvcr.io/nim/nvidia/vllm-model-free-nim` / `latest` |
 | `E2E_GPU_TEST_TIMEOUT` | Per-test timeout in seconds (the embedding test sets its own 12-hour timeout) | `5400` |
 | `E2E_ASSETS_CACHE_DIR` | Local cache for assets synced from S3 | `e2e/customizer/.asset-cache` |
@@ -603,7 +643,7 @@ By default, images are tagged as `my-registry/<name>:local` (configured in `dock
 make test-e2e-minikube-gpu
 
 # Backend customization tests (see "Feature: Customizer" above for the embedding and h100 tests)
-uv run pytest e2e/customizer/tests/ --kubernetes --feature gpu --feature automodel -v
+uv run --group automodel-tests pytest e2e/customizer/tests/ --kubernetes --feature gpu --feature automodel -v
 uv run pytest e2e/customizer/tests/ --kubernetes --feature gpu --feature unsloth -v
 uv run pytest e2e/customizer/tests/test_rl_dpo.py --kubernetes --feature gpu --feature rl -v
 ```

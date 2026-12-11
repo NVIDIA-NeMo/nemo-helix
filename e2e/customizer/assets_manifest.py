@@ -61,6 +61,31 @@ def local_only_formats(manifest: dict[str, Any] | None = None) -> set[str]:
     return formats
 
 
+def select(names: str, manifest: dict[str, Any] | None = None) -> tuple[list[str], list[dict[str, Any]]]:
+    """The datasets (manifest keys) and models (``s3_folder``) named in comma-separated ``names``.
+
+    An empty ``names`` selects every dataset and model; text with no names in it (``","``, spaces) is an error,
+    as the publisher would take it for a selection. A name that is neither is an error, so a typo cannot publish
+    nothing, and so is a dataset marked ``"s3_published": false``, which stays local.
+    """
+    manifest = manifest or load()
+    datasets, models = list(manifest["datasets"]), iter_models(manifest)
+    wanted = [name.strip() for name in names.split(",") if name.strip()]
+    if not wanted:
+        if names:
+            raise ValueError(f"selection {names!r} names no dataset or model")
+        return datasets, models
+    unknown = sorted(set(wanted) - set(datasets) - {model["s3_folder"] for model in models})
+    if unknown:
+        raise ValueError(f"unknown dataset or model in selection: {', '.join(unknown)}")
+    local_only = sorted(
+        d for d in wanted if d in datasets and manifest["datasets"][d].get("s3_published", True) is False
+    )
+    if local_only:
+        raise ValueError(f"not published to S3 (s3_published: false): {', '.join(local_only)}")
+    return [d for d in datasets if d in wanted], [m for m in models if m["s3_folder"] in wanted]
+
+
 def print_publish_settings(repo_root_dir: Path) -> None:
     """Print bucket, dataset output dir, and model ignore globs for publish_assets_to_s3.sh."""
     manifest = load()
@@ -68,26 +93,51 @@ def print_publish_settings(repo_root_dir: Path) -> None:
     print(s3_bucket(manifest), cfg["output_dir"], model_ignore_globs(manifest))
 
 
-def print_models() -> None:
-    """Print s3_folder and hf_repo tab-separated, one model per line."""
-    for model in iter_models():
+def print_models(names: str = "") -> None:
+    """Print s3_folder and hf_repo tab-separated, one selected model per line."""
+    for model in select(names)[1]:
         print(f"{model['s3_folder']}\t{model['hf_repo']}")
 
 
-def main() -> int:
-    if len(sys.argv) < 2:
-        raise SystemExit("usage: assets_manifest.py publish-settings <repo_root> | models")
+def print_dataset_formats(names: str = "") -> None:
+    """Print dataset key and output format tab-separated, one line per output of each selected dataset."""
+    manifest = load()
+    for dataset in select(names, manifest)[0]:
+        for output in manifest["datasets"][dataset]["outputs"]:
+            print(f"{dataset}\t{output}")
 
-    command = sys.argv[1]
-    if command == "publish-settings":
-        if len(sys.argv) != 3:
-            raise SystemExit("usage: assets_manifest.py publish-settings <repo_root>")
-        print_publish_settings(Path(sys.argv[2]))
-        return 0
-    if command == "models":
-        print_models()
-        return 0
-    raise SystemExit(f"unknown command: {command}")
+
+def print_local_only_formats() -> None:
+    """Print the output formats of datasets marked ``"s3_published": false``, one per line."""
+    for output in sorted(local_only_formats()):
+        print(output)
+
+
+def main() -> int:
+    usage = (
+        "usage: assets_manifest.py publish-settings <repo_root> | models [names] | dataset-formats [names]"
+        " | local-only-formats"
+    )
+    if len(sys.argv) < 2:
+        raise SystemExit(usage)
+
+    command, names = sys.argv[1], ",".join(sys.argv[2:])
+    try:
+        if command == "publish-settings":
+            if len(sys.argv) != 3:
+                raise SystemExit("usage: assets_manifest.py publish-settings <repo_root>")
+            print_publish_settings(Path(sys.argv[2]))
+        elif command == "models":
+            print_models(names)
+        elif command == "dataset-formats":
+            print_dataset_formats(names)
+        elif command == "local-only-formats":
+            print_local_only_formats()
+        else:
+            raise SystemExit(f"unknown command: {command}\n{usage}")
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    return 0
 
 
 if __name__ == "__main__":

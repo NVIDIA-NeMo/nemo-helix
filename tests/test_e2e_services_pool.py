@@ -75,8 +75,12 @@ def test_render_e2e_config_for_docker_preserves_container_paths(tmp_path) -> Non
                 {
                     "provider": "subprocess",
                     "config": {"working_directory": "/data/subprocess-jobs"},
-                }
-            ]
+                },
+                {"provider": "gpu", "backend": "docker", "config": {"launcher_tool_path": "./checkout/jobs-launcher"}},
+            ],
+            "executor_defaults": {
+                "docker": {"launcher_tool_path": "./checkout/jobs-launcher", "ttl_seconds_active": 1}
+            },
         },
         "files": {"default_storage_config": {"type": "local", "path": "/data/files"}},
     }
@@ -85,6 +89,10 @@ def test_render_e2e_config_for_docker_preserves_container_paths(tmp_path) -> Non
 
     assert rendered["jobs"]["executors"][0]["config"]["working_directory"] == "/data/subprocess-jobs"
     assert rendered["files"]["default_storage_config"]["path"] == "/data/files"
+    # The API image ships the jobs launcher at the default path, not where a checkout builds it.
+    assert rendered["jobs"]["executors"][1]["config"] == {}
+    assert rendered["jobs"]["executor_defaults"]["docker"] == {"ttl_seconds_active": 1}
+    assert config["jobs"]["executors"][1]["config"]["launcher_tool_path"] == "./checkout/jobs-launcher"
 
 
 def test_render_e2e_config_for_subprocess_rewrites_instance_paths(tmp_path) -> None:
@@ -652,3 +660,40 @@ def test_register_services_pool_items_groups_tests_by_pool_for_xdist() -> None:
 
     groups = [item.markers[0].kwargs["name"] for item in items]
     assert groups == ["e2e-pool-aaa", "e2e-pool-aaa", "e2e-pool-ccc", "e2e/test_d.py"]
+
+
+def test_xdist_workers_share_one_docker_platform(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    closed: list[str] = []
+    started: list[str] = []
+
+    def start() -> services_pool.RunningServices:
+        started.append("platform")
+        return services_pool.RunningServices(
+            url="http://localhost:9000",
+            log_path=None,
+            proc=None,
+            config_path=tmp_path / "platform.yaml",
+            close=lambda: closed.append("platform"),
+            docker_network_name="e2e-net",
+        )
+
+    monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)
+    assert services_pool._shares_platform_across_workers({"backend": "docker"}) is False
+    monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw0")
+    assert services_pool._shares_platform_across_workers({"backend": "docker"}) is True
+    assert services_pool._shares_platform_across_workers({"backend": "subprocess"}) is False
+    owner = services_pool._acquire_shared_platform(tmp_path, "abc123", start)
+    monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw1")
+    attached = services_pool._acquire_shared_platform(tmp_path, "abc123", start)
+
+    # The second worker attaches to the first worker's platform instead of starting its own.
+    assert started == ["platform"]
+    assert attached.url == owner.url
+    assert attached.docker_network_name == "e2e-net"
+    assert attached.close is None
+
+    services_pool._release_shared_platform(attached)
+    assert closed == []
+    services_pool._release_shared_platform(owner)
+    assert closed == ["platform"]
+    assert not (tmp_path / "e2e-platform-abc123.json").exists()

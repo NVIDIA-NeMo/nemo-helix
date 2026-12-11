@@ -16,6 +16,7 @@ import httpx
 import pytest
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.client.errors import NemoHTTPError, NemoTransportError, NotFoundError
+from nemo_helix_plugin.files.client import FilesClient
 from nemo_helix_plugin.inference_gateway.client import InferenceGatewayClient
 from nemo_helix_plugin.inference_gateway.types import JsonBody
 from nemo_helix_plugin.jobs.client import JobsClient
@@ -562,7 +563,7 @@ def _deploy_and_wait(
         # leaking a GPU deployment on every readiness failure.
         logger.warning("Deployment %s failed to become ready; tearing it down", deployment_name)
         _collect_substrate_logs(workspace, deployment_name)
-        delete_deployment(client, workspace, deployment_name, deployment_config_name, wait_seconds=0)
+        delete_deployment(client, workspace, deployment_name, deployment_config_name)
         raise
     logger.info("Deployment %s ready and routable", deployment_name)
     return deployment_name, deployment_config_name
@@ -621,15 +622,19 @@ def delete_deployment(
     deployment_name: str,
     deployment_config_name: str | None = None,
     *,
-    wait_seconds: int = 30,
+    timeout: float = 300,
+    poll_interval: float = 5,
 ) -> None:
-    """Best-effort teardown of a deployment and its config."""
+    """Best-effort teardown of a deployment and its config.
+
+    The platform refuses to delete a config while a deployment that uses it is not yet DELETED,
+    so wait up to ``timeout`` seconds for the deployment to reach DELETED before deleting the config.
+    """
     models = ModelsClient.from_client(client)
     try:
         models.delete_deployment(name=deployment_name, workspace=workspace)
         logger.info("Deleted deployment %s", deployment_name)
-        if wait_seconds:
-            time.sleep(wait_seconds)
+        _wait_for_deployment_deleted(models, workspace, deployment_name, timeout=timeout, poll_interval=poll_interval)
     except Exception as exc:
         logger.warning("Failed to delete deployment %s: %s", deployment_name, exc)
     if deployment_config_name:
@@ -638,6 +643,24 @@ def delete_deployment(
             logger.info("Deleted deployment config %s", deployment_config_name)
         except Exception as exc:
             logger.warning("Failed to delete deployment config %s: %s", deployment_config_name, exc)
+
+
+def _wait_for_deployment_deleted(
+    models: ModelsClient, workspace: str, deployment_name: str, *, timeout: float, poll_interval: float
+) -> None:
+    """Wait until the deployment is DELETED or gone; log and return if it is not by ``timeout``."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            status = models.get_deployment(name=deployment_name, workspace=workspace).data().status
+        except NotFoundError:
+            return
+        if status == "DELETED":
+            return
+        if time.monotonic() >= deadline:
+            logger.warning("Deployment %s still %s after %.0fs", deployment_name, status, timeout)
+            return
+        time.sleep(poll_interval)
 
 
 def create_vllm_deployment_template(
@@ -694,7 +717,7 @@ def wait_for_auto_deployment(
     except BaseException:
         logger.warning("Deployment %s failed to become ready; tearing it down", deployment_name)
         _collect_substrate_logs(workspace, deployment_name)
-        delete_deployment(client, workspace, deployment_name, config_name, wait_seconds=0)
+        delete_deployment(client, workspace, deployment_name, config_name)
         raise
     logger.info("Deployment %s ready and routable", deployment_name)
     return deployment_name, config_name
@@ -725,10 +748,20 @@ def _find_model_deployment(
         time.sleep(poll_interval)
 
 
+# The question every served smoke model must answer, and what a correct answer contains: every
+# model that trained correctly answers "2 + 2 = 4", while broken weights answer with noise.
+SMOKE_QUESTION = "What is 2 + 2?"
+# The same question as plain text, for a model trained from a Base checkpoint. A few steps cannot teach
+# a Base model the chat format, so through a chat template it answers with noise even untrained;
+# as plain text it answers " 4".
+SMOKE_TEXT_PROMPT = f"Question: {SMOKE_QUESTION}\nAnswer:"
+_SMOKE_ANSWER_RE = re.compile(r"\b(4|four)\b", re.IGNORECASE)
+
+
 def provider_chat(client: NemoClient, workspace: str, deployment_name: str, **body: Any) -> dict[str, Any]:
     """Send one chat completion on a deployment's gateway provider route and return the response."""
     request = {
-        "messages": [{"role": "user", "content": "What is 2 + 2?"}],
+        "messages": [{"role": "user", "content": SMOKE_QUESTION}],
         "max_tokens": 32,
         "temperature": 0,
         "chat_template_kwargs": {"enable_thinking": False},
@@ -745,11 +778,34 @@ def provider_chat(client: NemoClient, workspace: str, deployment_name: str, **bo
 
 
 def assert_chat_completion(client: NemoClient, workspace: str, deployment_name: str, model_field: str) -> None:
-    """Send one chat completion through the inference gateway and assert it returns text."""
+    """Ask :data:`SMOKE_QUESTION` through the inference gateway and assert the answer contains 4."""
     response = provider_chat(client, workspace, deployment_name, model=model_field)
     content = response["choices"][0]["message"]["content"]
-    assert isinstance(content, str) and content.strip(), f"{model_field} returned no text: {response}"
     logger.info("%s answered: %r", model_field, content)
+    assert isinstance(content, str) and _SMOKE_ANSWER_RE.search(content), (
+        f"{model_field} answered {content!r} to {SMOKE_QUESTION!r}, which does not contain 4: {response}"
+    )
+
+
+def assert_text_completion(client: NemoClient, workspace: str, deployment_name: str, model_field: str) -> None:
+    """Complete :data:`SMOKE_TEXT_PROMPT` through the inference gateway, with no chat template, and assert the
+    answer contains 4."""
+    response = cast(
+        dict[str, Any],
+        InferenceGatewayClient.from_client(client)
+        .provider_post(
+            trailing_uri="v1/completions",
+            name=deployment_name,
+            workspace=workspace,
+            body=JsonBody({"model": model_field, "prompt": SMOKE_TEXT_PROMPT, "max_tokens": 8, "temperature": 0}),
+        )
+        .data(),
+    )
+    text = response["choices"][0]["text"]
+    logger.info("%s completed: %r", model_field, text)
+    assert isinstance(text, str) and _SMOKE_ANSWER_RE.search(text), (
+        f"{model_field} completed {SMOKE_TEXT_PROMPT!r} with {text!r}, which does not contain 4: {response}"
+    )
 
 
 def assert_embeddings(client: NemoClient, workspace: str, deployment_name: str, model_field: str) -> None:
@@ -791,6 +847,84 @@ def require_metric(metrics: dict[str, list[float]], metric: str, job_name: str) 
     if values := metrics.get(metric):
         return values
     pytest.fail(f"Job {job_name} recorded no {metric!r} series; recorded metrics: {sorted(metrics)}")
+
+
+# The line the Automodel training task logs when it sizes packs from the training data. It logs
+# "... with fallback pack_size=" instead when it could not measure the data.
+_PACKING_ESTIMATE_RE = re.compile(r"Sequence packing enabled: pack_size=(\d+), avg_seq=(\d+), max_seq=(\d+)")
+
+
+def assert_pack_size_matches_dataset(
+    client: NemoClient,
+    workspace: str,
+    job_name: str,
+    rows: list[dict[str, Any]],
+    tokenizer_dir: Path,
+    *,
+    max_seq_length: int,
+    tolerance: float = 0.1,
+) -> None:
+    """Check the job sized its packs from the real token lengths of ``rows``, the rows it trained on.
+
+    The average and longest lengths the job logged must be within ``tolerance`` of the lengths this
+    test measures with the model's own tokenizer. A pack must fit the longest sample, unless that
+    is above ``max_seq_length``, the limit a pack is clamped to.
+    """
+    messages = [
+        entry.message
+        for entry in JobsClient.from_client(client).list_job_logs(workspace=workspace, name=job_name).items()
+    ]
+    match = next((m for m in map(_PACKING_ESTIMATE_RE.search, messages) if m), None)
+    if match is None:
+        fallback = [message for message in messages if "Sequence packing enabled" in message]
+        pytest.fail(f"Job {job_name} did not size its packs from the training data; packing log: {fallback}")
+    pack_size, avg_seq, max_seq = (int(group) for group in match.groups())
+
+    tokenizer = load_tokenizer(tokenizer_dir)
+    lengths = [len(tokenizer.apply_chat_template(row["messages"], tokenize=True, return_dict=False)) for row in rows]
+    expected_avg, expected_max = sum(lengths) / len(lengths), max(lengths)
+    logger.info(
+        "Job %s packing: pack_size=%d avg_seq=%d max_seq=%d; measured avg=%.1f max=%d over %d rows",
+        job_name,
+        pack_size,
+        avg_seq,
+        max_seq,
+        expected_avg,
+        expected_max,
+        len(rows),
+    )
+    assert abs(avg_seq - expected_avg) <= tolerance * expected_avg, (
+        f"job measured an average of {avg_seq} tokens per sample, this test {expected_avg:.1f}"
+    )
+    assert abs(max_seq - expected_max) <= tolerance * expected_max, (
+        f"job measured a longest sample of {max_seq} tokens, this test {expected_max}"
+    )
+    assert min(max_seq, max_seq_length) <= pack_size <= max_seq_length, (
+        f"pack_size {pack_size} must fit the longest sample ({max_seq}) within max_seq_length {max_seq_length}"
+    )
+
+
+def load_tokenizer(model_dir: Path) -> Any:
+    """The tokenizer of a local model snapshot."""
+    from transformers import AutoTokenizer
+
+    tokenizer = AutoTokenizer.from_pretrained(model_dir)
+    assert tokenizer is not None, f"no tokenizer in {model_dir}"
+    return tokenizer
+
+
+def exported_eos_token_ids(client: NemoClient, workspace: str, model_entity: str) -> list[int]:
+    """The stop token ids in an output model's ``generation_config.json``."""
+    model = ModelsClient.from_client(client).get_model(name=model_entity, workspace=workspace).data()
+    assert model.fileset, f"model {workspace}/{model_entity} has no fileset"
+    fileset_workspace, _, fileset = model.fileset.rpartition("/")
+    content = (
+        FilesClient.from_client(client)
+        .download_file(workspace=fileset_workspace or workspace, name=fileset, path="generation_config.json")
+        .read()
+    )
+    eos = json.loads(content).get("eos_token_id")
+    return eos if isinstance(eos, list) else [eos]
 
 
 def _wait_for_gateway_ready(

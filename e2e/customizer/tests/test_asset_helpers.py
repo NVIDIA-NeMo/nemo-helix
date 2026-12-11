@@ -7,6 +7,7 @@ import ast
 import importlib.util
 import json
 import subprocess
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from typing import cast
@@ -14,9 +15,14 @@ from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
+from filelock import FileLock, Timeout
+from nemo_helix_plugin.client.errors import NotFoundError
+from nhx_evals_sdk.metrics.number_check import _parse_number_answer
 
 from e2e.customizer import customizer_jobs, mine_embedding_data, stage_assets
-from e2e.customizer.assets_manifest import load, local_only_formats, repo_root
+from e2e.customizer.assets_manifest import load, local_only_formats, repo_root, select
+from e2e.customizer.customizer_eval import assert_chat_row
+from e2e.customizer.generate_customizer_data import convert_gsm8k_to_chat
 from e2e.customizer.generate_grpo_assets import (
     ADAPTER_ENV_FORMAT,
     ADAPTER_SMOKE_FORMAT,
@@ -182,6 +188,50 @@ def test_fixtures_only_stage_assets_the_manifest_publishes() -> None:
     assert synced["sync_model"] and synced["sync_model"] <= published_models
 
 
+@pytest.mark.parametrize(
+    ("names", "datasets", "models"),
+    [
+        ("", None, None),  # empty selects everything
+        ("gsm8k, qwen3-0.6b-base", ["gsm8k"], ["qwen3-0.6b-base"]),
+        ("qwen3-0.6b-base", [], ["qwen3-0.6b-base"]),
+    ],
+)
+def test_publish_selection(names: str, datasets: list[str] | None, models: list[str] | None) -> None:
+    manifest = load()
+    selected_datasets, selected_models = select(names, manifest)
+    assert selected_datasets == (list(manifest["datasets"]) if datasets is None else datasets)
+    folders = [model["s3_folder"] for model in selected_models]
+    assert folders == ([model["s3_folder"] for model in manifest["models"]] if models is None else models)
+
+
+@pytest.mark.parametrize(
+    ("names", "error"),
+    [
+        ("gsm8kk,qwen3-0.6b-base", "gsm8kk"),  # a typo
+        (",", "names no dataset or model"),  # the publisher would take it for a selection
+        ("  ", "names no dataset or model"),
+        ("gsm8k,deepscaler_adapter_env", "s3_published: false"),  # stays local
+    ],
+)
+def test_publish_selection_rejects_what_it_cannot_publish(names: str, error: str) -> None:
+    with pytest.raises(ValueError, match=error):
+        select(names)
+
+
+def test_gsm8k_chat_row_ends_with_the_number_the_metric_compares() -> None:
+    row = convert_gsm8k_to_chat(
+        {
+            "question": "Natalia sold 48 clips in April and half as many in May. How many in total?",
+            "answer": "In May she sold 48/2 = <<48/2=24>>24 clips.\nIn total 48+24 = <<48+24=72>>72.\n#### 1,072",
+        }
+    )
+    assert [m["role"] for m in row["messages"]] == ["system", "user", "assistant"]
+    answer = row["messages"][-1]["content"]
+    assert answer == "In May she sold 48/2 = 24 clips.\nIn total 48+24 = 72.\n#### 1072"
+    assert _parse_number_answer(answer) == 1072
+    assert_chat_row(row)
+
+
 def test_prefetch_covers_every_fixture_that_syncs_from_s3() -> None:
     tree = ast.parse((Path(__file__).parent / "conftest.py").read_text())
     syncing = {
@@ -317,6 +367,40 @@ def test_aws_sync_reuses_populated_cache_only_when_opted_in(tmp_path: Path, monk
     with patch.object(stage_assets.subprocess, "run") as run:
         stage_assets._aws_sync(s3_uri, staged)
     run.assert_not_called()
+
+
+@pytest.mark.parametrize("reuse_local", [False, True])
+def test_aws_sync_holds_the_cache_lock_while_syncing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reuse_local: bool
+) -> None:
+    """Parallel workers share the cache, so a second sync of the same directory waits for the first, and a worker
+    that may reuse the cache decides it under the same lock, never while another worker is mid-sync."""
+    staged = tmp_path / "datasets" / "chat_format"
+    if reuse_local:
+        monkeypatch.setenv("E2E_ASSETS_REUSE_LOCAL", "1")
+    else:
+        monkeypatch.delenv("E2E_ASSETS_REUSE_LOCAL", raising=False)
+    lock_path = tmp_path / "datasets" / ".chat_format.lock"
+    blocked: list[bool] = []
+
+    def other_worker_is_blocked(*args: object, **kwargs: object) -> bool:
+        def try_lock() -> None:
+            try:
+                FileLock(lock_path).acquire(timeout=0)
+                blocked.append(False)
+            except Timeout:
+                blocked.append(True)
+
+        other_worker = threading.Thread(target=try_lock)
+        other_worker.start()
+        other_worker.join()
+        return True
+
+    with patch.object(stage_assets.subprocess, "run", side_effect=other_worker_is_blocked) as run:
+        stage_assets._aws_sync("s3://bucket/datasets/chat_format/", staged, ready=other_worker_is_blocked)
+    # With E2E_ASSETS_REUSE_LOCAL=1 the readiness check runs (under the lock) and the sync is skipped.
+    assert blocked == [True]
+    assert run.called is not reuse_local
 
 
 def test_reuse_local_skips_only_a_complete_model_snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -564,7 +648,26 @@ def test_log_write_failure_preserves_readiness_error_and_teardown(auto: bool) ->
         else:
             customizer_jobs._deploy_and_wait(client, "ws", "dep", "cfg", ready_timeout=1, gateway_timeout=1)
     assert caught.value is error
-    delete.assert_called_once_with(client, "ws", "dep", "cfg", wait_seconds=0)
+    delete.assert_called_once_with(client, "ws", "dep", "cfg")
+
+
+@pytest.mark.parametrize("gone", ["DELETED", "not_found"])
+def test_delete_deployment_deletes_config_only_after_deployment_is_gone(gone: str) -> None:
+    models = MagicMock()
+    calls: list[str] = []
+    models.delete_deployment.side_effect = lambda **_: calls.append("delete_deployment")
+    final = (
+        NotFoundError(httpx.Response(404, request=httpx.Request("GET", "http://x")))
+        if gone == "not_found"
+        else MagicMock(**{"data.return_value.status": "DELETED"})
+    )
+    models.get_deployment.side_effect = [MagicMock(**{"data.return_value.status": "DELETING"}), final]
+    models.delete_deployment_config.side_effect = lambda **_: calls.append(
+        f"delete_config after {models.get_deployment.call_count} polls"
+    )
+    with patch.object(customizer_jobs.ModelsClient, "from_client", return_value=models):
+        customizer_jobs.delete_deployment(MagicMock(), "ws", "dep", "cfg", poll_interval=0)
+    assert calls == ["delete_deployment", "delete_config after 2 polls"]
 
 
 def test_collect_substrate_k8s_logs_reports_no_pods_without_kubeconfig(tmp_path: Path) -> None:
