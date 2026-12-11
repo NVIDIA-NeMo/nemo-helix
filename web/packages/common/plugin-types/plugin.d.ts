@@ -10740,6 +10740,7 @@ type ModelSizeBucket = (typeof SIZE_BUCKETS)[number]['value'];
 interface ModelFilterValues {
   providers?: string[];
   capabilities?: ModelCapability[];
+  excludedCapabilities?: ModelCapability[];
   inputModalities?: ModelModality[];
   sizes?: ModelSizeBucket[];
 }
@@ -10752,6 +10753,7 @@ interface ModelFilterControls {
   onChange: (values: ModelFilterValues) => void;
   providerOptions: ModelFilterOption[];
   capabilityOptions: ModelFilterOption[];
+  excludedCapabilityOptions: ModelFilterOption[];
   inputModalityOptions: ModelFilterOption[];
   sizeOptions: ModelFilterOption[];
   providersLoading: boolean;

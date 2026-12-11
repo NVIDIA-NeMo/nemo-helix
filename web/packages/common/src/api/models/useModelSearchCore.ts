@@ -5,6 +5,7 @@ import { fetchAllPages } from '@nemo/common/src/api/fetchAllPages';
 import type { WithFilterOperators } from '@nemo/common/src/api/filterOperators';
 import {
   MODEL_CAPABILITY_OPTIONS,
+  MODEL_EXCLUDED_CAPABILITY_OPTIONS,
   MODEL_INPUT_MODALITY_OPTIONS,
   MODEL_SIZE_OPTIONS,
   modelMetadataFilter,
@@ -128,14 +129,14 @@ export const useModelSearchCore = ({
 
   const query = useMemo(() => {
     const trimmed = search.trim();
-    const { providers, capabilities, inputModalities, sizes } = filters;
+    const { providers, capabilities, excludedCapabilities, inputModalities, sizes } = filters;
     const merged: Omit<ModelSearchFilter, 'parameter_count'> & {
       parameter_count?: ModelSearchFilter['parameter_count'] | ParameterCountFilter;
     } = {
       ...filter,
       ...(trimmed ? { name: { $like: toLikeOperand(trimmed) } } : {}),
       ...(providers?.length ? { model_providers: providerFilter(providers) } : {}),
-      ...modelMetadataFilter({ capabilities, inputModalities, sizes }),
+      ...modelMetadataFilter({ capabilities, excludedCapabilities, inputModalities, sizes }),
     };
     return {
       page_size: pageSize,
@@ -199,6 +200,7 @@ export const useModelSearchCore = ({
       onChange: setFilters,
       providerOptions,
       capabilityOptions: MODEL_CAPABILITY_OPTIONS,
+      excludedCapabilityOptions: MODEL_EXCLUDED_CAPABILITY_OPTIONS,
       inputModalityOptions: MODEL_INPUT_MODALITY_OPTIONS,
       sizeOptions: MODEL_SIZE_OPTIONS,
       providersLoading: !!listProviders && providersLoading,

@@ -39,6 +39,7 @@ const emptyResult: UseModelSearchResult = {
     onChange: vi.fn(),
     providerOptions: [],
     capabilityOptions: [],
+    excludedCapabilityOptions: [],
     inputModalityOptions: [],
     sizeOptions: [],
     providersLoading: false,
