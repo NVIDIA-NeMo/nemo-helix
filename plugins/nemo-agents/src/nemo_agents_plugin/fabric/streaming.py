@@ -11,6 +11,7 @@ with ``data: [DONE]``.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import AsyncIterable, AsyncIterator, Mapping
 from datetime import datetime
 from typing import Any, Literal
@@ -45,7 +46,9 @@ _REASONING_PART_TYPES = frozenset({"reasoning", "thinking"})
 _REASONING_FIELDS = ("reasoning_content", "reasoning")
 _ASSISTANT_MESSAGE_KEYS = ("__nemo_relay_integrations_langchain_model_response", "message", "data", "payload")
 _TOOL_RESULT_SCHEMA = "nemo.relay.tool_result@1"
-_STEP_TEXT_LIMIT = 2000
+_IDENTIFIER = re.compile(r"[A-Za-z_][\w.]{0,63}")
+_ERROR_TYPE = re.compile(r"(?:^|: |\.)([A-Z]\w{0,63}(?:Error|Exception))(?=[:(]|$)", re.MULTILINE)
+_HTTP_STATUS = re.compile(r"(?:\b(?:error|status)(?: code)?:?\s*|error '|\bHTTP\s*)([45]\d{2})\b", re.IGNORECASE)
 _TEXT_EVENT_TYPES = frozenset(
     {
         "agentMessage",
@@ -231,7 +234,7 @@ async def iter_fabric_assistant_deltas(stream: FabricRuntimeStream) -> AsyncIter
 
     result = await stream.result()
     if result.status != "succeeded":
-        for step in steps.fail_running(_failed_result_detail(result)):
+        for step in steps.fail_running(result.error):
             yield ChatCompletionStreamDelta(nemo_step=step)
         raise FabricStreamResultError(result)
     if stream.streaming_method is StreamingMethod.BUFFERED and not isinstance(result.response, str):
@@ -280,7 +283,7 @@ class _PrimaryAgentScopes:
 
 
 class _Steps:
-    """Turn model and tool scopes into steps; a subagent's model step carries its thought as ``text``."""
+    """Turn model and tool scopes into steps that name the call and its outcome, never its payload."""
 
     def __init__(self, agents: _PrimaryAgentScopes) -> None:
         self._agents = agents
@@ -293,63 +296,75 @@ class _Steps:
             return None
         timestamp = _parse_timestamp(record.get("timestamp"))
         if phase == "start":
-            agent_id, agent = self._agents.subagent(record) or (None, None)
-            arguments = _truncate(_json_text(record.get("data"))) if kind == "tool" else None
-            step = ChatCompletionStep(
-                id=uuid, kind=kind, name=name, status="running", agent=agent, agent_id=agent_id, arguments=arguments
-            )
+            step = self._new_step(record, uuid, kind, name)
             self._running[uuid] = (step, timestamp)
             return step
-        step, started = self._running.pop(uuid, (None, None))
-        if step is None:
-            agent_id, agent = self._agents.subagent(record) or (None, None)
-            step = ChatCompletionStep(id=uuid, kind=kind, name=name, status="running", agent=agent, agent_id=agent_id)
-        failed, result = _step_outcome(record, kind)
-        thought = _extract_llm_output_delta(record) if kind == "model" and step.agent_id else None
+        step, started = self._running.pop(uuid, None) or (self._new_step(record, uuid, kind, name), None)
+        failed = _step_failed(record)
         return step.model_copy(
             update={
                 "status": "failed" if failed else "succeeded",
-                "arguments": None,
-                "result": _truncate(result),
-                "text": thought.reasoning_content if thought else None,
                 "duration_ms": round((timestamp - started).total_seconds() * 1000) if timestamp and started else None,
+                **(_step_error(record) if failed else {}),
             }
         )
 
-    def fail_running(self, detail: str) -> list[ChatCompletionStep]:
-        failed = [
-            step.model_copy(update={"status": "failed", "arguments": None, "result": _truncate(detail)})
-            for step, _ in self._running.values()
-        ]
+    def fail_running(self, error: Any) -> list[ChatCompletionStep]:
+        error = error if isinstance(error, Mapping) else {}
+        error_type, http_status = _parse_error(error.get("message"))
+        update = {
+            "status": "failed",
+            "error_type": error_type or _identifier(error.get("code")),
+            "http_status": http_status,
+        }
+        failed = [step.model_copy(update=update) for step, _ in self._running.values()]
         self._running.clear()
         return failed
+
+    def _new_step(
+        self, record: Mapping[str, Any], uuid: str, kind: Literal["model", "tool"], name: str
+    ) -> ChatCompletionStep:
+        agent_id, agent = self._agents.subagent(record) or (None, None)
+        return ChatCompletionStep(id=uuid, kind=kind, name=name, status="running", agent=agent, agent_id=agent_id)
 
 
 _STEP_KINDS: dict[Any, Literal["model", "tool"]] = {"llm": "model", "tool": "tool"}
 
 
-def _step_outcome(record: Mapping[str, Any], kind: str) -> tuple[bool, str | None]:
-    metadata = record.get("metadata")
-    if not isinstance(metadata, Mapping):
-        metadata = {}
-    failed = metadata.get("otel.status_code") == "ERROR"
-    data = record.get("data")
-    if isinstance(data, Mapping) and data.get("schema") == _TOOL_RESULT_SCHEMA:
-        return failed or data.get("is_error") is True, _text_from_content(data.get("content"))
-    if failed:
-        description = metadata.get("otel.status_description")
-        return True, description if isinstance(description, str) else None
-    return False, _json_text(data) if kind == "tool" else None
+def _step_failed(record: Mapping[str, Any]) -> bool:
+    metadata, data = record.get("metadata"), record.get("data")
+    return (isinstance(metadata, Mapping) and metadata.get("otel.status_code") == "ERROR") or (
+        isinstance(data, Mapping) and data.get("schema") == _TOOL_RESULT_SCHEMA and data.get("is_error") is True
+    )
 
 
-def _json_text(value: Any) -> str | None:
-    if value is None or isinstance(value, str):
-        return value or None
-    return json.dumps(value, ensure_ascii=False, default=str)
+def _step_error(record: Mapping[str, Any]) -> dict[str, Any]:
+    metadata, data = record.get("metadata"), record.get("data")
+    metadata = metadata if isinstance(metadata, Mapping) else {}
+    output = (
+        _text_from_content(data.get("content"))
+        if isinstance(data, Mapping) and data.get("schema") == _TOOL_RESULT_SCHEMA
+        else None
+    )
+    error_type, http_status = _parse_error(metadata.get("otel.status_description"), output)
+    return {"error_type": _identifier(metadata.get("error.type")) or error_type, "http_status": http_status}
 
 
-def _truncate(text: str | None) -> str | None:
-    return f"{text[:_STEP_TEXT_LIMIT]}…" if text and len(text) > _STEP_TEXT_LIMIT else text
+def _parse_error(*texts: Any) -> tuple[str | None, int | None]:
+    """Pull an exception class and HTTP status out of error text, keeping none of the message itself."""
+    error_type = http_status = None
+    for text in texts:
+        if not isinstance(text, str):
+            continue
+        if error_type is None and (match := _ERROR_TYPE.search(text)):
+            error_type = match.group(1)
+        if http_status is None and (match := _HTTP_STATUS.search(text)):
+            http_status = int(match.group(1))
+    return error_type, http_status
+
+
+def _identifier(value: Any) -> str | None:
+    return value if isinstance(value, str) and _IDENTIFIER.fullmatch(value) else None
 
 
 def _parse_timestamp(value: Any) -> datetime | None:
