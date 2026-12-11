@@ -8,7 +8,7 @@ import tarfile
 import uuid
 from types import SimpleNamespace
 from typing import Iterator
-from unittest.mock import MagicMock, PropertyMock, patch
+from unittest.mock import ANY, MagicMock, PropertyMock, patch
 
 import httpx
 import pytest
@@ -97,6 +97,7 @@ from nhx.core.jobs.controllers.backends.exceptions import (
 from nhx.core.jobs.controllers.backends.workload_tokens import WORKLOAD_DELEGATION_TTL_BUFFER_SECONDS
 from nhx.core.jobs.entities import STEP_SPEC_NAME_CONFIG_KEY
 from pydantic import ValidationError
+from requests.exceptions import ChunkedEncodingError
 
 from services.core.jobs.tests.controllers.client_mocks import data_response
 
@@ -4232,7 +4233,7 @@ def test_binding_failure_records_error_and_cleans_prepared_grant(docker_job, tes
     assert request.status == HelixJobStatus.ERROR
     assert request.error_details == {"message": "Failed to persist Docker workload delegation binding"}
     store.revoke_by_id.assert_called_once_with("grant")
-    remove.assert_called_once_with(test_job_step, reason="scheduling_error")
+    remove.assert_called_once_with(test_job_step, reason="scheduling_error", container_args=ANY)
     container.start.assert_not_called()
     assert docker_job._container_start_admission.acquire(blocking=False)
     docker_job._container_start_admission.release()
@@ -4277,28 +4278,53 @@ def test_jobs_launcher_comes_from_the_local_file_else_the_launcher_image(
         assert created == []
         return
     assert _launcher_in(first) == _launcher_in(second) == b"launcher"
-    # Copied once per image, from a container that is created, never started, and removed.
+    # Copied once per image, from a labelled container that is created, never started, and removed.
     (create_call,) = docker_client_mock.containers.create.call_args_list
     image = "registry.example/launcher:1" if source == "configured image" else get_qualified_image("nhx-api")
     assert create_call.kwargs["image"] == image
+    assert create_call.kwargs["labels"] == {JOB_MANAGED_BY_LABEL: JOB_MANAGED_BY_JOBS_CONTROLLER}
     (copier,) = created
     copier.get_archive.assert_called_once_with("/tools/jobs-launcher")
     copier.start.assert_not_called()
     copier.remove.assert_called_once_with(force=True)
+    # Pulling a new image under the same tag takes effect for the next job.
+    docker_client_mock.images.get.return_value = MagicMock(id="sha256:refreshed")
+    docker_job.get_jobs_launcher_binary()
+    assert len(created) == 2
 
 
-def test_job_does_not_run_without_the_jobs_launcher(docker_job, docker_client_mock, test_job_step):
-    docker_client_mock.containers.create.side_effect = ImageNotFound("no such image")
-    docker_client_mock.images.pull.side_effect = ImageNotFound("pull access denied")
+@pytest.mark.parametrize("failure", ["pull denied", "stream dropped"])
+def test_job_does_not_run_without_the_jobs_launcher(docker_job, docker_client_mock, test_job_step, failure: str):
+    if failure == "pull denied":
+        docker_client_mock.containers.create.side_effect = ImageNotFound("no such image")
+        docker_client_mock.images.pull.side_effect = ImageNotFound("pull access denied")
+    else:
+        create_container = docker_client_mock.containers.create.side_effect
+
+        def dropped_stream() -> Iterator[bytes]:
+            yield b"partial"
+            raise ChunkedEncodingError("connection dropped")
+
+        def copier_with_dropped_stream(*args, **kwargs):
+            container = create_container(*args, **kwargs)
+            container.get_archive.return_value = (dropped_stream(), {})
+            return container
+
+        docker_client_mock.containers.create.side_effect = copier_with_dropped_stream
+    assert docker_job._container_start_admission.acquire(blocking=False)
     with (
         patch.object(docker_job, "cancel_scheduling", return_value=False),
         patch.object(docker_job, "get_container", return_value=None),
         patch.object(docker_job, "_create_job_step_container") as create_job_container,
-        pytest.raises(FailedToScheduleError, match="No jobs-launcher for the job container") as failure,
+        patch.object(docker_job, "cleanup_task_storage_volumes") as cleanup_volumes,
     ):
-        docker_job._run_container_in_thread(test_job_step, {"image": "test-image"})
+        docker_job.run_container(test_job_step, {"image": "test-image", "labels": {JOB_TASK_ID_LABEL: "task-1"}})
     create_job_container.assert_not_called()
     # The step records why: the message names the path, the image, and what to configure.
-    assert failure.value.error_details is not None
-    message = failure.value.error_details["message"]
-    assert "/tools/jobs-launcher is not on this machine" in message and "pull access denied" in message
+    request = docker_job._jobs.update_job_step_status.call_args.kwargs["body"]
+    assert request.status == HelixJobStatus.ERROR
+    message = request.error_details["message"]
+    assert "/tools/jobs-launcher is not on this machine" in message
+    assert ("pull access denied" if failure == "pull denied" else "connection dropped") in message
+    # No job container was created, so the task volumes prepared for it are removed here.
+    cleanup_volumes.assert_called_once_with(test_job_step.workspace, test_job_step.job, "task-1")

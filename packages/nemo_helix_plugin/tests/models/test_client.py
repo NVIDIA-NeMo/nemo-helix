@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
@@ -488,6 +490,40 @@ async def test_async_wait_for_deployment_status_deleted_on_404_even_after_error(
     client = AsyncModelsClient(base_url=BASE, workspace="default", http_client=http)
 
     assert await client.wait_for_deployment_status("my-deploy", "DELETED", poll_interval=0.0) is True
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_wait_for_deployment_status_sleeps_no_longer_than_the_timeout(use_async: bool) -> None:
+    error = httpx.Response(200, request=httpx.Request("GET", BASE), json=_deployment_json("ERROR"))
+    # A clock that moves only when the poller sleeps, put in place of the client module's time and asyncio.
+    now = [0.0]
+    sleeps: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    async def async_sleep(seconds: float) -> None:
+        sleep(seconds)
+
+    clock = SimpleNamespace(time=lambda: now[0], sleep=sleep)
+    with (
+        patch("nemo_helix_plugin.models.client.time", clock),
+        patch("nemo_helix_plugin.models.client.asyncio", SimpleNamespace(sleep=async_sleep)),
+    ):
+        if use_async:
+            http = AsyncMock(spec=httpx.AsyncClient)
+            http.request.return_value = error
+            async_client = AsyncModelsClient(base_url=BASE, workspace="default", http_client=http)
+            reached = asyncio.run(async_client.wait_for_deployment_status("d", "DELETED", timeout=1, poll_interval=300))
+        else:
+            http = MagicMock(spec=httpx.Client)
+            http.request.return_value = error
+            client = ModelsClient(base_url=BASE, workspace="default", http_client=http)
+            reached = client.wait_for_deployment_status("d", "DELETED", timeout=1, poll_interval=300)
+
+    assert reached is False
+    assert sleeps == [1]
 
 
 def test_wait_for_deployment_status_error_returns_false() -> None:

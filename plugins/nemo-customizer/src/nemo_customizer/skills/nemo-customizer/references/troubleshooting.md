@@ -240,7 +240,7 @@ The Docker executor runs every job container under **jobs-launcher**, which inje
 wandb: Syncing run my-run
 ```
 
-To fix the error, check the reason in the message. Usually the API image cannot be pulled from the platform host (registry login, or a placeholder `platform.image_registry` / `image_tag`). Otherwise set `launcher_image` on the Docker executor in `~/.nemo/config.yaml` to an image that has the launcher at `launcher_tool_path`, or set `launcher_tool_path` to the absolute path of a built binary (`services/core/jobs/jobs-launcher/build-manual.sh linux amd64`). Then `uv run nemo services restart` and re-submit with a fresh `output.name`.
+To fix the error, check the reason in the message. Usually the API image cannot be pulled from the platform host (registry login, or a placeholder `platform.image_registry` / `image_tag`). Otherwise set `launcher_image` on the Docker executor, in the platform config file Helix services run with (their `--config` file or `NHX_CONFIG_FILE_PATH`), to an image that has the launcher at `launcher_tool_path`, or set `launcher_tool_path` to the absolute path of a built binary (`services/core/jobs/jobs-launcher/build-manual.sh linux amd64`). Then `uv run nemo services restart`, which reuses that file (or `--config <platform-config.yaml>` for an edited copy), and re-submit with a fresh `output.name`.
 
 ## Unsloth submit errors
 

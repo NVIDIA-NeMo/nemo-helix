@@ -492,7 +492,7 @@ class ModelsClient(_ModelsMethods, _ModelsUrlMixin, NemoClient):
             if current_status == "ERROR" and desired_status != "DELETED":
                 print(f"Deployment entered ERROR state: {status_message}\n")
                 return False
-            time.sleep(poll_interval)
+            time.sleep(min(poll_interval, max(0.0, timeout - (time.time() - start))))
 
         detail = f"Last status: {last_status}"
         if last_message:
@@ -718,7 +718,7 @@ class AsyncModelsClient(_ModelsMethods, _ModelsUrlMixin, AsyncNemoClient):
             if current_status == "ERROR" and desired_status != "DELETED":
                 print(f"Deployment entered ERROR state: {status_message}\n")
                 return False
-            await asyncio.sleep(poll_interval)
+            await asyncio.sleep(min(poll_interval, max(0.0, timeout - (time.time() - start))))
 
         detail = f"Last status: {last_status}"
         if last_message:

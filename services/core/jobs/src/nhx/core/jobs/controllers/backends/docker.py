@@ -142,6 +142,7 @@ from nhx.core.jobs.controllers.backends.workload_tokens import (
 )
 from opentelemetry import trace
 from pydantic import Field
+from requests.exceptions import RequestException
 
 import docker
 from docker import from_env as docker_from_env
@@ -1251,11 +1252,22 @@ chmod -R 777 {job_vol}/{storage_subpath}
                 return _launcher_archive(f.read())
         image = resolve_launcher_image(self._execution_profile_config.launcher_image)
         with self._launchers_from_images_lock:
-            launcher = self._launchers_from_images.get(image)
+            # Keyed by the image the tag points at on the daemon, so pulling a fixed image under the same tag
+            # takes effect for the next job.
+            image_id = self._local_image_id(image)
+            launcher = self._launchers_from_images.get(image_id) if image_id is not None else None
             if launcher is None:
                 launcher = self._copy_launcher_from_image(image, path)
-                self._launchers_from_images[image] = launcher
+                if (image_id := self._local_image_id(image)) is not None:
+                    self._launchers_from_images[image_id] = launcher
         return _launcher_archive(launcher)
+
+    def _local_image_id(self, image: str) -> str | None:
+        """The ID of the image *image* names on the daemon, or None when it is not there."""
+        try:
+            return self._client.images.get(image).id
+        except (DockerException, RequestException):
+            return None
 
     def _copy_launcher_from_image(self, image: str, path: str) -> bytes:
         """Read the file at *path* in *image*, from a container created from it and never started."""
@@ -1268,6 +1280,8 @@ chmod -R 777 {job_vol}/{storage_subpath}
                 # Never run; an entrypoint only lets Docker create a container from an image that has none.
                 "entrypoint": [path],
                 "name": f"jobs-launcher-copy-{uuid.uuid4().hex[:12]}",
+                # Marks it as the platform's if it outlives this method, like the other helper containers.
+                "labels": {JOB_MANAGED_BY_LABEL: JOB_MANAGED_BY_JOBS_CONTROLLER},
             }
             container = self._create_container_with_image_pull(container_args=container_args, image=image).container
             chunks, _ = container.get_archive(path)
@@ -1275,7 +1289,8 @@ chmod -R 777 {job_vol}/{storage_subpath}
                 member = next((m for m in archive.getmembers() if m.isfile()), None)
                 extracted = archive.extractfile(member) if member is not None else None
                 launcher = extracted.read() if extracted is not None else None
-        except (DockerException, tarfile.TarError) as error:
+        # A dropped daemon connection while the archive streams raises a requests error, not a DockerException.
+        except (DockerException, RequestException, tarfile.TarError) as error:
             raise _no_launcher_error(path, image, str(error)) from error
         finally:
             if container is not None:
@@ -1325,7 +1340,9 @@ chmod -R 777 {job_vol}/{storage_subpath}
                     )
                 except Exception:
                     logger.exception("Failed to persist scheduling error for job step")
-                if self._remove_container_after_failed_schedule(step, reason="scheduling_error"):
+                if self._remove_container_after_failed_schedule(
+                    step, reason="scheduling_error", container_args=container_args
+                ):
                     self._release_step_resources(step, reason="scheduling_error")
             except Exception as e:
                 logger.exception("Unexpected error while scheduling container for job step")
@@ -1334,7 +1351,9 @@ chmod -R 777 {job_vol}/{storage_subpath}
                     reason="container scheduling failure",
                     cause=e,
                 )
-                if self._remove_container_after_failed_schedule(step, reason="unexpected_scheduling_error"):
+                if self._remove_container_after_failed_schedule(
+                    step, reason="unexpected_scheduling_error", container_args=container_args
+                ):
                     self._release_step_resources(step, reason="unexpected_scheduling_error")
             finally:
                 self._container_start_admission.release()
@@ -1540,10 +1559,16 @@ chmod -R 777 {job_vol}/{storage_subpath}
             )
         return True
 
-    def _remove_container_after_failed_schedule(self, step: HelixJobStepWithContext, *, reason: str) -> bool:
+    def _remove_container_after_failed_schedule(
+        self, step: HelixJobStepWithContext, *, reason: str, container_args: dict | None = None
+    ) -> bool:
         container = self.get_container(step)
         if container is None or not self._matches_step_identity(container, step):
-            # A same-name collision isn't a workload or GPU allocation for this step.
+            # A same-name collision isn't a workload or GPU allocation for this step. With no container of this
+            # step, removing one does not remove the task volumes prepared for it, so remove them here.
+            task = ((container_args or {}).get("labels") or {}).get(JOB_TASK_ID_LABEL)
+            if task:
+                self.cleanup_task_storage_volumes(step.workspace, step.job, task)
             return True
         return self._remove_container_before_resource_release(step, container, reason=reason)
 
