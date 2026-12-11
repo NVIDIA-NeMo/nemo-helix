@@ -39,6 +39,8 @@ export const getStepArtifact = (artifact: unknown): AgentStepArtifact => {
     stepKind:
       artifact.stepKind === 'model' || artifact.stepKind === 'tool' ? artifact.stepKind : undefined,
     durationMs: typeof artifact.durationMs === 'number' ? artifact.durationMs : undefined,
+    errorType: typeof artifact.errorType === 'string' ? artifact.errorType : undefined,
+    httpStatus: typeof artifact.httpStatus === 'number' ? artifact.httpStatus : undefined,
   };
 };
 

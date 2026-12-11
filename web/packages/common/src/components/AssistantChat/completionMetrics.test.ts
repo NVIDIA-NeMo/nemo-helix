@@ -27,16 +27,22 @@ describe('getReasoningDelta', () => {
 describe('getStepDelta', () => {
   const chunk = (step: unknown) => ({ choices: [{ delta: { nemo_step: step } }] });
 
-  it('reads the nemo_step extension and drops optional fields of the wrong type', () => {
-    const step = { id: 't1', kind: 'tool', name: 'search', status: 'running', arguments: ['{}'] };
+  it('reads only the nemo_step fields that name a step, never its payload', () => {
+    const step = { id: 't1', kind: 'tool', name: 'search', status: 'running', agent: 7 };
+    const payload = { arguments: '{"q":"x"}', result: 'secret', text: 'thought' };
 
-    expect(getStepDelta(chunk({ ...step, agent_id: 'sub', duration_ms: 5 }))).toEqual({
+    const error = { error_type: 'ToolException', http_status: '404' };
+
+    expect(
+      getStepDelta(chunk({ ...step, ...payload, ...error, agent_id: 'sub', duration_ms: 5 }))
+    ).toEqual({
       id: 't1',
       kind: 'tool',
       name: 'search',
       status: 'running',
       agent_id: 'sub',
       duration_ms: 5,
+      error_type: 'ToolException',
     });
   });
 
