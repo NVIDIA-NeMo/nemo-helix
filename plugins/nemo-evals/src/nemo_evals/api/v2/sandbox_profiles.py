@@ -4,6 +4,7 @@
 """List the sandbox profiles a Harbor taskset run may name, under agent-evaluate."""
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from nemo_evals.api.sandbox_profile_access import RestrictedProfileAccess, get_restricted_profile_access
 from nemo_evals.api.sandbox_profile_schemas import HarborSandboxProfileList, list_public_profiles
 from nemo_evals.authz import scope
 from nemo_evals.config import EvaluatorConfig, get_config
@@ -37,12 +38,17 @@ router = APIRouter()
 async def list_sandbox_profiles(
     workspace: str,
     config: EvaluatorConfig = Depends(get_config),
+    restricted_profiles: RestrictedProfileAccess = Depends(get_restricted_profile_access),
 ) -> HarborSandboxProfileList:
     """List the sandbox profiles a taskset run may name as `execution.sandbox.profile`, in name order.
 
     Profiles belong to the deployment, not to a workspace: every workspace gets the same list, and the
     workspace only decides who may read it. Exactly one profile has `is_default`: the one a run gets when
     it names none. A ceiling the operator left unset is `null`.
+
+    A profile with `restricted` needs a permission to submit with, which a workspace admin grants;
+    `can_use` says whether the caller may submit with the profile in this workspace, by the same check
+    submit runs. With authentication off no restricted profile can be used.
 
     Each profile shows its rules, not what one task gets: a task's own network policy can narrow its
     sandbox's access further. Only a profile's public fields are returned.
@@ -58,4 +64,8 @@ async def list_sandbox_profiles(
             status.HTTP_400_BAD_REQUEST,
             detail="Sandbox profiles can't be listed across workspaces; name a workspace you can read.",
         )
-    return list_public_profiles(config.runs.harbor)
+    harbor = config.runs.harbor
+    # One permission covers every restricted profile, so it is asked once, and only when one is configured.
+    any_restricted = harbor is not None and any(profile.restricted for profile in harbor.sandbox_profiles.values())
+    can_use_restricted = any_restricted and await restricted_profiles.can_use(workspace)
+    return list_public_profiles(harbor, can_use_restricted=can_use_restricted)

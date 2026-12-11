@@ -17,6 +17,7 @@ from nemo_evals.agent_layers.models import AgentLayer
 from nemo_evals.agent_layers.run_agents import agent_layer_request, setup_network_is_public
 from nemo_evals.agent_layers.service import AgentLayerService, AgentNotLayerableError, agent_layer_key
 from nemo_evals.api.fields import TasksetRef, parse_subentity_ref
+from nemo_evals.api.sandbox_profile_access import RestrictedProfileAccess, RestrictedSandboxProfileError
 from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
 from nemo_evals.api.taskset_run_schemas import (
     TasksetRunDryRunResponse,
@@ -242,6 +243,7 @@ class TasksetRunService:
         task_jobs: TaskJobs | None = None,
         evaluations: RunEvaluations | None = None,
         auth_context: AuthContext | None = None,
+        restricted_profiles: RestrictedProfileAccess | None = None,
     ) -> None:
         """Bind request-scoped storage, identity and budget dependencies.
 
@@ -258,6 +260,8 @@ class TasksetRunService:
             evaluations: Intake operations for a run's Evaluation; defaults to Intake as the caller.
             auth_context: The caller's full principal, stored on each new run for the run controller to
                 create on the caller's behalf; None with auth off.
+            restricted_profiles: Whether the caller may use a sandbox profile marked restricted; the default
+                refuses every restricted profile.
         """
         self._store = store
         self._entities = entity_client
@@ -270,6 +274,7 @@ class TasksetRunService:
         self._task_jobs = task_jobs or JobsServiceTaskJobs(AsyncJobsClient.from_client(async_client))
         self._evaluations = evaluations or IntakeRunEvaluations(AsyncIntakeClient.from_client(async_client))
         self._auth_context = auth_context
+        self._restricted_profiles = restricted_profiles or RestrictedProfileAccess()
 
     async def get(self, workspace: str, run_id: str) -> TasksetRunStatus | None:
         """Read one stored run with the progress snapshot the controller stored on it: one record read, and no
@@ -498,6 +503,7 @@ class TasksetRunService:
         Raises:
             TimeoutAboveMaximumError: The current operator maximum is exceeded.
             HTTPException: The caller cannot read a source.
+            RestrictedSandboxProfileError: The sandbox profile is restricted and the caller wasn't granted it.
             TasksetRunResolutionError: A source is missing or incompatible.
             RunRequestConflict: The key already belongs to another logical request.
             RunEvaluationError: The run's Intake Evaluation couldn't be created; nothing was accepted.
@@ -541,7 +547,7 @@ class TasksetRunService:
         # How the Jobs run (images, TTL, egress, deadlines) stays frozen in the accepted plan. Run status stays
         # readable via GET.
         timeout = check_timeout(req.timeout_seconds, self._config.runs)
-        harbor, policy, dispatcher_profile = await self._check_execution(req)
+        harbor, policy, dispatcher_profile = await self._check_execution(req, workspace)
         await self._authorize(req, workspace)
         if req.publication is not None:
             await self._authorize_publication(workspace)
@@ -583,6 +589,7 @@ class TasksetRunService:
             plan = TasksetRunPlan(
                 run_id=run_id,
                 workspace=workspace,
+                submitted_by=caller,
                 taskset_ref=pinned.root,
                 spec=spec,
                 max_concurrent_task_jobs=req.execution.max_concurrent_task_jobs,
@@ -641,16 +648,19 @@ class TasksetRunService:
         return get_qualified_image("nhx-tasks", tag=self._platform.image_tag, registry=self._platform.image_registry)
 
     async def _check_execution(
-        self, req: TasksetRunInput
+        self, req: TasksetRunInput, workspace: str
     ) -> tuple[HarborTaskJobsConfig, ResolvedHarborSandboxPolicy, str]:
         """Check the deployment can run the request's execution settings; freeze its sandbox and dispatcher profiles.
 
-        The sandbox profile is frozen with the request's resource overrides. An omitted dispatcher profile
-        is the operator's first ``dispatcher_profiles`` entry.
+        The sandbox profile is frozen with the request's resource overrides. A profile the operator marked
+        restricted needs the caller's permission in ``workspace``, whether the request named it or it is the
+        default. An omitted dispatcher profile is the operator's first ``dispatcher_profiles`` entry.
 
         Raises:
             TasksetRunResolutionError: Runs are off, the profile or dispatcher profile can't be used, or a
                 resource override exceeds the profile's ceilings.
+            RestrictedSandboxProfileError: The profile is restricted and the caller may not use it; always,
+                with authentication off.
         """
         harbor = self._config.runs.harbor
         if harbor is None:
@@ -659,6 +669,10 @@ class TasksetRunService:
             policy = resolve_sandbox_policy(harbor, self._platform, req.execution.sandbox)
         except SandboxPolicyError as exc:
             raise TasksetRunResolutionError(str(exc)) from exc
+        if policy.restricted and not await self._restricted_profiles.can_use(workspace):
+            raise RestrictedSandboxProfileError(
+                policy.profile, workspace, auth_enabled=self._restricted_profiles.auth_enabled
+            )
         profile = req.execution.dispatcher_profile or harbor.dispatcher_profiles[0]
         if profile not in harbor.dispatcher_profiles:
             allowed = ", ".join(harbor.dispatcher_profiles)

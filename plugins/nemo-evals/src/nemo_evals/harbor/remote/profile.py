@@ -82,6 +82,13 @@ class ResolvedHarborSandboxPolicy(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     profile: str = Field(min_length=1, description="Profile name, for display and provenance.")
+    restricted: bool = Field(
+        default=False,
+        description=(
+            "The operator marked the profile restricted when the run was submitted, so submit checked the "
+            "caller's permission to use it. Recorded for audit; nothing reads it after submit."
+        ),
+    )
     connection: OpenSandboxConnection
     egress_allow: tuple[str, ...] = Field(description="Operator (Helm) hosts: always applied.")
     request_egress_allow: tuple[str, ...] = Field(
