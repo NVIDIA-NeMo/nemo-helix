@@ -93,23 +93,16 @@ def test_stream_response_shows_agent_steps(monkeypatch: pytest.MonkeyPatch) -> N
     body = _sse(
         {"nemo_step": {"id": "m1", "kind": "model", "name": "nemotron", "status": "succeeded", "duration_ms": 900}},
         {"nemo_step": {"id": "t1", "kind": "tool", "name": "task", "status": "running"}},
-        {
-            "nemo_step": {
-                "id": "m2",
-                "kind": "model",
-                "name": "nemotron",
-                "status": "succeeded",
-                "text": "Plan.\nSearch [/x] first.",
-                **sub,
-            }
-        },
+        {"nemo_step": {"id": "m2", "kind": "model", "name": "nemotron", "status": "running", **sub}},
         {
             "nemo_step": {
                 "id": "t2",
                 "kind": "tool",
-                "name": "lookup",
+                "name": "[/x]",
                 "status": "failed",
-                "result": "kaboom\ntrace",
+                "result": "secret",
+                "error_type": "HTTPStatusError",
+                "http_status": 404,
                 **sub,
             }
         },
@@ -119,11 +112,11 @@ def test_stream_response_shows_agent_steps(monkeypatch: pytest.MonkeyPatch) -> N
 
     assert _stream_response(_binary_response(body)) == ("Found it.", "")
     output = console.export_text()
-    assert "✓ model nemotron · 900ms" in output
+    assert "✓ Model nemotron · 900ms" in output
     assert "✓ task · 1m 5s" in output
-    assert "✗ researcher › lookup · kaboom" in output
-    assert "💭 researcher: Search [/x] first." in output
-    assert "trace" not in output
+    assert "… researcher › Model nemotron is thinking" in output
+    assert "✗ researcher › [/x] · HTTPStatusError, HTTP 404" in output
+    assert "secret" not in output
     assert "Found it." in output
 
 
