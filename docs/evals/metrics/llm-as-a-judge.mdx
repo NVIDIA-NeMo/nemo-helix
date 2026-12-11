@@ -53,6 +53,8 @@ Live evaluation is designed for rapid iteration when developing and refining you
 
 Use `probe_timeout_seconds` to limit the wait for a shared probe (default 60 seconds) and `scoring_timeout_seconds` to limit each scoring call (default 120 seconds). Both limits include retries and backoff, even with a custom async inference function.
 
+Set `probe_max_retries` per probe format (default 1) and `scoring_max_retries` per scoring request (default 3). SDK retries share `backoff_initial_ms` (250 ms) and `backoff_cap_ms` (15,000 ms) and honor endpoint cooldowns and `Retry-After`. Custom inference functions receive the retry count for each call.
+
 ### Basic Example with Range Scores
 
 Evaluate responses using numerical range scores, such as a 1-5 scale:

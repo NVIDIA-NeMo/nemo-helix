@@ -295,6 +295,20 @@ class LLMJudge(MetricBase):
         allow_inf_nan=False,
         description="Total time for one judge scoring request, including retries.",
     )
+    probe_max_retries: int = Field(default=1, ge=0, description="Retries per structured-output probe format.")
+    scoring_max_retries: int = Field(default=3, ge=0, description="Retries per judge scoring request.")
+    backoff_initial_ms: float | None = Field(
+        default=None,
+        ge=0,
+        allow_inf_nan=False,
+        description="Initial exponential backoff for judge retries in milliseconds.",
+    )
+    backoff_cap_ms: float | None = Field(
+        default=None,
+        ge=0,
+        allow_inf_nan=False,
+        description="Cap on exponential backoff before jitter and endpoint adjustments.",
+    )
     inference: InferenceParams | None = Field(default=None, description="Inference parameters for the judge model.")
     system_prompt: str | None = Field(
         default=None,

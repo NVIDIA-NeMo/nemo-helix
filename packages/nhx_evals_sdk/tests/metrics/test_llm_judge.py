@@ -1766,12 +1766,15 @@ async def test_compute_scores_probes_the_endpoint_when_called_directly(mocker: M
     Without self-preflight the judge would send the provisional encoding new_hooks guessed, and an
     endpoint that ignores it would silently drop the constraint.
     """
-    metric = LLMJudgeMetric(model=_make_model(), scores=[_make_metric_score()])
+    metric = LLMJudgeMetric(
+        model=_make_model(), scores=[_make_metric_score()], probe_max_retries=0, scoring_max_retries=5
+    )
     seen: list[dict] = []
 
     async def inference_fn(*args, **kwargs):
         request = kwargs.get("request", args[1])
         seen.append(request)
+        assert args[2] == (0 if _is_structured_output_probe(request) else 5)
         if _is_structured_output_probe(request):
             # Endpoint honours only nvext.guided_json.
             if "nvext" in request.get("extra_body", {}):

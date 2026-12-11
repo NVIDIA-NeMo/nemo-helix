@@ -27,6 +27,7 @@ from nhx_evals_sdk.metrics.template_rendering import (
     build_template_context,
     sample_template_payload,
 )
+from nhx_evals_sdk.resilience.policy import use_retry_backoff
 from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
 from nhx_evals_sdk.resolver_protocols import ModelResolver, SecretResolver
 from nhx_evals_sdk.structured_output import (
@@ -255,11 +256,13 @@ class LLMJudgeMetric(HooksBase, LLMJudge):
             return
 
         async with _judge_deadline("probe", self.probe_timeout_seconds):
-            mode = await detect_structured_output_mode(
-                model=model,
-                inference_fn=self.inference_fn,
-                api_key=self._api_key,
-            )
+            with use_retry_backoff(self.backoff_initial_ms, self.backoff_cap_ms):
+                mode = await detect_structured_output_mode(
+                    model=model,
+                    inference_fn=self.inference_fn,
+                    api_key=self._api_key,
+                    max_retries=self.probe_max_retries,
+                )
         structured_hook.set_mode(mode)
         _logger.info("Structured output mode selected for %s: %s", model.name, mode.value)
 
@@ -382,11 +385,13 @@ class LLMJudgeMetric(HooksBase, LLMJudge):
 
     async def _request_score(self, request: dict) -> dict:
         try:
-            return await self.inference_fn(self._require_model(), request, 3, client=self.client)
+            return await self.inference_fn(self._require_model(), request, self.scoring_max_retries, client=self.client)
         except inference.ClientInferenceError as error:
             if "max_tokens" in request and "'max_tokens' is not supported with this model" in error.args[0]:
                 request = self._retry_with_max_completion_tokens(request)
-                return await self.inference_fn(self._require_model(), request, 3, client=self.client)
+                return await self.inference_fn(
+                    self._require_model(), request, self.scoring_max_retries, client=self.client
+                )
             raise
 
     async def compute_scores(self, input: MetricInput) -> MetricResult:
@@ -404,7 +409,8 @@ class LLMJudgeMetric(HooksBase, LLMJudge):
 
         try:
             async with _judge_deadline("scoring", self.scoring_timeout_seconds):
-                response = await self._request_score(request)
+                with use_retry_backoff(self.backoff_initial_ms, self.backoff_cap_ms):
+                    response = await self._request_score(request)
         except (inference.ClientInferenceError, TimeoutError) as error:
             return self._handle_invalid_output(
                 error, self._nan_result(), "Inference failed with LLM judge, marking as NaN"
