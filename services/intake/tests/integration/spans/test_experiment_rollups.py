@@ -475,6 +475,71 @@ def test_recreated_evaluation_does_not_inherit_deleted_namesake_results(client: 
     assert session["cost_total_usd"] == pytest.approx(0.10)
 
 
+def test_a_recreated_evaluation_decides_replaced_agent_sessions_on_its_own_lifetime_alone(client: TestClient) -> None:
+    """A deleted namesake's score or tag under a reused session id does not keep or hide a current agent session."""
+    suffix = uuid4().hex[:8]
+    baseline, candidate = f"lifetime-agent-base-{suffix}", f"lifetime-agent-cand-{suffix}"
+    _create_named_evaluation(client, baseline)
+    _create_named_evaluation(client, candidate)
+
+    # (evaluation, run, test case, score, cost, trajectory, the eval session id the agent tagged its trace with)
+    def ingest(seeds: list[tuple[str, str, str, float | None, float, str, str | None]]) -> None:
+        for index, (evaluation_id, run_id, test_case_id, score, cost_usd, trajectory_id, eval_session_id) in enumerate(
+            seeds
+        ):
+            body = _atif_body(
+                started_at=SESSION_STARTED_AT,
+                evaluation_id=evaluation_id,
+                run_id=run_id,
+                test_case_id=test_case_id,
+                score=score,
+                cost_usd=cost_usd,
+                latency_ms=1000,
+                offset_seconds=index * 10,
+            )
+            body["trajectory_id"] = trajectory_id
+            if eval_session_id is not None:
+                body["agent"]["extra"] = {"nemo.eval.session_id": eval_session_id}
+            response = _post_atif(client, body)
+            assert response.status_code == 201, response.text
+
+    copy_of_case_1, copy_of_case_2 = f"{candidate}-fallback-case-1", f"{candidate}-fallback-case-2"
+    ingest(
+        [
+            (candidate, "late-agent", "case-1", 0.4, 0.50, "old", None),
+            (candidate, "current", "case-2", None, 0.50, "old", copy_of_case_2),
+        ]
+    )
+    deleted = client.delete(f"{EVALUATIONS}/{candidate}")
+    assert deleted.status_code == 204, deleted.text
+    _create_named_evaluation(client, candidate)
+
+    ingest(
+        [
+            (baseline, "run", "case-1", 1.0, 0.10, "new", None),
+            (baseline, "run", "case-2", 0.5, 0.20, "new", None),
+            (candidate, "fallback", "case-1", 1.0, 0.10, "new", None),
+            (candidate, "late-agent", "case-1", None, 0.90, "new", copy_of_case_1),
+            (candidate, "fallback", "case-2", 0.5, 0.10, "new", None),
+            (candidate, "current", "case-2", None, 0.30, "new", None),
+        ]
+    )
+
+    evaluation = client.get(f"{EVALUATIONS}/{candidate}").json()
+    assert evaluation["run_count"] == 3
+    assert evaluation["cost_usd"]["sum"] == pytest.approx(0.30)
+    sessions = client.get(f"{EVALUATIONS}/{candidate}/sessions").json()
+    assert {row["session_id"] for row in sessions["data"]} == {
+        copy_of_case_1,
+        copy_of_case_2,
+        f"{candidate}-current-case-2",
+    }
+    compared = client.get(
+        f"{EVALUATIONS}/compare", params={"baseline": baseline, "candidate": candidate, "metric": "cost_usd"}
+    ).json()
+    assert (compared["n_pairs"], compared["better"], compared["same"], compared["worse"]) == (2, 0, 2, 0)
+
+
 def _atif_body(
     *,
     started_at: datetime,

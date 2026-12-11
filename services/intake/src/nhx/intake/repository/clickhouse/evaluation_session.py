@@ -137,6 +137,7 @@ class ClickHouseEvaluationSessionRepository(EvaluationSessionRepository):
             evaluator_results_table=evaluator_results_table,
             scoped_filter_sql=scoped_filter_sql,
             created_after_sql=created_after_sql,
+            result_after_sql=result_after_sql,
         )
         count_value = await self._executor.fetch_scalar(
             ClickHouseQuery(
@@ -164,6 +165,7 @@ class ClickHouseEvaluationSessionRepository(EvaluationSessionRepository):
                 scoped_filter_sql=scoped_filter_sql,
                 created_after_sql=created_after_sql,
                 span_after_sql=span_after_sql,
+                result_after_sql=result_after_sql,
                 sort_keys=sort_keys,
             )
             page_query_name = "evaluation_sessions.metric_sort.page"
@@ -174,6 +176,7 @@ class ClickHouseEvaluationSessionRepository(EvaluationSessionRepository):
                 evaluator_results_table=evaluator_results_table,
                 scoped_filter_sql=scoped_filter_sql,
                 created_after_sql=created_after_sql,
+                result_after_sql=result_after_sql,
                 sort_keys=sort_keys or [],
             )
             page_query_name = "evaluation_sessions.page"
@@ -239,6 +242,7 @@ def _scoped_sessions_sql(
     evaluator_results_table: str,
     scoped_filter_sql: str,
     created_after_sql: str,
+    result_after_sql: str,
     mode: IntakeResponseMode,
 ) -> str:
     select_columns = [
@@ -272,45 +276,56 @@ def _scoped_sessions_sql(
         LIMIT 1 BY workspace, session_id, evaluation_name
     """
     return without_replaced_agent_sessions_sql(
-        scoped_sessions_sql, spans_table=spans_table, evaluator_results_table=evaluator_results_table
+        scoped_sessions_sql,
+        spans_table=spans_table,
+        evaluator_results_table=evaluator_results_table,
+        span_after_sql=created_after_sql,
+        result_after_sql=result_after_sql,
     )
 
 
 def without_replaced_agent_sessions_sql(
-    scoped_sessions_sql: str, *, spans_table: str, evaluator_results_table: str
+    scoped_sessions_sql: str,
+    *,
+    spans_table: str,
+    evaluator_results_table: str,
+    span_after_sql: str,
+    result_after_sql: str,
 ) -> str:
     """Drop the scope's agent-tagged sessions that another session of the same row replaced.
 
     An agent tags its own trace with the row's eval session id. The eval job scores that trace when it finds it, and
     otherwise publishes and scores a copy of the row whose session id is that eval session id. An unscored tagged
     session is dropped only when the row's copy is in scope or another session with its tag holds the scores; one
-    whose publish never finished stays, counted as unscored.
+    whose publish never finished stays, counted as unscored. ``span_after_sql`` and ``result_after_sql`` keep the tags
+    and scores to the Evaluation's lifetime, like every other read joined by session id; they may refer to
+    ``scoped_sessions``.
     """
     return f"""
         SELECT *
         FROM ({scoped_sessions_sql}) AS in_scope
         WHERE session_id NOT IN (
             WITH
-                scope_sessions AS (SELECT session_id FROM ({scoped_sessions_sql})),
+                scoped_sessions AS (SELECT session_id, evaluation_name FROM ({scoped_sessions_sql})),
                 tagged AS (
                     SELECT session_id, any(attributes_string['{EVAL_SESSION_ATTRIBUTE}']) AS eval_session_id
                     FROM {spans_table}
                     WHERE workspace = %(workspace)s
-                        AND session_id IN (SELECT session_id FROM scope_sessions)
-                        AND mapContains(attributes_string, '{EVAL_SESSION_ATTRIBUTE}')
+                        AND session_id IN (SELECT session_id FROM scoped_sessions)
+                        AND mapContains(attributes_string, '{EVAL_SESSION_ATTRIBUTE}'){span_after_sql}
                     GROUP BY session_id
                 ),
                 scored AS (
                     SELECT DISTINCT session_id
                     FROM {evaluator_results_table}
                     WHERE workspace = %(workspace)s
-                        AND session_id IN (SELECT session_id FROM scope_sessions)
+                        AND session_id IN (SELECT session_id FROM scoped_sessions){result_after_sql}
                 )
             SELECT session_id
             FROM tagged
             WHERE session_id NOT IN (SELECT session_id FROM scored)
                 AND (
-                    eval_session_id IN (SELECT session_id FROM scope_sessions)
+                    eval_session_id IN (SELECT session_id FROM scoped_sessions)
                     OR eval_session_id IN (
                         SELECT eval_session_id FROM tagged WHERE session_id IN (SELECT session_id FROM scored)
                     )
@@ -326,6 +341,7 @@ def _count_sql(
     evaluator_results_table: str,
     scoped_filter_sql: str,
     created_after_sql: str,
+    result_after_sql: str,
 ) -> str:
     scoped_sessions_sql = _scoped_sessions_sql(
         trace_index_table,
@@ -333,6 +349,7 @@ def _count_sql(
         evaluator_results_table=evaluator_results_table,
         scoped_filter_sql=scoped_filter_sql,
         created_after_sql=created_after_sql,
+        result_after_sql=result_after_sql,
         mode="summary",
     )
     return f"""
@@ -364,6 +381,7 @@ def _page_refs_sql(
     evaluator_results_table: str,
     scoped_filter_sql: str,
     created_after_sql: str,
+    result_after_sql: str,
     sort_keys: list[tuple[str, bool]],
 ) -> str:
     """Select one ordered page without reading root payload columns."""
@@ -374,6 +392,7 @@ def _page_refs_sql(
         evaluator_results_table=evaluator_results_table,
         scoped_filter_sql=scoped_filter_sql,
         created_after_sql=created_after_sql,
+        result_after_sql=result_after_sql,
         mode="summary",
     )
     order_by = (
@@ -404,6 +423,7 @@ def _metric_sort_page_refs_sql(
     scoped_filter_sql: str,
     created_after_sql: str,
     span_after_sql: str,
+    result_after_sql: str,
     sort_keys: list[tuple[str, bool]],
 ) -> str:
     """Select an ordered page after computing cost/token metrics for all sessions.
@@ -424,6 +444,7 @@ def _metric_sort_page_refs_sql(
         evaluator_results_table=evaluator_results_table,
         scoped_filter_sql=scoped_filter_sql,
         created_after_sql=created_after_sql,
+        result_after_sql=result_after_sql,
         mode="summary",
     )
     all_scoped_spans = current_spans_sql(

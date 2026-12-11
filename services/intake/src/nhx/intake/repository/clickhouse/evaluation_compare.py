@@ -64,6 +64,8 @@ class ClickHouseEvaluationCompareRepository(EvaluationCompareRepository):
         trace_index_table = self._executor.table(ClickHouseTable.TRACE_INDEX)
         spans_table = self._executor.table(ClickHouseTable.SPANS)
         evaluator_results_table = self._executor.table(ClickHouseTable.EVALUATOR_RESULTS)
+        span_after_sql = joined_lifetime_sql(SPAN_INGESTED_AFTER, evaluation_names, created_after_by_name)
+        result_after_sql = joined_lifetime_sql(RESULT_INGESTED_AFTER, evaluation_names, created_after_by_name)
         scoped_sessions = without_replaced_agent_sessions_sql(
             _scoped_sessions_sql(
                 trace_index_table=trace_index_table,
@@ -72,6 +74,8 @@ class ClickHouseEvaluationCompareRepository(EvaluationCompareRepository):
             ),
             spans_table=spans_table,
             evaluator_results_table=evaluator_results_table,
+            span_after_sql=span_after_sql,
+            result_after_sql=result_after_sql,
         )
 
         evaluator_name = metric.evaluator_name
@@ -81,9 +85,7 @@ class ClickHouseEvaluationCompareRepository(EvaluationCompareRepository):
                 _evaluator_sessions_sql(
                     scoped_sessions_sql=scoped_sessions,
                     evaluator_results_table=evaluator_results_table,
-                    result_after_sql=joined_lifetime_sql(
-                        RESULT_INGESTED_AFTER, evaluation_names, created_after_by_name
-                    ),
+                    result_after_sql=result_after_sql,
                 ),
                 "evaluation_compare.evaluator_sessions",
             )
@@ -100,7 +102,7 @@ class ClickHouseEvaluationCompareRepository(EvaluationCompareRepository):
                 _usage_sessions_sql(
                     scoped_sessions_sql=scoped_sessions,
                     spans_table=spans_table,
-                    span_after_sql=joined_lifetime_sql(SPAN_INGESTED_AFTER, evaluation_names, created_after_by_name),
+                    span_after_sql=span_after_sql,
                     metric=metric,
                 ),
                 "evaluation_compare.usage_sessions",
