@@ -22,23 +22,26 @@ import logging
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from datetime import timedelta
-from typing import cast
+from pathlib import Path
+from typing import Literal, cast
 
 from nemo_evals.intake import mapping
 from nemo_helix_plugin.client.errors import NotFoundError, UnprocessableEntityError
 from nemo_helix_plugin.intake.client import AsyncIntakeClient
+from nemo_helix_plugin.intake.span_attributes import EVAL_SESSION_ATTRIBUTE
 from nemo_helix_plugin.intake.types import (
     AtifCreateParams,
     AtifCreateRequest,
     AtifFinalMetricsParam,
     EvaluatorResultCreateRequest,
+    Trace,
     TraceFilterParam,
 )
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult
 from nhx_evals_sdk.agent_eval.scores import AgentEvalTaskScore
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, TrialMeasurements
 from nhx_evals_sdk.metrics.utils import metric_type_name
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +51,16 @@ DEFAULT_MAX_CONCURRENCY = 8
 #: Default ceiling on one serialized OTLP request, envelope included. Below Intake's default
 #: 5 MiB OTLP body limit, leaving headroom for proxies in front of it.
 DEFAULT_MAX_OTLP_REQUEST_BYTES = 4 * 1024 * 1024
+
+#: How long to wait, in all, for agent traces to reach Intake. The agent exports them
+#: asynchronously, so the last rows' traces can land after the run ends.
+AGENT_TRACE_WAIT_SEC = 30.0
+
+_AGENT_TRACE_POLL_SEC = 2.0
+#: How long to keep looking while no row's agent trace has turned up. Every row has finished by the time
+#: publish runs, so an agent that tags has usually exported the first rows' traces already: finding none
+#: after this long means it does not tag, and waiting out ``AGENT_TRACE_WAIT_SEC`` would gain nothing.
+_AGENT_TRACE_GRACE_SEC = 10.0
 
 
 class PublishError(RuntimeError):
@@ -71,6 +84,10 @@ class PublishedTrial(BaseModel):
     session_id: str = Field(description="Intake session id minted for the trajectory.")
     span_id: str = Field(description="Resolved root AGENT span id the scores were attached to.")
     evaluator_result_count: int = Field(description="Number of evaluator-result rows written for this trial.")
+    source: Literal["agent", "fallback"] = Field(
+        default="fallback",
+        description="Whose trace the scores are on: the agent's own, or one the eval published.",
+    )
 
 
 class SkippedScore(BaseModel):
@@ -108,6 +125,17 @@ class PublishReport(BaseModel):
     def evaluator_result_count(self) -> int:
         """Total evaluator-result rows written across all trials."""
         return sum(trial.evaluator_result_count for trial in self.published_trials)
+
+    agent_traces_sought: bool = Field(
+        default=False, description="Whether the agent's own traces were looked for before publishing any."
+    )
+
+    @property
+    def agent_trace_count(self) -> int | None:
+        """Trials whose scores went onto the agent's own trace; ``None`` when none were looked for."""
+        if not self.agent_traces_sought:
+            return None
+        return sum(trial.source == "agent" for trial in self.published_trials)
 
 
 def _token_final_metrics(measurements: TrialMeasurements) -> AtifFinalMetricsParam | None:
@@ -154,6 +182,9 @@ async def publish_to_intake(
     max_otlp_request_bytes: int = DEFAULT_MAX_OTLP_REQUEST_BYTES,
     usage_superseded_by_gateway: bool = False,
     retained_output_names: Mapping[tuple[str, str], Sequence[str]] | None = None,
+    find_agent_traces: bool = False,
+    agent_trace_wait_sec: float = AGENT_TRACE_WAIT_SEC,
+    agent_trace_bindings: Path | None = None,
 ) -> PublishReport:
     """Publish a completed ``AgentEvalResult`` to Intake under an existing Experiment.
 
@@ -204,6 +235,16 @@ async def publish_to_intake(
     who wants the producer's own identity kept must call ``otlp_ingest_for_trial``
     directly with ``agent_name=None``. An empty string is not a name: it keeps the
     producer value, because Intake treats a blank agent name as no agent at all.
+
+    ``find_agent_traces`` says the agent was told each trial's session id and may have tagged its
+    own trace with it (``nemo.eval.session_id``). Those trials are looked up first, waiting up to
+    ``agent_trace_wait_sec`` in all (about 10 s when none turns up), and a trial whose agent trace
+    is found gets its scores on that trace and no trace of its own. The others are published as usual. A trial an earlier publish
+    already gave a trace of its own keeps it, so a re-publish never moves its scores.
+
+    ``agent_trace_bindings`` is a file recording which agent trace each trial was scored on. Each choice is written
+    there before the trial's scores, and a later publish reuses it without a lookup, so a trace that lands late or a
+    lookup that fails then cannot move a trial's scores to a second trace.
     """
     if max_otlp_request_bytes <= 0:
         raise ValueError(f"max_otlp_request_bytes must be positive, got {max_otlp_request_bytes}")
@@ -243,6 +284,30 @@ async def publish_to_intake(
 
     semaphore = asyncio.Semaphore(max_concurrency)
     skipped: list[SkippedScore] = []
+    agent_traces: dict[str, Trace] = {}
+    bindings = _read_agent_trace_bindings(agent_trace_bindings)
+    unbound = [
+        session_id
+        for session_id in (mapping.session_id_for(result.run_id, trial.id) for trial in validated_trials)
+        if session_id not in bindings
+    ]
+    if find_agent_traces and unbound:
+        agent_traces = await _find_agent_traces(
+            intake,
+            workspace=resolved_workspace,
+            evaluation_name=experiment_id,
+            session_ids=unbound,
+            wait_sec=agent_trace_wait_sec,
+            max_concurrency=max_concurrency,
+        )
+        if not agent_traces and not bindings:
+            logger.warning(
+                "No agent trace in workspace %r carries an eval session id of run %r, so the eval published its "
+                "own trace for every row. The agent may not export ATIF to this workspace's Intake, may run "
+                "an image without eval tagging, or may have been sent session ids it does not record.",
+                resolved_workspace,
+                result.run_id,
+            )
 
     async def _publish_otlp(trial: AgentEvalTrial, *, measurements: TrialMeasurements, session_id: str) -> str | None:
         """Publish the trial's OTLP trace and return its root span id, or ``None`` when it has none."""
@@ -341,12 +406,34 @@ async def publish_to_intake(
         async with semaphore:
             measurements = trial.measurements
             session_id = mapping.session_id_for(result.run_id, trial.id)
+            binding = bindings.get(session_id)
+            agent_trace = agent_traces.get(session_id)
+            if (
+                binding is None
+                and agent_trace is not None
+                and agent_trace.root_span_id is not None
+                and not await _has_trace(intake, workspace=resolved_workspace, session_id=session_id)
+            ):
+                binding = _AgentTraceBinding(session_id=agent_trace.session_id, span_id=agent_trace.root_span_id)
+                bindings[session_id] = binding
+                if agent_trace_bindings is not None:
+                    _write_agent_trace_bindings(agent_trace_bindings, bindings)
+            if binding is not None:
+                return await _publish_scores(
+                    trial, session_id=binding.session_id, span_id=binding.span_id, source="agent"
+                )
             span_id = await _publish_otlp(trial, measurements=measurements, session_id=session_id)
             if span_id is None:
                 span_id = await _publish_atif(trial, measurements=measurements, session_id=session_id)
             return await _publish_scores(trial, session_id=session_id, span_id=span_id)
 
-    async def _publish_scores(trial: AgentEvalTrial, *, session_id: str, span_id: str) -> PublishedTrial:
+    async def _publish_scores(
+        trial: AgentEvalTrial,
+        *,
+        session_id: str,
+        span_id: str,
+        source: Literal["agent", "fallback"] = "fallback",
+    ) -> PublishedTrial:
         written = 0
         for score in scores_by_trial.get(trial.id, []):
             rows, omitted = mapping.score_to_evaluator_results(
@@ -369,6 +456,7 @@ async def publish_to_intake(
             session_id=session_id,
             span_id=span_id,
             evaluator_result_count=written,
+            source=source,
         )
 
     outcomes = await asyncio.gather(*(_publish_trial(trial) for trial in validated_trials), return_exceptions=True)
@@ -387,6 +475,7 @@ async def publish_to_intake(
         run_id=result.run_id,
         published_trials=published,
         skipped=skipped,
+        agent_traces_sought=find_agent_traces,
     )
     if failures:
         raise PublishError(_publish_failure_message(result, report, failures), report=report)
@@ -413,6 +502,96 @@ def _publish_failure_message(
         f"publish_to_intake(result, ...) once the issue is resolved to publish the rest.\n"
         f"Failed trials:\n  {detail}"
     )
+
+
+class _AgentTraceBinding(BaseModel):
+    """The agent trace a trial's scores went on."""
+
+    session_id: str
+    span_id: str
+
+
+_AGENT_TRACE_BINDINGS = TypeAdapter(dict[str, _AgentTraceBinding])
+
+
+def _read_agent_trace_bindings(path: Path | None) -> dict[str, _AgentTraceBinding]:
+    if path is None or not path.exists():
+        return {}
+    return _AGENT_TRACE_BINDINGS.validate_json(path.read_bytes())
+
+
+def _write_agent_trace_bindings(path: Path, bindings: dict[str, _AgentTraceBinding]) -> None:
+    staged = path.with_name(f"{path.name}.tmp")
+    staged.write_bytes(_AGENT_TRACE_BINDINGS.dump_json(bindings))
+    staged.replace(path)
+
+
+async def _find_agent_traces(
+    intake: AsyncIntakeClient,
+    *,
+    workspace: str,
+    evaluation_name: str,
+    session_ids: Sequence[str],
+    wait_sec: float,
+    max_concurrency: int,
+) -> dict[str, Trace]:
+    """Return the agent trace tagged with each eval session id, keyed by that id.
+
+    Polls until every id is found or ``wait_sec`` passes, then returns what it found, cutting off
+    lookups still running. While none has been found it stops after ``_AGENT_TRACE_GRACE_SEC``
+    instead: the agent is taken not to tag its traces at all. An id with several traces, such as an
+    agent retry, gets the latest. A failed lookup counts as not found: those trials fall back to the
+    eval's own trace.
+    """
+    semaphore = asyncio.Semaphore(max_concurrency)
+    found: dict[str, Trace] = {}
+    errors: list[BaseException] = []
+
+    async def lookup(session_id: str) -> None:
+        trace_filter: TraceFilterParam = {
+            "evaluation_name": evaluation_name,
+            "attributes": {EVAL_SESSION_ATTRIBUTE: session_id},
+        }
+        async with semaphore:
+            try:
+                traces = await intake.list_traces(
+                    workspace=workspace, query_params={"filter": trace_filter, "sort": "-started_at"}
+                )
+                async for trace in traces.items():
+                    if trace.root_span_id:
+                        found[session_id] = trace
+                        return
+            except Exception as error:
+                errors.append(error)
+
+    try:
+        async with asyncio.timeout(wait_sec) as scope:
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + wait_sec
+            grace_deadline = min(deadline, loop.time() + _AGENT_TRACE_GRACE_SEC)
+            while len(found) < len(session_ids):
+                await asyncio.gather(*(lookup(session_id) for session_id in session_ids if session_id not in found))
+                scope.reschedule(deadline if found else grace_deadline)
+                if len(found) < len(session_ids):
+                    await asyncio.sleep(_AGENT_TRACE_POLL_SEC)
+    except TimeoutError:
+        pass
+    if errors:
+        logger.warning(
+            "%d agent trace lookup(s) failed; rows still unfound fall back to the eval's own trace. Last error: %s",
+            len(errors),
+            errors[-1],
+        )
+    return found
+
+
+async def _has_trace(intake: AsyncIntakeClient, *, workspace: str, session_id: str) -> bool:
+    """Whether Intake holds a trace for ``session_id``: an earlier publish's fallback, for a trial that has one."""
+    trace_filter: TraceFilterParam = {"session_id": session_id}
+    traces = await intake.list_traces(workspace=workspace, query_params={"filter": trace_filter})
+    async for _ in traces.items():
+        return True
+    return False
 
 
 async def _resolve_root_span_id(intake: AsyncIntakeClient, *, workspace: str, session_id: str) -> str:

@@ -62,6 +62,8 @@ class FabricInvocationRequest:
     caller_context: dict[str, Any] = field(default_factory=dict)
     timeout_seconds: float | None = None
     relay_session_root: str | None = None
+    # ATIF ``extra`` for this invocation only; honored on the one-shot path.
+    atif_extra: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)

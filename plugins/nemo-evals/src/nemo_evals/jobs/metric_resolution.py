@@ -128,6 +128,14 @@ def _calls_platform_unkeyed(endpoint: Model | AgentBase) -> bool:
     return endpoint.api_key_secret is None and urlsplit(endpoint.url).path.startswith(prefixes)
 
 
+def calls_platform_agent_route(agent: AgentBase) -> bool:
+    """Whether ``agent`` is this platform's agents route, called with no credential of its own.
+
+    Such a target is called through the job's auth proxy on this platform (see :func:`gateway_models_as_job`).
+    """
+    return agent.api_key_secret is None and urlsplit(agent.url).path.startswith(_AGENTS_PATH_PREFIX)
+
+
 def _bundle_resolved_metric(metric: Metric, source_bundle: MetricBundle) -> MetricBundle:
     packager = metric_bundle_packager_for_payload(source_bundle.payload)
     resolved_bundle = bundle_metric(metric, packager)

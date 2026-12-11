@@ -18,7 +18,7 @@ from functools import partial
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import FastAPI, Header, HTTPException, Response
+from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from nemo_agents_plugin.agent_config import AgentConfig, load_agent_config
 from nemo_agents_plugin.fabric.environment import (
@@ -28,6 +28,7 @@ from nemo_agents_plugin.fabric.environment import (
     remove_deepagents_workspace,
     resolve_runtime_base_dir,
 )
+from nemo_agents_plugin.fabric.eval_tagging import eval_atif_extra
 from nemo_agents_plugin.fabric.mcp_status import McpServerStatus, McpStatusCache, McpStatusResponse
 from nemo_agents_plugin.fabric.runtime import (
     FabricInvocationRequest,
@@ -58,6 +59,7 @@ from nemo_agents_plugin.fabric.streaming import (
     openai_chat_completion_error_sse,
 )
 from nemo_agents_plugin.session_protocol import SESSION_ID_HEADER, session_id_to_uuid
+from nemo_agents_plugin.utils import intake_ingest_workspaces
 from starlette.types import Receive, Scope, Send
 from uvicorn import run
 
@@ -87,6 +89,7 @@ def _to_fabric_invocation_request(
     request: ChatCompletionRequest,
     *,
     session_id: str | None,
+    atif_extra: dict[str, Any] | None = None,
 ) -> FabricInvocationRequest:
     """Translate the chat transcript into a Platform-owned Fabric request."""
     messages = request.messages
@@ -108,6 +111,7 @@ def _to_fabric_invocation_request(
         input=input_text,
         caller_context=caller_context,
         relay_session_root=relay_session_root,
+        atif_extra=atif_extra,
     )
 
 
@@ -353,6 +357,7 @@ def create_fabric_serving_app(
                 )
             app.state.workspace_baseline = workspace_baseline
             app.state.agent_config = agent_config
+            app.state.intake_export_workspaces = intake_ingest_workspaces(agent_config.model_dump(mode="json"))
             app.state.base_dir = base_dir
             app.state.validation_result = validation_result
             session_registry = FabricSessionRegistry()
@@ -419,11 +424,13 @@ def create_fabric_serving_app(
     async def chat_completions(
         request: ChatCompletionRequest,
         response: Response,
+        http_request: Request,
         session_id: Annotated[str | None, Header(alias=SESSION_ID_HEADER)] = None,
     ) -> ChatCompletionResponse | StreamingResponse:
         response_headers: dict[str, str] | None = None
         if session_id is None:
-            invocation_request = _to_fabric_invocation_request(request, session_id=None)
+            atif_extra = eval_atif_extra(http_request.headers, export_workspaces=app.state.intake_export_workspaces)
+            invocation_request = _to_fabric_invocation_request(request, session_id=None, atif_extra=atif_extra)
             invoke = app.state.session_manager.invoke_once
             stream = app.state.session_manager.stream_once
         else:

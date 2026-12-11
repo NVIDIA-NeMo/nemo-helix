@@ -8473,6 +8473,12 @@ components:
           title: Evaluator Result Count
           description: Evaluator-result rows written.
           default: 0
+        agent_trace_count:
+          title: Agent Trace Count
+          description: Trials scored on the agent's own trace; the rest got a trace
+            published by the eval. Absent when the agent was not asked to tag its
+            traces.
+          type: integer
         skipped:
           items:
             type: string

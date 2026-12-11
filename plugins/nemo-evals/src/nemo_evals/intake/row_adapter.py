@@ -23,7 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -76,7 +76,7 @@ class RowIdentityError(ValueError):
     """A row's published identity is unusable — missing, or shared with another row."""
 
 
-def _canonical_row_hash(row: RowScore) -> str:
+def _canonical_row_hash(item: Mapping[str, Any]) -> str:
     """Stable ``sha256`` of a row's dataset content, excluding field-mapping's canonical aliases.
 
     Mirrors ``gym_runtime._canonical_row_hash``: identity is the row content alone, so a row keeps
@@ -84,22 +84,22 @@ def _canonical_row_hash(row: RowScore) -> str:
     aliases are excluded because they duplicate values already in the row, so hashing them would
     change the id whenever only the ``field_mapping`` changed.
     """
-    payload = {key: value for key, value in row.item.items() if key not in _CANONICAL_FIELDS}
+    payload = {key: value for key, value in item.items() if key not in _CANONICAL_FIELDS}
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
-def _task_id(row: RowScore, index: int, test_case_id_field: str | None) -> str:
+def _task_id(item: Mapping[str, Any], index: int, test_case_id_field: str | None) -> str:
     """The row's test case identity — stable run over run, so rollups line up."""
     if test_case_id_field is None:
-        return _canonical_row_hash(row)
-    if test_case_id_field not in row.item:
+        return _canonical_row_hash(item)
+    if test_case_id_field not in item:
         raise RowIdentityError(
             f"Row {index} has no {test_case_id_field!r} column; "
-            f"available columns: {sorted(row.item)}. "
+            f"available columns: {sorted(item)}. "
             "Fix `publication.intake.test_case_id_field` or remove it to identify rows by content."
         )
-    task_id = str(row.item[test_case_id_field])
+    task_id = str(item[test_case_id_field])
     if not task_id.strip():
         raise RowIdentityError(f"Row {index} has a blank {test_case_id_field!r}; every row needs a non-blank id.")
     return task_id
@@ -361,6 +361,34 @@ def _scores(row: RowScore, *, run_id: str, task_id: str, trial_id: str) -> list[
     return scores
 
 
+def trial_identities(items: Sequence[Mapping[str, Any]], test_case_id_field: str | None) -> list[tuple[str, str]]:
+    """Return each row's ``(task_id, trial_id)``, in row order.
+
+    ``items`` are the rows as evaluated, after field mapping. The eval job computes these before
+    generation, to tell the agent which session each row is, and again at publish time from the
+    row scores; both must agree, so both come from here.
+    """
+    identities: list[tuple[str, str]] = []
+    first_seen: dict[str, int] = {}
+    occurrences: dict[str, int] = {}
+    for index, item in enumerate(items):
+        task_id = _task_id(item, index, test_case_id_field)
+        repeat = occurrences.get(task_id, 0)
+        # A named column that repeats is a misconfiguration — the submitter said it identifies rows.
+        # Identical content under the content hash is just the same test case evaluated twice.
+        if repeat and test_case_id_field is not None:
+            raise RowIdentityError(
+                f"Rows {first_seen[task_id]} and {index} share test case id {task_id!r} from column "
+                f"{test_case_id_field!r}. Name a column whose values are unique per row."
+            )
+        occurrences[task_id] = repeat + 1
+        first_seen.setdefault(task_id, index)
+        # Session ids are `{run_id}:{trial id}`, so repeats need distinct trial ids or the second
+        # trajectory would replace the first. They keep one `task_id`, which is what rollups group on.
+        identities.append((task_id, task_id if repeat == 0 else f"{task_id}#{repeat + 1}"))
+    return identities
+
+
 def row_result_to_agent_eval_result(
     result: EvaluationResult | BenchmarkEvaluationResult,
     *,
@@ -379,23 +407,8 @@ def row_result_to_agent_eval_result(
     """
     trials: list[AgentEvalTrial] = []
     scores: list[AgentEvalTaskScore] = []
-    first_seen: dict[str, int] = {}
-    occurrences: dict[str, int] = {}
-    for index, row in enumerate(result.row_scores):
-        task_id = _task_id(row, index, test_case_id_field)
-        repeat = occurrences.get(task_id, 0)
-        # A named column that repeats is a misconfiguration — the submitter said it identifies rows.
-        # Identical content under the content hash is just the same test case evaluated twice.
-        if repeat and test_case_id_field is not None:
-            raise RowIdentityError(
-                f"Rows {first_seen[task_id]} and {index} share test case id {task_id!r} from column "
-                f"{test_case_id_field!r}. Name a column whose values are unique per row."
-            )
-        occurrences[task_id] = repeat + 1
-        first_seen.setdefault(task_id, index)
-        # Session ids are `{run_id}:{trial id}`, so repeats need distinct trial ids or the second
-        # trajectory would replace the first. They keep one `task_id`, which is what rollups group on.
-        trial_id = task_id if repeat == 0 else f"{task_id}#{repeat + 1}"
+    identities = trial_identities([row.item for row in result.row_scores], test_case_id_field)
+    for row, (task_id, trial_id) in zip(result.row_scores, identities, strict=True):
         output = _output(row)
         input_text = _input_text(row)
         trials.append(

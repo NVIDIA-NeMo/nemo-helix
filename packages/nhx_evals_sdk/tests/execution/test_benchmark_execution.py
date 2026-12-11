@@ -10,6 +10,7 @@ import logging
 import math
 from collections import Counter
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from nhx_evals_sdk import inference
@@ -422,6 +423,60 @@ class TestEvaluateBenchmarkOnline:
         await_args = agent_mock.await_args
         assert await_args is not None
         assert await_args.kwargs["default_headers"] == headers
+
+    @pytest.mark.asyncio
+    async def test_row_headers_reach_each_agent_rows_request_over_the_defaults(
+        self, mocker: MockerFixture, online_params: RunConfigOnlineModel
+    ) -> None:
+        """Each agent row gets its own headers, replacing a default of the same name in any case."""
+        rows = [{"prompt": "first"}, {"prompt": "second"}]
+        sent: dict[str, dict[str, str]] = {}
+
+        async def _fake_agent_sample(*, row: dict, default_headers: dict[str, str], **_kwargs) -> dict:
+            sent[row["prompt"]] = default_headers
+            return {"output_text": "ok", "response": {}}
+
+        mocker.patch(
+            "nhx_evals_sdk.execution.benchmark_execution.generate_online_sample_agent",
+            side_effect=_fake_agent_sample,
+        )
+
+        await evaluate_benchmark(
+            metrics=[("a", _ScriptedMetric("a", lambda item, sample: 1.0))],
+            rows=rows,
+            target=_make_agent(),
+            params=online_params,
+            prompt_template="{{prompt}}",
+            default_headers={"X-Shared": "all", "X-ROW": "default"},
+            row_headers=[{"X-Row": "1"}, {"X-Row": "2"}],
+        )
+
+        assert sent == {
+            "first": {"X-Shared": "all", "X-Row": "1"},
+            "second": {"X-Shared": "all", "X-Row": "2"},
+        }
+
+    @pytest.mark.asyncio
+    async def test_row_headers_do_not_reach_model_requests(
+        self, mocker: MockerFixture, online_params: RunConfigOnlineModel
+    ) -> None:
+        """Model targets keep ``default_headers`` only."""
+        sample_mock = mocker.patch(
+            "nhx_evals_sdk.execution.benchmark_execution.generate_online_sample",
+            side_effect=AsyncMock(return_value={"output_text": "ok", "response": {}}),
+        )
+
+        await evaluate_benchmark(
+            metrics=[("a", _ScriptedMetric("a", lambda item, sample: 1.0))],
+            rows=[{"prompt": "x"}],
+            target=_make_model(),
+            params=online_params,
+            prompt_template="{{prompt}}",
+            default_headers={"X-Shared": "all"},
+            row_headers=[{"X-Row": "1"}],
+        )
+
+        assert sample_mock.call_args.kwargs["default_headers"] == {"X-Shared": "all"}
 
     @pytest.mark.asyncio
     async def test_agent_targets_use_agent_sample_generation(

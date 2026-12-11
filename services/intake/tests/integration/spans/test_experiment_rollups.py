@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
@@ -269,6 +270,37 @@ def test_atif_ingest_rejects_unknown_evaluation_context(client: TestClient) -> N
 
     assert response.status_code == 400, response.text
     assert "must be created before it can be logged" in response.json()["detail"]
+
+
+def test_atif_ingest_keeps_an_agent_tagged_trace_whose_evaluation_is_unknown(
+    client: TestClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    body = _atif_body(
+        started_at=SESSION_STARTED_AT,
+        evaluation_id="missing-agent-exp\nFORGED evaluation line",
+        run_id=f"run-{uuid4().hex[:8]}",
+        test_case_id="case-1",
+        score=None,
+        cost_usd=0.01,
+        latency_ms=100,
+        offset_seconds=0,
+    )
+    tag = body.pop("evaluation_context")
+    body["agent"]["extra"] = {"evaluation_context": tag, "nemo.eval.session_id": "job-1:case-1"}
+    body["session_id"] += "\r\nFORGED session line"
+
+    response = client.post(ATIF_INGEST, json=body)
+
+    assert response.status_code == 201, response.text
+    (warning,) = [record.getMessage() for record in caplog.records if "evaluation tag" in record.getMessage()]
+    assert "FORGED session line" in warning and "FORGED evaluation line" in warning
+    assert "\n" not in warning and "\r" not in warning
+    traces = client.get(
+        "/apis/intake/v2/workspaces/default/traces",
+        params={"filter": json.dumps({"session_id": body["session_id"]})},
+    ).json()["data"]
+    assert len(traces) == 1
+    assert traces[0].get("evaluation_context") is None
 
 
 def test_deprecated_evaluation_context_hydrates_evaluation_rollups(client: TestClient) -> None:
@@ -741,3 +773,58 @@ def test_non_object_extra_evaluation_context_is_rejected(client: TestClient) -> 
 
     response = _post_atif(client, body)
     assert response.status_code == 422, response.text
+
+
+def test_an_agent_tagged_session_is_left_out_only_when_another_session_of_its_row_replaced_it(
+    client: TestClient,
+) -> None:
+    """A row's copy or its scored sibling replaces an unscored agent trace; an unfinished publish leaves it counted."""
+    suffix = uuid4().hex[:8]
+    baseline, candidate = f"late-agent-base-{suffix}", f"late-agent-cand-{suffix}"
+    _create_named_evaluation(client, baseline)
+    _create_named_evaluation(client, candidate)
+    copy_of_case_1 = f"{candidate}-fallback-case-1"
+
+    # (evaluation, run, test case, score, cost, the eval session id the agent tagged its trace with)
+    seeds: list[tuple[str, str, str, float | None, float, str | None]] = [
+        (baseline, "run", "case-1", 1.0, 0.10, None),
+        (baseline, "run", "case-2", 0.5, 0.20, None),
+        (baseline, "run", "case-3", 0.0, 0.30, None),
+        (candidate, "fallback", "case-1", 1.0, 0.10, None),
+        (candidate, "late-agent", "case-1", None, 0.90, copy_of_case_1),
+        (candidate, "agent", "case-2", 0.5, 0.20, "job-1:case-2"),
+        (candidate, "retry", "case-2", None, 0.70, "job-1:case-2"),
+        (candidate, "unpublished", "case-3", None, 0.30, "job-1:case-3"),
+    ]
+    for index, (evaluation_id, run_id, test_case_id, score, cost_usd, eval_session_id) in enumerate(seeds):
+        body = _atif_body(
+            started_at=SESSION_STARTED_AT,
+            evaluation_id=evaluation_id,
+            run_id=run_id,
+            test_case_id=test_case_id,
+            score=score,
+            cost_usd=cost_usd,
+            latency_ms=1000,
+            offset_seconds=index * 10,
+        )
+        if eval_session_id is not None:
+            body["agent"]["extra"] = {"nemo.eval.session_id": eval_session_id}
+        response = _post_atif(client, body)
+        assert response.status_code == 201, response.text
+
+    evaluation = client.get(f"{EVALUATIONS}/{candidate}").json()
+    assert evaluation["run_count"] == 3
+    assert evaluation["cost_usd"]["sum"] == pytest.approx(0.60)
+
+    sessions = client.get(f"{EVALUATIONS}/{candidate}/sessions").json()
+    assert sessions["pagination"]["total_results"] == 3
+    assert {row["session_id"] for row in sessions["data"]} == {
+        copy_of_case_1,
+        f"{candidate}-agent-case-2",
+        f"{candidate}-unpublished-case-3",
+    }
+
+    compared = client.get(
+        f"{EVALUATIONS}/compare", params={"baseline": baseline, "candidate": candidate, "metric": "cost_usd"}
+    ).json()
+    assert (compared["n_pairs"], compared["better"], compared["same"], compared["worse"]) == (3, 0, 3, 0)

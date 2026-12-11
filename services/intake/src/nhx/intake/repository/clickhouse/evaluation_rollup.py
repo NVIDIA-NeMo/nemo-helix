@@ -16,6 +16,7 @@ from nhx.intake.repository.clickhouse.evaluation_lifetime import (
     joined_lifetime_sql,
     require_created_after_entries,
 )
+from nhx.intake.repository.clickhouse.evaluation_session import without_replaced_agent_sessions_sql
 from nhx.intake.repository.clickhouse.executor import ClickHouseExecutor, ClickHouseQuery
 from nhx.intake.repository.clickhouse.tables import ClickHouseTable
 from nhx.intake.repository.evaluation_rollup import (
@@ -53,11 +54,19 @@ class ClickHouseEvaluationRollupRepository(EvaluationRollupRepository):
         result_after_sql = joined_lifetime_sql(RESULT_INGESTED_AFTER, evaluation_names, created_after_by_name)
         parameters = {"workspace": workspace, **evaluation_parameters, **created_after_parameters}
         trace_index_table = self._executor.table(ClickHouseTable.TRACE_INDEX)
+        spans_table = self._executor.table(ClickHouseTable.SPANS)
+        evaluator_results_table = self._executor.table(ClickHouseTable.EVALUATOR_RESULTS)
 
         for row in await self._executor.fetch_all(
             ClickHouseQuery(
                 name="evaluation_rollups.run_counts",
-                statement=_run_counts_sql(trace_index_table, evaluation_names_sql, created_after_sql),
+                statement=_run_counts_sql(
+                    trace_index_table=trace_index_table,
+                    spans_table=spans_table,
+                    evaluator_results_table=evaluator_results_table,
+                    evaluation_names_sql=evaluation_names_sql,
+                    created_after_sql=created_after_sql,
+                ),
                 parameters=parameters,
             )
         ):
@@ -69,7 +78,8 @@ class ClickHouseEvaluationRollupRepository(EvaluationRollupRepository):
                 name="evaluation_rollups.scores",
                 statement=_score_rollups_sql(
                     trace_index_table=trace_index_table,
-                    evaluator_results_table=self._executor.table(ClickHouseTable.EVALUATOR_RESULTS),
+                    spans_table=spans_table,
+                    evaluator_results_table=evaluator_results_table,
                     evaluation_names_sql=evaluation_names_sql,
                     created_after_sql=created_after_sql,
                     joined_after_sql=result_after_sql,
@@ -93,7 +103,8 @@ class ClickHouseEvaluationRollupRepository(EvaluationRollupRepository):
                 name="evaluation_rollups.metrics",
                 statement=_metric_rollups_sql(
                     trace_index_table=trace_index_table,
-                    spans_table=self._executor.table(ClickHouseTable.SPANS),
+                    spans_table=spans_table,
+                    evaluator_results_table=evaluator_results_table,
                     evaluation_names_sql=evaluation_names_sql,
                     created_after_sql=created_after_sql,
                     joined_after_sql=span_after_sql,
@@ -120,8 +131,15 @@ class ClickHouseEvaluationRollupRepository(EvaluationRollupRepository):
         return rollups
 
 
-def _scoped_sessions_sql(trace_index_table: str, evaluation_names_sql: str, created_after_sql: str) -> str:
-    return f"""
+def _scoped_sessions_sql(
+    *,
+    trace_index_table: str,
+    spans_table: str,
+    evaluator_results_table: str,
+    evaluation_names_sql: str,
+    created_after_sql: str,
+) -> str:
+    scoped_sessions_sql = f"""
         SELECT
             workspace,
             evaluation_name,
@@ -135,15 +153,32 @@ def _scoped_sessions_sql(trace_index_table: str, evaluation_names_sql: str, crea
         ORDER BY root_started_at ASC, root_span_id ASC
         LIMIT 1 BY workspace, session_id, evaluation_name
     """
+    return without_replaced_agent_sessions_sql(
+        scoped_sessions_sql, spans_table=spans_table, evaluator_results_table=evaluator_results_table
+    )
 
 
-def _run_counts_sql(trace_index_table: str, evaluation_names_sql: str, created_after_sql: str) -> str:
+def _run_counts_sql(
+    *,
+    trace_index_table: str,
+    spans_table: str,
+    evaluator_results_table: str,
+    evaluation_names_sql: str,
+    created_after_sql: str,
+) -> str:
     # run_count is every ingested session; test_case_count is the distinct test cases those sessions
     # belong to. Sessions with no test_case_name aren't attributable to a test case, so they don't count
     # toward test_case_count (and are excluded from the test-case-weighted rollups below).
+    scoped_sessions_sql = _scoped_sessions_sql(
+        trace_index_table=trace_index_table,
+        spans_table=spans_table,
+        evaluator_results_table=evaluator_results_table,
+        evaluation_names_sql=evaluation_names_sql,
+        created_after_sql=created_after_sql,
+    )
     return f"""
         WITH scoped_sessions AS (
-            {_scoped_sessions_sql(trace_index_table, evaluation_names_sql, created_after_sql)}
+            {scoped_sessions_sql}
         )
         SELECT
             evaluation_name,
@@ -196,6 +231,7 @@ def _stat_columns(value_expr: str, *, prefix: str = "", guarded: bool = False) -
 def _score_rollups_sql(
     *,
     trace_index_table: str,
+    spans_table: str,
     evaluator_results_table: str,
     evaluation_names_sql: str,
     created_after_sql: str,
@@ -213,10 +249,17 @@ def _score_rollups_sql(
     The final SELECT takes the distribution (sum/mean/quantiles/count) across test cases and sums the
     failed sessions. Sessions with no test_case_name can't be attributed to a test case and are dropped.
     """
+    scoped_sessions_sql = _scoped_sessions_sql(
+        trace_index_table=trace_index_table,
+        spans_table=spans_table,
+        evaluator_results_table=evaluator_results_table,
+        evaluation_names_sql=evaluation_names_sql,
+        created_after_sql=created_after_sql,
+    )
     return f"""
         WITH
         scoped_sessions AS (
-            {_scoped_sessions_sql(trace_index_table, evaluation_names_sql, created_after_sql)}
+            {scoped_sessions_sql}
         ),
         session_scores AS (
             {_session_scores_cte(evaluator_results_table, joined_after_sql)}
@@ -395,6 +438,7 @@ def _metric_rollups_sql(
     *,
     trace_index_table: str,
     spans_table: str,
+    evaluator_results_table: str,
     evaluation_names_sql: str,
     created_after_sql: str,
     joined_after_sql: str = "",
@@ -403,10 +447,17 @@ def _metric_rollups_sql(
     # number must not scale with k), then the distribution across test cases (test-case-weighted).
     # Attempts with no cost/latency are excluded from a test case's average rather than counted as zero;
     # sessions with no test_case_name aren't attributable to a test case, so they're dropped.
+    scoped_sessions_sql = _scoped_sessions_sql(
+        trace_index_table=trace_index_table,
+        spans_table=spans_table,
+        evaluator_results_table=evaluator_results_table,
+        evaluation_names_sql=evaluation_names_sql,
+        created_after_sql=created_after_sql,
+    )
     return f"""
         WITH
         scoped_sessions AS (
-            {_scoped_sessions_sql(trace_index_table, evaluation_names_sql, created_after_sql)}
+            {scoped_sessions_sql}
         ),
         current_session_spans AS {_current_session_span_metrics_sql(spans_table, joined_after_sql)},
         span_tiers AS (
