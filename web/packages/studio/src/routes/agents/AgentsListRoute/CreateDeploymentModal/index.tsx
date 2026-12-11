@@ -17,13 +17,15 @@ import {
   useAgentsCreateDeployment,
 } from '@nemo/sdk/generated/agents/agent-deployments';
 import { useAgentsListAgents } from '@nemo/sdk/generated/agents/agents';
-import { Stack, Text } from '@nvidia/foundations-react-core';
+import { Banner, Stack, Text } from '@nvidia/foundations-react-core';
 import { buildThenDeployNavigation } from '@studio/api/agents/buildThenDeploy';
 import {
   type DeploymentPlan,
   deploymentTargetFormSchema,
 } from '@studio/api/agents/deploymentTarget';
 import { useDeploymentTarget } from '@studio/api/agents/useDeploymentTarget';
+import { useUnboundMcpEnv } from '@studio/api/agents/useUnboundMcpEnv';
+import { AgentEnvironmentSelect } from '@studio/components/AgentEnvironmentSelect';
 import {
   DeploymentModesError,
   DeploymentTargetFields,
@@ -52,6 +54,7 @@ const deploymentFormSchema = deploymentTargetFormSchema.extend({
     })
     .transform((value) => (value ? toValidEntityName(value, value) : value)),
   agent: z.string().min(1, 'Agent is required'),
+  environment: z.string(),
 });
 
 type DeploymentFormData = z.infer<typeof deploymentFormSchema>;
@@ -69,7 +72,21 @@ const makeDefaultValues = (agent: string | undefined): DeploymentFormData => ({
   ...deploymentTargetFormSchema.parse({}),
   name: agent ? generateDeploymentName(agent) : '',
   agent: agent ?? '',
+  environment: '',
 });
+
+const UnboundEnvWarning: FC<{ names: string[]; environment?: string }> = ({
+  names,
+  environment,
+}) => (
+  <Banner kind="inline" status="warning">
+    This agent&apos;s MCP servers read {names.map((name) => `\${${name}}`).join(', ')}, which{' '}
+    {environment
+      ? `environment '${environment}' does not set`
+      : 'no environment is selected to set'}
+    . Unless the image sets them, those servers will run without them.
+  </Banner>
+);
 
 const NameHelp: FC<{ edited: boolean; raw: string; preview: string }> = ({
   edited,
@@ -158,6 +175,12 @@ export const CreateDeploymentModal: FC<CreateDeploymentModalProps> = ({
   const deploymentPreview = rawDeploymentName ? toValidEntityName(rawDeploymentName, '') : '';
   const nameError = touchedFields.name || isSubmitted ? errors.name?.message : undefined;
   const nameEdited = rawDeploymentName !== generated.name;
+  const selectedEnvironment = watch('environment');
+  const unboundEnv = useUnboundMcpEnv(workspace, {
+    enabled: open && deploymentMode !== 'subprocess',
+    agent: selectedAgent,
+    environment: selectedEnvironment,
+  });
 
   // A generated name follows the chosen agent until the user makes it their own.
   useEffect(() => {
@@ -197,6 +220,7 @@ export const CreateDeploymentModal: FC<CreateDeploymentModalProps> = ({
   };
 
   const deploy = (formData: DeploymentFormData, plan: DeploymentPlan) => {
+    const environment = formData.environment ? `${workspace}/${formData.environment}` : undefined;
     if (plan.buildImage) {
       resetAndClose();
       navigate(
@@ -204,6 +228,7 @@ export const CreateDeploymentModal: FC<CreateDeploymentModalProps> = ({
           mode: plan.mode,
           deploymentName: formData.name || undefined,
           ...(plan.registry ? { registry: plan.registry } : {}),
+          ...(environment ? { environment } : {}),
         })
       );
       return Promise.resolve();
@@ -215,6 +240,7 @@ export const CreateDeploymentModal: FC<CreateDeploymentModalProps> = ({
         ...(formData.name ? { name: formData.name } : {}),
         deployment_mode: plan.mode,
         ...(plan.image ? { image: plan.image } : {}),
+        ...(environment ? { environment } : {}),
       },
     });
   };
@@ -282,6 +308,15 @@ export const CreateDeploymentModal: FC<CreateDeploymentModalProps> = ({
             }}
           />
         )}
+        <AgentEnvironmentSelect
+          workspace={workspace}
+          enabled={open}
+          disabled={isPending}
+          useControllerProps={{ control, name: 'environment' }}
+        />
+        {unboundEnv.length > 0 ? (
+          <UnboundEnvWarning names={unboundEnv} environment={selectedEnvironment || undefined} />
+        ) : null}
       </Stack>
     </FormModal>
   );

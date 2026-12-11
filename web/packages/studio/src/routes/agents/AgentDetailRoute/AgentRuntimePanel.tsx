@@ -4,6 +4,7 @@
 import { KVPair } from '@nemo/common/src/components/KVPair';
 import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema/AgentDeployment';
 import { Block, Stack, Text } from '@nvidia/foundations-react-core';
+import { environmentLabel } from '@studio/api/agents/agentEnvironment';
 import { ChatInfoSection } from '@studio/routes/agents/AgentDetailRoute/ChatInfoSection';
 import { shortRevision } from '@studio/routes/agents/AgentDetailRoute/helpers';
 import type { FC, ReactNode } from 'react';
@@ -39,6 +40,12 @@ export const AgentRuntimePanel: FC<AgentRuntimePanelProps> = ({ deployment, mode
         }
       />
       {deployment?.deployment_mode ? <Row label="Mode" value={deployment.deployment_mode} /> : null}
+      {deployment ? (
+        <Row
+          label="Environment"
+          value={environmentLabel(deployment.environment, deployment.workspace) ?? 'None'}
+        />
+      ) : null}
       {deployment?.spec_revision ? (
         <Row
           label="Revision"
