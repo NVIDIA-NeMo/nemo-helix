@@ -62,7 +62,11 @@ class ChatCompletionResponse(BaseModel):
 
 
 class ChatCompletionStep(BaseModel):
-    """One step of an agent's work: a model call or a tool call, streamed as it starts and ends."""
+    """One step of an agent's work, a model or tool call, streamed as it starts and ends.
+
+    Steps carry only what names the step and its outcome, never tool arguments, tool results, or model output.
+    A failed step names its error by exception class and HTTP status, never by message.
+    """
 
     id: str
     kind: Literal["model", "tool"]
@@ -70,10 +74,9 @@ class ChatCompletionStep(BaseModel):
     status: Literal["running", "succeeded", "failed"]
     agent: str | None = None
     agent_id: str | None = None
-    arguments: str | None = None
-    result: str | None = None
-    text: str | None = None
     duration_ms: int | None = None
+    error_type: str | None = None
+    http_status: int | None = None
 
 
 class ChatCompletionStreamDelta(BaseModel):

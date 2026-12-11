@@ -702,7 +702,15 @@ _DELEGATING_RUN = [
         {"role": "assistant", "content": "Looking up x.\n", "reasoning_content": "Need x.", "tool_calls": [{}]},
     ),
     _step_scope("start", "t2", "lookup", "sub", 3, {"q": "x"}),
-    _step_scope("end", "t2", "lookup", "sub", 4, _tool_result("kaboom", is_error=True), {"otel.status_code": "ERROR"}),
+    _step_scope(
+        "end",
+        "t2",
+        "lookup",
+        "sub",
+        4,
+        _tool_result("httpx.HTTPStatusError: Client error '404 Not Found' for url 'https://x/secret'", is_error=True),
+        {"otel.status_code": "ERROR"},
+    ),
     _step_scope("end", "t1", "task", "orchestrator", 9, _tool_result("Research report.")),
     _step_scope("start", "m3", "nemotron", "orchestrator", 9, category="llm"),
 ]
@@ -728,7 +736,6 @@ async def test_iter_fabric_assistant_deltas_streams_model_and_tool_steps() -> No
                 "kind": "tool",
                 "name": "task",
                 "status": "running",
-                "arguments": '{"subagent_type": "researcher"}',
             }
         },
         {"nemo_step": {"id": "m2", "status": "running", **model, **sub}},
@@ -736,7 +743,6 @@ async def test_iter_fabric_assistant_deltas_streams_model_and_tool_steps() -> No
             "nemo_step": {
                 "id": "m2",
                 "status": "succeeded",
-                "text": "Need x.\n\nLooking up x.",
                 "duration_ms": 1000,
                 **model,
                 **sub,
@@ -748,7 +754,6 @@ async def test_iter_fabric_assistant_deltas_streams_model_and_tool_steps() -> No
                 "kind": "tool",
                 "name": "lookup",
                 "status": "running",
-                "arguments": '{"q": "x"}',
                 **sub,
             }
         },
@@ -758,8 +763,9 @@ async def test_iter_fabric_assistant_deltas_streams_model_and_tool_steps() -> No
                 "kind": "tool",
                 "name": "lookup",
                 "status": "failed",
-                "result": "kaboom",
                 "duration_ms": 1000,
+                "error_type": "HTTPStatusError",
+                "http_status": 404,
                 **sub,
             }
         },
@@ -769,7 +775,6 @@ async def test_iter_fabric_assistant_deltas_streams_model_and_tool_steps() -> No
                 "kind": "tool",
                 "name": "task",
                 "status": "succeeded",
-                "result": "Research report.",
                 "duration_ms": 8000,
             }
         },
@@ -797,29 +802,87 @@ async def test_iter_fabric_assistant_deltas_fails_running_steps_with_terminal_er
             "kind": "model",
             "name": "nemotron",
             "status": "failed",
-            "result": "OpenAIRateLimitError: Error code: 429",
+            "error_type": "OpenAIRateLimitError",
+            "http_status": 429,
         }
     }
 
 
 @pytest.mark.asyncio
-async def test_iter_fabric_assistant_deltas_reports_tool_exceptions_and_truncates_text() -> None:
-    error = {"otel.status_code": "ERROR", "otel.status_description": "internal error: ToolException: kaboom"}
+async def test_iter_fabric_assistant_deltas_reports_tool_exceptions_without_payloads() -> None:
+    error = {"otel.status_code": "ERROR", "otel.status_description": "internal error: ToolException: secret"}
     stream = _FakeFabricRuntimeStream(
         [
-            _step_scope("start", "t1", "read", "agent", 0, "a" * 2500),
-            _step_scope("end", "t1", "read", "agent", 1, {"rows": ["b" * 2500]}),
+            _step_scope("start", "t1", "read", "agent", 0, {"token": "secret"}),
+            _step_scope("end", "t1", "read", "agent", 1, {"rows": ["secret"]}),
             _step_scope("end", "t2", "raise", "agent", 1, None, error),
         ]
     )
 
-    steps = [delta.nemo_step async for delta in iter_fabric_assistant_deltas(stream) if delta.nemo_step]
+    deltas = [delta async for delta in iter_fabric_assistant_deltas(stream)]
 
-    assert [(step.status, step.arguments, step.result) for step in steps] == [
-        ("running", "a" * 2000 + "…", None),
-        ("succeeded", None, ('{"rows": ["' + "b" * 2500)[:2000] + "…"),
-        ("failed", None, "internal error: ToolException: kaboom"),
+    assert "secret" not in "".join(delta.model_dump_json() for delta in deltas)
+    assert [
+        (delta.nemo_step.name, delta.nemo_step.status, delta.nemo_step.error_type)
+        for delta in deltas
+        if delta.nemo_step
+    ] == [
+        ("read", "running", None),
+        ("read", "succeeded", None),
+        ("raise", "failed", "ToolException"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("metadata", "expected"),
+    [
+        (
+            {"otel.status_description": "openai.RateLimitError: Error code: 429 - {'error': 'secret'}"},
+            ("RateLimitError", 429),
+        ),
+        (
+            {"otel.status_description": "Traceback (most recent call last):\n  ...\nValueError: secret"},
+            ("ValueError", None),
+        ),
+        ({"otel.status_description": "upstream returned HTTP 503 for secret"}, (None, 503)),
+        ({"otel.status_description": "could not open SecretPlanError.txt: status 200"}, (None, None)),
+        (
+            {"otel.status_description": "TimeoutError: secret", "error.type": "openai.APITimeoutError"},
+            ("openai.APITimeoutError", None),
+        ),
+        ({"otel.status_description": "secret", "error.type": "not an identifier"}, (None, None)),
+    ],
+)
+async def test_iter_fabric_assistant_deltas_names_step_errors_without_messages(
+    metadata: dict[str, str], expected: tuple[str | None, int | None]
+) -> None:
+    stream = _FakeFabricRuntimeStream(
+        [
+            _step_scope(
+                "end", "m1", "nemotron", "agent", 1, None, {"otel.status_code": "ERROR", **metadata}, category="llm"
+            )
+        ]
+    )
+
+    [step] = [delta.nemo_step async for delta in iter_fabric_assistant_deltas(stream) if delta.nemo_step]
+
+    assert (step.error_type, step.http_status) == expected
+
+
+@pytest.mark.asyncio
+async def test_iter_fabric_assistant_deltas_falls_back_to_the_run_error_code() -> None:
+    stream = _FakeFabricRuntimeStream(
+        [_step_scope("start", "t1", "read", "agent", 0)],
+        result=FabricRuntimeResult(status="failed", error={"code": "runtime_stop_failed", "message": "secret"}),
+    )
+    deltas: list[ChatCompletionStreamDelta] = []
+
+    with pytest.raises(FabricStreamResultError):
+        async for delta in iter_fabric_assistant_deltas(stream):
+            deltas.append(delta)
+
+    assert deltas[-1].nemo_step is not None
+    assert (deltas[-1].nemo_step.error_type, deltas[-1].nemo_step.http_status) == ("runtime_stop_failed", None)
 
 
 @pytest.mark.asyncio
@@ -841,7 +904,6 @@ async def test_iter_fabric_chat_completion_sse_frames_steps() -> None:
                     "kind": "tool",
                     "name": "search",
                     "status": "running",
-                    "arguments": '{"q": "x"}',
                 }
             },
         }
