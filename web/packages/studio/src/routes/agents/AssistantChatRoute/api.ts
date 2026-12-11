@@ -61,7 +61,7 @@ const getStudioPathname = (): string | undefined => {
   if (typeof window === 'undefined') {
     return undefined;
   }
-  return window.location.pathname;
+  return `${window.location.pathname}${window.location.search}`;
 };
 
 export const getAssistantHistorySessionsQueryKey = (workspace: string) =>
@@ -245,15 +245,11 @@ const parseHistorySession = (value: unknown): AssistantHistorySession | undefine
 };
 
 const parseAssistantSkill = (value: unknown): AssistantSkill | undefined => {
-  if (!isRecord(value)) {
-    return undefined;
-  }
+  if (!isRecord(value)) return undefined;
   const name = getString(value.name);
   const claudeName = getString(value.claude_name);
   const installPath = getString(value.install_path);
-  if (!name || !claudeName || !installPath) {
-    return undefined;
-  }
+  if (!name || !claudeName || !installPath) return undefined;
 
   return {
     name,
@@ -345,9 +341,7 @@ export const listAssistantSkills = async (): Promise<AssistantSkill[]> => {
   }
 
   const body = (await response.json()) as unknown;
-  if (!Array.isArray(body)) {
-    return [];
-  }
+  if (!Array.isArray(body)) return [];
 
   return body
     .map(parseAssistantSkill)

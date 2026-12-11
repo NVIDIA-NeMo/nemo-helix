@@ -108,7 +108,7 @@ ENV_MAPPINGS: list[EnvMapping] = [
     EnvMapping(
         key="VITE_FF_ASSISTANT_STUDIO_ENABLED",
         config_path="studio.feature_flags.assistant_studio_enabled",
-        default="false",
+        default="preview",
     ),
     EnvMapping(
         key="VITE_FF_COMMAND_PALETTE_ENABLED",

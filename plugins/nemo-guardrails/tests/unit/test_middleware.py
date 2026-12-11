@@ -754,6 +754,79 @@ class TestProcessRequest:
         assert run_rails.call_args.kwargs["messages"] == [current_user]
         assert result["messages"] == request_body["messages"]
 
+    async def test_classification_only_rail_sees_the_previous_assistant_turn(
+        self, middleware: GuardrailsMiddleware
+    ) -> None:
+        request_body = {
+            "model": "ws/llama",
+            "messages": [
+                {"role": "user", "content": "Create a workspace"},
+                {"role": "assistant", "content": "Which workspace should I use?"},
+                {"role": "user", "content": "default"},
+            ],
+        }
+        # The classifier's output differs from the reply. A classification-only check never rewrites
+        # text, so that difference must not be written back over the user's message.
+        generation_response = _make_generation_response(is_blocked=False, content="default (rewritten)")
+        run_rails = AsyncMock(return_value=generation_response)
+
+        with patch.object(middleware, "_run_rails", new=run_rails):
+            result = await _process_request(
+                middleware, request_body, {}, _entity_source(input_flows=["self check input"])
+            )
+
+        assert not isinstance(result, ImmediateResponse)
+        [rail_message] = run_rails.call_args.kwargs["messages"]
+        assert rail_message["role"] == "user"
+        assert "Which workspace should I use?" in rail_message["content"]
+        assert rail_message["content"].endswith("User's reply:\ndefault")
+        assert result["messages"] == request_body["messages"]
+
+    async def test_masking_rails_receive_only_the_current_turn(self, middleware: GuardrailsMiddleware) -> None:
+        current_user = {"role": "user", "content": "default"}
+        request_body = {
+            "model": "ws/llama",
+            "messages": [{"role": "assistant", "content": "Which workspace should I use?"}, current_user],
+        }
+        generation_response = _make_generation_response(is_blocked=False, content="default")
+        run_rails = AsyncMock(return_value=generation_response)
+
+        with patch.object(middleware, "_run_rails", new=run_rails):
+            await _process_request(
+                middleware,
+                request_body,
+                {},
+                _entity_source(input_flows=["self check input", "mask sensitive data on input"]),
+            )
+
+        assert run_rails.call_args.kwargs["messages"] == [current_user]
+
+    async def test_classification_context_skips_previous_turns_with_tool_calls(
+        self, middleware: GuardrailsMiddleware
+    ) -> None:
+        current_user = {"role": "user", "content": "default"}
+        request_body = {
+            "model": "ws/llama",
+            "messages": [
+                {"role": "user", "content": "Look up the weather"},
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {"id": "call-1", "type": "function", "function": {"name": "weather", "arguments": "{}"}}
+                    ],
+                },
+                current_user,
+            ],
+        }
+        generation_response = _make_generation_response(is_blocked=False, content="default")
+        run_rails = AsyncMock(return_value=generation_response)
+
+        with patch.object(middleware, "_run_rails", new=run_rails):
+            await _process_request(middleware, request_body, {}, _entity_source(input_flows=["self check input"]))
+
+        assert run_rails.call_args.kwargs["messages"] == [current_user]
+
     async def test_input_rails_skip_request_ending_with_tool_result(self, middleware: GuardrailsMiddleware) -> None:
         request_body = {
             "model": "ws/llama",
