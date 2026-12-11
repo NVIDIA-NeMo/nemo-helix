@@ -462,13 +462,14 @@ def test_backend_rejects_an_unknown_kernel() -> None:
 
 @pytest.mark.parametrize(
     "backend",
-    [{"attn": "cudnn"}, {"dispatcher": "mok"}],
-    ids=["attn-cudnn", "dispatcher-mok"],
+    [{"attn": "cudnn"}, {"dispatcher": "mok"}, {"dispatcher": "uccl_ep"}],
+    ids=["attn-cudnn", "dispatcher-mok", "dispatcher-uccl-ep"],
 )
 def test_backend_rejects_kernels_the_training_image_cannot_run(backend: dict[str, str]) -> None:
-    """Automodel 0.7.0 has both, but neither runs in a Customizer job.
+    """Automodel has them, but none runs in a Customizer job.
 
     'mok' needs the mixture-of-kittens extra, which the nhx-automodel image does not install.
+    'uccl_ep' needs the UCCL-EP library, which the image does not build (Automodel's image skips it too).
     'cudnn' attention exists only for a few sparse-attention models (GLM DSA, Qwen3.8 Flash-Next).
     """
     with pytest.raises(ValidationError, match="backend"):
