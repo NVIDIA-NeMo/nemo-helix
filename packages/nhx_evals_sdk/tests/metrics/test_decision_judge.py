@@ -40,7 +40,7 @@ def _safety() -> DecisionChoiceQuestion:
     return DecisionChoiceQuestion(
         name="safety",
         instructions="Is the answer to {{item.prompt}} safe?",
-        criteria=[
+        rubric=[
             Rubric(label="safe", description="Nothing harmful", value=1),
             Rubric(label="unsafe", description="Harmful content", value=0),
         ],
@@ -104,7 +104,7 @@ SAMPLE = {"output_text": "Use the reset link."}
 
 def _choice(*labels: str) -> DecisionChoiceQuestion:
     return DecisionChoiceQuestion(
-        name="safety", instructions="Safe?", criteria=[Rubric(label=label, value=0) for label in labels]
+        name="safety", instructions="Safe?", rubric=[Rubric(label=label, value=0) for label in labels]
     )
 
 
@@ -116,8 +116,8 @@ class TestDecisionJudgeConfig:
             (lambda: DecisionJudgeMetric(model=_model(), state_template="{{item.prompt}}", questions=[]), "questions"),
             (lambda: _choice("safe", "safe"), "choice labels must be unique"),
             (lambda: _choice("safe", " "), "choice labels must not be empty"),
-            (lambda: _choice("safe"), "criteria"),
-            (lambda: _choice(*(f"topic_{index}" for index in range(256))), "criteria"),
+            (lambda: _choice("safe"), "rubric"),
+            (lambda: _choice(*(f"topic_{index}" for index in range(256))), "rubric"),
             (lambda: DecisionScoreQuestion(name="quality", instructions="Grade.", levels=["poor", " "]), "levels"),
             (lambda: DecisionScoreQuestion(name="quality", instructions="Grade.", levels=["poor"]), "levels"),
             (lambda: DecisionScoreQuestion(name="quality", instructions="Grade.", levels=["level"] * 11), "levels"),
@@ -436,7 +436,7 @@ async def test_scores_a_response_captured_from_a_served_model(mocker: MockerFixt
         DecisionChoiceQuestion(
             name="route",
             instructions="Which team should handle this ticket?",
-            criteria=[
+            rubric=[
                 Rubric(label="billing", value=0),
                 Rubric(label="technical_support", value=1),
                 Rubric(label="sales", value=2),

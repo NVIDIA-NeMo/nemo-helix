@@ -364,7 +364,7 @@ class DecisionChoiceQuestion(_DecisionQuestionBase):
     """Pick one option. The score is the chosen option's `value`."""
 
     type: Literal["choice"] = "choice"
-    criteria: list[Rubric] = Field(
+    rubric: list[Rubric] = Field(
         min_length=2,
         max_length=255,
         description="The options to choose from. Each label and description is sent to the decision model; "
@@ -374,7 +374,7 @@ class DecisionChoiceQuestion(_DecisionQuestionBase):
     @model_validator(mode="after")
     def unique_labels(self) -> Self:
         """Require distinct option labels, since the answer names one of them."""
-        labels = [rubric.label for rubric in self.criteria]
+        labels = [rubric.label for rubric in self.rubric]
         # An empty label is what the metric emits when a row has no verdict.
         if any(not label.strip() for label in labels):
             raise ValueError(f"choice labels must not be empty for question {self.name}")
