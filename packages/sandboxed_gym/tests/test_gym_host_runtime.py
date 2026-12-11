@@ -576,6 +576,16 @@ def test_environment_config_composes_custom_components_with_builtin_fallbacks(
     assert global_config == original_config
 
 
+def test_environment_config_without_a_resources_server(tmp_path):
+    package = _load_composition_package(tmp_path, agents=("selected_agent",), resources_servers=())
+    model = "responses_api_models/inference_provider/configs/inference_provider.yaml"
+    config = {
+        runtime.ENVIRONMENT_COMPONENT_SELECTION_CONFIG_KEY: {"agent_instance": "selected_agent", "model_config": model}
+    }
+    configured = runtime._compose_gym_config_with_environment_package(config, package)
+    assert configured["config_paths"] == [*(str(path) for path in package.config_paths), model]
+
+
 def test_environment_config_requires_agent_fallback_when_selected_agent_is_absent(tmp_path):
     package = _load_composition_package(tmp_path, agents=("other_agent",), resources_servers=("selected_resources",))
     global_config = _component_selection(agent_config=None)

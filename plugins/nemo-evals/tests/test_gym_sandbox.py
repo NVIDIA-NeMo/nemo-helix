@@ -164,6 +164,25 @@ def test_an_explicit_override_wins_over_the_derived_binding() -> None:
     assert agent["timeout"] == 120
 
 
+@pytest.mark.parametrize("staged", [True, False])
+def test_self_scoring_target_selects_only_agent_and_model(staged: bool) -> None:
+    config = gym_global_config(
+        GymRunnerTarget(
+            source=GymAgentSource(component="self_scoring", config="agent.yaml"),
+            environment=FilesetRef(root="default/self-scoring") if staged else None,
+        )
+    )
+    model = "responses_api_models/inference_provider/configs/inference_provider.yaml"
+    expected = {"config_paths": ["agent.yaml", model]}
+    if staged:
+        expected[ENVIRONMENT_COMPONENT_SELECTION_CONFIG_KEY] = {
+            "agent_instance": "self_scoring",
+            "agent_config": "agent.yaml",
+            "model_config": model,
+        }
+    assert config == expected
+
+
 def test_custom_environment_carries_component_selection_for_host_composition() -> None:
     config = gym_global_config(
         target(

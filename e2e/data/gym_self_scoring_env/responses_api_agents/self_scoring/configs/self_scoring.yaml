@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+self_scoring:
+  responses_api_agents:
+    self_scoring:
+      entrypoint: app.py
+      model_server:
+        type: responses_api_models
+        name: policy_model
+self_scoring_environment_server:
+  environment_servers:
+    legacy_agent:
+      entrypoint: app.py
+      agent_server:
+        type: responses_api_agents
+        name: self_scoring
