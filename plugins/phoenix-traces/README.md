@@ -70,7 +70,11 @@ This is a **platform-injected** loopback auth-proxy origin. In callback mode the
 adapter refuses a separate `PHOENIX_INTAKE_URL` or `PHOENIX_INTAKE_TOKEN` and
 sends neither the incoming token nor its cookies to Intake. Span listing needs
 `intake.spans.list`, project grouping needs `intake.spans.read`, and ingestion
-needs `intake.ingest.create`. These are distinct permissions.
+needs `intake.ingest.create`. These are distinct permissions. For a read-only `default` deployment, request
+`permissions: [intake.spans.list, intake.spans.read]` with
+`callback_workspaces: [default]`. The latter is an admin-reviewed ceiling on
+Phoenix's **service** grant, not a list of workspaces the invoking user can
+access. `PHOENIX_WORKSPACE` configures the adapter; it does not grant access.
 
 This image is for the authenticated callback integration; the public installer
 does not yet provision those grants. Use the external-URL flow below for the

@@ -9,6 +9,23 @@ Plugin authorization is derived *entirely from your routes*. You attach an autho
 
 This page is for plugin authors. For the platform-wide RBAC model see [Roles & Permissions](/documentation/access-control/authorization/roles-and-permissions); for how decisions are evaluated see [Policy Engine](/documentation/access-control/authorization/policy-engine); for token-level scopes see [API Scopes](/documentation/access-control/authorization/api-scopes).
 
+## Community plugin callbacks: a temporary service limit
+
+A v2 community manifest distinguishes **who can invoke the plugin** from **what the plugin can call back into Helix**. Installation is platform-wide. When a user invokes a workspace route, the gateway checks that user's access to the route in that workspace. A manifest cannot give the user workspace membership or change their IAM roles.
+
+For outbound calls, the current callback design uses a separate service identity. For example, a read-only Phoenix manifest can request:
+
+```yaml
+plugin:
+  # Excerpt: callback request, not a complete manifest.
+  permissions: [intake.spans.list, intake.spans.read]
+  callback_workspaces: [default]
+```
+
+This asks for the two Intake permissions **for `service:plugin-phoenix` in `default` only**. The list is part of admin consent; omitted or empty means no callback grant, never all workspaces. A matching IAM binding is still required. Even with a binding in `research`, this manifest cannot authorize a callback there. Conversely, listing `default` does not let a user from `research` invoke the `default` gateway route.
+
+**This is not per-user delegation.** Intake checks the service identity on a callback, not the invoking user's Intake permissions. If `default` and `research` are both approved and bound, the service credential can be authorized in either workspace; it is not narrowed to `default` just because an invocation came from `default`. Prefer one workspace for now. Check the signed invocation workspace in the handler, and never use the service's workspace list to decide which data a user may see. For interactive plugins, the intended direction is to constrain callbacks by the verified caller's workspace and permissions as well. Background work without a caller needs its own explicit service grant. The current installer can preview the requested scope but does not yet provision authenticated callback installs.
+
 ## How Plugin Authz Is Derived
 
 Every plugin HTTP route **must** carry an authorization rule — a `@path_rule` (attached directly, or via a route factory's `authz=`). A route with no rule is a validation error. Under the default fail-mode the auth service refuses to build the OPA bundle rather than silently fencing (or exposing) the route, so a missing rule fails the whole platform closed at startup instead of leaking at request time.

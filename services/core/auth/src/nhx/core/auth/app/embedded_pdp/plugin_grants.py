@@ -63,6 +63,10 @@ def project_callback_roles(document: dict, bindings: list[RoleBindingEntity], re
             continue
         principal = PLUGIN_PRINCIPAL_PREFIX + name
         for binding in by_principal.get(principal, ()):
+            if binding.workspace not in snapshot.plugin.callback_workspaces:
+                # A binding alone cannot widen a consented service grant. In
+                # particular, legacy snapshots with no workspace list grant nothing.
+                continue
             role = f"PluginCallback:{principal}:{generation}:{binding.workspace}"
             if binding.role == role:
                 authz["roles"][role] = {"service_only": True, "permissions": list(permissions)}

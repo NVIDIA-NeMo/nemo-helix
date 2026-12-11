@@ -6,8 +6,10 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from typing import Annotated, Literal, Self
 
+from nemo_helix_plugin.auth.workload_delegations import SYSTEM_WORKSPACE
 from nemo_helix_plugin.community_plugins.registry import (
     BundleSpec,
     EndpointDeclaration,
@@ -21,6 +23,7 @@ from nemo_helix_plugin.community_plugins.registry import (
     validate_remote_url,
     validate_routes,
 )
+from nemo_helix_plugin.entity_naming import NAME_PATTERN
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 
@@ -165,6 +168,13 @@ class DeployablePlugin[E: EnvName](PluginIdentity):
     permissions: tuple[
         Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$", max_length=160)], ...
     ] = Field(default=(), max_length=128)
+    callback_workspaces: tuple[Annotated[str, Field(pattern=re.compile(NAME_PATTERN))], ...] = Field(
+        default=(),
+        max_length=128,
+        # Existing v2 snapshots without this field must retain their consent digest.
+        exclude_if=lambda workspaces: not workspaces,
+        description="Temporary upper bound on this service identity's callback grants. Empty grants none. Does not grant users access or restrict where the plugin is installed.",
+    )
     endpoints: tuple[EndpointMapping | ComponentMapping, ...] = Field(default=(), max_length=256)
     bundle: BundleSpec | ComponentBundle | None = None
     navigation: tuple[NavigationItem, ...] = Field(default=(), max_length=32)
@@ -179,6 +189,12 @@ class DeployablePlugin[E: EnvName](PluginIdentity):
             raise ValueError("A component target requires an API component")
         if len(set(self.permissions)) != len(self.permissions):
             raise ValueError("Requested permissions must be unique")
+        if self.callback_workspaces and not self.permissions:
+            raise ValueError("callback_workspaces requires callback permissions")
+        if SYSTEM_WORKSPACE in self.callback_workspaces or len(set(self.callback_workspaces)) != len(
+            self.callback_workspaces
+        ):
+            raise ValueError("Callback workspaces must be distinct, non-system workspaces")
         return self
 
 

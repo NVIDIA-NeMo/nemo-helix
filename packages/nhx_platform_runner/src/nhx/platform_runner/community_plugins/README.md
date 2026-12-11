@@ -27,6 +27,12 @@ while the CLI waits for readiness.
 Controller, task, build, boot, multi-replica and callback-permission installs
 are not supported yet. Use v1 for external services.
 
+For callback preview, `plugin.callback_workspaces` lists the concrete, non-system
+workspaces in which the service identity may receive the requested permissions.
+The list defaults to empty (no callback grants) and is covered by the consent
+digest. It is not a user-access setting or a per-workspace installation switch;
+see [callback authorization](GATEWAY.md#plugin--helix-callbacks-authorization-foundation-install-not-enabled).
+
 ```yaml
 schema_version: 2
 plugin:

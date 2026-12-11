@@ -56,14 +56,16 @@ async def policy_store(tmp_path, monkeypatch):
         await dispose_async_engine()
 
 
-async def add_binding(session_maker, *, name="viewer", principal="viewer@example.com", role="Viewer", **data):
+async def add_binding(
+    session_maker, *, name="viewer", principal="viewer@example.com", role="Viewer", workspace="default", **data
+):
     now = datetime.now(timezone.utc).isoformat()
     async with session_maker() as session:
         session.add(
             DBEntity(
                 id=name,
                 name=name,
-                workspace="default",
+                workspace=workspace,
                 entity_type="role_binding",
                 data={"principal": principal, "role": role, "granted_by": "admin", "granted_at": now, **data},
             )
@@ -179,6 +181,7 @@ async def test_plugin_roles_require_consent_and_live_workspace_binding(policy_st
                 "name": "phoenix",
                 "title": "Phoenix",
                 "permissions": ["intake.spans.list"],
+                "callback_workspaces": ["default"],
                 "components": {
                     "api": {
                         "source": {"image": "repo/phoenix@sha256:" + "a" * 64},
@@ -200,6 +203,7 @@ async def test_plugin_roles_require_consent_and_live_workspace_binding(policy_st
     }
     async with policy_store() as session:
         session.add(DBWorkspace(id="workspace-system", name="system"))
+        session.add(DBWorkspace(id="workspace-other", name="other"))
         await session.commit()
         session.add(
             DBEntity(
@@ -207,13 +211,19 @@ async def test_plugin_roles_require_consent_and_live_workspace_binding(policy_st
             )
         )
         await session.commit()
+    other_role = f"PluginCallback:{actor}:{generation}:other"
+    await add_binding(policy_store, name="out-of-scope", principal=actor, role=other_role, workspace="other")
     Configuration.set_override(
         AuthServiceConfig(enabled=True, bundle_cache_seconds=60, allowed_service_principals=["plugin-phoenix"])
     )
     document = await policy_data.apply_embedded_policy_document()
     assert document["authz"]["roles"][role] == {"service_only": True, "permissions": ["intake.spans.list"]}
+    assert other_role not in document["authz"]["roles"]
     assert "private-snapshot-value" not in json.dumps(document)
+    legacy_doc = snapshot.model_dump(mode="json", by_alias=True, exclude={"plugin": {"callback_workspaces"}})
+    legacy_snapshot = DeploymentManifest[EnvSetting].model_validate(legacy_doc)
     for invalid in (
+        {"snapshot": legacy_doc, "consent_sha256": review_manifest(legacy_snapshot)[1]},
         {"approved_by": "local-operator"},
         {"phase": "pending"},
         {"desired": "disabled"},
@@ -244,6 +254,7 @@ async def test_plugin_roles_require_consent_and_live_workspace_binding(policy_st
 
         assert await allowed()
         assert not await allowed(path=query["path"] + "/groups")
+        assert not await allowed(path="/apis/intake/v2/workspaces/other/spans")
         assert not await allowed(verified_plugin_installation_id="bbbbbbbb-1111-4222-8333-444444444444")
         async with policy_store() as session:
             await session.execute(delete(DBEntity).where(DBEntity.id == "registration"))

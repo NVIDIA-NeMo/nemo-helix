@@ -15557,6 +15557,17 @@ components:
           maxItems: 128
           title: Permissions
           default: []
+        callback_workspaces:
+          items:
+            type: string
+            pattern: ^[a-z](?!.*--)[a-z0-9\-@.+_]{1,62}(?<!-)$
+          type: array
+          maxItems: 128
+          title: Callback Workspaces
+          description: Temporary upper bound on this service identity's callback grants.
+            Empty grants none. Does not grant users access or restrict where the plugin
+            is installed.
+          default: []
         endpoints:
           items:
             anyOf:
@@ -20627,6 +20638,17 @@ components:
           type: array
           maxItems: 128
           title: Permissions
+          default: []
+        callback_workspaces:
+          items:
+            type: string
+            pattern: ^[a-z](?!.*--)[a-z0-9\-@.+_]{1,62}(?<!-)$
+          type: array
+          maxItems: 128
+          title: Callback Workspaces
+          description: Temporary upper bound on this service identity's callback grants.
+            Empty grants none. Does not grant users access or restrict where the plugin
+            is installed.
           default: []
         endpoints:
           items:
