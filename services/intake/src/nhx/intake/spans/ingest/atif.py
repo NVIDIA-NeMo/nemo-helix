@@ -34,7 +34,7 @@ from nhx.intake.spans.ingest.evaluation_context import EvaluationContext
 from nhx.intake.spans.ingest.evaluation_context_validation import validate_evaluation_context
 from nhx.intake.spans.ingest.metrics import record_ingest_records
 from nhx.intake.spans.storage import utc_now
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, model_validator
 
 logger = logging.getLogger(__name__)
 
@@ -120,12 +120,16 @@ class AtifIngestRequest(BaseModel):
 
         NeMo Relay writes its configured ATIF ``extra`` onto ``agent.extra``, so an
         ``agent.extra.evaluation_context`` is honored too when the request states none of its own.
-        The agent copies it from the request that invoked it and cannot check it, so a copy that
-        disagrees with the one the request states is dropped with a warning rather than failing the
-        trace.
+        The agent copies it from the request that invoked it and cannot check it, and ``agent.extra``
+        is otherwise free-form, so a copy that is not a valid evaluation context or that disagrees with
+        the one the request states is dropped with a warning rather than failing the trace.
         """
         from_extra = _evaluation_context_from_extra(self.extra)
-        from_agent = _evaluation_context_from_extra(self.agent.extra)
+        try:
+            from_agent = _evaluation_context_from_extra(self.agent.extra)
+        except ValidationError:
+            logger.warning("Ignoring agent.extra.evaluation_context: it is not a valid evaluation context.")
+            from_agent = None
         top_level = (
             self.evaluation_context
             if self.evaluation_context is not None and self.evaluation_context.has_values()

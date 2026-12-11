@@ -1784,6 +1784,26 @@ def test_agent_extra_evaluation_context_is_promoted() -> None:
     assert request.evaluation_context.test_case_name == EVALUATION_CONTEXT["test_case_name"]
 
 
+@pytest.mark.parametrize("malformed", ["not-an-object", ["a-list"], {"evaluation_name": 123}], ids=str)
+@pytest.mark.parametrize("stated", [EVALUATION_CONTEXT, None], ids=["request-states-one", "request-states-none"])
+def test_an_agent_evaluation_context_that_is_not_valid_is_dropped(
+    malformed: Any, stated: dict[str, Any] | None, caplog: pytest.LogCaptureFixture
+) -> None:
+    body = _ingest_body(agent={"name": "deep-agent", "version": "1.0", "extra": {"evaluation_context": malformed}})
+    if stated is not None:
+        body["extra"] = {"evaluation_context": stated}
+
+    request = AtifIngestRequest.model_validate(body)
+
+    if stated is None:
+        assert request.evaluation_context is None
+    else:
+        assert request.evaluation_context is not None
+        assert request.evaluation_context.model_dump() == EvaluationContext.model_validate(stated).model_dump()
+    assert not request.evaluation_context_from_agent
+    assert "Ignoring agent.extra.evaluation_context" in caplog.text
+
+
 @pytest.mark.parametrize("stated_in", ["extra", "evaluation_context"])
 def test_an_agent_evaluation_context_that_disagrees_with_the_requests_is_dropped(
     stated_in: str, caplog: pytest.LogCaptureFixture
