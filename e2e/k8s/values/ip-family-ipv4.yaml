@@ -3,6 +3,3 @@
 networking:
   ipFamilyPolicy: SingleStack
   ipFamilies: [IPv4]
-platformConfig:
-  auth:
-    enabled: false

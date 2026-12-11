@@ -229,7 +229,7 @@ Omitting both settings preserves existing Service allocations and IPv4 listener 
 
 If you use the managed-job egress policy, enable both `networkPolicies.enabled` and `networkPolicies.jobs.enabled` with an enforcing CNI. Allow only the IPv6 destinations jobs need in `networkPolicies.jobs.externalEgress.ipv6IPBlocks` (empty by default). If allowing public IPv6, exclude internal pod, Service, node and VPC ranges.
 
-See the [chart tests](../../tests/unit/test_helm_ip_families.py) for rendered settings and the [kind E2E checks](../../.github/scripts/verify-ip-family-platform.sh) for live Service connectivity and job isolation.
+See the [chart tests](../../tests/unit/test_helm_ip_families.py) for rendered settings and the [kind E2E checks](../../e2e/test_kubernetes_ip_families.py) for live Service connectivity and job isolation.
 
 ## NetworkPolicies
 
