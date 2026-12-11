@@ -256,6 +256,27 @@ def test_list_insights_enriches_the_page_with_counts_and_last_seen_at() -> None:
     )
 
 
+def test_list_insights_can_skip_the_experiment_counts() -> None:
+    entity_client = AsyncMock()
+    entity_client.list.return_value = _insights_page([_insight("first", "insight-a")])
+    spans_service = AsyncMock()
+    latest = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    spans_service.latest_trace_started_at_by_group.return_value = {"insight-a": latest}
+
+    def intake(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("Intake was called although include_experiment_count=false")
+
+    app = _app(entity_client, spans_service)
+    app.dependency_overrides[get_nemo_client] = lambda: _intake_client(intake)
+
+    response = TestClient(app).get("/v2/workspaces/default/insights", params={"include_experiment_count": "false"})
+
+    assert response.status_code == 200
+    [item] = response.json()["data"]
+    assert item["experiment_group_count"] is None
+    assert item["last_seen_at"] == "2026-01-02T00:00:00Z"  # the rest of the enrichment still runs
+
+
 @pytest.mark.parametrize(
     "upstream_status, expect_error_log",
     [

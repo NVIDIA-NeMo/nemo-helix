@@ -14,6 +14,7 @@ class ListInsightsQueryParams(TypedDict, total=False):
     sort: NotRequired[str]
     agent: NotRequired[str]
     status: NotRequired[str]
+    include_experiment_count: NotRequired[bool]
 
 
 class ListAnalysisConfigsQueryParams(TypedDict, total=False):

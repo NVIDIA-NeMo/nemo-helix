@@ -107,6 +107,28 @@ async def _count_experiments_by_insight(
         raise
 
 
+async def _fill_experiment_counts(client: AsyncNemoClient, *, workspace: str, items: list[InsightListItem]) -> None:
+    """Set ``experiment_group_count`` on each item, or leave every count unset if Intake cannot count."""
+    try:
+        counts = await _count_experiments_by_insight(
+            client, workspace=workspace, insight_ids=[item.id for item in items]
+        )
+    except NemoHTTPError as exc:
+        if exc.status_code == 403:
+            # Expected for callers without Intake read access: not an error, just no counts.
+            logger.info(
+                "Caller cannot read Intake experiments in workspace '%s'; leaving insight counts unset",
+                sanitize_for_log(workspace),
+            )
+        else:
+            logger.exception("Failed to count experiments for insights")
+    except Exception:
+        logger.exception("Failed to count experiments for insights")
+    else:
+        for item in items:
+            item.experiment_group_count = counts.get(item.id, 0)
+
+
 class CompassService(NemoService):
     """NeMo Compass plugin service.
 
@@ -261,6 +283,13 @@ def _build_insights_router() -> APIRouter:
         ),
         agent: str | None = Query(default=None, description="Filter by agent name."),
         status: InsightStatus | None = Query(default=None, description="Filter by lifecycle status."),
+        include_experiment_count: bool = Query(
+            default=True,
+            description=(
+                "Whether to fill in each insight's `experiment_group_count`. Counting makes one Intake request "
+                "per insight, so pass false when the counts are not needed. When false, the count is null."
+            ),
+        ),
         client: AsyncNemoClient = Depends(get_nemo_client),
         entity_client: NemoEntitiesClient = Depends(get_entity_client),
     ) -> InsightPage:
@@ -286,23 +315,8 @@ def _build_insights_router() -> APIRouter:
 
         items = [_to_list_item(insight) for insight in result.data]
         if items:
-            insight_ids = [item.id for item in items]
-            try:
-                counts = await _count_experiments_by_insight(client, workspace=workspace, insight_ids=insight_ids)
-            except NemoHTTPError as exc:
-                if exc.status_code == 403:
-                    # Expected for callers without Intake read access: not an error, just no counts.
-                    logger.info(
-                        "Caller cannot read Intake experiments in workspace '%s'; leaving insight counts unset",
-                        sanitize_for_log(workspace),
-                    )
-                else:
-                    logger.exception("Failed to count experiments for insights")
-            except Exception:
-                logger.exception("Failed to count experiments for insights")
-            else:
-                for item in items:
-                    item.experiment_group_count = counts.get(item.id, 0)
+            if include_experiment_count:
+                await _fill_experiment_counts(client, workspace=workspace, items=items)
 
             try:
                 last_seen_at = await spans_service.latest_trace_started_at_by_group(

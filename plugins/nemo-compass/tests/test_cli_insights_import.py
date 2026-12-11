@@ -74,7 +74,13 @@ def test_accepts_both_roots_and_reimports_by_title(tmp_path: Path, api: FakeComp
         "description": "Details",
         "evidence": [{"trace_id": "t1", "url": None, "spans": []}],
     }
-    assert api.requests[0].params == {"agent": "demo-agent", "page_size": "100", "sort": "created_at"}
+    assert api.requests[0].params == {
+        "agent": "demo-agent",
+        "page_size": "100",
+        "sort": "created_at",
+        # Matching records to insights never reads the counts, and each costs an Intake request.
+        "include_experiment_count": "false",
+    }
 
 
 def test_source_id_survives_rename_and_unions_trace_and_span_evidence(tmp_path: Path, api: FakeCompassAPI) -> None:
