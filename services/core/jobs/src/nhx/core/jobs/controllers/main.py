@@ -20,7 +20,7 @@ from nhx.core.jobs.config import profiles
 from nhx.core.jobs.controllers.backends.registry import BackendRegistry
 from nhx.core.jobs.controllers.concurrency_admission import ConcurrencyAdmission
 from nhx.core.jobs.controllers.job_group_admission import JobGroupAdmission
-from nhx.core.jobs.controllers.job_groups import JobGroupReconciler
+from nhx.core.jobs.controllers.job_group_controller import JobGroupController
 from nhx.core.jobs.controllers.reconciler import JobReconciler
 from nhx.core.jobs.controllers.scheduler import JobScheduler
 
@@ -102,9 +102,7 @@ def run(parent_stop_signal: threading.Event | None = None):
     )
 
     # Job reconciler loop
-    job_reconciler = JobReconciler(
-        backend_registry, nemo_client, stop_signal=local_stop_signal, job_groups=JobGroupReconciler()
-    )
+    job_reconciler = JobReconciler(backend_registry, nemo_client, stop_signal=local_stop_signal)
     job_reconciler_monitored = TrackLastExecutionTime(job_reconciler)
     job_reconciler_loop = Loop(
         TimedLoopWaiter(jobs_config.reconcile_interval_seconds, stop_signal=local_stop_signal),
@@ -113,14 +111,25 @@ def run(parent_stop_signal: threading.Event | None = None):
         stop_signal=local_stop_signal,
     )
 
+    # Group work owns a separate thread/event loop and cannot delay Job reconciliation.
+    job_groups = JobGroupController(local_stop_signal)
+    job_groups_loop = Loop(
+        TimedLoopWaiter(jobs_config.group_reconcile_interval_seconds, stop_signal=local_stop_signal),
+        TrackLastExecutionTime(job_groups),
+        shutdown_func=job_groups.close,
+        stop_signal=local_stop_signal,
+    )
+
     # Register loops with ControllerManager
     controller_manager = ControllerManager.get_instance()
     controller_manager.register("job_scheduler", job_scheduler_loop)
     controller_manager.register("job_reconciler", job_reconciler_loop)
+    controller_manager.register("job_groups", job_groups_loop)
 
     # Start control loops
     job_scheduler_loop.start()
     job_reconciler_loop.start()
+    job_groups_loop.start()
     logger.info("Jobs controller started successfully")
 
     # Main loop
@@ -130,8 +139,9 @@ def run(parent_stop_signal: threading.Event | None = None):
     logger.info("Shutting down control loops...")
     job_scheduler_loop.stop()
     job_reconciler_loop.stop()
+    job_groups_loop.stop()
 
-    for loop in [job_scheduler_loop, job_reconciler_loop]:
+    for loop in [job_scheduler_loop, job_reconciler_loop, job_groups_loop]:
         loop.join()
 
     logger.info("All jobs control loops have been shut down.")

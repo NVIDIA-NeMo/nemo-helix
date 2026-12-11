@@ -76,6 +76,17 @@ class JobsServiceConfig(create_service_config_class("jobs")):  # type: ignore
         default_factory=DefaultExecutionProfileConfig, description="Default executor profile configurations"
     )
     reconcile_interval_seconds: int = Field(default=2, description="Interval in seconds for the job reconciler to run")
+    group_reconcile_interval_seconds: float = Field(
+        default=2,
+        gt=0,
+        description="Interval in seconds for the independent JobGroup reconciliation loop.",
+    )
+    group_reconcile_budget_seconds: float = Field(
+        default=10,
+        gt=0,
+        description="Time budget for listing and reconciling one page of JobGroups. At most 16 groups run "
+        "concurrently; interrupted groups get up to 5 additional seconds to report acknowledged work.",
+    )
     housekeeping_interval_seconds: int = Field(
         default=30,
         ge=0,

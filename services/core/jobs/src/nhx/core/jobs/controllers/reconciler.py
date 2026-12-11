@@ -1,12 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-import asyncio
 import contextvars
 import datetime
 import logging
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import cast
@@ -48,7 +48,6 @@ from nhx.core.jobs.controllers.backends import extract_provider_profile
 from nhx.core.jobs.controllers.backends.registry import BackendRegistry
 from nhx.core.jobs.controllers.delegation_cleanup import JobDelegationCleanup
 from nhx.core.jobs.controllers.diagnostics import log_job_diagnostics_if_debug
-from nhx.core.jobs.controllers.job_groups import JobGroupReconciler
 from nhx.core.jobs.entities import (
     STEP_SPEC_NAME_CONFIG_KEY,
     HelixJob,
@@ -64,6 +63,11 @@ tracer = trace.get_tracer(__name__)
 meter = metrics.get_meter(__name__)
 logger = logging.getLogger(__name__)
 
+# A stopped-work sweep must yield to the next active/cancelling reconciliation tick.
+RETENTION_PAGE_SIZE = 16
+RETENTION_STEPS_PER_TICK = 4
+RETENTION_BUDGET_SECONDS = 1.0
+
 
 class JobReconciler(HeartbeatMixin, Controller):
     def __init__(
@@ -75,7 +79,6 @@ class JobReconciler(HeartbeatMixin, Controller):
         system_entity_client: SyncEntityClient | None = None,
         housekeeping_interval_seconds: int | None = None,
         max_concurrent_step_syncs: int | None = None,
-        job_groups: JobGroupReconciler | None = None,
     ) -> None:
         self._backend_registry = backend_registry
         self._nemo_client = nemo_client
@@ -102,6 +105,10 @@ class JobReconciler(HeartbeatMixin, Controller):
         self._is_healthy = False
         self._logger = logger
         self._last_retention_at: float | None = None
+        self._retention_page = 1
+        self._retention_scan_in_progress = False
+        self._retention_pending: deque[HelixJobStepWithContext] = deque()
+        self._retention_end_page: int | None = None
         # Storage reclaim records outlive the jobs they describe, so they are read from the
         # entity store as the jobs service rather than through the jobs API.
         self._system_entities = system_entity_client or SyncEntityClient(
@@ -109,7 +116,6 @@ class JobReconciler(HeartbeatMixin, Controller):
         ).as_service("jobs", internal=True)
 
         self._delegation_cleanup = JobDelegationCleanup(self._system_entities)
-        self._job_groups = job_groups
 
         self._step_reconciliation_total = meter.create_counter(
             name="nhx.jobs.reconciler.step.reconciliation.total",
@@ -190,17 +196,6 @@ class JobReconciler(HeartbeatMixin, Controller):
 
         with tracer.start_as_current_span("jobs_reconciler/enforce_storage_retention"):
             self._enforce_storage_retention()
-
-        if self._job_groups is not None:
-            try:
-                asyncio.run(
-                    self._job_groups.step(
-                        stopped=self._stop_signal.is_set if self._stop_signal else lambda: False,
-                        on_progress=self.emit_heartbeat,
-                    )
-                )
-            except Exception:
-                logger.exception("Could not list JobGroups for reconciliation")
 
     def _reconcile_steps_concurrently(self, steps: list[HelixJobStepWithContext]) -> None:
         """Sync steps on a bounded pool. Each task runs in its own copy of the caller's context.
@@ -572,33 +567,65 @@ class JobReconciler(HeartbeatMixin, Controller):
         with tracer.start_as_current_span("jobs_reconciler/reclaim_queued_storage"):
             self._reclaim_queued_storage()
 
-        # Listing every stopped step is the expensive part, so it runs on a slower interval.
-        now = time.monotonic()
-        interval = self._storage_config.retention_interval_seconds
-        if self._last_retention_at is not None and now - self._last_retention_at < interval:
-            return
-        self._last_retention_at = now
-        try:
-            steps = self._list_steps_with_status(
-                [HelixJobStatus.PAUSED.value, HelixJobStatus.ERROR.value, HelixJobStatus.CANCELLED.value],
-                on_progress=self.emit_heartbeat,
+        started = time.monotonic()
+        if not self._retention_scan_in_progress:
+            if (
+                self._last_retention_at is not None
+                and started - self._last_retention_at < self._storage_config.retention_interval_seconds
+            ):
+                return
+            self._retention_scan_in_progress = True
+            self._retention_page = 1
+            self._retention_end_page = None
+        if not self._retention_pending:
+            query = cast(
+                ListStepsQueryParams,
+                {
+                    "filter[status]": "paused,error,cancelled",
+                    # Sweeping changes updated_at. Never use it as the traversal order.
+                    "sort": "created_at",
+                    "page": self._retention_page,
+                    "page_size": RETENTION_PAGE_SIZE,
+                },
             )
-        except NemoClientError:
-            logger.exception("Could not fetch paused and failed steps for storage retention")
-            return
-
-        for step in steps:
-            if (step.status_details or {}).get(STORAGE_SWEPT_AT):
-                continue
             try:
-                self._retain_step_storage(step)
+                page = self._jobs.list_steps(name="-", workspace="-", query_params=query).page()
+            except NemoClientError:
+                logger.exception("Could not fetch paused and failed steps for storage retention")
+                return  # Resume this page next tick, not after the retention interval.
+            self._retention_pending.extend(page.items)
+            if self._retention_end_page is None:
+                # Freeze this scan's horizon: new arrivals must not indefinitely
+                # postpone revisiting failed, unexpired or offset-skipped rows.
+                self._retention_end_page = max(1, page.metadata["total_pages"])
+            elif not page.items:
+                self._retention_end_page = self._retention_page
+            self.emit_heartbeat()
+
+        for _ in range(RETENTION_STEPS_PER_TICK):
+            if not self._retention_pending or (self._stop_signal and self._stop_signal.is_set()):
+                break
+            step = self._retention_pending.popleft()
+            try:
+                if not (step.status_details or {}).get(STORAGE_SWEPT_AT):
+                    self._retain_step_storage(step)
             except Exception:
+                # Do not let a failing row starve subsequent rows. Next scan retries it.
                 logger.exception(
                     "Could not enforce storage retention",
                     extra={"job": step.job, "step": step.name, "workspace": step.workspace},
                 )
             finally:
                 self.emit_heartbeat()
+            # This is cooperative: a single HTTP operation keeps its existing timeout.
+            if time.monotonic() - started >= RETENTION_BUDGET_SECONDS:
+                break
+        if not self._retention_pending:
+            if self._retention_page == self._retention_end_page:
+                self._retention_scan_in_progress = False
+                self._last_retention_at = time.monotonic()
+            else:
+                self._retention_page += 1
 
     def _reclaim_queued_storage(self) -> None:
         """Reclaim the storage of deleted and stopped jobs, and clear each record once it is gone.

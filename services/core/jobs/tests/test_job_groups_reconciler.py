@@ -21,7 +21,7 @@ from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.entities.types import EntityUpdate
 from nemo_helix_plugin.jobs.client import AsyncJobsClient
 from nemo_helix_plugin.jobs.spec import HelixJobEnvironmentVariable, HelixJobSecretEnvironmentVariableRef
-from nemo_helix_plugin.jobs.types import UpdateHelixJobRequest
+from nemo_helix_plugin.jobs.types import HelixJobStatusUpdateRequest, UpdateHelixJobRequest
 from nhx.common.api.parsed_filter import ParsedFilter
 from nhx.common.auth import AuthClient, AuthContext, Principal, get_auth_client
 from nhx.common.config import AuthConfig
@@ -1311,6 +1311,103 @@ async def test_late_insert_after_cancellation_is_reclaimed_by_pending_job_cleanu
     assert not (await mock_dispatcher.store.list(HelixJob)).data
     cleanup._files.delete_fileset_by_id.assert_called_once_with(fileset_id=late_job.fileset_id, workspace="default")
     assert (await mock_dispatcher.store.get_by_id(HelixJobGroup, group.id)).controller_state.status.terminal
+
+
+async def test_cancelling_current_attempt_is_polled_without_reissuing_cancel(
+    reconciler: JobGroupReconciler, mock_dispatcher: JobDispatcher, group: HelixJobGroup, monkeypatch
+) -> None:
+    assert isinstance(reconciler, GroupControllerHarness)
+    store = mock_dispatcher.store
+    for _ in range(4):
+        group = await reconcile(reconciler, mock_dispatcher, group)
+    member = group.member_state(0)
+    assert member.job_id and member.attempt_id
+    [step] = (await store.list(HelixJobStep, filter_obj={"attempt_id": member.attempt_id})).data
+    await mock_dispatcher.update_job_status_from_step(step, HelixJobStatus.PENDING)
+    group.controller_state.cancel()
+    group = await store.update(group)
+    cancel = AsyncMock(wraps=reconciler.jobs_client.cancel_job_attempt)
+    monkeypatch.setattr(reconciler.jobs_client, "cancel_job_attempt", cancel)
+    group = await reconcile(reconciler, mock_dispatcher, group)
+    step = await store.get_by_id(HelixJobStep, step.id)
+    attempt = await store.get_by_id(HelixJobAttempt, member.attempt_id)
+    assert step.status == attempt.status == HelixJobStatus.CANCELLING
+    for _ in range(3):
+        group = await reconcile(reconciler, mock_dispatcher, group)
+    assert cancel.await_count == 1
+    assert group.controller_state.status == JobGroupStatus.CANCELLING
+    # The ordinary reconciler's status operation finishes cancellation; group polling
+    # still reports the outcome rather than waiting for another cancel response.
+    await reconciler.jobs_client.update_attempt_step_status(
+        job=member.job_id,
+        attempt=member.attempt_id,
+        name=step.name,
+        workspace=group.workspace,
+        body=HelixJobStatusUpdateRequest(status=HelixJobStatus.CANCELLED, expected_step_id=step.id),
+    )
+    group = await reconcile(reconciler, mock_dispatcher, group)
+    assert group.member_state(0).outcome == JobGroupMemberOutcome.CANCELLED
+    assert group.controller_state.status.terminal
+    assert cancel.await_count == 1
+
+
+@pytest.mark.parametrize("current", [None, "other-attempt"])
+async def test_unpublished_cancelling_attempt_still_uses_guarded_cancel(
+    reconciler: JobGroupReconciler, mock_dispatcher: JobDispatcher, group: HelixJobGroup, monkeypatch, current
+) -> None:
+    assert isinstance(reconciler, GroupControllerHarness)
+    store = mock_dispatcher.store
+    for _ in range(3):
+        group = await reconcile(reconciler, mock_dispatcher, group)
+    member = group.member_state(0)
+    assert member.job_id and member.attempt_id
+    attempt = await store.get_by_id(HelixJobAttempt, member.attempt_id)
+    attempt.status = HelixJobStatus.CANCELLING
+    await store.update(attempt)
+    job = await store.get_by_id(HelixJob, member.job_id)
+    job.current_attempt_id = current
+    await store.update(job)
+    group.controller_state.cancel()
+    group = await store.update(group)
+    cancel = AsyncMock(return_value=None)
+    monkeypatch.setattr(reconciler.jobs_client, "cancel_job_attempt", cancel)
+    await reconcile(reconciler, mock_dispatcher, group)
+    cancel.assert_awaited_once_with(job=job.id, attempt=attempt.id, workspace=group.workspace)
+
+
+async def test_interrupted_pass_reports_created_job_before_next_pass(
+    reconciler: JobGroupReconciler, mock_dispatcher: JobDispatcher, group: HelixJobGroup, monkeypatch
+) -> None:
+    assert isinstance(reconciler, GroupControllerHarness)
+    group.submission.max_concurrent_jobs = 2
+    group = await mock_dispatcher.store.update(group)
+    group = await reconcile(reconciler, mock_dispatcher, group)
+    original = reconciler.reconcile_member
+    second = asyncio.Event()
+
+    async def interrupted(group, index, *args, **kwargs):
+        if index == 1:
+            second.set()
+            await asyncio.Future()
+        await original(group, index, *args, **kwargs)
+
+    monkeypatch.setattr(reconciler, "reconcile_member", interrupted)
+    task = asyncio.create_task(reconcile(reconciler, mock_dispatcher, group))
+    async with asyncio.timeout(3):
+        await second.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    saved = await mock_dispatcher.store.get_by_id(HelixJobGroup, group.id)
+    first_job_id = saved.member_state(0).job_id
+    assert first_job_id is not None
+    assert saved.member_state(0).attempt_id is None
+    assert saved.member_state(1).job_id is None
+    monkeypatch.setattr(reconciler, "reconcile_member", original)
+    saved = await reconcile(reconciler, mock_dispatcher, saved)
+    assert saved.member_state(0).job_id == first_job_id
+    assert saved.member_state(0).attempt_id is not None
+    assert len((await mock_dispatcher.store.list(HelixJob)).data) == 2
 
 
 async def test_retry_can_follow_an_attempt_retired_by_the_recovery_sweep(
