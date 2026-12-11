@@ -14,6 +14,10 @@ PLUGIN_INSTALLATION_CLAIM = "nhx_plugin_installation_id"
 PLUGIN_INSTALLATION_POLICY_FIELD = "verified_plugin_installation_id"
 
 
+def callback_role_name(principal: str, installation_id: str, workspace: str) -> str:
+    return f"PluginCallback:{principal}:{installation_id}:{workspace}"
+
+
 def canonical_installation_id(value: object) -> str | None:
     if not isinstance(value, str) or len(value) != 36:
         return None
