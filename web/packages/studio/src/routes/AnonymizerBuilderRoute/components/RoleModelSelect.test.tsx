@@ -6,6 +6,7 @@ import { RoleModelSelect } from '@studio/routes/AnonymizerBuilderRoute/component
 import { REPLACE_ROLE } from '@studio/routes/AnonymizerBuilderRoute/constants';
 import {
   getAnonymizerFormDefaults,
+  roleModelSchema,
   type AnonymizerFormData,
 } from '@studio/routes/AnonymizerBuilderRoute/schema';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -23,9 +24,13 @@ vi.mock('@nemo/sdk/generated/platform/models', async (importOriginal) => ({
   useModelsGetModel: (...args: unknown[]) => useModelsGetModel(...args),
 }));
 
-const renderRole = (reasoning?: ModelReasoning) => {
+const renderRole = (reasoning?: ModelReasoning, maxOutputTokens?: number | null) => {
   useModelsGetModel.mockReturnValue({
-    data: { workspace: 'ws', name: 'qwen3', metadata: reasoning ? { reasoning } : undefined },
+    data: {
+      workspace: 'ws',
+      name: 'qwen3',
+      metadata: { reasoning, max_output_tokens: maxOutputTokens },
+    },
     isLoading: false,
   });
   let form: UseFormReturn<AnonymizerFormData> | undefined;
@@ -77,5 +82,14 @@ describe('RoleModelSelect reasoning', () => {
 
     expect(await screen.findByText('Temperature')).toBeInTheDocument();
     expect(screen.queryByRole('combobox', { name: /Reasoning/ })).not.toBeInTheDocument();
+  });
+
+  it('stores a valid role for a model whose output limit is null', async () => {
+    const { getForm } = renderRole(undefined, null);
+
+    expect(await screen.findByText('Temperature')).toBeInTheDocument();
+    expect(
+      roleModelSchema.safeParse(getForm().getValues(`roleModels.${REPLACE_ROLE}`)).success
+    ).toBe(true);
   });
 });

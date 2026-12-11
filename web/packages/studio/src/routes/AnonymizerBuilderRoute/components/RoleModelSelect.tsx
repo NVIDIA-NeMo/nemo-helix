@@ -81,7 +81,7 @@ export const RoleModelSelect: FC<RoleModelSelectProps> = ({
     { query: { enabled: Boolean(baseModel?.name), retry: false } }
   );
 
-  const maxOutputTokens = modelEntity?.metadata?.max_output_tokens;
+  const maxOutputTokens = modelEntity?.metadata?.max_output_tokens ?? undefined;
   const paramMetadata = useMemo(() => anonymizerParamMetadata(maxOutputTokens), [maxOutputTokens]);
   useEffect(() => {
     setValue(`roleModels.${role}.maxOutputTokens`, maxOutputTokens);
