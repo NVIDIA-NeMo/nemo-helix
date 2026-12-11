@@ -18,6 +18,7 @@ from nhx.common.config.base import (
     AccessKeyConfig,
     OIDCConfidentialClientConfig,
     OIDCConfig,
+    OIDCIdTokenClientConfig,
     OIDCPublicClientConfig,
     OIDCServerSessionsConfig,
 )
@@ -448,12 +449,9 @@ async def test_direct_id_mode_rejects_a_signed_scoped_access_jwt(scope_claim: st
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("additional_audiences", [["evalhub-cli", "s:evalhub"], ["s:evalhub", "evalhub-cli"]])
-async def test_direct_id_mode_accepts_id_tokens_from_clients_in_additional_audiences(
-    additional_audiences: list[str],
-) -> None:
+async def test_direct_id_mode_accepts_id_tokens_from_listed_id_token_clients() -> None:
     # Another client of the same provider, such as a service that signs users in itself and
-    # calls Helix for them, is listed with every aud value its ID tokens carry.
+    # calls Helix for them, is listed with the extra aud values its own ID tokens carry.
     public = OIDCPublicClientConfig(client_id="helix-cli", bearer_token_source="id_token")
     additional_issuer = "https://sso.example.com/alternate"
     config = AuthConfig(
@@ -461,10 +459,14 @@ async def test_direct_id_mode_accepts_id_tokens_from_clients_in_additional_audie
             enabled=True,
             issuer="https://sso.example.com",
             audience="s:helix",
-            additional_audiences=additional_audiences,
+            additional_audiences=["s:extra"],
             additional_issuers=[additional_issuer],
             jwks_uri="https://sso.example.com/jwks",
             public_client=public,
+            id_token_clients=[
+                OIDCIdTokenClientConfig(client_id="evalhub-cli", audiences=["s:evalhub"]),
+                OIDCIdTokenClientConfig(client_id="other-cli", audiences=["s:other"]),
+            ],
         )
     )
     signing_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -477,13 +479,33 @@ async def test_direct_id_mode_accepts_id_tokens_from_clients_in_additional_audie
 
     helix = id_token(aud=["helix-cli", "s:helix"], azp="helix-cli")
     evalhub = id_token(aud=["evalhub-cli", "s:evalhub"], azp="evalhub-cli")
+    accepted = {
+        "public client": helix,
+        "listed client with its own audience": evalhub,
+        "listed client with the deployment audience": id_token(
+            aud=["evalhub-cli", "s:evalhub", "s:helix"], azp="evalhub-cli"
+        ),
+        "listed client in aud without azp": id_token(aud=["evalhub-cli", "s:evalhub"]),
+        "public client from an additional issuer": id_token(iss=additional_issuer, aud="helix-cli"),
+        "listed client from an additional issuer": id_token(
+            iss=additional_issuer, aud=["evalhub-cli", "s:evalhub"], azp="evalhub-cli"
+        ),
+        "client_id claim": id_token(aud=["evalhub-cli", "s:evalhub"], client_id="evalhub-cli"),
+        "appid claim": id_token(aud=["evalhub-cli", "s:evalhub"], appid="evalhub-cli"),
+    }
     refused = {
         "unlisted issuer": id_token(iss="https://sso.example.com/unlisted", aud="helix-cli"),
-        "unlisted client": id_token(aud=["other-cli", "s:other"], azp="other-cli"),
-        "unlisted extra audience": id_token(aud=["evalhub-cli", "s:evalhub", "s:other"], azp="evalhub-cli"),
-        "azp names another client": id_token(aud=["evalhub-cli", "s:evalhub"], azp="other-cli"),
+        "unlisted client": id_token(aud=["unlisted-cli", "s:unlisted"], azp="unlisted-cli"),
+        "unlisted extra audience": id_token(aud=["evalhub-cli", "s:evalhub", "s:unlisted"], azp="evalhub-cli"),
+        "another listed client's audience": id_token(aud=["evalhub-cli", "s:other"], azp="evalhub-cli"),
+        "a listed client's audience on the public client": id_token(aud=["helix-cli", "s:evalhub"], azp="helix-cli"),
+        "another client id as an audience": id_token(aud=["evalhub-cli", "other-cli"], azp="evalhub-cli"),
+        "additional_audiences value": id_token(aud=["evalhub-cli", "s:extra"], azp="evalhub-cli"),
+        "aud names two clients without azp": id_token(aud=["evalhub-cli", "helix-cli"]),
+        "azp names another client": id_token(aud=["evalhub-cli", "s:evalhub"], azp="unlisted-cli"),
         "azp names a client not in aud": id_token(aud=["evalhub-cli"], azp="helix-cli"),
         "carries a grant": id_token(aud=["evalhub-cli", "s:evalhub"], azp="evalhub-cli", scope="openid"),
+        "carries a scp grant": id_token(aud=["evalhub-cli", "s:evalhub"], azp="evalhub-cli", scp="openid"),
         "client claims disagree": id_token(
             aud=["evalhub-cli", "s:evalhub"], client_id="evalhub-cli", appid="s:evalhub"
         ),
@@ -492,16 +514,9 @@ async def test_direct_id_mode_accepts_id_tokens_from_clients_in_additional_audie
     with respx.mock:
         respx.get("https://sso.example.com/jwks").respond(200, json={"keys": [jwk]})
         validator = JWTValidator(config)
-        for token in (
-            helix,
-            evalhub,
-            id_token(iss=additional_issuer, aud="helix-cli"),
-            id_token(iss=additional_issuer, aud=["evalhub-cli", "s:evalhub"], azp="evalhub-cli"),
-            id_token(aud=["evalhub-cli", "s:evalhub"], client_id="evalhub-cli"),
-            id_token(aud=["evalhub-cli", "s:evalhub"], appid="evalhub-cli"),
-        ):
+        for reason, token in accepted.items():
             resolved = await resolve_bearer_token(config, token, jwt_validator=validator)
-            assert resolved is not None
+            assert resolved is not None, reason
             assert resolved.claims.subject == "alice"
         for reason, token in refused.items():
             assert await resolve_bearer_token(config, token, jwt_validator=validator) is None, reason
@@ -514,9 +529,49 @@ async def test_direct_id_mode_accepts_id_tokens_from_clients_in_additional_audie
             await validator.validate_login_id_token(additional_login, client_id="helix-cli", nonce=login_nonce) is None
         )
 
-        config.oidc.additional_audiences = []
+        config.oidc.id_token_clients = []
         assert await resolve_bearer_token(config, evalhub, jwt_validator=validator) is None
         assert await resolve_bearer_token(config, helix, jwt_validator=validator) is not None
+
+
+@pytest.mark.asyncio
+async def test_direct_id_mode_refuses_clients_listed_only_in_additional_audiences(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # additional_audiences briefly selected ID-token clients on main; it no longer does.
+    config = AuthConfig(
+        oidc=OIDCConfig(
+            enabled=True,
+            issuer="https://sso.example.com",
+            audience="s:helix",
+            additional_audiences=["evalhub-cli", "s:evalhub"],
+            jwks_uri="https://sso.example.com/jwks",
+            public_client=OIDCPublicClientConfig(client_id="helix-cli", bearer_token_source="id_token"),
+        )
+    )
+    signing_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk = dict(jwt.algorithms.RSAAlgorithm.to_jwk(signing_key.public_key(), as_dict=True), kid="signing-key")
+    now = int(time.time())
+    token = jwt.encode(
+        {
+            "iss": "https://sso.example.com",
+            "sub": "alice",
+            "iat": now,
+            "exp": now + 60,
+            "aud": ["evalhub-cli", "s:evalhub"],
+            "azp": "evalhub-cli",
+        },
+        signing_key,
+        algorithm="RS256",
+        headers={"kid": "signing-key"},
+    )
+
+    with respx.mock, caplog.at_level("WARNING", logger="nhx.common.auth.jwt"):
+        respx.get("https://sso.example.com/jwks").respond(200, json={"keys": [jwk]})
+        assert await resolve_bearer_token(config, token, jwt_validator=JWTValidator(config)) is None
+
+    assert "auth.oidc.id_token_clients" in caplog.text
+    assert "evalhub-cli" in caplog.text
 
 
 @pytest.mark.parametrize(

@@ -101,6 +101,34 @@ class OIDCPublicClientConfig(BaseSettings):
         return self
 
 
+class OIDCIdTokenClientConfig(BaseSettings):
+    """Another client of the identity provider whose ID tokens Helix accepts in id_token mode."""
+
+    client_id: str = Field(
+        description="Client ID the provider puts in the ID token's azp claim (or aud when azp is absent).",
+    )
+    audiences: list[str] = Field(
+        default_factory=list,
+        description="Extra aud values this client's ID tokens carry besides its own client ID and auth.oidc.audience, "
+        "such as the provider-side service the client signs users in for. They are accepted only on ID tokens "
+        "issued to this client.",
+    )
+
+    @field_validator("client_id")
+    @classmethod
+    def require_client_id(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("auth.oidc.id_token_clients client_id must be a non-empty string")
+        return value
+
+    @field_validator("audiences")
+    @classmethod
+    def require_non_empty_audiences(cls, values: list[str]) -> list[str]:
+        if any(not value.strip() for value in values):
+            raise ValueError("auth.oidc.id_token_clients audiences must be non-empty strings")
+        return values
+
+
 class OIDCConfidentialClientConfig(BaseSettings):
     """Confidential OIDC client whose secret is held by the auth service."""
 
@@ -369,6 +397,20 @@ class OIDCConfig(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def validate_id_token_clients(self) -> Self:
+        if not self.id_token_clients:
+            return self
+        if self.public_client is None or self.public_client.bearer_token_source != "id_token":
+            raise ValueError("auth.oidc.id_token_clients requires auth.oidc.public_client.bearer_token_source=id_token")
+        client_ids = [self.public_client.client_id, *(client.client_id for client in self.id_token_clients)]
+        if len(set(client_ids)) != len(client_ids):
+            raise ValueError(
+                "auth.oidc.id_token_clients client_id values must be distinct from each other "
+                "and from auth.oidc.public_client.client_id"
+            )
+        return self
+
+    @model_validator(mode="after")
     def validate_token_exchange(self) -> Self:
         client_id = self.token_exchange_client_id
         if client_id is None:
@@ -432,8 +474,16 @@ class OIDCConfig(BaseSettings):
         default_factory=list,
         description="Extra audiences accepted alongside audience, for identity providers that set 'aud' to "
         "the issuing client's ID so tokens from several clients carry different values. A token is accepted "
-        "when its 'aud' claim includes audience or any of these. For direct ID-token authentication "
-        "(public_client.server_side_sessions=false), Helix also accepts ID tokens for the clients listed here.",
+        "when its 'aud' claim includes audience or any of these. These values do not select which clients' ID "
+        "tokens Helix accepts; use id_token_clients for that.",
+    )
+
+    id_token_clients: list[OIDCIdTokenClientConfig] = Field(
+        default_factory=list,
+        description="Other clients of the identity provider whose ID tokens Helix accepts as a sign-in when "
+        "public_client.bearer_token_source is id_token, such as a service that signs users in itself and calls "
+        "Helix for them. Each ID token's aud values must be its own client ID, audience, or that client's own "
+        "audiences.",
     )
 
     email_claim: str = Field(

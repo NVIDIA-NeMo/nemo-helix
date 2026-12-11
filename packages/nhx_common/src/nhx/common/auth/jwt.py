@@ -7,6 +7,7 @@ import logging
 import os
 import secrets
 import time
+from collections.abc import Collection
 
 import httpx
 import jwt
@@ -207,14 +208,19 @@ class JWTValidator:
         return self._claims_extractor.extract(claims)
 
     async def validate_direct_id_token(self, token: str, *, client_id: str) -> token_claims.TokenClaims | None:
-        """Validate a signed ID token for the direct public client or a client listed in additional_audiences."""
+        """Validate a signed ID token for the direct public client or one of auth.oidc.id_token_clients.
+
+        Every aud value must be the issuing client, auth.oidc.audience, or that client's own configured audiences.
+        """
         oidc = self.config.oidc
-        login_client = self._direct_id_token_client(token, client_id)
+        client_audiences = {
+            client_id: frozenset[str](),
+            **{client.client_id: frozenset(client.audiences) for client in oidc.id_token_clients},
+        }
+        login_client = self._direct_id_token_client(token, client_audiences.keys())
         if login_client is None:
             return None
-        accepted = frozenset(
-            audience for audience in (client_id, oidc.audience, *oidc.additional_audiences) if audience
-        )
+        accepted = frozenset(audience for audience in (oidc.audience, *client_audiences[login_client]) if audience)
         claims = await self._verified_client_id_token(
             token,
             client_id=login_client,
@@ -226,9 +232,8 @@ class JWTValidator:
             return None
         return self._claims_extractor.extract(claims)
 
-    def _direct_id_token_client(self, token: str, public_client_id: str) -> str | None:
-        """Return the accepted client an ID token was issued to: its azp, or the client its aud names."""
-        clients = [public_client_id, *self.config.oidc.additional_audiences]
+    def _direct_id_token_client(self, token: str, clients: Collection[str]) -> str | None:
+        """Return the accepted client an ID token was issued to: its azp, or the one client its aud names."""
         try:
             unverified = decode(token, options={"verify_signature": False})
         except jwt.PyJWTError:
@@ -236,10 +241,27 @@ class JWTValidator:
         for name in ("azp", "client_id", "appid"):
             if name in unverified:
                 party = unverified[name]
-                return party if isinstance(party, str) and party in clients else None
+                if isinstance(party, str) and party in clients:
+                    return party
+                self._warn_unlisted_id_token_client(party)
+                return None
         audience = unverified.get("aud")
         audiences = audience if isinstance(audience, list) else [audience]
-        return next((client for client in clients if client in audiences), None)
+        named = [client for client in clients if client in audiences]
+        return named[0] if len(named) == 1 else None
+
+    def _warn_unlisted_id_token_client(self, party: object) -> None:
+        """Point at id_token_clients when a refused client is listed in additional_audiences.
+
+        additional_audiences selected ID-token clients on main between #4678 and the id_token_clients change; it was
+        never released. Delete this hint once no deployment config still relies on that.
+        """
+        if isinstance(party, str) and party in self.config.oidc.additional_audiences:
+            logger.warning(
+                "Refused an ID token issued to client %r: additional_audiences no longer selects ID-token clients. "
+                "List the client under auth.oidc.id_token_clients with the audiences its ID tokens carry.",
+                party,
+            )
 
     async def _verified_client_id_token(
         self,

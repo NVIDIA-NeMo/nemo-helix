@@ -117,8 +117,10 @@ auth:
     userinfo_endpoint:
     # Expected token audience. Required when OIDC is enabled; tokens must include this value in their 'aud' claim.
     audience:
-    # Extra audiences accepted alongside audience, for identity providers that set 'aud' to the issuing client's ID so tokens from several clients carry different values. A token is accepted when its 'aud' claim includes audience or any of these. For direct ID-token authentication (public_client.server_side_sessions=false), Helix also accepts ID tokens for the clients listed here.
+    # Extra audiences accepted alongside audience, for identity providers that set 'aud' to the issuing client's ID so tokens from several clients carry different values. A token is accepted when its 'aud' claim includes audience or any of these. These values do not select which clients' ID tokens Helix accepts; use id_token_clients for that.
     additional_audiences: []
+    # Other clients of the identity provider whose ID tokens Helix accepts as a sign-in when public_client.bearer_token_source is id_token, such as a service that signs users in itself and calls Helix for them. Each ID token's aud values must be its own client ID, audience, or that client's own audiences.
+    id_token_clients: []
     # JWT claim containing the principal email (maps to X-NHX-Principal-Email). Set explicitly for your IdP. | default: 'email'
     email_claim: email
     # Trust the email claim (principal email and role-binding alias) only when the token also carries `email_verified: true`. Otherwise the email is dropped; a token whose `subject_claim` is the email is rejected. Set to false only if the IdP guarantees verified, immutable emails but does not emit `email_verified`. | default: True
