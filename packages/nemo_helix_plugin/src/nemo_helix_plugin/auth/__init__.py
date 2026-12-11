@@ -113,9 +113,10 @@ class RuntimeAuthClient(Protocol):
 
     @property
     def workload_job_id(self) -> str | None:
-        """The immutable ID of the Job a verified delegated workload access token was exchanged for.
+        """The immutable ID of the Job a verified delegated workload access token was exchanged or minted for.
 
-        ``None`` for any other credential, and for a token that doesn't name its Job, such as a subprocess Job's.
+        ``None`` for any other credential, and for a token that doesn't name its Job, such as one the subprocess
+        backend minted for a step without a Job ID.
         """
         ...
 

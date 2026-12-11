@@ -273,15 +273,24 @@ def issue_subprocess_job_access_token(
     *,
     task_id: str,
     submitter: Principal,
+    job_id: str | None = None,
+    attempt_id: str | None = None,
     service_attributes: ServiceAttributes | None = None,
 ) -> str:
     """Issue a delegated token with a shared workload actor and a signed task ID.
+
+    *job_id* and *attempt_id* name the Job and attempt the task runs for, as Auth names them for a
+    Kubernetes or Docker Job, so a route can refuse another Job's token or an earlier attempt's. The
+    token carries both or neither.
 
     *service_attributes* is the Job's grant; the token carries it without the reserved namespaces.
     """
     subject_claims = _principal_claims(submitter.effective_principal)
     subject_claims["act"] = {"sub": "nhx:jobs:runtime"}
     subject_claims["nhx_workload_task_id"] = task_id
+    if job_id and attempt_id:
+        subject_claims["nhx_workload_job_id"] = job_id
+        subject_claims["nhx_workload_attempt_id"] = attempt_id
     if service_attributes and (claim := service_attributes_claim(service_attributes)):
         subject_claims[SERVICE_ATTRIBUTES_CLAIM] = claim
     return _encode_access_token(
