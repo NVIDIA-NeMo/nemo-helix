@@ -22,7 +22,7 @@ export const RESOURCE_SEARCH_LIMIT = 20;
 const DEBOUNCE_MS = 150;
 
 export interface ResourceResult {
-  /** Stable across searches. */
+  /** Stable across searches, so Recent can dedupe a resource found twice. */
   id: string;
   name: string;
   path: string;

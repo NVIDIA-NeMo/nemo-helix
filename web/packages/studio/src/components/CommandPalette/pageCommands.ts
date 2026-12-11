@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useRegisterCommands } from '@studio/components/CommandPalette/hooks';
-import type { StudioCommand } from '@studio/components/CommandPalette/types';
+import { PAGE_COMMAND_PREFIX, type StudioCommand } from '@studio/components/CommandPalette/types';
 import { useMemo, useRef } from 'react';
 
 /** A page action for the palette. Handlers may change every render; only the flags re-register. */
@@ -41,7 +41,7 @@ export const usePageCommands = (actions: readonly PageAction[]) => {
       latest.current
         .filter((action) => action.enabled !== false)
         .map((action) => ({
-          id: `page.${action.id}`,
+          id: `${PAGE_COMMAND_PREFIX}${action.id}`,
           title: action.title,
           section: 'Current page',
           keywords: action.keywords,

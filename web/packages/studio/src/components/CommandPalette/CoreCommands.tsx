@@ -13,7 +13,10 @@ import {
   SHOW_SHORTCUTS_COMMAND_ID,
   SHOW_SHORTCUTS_SHORTCUT,
 } from '@studio/components/CommandPalette/shortcuts';
-import type { StudioCommand } from '@studio/components/CommandPalette/types';
+import {
+  WORKSPACE_COMMAND_PREFIX,
+  type StudioCommand,
+} from '@studio/components/CommandPalette/types';
 import type { NavInputItem, NavItem } from '@studio/components/Layouts/NavigationDrawer/types';
 import { isGroup } from '@studio/components/Layouts/NavigationDrawer/utils';
 import { useRecentWorkspaces } from '@studio/components/WorkspaceDropdown/useRecentWorkspaces';
@@ -21,6 +24,7 @@ import { useSwitchWorkspace } from '@studio/components/WorkspaceDropdown/useSwit
 import { DEFAULT_LARGE_PAGE_SIZE } from '@studio/constants/constants';
 import { LINK_DOCS_STUDIO } from '@studio/constants/links';
 import { useWorkspaceFromPathIfExists } from '@studio/hooks/useWorkspaceFromPath';
+import { getWorkspaceDetailsDefaultRoute } from '@studio/routes/utils';
 import { useWorkspaceNavItems } from '@studio/routes/WorkspaceLayout/useWorkspaceNavItems';
 import { useMemo, type FC } from 'react';
 import { useNavigate } from 'react-router';
@@ -61,6 +65,7 @@ const WorkspaceNavCommands: FC<{ workspace: string }> = ({ workspace }) => {
         keywords: target.group ? [target.group] : undefined,
         icon: target.icon,
         shortcut: GO_TO_SHORTCUTS[target.id],
+        path: target.href,
         perform: () => navigate(target.href),
       })),
     [navItems, navigate]
@@ -84,10 +89,11 @@ const WorkspaceSwitchCommands: FC<{ workspace: string | undefined }> = ({ worksp
     return recentWorkspaces
       .filter((name) => name !== workspace && available.has(name))
       .map((name) => ({
-        id: `workspace.${name}`,
+        id: `${WORKSPACE_COMMAND_PREFIX}${name}`,
         title: `Switch to ${name}`,
         section: 'Workspaces',
         keywords: ['workspace', 'change'],
+        path: getWorkspaceDetailsDefaultRoute(name),
         perform: () => switchWorkspace(name),
       }));
   }, [recentWorkspaces, data, workspace, switchWorkspace]);
