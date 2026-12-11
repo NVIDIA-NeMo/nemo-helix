@@ -16,7 +16,7 @@ import {
   CUSTOMIZABLE_FILTER_ID,
   FINE_TUNABLE_KEY,
   makeFilterColumns,
-} from '@studio/components/dataViews/BaseModelsDataView/filterColumns';
+} from '@studio/components/dataViews/ModelCatalogDataView/filterColumns';
 import { VirtualizedCardGrid } from '@studio/components/VirtualizedCardGrid';
 import { CUSTOMIZER_ENABLED } from '@studio/constants/environment';
 import { tooltipClassName } from '@studio/styles/common';
@@ -39,7 +39,7 @@ const getRequestStatus = (isLoading: boolean, isError: boolean) => {
   return 'success';
 };
 
-export interface BaseModelsDataViewProps {
+export interface ModelCatalogDataViewProps {
   workspace: string;
   dataViewState: StudioDataViewState;
   baseModels: UseBaseModelsResult;
@@ -47,7 +47,7 @@ export interface BaseModelsDataViewProps {
   onModelClick: (model: ModelEntity) => void;
 }
 
-export const BaseModelsDataView: FC<BaseModelsDataViewProps> = ({
+export const ModelCatalogDataView: FC<ModelCatalogDataViewProps> = ({
   workspace,
   dataViewState,
   baseModels,

@@ -16,8 +16,8 @@ import { dateTimeFilter } from '@nemo/common/src/components/DataView/dateTimeFil
 import type * as DataView from '@nemo/common/src/components/DataView/internal';
 import type { FilterValue } from '@nemo/common/src/components/DataView/internal';
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
-import { MetadataFilterField } from '@studio/components/dataViews/BaseModelsDataView/MetadataFilterField';
-import { ModelProviderFilterField } from '@studio/components/dataViews/BaseModelsDataView/ModelProviderFilterField';
+import { MetadataFilterField } from '@studio/components/dataViews/ModelCatalogDataView/MetadataFilterField';
+import { ModelProviderFilterField } from '@studio/components/dataViews/ModelCatalogDataView/ModelProviderFilterField';
 import { CUSTOMIZER_ENABLED } from '@studio/constants/environment';
 import type { ComponentProps } from 'react';
 

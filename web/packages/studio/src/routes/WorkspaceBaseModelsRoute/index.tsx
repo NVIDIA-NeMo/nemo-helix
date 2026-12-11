@@ -17,12 +17,12 @@ import { getSortParam } from '@nemo/common/src/utils/query';
 import { useModelsGetModel } from '@nemo/sdk/generated/platform/models';
 import type { ModelEntity, ModelEntitySortField } from '@nemo/sdk/generated/platform/schema';
 import { Flex, PageHeader, Stack } from '@nvidia/foundations-react-core';
-import { BaseModelsDataView } from '@studio/components/dataViews/BaseModelsDataView';
+import { CustomizeModelButton } from '@studio/components/dataViews/CustomModelsDataView/CustomizeModelButton';
+import { ModelCatalogDataView } from '@studio/components/dataViews/ModelCatalogDataView';
 import {
   isSupportedFilter,
   toModelEntityFilter,
-} from '@studio/components/dataViews/BaseModelsDataView/filterColumns';
-import { CustomizeModelButton } from '@studio/components/dataViews/CustomModelsDataView/CustomizeModelButton';
+} from '@studio/components/dataViews/ModelCatalogDataView/filterColumns';
 import {
   ModelPanel,
   type ModelPanelTab,
@@ -179,7 +179,7 @@ export const WorkspaceBaseModelsRoute: FC = () => {
       />
       <Stack className="h-full min-h-0" gap="density-2xl" padding="density-2xl">
         <PageHeader className="p-0 shrink-0" slotHeading="Model Catalog" />
-        <BaseModelsDataView
+        <ModelCatalogDataView
           workspace={workspace}
           dataViewState={dataViewState}
           baseModels={baseModels}
