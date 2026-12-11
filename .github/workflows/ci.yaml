@@ -1769,13 +1769,21 @@ jobs:
           corepack enable pnpm
           corepack prepare "$(jq -r .packageManager package.json)" --activate
           filters=(--recursive)
+          # These set the dependency, Node and pnpm versions every package tests against. pnpm
+          # attributes the first three to the workspace root, which no package depends on, and
+          # never sees .nvmrc (outside web/), so `...[ref]` would select nothing for them.
+          shared_inputs=(package.json pnpm-lock.yaml pnpm-workspace.yaml ../.nvmrc)
           if [ "${EVENT_NAME}" = "pull_request" ]; then
             git fetch origin "${BASE_REF}" --depth=1
-            filters=(--filter="...[origin/${BASE_REF}]")
-            # Studio imports these from outside web/, and only its tests resolve the imports:
-            # the `*?raw` module type lets typecheck pass even when a file is gone.
-            if [ "${SKILL_REFERENCES_CHANGED}" = "true" ]; then
-              filters+=(--filter=nemo-studio-ui)
+            if ! git diff --quiet "origin/${BASE_REF}" -- "${shared_inputs[@]}"; then
+              echo "Shared web inputs changed; testing every package."
+            else
+              filters=(--filter="...[origin/${BASE_REF}]")
+              # Studio imports these from outside web/, and only its tests resolve the imports:
+              # the `*?raw` module type lets typecheck pass even when a file is gone.
+              if [ "${SKILL_REFERENCES_CHANGED}" = "true" ]; then
+                filters+=(--filter=nemo-studio-ui)
+              fi
             fi
           fi
           if [ "${SHARD}" = "other packages" ]; then
