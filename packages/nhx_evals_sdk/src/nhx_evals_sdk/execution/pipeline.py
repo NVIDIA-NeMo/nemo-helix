@@ -6,12 +6,24 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Coroutine, Iterable
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Protocol
 
 from nhx_evals_sdk.metrics.protocol import MetricResult
 from nhx_evals_sdk.values.results import RowScore
+
+
+async def run_pipeline_workers(workers: Iterable[Coroutine[Any, Any, None]]) -> None:
+    """Stop the pipeline if any worker fails or is cancelled independently."""
+    async with asyncio.TaskGroup() as group:
+        pending = {group.create_task(worker) for worker in workers}
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            # TaskGroup propagates worker exceptions, but treats a cancelled worker as finished.
+            if any(task.cancelled() for task in done):
+                raise asyncio.CancelledError
 
 
 @dataclass

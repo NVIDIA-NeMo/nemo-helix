@@ -6,6 +6,7 @@ import asyncio
 import httpx
 import pytest
 from nhx_evals_sdk.resilience.config import ResilienceConfig
+from nhx_evals_sdk.resilience.policy import retry_wait_seconds, use_retry_backoff
 from nhx_evals_sdk.resilience.scheduler import (
     ResilienceCancelledError,
     ResilienceDeadlineExceededError,
@@ -14,6 +15,17 @@ from nhx_evals_sdk.resilience.scheduler import (
     ResilienceScheduler,
 )
 from nhx_evals_sdk.resilience.target_runtime import measure_target_runtime, timed_target_call, untimed
+from nhx_evals_sdk.resilience.types import RetryContext
+
+
+def test_retry_backoff_overrides_are_scoped(monkeypatch):
+    monkeypatch.setattr("nhx_evals_sdk.resilience.policy.uniform", lambda low, high: high)
+    config = ResilienceConfig()
+    retry = RetryContext(attempt_number=2, retry_after_seconds=None, pressure=0, cooldown_remaining_seconds=0)
+
+    with use_retry_backoff(initial_ms=100, cap_ms=150):
+        assert retry_wait_seconds(retry, config) == 0.15
+    assert retry_wait_seconds(retry, config) == 0.5
 
 
 @pytest.mark.asyncio

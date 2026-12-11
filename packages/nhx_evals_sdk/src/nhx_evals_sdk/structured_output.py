@@ -4,13 +4,15 @@
 import copy
 import json
 import logging
+import re
 from enum import Enum
 
+import httpx
 from jsonschema.exceptions import SchemaError
 from jsonschema.validators import validator_for
 from pydantic import BaseModel, Field, field_validator
 
-from nhx_evals_sdk.inference import InferenceFn, PreprocessRequest, deep_merge
+from nhx_evals_sdk.inference import InferenceFn, PreprocessRequest, deep_merge, infer_with_token_fallback
 from nhx_evals_sdk.logging_utils import escape_log_value
 from nhx_evals_sdk.session import session_cache, session_lock
 from nhx_evals_sdk.values import Model
@@ -156,35 +158,64 @@ def default_structured_output_mode(format: str | None = None) -> StructuredOutpu
     return StructuredOutputMode.OPENAI_RESPONSE_FORMAT
 
 
-def _looks_like_unsupported_guided_json_error(message: str) -> bool:
-    lowered = message.lower()
-    signatures = (
-        "guided_json is unsupported",
-        "unexpected keyword argument 'guided_json'",
-        "unexpected keyword argument 'nvext'",
-        "extra_forbidden",
-        "extra inputs are not permitted",
-    )
-    if any(sig in lowered for sig in signatures):
-        return "guided_json" in lowered or "nvext" in lowered or "extra_body" in lowered
+_FORMAT_ERROR_CODES = {
+    "unsupported_parameter",
+    "unsupported_value",
+    "unknown_parameter",
+    "invalid_value",
+    "invalid_type",
+    "invalid_parameter",
+    "invalid_request_error",
+}
+_FORMAT_FIELD = r"\b(?:response_format|json_schema|guided_json|nvext|extra_body)(?:\.\w+)*\b"
+_FORMAT_REJECTION = re.compile(
+    rf"(?:unsupported(?: (?:parameter|field|value))?|invalid value|(?:unknown|unrecognized) (?:field|parameter)"
+    rf"|unexpected keyword argument|does not support|extra_forbidden|extra inputs are not permitted)"
+    rf"(?: for)?[:\s]+{_FORMAT_FIELD}|{_FORMAT_FIELD}\s+(?:is |are )?(?:unsupported|not supported|not permitted)",
+    re.IGNORECASE,
+)
+
+
+def _rejects_format_field(detail: object) -> bool:
+    if isinstance(detail, list):
+        # FastAPI identifies validation errors by field path. Request echoes can contain unrelated fields.
+        return bool(detail) and all(
+            isinstance(item, dict)
+            and isinstance(item.get("loc"), (list, tuple))
+            and any(re.fullmatch(_FORMAT_FIELD, str(part)) for part in item["loc"])
+            for item in detail
+        )
+    if isinstance(detail, dict):
+        # OpenAI-compatible endpoints can identify the rejected parameter and error code directly.
+        code = detail.get("code")
+        if isinstance(code, str) and code and code not in _FORMAT_ERROR_CODES:
+            return False
+        if param := detail.get("param"):
+            return bool(re.fullmatch(_FORMAT_FIELD, str(param)))
+        detail = detail.get("message")
+    return isinstance(detail, str) and bool(_FORMAT_REJECTION.search(detail.translate(str.maketrans("", "", "'\"`"))))
+
+
+def _is_format_rejection(error: Exception) -> bool:
+    seen: set[int] = set()
+    while id(error) not in seen:
+        seen.add(id(error))
+        response = getattr(error, "response", None)
+        if isinstance(response, httpx.Response):
+            if response.status_code not in (400, 422):
+                return False
+            try:
+                body = response.json()
+            except ValueError:
+                body = response.text
+            detail = body.get("error", body.get("detail", body)) if isinstance(body, dict) else body
+            return _rejects_format_field(detail or str(error))
+        if getattr(error, "status_code", None) not in (None, 400, 422):
+            return False
+        if not isinstance(error.__cause__, Exception):
+            return _rejects_format_field(str(error))
+        error = error.__cause__
     return False
-
-
-def _probe_was_truncated(response: dict) -> bool:
-    """Return whether the probe ran out of output budget before producing content."""
-    choices = response.get("choices")
-    if not isinstance(choices, list) or not choices:
-        return False
-    return choices[0].get("finish_reason") == "length"
-
-
-def _extract_chat_content(response: dict) -> str | None:
-    choices = response.get("choices")
-    if not isinstance(choices, list) or not choices:
-        return None
-    msg = choices[0].get("message", {})
-    content = msg.get("content")
-    return content if isinstance(content, str) else None
 
 
 def _is_probe_valid_json(content: str, probe_schema: dict) -> bool:
@@ -211,6 +242,7 @@ async def detect_structured_output_mode(
     api_key: str | None,
     probe_schema: dict | None = None,
     use_cache: bool = True,
+    max_retries: int = 1,
 ) -> StructuredOutputMode:
     """Detect the structured output mode an endpoint actually honours.
 
@@ -227,7 +259,7 @@ async def detect_structured_output_mode(
     cache = session_cache() if use_cache else None
     if cache is None:
         return await _probe_structured_output_mode(
-            model=model, inference_fn=inference_fn, api_key=api_key, probe_schema=probe_schema
+            model=model, inference_fn=inference_fn, api_key=api_key, probe_schema=probe_schema, max_retries=max_retries
         )
 
     # Keyed on the endpoint, not the credential: a session is assumed to be single-principal.
@@ -241,7 +273,7 @@ async def detect_structured_output_mode(
         if cached is not None:
             return cached
         mode = await _probe_structured_output_mode(
-            model=model, inference_fn=inference_fn, api_key=api_key, probe_schema=probe_schema
+            model=model, inference_fn=inference_fn, api_key=api_key, probe_schema=probe_schema, max_retries=max_retries
         )
         cache[cache_key] = mode
         return mode
@@ -253,6 +285,7 @@ async def _probe_structured_output_mode(
     inference_fn: InferenceFn,
     api_key: str | None,
     probe_schema: dict | None,
+    max_retries: int,
 ) -> StructuredOutputMode:
     """Probe an endpoint for the structured output encoding it honours, without consulting cache."""
     probe_schema = _default_probe_schema() if probe_schema is None else probe_schema
@@ -278,25 +311,32 @@ async def _probe_structured_output_mode(
         StructuredOutputMode.ROOT_GUIDED_JSON,
         StructuredOutputMode.NVEXT_GUIDED_JSON,
     ]
+
+    async def send_probe() -> dict:
+        return await inference_fn(model, {**base_request, **probe.inference_param}, max_retries, api_key=api_key)
+
     for mode in candidates:
         probe.set_mode(mode)
         try:
-            response = await inference_fn(model, {**base_request, **probe.inference_param}, 1, api_key=api_key)
-            content = _extract_chat_content(response)
-            if content and _is_probe_valid_json(content, probe_schema):
-                return mode
-            if _probe_was_truncated(response):
-                _logger.warning(
-                    "Structured output probe for %s hit the %d-token budget, so support for %s "
-                    "could not be determined; enforcement may be dropped for this run.",
-                    escape_log_value(model.name),
-                    _PROBE_MAX_TOKENS,
-                    mode.value,
-                )
-        except Exception as e:
-            if _looks_like_unsupported_guided_json_error(str(e)):
+            response = await infer_with_token_fallback(send_probe, base_request)
+        except Exception as error:
+            if _is_format_rejection(error):
                 continue
-            # Probe failures should not abort evaluation startup. If no mode works,
-            # caller will fall back to prompt-level strict JSON instruction.
+            raise
+        choices = response.get("choices") if isinstance(response, dict) else None
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
             continue
+        choice = choices[0]
+        message = choice.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, str) and _is_probe_valid_json(content, probe_schema):
+            return mode
+        if choice.get("finish_reason") == "length":
+            _logger.warning(
+                "Structured output probe for %s hit the %d-token budget, so support for %s "
+                "could not be determined; enforcement may be dropped for this run.",
+                escape_log_value(model.name),
+                _PROBE_MAX_TOKENS,
+                mode.value,
+            )
     return StructuredOutputMode.UNSUPPORTED

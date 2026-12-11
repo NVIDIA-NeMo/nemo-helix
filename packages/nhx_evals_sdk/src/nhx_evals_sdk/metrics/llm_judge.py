@@ -6,6 +6,8 @@
 import asyncio
 import json
 import logging
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from copy import copy, deepcopy
 from typing import Any, Literal, Protocol, Self
 
@@ -25,6 +27,7 @@ from nhx_evals_sdk.metrics.template_rendering import (
     build_template_context,
     sample_template_payload,
 )
+from nhx_evals_sdk.resilience.policy import use_retry_backoff
 from nhx_evals_sdk.resolver_protocols import ModelResolver, SecretResolver
 from nhx_evals_sdk.structured_output import (
     InferenceStructuredOutput,
@@ -71,6 +74,18 @@ __all__ = [
 _logger = logging.getLogger(__name__)
 
 
+@asynccontextmanager
+async def _judge_deadline(phase: str, seconds: float) -> AsyncGenerator[None, None]:
+    deadline = asyncio.timeout(seconds)
+    try:
+        async with deadline:
+            yield
+    except TimeoutError as error:
+        if deadline.expired():
+            raise TimeoutError(f"LLM judge {phase} exceeded its {seconds:g}s deadline") from error
+        raise
+
+
 class _LLMJudgeHookParams(InferenceHookParams, Protocol):
     model: Model | ModelRef
     scores: list[Score]
@@ -105,6 +120,13 @@ class LLMJudgeMetric(HooksBase, LLMJudge):
             f"Model reference '{self.model.root}' has not been resolved. "
             "Register it with LocalBackend.model_resolver.register_model() before local execution."
         )
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        """Restore field defaults omitted by older pickled judges."""
+        super().__setstate__(state)
+        for name, field in type(self).model_fields.items():
+            if name not in self.__dict__ and not field.is_required():
+                self.__dict__[name] = field.get_default(call_default_factory=True, validated_data=self.__dict__)
 
     def __deepcopy__(self, memo: dict[int, Any] | None = None) -> Self:
         """
@@ -238,13 +260,19 @@ class LLMJudgeMetric(HooksBase, LLMJudge):
         if structured_hook is None:
             return
 
-        mode = await detect_structured_output_mode(
-            model=model,
-            inference_fn=self.inference_fn,
-            api_key=self._api_key,
-        )
-        structured_hook.set_mode(mode)
-        _logger.info("Structured output mode selected for %s: %s", model.name, mode.value)
+        was_resolved = structured_hook.resolved
+        async with _judge_deadline("probe", self.probe_timeout_seconds), self._require_preflight_lock():
+            if not was_resolved and structured_hook.resolved:
+                return  # A concurrent caller completed this probe.
+            with use_retry_backoff(self.backoff_initial_ms, self.backoff_cap_ms):
+                mode = await detect_structured_output_mode(
+                    model=model,
+                    inference_fn=self.inference_fn,
+                    api_key=self._api_key,
+                    max_retries=self.probe_max_retries,
+                )
+            structured_hook.set_mode(mode)
+            _logger.info("Structured output mode selected for %s: %s", model.name, mode.value)
 
     def _require_preflight_lock(self) -> asyncio.Lock:
         """Return this metric's preflight lock, created lazily to keep the metric deep-copyable."""
@@ -348,46 +376,41 @@ class LLMJudgeMetric(HooksBase, LLMJudge):
         if "max_tokens" not in request:
             request["max_tokens"] = 1024
         if self._use_max_completion_tokens:
-            request["max_completion_tokens"] = request["max_tokens"]
-            del request["max_tokens"]
+            request["max_completion_tokens"] = request.pop("max_tokens")
 
         return self._apply_preprocess_hooks(request)
 
-    def _retry_with_max_completion_tokens(self, request: dict) -> dict:
+    def _enable_max_completion_tokens(self) -> None:
         if not self._use_max_completion_tokens:
             _logger.warning(
                 "Model does not support 'max_tokens' parameter. Switching to 'max_completion_tokens' for all future requests."
             )
             self._use_max_completion_tokens = True
-        request["max_completion_tokens"] = request["max_tokens"]
-        del request["max_tokens"]
-        return request
+
+    async def _request_score(self, request: dict) -> dict:
+        return await inference.infer_with_token_fallback(
+            lambda: self.inference_fn(self._require_model(), request, self.scoring_max_retries, client=self.client),
+            request,
+            self._enable_max_completion_tokens,
+        )
 
     async def compute_scores(self, input: MetricInput) -> MetricResult:
         """Compute structured score output for one item/sample pair."""
-        # Public API: a caller may score without an executor having run preflight. Locked because
-        # concurrent direct callers would otherwise each probe the same endpoint.
         if self._has_unresolved_structured_output_hook():
-            async with self._require_preflight_lock():
-                if self._has_unresolved_structured_output_hook():
-                    await self.preflight()
+            await self.preflight()
 
         item = input.row.data
         sample = input.candidate
         request = self._render_request(item, sample)
 
         try:
-            response = await self.inference_fn(self._require_model(), request, 3, client=self.client)
-        except inference.ClientInferenceError as error:
-            if "max_tokens" in request and "'max_tokens' is not supported with this model" in error.args[0]:
-                request = self._retry_with_max_completion_tokens(request)
-                response = await self.inference_fn(self._require_model(), request, 3, client=self.client)
-            else:
-                return self._handle_invalid_output(
-                    error,
-                    self._nan_result(),
-                    "Inference failed with LLM judge, marking as NaN",
-                )
+            async with _judge_deadline("scoring", self.scoring_timeout_seconds):
+                with use_retry_backoff(self.backoff_initial_ms, self.backoff_cap_ms):
+                    response = await self._request_score(request)
+        except (inference.ClientInferenceError, TimeoutError) as error:
+            return self._handle_invalid_output(
+                error, self._nan_result(), "Inference failed with LLM judge, marking as NaN"
+            )
 
         try:
             output_text = self._validate_output_text(

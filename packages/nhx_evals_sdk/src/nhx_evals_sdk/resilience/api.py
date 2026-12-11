@@ -13,7 +13,7 @@ from contextvars import ContextVar
 from typing import Any, ParamSpec, TypeVar, cast
 
 from nhx_evals_sdk.resilience.config import ResilienceConfig
-from nhx_evals_sdk.resilience.scheduler import ResilienceScheduler
+from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError, ResilienceScheduler
 
 _T = TypeVar("_T")
 _P = ParamSpec("_P")
@@ -86,6 +86,23 @@ async def run_with_resilience(
     )
 
 
+async def await_with_cancellation(operation: Awaitable[_T]) -> _T:
+    """Preserve task cancellation when an adapter wraps it or returns a result."""
+    task = asyncio.current_task()
+    cancelling = task.cancelling() if task else 0
+    try:
+        result = await operation
+    except Exception as error:
+        if isinstance(error, ResilienceCancelledError) and isinstance(error.cause, asyncio.CancelledError):
+            raise error.cause
+        if task and task.cancelling() > cancelling:
+            raise asyncio.CancelledError from error
+        raise
+    if task and task.cancelling() > cancelling:
+        raise asyncio.CancelledError
+    return result
+
+
 async def run_indexed_tasks(
     indices: Sequence[int],
     worker: Callable[[int], Coroutine[Any, Any, _T]],
@@ -128,7 +145,7 @@ async def run_indexed_tasks(
             for task in done:
                 position = in_flight.pop(task)
                 results[position] = task.result()
-        except Exception:
+        except (Exception, asyncio.CancelledError):
             for task in in_flight:
                 task.cancel()
             if in_flight:
