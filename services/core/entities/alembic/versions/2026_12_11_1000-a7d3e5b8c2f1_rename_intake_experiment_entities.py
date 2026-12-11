@@ -18,6 +18,17 @@ rerun must not treat them as Evaluations. Only ``experiment`` rows that look lik
 (an Evaluation always carries ``dataset_name`` and ``experiment_ids``, or the legacy scalar
 ``experiment_group_id``; an Experiment carries none of them), so a rerun finds nothing to do.
 
+The legacy scalar ``experiment_group_id`` on an Evaluation is folded into ``experiment_ids`` here too (the
+list wins when both are present, matching what the model validator reads), so migrated rows no longer need
+read-time coercion.
+
+Before changing anything the migration refuses to run, with a message naming the rows, when it cannot
+tell the rows apart safely: an ``evaluation`` row that does not look like an Intake Evaluation, or a row
+that would land on a ``(workspace, name)`` already taken in its destination type. Nothing in the platform
+writes those, but the generic Entity Store accepts any type string, and a unique-index error halfway
+through would block API startup with no hint why. The downgrade moves back only rows shaped like Intake
+Evaluations, for the same reason.
+
 Row ids are left alone: nothing parses the type out of an id, and rewriting them would break references
 (for example ``Insight.resolved_by_evaluation_id``). ``db_version`` is bumped on every changed row so a
 writer still holding a pre-migration copy fails its optimistic-lock check instead of overwriting the row.
@@ -52,6 +63,9 @@ _EVALUATION_KEYS = ("dataset_name", "experiment_ids", "experiment_group_id")
 _entities = sa.table(
     "entities",
     sa.column("id", sa.String),
+    sa.column("workspace", sa.String),
+    sa.column("name", sa.String),
+    sa.column("parent", sa.String),
     sa.column("entity_type", sa.String),
     sa.column("data", sa.JSON),
     sa.column("db_version", sa.Integer),
@@ -94,6 +108,18 @@ def _rename_key(old: str, new: str) -> Callable[[Any], Any]:
 
 def _keep(data: Any) -> Any:
     return data
+
+
+def _evaluation_body_up(data: Any) -> Any:
+    """Rename ``parent_experiment_id`` and fold the legacy ``experiment_group_id`` into ``experiment_ids``."""
+    body = _as_dict(_rename_key("parent_experiment_id", "parent_evaluation_id")(data))
+    if body is None or "experiment_group_id" not in body:
+        return data if body is None else body
+    folded = dict(body)
+    legacy_group = folded.pop("experiment_group_id")
+    if not folded.get("experiment_ids") and legacy_group:
+        folded["experiment_ids"] = [legacy_group]
+    return folded
 
 
 def _retype(
@@ -145,15 +171,101 @@ def _lock_entities(connection: sa.Connection) -> None:
         connection.execute(sa.text("LOCK TABLE entities IN SHARE ROW EXCLUSIVE MODE"))
 
 
+class UnsafeEntityRenameError(RuntimeError):
+    """The store holds rows the rename cannot place without guessing or colliding."""
+
+
+_MAX_REPORTED = 10
+
+
+def _describe(rows: Sequence[Any]) -> str:
+    shown = ", ".join(f"{row.workspace}/{row.name}" for row in rows[:_MAX_REPORTED])
+    more = f" (and {len(rows) - _MAX_REPORTED} more)" if len(rows) > _MAX_REPORTED else ""
+    return shown + more
+
+
+def _collisions(connection: sa.Connection, *, source: str, destination: str, source_matches: Callable[[Any], bool]):
+    """Rows of ``source`` (satisfying ``source_matches``) whose ``(workspace, name, parent)`` is taken in ``destination``."""
+    taken = _entities.alias("taken")
+    candidates = connection.execute(
+        sa.select(_entities.c.workspace, _entities.c.name, _entities.c.data)
+        .select_from(
+            _entities.join(
+                taken,
+                sa.and_(
+                    taken.c.workspace == _entities.c.workspace,
+                    taken.c.name == _entities.c.name,
+                    sa.func.coalesce(taken.c.parent, "") == sa.func.coalesce(_entities.c.parent, ""),
+                ),
+            )
+        )
+        .where(_entities.c.entity_type == source, taken.c.entity_type == destination)
+    ).all()
+    return [row for row in candidates if source_matches(row.data)]
+
+
+def _check_can_migrate_up(connection: sa.Connection) -> None:
+    """Refuse, before any write, to run over rows that would be misread or would collide."""
+    foreign = [
+        row
+        for row in connection.execute(
+            sa.select(_entities.c.workspace, _entities.c.name, _entities.c.data).where(
+                _entities.c.entity_type == "evaluation"
+            )
+        )
+        if not _looks_like_evaluation(row.data)
+    ]
+    problems: list[str] = []
+    if foreign:
+        problems.append(
+            "existing 'evaluation' rows that are not Intake Evaluations (Intake would start trusting them): "
+            + _describe(foreign)
+        )
+    evaluation_clashes = _collisions(
+        connection, source="experiment", destination="evaluation", source_matches=_looks_like_evaluation
+    )
+    if evaluation_clashes:
+        problems.append(
+            "Intake Evaluations whose name is already an 'evaluation' row: " + _describe(evaluation_clashes)
+        )
+    experiment_clashes = _collisions(
+        connection, source="experiment_group", destination="experiment", source_matches=lambda _data: True
+    )
+    # ``experiment`` rows that look like Evaluations are about to vacate it, so only the rest can clash.
+    experiment_clashes = [
+        row for row in experiment_clashes if not _evaluation_is_vacating(connection, row.workspace, row.name)
+    ]
+    if experiment_clashes:
+        problems.append(
+            "Intake Experiments whose name is already an 'experiment' row: " + _describe(experiment_clashes)
+        )
+    if problems:
+        raise UnsafeEntityRenameError(
+            "Cannot rename Intake entities safely; resolve these rows first (rename or delete them), then retry. "
+            + " | ".join(problems)
+        )
+
+
+def _evaluation_is_vacating(connection: sa.Connection, workspace: str, name: str) -> bool:
+    """Whether the ``experiment`` row at ``(workspace, name)`` is an Evaluation that step 1 will move away."""
+    rows = connection.execute(
+        sa.select(_entities.c.data).where(
+            _entities.c.entity_type == "experiment", _entities.c.workspace == workspace, _entities.c.name == name
+        )
+    ).all()
+    return bool(rows) and all(_looks_like_evaluation(row.data) for row in rows)
+
+
 def migrate_up(connection: sa.Connection) -> None:
     """Swap the stored names. Order matters: Evaluations vacate ``experiment`` before Experiments take it."""
     _lock_entities(connection)
+    _check_can_migrate_up(connection)
     evaluations = _retype(
         connection,
         from_type="experiment",
         to_type="evaluation",
         matches=_looks_like_evaluation,
-        transform=_rename_key("parent_experiment_id", "parent_evaluation_id"),
+        transform=_evaluation_body_up,
     )
     experiments = _retype(
         connection,
@@ -179,7 +291,7 @@ def migrate_down(connection: sa.Connection) -> None:
         connection,
         from_type="evaluation",
         to_type="experiment",
-        matches=lambda _data: True,
+        matches=_looks_like_evaluation,
         transform=_rename_key("parent_evaluation_id", "parent_experiment_id"),
     )
     logger.info("Restored legacy Intake entity names: %d experiments, %d evaluations", experiments, evaluations)

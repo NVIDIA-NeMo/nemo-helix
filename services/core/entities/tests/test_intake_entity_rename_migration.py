@@ -102,7 +102,8 @@ def test_upgrade_swaps_the_stored_names_and_renames_the_parent_key(config: Confi
     assert rows["experiment-e2"][:2] == ("evaluation", "legacy-evaluation")
     # The Evaluation's stored parent key is renamed, and nothing else in its body changes.
     assert rows["experiment-e1"][2] == {**EVALUATION, "parent_evaluation_id": "experiment-e2"}
-    assert rows["experiment-e2"][2] == {"dataset_name": "ds", "experiment_group_id": "experiment_group-g1"}
+    # The legacy scalar group id is folded into ``experiment_ids`` and dropped.
+    assert rows["experiment-e2"][2] == {"dataset_name": "ds", "experiment_ids": ["experiment_group-g1"]}
     # Changed rows bump db_version so a writer holding a pre-migration copy fails its optimistic lock.
     assert {row_id: rows[row_id][3] for row_id in rows} == {
         "experiment_group-g1": 2,
@@ -151,9 +152,15 @@ def test_downgrade_restores_the_legacy_names_and_upgrade_reapplies(config: Confi
 
     with _connect(config) as connection:
         restored = _snapshot(connection)
-    assert {row_id: row[:3] for row_id, row in restored.items()} == {
-        row_id: (entity_type, name, data) for row_id, entity_type, name, data in LEGACY_ROWS
-    }
+    # Everything round-trips except the legacy scalar, which stays folded into ``experiment_ids`` (the
+    # pre-rename code reads that list too).
+    expected = {row_id: (entity_type, name, data) for row_id, entity_type, name, data in LEGACY_ROWS}
+    expected["experiment-e2"] = (
+        "experiment",
+        "legacy-evaluation",
+        {"dataset_name": "ds", "experiment_ids": ["experiment_group-g1"]},
+    )
+    assert {row_id: row[:3] for row_id, row in restored.items()} == expected
 
     upgrade(config, RENAME_REVISION)
     with _connect(config) as connection:
@@ -166,3 +173,82 @@ def test_upgrade_on_an_empty_store_is_a_no_op(config: Config) -> None:
     upgrade(config, RENAME_REVISION)
     with _connect(config) as connection:
         assert _snapshot(connection) == {}
+
+
+def _migrate_expecting_refusal(config: Config, rows: list[tuple[str, str, str, dict[str, Any]]]) -> str:
+    upgrade(config, PRE_REVISION)
+    with _connect(config) as connection:
+        _seed(connection, rows)
+    with pytest.raises(Exception, match="Cannot rename Intake entities safely") as refusal:
+        upgrade(config, RENAME_REVISION)
+    # Nothing was written: the refusal comes before any row moves.
+    with _connect(config) as connection:
+        assert {row_id: row[0] for row_id, row in _snapshot(connection).items()} == {
+            row_id: entity_type for row_id, entity_type, _name, _data in rows
+        }
+    return str(refusal.value)
+
+
+def test_a_legacy_scalar_never_overrides_an_existing_experiment_ids_list(config: Config) -> None:
+    upgrade(config, PRE_REVISION)
+    with _connect(config) as connection:
+        _seed(
+            connection,
+            [
+                (
+                    "experiment-both",
+                    "experiment",
+                    "both",
+                    {"dataset_name": "ds", "experiment_ids": ["experiment_group-a"], "experiment_group_id": "stale"},
+                )
+            ],
+        )
+    upgrade(config, RENAME_REVISION)
+    with _connect(config) as connection:
+        assert _snapshot(connection)["experiment-both"][2] == {
+            "dataset_name": "ds",
+            "experiment_ids": ["experiment_group-a"],
+        }
+
+
+def test_refuses_when_a_foreign_evaluation_row_already_exists(config: Config) -> None:
+    message = _migrate_expecting_refusal(
+        config,
+        [
+            ("experiment_group-g1", "experiment_group", "g", GROUP),
+            ("evaluation-foreign", "evaluation", "not-intake", {"something": "else"}),
+        ],
+    )
+    assert "not Intake Evaluations" in message and "default/not-intake" in message
+
+
+def test_refuses_when_an_evaluation_name_is_already_taken_in_the_destination(config: Config) -> None:
+    message = _migrate_expecting_refusal(
+        config,
+        [
+            ("experiment-e1", "experiment", "same-name", EVALUATION),
+            ("evaluation-x", "evaluation", "same-name", EVALUATION),
+        ],
+    )
+    assert "already an 'evaluation' row" in message and "default/same-name" in message
+
+
+def test_refuses_when_an_experiment_name_is_already_taken_in_the_destination(config: Config) -> None:
+    """A group and an already-migrated Experiment of the same name: what a mixed-version overlap leaves behind."""
+    message = _migrate_expecting_refusal(
+        config,
+        [
+            ("experiment_group-g1", "experiment_group", "dup", GROUP),
+            ("experiment-new", "experiment", "dup", GROUP),
+        ],
+    )
+    assert "already an 'experiment' row" in message and "default/dup" in message
+
+
+def test_downgrade_leaves_an_evaluation_row_that_is_not_an_intake_evaluation(config: Config) -> None:
+    upgrade(config, RENAME_REVISION)
+    with _connect(config) as connection:
+        _seed(connection, [("evaluation-foreign", "evaluation", "not-intake", {"something": "else"})])
+    downgrade(config, PRE_REVISION)
+    with _connect(config) as connection:
+        assert _snapshot(connection)["evaluation-foreign"][:2] == ("evaluation", "not-intake")
