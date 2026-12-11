@@ -89,6 +89,8 @@ RUN_METADATA_RESULT_NAME = "run-metadata"
 AGGREGATE_SCORES_FILE_NAME = "aggregate-scores.json"
 ROW_SCORES_FILE_NAME = "row-scores.jsonl"
 RUN_METADATA_FILE_NAME = "run-metadata.json"
+TAGGING_RUN_ID_FILE_NAME = "tagging-run-id"
+AGENT_TRACE_BINDINGS_FILE_NAME = "agent-trace-bindings.json"
 RESULT_IGNORE_PATTERNS = ["cache.db", "cache/"]
 
 
@@ -115,6 +117,21 @@ class EvaluationRunResult:
     outcome: RunOutcome
     run_id: str | None = None
     eval_headers_sent: bool = False
+
+
+def _tagging_run_id(ctx: JobContext) -> str:
+    """Return the run id of a run whose agent tags its traces, the same for every attempt of the job.
+
+    The eval session ids the agent tags its traces with derive from it. Its secret means only this job can name them;
+    the job id alone is visible to anyone who can see the job. It is kept in persistent storage, which every attempt
+    of a job shares, so a rerun tags and publishes under the same sessions instead of adding new ones.
+    """
+    path = ctx.storage.persistent / TAGGING_RUN_ID_FILE_NAME
+    if path.exists():
+        return path.read_text(encoding="utf-8")
+    run_id = f"{ctx.job_id}.{secrets.token_hex(16)}"
+    path.write_text(run_id, encoding="utf-8")
+    return run_id
 
 
 def _resolve_run_dataset(
@@ -429,9 +446,7 @@ class _EvaluateJobBase(NemoJob):
         tags_agent_traces = (
             isinstance(spec.target, AgentBase) and calls_platform_agent_route(spec.target) and publication is not None
         )
-        # The eval session ids the agent tags its traces with derive from the run id. A secret in it means
-        # only this job can name them; the job id alone is visible to anyone who can see the job.
-        run_id = f"{ctx.job_id}.{secrets.token_hex(16)}" if tags_agent_traces and ctx.job_id else ctx.job_id
+        run_id = _tagging_run_id(ctx) if tags_agent_traces and ctx.job_id else ctx.job_id
         row_headers = (
             EvalRowHeaders(run_id=run_id, spec=publication, workspace=ctx.workspace)
             if tags_agent_traces and run_id and publication is not None
@@ -573,6 +588,9 @@ class _EvaluateJobBase(NemoJob):
                 workspace=ctx.workspace,
                 intake=intake,
                 eval_headers_sent=eval_headers_sent,
+                agent_trace_bindings=ctx.storage.persistent / AGENT_TRACE_BINDINGS_FILE_NAME
+                if eval_headers_sent
+                else None,
             )
             output["publication"] = outcome.model_dump(exclude_none=True)
 

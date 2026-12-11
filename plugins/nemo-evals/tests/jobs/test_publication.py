@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable, Iterator, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -953,6 +953,7 @@ def _tagging_agent(service: InMemoryIntakeService, headers: list[httpx.Headers])
                 evaluation_name=decode_eval_header(request.headers[EVALUATION_HEADER]),
                 session_id=f"agent-session-{len(headers)}",
                 workspace=decode_eval_header(request.headers[EVAL_WORKSPACE_HEADER]),
+                started_at=STARTED_AT + timedelta(seconds=len(headers)),
             )
         return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "4"}}]})
 
@@ -1002,6 +1003,23 @@ def test_each_agent_row_is_scored_on_the_trace_the_agent_tagged_for_it(
     }
     metadata = json.loads((ctx.storage.persistent / "artifacts" / "run-metadata.json").read_text())
     assert metadata["eval_headers_sent"] is True
+
+
+def test_a_rerun_of_the_job_scores_each_row_on_the_trace_its_first_attempt_did(
+    tmp_path: Path, agent_and_intake: tuple[InMemoryIntakeService, list[httpx.Headers]]
+) -> None:
+    # A rerun shares the failed attempt's persistent storage. It must tag the same eval sessions and
+    # score the same traces, or the Evaluation counts every row once per attempt.
+    service, headers = agent_and_intake
+    dataset = [{"question": "2+2?"}, {"question": "3+3?"}]
+    ctx = _job_context(tmp_path, job_id="job-1")
+
+    for _ in range(2):
+        AsyncEvaluateJob().run(_agent_row_spec(dataset).model_dump(), ctx=ctx, async_client=service.client())
+
+    first_attempt, rerun = headers[: len(dataset)], headers[len(dataset) :]
+    assert [h[EVAL_SESSION_HEADER] for h in rerun] == [h[EVAL_SESSION_HEADER] for h in first_attempt]
+    assert {row["session_id"] for row in service.evaluator_result_requests} == {"agent-session-1", "agent-session-2"}
 
 
 def test_a_trace_tagged_from_the_job_and_row_ids_alone_gets_no_scores(tmp_path: Path) -> None:

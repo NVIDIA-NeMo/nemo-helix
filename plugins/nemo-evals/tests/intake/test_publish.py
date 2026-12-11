@@ -2117,6 +2117,76 @@ async def test_a_failed_lookup_sends_only_its_own_trial_to_fallback(
     assert "agent trace lookup(s) failed" in caplog.text
 
 
+@pytest.mark.parametrize("between_publishes", ["a newer trace lands", "its lookup fails"])
+async def test_a_republished_trial_stays_on_the_agent_trace_it_was_first_scored_on(
+    tmp_path: Path, fast_agent_trace_polls: None, between_publishes: str
+) -> None:
+    intake = InMemoryIntakeService()
+    first = intake.add_agent_trace(
+        eval_session_id="run-1:t-1",
+        evaluation_name="exp-1",
+        session_id="agent-s1",
+        started_at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    result = _result([_trial("t-1")], [_score("t-1", "accuracy", [MetricOutput(name="score", value=1.0)])])
+
+    async def publish() -> Any:
+        return await publish_to_intake(
+            result,
+            client=intake.client(),
+            experiment_id="exp-1",
+            find_agent_traces=True,
+            agent_trace_wait_sec=0.05,
+            agent_trace_bindings=tmp_path / "bindings.json",
+        )
+
+    await publish()
+    if between_publishes == "a newer trace lands":
+        intake.add_agent_trace(
+            eval_session_id="run-1:t-1",
+            evaluation_name="exp-1",
+            session_id="agent-s2",
+            started_at=datetime(2026, 1, 2, tzinfo=UTC),
+        )
+    else:
+        intake.failing_agent_trace_lookups = {"run-1:t-1"}
+    report = await publish()
+
+    assert (report.published_trials[0].span_id, report.published_trials[0].source) == (first, "agent")
+    assert {row["session_id"] for row in intake.evaluator_result_requests} == {"agent-s1"}
+    assert intake.atif_requests == []
+
+
+async def test_a_trial_is_bound_to_its_agent_trace_before_any_score_is_written(tmp_path: Path) -> None:
+    intake = InMemoryIntakeService()
+    first = intake.add_agent_trace(
+        eval_session_id="run-1:t-1",
+        evaluation_name="exp-1",
+        session_id="agent-s1",
+        started_at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    result = _result([_trial("t-1")], [_score("t-1", "accuracy", [MetricOutput(name="score", value=1.0)])])
+    bindings = tmp_path / "bindings.json"
+    intake.failing_evaluator_result_sessions = {"agent-s1"}
+
+    with pytest.raises(PublishError):
+        await publish_to_intake(
+            result, client=intake.client(), experiment_id="exp-1", find_agent_traces=True, agent_trace_bindings=bindings
+        )
+    intake.failing_evaluator_result_sessions = set()
+    intake.add_agent_trace(
+        eval_session_id="run-1:t-1",
+        evaluation_name="exp-1",
+        session_id="agent-s2",
+        started_at=datetime(2026, 1, 2, tzinfo=UTC),
+    )
+    report = await publish_to_intake(
+        result, client=intake.client(), experiment_id="exp-1", find_agent_traces=True, agent_trace_bindings=bindings
+    )
+
+    assert report.published_trials[0].span_id == first
+
+
 async def test_slow_lookups_are_cut_off_at_the_deadline() -> None:
     intake = InMemoryIntakeService()
     intake.add_agent_trace(eval_session_id="run-1:t-1", evaluation_name="exp-1", session_id="agent-s1")

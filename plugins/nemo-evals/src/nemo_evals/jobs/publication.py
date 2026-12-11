@@ -22,6 +22,7 @@ import logging
 import time
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from nemo_evals.intake.mapping import session_id_for
@@ -173,6 +174,7 @@ async def _publish(
     record_durations: bool = True,
     usage_superseded_by_gateway: bool = False,
     find_agent_traces: bool = False,
+    agent_trace_bindings: Path | None = None,
 ) -> PublishReport:
     """Check the Evaluation exists, publish under it, then record how long both took (``record_durations``)."""
     # Measured before the publish so the two durations stay disjoint — for a result that carries only
@@ -195,6 +197,7 @@ async def _publish(
         max_otlp_request_bytes=spec.max_otlp_request_bytes,
         usage_superseded_by_gateway=usage_superseded_by_gateway,
         find_agent_traces=find_agent_traces,
+        agent_trace_bindings=agent_trace_bindings,
     )
     publish_duration_sec = time.monotonic() - publish_started
     if not record_durations:
@@ -230,6 +233,7 @@ def publish_agent_eval_result(
     record_durations: bool = True,
     usage_superseded_by_gateway: bool = False,
     find_agent_traces: bool = False,
+    agent_trace_bindings: Path | None = None,
 ) -> PublicationOutcome:
     """Publish a finished run to Intake and describe what happened.
 
@@ -243,7 +247,8 @@ def publish_agent_eval_result(
     ``usage_superseded_by_gateway`` says the Inference Gateway recorded the run's model calls in each trial's
     session, so each published trace is marked for Intake to count the gateway's usage instead of its own.
 
-    ``find_agent_traces`` says the agent was sent each trial's eval session id; see ``publish_to_intake``.
+    ``find_agent_traces`` says the agent was sent each trial's eval session id, and ``agent_trace_bindings`` is
+    where the agent trace each trial was scored on is recorded; see ``publish_to_intake``.
     """
     derived_agent_name, model_name = target_agent_identity(target)
     # Spec validation guarantees one of these is set (see `_require_resolvable_publication_identity`).
@@ -282,6 +287,7 @@ def publish_agent_eval_result(
                 record_durations=record_durations,
                 usage_superseded_by_gateway=usage_superseded_by_gateway,
                 find_agent_traces=find_agent_traces,
+                agent_trace_bindings=agent_trace_bindings,
             ),
         )
     except PublishError as error:
@@ -320,6 +326,7 @@ def publish_row_eval_result(
     workspace: str,
     intake: AsyncIntakeClient | None,
     eval_headers_sent: bool = False,
+    agent_trace_bindings: Path | None = None,
 ) -> PublicationOutcome:
     """Publish a finished dataset-driven run to Intake and describe what happened.
 
@@ -327,12 +334,13 @@ def publish_row_eval_result(
     :func:`publish_agent_eval_result` — the failure semantics, the outcome shape, and the
     ``required`` behaviour are all the same.
 
-    ``run_id`` is the job id and may be ``None`` for in-process calls. Unlike agent eval, whose
+    ``run_id`` comes from the job id and may be ``None`` for in-process calls. Unlike agent eval, whose
     result always carries a generated run id, a row result has none, so there is nothing stable to key
     published sessions on and the run cannot be published.
 
     ``eval_headers_sent`` says each row's request told the agent its eval session id (see
     :class:`EvalRowHeaders`), so the agent's own traces are looked for before publishing any.
+    ``agent_trace_bindings`` records which of them each row was scored on; see ``publish_to_intake``.
     """
     if run_id is None:
         error = "No job id to publish under; a dataset-driven evaluation takes its run identity from the job."
@@ -363,6 +371,7 @@ def publish_row_eval_result(
         workspace=workspace,
         intake=intake,
         find_agent_traces=eval_headers_sent,
+        agent_trace_bindings=agent_trace_bindings,
     )
 
 

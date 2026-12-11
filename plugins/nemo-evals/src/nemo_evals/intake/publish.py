@@ -22,6 +22,7 @@ import logging
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from datetime import timedelta
+from pathlib import Path
 from typing import Literal, cast
 
 from nemo_evals.intake import mapping
@@ -40,7 +41,7 @@ from nhx_evals_sdk.agent_eval.results import AgentEvalResult
 from nhx_evals_sdk.agent_eval.scores import AgentEvalTaskScore
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, TrialMeasurements
 from nhx_evals_sdk.metrics.utils import metric_type_name
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 logger = logging.getLogger(__name__)
 
@@ -183,6 +184,7 @@ async def publish_to_intake(
     retained_output_names: Mapping[tuple[str, str], Sequence[str]] | None = None,
     find_agent_traces: bool = False,
     agent_trace_wait_sec: float = AGENT_TRACE_WAIT_SEC,
+    agent_trace_bindings: Path | None = None,
 ) -> PublishReport:
     """Publish a completed ``AgentEvalResult`` to Intake under an existing Experiment.
 
@@ -239,6 +241,10 @@ async def publish_to_intake(
     ``agent_trace_wait_sec`` in all (about 10 s when none turns up), and a trial whose agent trace
     is found gets its scores on that trace and no trace of its own. The others are published as usual. A trial an earlier publish
     already gave a trace of its own keeps it, so a re-publish never moves its scores.
+
+    ``agent_trace_bindings`` is a file recording which agent trace each trial was scored on. Each choice is written
+    there before the trial's scores, and a later publish reuses it without a lookup, so a trace that lands late or a
+    lookup that fails then cannot move a trial's scores to a second trace.
     """
     if max_otlp_request_bytes <= 0:
         raise ValueError(f"max_otlp_request_bytes must be positive, got {max_otlp_request_bytes}")
@@ -279,16 +285,22 @@ async def publish_to_intake(
     semaphore = asyncio.Semaphore(max_concurrency)
     skipped: list[SkippedScore] = []
     agent_traces: dict[str, Trace] = {}
-    if find_agent_traces and validated_trials:
+    bindings = _read_agent_trace_bindings(agent_trace_bindings)
+    unbound = [
+        session_id
+        for session_id in (mapping.session_id_for(result.run_id, trial.id) for trial in validated_trials)
+        if session_id not in bindings
+    ]
+    if find_agent_traces and unbound:
         agent_traces = await _find_agent_traces(
             intake,
             workspace=resolved_workspace,
             evaluation_name=experiment_id,
-            session_ids=[mapping.session_id_for(result.run_id, trial.id) for trial in validated_trials],
+            session_ids=unbound,
             wait_sec=agent_trace_wait_sec,
             max_concurrency=max_concurrency,
         )
-        if not agent_traces:
+        if not agent_traces and not bindings:
             logger.warning(
                 "No agent trace in workspace %r carries an eval session id of run %r, so the eval published its "
                 "own trace for every row. The agent may not export ATIF to this workspace's Intake, may run "
@@ -394,14 +406,21 @@ async def publish_to_intake(
         async with semaphore:
             measurements = trial.measurements
             session_id = mapping.session_id_for(result.run_id, trial.id)
+            binding = bindings.get(session_id)
             agent_trace = agent_traces.get(session_id)
             if (
-                agent_trace is not None
+                binding is None
+                and agent_trace is not None
                 and agent_trace.root_span_id is not None
                 and not await _has_trace(intake, workspace=resolved_workspace, session_id=session_id)
             ):
+                binding = _AgentTraceBinding(session_id=agent_trace.session_id, span_id=agent_trace.root_span_id)
+                bindings[session_id] = binding
+                if agent_trace_bindings is not None:
+                    _write_agent_trace_bindings(agent_trace_bindings, bindings)
+            if binding is not None:
                 return await _publish_scores(
-                    trial, session_id=agent_trace.session_id, span_id=agent_trace.root_span_id, source="agent"
+                    trial, session_id=binding.session_id, span_id=binding.span_id, source="agent"
                 )
             span_id = await _publish_otlp(trial, measurements=measurements, session_id=session_id)
             if span_id is None:
@@ -483,6 +502,28 @@ def _publish_failure_message(
         f"publish_to_intake(result, ...) once the issue is resolved to publish the rest.\n"
         f"Failed trials:\n  {detail}"
     )
+
+
+class _AgentTraceBinding(BaseModel):
+    """The agent trace a trial's scores went on."""
+
+    session_id: str
+    span_id: str
+
+
+_AGENT_TRACE_BINDINGS = TypeAdapter(dict[str, _AgentTraceBinding])
+
+
+def _read_agent_trace_bindings(path: Path | None) -> dict[str, _AgentTraceBinding]:
+    if path is None or not path.exists():
+        return {}
+    return _AGENT_TRACE_BINDINGS.validate_json(path.read_bytes())
+
+
+def _write_agent_trace_bindings(path: Path, bindings: dict[str, _AgentTraceBinding]) -> None:
+    staged = path.with_name(f"{path.name}.tmp")
+    staged.write_bytes(_AGENT_TRACE_BINDINGS.dump_json(bindings))
+    staged.replace(path)
 
 
 async def _find_agent_traces(
