@@ -263,8 +263,13 @@ def test_list_insights_can_skip_the_experiment_counts() -> None:
     latest = datetime(2026, 1, 2, tzinfo=timezone.utc)
     spans_service.latest_trace_started_at_by_group.return_value = {"insight-a": latest}
 
+    requests: list[httpx.Request] = []
+
     def intake(request: httpx.Request) -> httpx.Response:
-        raise AssertionError("Intake was called although include_experiment_count=false")
+        # Record instead of raising: the route logs and swallows count failures, so an assertion error here
+        # would be hidden and the test would pass even if the flag were ignored.
+        requests.append(request)
+        return _experiments_page(0)
 
     app = _app(entity_client, spans_service)
     app.dependency_overrides[get_nemo_client] = lambda: _intake_client(intake)
@@ -275,6 +280,7 @@ def test_list_insights_can_skip_the_experiment_counts() -> None:
     [item] = response.json()["data"]
     assert item["experiment_group_count"] is None
     assert item["last_seen_at"] == "2026-01-02T00:00:00Z"  # the rest of the enrichment still runs
+    assert requests == []
 
 
 @pytest.mark.parametrize(
