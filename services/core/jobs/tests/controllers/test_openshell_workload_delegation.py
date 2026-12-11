@@ -27,6 +27,7 @@ from nemo_helix_plugin.auth.workload_delegations import (
     verify_opaque_docker_proof_token_hash,
 )
 from nemo_helix_plugin.jobs.types import AuthContext, HelixJobStepWithContext
+from nemo_helix_plugin.openshell.types import GatewayProviderBinding, ProviderAccessRevoked
 from nhx.common.jobs.schemas import HelixJobStatus
 from nhx.core.jobs.controllers.backends.openshell import OpenShellJobExecutionProfileConfig
 from nhx.core.jobs.controllers.backends.openshell import backend as backend_module
@@ -368,6 +369,49 @@ def test_sync_releases_the_grant_only_for_its_own_finished_sandbox(
 
     assert (grant.id in grants.deleted) == released
     assert (grant.id in grants.by_id) != released
+
+
+@pytest.mark.parametrize("failure", [ProviderAccessRevoked("removed"), RuntimeError("gateway unavailable")])
+def test_a_failed_secret_renewal_does_not_stop_platform_access_renewal(backend, step, failure: Exception) -> None:
+    step.step_spec.gateway_providers = {
+        "service": GatewayProviderBinding(profile="service-read", credentials={"API_TOKEN": "default/token"})
+    }
+    backend._client.get_sandbox.side_effect = None
+    backend._client.get_sandbox.return_value = sandbox(step, grant_id="grant-1")
+    backend._prepare_providers = AsyncMock(side_effect=failure)
+
+    update = backend.sync(step)
+
+    backend._renew_platform_access.assert_awaited_once()
+    # The step still reports the secret provider's problem.
+    assert update.status_details["message"].startswith("Gateway ")
+
+
+def test_both_renewal_problems_are_reported(backend, step) -> None:
+    step.step_spec.gateway_providers = {
+        "service": GatewayProviderBinding(profile="service-read", credentials={"API_TOKEN": "default/token"})
+    }
+    backend._client.get_sandbox.side_effect = None
+    backend._client.get_sandbox.return_value = sandbox(step, grant_id="grant-1")
+    backend._prepare_providers = AsyncMock(side_effect=ProviderAccessRevoked("removed"))
+    backend._renew_platform_access = AsyncMock(side_effect=RuntimeError("gateway unavailable"))
+
+    message = backend.sync(step).status_details["message"]
+
+    assert "Gateway provider access was removed" in message
+    assert "Platform access renewal failed" in message
+
+
+def test_platform_access_is_renewed_while_the_sandbox_is_provisioning(backend, step) -> None:
+    """A slow image pull can outlast the first token, so renewal does not wait for READY."""
+    provisioning = sandbox(step, grant_id="grant-1")
+    provisioning.status.phase = pb.SANDBOX_PHASE_PROVISIONING
+    backend._client.get_sandbox.side_effect = None
+    backend._client.get_sandbox.return_value = provisioning
+
+    assert backend.sync(step).status == HelixJobStatus.PENDING
+
+    backend._renew_platform_access.assert_awaited_once()
 
 
 def test_release_failure_is_left_to_the_delegation_sweep(backend, step) -> None:

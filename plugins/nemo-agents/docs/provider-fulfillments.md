@@ -59,7 +59,7 @@ gateway_credentials:
 
 The gateway ID and signing key must match the driver. Install profiles through OpenShell; `profile_workspace` must match the gateway workspace or be empty for a global profile. Profiles must target explicit external hosts and declare the approved credential slots. Platform destinations and profiles requiring gateway-minted refresh material are rejected. Signing keys and gateway administrator credentials stay outside sandboxes.
 
-For Helix renewal, configure profile credentials with `stable_placeholder: true` so a running process keeps using its startup reference as values change. OpenShell's profile client checks gateway support before enabling this option; raw API clients must check `LintProviderProfilesResponse.supports_stable_placeholder`. The gateway and supervisor must both support it. Expiry and provider detachment still block credential resolution.
+For Helix renewal, configure profile credentials with `stable_placeholder: true` so a running process keeps using its startup reference as values change. A platform access profile without it is rejected in that mode. OpenShell's profile client checks gateway support before enabling this option; raw API clients must check `LintProviderProfilesResponse.supports_stable_placeholder`. The gateway and supervisor must both support it. Expiry and provider detachment still block credential resolution.
 
 | Setting | Behavior |
 | --- | --- |
@@ -76,7 +76,7 @@ With platform auth enabled, the creator's permission is required at both provisi
 
 When `auth.oidc.workload` is set, Helix refuses identity headers, so a sandbox cannot say who it acts for. An OpenShell job step or deployment then calls Helix with its creator's delegated access token, which the gateway adds on the way out. The sandbox holds only an OpenShell placeholder.
 
-1. The controller registers a workload delegation for the creator and sends its proof to the credential driver inside a signed registration ticket. The proof is stored in the driver's registry and nowhere else: not in the gateway, the sandbox or its environment.
+1. The controller registers a workload delegation for the creator and sends its proof to the credential driver inside a signed registration ticket. The ticket is signed, not encrypted, and the gateway relays it, so the gateway can read the proof in transit. The proof is stored only in the driver's registry and never enters the sandbox or its environment.
 2. The controller creates a provider from `platform_profile`, binds it to the Helix endpoint in the sandbox policy, and creates the sandbox with it attached. The delegation is bound once to the sandbox ID the gateway returns.
 3. When the gateway resolves the provider, the driver exchanges the proof at Helix for a short-lived access token and returns only the token. Helix sees the workload as the principal, acting on behalf of the creator.
 4. When the step finishes or the deployment is deleted, the controller deletes the delegation, then the provider. A deleted binding drops its proof.
@@ -126,7 +126,7 @@ On OpenShell 0.1.10 use `renewal_mode: helix`. That gateway does not resolve an 
 
 The driver serves each token until 30 seconds before it expires, and the controller renews at half that time: every 135 seconds with the default lifetime. `renewal_interval_seconds` and the driver's cache lifetime do not apply to platform access. Two things follow:
 
-- OpenShell closes the sandbox's open connections when it applies a provider update. A request to any endpoint that is in flight at a renewal is cut, so workloads must retry, and a single request cannot outlast the renewal interval. Raise `auth.oidc.workload.token_ttl_seconds` for workloads that hold long requests.
+- OpenShell closes the sandbox's open connections when it applies a provider update. A request to any endpoint that is in flight at a renewal is cut, so workloads must retry, and a single request cannot outlast the renewal interval. Raise `auth.oidc.workload.token_ttl_seconds` for workloads that hold long requests, up to half the delegation lifetime: a deployment's `workload_identity.token_expiration_seconds`, one hour by default. Helix never issues a token that outlives the delegation, but the controller schedules renewals from the configured lifetime, so a larger value leaves the workload without Helix access between renewals.
 - After a delegation is deleted, the token the gateway already holds stays usable until the next renewal or its expiry, at most the token lifetime.
 
 ## Rotation, revocation and limits

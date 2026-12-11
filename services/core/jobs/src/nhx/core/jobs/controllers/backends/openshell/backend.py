@@ -768,52 +768,33 @@ class OpenShellJobBackend(JobBackend[OpenShellExecutionProvider, PluginOpenShell
         if status == HelixJobStatus.PENDING and step_status == HelixJobStatus.ACTIVE:
             status = HelixJobStatus.ACTIVE
         credentials = self._executor_config.gateway_credentials
-        if (
+        renewing = (
             credentials is not None
             and credentials.renewal_mode == "helix"
-            and step.step_spec is not None
-            and step.step_spec.gateway_providers
             and step_status in (HelixJobStatus.PENDING, HelixJobStatus.ACTIVE)
             and phase in (pb.SANDBOX_PHASE_PROVISIONING, pb.SANDBOX_PHASE_READY)
-        ):
+        )
+        # Secret providers and platform access renew independently: losing one must not lapse the other.
+        problems: list[str] = []
+        if renewing and step.step_spec is not None and step.step_spec.gateway_providers:
             try:
                 asyncio.run(self._prepare_providers(step, sandbox_name, renew=True))
             except ProviderAccessRevoked:
-                return JobUpdate(
-                    status=status,
-                    status_details={
-                        "message": "Gateway provider access was removed. Start a new workload to restore access."
-                    },
-                )
+                problems.append("Gateway provider access was removed. Start a new workload to restore access.")
             except Exception:
                 # RPC errors can contain registration tickets. Keep public status
                 # and logs generic; the next reconcile retries without extending expiry.
                 logger.warning("Gateway credential renewal failed for job step %s; retrying.", step.id)
-                return JobUpdate(
-                    status=status,
-                    status_details={"message": "Gateway credential renewal failed; retrying. Credentials may expire."},
-                )
-        if (
-            credentials is not None
-            and credentials.renewal_mode == "helix"
-            and step_status in (HelixJobStatus.PENDING, HelixJobStatus.ACTIVE)
-            and phase == pb.SANDBOX_PHASE_READY
-            and WORKLOAD_DELEGATION_ID_LABEL in sandbox.metadata.labels
-        ):
+                problems.append("Gateway credential renewal failed; retrying. Credentials may expire.")
+        if renewing and WORKLOAD_DELEGATION_ID_LABEL in sandbox.metadata.labels:
             try:
                 asyncio.run(self._renew_platform_access(step, sandbox_name))
             except ProviderAccessRevoked:
-                return JobUpdate(
-                    status=status,
-                    status_details={"message": "Platform access was removed. Start a new workload to restore access."},
-                )
+                problems.append("Platform access was removed. Start a new workload to restore access.")
             except Exception:
                 logger.warning("Platform access renewal failed for job step %s; retrying.", step.id)
-                return JobUpdate(
-                    status=status,
-                    status_details={"message": "Platform access renewal failed; retrying. Helix access may lapse."},
-                )
-        return JobUpdate(status=status, status_details={"message": f"Sandbox phase {phase_name}"})
+                problems.append("Platform access renewal failed; retrying. Helix access may lapse.")
+        return JobUpdate(status=status, status_details={"message": " ".join(problems) or f"Sandbox phase {phase_name}"})
 
     def _sync_ttl_exceeded(self, step: HelixJobStepWithContext, step_status: HelixJobStatus, phase: int) -> int | None:
         """The exceeded TTL in seconds for a non-terminal sandbox, or None."""
@@ -944,7 +925,7 @@ class OpenShellJobBackend(JobBackend[OpenShellExecutionProvider, PluginOpenShell
             return "Workload token exchange requires an HTTPS platform URL for OpenShell sandboxes."
         return None
 
-    def _existing_sandbox(self, sandbox_name: str) -> Any | JobUpdate | None:
+    def _existing_sandbox(self, sandbox_name: str) -> pb.Sandbox | JobUpdate | None:
         try:
             return self._client.get_sandbox(sandbox_name, workspace=self._workspace)
         except grpc.RpcError as exc:
@@ -970,7 +951,7 @@ class OpenShellJobBackend(JobBackend[OpenShellExecutionProvider, PluginOpenShell
             return None
         return grant
 
-    def _adopt_existing_sandbox(self, step: HelixJobStepWithContext, sandbox: Any) -> JobUpdate:
+    def _adopt_existing_sandbox(self, step: HelixJobStepWithContext, sandbox: pb.Sandbox) -> JobUpdate:
         """Continue with a sandbox an earlier schedule of this attempt created.
 
         The sandbox label is only a hint. The grant must be this step's own,

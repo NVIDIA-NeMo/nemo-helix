@@ -36,7 +36,6 @@ from .tickets import RegistrationDenied
 
 DRIVER_NAME = "nemo"
 CAPABILITY = "openshell.credentials.contract"
-# Stop serving a delegated token this long before Helix stops accepting it.
 
 logger = logging.getLogger(__name__)
 

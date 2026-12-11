@@ -896,7 +896,14 @@ def platform_access(setup, *, profile: dict | None = None) -> dict:
     )
     setup.provisioner.config.platform_profile = "helix-platform"
     setup.gateway.profile = pb.ProviderProfile(
-        **(profile or {"credentials": [{"env_vars": [PLATFORM_ACCESS_TOKEN_ENV], "auth_style": "bearer"}]})
+        **(
+            profile
+            or {
+                "credentials": [
+                    {"env_vars": [PLATFORM_ACCESS_TOKEN_ENV], "auth_style": "bearer", "stable_placeholder": True}
+                ]
+            }
+        )
     )
     return {key: setup.kwargs[key] for key in ("workload_workspace", "workload_id", "workload", "auth_context")}
 
@@ -961,6 +968,30 @@ async def test_platform_access_requires_an_endpointless_static_bearer_profile(se
     assert not setup.gateway.providers
 
 
+@pytest.mark.parametrize(("renewal_mode", "accepted"), [("helix", False), ("gateway", True)])
+async def test_helix_renewal_requires_a_stable_platform_placeholder(setup, renewal_mode, accepted):
+    """The workload captures its placeholder once, so it must survive the provider updates Helix renewal makes."""
+    kwargs = platform_access(
+        setup, profile={"credentials": [{"env_vars": [PLATFORM_ACCESS_TOKEN_ENV], "auth_style": "bearer"}]}
+    )
+    setup.provisioner.config.renewal_mode = renewal_mode
+    if accepted:
+        await setup.provisioner.prepare_platform_access(proof=PROOF, **kwargs)
+    else:
+        with pytest.raises(setup.error_type, match="stable_placeholder"):
+            await setup.provisioner.prepare_platform_access(proof=PROOF, **kwargs)
+    assert bool(setup.gateway.providers) == accepted
+
+
+async def test_platform_provider_name_is_distinct_from_a_secret_provider_aliased_platform_access(setup):
+    (secret_provider,) = await setup.provisioner.prepare({"platform-access": binding()["service"]}, **setup.kwargs)
+
+    platform_provider = await setup.provisioner.prepare_platform_access(proof=PROOF, **platform_access(setup))
+
+    assert platform_provider != secret_provider
+    assert set(setup.gateway.providers) == {secret_provider, platform_provider}
+
+
 @pytest.mark.parametrize("change", ["unconfigured", "service-creator", "no-creator", "other-kind", "other-workspace"])
 async def test_platform_access_rejects_incomplete_context_before_registration(setup, change):
     kwargs = platform_access(setup)
@@ -1009,7 +1040,7 @@ async def test_cleanup_removes_the_platform_provider_and_its_proof(setup):
 
 @pytest.mark.parametrize(
     ("condition", "updates"),
-    [("due", 1), ("recent", 0), ("gateway-mode", 0), ("provisioning", 0)],
+    [("due", 1), ("recent", 0), ("gateway-mode", 0), ("provisioning", 1), ("stopping", 0)],
 )
 async def test_platform_access_renewal_bumps_the_provider_without_resending_anything(setup, condition, updates):
     kwargs = platform_access(setup)
@@ -1018,7 +1049,10 @@ async def test_platform_access_renewal_bumps_the_provider_without_resending_anyt
     _owner, handle, _claims = platform_claims(setup, name)
     setup.gateway.attached.add("sandbox-1")
     if condition == "provisioning":
+        # A slow image pull can outlast the first token, so renewal does not wait for READY.
         setup.gateway.phase = pb.SANDBOX_PHASE_PROVISIONING
+    elif condition == "stopping":
+        setup.gateway.phase = pb.SANDBOX_PHASE_STOPPING
     if condition != "recent":
         setup.provisioner.clock = lambda: 4000000000
 

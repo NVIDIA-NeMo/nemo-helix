@@ -360,7 +360,8 @@ class JobProviderProvisioner:
     ) -> tuple[str, dict[str, str]]:
         """Name and ownership labels of a workload's platform access provider."""
         owner = _digest([self.config.gateway_id, workload_workspace, workload_id])
-        name = "nhx-" + _digest([owner, "platform-access", workload.id, workload.attempt_id])[:40]
+        # A JSON object, so it differs from every secret provider's name input, whatever its alias.
+        name = "nhx-" + _digest({"platform_access": [owner, workload.id, workload.attempt_id]})[:40]
         labels = {
             _OWNER: owner,
             _BINDING: _digest(
@@ -383,9 +384,10 @@ class JobProviderProvisioner:
         """Create the provider that injects the creator's delegated Helix access; return its name.
 
         The delegation proof travels to the credential driver inside the signed
-        ticket and nowhere else. Call this only before the sandbox exists: a
-        provider left by an interrupted attempt holds a proof that no longer
-        matches the grant, so it is replaced rather than reused.
+        ticket, which the gateway relays, and nowhere else. Call this only before
+        the sandbox exists: a provider left by an interrupted attempt holds a
+        proof that no longer matches the grant, so it is replaced rather than
+        reused.
         """
         if workload.kind != "job":
             raise ProviderProvisioningError("Expected a job credential binding.")
@@ -419,6 +421,12 @@ class JobProviderProvisioner:
             raise ProviderProvisioningError(
                 "The platform access profile must declare no endpoints and exactly one static bearer "
                 f"credential, {PLATFORM_ACCESS_TOKEN_ENV}."
+            )
+        if self.config.renewal_mode == "helix" and not credentials[0].stable_placeholder:
+            # The workload captures its placeholder once. Without this it stops resolving at the first renewal.
+            raise ProviderProvisioningError(
+                "With renewal_mode: helix, the platform access profile must set stable_placeholder: true "
+                f"on {PLATFORM_ACCESS_TOKEN_ENV}."
             )
         name, labels = self._platform_access_identity(
             workload_workspace=workload_workspace, workload_id=workload_id, workload=workload, principal=principal
@@ -469,9 +477,10 @@ class JobProviderProvisioner:
     ) -> None:
         """Advance the provider version so the gateway resolves a fresh access token.
 
-        Only for Helix-managed renewal, and only once the sandbox is READY. A
-        missing or detached provider is never recreated: the proof is gone, so
-        the workload must be started again.
+        Only for Helix-managed renewal, from the moment the sandbox is created:
+        a slow image pull can outlast the first token. A missing or detached
+        provider is never recreated: the proof is gone, so the workload must be
+        started again.
 
         The interval follows the token's lifetime, not renewal_interval_seconds:
         OpenShell closes the sandbox's open connections on every provider
@@ -488,7 +497,7 @@ class JobProviderProvisioner:
         sandbox = (
             await self.client.get_sandbox(pb.GetSandboxRequest(workspace_scope=self._scope(), name=workload_id))
         ).sandbox
-        if sandbox.status.phase != pb.SANDBOX_PHASE_READY:
+        if sandbox.status.phase not in (pb.SANDBOX_PHASE_PROVISIONING, pb.SANDBOX_PHASE_READY):
             return
         try:
             existing = await self.client.get_provider(pb.GetProviderRequest(workspace_scope=self._scope(), name=name))
