@@ -773,3 +773,51 @@ def test_non_object_extra_evaluation_context_is_rejected(client: TestClient) -> 
 
     response = _post_atif(client, body)
     assert response.status_code == 422, response.text
+
+
+def test_an_agent_tagged_session_with_no_score_is_left_out_of_the_evaluation(client: TestClient) -> None:
+    """A late agent trace next to its scored fallback copy is counted once; a scored agent trace still counts."""
+    suffix = uuid4().hex[:8]
+    baseline, candidate = f"late-agent-base-{suffix}", f"late-agent-cand-{suffix}"
+    _create_named_evaluation(client, baseline)
+    _create_named_evaluation(client, candidate)
+
+    # (evaluation, run, test case, score, cost, tagged by the agent)
+    seeds: list[tuple[str, str, str, float | None, float, bool]] = [
+        (baseline, "run", "case-1", 1.0, 0.10, False),
+        (baseline, "run", "case-2", 0.5, 0.20, False),
+        (candidate, "fallback", "case-1", 1.0, 0.10, False),
+        (candidate, "late-agent", "case-1", None, 0.90, True),
+        (candidate, "agent", "case-2", 0.5, 0.20, True),
+    ]
+    for index, (evaluation_id, run_id, test_case_id, score, cost_usd, tagged) in enumerate(seeds):
+        body = _atif_body(
+            started_at=SESSION_STARTED_AT,
+            evaluation_id=evaluation_id,
+            run_id=run_id,
+            test_case_id=test_case_id,
+            score=score,
+            cost_usd=cost_usd,
+            latency_ms=1000,
+            offset_seconds=index * 10,
+        )
+        if tagged:
+            body["agent"]["extra"] = {"nemo.eval.session_id": f"job-1:{test_case_id}"}
+        response = _post_atif(client, body)
+        assert response.status_code == 201, response.text
+
+    evaluation = client.get(f"{EVALUATIONS}/{candidate}").json()
+    assert evaluation["run_count"] == 2
+    assert evaluation["cost_usd"]["sum"] == pytest.approx(0.30)
+
+    sessions = client.get(f"{EVALUATIONS}/{candidate}/sessions").json()
+    assert sessions["pagination"]["total_results"] == 2
+    assert {row["session_id"] for row in sessions["data"]} == {
+        f"{candidate}-fallback-case-1",
+        f"{candidate}-agent-case-2",
+    }
+
+    compared = client.get(
+        f"{EVALUATIONS}/compare", params={"baseline": baseline, "candidate": candidate, "metric": "cost_usd"}
+    ).json()
+    assert (compared["n_pairs"], compared["better"], compared["same"], compared["worse"]) == (2, 0, 2, 0)

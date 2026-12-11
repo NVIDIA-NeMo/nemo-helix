@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from nemo_helix_plugin.intake.span_attributes import EVAL_SESSION_ATTRIBUTE
 from nhx.intake.repository.clickhouse.executor import ClickHouseExecutor, ClickHouseQuery
 from nhx.intake.repository.clickhouse.tables import ClickHouseTable
 from nhx.intake.repository.clickhouse.trace import current_spans_sql
@@ -132,6 +133,8 @@ class ClickHouseEvaluationSessionRepository(EvaluationSessionRepository):
 
         count_sql = _count_sql(
             trace_index_table=trace_index_table,
+            spans_table=spans_table,
+            evaluator_results_table=evaluator_results_table,
             scoped_filter_sql=scoped_filter_sql,
             created_after_sql=created_after_sql,
         )
@@ -157,6 +160,7 @@ class ClickHouseEvaluationSessionRepository(EvaluationSessionRepository):
             page_refs_sql = _metric_sort_page_refs_sql(
                 trace_index_table=trace_index_table,
                 spans_table=spans_table,
+                evaluator_results_table=evaluator_results_table,
                 scoped_filter_sql=scoped_filter_sql,
                 created_after_sql=created_after_sql,
                 span_after_sql=span_after_sql,
@@ -166,6 +170,8 @@ class ClickHouseEvaluationSessionRepository(EvaluationSessionRepository):
         else:
             page_refs_sql = _page_refs_sql(
                 trace_index_table=trace_index_table,
+                spans_table=spans_table,
+                evaluator_results_table=evaluator_results_table,
                 scoped_filter_sql=scoped_filter_sql,
                 created_after_sql=created_after_sql,
                 sort_keys=sort_keys or [],
@@ -229,6 +235,8 @@ def _scoped_filter(*, test_case_name: str | None, status: SpanStatus | None) -> 
 def _scoped_sessions_sql(
     trace_index_table: str,
     *,
+    spans_table: str,
+    evaluator_results_table: str,
     scoped_filter_sql: str,
     created_after_sql: str,
     mode: IntakeResponseMode,
@@ -252,7 +260,7 @@ def _scoped_sessions_sql(
         )
     )
     select_sql = ",\n            ".join(select_columns)
-    return f"""
+    scoped_sessions_sql = f"""
         SELECT
             {select_sql}
         FROM {trace_index_table} FINAL
@@ -263,16 +271,51 @@ def _scoped_sessions_sql(
         ORDER BY root_started_at ASC, root_span_id ASC
         LIMIT 1 BY workspace, session_id, evaluation_name
     """
+    return without_unscored_agent_sessions_sql(
+        scoped_sessions_sql, spans_table=spans_table, evaluator_results_table=evaluator_results_table
+    )
+
+
+def without_unscored_agent_sessions_sql(
+    scoped_sessions_sql: str, *, spans_table: str, evaluator_results_table: str
+) -> str:
+    """Drop the scope's agent-tagged sessions that have no evaluator result.
+
+    An agent tags its own trace with the eval session id. The eval job scores that trace when it finds
+    it, and scores a fallback copy of the row when it doesn't, so a tagged session with no result is a
+    late or retried duplicate of a run that is already counted.
+    """
+    return f"""
+        SELECT *
+        FROM ({scoped_sessions_sql}) AS in_scope
+        WHERE session_id NOT IN (
+            SELECT session_id
+            FROM {spans_table}
+            WHERE workspace = %(workspace)s
+                AND session_id IN (SELECT session_id FROM ({scoped_sessions_sql}))
+                AND mapContains(attributes_string, '{EVAL_SESSION_ATTRIBUTE}')
+                AND session_id NOT IN (
+                    SELECT session_id
+                    FROM {evaluator_results_table}
+                    WHERE workspace = %(workspace)s
+                        AND session_id IN (SELECT session_id FROM ({scoped_sessions_sql}))
+                )
+        )
+    """
 
 
 def _count_sql(
     *,
     trace_index_table: str,
+    spans_table: str,
+    evaluator_results_table: str,
     scoped_filter_sql: str,
     created_after_sql: str,
 ) -> str:
     scoped_sessions_sql = _scoped_sessions_sql(
         trace_index_table,
+        spans_table=spans_table,
+        evaluator_results_table=evaluator_results_table,
         scoped_filter_sql=scoped_filter_sql,
         created_after_sql=created_after_sql,
         mode="summary",
@@ -302,6 +345,8 @@ def _build_order_by(sort_keys: list[tuple[str, bool]], expr_map: dict[str, str],
 def _page_refs_sql(
     *,
     trace_index_table: str,
+    spans_table: str,
+    evaluator_results_table: str,
     scoped_filter_sql: str,
     created_after_sql: str,
     sort_keys: list[tuple[str, bool]],
@@ -310,6 +355,8 @@ def _page_refs_sql(
 
     scoped_sessions_sql = _scoped_sessions_sql(
         trace_index_table,
+        spans_table=spans_table,
+        evaluator_results_table=evaluator_results_table,
         scoped_filter_sql=scoped_filter_sql,
         created_after_sql=created_after_sql,
         mode="summary",
@@ -338,6 +385,7 @@ def _metric_sort_page_refs_sql(
     *,
     trace_index_table: str,
     spans_table: str,
+    evaluator_results_table: str,
     scoped_filter_sql: str,
     created_after_sql: str,
     span_after_sql: str,
@@ -357,6 +405,8 @@ def _metric_sort_page_refs_sql(
     # summary mode: text payloads are not needed for sorting
     scoped_sessions_sql = _scoped_sessions_sql(
         trace_index_table,
+        spans_table=spans_table,
+        evaluator_results_table=evaluator_results_table,
         scoped_filter_sql=scoped_filter_sql,
         created_after_sql=created_after_sql,
         mode="summary",

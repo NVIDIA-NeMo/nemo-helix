@@ -211,7 +211,7 @@ async def test_evaluation_rollups_bound_sessions_to_created_after():
     assert (
         "ingested_at >= toDateTime64(fromUnixTimestamp64Micro(%(created_after_0)s), 3)" in executor.queries[1].statement
     )
-    assert executor.queries[2].statement.count("event_ts >= fromUnixTimestamp64Micro(%(created_after_0)s)") == 2
+    assert executor.queries[2].statement.count("event_ts >= fromUnixTimestamp64Micro(%(created_after_0)s)") == 4
 
 
 @pytest.mark.asyncio

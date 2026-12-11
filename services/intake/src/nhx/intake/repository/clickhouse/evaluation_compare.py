@@ -27,7 +27,11 @@ from nhx.intake.repository.clickhouse.evaluation_lifetime import (
     joined_lifetime_sql,
     require_created_after_entries,
 )
-from nhx.intake.repository.clickhouse.evaluation_session import SESSION_USAGE, usage_by_session_sql
+from nhx.intake.repository.clickhouse.evaluation_session import (
+    SESSION_USAGE,
+    usage_by_session_sql,
+    without_unscored_agent_sessions_sql,
+)
 from nhx.intake.repository.clickhouse.executor import ClickHouseExecutor, ClickHouseQuery
 from nhx.intake.repository.clickhouse.tables import ClickHouseTable
 from nhx.intake.repository.clickhouse.trace import current_spans_sql
@@ -57,10 +61,17 @@ class ClickHouseEvaluationCompareRepository(EvaluationCompareRepository):
         # since its own creation, matching the session list and the rollups.
         created_after_sql, created_after_parameters = created_after_bound_sql(evaluation_names, created_after_by_name)
         parameters: dict[str, Any] = {"workspace": workspace, **evaluation_parameters, **created_after_parameters}
-        scoped_sessions = _scoped_sessions_sql(
-            trace_index_table=self._executor.table(ClickHouseTable.TRACE_INDEX),
-            evaluation_names_sql=evaluation_names_sql,
-            created_after_sql=created_after_sql,
+        trace_index_table = self._executor.table(ClickHouseTable.TRACE_INDEX)
+        spans_table = self._executor.table(ClickHouseTable.SPANS)
+        evaluator_results_table = self._executor.table(ClickHouseTable.EVALUATOR_RESULTS)
+        scoped_sessions = without_unscored_agent_sessions_sql(
+            _scoped_sessions_sql(
+                trace_index_table=trace_index_table,
+                evaluation_names_sql=evaluation_names_sql,
+                created_after_sql=created_after_sql,
+            ),
+            spans_table=spans_table,
+            evaluator_results_table=evaluator_results_table,
         )
 
         evaluator_name = metric.evaluator_name
@@ -69,7 +80,7 @@ class ClickHouseEvaluationCompareRepository(EvaluationCompareRepository):
             statement, query_name = (
                 _evaluator_sessions_sql(
                     scoped_sessions_sql=scoped_sessions,
-                    evaluator_results_table=self._executor.table(ClickHouseTable.EVALUATOR_RESULTS),
+                    evaluator_results_table=evaluator_results_table,
                     result_after_sql=joined_lifetime_sql(
                         RESULT_INGESTED_AFTER, evaluation_names, created_after_by_name
                     ),
@@ -88,7 +99,7 @@ class ClickHouseEvaluationCompareRepository(EvaluationCompareRepository):
             statement, query_name = (
                 _usage_sessions_sql(
                     scoped_sessions_sql=scoped_sessions,
-                    spans_table=self._executor.table(ClickHouseTable.SPANS),
+                    spans_table=spans_table,
                     span_after_sql=joined_lifetime_sql(SPAN_INGESTED_AFTER, evaluation_names, created_after_by_name),
                     metric=metric,
                 ),
