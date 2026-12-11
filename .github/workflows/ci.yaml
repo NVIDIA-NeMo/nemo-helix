@@ -575,7 +575,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-mise
         with:
-          tools: helm helm-docs kubeconform
+          tools: helm helm-docs kubeconform yq
       - name: Lint and validate Helm chart
         run: mise exec -- bash tools/lint/lint-helm.sh
       - name: Upload Helm lint artifacts

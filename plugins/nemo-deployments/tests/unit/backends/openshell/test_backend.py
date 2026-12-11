@@ -294,6 +294,19 @@ async def test_provider_proxy_rejects_delegation_not_matching_creator(
     mock_stub.CreateSandbox.assert_not_called()
 
 
+@pytest.mark.parametrize("expected", ["[2001:db8::1]", "2001:DB8::1", "2001:db8::2"])
+def test_platform_proxy_upstream_compares_ipv6_literals(openshell_backend, expected):
+    upstream = "http://[2001:db8::1]:8080"
+    config = _config()
+    config.containers[0].env.append(EnvVar(name="NHX_BASE_URL", value=upstream))
+    openshell_backend._executor_config.platform_egress = HelixEgressConfig(host=expected)
+    if expected.endswith("::2"):
+        with pytest.raises(ValueError, match="must match"):
+            openshell_backend._platform_proxy_upstream(config)
+    else:
+        assert openshell_backend._platform_proxy_upstream(config) == upstream
+
+
 @pytest.mark.parametrize("auth_enabled", [True, False])
 @pytest.mark.parametrize(
     "upstream,create_fails",

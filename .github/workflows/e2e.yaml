@@ -551,6 +551,81 @@ jobs:
           junit-report: report-kubernetes-builder-e2e.xml
           services-log-dir: ${{ runner.temp }}/e2e-services-logs
 
+  kind-ip-family-e2e:
+    name: Kind IP family (${{ matrix.family }})
+    needs: [eligibility, build-api-images, build-task-images]
+    if: needs.build-api-images.outputs.publish_images == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        family: [ipv4, ipv6]
+    permissions:
+      contents: read
+      packages: read
+    env:
+      KIND_CLUSTER_NAME: gha-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.family }}
+      KIND_IP_FAMILY: ${{ matrix.family }}
+      KUBE_CONTEXT: kind-gha-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.family }}
+      NHX_E2E_REGISTRY: ${{ needs.build-api-images.outputs.image_registry }}
+      NHX_E2E_TAG: ${{ needs.build-api-images.outputs.image_tag }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Set up kind with auth, Envoy and network policies
+        uses: ./.github/actions/setup-kind-cluster
+        with:
+          kind-cluster-name: ${{ env.KIND_CLUSTER_NAME }}
+          kind-ip-family: ${{ matrix.family }}
+          image-registry: ${{ env.NHX_E2E_REGISTRY }}
+          image-tag: ${{ env.NHX_E2E_TAG }}
+          kind-image-pull-token: ${{ github.token }}
+          kind-image-pull-user: ${{ github.actor }}
+          kind-enable-gateway: "false"
+          kind-enable-network-policies: "true"
+          wait-for-api: "false"
+          helm-extra-args: >-
+            -f e2e/k8s/values/network-policies.yaml
+            -f e2e/k8s/values/ip-family-${{ matrix.family }}.yaml
+            -f e2e/k8s/values/ip-family-probe.yaml
+            -f e2e/k8s/values/auth-overlay.yaml
+            --set envoyProxy.enabled=true
+            --set platformConfig.jobs.executor_defaults.kubernetes_job.default_task_image=${{ env.NHX_E2E_REGISTRY }}/nhx-tasks:${{ env.NHX_E2E_TAG }}
+            --set platformConfig.jobs.executor_defaults.kubernetes_job.launcher_image=${{ env.NHX_E2E_REGISTRY }}/nhx-api:${{ env.NHX_E2E_TAG }}
+
+      - name: Run IP family and job lifecycle tests
+        shell: bash
+        env:
+          E2E_SERVICES_LOG_DIR: ${{ runner.temp }}/e2e-services-logs
+        run: |
+          # The job client uses principal headers against the API; pytest checks Envoy separately.
+          kubectl -n nemo-helix port-forward --address 127.0.0.1 svc/nemo-helix-api :8080 > "$RUNNER_TEMP/api-forward.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          for _ in {1..60}; do
+            kill -0 "$pid" || { cat "$RUNNER_TEMP/api-forward.log"; exit 1; }
+            port=$(awk '/^Forwarding from 127\.0\.0\.1:[0-9]+ -> / {sub(/.*:/, "", $3); print $3; exit}' "$RUNNER_TEMP/api-forward.log")
+            [[ -z "$port" ]] || break
+            sleep 1
+          done
+          uv run --frozen pytest --kubernetes --cluster-url "http://127.0.0.1:${port:?port-forward failed}" \
+            --config e2e/quickstart/auth.yaml --no-cov --junitxml=report-ip-family.xml \
+            e2e/test_kubernetes_ip_families.py e2e/test_jobs.py::test_basic_platform_job_lifecycle
+          uv run --frozen python .github/scripts/check_junit_no_skips.py report-ip-family.xml --expect-tests 4
+
+      - name: Finalize Kind e2e
+        if: always()
+        uses: ./.github/actions/finalize-kind-e2e
+        with:
+          kind-cluster-name: ${{ env.KIND_CLUSTER_NAME }}
+          artifact-name: kind-ip-family-${{ matrix.family }}-artifacts
+          junit-report: report-ip-family.xml
+          services-log-dir: ${{ runner.temp }}/e2e-services-logs
+
   kind-network-policy-smoke:
     name: Kind NetworkPolicy smoke
     needs: [eligibility, build-api-images, build-task-images]
@@ -901,6 +976,7 @@ jobs:
       - kind-customizer-auth-e2e
       - kind-builder-e2e
       - kind-network-policy-smoke
+      - kind-ip-family-e2e
       - python-auth-idp-e2e-test
       - python-e2e-test
       - python-e2e-image-test

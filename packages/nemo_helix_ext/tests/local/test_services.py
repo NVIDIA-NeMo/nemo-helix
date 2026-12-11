@@ -933,6 +933,20 @@ def test_serve_embedded_app_with_socket_path_listens_on_tcp_and_uds(tmp_path: Pa
     )
 
 
+def test_serve_embedded_ipv6_app_uses_bound_sockets() -> None:
+    # The embedded app path also serves controller-only deployments.
+    cfg = ServiceRunConfig(transport="tcp", host="::", port=9090)
+    app = object()
+    with (
+        patch("nhx.platform_runner.server._run_server_on_bound_sockets") as bound,
+        patch.object(services, "_run_uvicorn") as implicit,
+    ):
+        services.serve_embedded_app(app, cfg, None)
+    assert bound.call_args.args == (app,)
+    assert bound.call_args.kwargs["host"] == "::"
+    implicit.assert_not_called()
+
+
 def test_serve_embedded_app_without_socket_path_sets_keep_alive_timeout() -> None:
     cfg = ServiceRunConfig(
         transport="tcp",

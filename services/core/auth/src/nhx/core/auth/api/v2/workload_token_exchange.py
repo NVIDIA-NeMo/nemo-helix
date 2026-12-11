@@ -719,7 +719,7 @@ def _kubernetes_api_url() -> str:
     host = os.environ.get("KUBERNETES_SERVICE_HOST")
     if not host:
         raise jwt.InvalidTokenError("Kubernetes service environment is unavailable")
-    if ":" in host:
+    if ":" in host and not host.startswith("["):
         host = f"[{host}]"
     return f"https://{host}:{os.environ.get('KUBERNETES_SERVICE_PORT', '443')}"
 

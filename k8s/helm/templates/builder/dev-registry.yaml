@@ -82,6 +82,7 @@ metadata:
     app.kubernetes.io/component: nhx-builder-registry
     {{- include "nemo-helix.labels" . | nindent 4 }}
 spec:
+  {{- include "nemo-helix.serviceIpFamilies" . | nindent 2 }}
   selector:
     app.kubernetes.io/component: nhx-builder-registry
     {{- include "nemo-helix.selectorLabels" . | nindent 4 }}

@@ -5,6 +5,10 @@ SPDX-License-Identifier: Apache-2.0
 
 {{- if and .Values.networkPolicies.enabled .Values.networkPolicies.jobs.enabled }}
 {{- $jobs := .Values.networkPolicies.jobs -}}
+{{- $externalBlocks := $jobs.externalEgress.ipBlocks | default list -}}
+{{- if include "nemo-helix.ipv6Enabled" . -}}
+{{- $externalBlocks = concat $externalBlocks ($jobs.externalEgress.ipv6IPBlocks | default list) -}}
+{{- end -}}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -17,7 +21,7 @@ spec:
     {{- toYaml $jobs.podSelector | nindent 4 }}
   policyTypes:
     - Egress
-  {{- if or $jobs.dns.enabled $jobs.platformApi.enabled (and $jobs.externalEgress.enabled $jobs.externalEgress.ipBlocks) $jobs.extraEgress }}
+  {{- if or $jobs.dns.enabled $jobs.platformApi.enabled (and $jobs.externalEgress.enabled $externalBlocks) $jobs.extraEgress }}
   egress:
     {{- if $jobs.dns.enabled }}
     - to:
@@ -38,9 +42,9 @@ spec:
         - protocol: TCP
           port: {{ default .Values.api.service.port $jobs.platformApi.port }}
     {{- end }}
-    {{- if and $jobs.externalEgress.enabled $jobs.externalEgress.ipBlocks }}
+    {{- if and $jobs.externalEgress.enabled $externalBlocks }}
     - to:
-        {{- range $block := $jobs.externalEgress.ipBlocks }}
+        {{- range $block := $externalBlocks }}
         - ipBlock:
             cidr: {{ $block.cidr | quote }}
             {{- with $block.except }}

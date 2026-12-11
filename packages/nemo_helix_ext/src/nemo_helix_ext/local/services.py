@@ -512,7 +512,7 @@ def serve_embedded_app(app: Any, cfg: ServiceRunConfig, socket_path: Path | None
     from nhx.platform_runner.local_network import docker_listener_host
 
     docker_host = docker_listener_host(cfg.host)
-    if socket_path is not None or docker_host:
+    if socket_path is not None or docker_host or ":" in cfg.host:
         from nhx.platform_runner.server import _run_server_on_bound_sockets
 
         _run_server_on_bound_sockets(

@@ -7,6 +7,8 @@ The NeMo Helix Helm chart does **not** install OpenSandbox. These files are
 values and BatchSandbox templates for the upstream OpenSandbox charts. Point
 jobs at **one** already-installed server.
 
+For IPv6-only clusters, set `[server].host = "::"` in `configToml` (or `OPENSANDBOX_SERVER_HOST=::` with the shared-kernel install helper). Configure the upstream Service separately; it does not inherit the NeMo chart's IP family settings.
+
 Use OpenSandbox for **sandboxed GRPO / NeMo Gym**: untrusted custom environment
 FileSets run in isolated pods, not in the training container. It does **not**
 sandbox the rest of the platform (API, DPO, SFT, inference). The default path
