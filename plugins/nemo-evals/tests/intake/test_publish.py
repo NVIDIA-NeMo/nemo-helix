@@ -113,7 +113,7 @@ async def test_publishes_trajectory_and_scores() -> None:
     )
     intake = InMemoryIntakeService()
     client = intake.client()
-    report = await publish_to_intake(result, client=client, experiment_id="exp-1")
+    report = await publish_to_intake(result, client=client, evaluation_name="exp-1")
 
     assert len(intake.atif_requests) == 1
     assert intake.atif_requests[0]["session_id"] == "run-1:t-1"
@@ -159,7 +159,7 @@ async def test_an_agent_row_trial_publishes_its_runtime_as_the_trajectory_window
     intake = InMemoryIntakeService()
     client = intake.client()
 
-    await publish_to_intake(result, client=client, experiment_id="exp-1")
+    await publish_to_intake(result, client=client, evaluation_name="exp-1")
 
     (step,) = intake.atif_requests[0]["steps"]
     invocation = step["extra"]["invocation"]
@@ -202,7 +202,7 @@ async def test_the_published_first_user_step_is_the_rows_input(
     )
     intake = InMemoryIntakeService()
 
-    await publish_to_intake(result, client=intake.client(), experiment_id="exp-1")
+    await publish_to_intake(result, client=intake.client(), evaluation_name="exp-1")
 
     (body,) = intake.atif_requests
     assert next(step["message"] for step in body["steps"] if step["source"] == "user") == first_user_step
@@ -232,8 +232,8 @@ async def test_an_agent_row_publishes_its_input_ahead_of_its_output_idempotently
     intake = InMemoryIntakeService()
     client = intake.client()
 
-    await publish_to_intake(result, client=client, experiment_id="exp-1")
-    await publish_to_intake(result, client=client, experiment_id="exp-1")
+    await publish_to_intake(result, client=client, evaluation_name="exp-1")
+    await publish_to_intake(result, client=client, evaluation_name="exp-1")
 
     first, again = intake.atif_requests
     assert [(step["source"], step["message"]) for step in first["steps"]] == [("user", "2+2?"), ("agent", "4")]
@@ -282,7 +282,7 @@ async def test_a_row_trajectory_publishes_as_steps_intake_ingests_with_input_and
     )
     intake = InMemoryIntakeService()
 
-    await publish_to_intake(result, client=intake.client(), experiment_id="exp-1")
+    await publish_to_intake(result, client=intake.client(), evaluation_name="exp-1")
 
     (recorded,) = intake.atif_requests
     body = {key: value for key, value in recorded.items() if key != "workspace"}
@@ -336,7 +336,7 @@ async def test_generated_and_failed_rows_publish_their_input_and_offline_rows_do
     )
     intake = InMemoryIntakeService()
 
-    report = await publish_to_intake(result, client=intake.client(), experiment_id="exp-1")
+    report = await publish_to_intake(result, client=intake.client(), evaluation_name="exp-1")
 
     assert report.trial_count == 3
     published = sorted([(step["source"], step["message"]) for step in body["steps"]] for body in intake.atif_requests)
@@ -370,7 +370,7 @@ async def test_rows_sharing_a_test_case_publish_their_own_inputs() -> None:
     )
     intake = InMemoryIntakeService()
 
-    await publish_to_intake(result, client=intake.client(), experiment_id="exp-1")
+    await publish_to_intake(result, client=intake.client(), evaluation_name="exp-1")
 
     assert len({trial.task_id for trial in result.trials}) == 1
     published = sorted([(step["source"], step["message"]) for step in body["steps"]] for body in intake.atif_requests)
@@ -390,7 +390,7 @@ async def test_a_rejected_trajectory_keeps_the_input_in_its_fallback(tmp_path: P
     result = _result([_trial_with_atif_trace(tmp_path)], [])
     result.tasks = [AgentEvalTask(id="task-1", intent="", inputs={"instruction": "real request"})]
 
-    await publish_to_intake(result, client=client, experiment_id="exp-1")
+    await publish_to_intake(result, client=client, evaluation_name="exp-1")
 
     (fallback,) = intake.atif_requests
     assert [(step["source"], step["message"]) for step in fallback["steps"]] == [
@@ -416,7 +416,7 @@ async def test_a_row_whose_generation_failed_publishes_an_errored_trajectory() -
     intake = InMemoryIntakeService()
     client = intake.client()
 
-    await publish_to_intake(result, client=client, experiment_id="exp-1")
+    await publish_to_intake(result, client=client, evaluation_name="exp-1")
 
     assert intake.atif_requests[0]["extra"]["error"] == {
         "type": "InferenceError",
@@ -437,7 +437,7 @@ async def test_publish_revalidates_model_copy_corrupted_measurements_before_netw
         await publish_to_intake(
             corrupted_result,
             client=client,
-            experiment_id="exp-1",
+            evaluation_name="exp-1",
         )
 
     assert intake.evaluation_lookups == []
@@ -456,7 +456,7 @@ async def test_an_unknown_evaluation_fails_the_run_before_any_trial_is_written()
     client = intake.client()
 
     with pytest.raises(PublishError, match="does not exist"):
-        await publish_to_intake(result, client=client, experiment_id="exp-1")
+        await publish_to_intake(result, client=client, evaluation_name="exp-1")
 
     assert intake.evaluation_lookups == [{"name": "exp-1", "workspace": "default"}]
     assert (intake.otlp_requests, intake.atif_requests, intake.evaluator_result_requests) == ([], [], [])
@@ -472,7 +472,7 @@ async def test_multiple_trials_each_get_their_own_session_and_span() -> None:
     )
     intake = InMemoryIntakeService()
     client = intake.client()
-    report = await publish_to_intake(result, client=client, experiment_id="exp-1")
+    report = await publish_to_intake(result, client=client, evaluation_name="exp-1")
 
     assert len(intake.atif_requests) == 2
     assert report.trial_count == 2
@@ -484,7 +484,7 @@ async def test_trial_without_scores_still_ingests_trajectory() -> None:
     result = _result(trials=[_trial("t-1")], scores=[])
     intake = InMemoryIntakeService()
     client = intake.client()
-    report = await publish_to_intake(result, client=client, experiment_id="exp-1")
+    report = await publish_to_intake(result, client=client, evaluation_name="exp-1")
 
     assert len(intake.atif_requests) == 1
     assert len(intake.evaluator_result_requests) == 0
@@ -495,7 +495,7 @@ async def test_explicit_workspace_overrides_client_default() -> None:
     result = _result(trials=[_trial("t-1")], scores=[])
     intake = InMemoryIntakeService()
     client = intake.client(workspace="default")
-    report = await publish_to_intake(result, client=client, experiment_id="exp-1", workspace="ws-2")
+    report = await publish_to_intake(result, client=client, evaluation_name="exp-1", workspace="ws-2")
     assert report.workspace == "ws-2"
     assert intake.atif_requests[0]["workspace"] == "ws-2"
 
@@ -505,7 +505,7 @@ async def test_missing_workspace_raises() -> None:
     intake = InMemoryIntakeService()
     client = intake.client(workspace=None)
     with pytest.raises(ValueError, match="workspace"):
-        await publish_to_intake(result, client=client, experiment_id="exp-1")
+        await publish_to_intake(result, client=client, evaluation_name="exp-1")
 
 
 async def test_unresolvable_span_raises_publish_error() -> None:
@@ -517,7 +517,7 @@ async def test_unresolvable_span_raises_publish_error() -> None:
     intake.root_span_prefix = None
     client = intake.client()
     with pytest.raises(PublishError, match="No root span"):
-        await publish_to_intake(result, client=client, experiment_id="exp-1")
+        await publish_to_intake(result, client=client, evaluation_name="exp-1")
 
 
 async def test_ingest_failure_propagates() -> None:
@@ -526,7 +526,7 @@ async def test_ingest_failure_propagates() -> None:
     intake.atif_failure = 400
     client = intake.client()
     with pytest.raises(PublishError, match="BadRequestError: HTTP 400"):
-        await publish_to_intake(result, client=client, experiment_id="exp-1")
+        await publish_to_intake(result, client=client, evaluation_name="exp-1")
 
 
 async def test_failed_and_non_finite_scores_publish_as_failed_rows() -> None:
@@ -542,7 +542,7 @@ async def test_failed_and_non_finite_scores_publish_as_failed_rows() -> None:
     )
     intake = InMemoryIntakeService()
     client = intake.client()
-    report = await publish_to_intake(result, client=client, experiment_id="exp-1")
+    report = await publish_to_intake(result, client=client, evaluation_name="exp-1")
 
     assert {(call["name"], call.get("status", "SCORED")) for call in intake.evaluator_result_requests} == {
         ("accuracy.score", "SCORED"),
@@ -569,7 +569,7 @@ async def test_publishes_failed_outputs_from_retained_metric_declarations() -> N
     await publish_to_intake(
         result,
         client=intake.client(),
-        experiment_id="exp-1",
+        evaluation_name="exp-1",
         retained_output_names={
             ("task-1", "judge"): ["accuracy", "relevance"],
             ("other-task", "judge"): ["other"],
@@ -599,7 +599,7 @@ async def test_one_trial_failure_does_not_block_others_and_is_reported() -> None
     client = intake.client()
 
     with pytest.raises(PublishError) as excinfo:
-        await publish_to_intake(result, client=client, experiment_id="exp-1", max_concurrency=1)
+        await publish_to_intake(result, client=client, evaluation_name="exp-1", max_concurrency=1)
 
     # The healthy trial still published despite the other failing.
     assert any(call["session_id"] == "run-1:t-1" for call in intake.evaluator_result_requests)
@@ -660,7 +660,7 @@ async def test_a_rejected_trajectory_falls_back_instead_of_failing_the_trial(tmp
     report = await publish_to_intake(
         _result([trial], [_score("t-1", "m", [MetricOutput(name="score", value=1.0)])]),
         client=client,
-        experiment_id="eval-1",
+        evaluation_name="eval-1",
         workspace="ws-1",
     )
 
@@ -697,7 +697,7 @@ async def test_a_trial_with_an_untimed_recorded_trajectory_publishes_its_runtime
     intake = InMemoryIntakeService()
     client = intake.client()
 
-    await publish_to_intake(_result([trial], []), client=client, experiment_id="exp-1")
+    await publish_to_intake(_result([trial], []), client=client, evaluation_name="exp-1")
 
     *_, last_step = intake.atif_requests[0]["steps"]
     invocation = last_step["extra"]["invocation"]
@@ -739,7 +739,7 @@ async def test_a_trial_with_an_otlp_trace_publishes_otlp_and_skips_atif() -> Non
     report = await publish_to_intake(
         _result([_otlp_trial()], [_score("t-1", "accuracy", [MetricOutput(name="score", value=1.0)])]),
         client=client,
-        experiment_id="exp-1",
+        evaluation_name="exp-1",
         agent_name="a",
     )
 
@@ -761,7 +761,7 @@ async def test_the_published_otlp_payload_carries_the_stamped_identity() -> None
     await publish_to_intake(
         _result([_otlp_trial()], [_score("t-1", "accuracy", [MetricOutput(name="score", value=1.0)])]),
         client=client,
-        experiment_id="exp-1",
+        evaluation_name="exp-1",
         agent_name="a",
     )
 
@@ -784,7 +784,7 @@ async def test_a_trial_without_an_otlp_trace_still_publishes_atif() -> None:
     await publish_to_intake(
         _result([_trial("t-1")], [_score("t-1", "accuracy", [MetricOutput(name="score", value=1.0)])]),
         client=client,
-        experiment_id="exp-1",
+        evaluation_name="exp-1",
         agent_name="a",
     )
 
@@ -804,7 +804,7 @@ async def test_an_otlp_trace_with_no_single_root_falls_back_to_atif() -> None:
             [_score("t-1", "accuracy", [MetricOutput(name="score", value=1.0)])],
         ),
         client=client,
-        experiment_id="exp-1",
+        evaluation_name="exp-1",
         agent_name="a",
     )
 
@@ -833,7 +833,7 @@ async def test_trial_totals_land_on_the_root_span_only() -> None:
     await publish_to_intake(
         _result([trial], [_score("t-1", "accuracy", [MetricOutput(name="score", value=1.0)])]),
         client=client,
-        experiment_id="exp-1",
+        evaluation_name="exp-1",
         agent_name="a",
     )
 
@@ -868,7 +868,7 @@ async def test_a_root_span_with_no_usable_id_falls_back_to_atif() -> None:
             [_score("t-1", "accuracy", [MetricOutput(name="score", value=1.0)])],
         ),
         client=client,
-        experiment_id="exp-1",
+        evaluation_name="exp-1",
         agent_name="a",
     )
 
@@ -887,7 +887,7 @@ async def test_a_span_without_a_start_time_is_given_the_runs() -> None:
     await publish_to_intake(
         _result([_otlp_trial()], [_score("t-1", "accuracy", [MetricOutput(name="score", value=1.0)])]),
         client=client,
-        experiment_id="exp-1",
+        evaluation_name="exp-1",
         agent_name="a",
     )
 
@@ -905,7 +905,7 @@ async def test_an_untimed_root_span_is_given_the_trials_runtime_as_its_end() -> 
     intake = InMemoryIntakeService()
     client = intake.client()
 
-    await publish_to_intake(_result([trial], []), client=client, experiment_id="exp-1", agent_name="a")
+    await publish_to_intake(_result([trial], []), client=client, evaluation_name="exp-1", agent_name="a")
 
     sent = ExportTraceServiceRequest()
     sent.ParseFromString(intake.otlp_requests[0]["body"])
@@ -929,7 +929,7 @@ async def test_a_root_span_with_its_own_end_keeps_it_over_the_trials_runtime() -
     intake = InMemoryIntakeService()
     client = intake.client()
 
-    await publish_to_intake(_result([trial], []), client=client, experiment_id="exp-1", agent_name="a")
+    await publish_to_intake(_result([trial], []), client=client, evaluation_name="exp-1", agent_name="a")
 
     sent = ExportTraceServiceRequest()
     sent.ParseFromString(intake.otlp_requests[0]["body"])
@@ -948,7 +948,7 @@ async def test_a_failed_trial_marks_its_root_span_failed() -> None:
     await publish_to_intake(
         _result([trial], [_score("t-1", "accuracy", [MetricOutput(name="score", value=1.0)])]),
         client=client,
-        experiment_id="exp-1",
+        evaluation_name="exp-1",
         agent_name="a",
     )
 
@@ -989,7 +989,7 @@ async def test_a_gym_rollout_whose_agent_never_ran_publishes_a_failed_root_span(
     trials = trials_from_rollouts(rollouts, tasks, index_map, run_id="run-1")
     intake = InMemoryIntakeService()
 
-    await publish_to_intake(_result(trials, []), client=intake.client(), experiment_id="exp-1", agent_name="a")
+    await publish_to_intake(_result(trials, []), client=intake.client(), evaluation_name="exp-1", agent_name="a")
 
     roots = []
     for request in intake.otlp_requests:
@@ -1013,7 +1013,7 @@ async def test_a_partly_rejected_otlp_batch_fails_the_trial_instead_of_scoring_i
         await publish_to_intake(
             _result([_otlp_trial()], [_score("t-1", "accuracy", [MetricOutput(name="score", value=1.0)])]),
             client=client,
-            experiment_id="exp-1",
+            evaluation_name="exp-1",
             agent_name="a",
         )
 
@@ -1054,7 +1054,7 @@ async def test_caller_identity_overrides_the_published_root_span_only() -> None:
     await publish_to_intake(
         _result([_otlp_trial(extra_spans=[child])], []),
         client=intake.client(),
-        experiment_id="exp-1",
+        evaluation_name="exp-1",
         agent_name="eval-agent",
         agent_version="3.1.4",
         model_name="gpt-x",
@@ -1084,8 +1084,8 @@ async def test_publishing_twice_leaves_the_cached_trace_bytes_untouched() -> Non
     intake = InMemoryIntakeService()
 
     result = _result([trial], [])
-    await publish_to_intake(result, client=intake.client(), experiment_id="exp-1", agent_name="eval-agent")
-    await publish_to_intake(result, client=intake.client(), experiment_id="exp-1", agent_name="eval-agent")
+    await publish_to_intake(result, client=intake.client(), evaluation_name="exp-1", agent_name="eval-agent")
+    await publish_to_intake(result, client=intake.client(), evaluation_name="exp-1", agent_name="eval-agent")
 
     after = ExportTraceServiceRequest(resource_spans=await handle.resource_spans()).SerializeToString()
     assert after == before
@@ -1099,7 +1099,7 @@ async def test_a_split_trace_carries_the_identity_on_the_root_request() -> None:
     await publish_to_intake(
         _result([_large_otlp_trial(1000)], []),
         client=intake.client(),
-        experiment_id="exp-1",
+        evaluation_name="exp-1",
         agent_name="eval-agent",
         agent_version="3.1.4",
         model_name="gpt-x",
@@ -1166,7 +1166,7 @@ async def test_a_trace_over_the_default_budget_is_sent_as_several_requests() -> 
             [_large_otlp_trial(2 * 1024 * 1024)], [_score("t-1", "accuracy", [MetricOutput(name="score", value=1.0)])]
         ),
         client=intake.client(),
-        experiment_id="exp-1",
+        evaluation_name="exp-1",
         agent_name="a",
     )
 
@@ -1183,7 +1183,7 @@ async def test_a_trace_within_the_budget_is_sent_as_one_request() -> None:
     await publish_to_intake(
         _result([_large_otlp_trial(1000)], []),
         client=intake.client(),
-        experiment_id="exp-1",
+        evaluation_name="exp-1",
         agent_name="a",
         max_otlp_request_bytes=1024 * 1024,
     )
@@ -1197,7 +1197,7 @@ async def test_an_overridden_budget_splits_a_trace_the_default_would_send_whole(
     await publish_to_intake(
         _result([_large_otlp_trial(1000)], []),
         client=intake.client(),
-        experiment_id="exp-1",
+        evaluation_name="exp-1",
         agent_name="a",
         max_otlp_request_bytes=2500,
     )
@@ -1220,7 +1220,7 @@ async def test_a_span_too_large_for_the_budget_fails_the_trial_before_any_of_it_
                 ],
             ),
             client=intake.client(),
-            experiment_id="exp-1",
+            evaluation_name="exp-1",
             agent_name="a",
             max_otlp_request_bytes=800,
         )
@@ -1240,7 +1240,7 @@ async def test_a_rejection_in_a_later_request_fails_the_trial_before_its_scores(
         await publish_to_intake(
             _result([_large_otlp_trial(1000)], [_score("t-1", "accuracy", [MetricOutput(name="score", value=1.0)])]),
             client=intake.client(),
-            experiment_id="exp-1",
+            evaluation_name="exp-1",
             agent_name="a",
             max_otlp_request_bytes=2500,
         )
@@ -1259,7 +1259,7 @@ async def test_a_non_positive_otlp_budget_is_rejected_before_any_request(budget:
         await publish_to_intake(
             _result([_otlp_trial()], []),
             client=intake.client(),
-            experiment_id="exp-1",
+            evaluation_name="exp-1",
             agent_name="a",
             max_otlp_request_bytes=budget,
         )
@@ -1276,7 +1276,7 @@ async def test_a_gateway_recorded_trials_trajectory_says_its_usage_is_superseded
     await publish_to_intake(
         _result([_trial("t-1")], []),
         client=intake.client(),
-        experiment_id="exp-1",
+        evaluation_name="exp-1",
         usage_superseded_by_gateway=superseded,
     )
 
@@ -1294,7 +1294,7 @@ async def test_a_gateway_recorded_trials_otlp_root_says_its_usage_is_superseded(
     await publish_to_intake(
         _result([_otlp_trial(extra_spans=[child])], []),
         client=intake.client(),
-        experiment_id="exp-1",
+        evaluation_name="exp-1",
         usage_superseded_by_gateway=superseded,
     )
 
@@ -1343,7 +1343,7 @@ async def test_otlp_publication_forwards_identity_and_preserves_nested_agents() 
     trial = _otlp_trial(extra_spans=[_recorded_agent("aabbccddeeff0011")], operation="invoke_agent")
     intake = InMemoryIntakeService()
     await publish_to_intake(
-        _result([trial], []), client=intake.client(), experiment_id="exp-1", agent_name="declared", agent_version="v2"
+        _result([trial], []), client=intake.client(), evaluation_name="exp-1", agent_name="declared", agent_version="v2"
     )
     root, child = map(_attributes, _published_spans(intake))
     assert root["gen_ai.agent.name"].string_value == "declared"
@@ -1362,7 +1362,7 @@ async def test_recorded_task_instruction_beats_descendants_and_never_exposes_gra
     result = _result([trial], [])
     result.tasks = [AgentEvalTask(id="task-1", intent="private grader intent", inputs={"instruction": "real request"})]
     intake = InMemoryIntakeService()
-    await publish_to_intake(result, client=intake.client(), experiment_id="exp-1")
+    await publish_to_intake(result, client=intake.client(), evaluation_name="exp-1")
     root = _attributes(_published_spans(intake)[0])
     assert root["input.value"].string_value == "real request"
     assert root["nemo.evaluation.boundary.input"].string_value == "task.instruction"
@@ -1378,7 +1378,7 @@ async def test_a_trials_own_instruction_beats_its_tasks() -> None:
     result = _result([trial], [])
     result.tasks = [AgentEvalTask(id="task-1", intent="grader", inputs={"instruction": "task request"})]
     intake = InMemoryIntakeService()
-    await publish_to_intake(result, client=intake.client(), experiment_id="exp-1")
+    await publish_to_intake(result, client=intake.client(), evaluation_name="exp-1")
     root = _attributes(_published_spans(intake)[0])
     assert root["input.value"].string_value == "trial request"
 
@@ -1392,7 +1392,7 @@ async def test_conflicting_descendant_boundaries_stay_unknown_with_diagnostic() 
         operation="invoke_agent",
     ).model_copy(update={"output": AgentOutput(output_text=None)})
     intake = InMemoryIntakeService()
-    await publish_to_intake(_result([trial], []), client=intake.client(), experiment_id="exp-1")
+    await publish_to_intake(_result([trial], []), client=intake.client(), evaluation_name="exp-1")
     root = _attributes(_published_spans(intake)[0])
     for direction in ("input", "output"):
         assert f"{direction}.value" not in root
@@ -1406,7 +1406,7 @@ async def test_model_tool_and_unknown_spans_are_not_task_boundary_fallbacks(kind
     child["attributes"][0]["value"]["stringValue"] = kind
     trial = _otlp_trial(extra_spans=[child]).model_copy(update={"output": AgentOutput(output_text=None)})
     intake = InMemoryIntakeService()
-    await publish_to_intake(_result([trial], []), client=intake.client(), experiment_id="exp-1")
+    await publish_to_intake(_result([trial], []), client=intake.client(), evaluation_name="exp-1")
     root = _attributes(_published_spans(intake)[0])
     assert "input.value" not in root
     assert "output.value" not in root
@@ -1420,7 +1420,7 @@ async def test_empty_task_and_retained_answer_are_missing_but_explicit_empty_roo
     result = _result([trial], [])
     result.tasks = [AgentEvalTask(id="task-1", intent="grader", inputs={"instruction": ""})]
     intake = InMemoryIntakeService()
-    await publish_to_intake(result, client=intake.client(), experiment_id="exp-1")
+    await publish_to_intake(result, client=intake.client(), evaluation_name="exp-1")
     attrs = _attributes(_published_spans(intake)[0])
     assert "input.value" not in attrs and "output.value" not in attrs
     assert attrs["nemo.evaluation.boundary.input"].string_value == "unknown:not_recorded"
@@ -1433,7 +1433,7 @@ async def test_empty_task_and_retained_answer_are_missing_but_explicit_empty_roo
     result = _result([trial], [])
     result.tasks = [AgentEvalTask(id="task-1", intent="grader", inputs={"instruction": "nonempty task"})]
     intake = InMemoryIntakeService()
-    await publish_to_intake(result, client=intake.client(), experiment_id="exp-1")
+    await publish_to_intake(result, client=intake.client(), evaluation_name="exp-1")
     attrs = _attributes(_published_spans(intake)[0])
     assert attrs["input.value"].string_value == attrs["output.value"].string_value == ""
 
@@ -1448,7 +1448,7 @@ async def test_arbitrary_chain_research_subagent_and_final_model_are_not_task_bo
     source_root["name"] = "graph"
     source_root["attributes"] = [{"key": "openinference.span.kind", "value": {"stringValue": "CHAIN"}}]
     intake = InMemoryIntakeService()
-    await publish_to_intake(_result([trial], []), client=intake.client(), experiment_id="exp-1")
+    await publish_to_intake(_result([trial], []), client=intake.client(), evaluation_name="exp-1")
     attrs = _attributes(_published_spans(intake)[0])
     assert "input.value" not in attrs and "output.value" not in attrs
     assert attrs["nemo.evaluation.boundary.input"].string_value == "unknown:not_recorded"
@@ -1527,7 +1527,7 @@ async def test_non_string_kind_does_not_fall_through_to_native_agent_input(recor
     child["attributes"].append({"key": "nemo_relay.scope_type", "value": {"stringValue": "agent"}})
     trial = _otlp_trial(extra_spans=[child], operation="invoke_agent")
     intake = InMemoryIntakeService()
-    await publish_to_intake(_result([trial], []), client=intake.client(), experiment_id="exp-1")
+    await publish_to_intake(_result([trial], []), client=intake.client(), evaluation_name="exp-1")
     root = _attributes(_published_spans(intake)[0])
     assert "input.value" not in root
     assert root["nemo.evaluation.boundary.input"].string_value == "unknown:not_recorded"
@@ -1542,7 +1542,7 @@ async def test_equivalent_native_projected_inputs_agree_despite_attribute_order(
         ]
     trial = _otlp_trial(extra_spans=children, operation="invoke_agent")
     intake = InMemoryIntakeService()
-    await publish_to_intake(_result([trial], []), client=intake.client(), experiment_id="exp-1")
+    await publish_to_intake(_result([trial], []), client=intake.client(), evaluation_name="exp-1")
     root = _attributes(_published_spans(intake)[0])
     assert root["input.value"].string_value == '{"a":1,"z":2}'
     assert root["nemo.evaluation.boundary.input"].string_value == "unambiguous_descendant"
@@ -1556,7 +1556,7 @@ async def test_designated_invocation_uses_topmost_agent_input_not_internal_agent
         update={"output": AgentOutput(output_text=None)}
     )
     intake = InMemoryIntakeService()
-    await publish_to_intake(_result([trial], []), client=intake.client(), experiment_id="exp-1")
+    await publish_to_intake(_result([trial], []), client=intake.client(), evaluation_name="exp-1")
     attrs = _attributes(_published_spans(intake)[0])
     assert attrs["input.value"].string_value == "outer task"
     assert "output.value" not in attrs
@@ -1588,7 +1588,7 @@ async def test_ignored_root_metadata_does_not_hide_a_missing_boundary(
     result = _result([trial], [])
     result.tasks = [AgentEvalTask(id="task-1", intent="grader", inputs={"instruction": "task request"})]
     intake = InMemoryIntakeService()
-    await publish_to_intake(result, client=intake.client(), experiment_id="exp-1")
+    await publish_to_intake(result, client=intake.client(), evaluation_name="exp-1")
     attrs = _attributes(_published_spans(intake)[0])
     assert attrs["input.value"].string_value == "task request"
     assert attrs["output.value"].string_value == "answer"
@@ -1599,7 +1599,7 @@ async def test_single_descendant_intermediate_output_is_never_promoted_to_final_
         update={"output": AgentOutput(output_text=None)}
     )
     intake = InMemoryIntakeService()
-    await publish_to_intake(_result([trial], []), client=intake.client(), experiment_id="exp-1")
+    await publish_to_intake(_result([trial], []), client=intake.client(), evaluation_name="exp-1")
     root = _attributes(_published_spans(intake)[0])
     assert "output.value" not in root
     assert root["nemo.evaluation.boundary.output"].string_value == "unknown:not_recorded"
@@ -1617,7 +1617,7 @@ async def test_designated_invocation_recovers_native_agent_input_but_never_desce
         update={"output": AgentOutput(output_text=None)}
     )
     intake = InMemoryIntakeService()
-    await publish_to_intake(_result([trial], []), client=intake.client(), experiment_id="exp-1")
+    await publish_to_intake(_result([trial], []), client=intake.client(), evaluation_name="exp-1")
     root, recorded = map(_attributes, _published_spans(intake))
     assert root["input.value"].string_value == "recorded native request"
     assert "output.value" not in root
@@ -1640,7 +1640,7 @@ async def test_boundary_enrichment_uses_canonical_run_root_beside_an_earlier_eve
     result = _result([trial], [])
     result.tasks = [AgentEvalTask(id="task-1", intent="grader", inputs={"instruction": "task instruction"})]
     intake = InMemoryIntakeService()
-    report = await publish_to_intake(result, client=intake.client(), experiment_id="exp-1")
+    report = await publish_to_intake(result, client=intake.client(), evaluation_name="exp-1")
     mark_span, run_span, _ = _published_spans(intake)
     run_attrs = _attributes(run_span)
     assert report.published_trials[0].span_id == run_span.span_id.hex() == _OTLP_SPAN_ID
@@ -1656,7 +1656,7 @@ async def test_unset_root_attribute_does_not_overwrite_recorded_resource_payload
     resource["resource"] = {"attributes": [{"key": "input.value", "value": {"stringValue": "resource request"}}]}
     resource["scopeSpans"][0]["spans"][0]["attributes"] = [{"key": "input.value", "value": {}}]
     intake = InMemoryIntakeService()
-    await publish_to_intake(_result([trial], []), client=intake.client(), experiment_id="exp-1")
+    await publish_to_intake(_result([trial], []), client=intake.client(), evaluation_name="exp-1")
     attrs = _attributes(_published_spans(intake)[0])
     assert attrs["input.value"].WhichOneof("value") is None
     assert "nemo.evaluation.boundary.input" not in attrs
@@ -1673,7 +1673,7 @@ async def test_descendant_resource_payload_is_not_mistaken_for_a_recorded_agent_
         }
     )
     intake = InMemoryIntakeService()
-    await publish_to_intake(_result([trial], []), client=intake.client(), experiment_id="exp-1")
+    await publish_to_intake(_result([trial], []), client=intake.client(), evaluation_name="exp-1")
     attrs = _attributes(_published_spans(intake)[0])
     assert "input.value" not in attrs
     assert attrs["nemo.evaluation.boundary.input"].string_value == "unknown:not_recorded"
@@ -1703,7 +1703,7 @@ async def test_explicit_native_root_boundary_is_not_overwritten_by_retained_tria
         }
     )
     intake = InMemoryIntakeService()
-    await publish_to_intake(_result([trial], []), client=intake.client(), experiment_id="exp-1")
+    await publish_to_intake(_result([trial], []), client=intake.client(), evaluation_name="exp-1")
     root = _attributes(_published_spans(intake)[0])
     assert "input.value" not in root
     assert "output.value" not in root
@@ -1727,7 +1727,7 @@ async def test_explicit_tool_root_boundary_survives_trial_enrichment(input_key: 
     result = _result([trial], [])
     result.tasks = [AgentEvalTask(id="task-1", intent="grader", inputs={"instruction": "task request"})]
     intake = InMemoryIntakeService()
-    await publish_to_intake(result, client=intake.client(), experiment_id="exp-1")
+    await publish_to_intake(result, client=intake.client(), evaluation_name="exp-1")
     attrs = _attributes(_published_spans(intake)[0])
     assert "input.value" not in attrs
     assert "output.value" not in attrs
@@ -1766,7 +1766,7 @@ async def test_explicit_root_boundary_survives_caller_identity_override(on_resou
     result = _result([trial], [])
     result.tasks = [AgentEvalTask(id="task-1", intent="grader", inputs={"instruction": "task request"})]
     intake = InMemoryIntakeService()
-    await publish_to_intake(result, client=intake.client(), experiment_id="exp-1", agent_name="configured")
+    await publish_to_intake(result, client=intake.client(), evaluation_name="exp-1", agent_name="configured")
     attrs = _attributes(_published_spans(intake)[0])
     assert "input.value" not in attrs
     assert attrs["gen_ai.agent.name"].string_value == "configured"
@@ -1792,7 +1792,7 @@ async def test_publication_is_repeatable_without_mutating_source_capture(tmp_pat
     result = _result([trial], [])
     intake = InMemoryIntakeService()
     for _ in range(2):
-        await publish_to_intake(result, client=intake.client(), experiment_id="exp-1")
+        await publish_to_intake(result, client=intake.client(), evaluation_name="exp-1")
     assert path.read_bytes() == original
     assert trial.model_dump(mode="json") == retained
     assert intake.otlp_requests[0]["body"] == intake.otlp_requests[1]["body"]
@@ -1845,7 +1845,7 @@ async def test_captured_native_trace_publication_round_trip_preserves_replay_bou
     intake = InMemoryIntakeService()
     for _ in range(2):
         await publish_to_intake(
-            result, client=intake.client(), experiment_id="exp-1", agent_name="registered", agent_version="v1"
+            result, client=intake.client(), evaluation_name="exp-1", agent_name="registered", agent_version="v1"
         )
     published = _published_spans(intake)
     root = next(span for span in published if not span.parent_span_id)
@@ -1892,7 +1892,7 @@ async def test_otlp_trial_total_tokens_preserves_missing_and_recorded_values(tok
     )
     trial = _otlp_trial().model_copy(update={"measurements": measurements})
     intake = InMemoryIntakeService()
-    await publish_to_intake(_result([trial], []), client=intake.client(), experiment_id="exp-1")
+    await publish_to_intake(_result([trial], []), client=intake.client(), evaluation_name="exp-1")
     root = _attributes(_published_spans(intake)[0])
     if tokens is None:
         assert "gen_ai.usage.total_tokens" not in root
@@ -1917,7 +1917,7 @@ async def test_republishing_retained_otlp_preserves_ids_parents_and_links() -> N
     client = intake.client()
 
     for _ in range(2):
-        report = await publish_to_intake(result, client=client, experiment_id="exp-1", agent_name="a")
+        report = await publish_to_intake(result, client=client, evaluation_name="exp-1", agent_name="a")
         assert report.published_trials[0].span_id == _OTLP_SPAN_ID
 
     for request in intake.otlp_requests:

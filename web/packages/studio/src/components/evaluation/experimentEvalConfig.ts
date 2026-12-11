@@ -76,7 +76,7 @@ export const evaluationConfigError = async (
 };
 
 /** Create the Intake Evaluation this run publishes under, returning its **name** —
- *  which is what ``publication.intake.evaluation_id`` takes (the entity id is not it).
+ *  which is what ``publication.intake.evaluation_name`` takes (the entity id is not it).
  *  The eval-config fileset pointer is written to the Evaluation's own ``metadata`` (the
  *  documented "config snapshot" home) so a later run can reuse it; ``parentEvaluationId``
  *  records the evaluation this one was derived from, when reusing an existing one.

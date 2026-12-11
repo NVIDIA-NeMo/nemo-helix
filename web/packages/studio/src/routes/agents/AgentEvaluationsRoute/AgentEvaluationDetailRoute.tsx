@@ -41,7 +41,7 @@ import {
   taskCountForJob,
 } from '@studio/api/evaluation/agent-evaluations';
 import { evalRunOutcomeOf } from '@studio/api/evaluation/runOutcome';
-import { evalDurationMs } from '@studio/api/evaluation/utils';
+import { evalDurationMs, intakeEvaluationName } from '@studio/api/evaluation/utils';
 import { AgentEvalTaskResultsPanel } from '@studio/components/evaluation/AgentEvalTaskResultsPanel';
 import { EvalAggregateScoresTable } from '@studio/components/evaluation/EvalAggregateScoresTable';
 import { EvalMetricCoverageTable } from '@studio/components/evaluation/EvalMetricCoverageTable';
@@ -120,7 +120,7 @@ export const AgentEvaluationDetailRoute: FC = () => {
   // How long the run took, once it finished. The job row itself cannot answer this — it is written
   // at create and on rerun, never on a status change — so the duration comes from the evaluation the
   // run published under. Fetched by name, so it lands as soon as the publish does.
-  const publishedEvaluation = job?.spec.publication?.intake?.evaluation_id;
+  const publishedEvaluation = intakeEvaluationName(job?.spec.publication?.intake);
   const { data: evaluation } = useGetEvaluation(workspace, publishedEvaluation ?? '', {
     query: { enabled: !!workspace && !!publishedEvaluation && isJobTerminal },
   });

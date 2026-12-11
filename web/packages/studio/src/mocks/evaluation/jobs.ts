@@ -12,7 +12,7 @@ export const makeEvaluatorJob = (overrides: Partial<HelixJobResponse> = {}): Hel
   source: 'nemo-evals',
   spec: {
     target: { kind: 'fabric', source: { agent: `${DEFAULT_WORKSPACE}/my-agent` } },
-    publication: { intake: { evaluation_id: 'published-eval' } },
+    publication: { intake: { evaluation_name: 'published-eval' } },
   },
   platform_spec: { steps: [] },
   fileset: 'job-artifacts',

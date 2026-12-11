@@ -264,7 +264,9 @@ export function useCreateEvaluation(selectedModel: string = '') {
           prompt_template: spec.prompt_template,
           ...(spec.field_mapping ? { field_mapping: spec.field_mapping } : {}),
           // A model target needs no agent name: it publishes under its model name alone.
-          ...(evaluationName ? { publication: { intake: { evaluation_id: evaluationName } } } : {}),
+          ...(evaluationName
+            ? { publication: { intake: { evaluation_name: evaluationName } } }
+            : {}),
         },
       };
 

@@ -1748,7 +1748,7 @@ RECORDED_TASKS = [  # GET …/runs/{id}/tasks, as the API returns it (nulls omit
         "job_status": "completed",
         "publication": {
             "status": "completed",
-            "evaluation_id": "e",
+            "evaluation_name": "e",
             "trial_count": 2,
             "evaluator_result_count": 0,
             "skipped": [],
