@@ -44,6 +44,9 @@ export const getReasoningDelta = (chunk: unknown): string => {
 const optionalString = (value: unknown): string | undefined =>
   typeof value === 'string' ? value : undefined;
 
+const optionalNumber = (value: unknown): number | undefined =>
+  typeof value === 'number' ? value : undefined;
+
 const isStepKind = (value: unknown): value is AgentStep['kind'] =>
   value === 'model' || value === 'tool';
 
@@ -72,10 +75,9 @@ export const getStepDelta = (chunk: unknown): AgentStep | undefined => {
     status: step.status,
     agent: optionalString(step.agent),
     agent_id: optionalString(step.agent_id),
-    arguments: optionalString(step.arguments),
-    result: optionalString(step.result),
-    text: optionalString(step.text),
-    duration_ms: typeof step.duration_ms === 'number' ? step.duration_ms : undefined,
+    duration_ms: optionalNumber(step.duration_ms),
+    error_type: optionalString(step.error_type),
+    http_status: optionalNumber(step.http_status),
   };
 };
 

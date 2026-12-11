@@ -509,7 +509,7 @@ describe('AssistantChat', { timeout: interactionTimeoutMs }, () => {
     );
   });
 
-  it('renders agent steps live, with a subagent’s steps and thoughts in its own group', async () => {
+  it('renders agent steps live as plain rows, with a subagent’s steps in its own group', async () => {
     const sub = { agent: 'researcher', agent_id: 'run-1' };
     mocks.createChatCompletion.mockResolvedValueOnce(
       createStream(
@@ -520,13 +520,12 @@ describe('AssistantChat', { timeout: interactionTimeoutMs }, () => {
           status: 'succeeded',
           duration_ms: 900,
         }),
-        stepChunk({ id: 't1', kind: 'tool', name: 'task', status: 'running', arguments: '{}' }),
+        stepChunk({ id: 't1', kind: 'tool', name: 'task', status: 'running' }),
         stepChunk({
           id: 'm2',
           kind: 'model',
           name: 'nemotron',
           status: 'succeeded',
-          text: 'Need x.',
           ...sub,
         }),
         stepChunk({
@@ -534,7 +533,7 @@ describe('AssistantChat', { timeout: interactionTimeoutMs }, () => {
           kind: 'tool',
           name: 'lookup',
           status: 'failed',
-          result: 'kaboom',
+          error_type: 'ToolException',
           ...sub,
         }),
         stepChunk({
@@ -559,15 +558,21 @@ describe('AssistantChat', { timeout: interactionTimeoutMs }, () => {
     expect(within(group).getByTestId('assistant-work-group-label')).toHaveTextContent(
       'Ran 2 tool calls'
     );
-    expect(within(group).getAllByTestId('assistant-work-tool-call')[0]).toHaveTextContent(
-      'Called nemotron · 900ms'
-    );
+    const steps = within(group).getAllByTestId('assistant-work-agent-step');
+    expect(steps[0]).toHaveTextContent('Model nemotron thought · 900ms');
+    for (const step of steps) {
+      expect(within(step).getByTestId('nv-collapsible-trigger')).toHaveAttribute(
+        'aria-disabled',
+        'true'
+      );
+    }
     const subagent = within(group).getByTestId('assistant-work-subagent');
     expect(within(subagent).getAllByTestId('nv-collapsible-trigger')[0]).toHaveTextContent(
       'researcher · Ran 1 tool call'
     );
-    expect(within(subagent).getByTestId('assistant-work-step-failed')).toBeInTheDocument();
-    expect(within(subagent).getByTestId('assistant-work-thought')).toHaveTextContent('Need x.');
+    expect(within(subagent).getByTestId('assistant-work-step-failed')).toHaveTextContent(
+      'Failed (ToolException)'
+    );
   });
 
   it('warns when an agent finishes after steps without an answer', async () => {

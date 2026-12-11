@@ -8,7 +8,7 @@ import type { ReactNode, Ref } from 'react';
 export const WORK_ICON_SIZE = '12';
 
 interface WorkStepProps {
-  readonly children: ReactNode;
+  readonly children?: ReactNode;
   readonly contentClassName?: string;
   readonly 'data-testid'?: string;
   readonly defaultOpen?: boolean;

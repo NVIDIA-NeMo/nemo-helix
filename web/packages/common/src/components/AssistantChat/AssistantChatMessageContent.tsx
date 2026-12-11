@@ -6,6 +6,7 @@ import { ChatErrorBanner } from '@nemo/common/src/components/AssistantChat/ChatE
 import { StoppedEarlyBanner } from '@nemo/common/src/components/AssistantChat/StoppedEarlyBanner';
 import type { MessageRenderProps } from '@nemo/common/src/components/AssistantChat/types';
 import { useIsFailedReplyExplanationPart } from '@nemo/common/src/components/AssistantChat/useMessageError';
+import { AgentStepRow } from '@nemo/common/src/components/AssistantChat/work/AgentStepRow';
 import { SubagentGroup } from '@nemo/common/src/components/AssistantChat/work/SubagentGroup';
 import { ThoughtStep } from '@nemo/common/src/components/AssistantChat/work/ThoughtStep';
 import { ToolCallStep } from '@nemo/common/src/components/AssistantChat/work/ToolCallStep';
@@ -114,7 +115,23 @@ export const AssistantChatMessageContent = ({
               );
             case 'reasoning':
               return <ThoughtStep text={part.text} />;
-            case 'tool-call':
+            case 'tool-call': {
+              const { durationMs, errorType, httpStatus, stepKind } = getStepArtifact(
+                part.artifact
+              );
+              if (stepKind) {
+                return (
+                  <AgentStepRow
+                    durationMs={durationMs}
+                    errorType={errorType}
+                    httpStatus={httpStatus}
+                    failed={part.isError}
+                    kind={stepKind}
+                    name={part.toolName}
+                    running={part.status.type === 'running'}
+                  />
+                );
+              }
               if (ToolCallPart) {
                 return <ToolCallPart {...part} />;
               }
@@ -122,14 +139,13 @@ export const AssistantChatMessageContent = ({
                 <ToolCallStep
                   args={part.args}
                   argsText={part.argsText}
-                  durationMs={getStepArtifact(part.artifact).durationMs}
                   isError={part.isError}
-                  model={getStepArtifact(part.artifact).stepKind === 'model'}
                   result={part.result}
                   running={part.status.type === 'running'}
                   toolName={part.toolName}
                 />
               );
+            }
             default:
               return null;
           }

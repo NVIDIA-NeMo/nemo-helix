@@ -2,10 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { ThreadAssistantMessagePart } from '@assistant-ui/react';
-import {
-  createAssistantToolCallPart,
-  toAssistantToolArgs,
-} from '@nemo/common/src/components/AssistantChat/toolParts';
+import { createAssistantToolCallPart } from '@nemo/common/src/components/AssistantChat/toolParts';
 import type { AgentStep, AgentStepArtifact } from '@nemo/common/src/components/AssistantChat/types';
 import type { ChatCompletionChunk } from 'openai/resources/index.mjs';
 
@@ -36,7 +33,7 @@ const appendReasoning = (
   reasoning: string
 ): ThreadAssistantMessagePart[] => {
   const last = parts.at(-1);
-  if (last?.type === 'reasoning' && !last.parentId) {
+  if (last?.type === 'reasoning') {
     parts[parts.length - 1] = { ...last, text: last.text + reasoning };
     return parts;
   }
@@ -85,12 +82,10 @@ const appendToolCall = (
   return parts;
 };
 
-const EMPTY_TOOL_RESULT = '(no output)';
-
 // A subagent's parts stay together, so parallel subagents each render as one group.
 const insertPart = (
   parts: ThreadAssistantMessagePart[],
-  part: ToolCallPart | Extract<ThreadAssistantMessagePart, { type: 'reasoning' }>
+  part: ToolCallPart
 ): ThreadAssistantMessagePart[] => {
   const last = part.parentId
     ? parts.findLastIndex((other) => 'parentId' in other && other.parentId === part.parentId)
@@ -103,26 +98,24 @@ const appendStep = (
   step: AgentStep
 ): ThreadAssistantMessagePart[] => {
   const index = parts.findIndex((part) => isToolCallPart(part) && part.toolCallId === step.id);
-  const existing = parts[index];
-  const argsText =
-    (existing && isToolCallPart(existing) ? existing.argsText : step.arguments) ?? '';
   const parentId = step.agent_id ? `${step.agent_id}:${step.agent || 'subagent'}` : undefined;
-  const artifact: AgentStepArtifact = { stepKind: step.kind, durationMs: step.duration_ms };
+  const artifact: AgentStepArtifact = {
+    stepKind: step.kind,
+    durationMs: step.duration_ms,
+    errorType: step.error_type,
+    httpStatus: step.http_status,
+  };
   const part: ToolCallPart = {
     type: 'tool-call',
     toolCallId: step.id,
     toolName: step.name,
-    args: toAssistantToolArgs(parseToolArgs(argsText)),
-    argsText,
+    args: {},
+    argsText: '',
     artifact,
     parentId,
-    ...(step.status !== 'running' && {
-      result: step.result ?? (step.kind === 'tool' ? EMPTY_TOOL_RESULT : ''),
-      isError: step.status === 'failed',
-    }),
+    ...(step.status !== 'running' && { result: '', isError: step.status === 'failed' }),
   };
-  const next = index < 0 ? insertPart(parts, part) : parts.with(index, part);
-  return step.text ? insertPart(next, { type: 'reasoning', text: step.text, parentId }) : next;
+  return index < 0 ? insertPart(parts, part) : parts.with(index, part);
 };
 
 /** Folds one chat-completion delta into the assistant message parts, in stream order. */

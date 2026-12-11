@@ -190,13 +190,14 @@ export interface AgentStep {
   readonly status: 'running' | 'succeeded' | 'failed';
   readonly agent?: string;
   readonly agent_id?: string;
-  readonly arguments?: string;
-  readonly result?: string;
-  readonly text?: string;
   readonly duration_ms?: number;
+  readonly error_type?: string;
+  readonly http_status?: number;
 }
 
 export interface AgentStepArtifact {
   readonly stepKind?: AgentStep['kind'];
   readonly durationMs?: number;
+  readonly errorType?: string;
+  readonly httpStatus?: number;
 }

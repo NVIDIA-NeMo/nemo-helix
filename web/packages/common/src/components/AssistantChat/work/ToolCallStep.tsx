@@ -23,8 +23,7 @@ import { WorkCodeSnippet } from '@nemo/common/src/components/AssistantChat/work/
 import { formatToolPayload } from '@nemo/common/src/components/AssistantChat/work/workParts';
 import { WORK_ICON_SIZE, WorkStep } from '@nemo/common/src/components/AssistantChat/work/WorkStep';
 import { getLanguageFromFilePath } from '@nemo/common/src/utils/codeSnippet';
-import { formatDurationMs } from '@nemo/common/src/utils/date';
-import { DocumentNew, Pencil, Sparkle } from '@nemo/icons/icons';
+import { DocumentNew, Pencil } from '@nemo/icons/icons';
 import { Stack, Text } from '@nvidia/foundations-react-core';
 
 const DETAIL_CLASS =
@@ -47,17 +46,11 @@ interface ToolCallStepProps {
   readonly args?: unknown;
   readonly argsText?: string;
   readonly defaultOpen?: boolean;
-  readonly durationMs?: number;
   readonly isError?: boolean;
-  /** A model call, named by its model, rather than a tool call. */
-  readonly model?: boolean;
   readonly result?: unknown;
   readonly running?: boolean;
   readonly toolName: string;
 }
-
-const formatStepDuration = (ms: number): string =>
-  formatDurationMs(ms < 1000 ? ms : Math.round(ms / 1000) * 1000);
 
 interface TitleParts {
   readonly action: string;
@@ -66,11 +59,6 @@ interface TitleParts {
 
 const getRunningAction = (toolName: string, fallback: string): string =>
   TOOL_RUNNING_ACTIONS[toolName] ?? fallback;
-
-const getModelTitleParts = (model: string, running: boolean | undefined): TitleParts => ({
-  action: running ? 'Calling' : 'Called',
-  detail: model,
-});
 
 /** Splits a tool message such as "Read README.md" into its action and the call's detail. */
 const getTitleParts = (
@@ -114,9 +102,7 @@ export const ToolCallStep = ({
   args,
   argsText,
   defaultOpen,
-  durationMs,
   isError,
-  model,
   result,
   running,
   toolName: rawToolName,
@@ -126,20 +112,16 @@ export const ToolCallStep = ({
   const fileChange = isError
     ? undefined
     : getFileChangeSummary(rawToolName, toolArgs, argsText ?? '');
-  const { action, detail } = model
-    ? getModelTitleParts(rawToolName, running)
-    : getTitleParts(toolName, toolArgs, running, fileChange);
-  const Icon = model ? Sparkle : getStepIcon(toolName, fileChange);
+  const { action, detail } = getTitleParts(toolName, toolArgs, running, fileChange);
+  const Icon = getStepIcon(toolName, fileChange);
   const command = toolName === 'Bash' ? getBashCommand(toolArgs) : undefined;
   const payload = getArgumentsPayload(toolArgs, argsText);
-  const resultPayload =
-    result === undefined || result === '' ? undefined : formatToolPayload(result);
+  const resultPayload = result === undefined ? undefined : formatToolPayload(result);
 
   return (
     <WorkStep
       data-testid={fileChange ? 'assistant-work-file-edit' : 'assistant-work-tool-call'}
       defaultOpen={defaultOpen}
-      disabled={model && resultPayload === undefined}
       icon={<Icon size={WORK_ICON_SIZE} />}
       title={
         <>
@@ -160,12 +142,6 @@ export const ToolCallStep = ({
             <span className="ml-density-xs tabular-nums" data-testid="assistant-work-edit-stats">
               <span className="text-feedback-success">+{fileChange.additions}</span>{' '}
               <span className="text-feedback-danger">−{fileChange.deletions}</span>
-            </span>
-          ) : null}
-          {durationMs !== undefined && !running ? (
-            <span className={DETAIL_CLASS} data-testid="assistant-work-step-duration">
-              {' · '}
-              {formatStepDuration(durationMs)}
             </span>
           ) : null}
           {isError && !running ? (
@@ -201,12 +177,11 @@ export const ToolCallStep = ({
         </Stack>
       ) : (
         <Stack gap="density-md">
-          {!model &&
-            (command ? (
-              <WorkCodeSnippet label="Command" language="bash" value={command} />
-            ) : (
-              <WorkCodeSnippet label="Arguments" language={payload.language} value={payload.text} />
-            ))}
+          {command ? (
+            <WorkCodeSnippet label="Command" language="bash" value={command} />
+          ) : (
+            <WorkCodeSnippet label="Arguments" language={payload.language} value={payload.text} />
+          )}
           {resultPayload ? (
             <WorkCodeSnippet
               label={isError ? 'Error' : 'Result'}
