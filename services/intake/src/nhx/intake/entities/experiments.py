@@ -1,18 +1,18 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Experiment and ExperimentGroup entity definitions for the Intake service.
+"""Experiment and Evaluation entity definitions for the Intake service.
 
 These are entity-store rows, distinct from ClickHouse telemetry. They hold the
 durable, producer-supplied metadata that organizes telemetry into leaderboard
 views. Rollups are derived from ClickHouse at read time.
 
-NOTE: The public API and Studio already call this concept an "Evaluation" — but
-the entity here is intentionally still ``Experiment`` (``__entity_type__ =
-"experiment"``, ``parent_experiment_id``). Renaming the entity, its
-``__entity_type__``, and its stored fields is a breaking storage change that
-requires a one-time data migration of existing rows, so it is deferred to a
-later pass. Until then the API layer maps Evaluation ⇄ this Experiment entity.
+The stored names match the API's: an ``Experiment`` groups many ``Evaluation``s, and each
+``Evaluation`` is one run. Before the entities service's ``intake_entity_rename`` migration the
+storage names were crossed: the Experiment was stored as ``ExperimentGroup``
+(``__entity_type__ = "experiment_group"``) and the Evaluation as ``Experiment``
+(``__entity_type__ = "experiment"``, ``parent_experiment_id``). Rows are migrated in place; the
+validators below also read the legacy field names, so a row the migration missed still loads.
 """
 
 from __future__ import annotations
@@ -92,13 +92,13 @@ class ColumnLayout(BaseModel):
     )
 
 
-class ExperimentGroup(EntityBase):
-    """A named container of Experiments pursuing a single optimization goal.
+class Experiment(EntityBase):
+    """A named container of Evaluations pursuing a single optimization goal.
 
-    A group does not constrain dataset or agent identity across its Experiments.
+    An Experiment does not constrain dataset or agent identity across its Evaluations.
     """
 
-    __entity_type__: ClassVar[str] = "experiment_group"
+    __entity_type__: ClassVar[str] = "experiment"
 
     description: str | None = Field(default=None, description="Human-readable purpose of the group.")
     insight_id: str | None = Field(
@@ -123,10 +123,10 @@ class ExperimentGroup(EntityBase):
     default_sort: str = Field(
         default="-created_at",
         description=(
-            "Default sort for this group's experiments list, as a `sort`-param string: a comma-separated, "
+            "Default sort for this Experiment's evaluations list, as a `sort`-param string: a comma-separated, "
             "ordered list of fields where the first is the primary sort and the rest break ties (leading "
             "'-' on a field = descending), e.g. '-evaluators.reward.mean,cost_usd.mean'. Defaults to "
-            "'-created_at'. Accepts any field the experiments list `sort` param does. The client applies "
+            "'-created_at'. Accepts any field the evaluations list `sort` param does. The client applies "
             "it as the list `sort` param; this endpoint does not consult it."
         ),
     )
@@ -179,50 +179,57 @@ class ExperimentGroup(EntityBase):
     is_deleted: bool = Field(
         default=False,
         description=(
-            "Soft-delete flag. DELETE flips this to true and cascades to child experiments. "
-            "Deleted groups are hidden from list/get unless `filter[is_deleted]=true` is supplied."
+            "Soft-delete flag. DELETE flips this to true and cascades to child evaluations. "
+            "Deleted experiments are hidden from list/get unless `filter[is_deleted]=true` is supplied."
         ),
     )
 
 
-class Experiment(EntityBase):
+class Evaluation(EntityBase):
     """A single agent/config run against a dataset: one row on a leaderboard.
 
-    ``name`` is the producer-supplied, workspace-unique experiment id.
-
-    Exposed as "Evaluation" by the API/Studio; still stored as ``experiment``
-    here pending the entity rename + data migration (see module docstring).
+    ``name`` is the producer-supplied, workspace-unique evaluation name.
     """
 
-    __entity_type__: ClassVar[str] = "experiment"
+    __entity_type__: ClassVar[str] = "evaluation"
 
     experiment_ids: list[str] = Field(
         min_length=1,
         description=(
-            "Entity ids of the ExperimentGroups this Experiment belongs to (>=1). An Experiment "
-            "always belongs to at least one group. Validated at create/update time. Deleting a Group "
-            "removes it from this set; an Experiment whose sole membership was that Group is deleted "
-            "with it, while one shared with another Group survives there."
+            "Entity ids of the Experiments this Evaluation belongs to (>=1). An Evaluation "
+            "always belongs to at least one Experiment. Validated at create/update time. Deleting an "
+            "Experiment removes it from this set; an Evaluation whose sole membership was that "
+            "Experiment is deleted with it, while one shared with another Experiment survives there."
         ),
     )
 
     @model_validator(mode="before")
     @classmethod
-    def _coerce_group_membership(cls, data: Any) -> Any:
-        """Schema-on-read: coerce a legacy single ``experiment_group_id`` into ``experiment_ids``.
+    def _coerce_legacy_fields(cls, data: Any) -> Any:
+        """Schema-on-read: map legacy stored field names onto the current ones.
 
-        Rows written before many-to-many membership stored a scalar ``experiment_group_id`` and no
-        ``experiment_ids``. Synthesize the one-element list so old rows read back unchanged, with no
-        data migration. When ``experiment_ids`` is already present it wins (a re-saved row drops the
-        stale scalar). Non-dict input passes through for pydantic to handle.
+        - A legacy single ``experiment_group_id`` becomes ``experiment_ids``. Rows written before
+          many-to-many membership stored the scalar and no ``experiment_ids``; synthesize the
+          one-element list so old rows read back unchanged. When ``experiment_ids`` is already present
+          it wins (a re-saved row drops the stale scalar).
+        - A legacy ``parent_experiment_id`` becomes ``parent_evaluation_id``. The entities migration
+          renames it in place; this covers a row it missed. The current key wins when both are present.
+
+        Non-dict input passes through for pydantic to handle.
         """
-        if isinstance(data, dict) and not data.get("experiment_ids") and data.get("experiment_group_id"):
-            return {**data, "experiment_ids": [data["experiment_group_id"]]}
-        return data
+        if not isinstance(data, dict):
+            return data
+        coerced = dict(data)
+        if not coerced.get("experiment_ids") and coerced.get("experiment_group_id"):
+            coerced["experiment_ids"] = [coerced["experiment_group_id"]]
+        if "parent_experiment_id" in coerced:
+            legacy_parent = coerced.pop("parent_experiment_id")
+            coerced.setdefault("parent_evaluation_id", legacy_parent)
+        return coerced
 
     dataset_name: str = Field(description="Producer-supplied dataset name.")
     dataset_version: str | None = Field(default=None, description="Producer-supplied dataset version.")
-    source_link: AnyUrl | None = Field(default=None, description="Optional URL for the source experiment.")
+    source_link: AnyUrl | None = Field(default=None, description="Optional URL for the source of this evaluation.")
 
     metadata: dict[str, str] = Field(
         default_factory=dict,
@@ -234,25 +241,25 @@ class Experiment(EntityBase):
     def _coerce_metadata(cls, value: Any) -> Any:
         return _stringify_metadata(value)
 
-    description: str | None = Field(default=None, description="Human-readable description of the experiment.")
+    description: str | None = Field(default=None, description="Human-readable description of the evaluation.")
 
-    parent_experiment_id: str | None = Field(
+    parent_evaluation_id: str | None = Field(
         default=None,
-        description="Entity id of the experiment this one was derived from (e.g. a variant of a baseline), if any.",
+        description="Entity id of the evaluation this one was derived from (e.g. a variant of a baseline), if any.",
     )
     status: str | None = Field(
         default=None,
-        description="Producer-defined lifecycle status of the experiment.",
+        description="Producer-defined lifecycle status of the evaluation.",
     )
     root_cause: str | None = Field(
         default=None,
-        description="Human- or agent-authored explanation of the experiment's outcome (e.g. why it was killed).",
+        description="Human- or agent-authored explanation of the evaluation's outcome (e.g. why it was killed).",
     )
     is_deleted: bool = Field(
         default=False,
         description=(
             "Soft-delete flag. DELETE flips this to true; on delete the entity is also renamed "
-            "(`<name>-deleted-<utc-iso>`) so the original name is free for reuse. Deleted experiments "
+            "(`<name>-deleted-<utc-iso>`) so the original name is free for reuse. Deleted evaluations "
             "are hidden from list/get and rejected by ATIF ingest unless `filter[is_deleted]=true`."
         ),
     )
@@ -260,8 +267,8 @@ class Experiment(EntityBase):
     pinned_at: datetime | None = Field(
         default=None,
         description=(
-            "Timestamp at which the experiment was pinned to the top of the list, or null if unpinned. "
-            "Managed via POST/DELETE /experiments/{name}/pin (not via the create or update body). "
+            "Timestamp at which the evaluation was pinned to the top of the list, or null if unpinned. "
+            "Managed via POST/DELETE /evaluations/{name}/pin (not via the create or update body). "
             "Pin state is workspace-shared: every user with workspace access sees the same pinned set."
         ),
     )

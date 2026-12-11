@@ -118,19 +118,19 @@ def test_validate_default_sort_rejects_unsortable_fields() -> None:
 def test_entity_coerces_legacy_default_sort_to_created_at() -> None:
     # Schema-on-read: rows persisted before default_sort was a non-null string stored it as null (or,
     # earlier, a SortCriterion list). Both must deserialize to the default, not raise.
-    from nhx.intake.entities.experiments import ExperimentGroup
+    from nhx.intake.entities.experiments import Experiment
 
     for stored in (None, [{"field": "cost_usd.mean", "direction": "asc"}]):
-        group = ExperimentGroup.model_validate({"name": "g", "workspace": "default", "default_sort": stored})
+        group = Experiment.model_validate({"name": "g", "workspace": "default", "default_sort": stored})
         assert group.default_sort == "-created_at"
 
 
 def test_entity_coerces_legacy_non_string_metadata_values() -> None:
     # Schema-on-read: metadata tightened from dict[str, Any] to dict[str, str]. Rows persisted with
     # non-string values (the old type) must deserialize — stringified, JSON-encoding structured values.
-    from nhx.intake.entities.experiments import Experiment, ExperimentGroup
+    from nhx.intake.entities.experiments import Evaluation, Experiment
 
-    exp = Experiment.model_validate(
+    exp = Evaluation.model_validate(
         {
             "name": "e",
             "workspace": "default",
@@ -141,7 +141,7 @@ def test_entity_coerces_legacy_non_string_metadata_values() -> None:
     )
     assert exp.metadata == {"attempt": "1", "config": '{"lr": 0.1}', "ok": "yes"}
 
-    group = ExperimentGroup.model_validate({"name": "g", "workspace": "default", "metadata": {"n": 3}})
+    group = Experiment.model_validate({"name": "g", "workspace": "default", "metadata": {"n": 3}})
     assert group.metadata == {"n": "3"}
 
 

@@ -963,7 +963,7 @@ def test_patch_evaluation_adds_to_group(client: TestClient) -> None:
 def test_patch_evaluation_unknown_group_rejected(client: TestClient) -> None:
     group = client.post(EXPERIMENTS, json={"name": "add-known"}).json()
     client.post(EVALUATIONS, json=_evaluation_body(name="add-eval-2", experiment_group_id=group["id"]))
-    resp = client.patch(f"{EVALUATIONS}/add-eval-2", json={"experiment_ids": [group["id"], "experiment_group-nope"]})
+    resp = client.patch(f"{EVALUATIONS}/add-eval-2", json={"experiment_ids": [group["id"], "experiment-nope"]})
     assert resp.status_code == 400, resp.text
 
 

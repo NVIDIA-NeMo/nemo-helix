@@ -17,7 +17,7 @@ from nhx.common.api.filter import ComparisonOperation, FilterOperator, LogicalOp
 from nhx.intake.api.v2.experiments.dependencies import get_evaluation_rollup_repository
 from nhx.intake.api.v2.experiments.endpoints import _rewrite_facet_filters
 from nhx.intake.config import ClickHouseConfig, IntakeConfig
-from nhx.intake.entities.experiments import Experiment
+from nhx.intake.entities.experiments import Evaluation
 from nhx.intake.service import IntakeService
 from nhx.testing import ClientContext, create_test_client
 
@@ -90,7 +90,7 @@ async def test_filter_by_agent_name_returns_only_matching_evaluations(monkeypatc
             ("eval-x", ["agent-x"], ["provider/model-a"]),
             ("eval-y", ["agent-y"], ["provider/model-b"]),
         ):
-            entity = await ctx.entity_client.get(Experiment, name=name, workspace="default")
+            entity = await ctx.entity_client.get(Evaluation, name=name, workspace="default")
             entity.agent_names = agents
             entity.model_names = models
             await ctx.entity_client.update(entity)

@@ -4,7 +4,7 @@
 """Guard: Intake's stored entities are private to the Intake service.
 
 ``nhx.intake.entities`` describes the entity-store rows Intake persists. Its names and table layout can
-change (the stored ``Experiment``/``ExperimentGroup`` names are being swapped to match the API), so
+change (the stored ``Experiment``/``ExperimentGroup`` names were swapped to match the API), so
 nothing outside ``services/intake`` may import it. Plugins and other services use the typed client in
 ``nemo_helix_plugin.intake``, which speaks the API's names over HTTP.
 """
@@ -44,7 +44,7 @@ def _imports_private_entities(source: str) -> list[int]:
 @pytest.mark.parametrize(
     "source",
     [
-        "from nhx.intake.entities.experiments import ExperimentGroup",
+        "from nhx.intake.entities.experiments import Experiment",
         "from nhx.intake.entities import experiments",
         "from nhx.intake import entities",
         "import nhx.intake.entities.experiments",

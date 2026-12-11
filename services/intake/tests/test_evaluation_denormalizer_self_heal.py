@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import cast
 
 from nhx.intake.api.v2.experiments.endpoints import _enqueue_stale_denormalization
-from nhx.intake.entities.experiments import Experiment
+from nhx.intake.entities.experiments import Evaluation
 from nhx.intake.experiments.denormalizer import EvaluationDenormalizer
 from nhx.intake.experiments.read_service import EvaluationRead
 from nhx.intake.repository.evaluation_rollup import EvaluationRollup
@@ -33,8 +33,8 @@ def _entity(
     agent_names: list[str] | None = None,
     agent_versions: list[str] | None = None,
     model_names: list[str] | None = None,
-) -> Experiment:
-    return Experiment(
+) -> Evaluation:
+    return Evaluation(
         name=name,
         workspace="default",
         experiment_ids=["grp"],
