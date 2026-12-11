@@ -398,7 +398,14 @@ class JobDispatcher:
         group_id: str,
         auth_context: AuthContext,
     ) -> HelixJobResponse:
-        return await self._create_job(job_req, workspace, auth_context, group_id=group_id)
+        try:
+            return await self._create_job(job_req, workspace, auth_context, group_id=group_id)
+        except JobSetupFailedError as exc:
+            # The group controller finds the stored Job by its derived name and decides
+            # from the original failure whether the member failed or should be retried.
+            if exc.__cause__ is None:
+                raise
+            raise exc.__cause__ from None
 
     async def _create_job(
         self,
