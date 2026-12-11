@@ -75,10 +75,36 @@ const pageJobs = (request: Request, jobs: HelixJobResponse[]) => {
   });
 };
 
-const makeRuns = (count: number) =>
-  Array.from({ length: count }, (_, i) =>
-    makeJob({ id: `job-${i + 1}`, name: `run-${i + 1}`, status: HelixJobStatus.completed })
-  );
+/** The table asks for in-flight jobs and recently finished jobs separately (`status $in` terminal). */
+const isFinishedHalf = (request: Request) =>
+  JSON.parse(new URL(request.url).searchParams.get('filter') ?? '{}').$and?.[1]?.status?.$in !==
+  undefined;
+
+/**
+ * Serves `resolver` for the in-flight request and an empty page for the recently-finished one, so
+ * each test keeps a single logical response per fetch.
+ */
+const jobsHandler = (resolver: Parameters<typeof http.get>[1]) =>
+  http.get(JOBS_URL, (info) => {
+    if (isFinishedHalf(info.request)) {
+      const params = new URL(info.request.url).searchParams;
+      return HttpResponse.json(
+        makeJobsPage([], { page: 1, pageSize: Number(params.get('page_size')) })
+      );
+    }
+    return resolver(info);
+  });
+
+/** Run `i + 1`, newest first, so the client-side merge keeps the order the tests expect. */
+const makeNumberedRun = (i: number) =>
+  makeJob({
+    id: `job-${i + 1}`,
+    name: `run-${i + 1}`,
+    status: HelixJobStatus.completed,
+    created_at: new Date(NOW - i * 60_000).toISOString(),
+  });
+
+const makeRuns = (count: number) => Array.from({ length: count }, (_, i) => makeNumberedRun(i));
 
 const refetchOnFocus = () =>
   act(() => {
@@ -108,7 +134,7 @@ describe('RecentJobsTable', () => {
 
   it('renders the Name, Source, Status, and Elapsed time columns with job rows', async () => {
     server.use(
-      http.get(JOBS_URL, () =>
+      jobsHandler(() =>
         HttpResponse.json(
           makeJobsPage([
             makeJob({
@@ -135,7 +161,7 @@ describe('RecentJobsTable', () => {
 
   it('shows the time from created_at to updated_at once a job finishes or pauses', async () => {
     server.use(
-      http.get(JOBS_URL, () =>
+      jobsHandler(() =>
         HttpResponse.json(
           makeJobsPage([
             makeJob({ id: 'job-done', name: 'done-run', status: HelixJobStatus.completed }),
@@ -160,7 +186,7 @@ describe('RecentJobsTable', () => {
 
   it('counts a running job up live from created_at rather than to updated_at', async () => {
     server.use(
-      http.get(JOBS_URL, () => HttpResponse.json(makeJobsPage([makeJob({ name: 'running-run' })])))
+      jobsHandler(() => HttpResponse.json(makeJobsPage([makeJob({ name: 'running-run' })])))
     );
 
     renderComponent();
@@ -173,7 +199,7 @@ describe('RecentJobsTable', () => {
   it('updates cells in place when a poll returns new data instead of remounting them', async () => {
     let requestCount = 0;
     server.use(
-      http.get(JOBS_URL, () => {
+      jobsHandler(() => {
         requestCount += 1;
         return HttpResponse.json(
           makeJobsPage([makeJob({ name: requestCount === 1 ? 'first-name' : 'second-name' })])
@@ -196,29 +222,35 @@ describe('RecentJobsTable', () => {
   it('requests in-progress jobs and jobs that finished in the last 48 hours', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.setSystemTime(new Date('2026-01-03T12:34:56.789Z'));
-    let filterParam: string | null = null;
-    let sortParam: string | null = null;
+    const filters: Record<'inFlight' | 'finished', string | null> = {
+      inFlight: null,
+      finished: null,
+    };
+    const sorts: (string | null)[] = [];
     server.use(
       http.get(JOBS_URL, ({ request }) => {
         const params = new URL(request.url).searchParams;
-        filterParam = params.get('filter');
-        sortParam = params.get('sort');
-        return HttpResponse.json(makeJobsPage([makeJob()]));
+        sorts.push(params.get('sort'));
+        const isFinished = isFinishedHalf(request);
+        filters[isFinished ? 'finished' : 'inFlight'] = params.get('filter');
+        return HttpResponse.json(makeJobsPage(isFinished ? [] : [makeJob()]));
       })
     );
 
     renderComponent();
     await screen.findByText('my-job');
 
-    expect(sortParam).toBe('-created_at');
-    expect(filterParam).not.toBeNull();
-    const filter = JSON.parse(filterParam ?? '');
-    const [sourceClause, statusClause] = filter.$and;
-    expect(sourceClause.source.$nin).toContain('models-system');
-    expect(sourceClause.source.$nin).not.toContain('customization');
-
-    expect(statusClause.$or).toEqual([
-      { status: { $nin: HelixJobTerminalStatuses } },
+    expect(sorts).toEqual(['-created_at', '-created_at']);
+    const inFlight = JSON.parse(filters.inFlight ?? '');
+    const finished = JSON.parse(filters.finished ?? '');
+    for (const filter of [inFlight, finished]) {
+      const [sourceClause] = filter.$and;
+      expect(sourceClause.source.$nin).toContain('models-system');
+      expect(sourceClause.source.$nin).not.toContain('customization');
+    }
+    expect(inFlight.$and[1]).toEqual({ status: { $nin: HelixJobTerminalStatuses } });
+    expect(finished.$and.slice(1)).toEqual([
+      { status: { $in: HelixJobTerminalStatuses } },
       { updated_at: { $gte: '2026-01-01T12:30:00.000Z' } },
     ]);
   });
@@ -230,8 +262,11 @@ describe('RecentJobsTable', () => {
     let releaseRefetch = () => {};
     server.use(
       http.get(JOBS_URL, async ({ request }) => {
+        if (!isFinishedHalf(request)) {
+          return HttpResponse.json(makeJobsPage([]));
+        }
         const filter = JSON.parse(new URL(request.url).searchParams.get('filter') ?? '');
-        const cutoff: string = filter.$and[1].$or[1].updated_at.$gte;
+        const cutoff: string = filter.$and[2].updated_at.$gte;
         cutoffs.push(cutoff);
         if (cutoffs.length > 1 && cutoff !== cutoffs[0]) {
           await new Promise<void>((resolve) => {
@@ -263,7 +298,7 @@ describe('RecentJobsTable', () => {
     mockEnvironment.customizerEnabled = false;
     let filterParam: string | null = null;
     server.use(
-      http.get(JOBS_URL, ({ request }) => {
+      jobsHandler(({ request }) => {
         filterParam = new URL(request.url).searchParams.get('filter');
         return HttpResponse.json(makeJobsPage([makeJob()]));
       })
@@ -284,7 +319,7 @@ describe('RecentJobsTable', () => {
     const filters: (string | null)[] = [];
     let releaseRefetch = () => {};
     server.use(
-      http.get(JOBS_URL, async ({ request }) => {
+      jobsHandler(async ({ request }) => {
         filters.push(new URL(request.url).searchParams.get('filter'));
         if (filters.length > 1) {
           await new Promise<void>((resolve) => {
@@ -330,7 +365,7 @@ describe('RecentJobsTable', () => {
     async (search) => {
       let sortParam: string | null = null;
       server.use(
-        http.get(JOBS_URL, ({ request }) => {
+        jobsHandler(({ request }) => {
           sortParam = new URL(request.url).searchParams.get('sort');
           return HttpResponse.json(makeJobsPage([makeJob()]));
         })
@@ -343,13 +378,11 @@ describe('RecentJobsTable', () => {
     }
   );
 
-  it('requests the page in view and counts every matching job from the API total', async () => {
+  it('requests the rows through the page in view and counts every matching job from the API total', async () => {
     const requests: URLSearchParams[] = [];
-    const jobs = Array.from({ length: 12 }, (_, i) =>
-      makeJob({ id: `job-${i + 1}`, name: `run-${i + 1}`, status: HelixJobStatus.completed })
-    );
+    const jobs = Array.from({ length: 12 }, (_, i) => makeNumberedRun(i));
     server.use(
-      http.get(JOBS_URL, ({ request }) => {
+      jobsHandler(({ request }) => {
         requests.push(new URL(request.url).searchParams);
         return HttpResponse.json(pageJobs(request, jobs));
       })
@@ -361,17 +394,16 @@ describe('RecentJobsTable', () => {
     expect(screen.getByText('run-12')).toBeInTheDocument();
     expect(screen.queryByText('run-10')).not.toBeInTheDocument();
     expect(screen.getByText('11-12 of 12 items')).toBeInTheDocument();
+    // The halves are merged client-side, so each asks for everything up to the end of the page.
     expect(requests.map((params) => [params.get('page'), params.get('page_size')])).toEqual([
-      ['2', '10'],
+      ['1', '20'],
     ]);
   });
 
   it('requests the next page when the user pages forward', async () => {
     const user = userEvent.setup();
-    const jobs = Array.from({ length: 12 }, (_, i) =>
-      makeJob({ id: `job-${i + 1}`, name: `run-${i + 1}`, status: HelixJobStatus.completed })
-    );
-    server.use(http.get(JOBS_URL, ({ request }) => HttpResponse.json(pageJobs(request, jobs))));
+    const jobs = Array.from({ length: 12 }, (_, i) => makeNumberedRun(i));
+    server.use(jobsHandler(({ request }) => HttpResponse.json(pageJobs(request, jobs))));
 
     renderComponent();
     expect(await screen.findByText('1-10 of 12 items')).toBeInTheDocument();
@@ -384,13 +416,11 @@ describe('RecentJobsTable', () => {
   });
 
   it('steps back to the last page when jobs age out from under the page in view', async () => {
-    const requestedPages: (string | null)[] = [];
-    const recent = Array.from({ length: 10 }, (_, i) =>
-      makeJob({ id: `job-${i + 1}`, name: `run-${i + 1}`, status: HelixJobStatus.completed })
-    );
+    const requestedPageSizes: (string | null)[] = [];
+    const recent = Array.from({ length: 10 }, (_, i) => makeNumberedRun(i));
     server.use(
-      http.get(JOBS_URL, ({ request }) => {
-        requestedPages.push(new URL(request.url).searchParams.get('page'));
+      jobsHandler(({ request }) => {
+        requestedPageSizes.push(new URL(request.url).searchParams.get('page_size'));
         return HttpResponse.json(pageJobs(request, recent));
       })
     );
@@ -400,13 +430,14 @@ describe('RecentJobsTable', () => {
     expect(await screen.findByText('1-10 of 10 items')).toBeInTheDocument();
     expect(screen.getByText('run-1')).toBeInTheDocument();
     expect(screen.queryByText(ENTITY_EMPTY_STATES.recentJobs.heading)).not.toBeInTheDocument();
-    expect(requestedPages).toEqual(['2', '1']);
+    // Page 2 asks for 20 rows, then the step back to page 1 asks for 10.
+    expect(requestedPageSizes).toEqual(['20', '10']);
   });
 
   it('refetches a cached page that ran past the end before stepping back from it', async () => {
     const user = userEvent.setup();
     let jobs = makeRuns(11);
-    server.use(http.get(JOBS_URL, ({ request }) => HttpResponse.json(pageJobs(request, jobs))));
+    server.use(jobsHandler(({ request }) => HttpResponse.json(pageJobs(request, jobs))));
 
     renderComponent('?page=2');
     expect(await screen.findByText('run-11')).toBeInTheDocument();
@@ -429,8 +460,8 @@ describe('RecentJobsTable', () => {
     const user = userEvent.setup();
     const jobs = makeRuns(12);
     server.use(
-      http.get(JOBS_URL, ({ request }) =>
-        new URL(request.url).searchParams.get('page') === '2'
+      jobsHandler(({ request }) =>
+        new URL(request.url).searchParams.get('page_size') === '20'
           ? HttpResponse.json({ detail: 'boom' }, { status: 403 })
           : HttpResponse.json(pageJobs(request, jobs))
       )
@@ -453,7 +484,7 @@ describe('RecentJobsTable', () => {
     let isOtherRequested = false;
     let releaseOther = () => {};
     server.use(
-      http.get(JOBS_URL, async ({ params }) => {
+      jobsHandler(async ({ params }) => {
         if (params.workspace !== otherWorkspace) {
           return HttpResponse.json(makeJobsPage([makeJob({ name: 'my-run' })]));
         }
@@ -490,7 +521,7 @@ describe('RecentJobsTable', () => {
 
   it('points the empty state at the fine-tuning entry point when there are no recent jobs', async () => {
     const user = userEvent.setup();
-    server.use(http.get(JOBS_URL, () => HttpResponse.json(makeJobsPage([]))));
+    server.use(jobsHandler(() => HttpResponse.json(makeJobsPage([]))));
 
     renderComponent();
 
@@ -504,7 +535,7 @@ describe('RecentJobsTable', () => {
 
   it('leaves the fine-tuning button out of the empty state when fine-tuning is disabled', async () => {
     mockEnvironment.customizerEnabled = false;
-    server.use(http.get(JOBS_URL, () => HttpResponse.json(makeJobsPage([]))));
+    server.use(jobsHandler(() => HttpResponse.json(makeJobsPage([]))));
 
     renderComponent();
 
@@ -515,7 +546,7 @@ describe('RecentJobsTable', () => {
   it('shows the error at once without retrying when the request fails with a client error', async () => {
     let requestCount = 0;
     server.use(
-      http.get(JOBS_URL, () => {
+      jobsHandler(() => {
         requestCount += 1;
         return HttpResponse.json({ detail: 'boom' }, { status: 403 });
       })
@@ -531,7 +562,7 @@ describe('RecentJobsTable', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let requestCount = 0;
     server.use(
-      http.get(JOBS_URL, () => {
+      jobsHandler(() => {
         requestCount += 1;
         return HttpResponse.json({ detail: 'boom' }, { status: 500 });
       })
@@ -545,7 +576,7 @@ describe('RecentJobsTable', () => {
   });
 
   it('shows the loading state, not the empty state, while offline before the first load', async () => {
-    server.use(http.get(JOBS_URL, () => HttpResponse.json(makeJobsPage([makeJob()]))));
+    server.use(jobsHandler(() => HttpResponse.json(makeJobsPage([makeJob()]))));
     onlineManager.setOnline(false);
 
     renderComponent();
@@ -568,7 +599,7 @@ describe('RecentJobsTable', () => {
     it('polls every 15s while a job is running', async () => {
       let requestCount = 0;
       server.use(
-        http.get(JOBS_URL, () => {
+        jobsHandler(() => {
           requestCount += 1;
           return HttpResponse.json(makeJobsPage([makeJob({ name: 'running-run' })]));
         })
@@ -588,7 +619,7 @@ describe('RecentJobsTable', () => {
     it('polls every 30s when nothing is running', async () => {
       let requestCount = 0;
       server.use(
-        http.get(JOBS_URL, () => {
+        jobsHandler(() => {
           requestCount += 1;
           return HttpResponse.json(
             makeJobsPage([makeJob({ name: 'done-run', status: HelixJobStatus.completed })])
@@ -609,7 +640,7 @@ describe('RecentJobsTable', () => {
     it('keeps the last rows while a poll that failed with a server error is retried', async () => {
       let requestCount = 0;
       server.use(
-        http.get(JOBS_URL, () => {
+        jobsHandler(() => {
           requestCount += 1;
           if (requestCount === 2) {
             return HttpResponse.json({ detail: 'boom' }, { status: 503 });
@@ -638,7 +669,7 @@ describe('RecentJobsTable', () => {
     it('keeps the last rows without retrying a poll that failed with a client error', async () => {
       let requestCount = 0;
       server.use(
-        http.get(JOBS_URL, () => {
+        jobsHandler(() => {
           requestCount += 1;
           if (requestCount === 2) {
             return HttpResponse.json({ detail: 'boom' }, { status: 403 });
@@ -668,7 +699,7 @@ describe('RecentJobsTable', () => {
       let requestCount = 0;
       let releaseRetry = () => {};
       server.use(
-        http.get(JOBS_URL, async () => {
+        jobsHandler(async () => {
           requestCount += 1;
           if (requestCount === 1) {
             return HttpResponse.json({ detail: 'boom' }, { status: 403 });
