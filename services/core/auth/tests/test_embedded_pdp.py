@@ -1604,3 +1604,21 @@ def test_group_member_creation_requires_service_actor(static_authz_data, delegat
     request["principal_id"] = "human"
     request.pop("on_behalf_of_principal_id", None)
     assert evaluate("allow", request)["allowed"] is False
+
+
+@pytest.mark.parametrize("delegated", [False, True])
+@pytest.mark.parametrize("method,suffix", [("PATCH", "members"), ("PUT", "admissions/attempt")])
+def test_group_member_reports_require_service_actor(static_authz_data, delegated, method, suffix):
+    static_authz_data["authz"]["principals"] = {"human": {"workspaces": {"my-ws": ["Editor", "JobsController"]}}}
+    set_policy_data(static_authz_data)
+    request = {
+        "principal_id": "service:jobs",
+        "method": method,
+        "path": f"/apis/jobs/v2/workspaces/my-ws/job-groups/group-1/{suffix}",
+    }
+    if delegated:
+        request["on_behalf_of_principal_id"] = "human"
+    assert evaluate("allow", request)["allowed"] is True
+    request["principal_id"] = "human"
+    request.pop("on_behalf_of_principal_id", None)
+    assert evaluate("allow", request)["allowed"] is False

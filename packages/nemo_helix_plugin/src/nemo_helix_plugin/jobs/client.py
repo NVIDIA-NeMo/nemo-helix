@@ -102,6 +102,9 @@ class _JobsMethods:
     # Job CRUD + lifecycle
     create_job = method(endpoints.create_job)
     create_job_group_member = method(endpoints.create_job_group_member)
+    update_job_group_members = method(endpoints.update_job_group_members)
+    admit_job_group_attempt = method(endpoints.admit_job_group_attempt)
+    finalize_job_group_deletion = method(endpoints.finalize_job_group_deletion)
     list_jobs = method(endpoints.list_jobs)
     get_job = method(endpoints.get_job)
     update_job = method(endpoints.update_job)

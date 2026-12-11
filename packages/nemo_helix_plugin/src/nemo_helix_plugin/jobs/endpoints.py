@@ -22,7 +22,12 @@ from nemo_helix_plugin.jobs.execution_profiles import (
     SubprocessJobExecutionProfile,
     VolcanoJobExecutionProfile,
 )
-from nemo_helix_plugin.jobs.group_types import CreateJobGroupMemberRequest
+from nemo_helix_plugin.jobs.group_types import (
+    CreateJobGroupMemberRequest,
+    FinalizeJobGroupQueryParams,
+    JobGroupMembersUpdateRequest,
+    JobGroupMembersUpdateResponse,
+)
 from nemo_helix_plugin.jobs.schemas import (
     HelixJobLog,
     HelixJobResultCreateRequest,
@@ -91,6 +96,25 @@ def create_job(*, workspace: str | None = None, body: CreateHelixJobRequest) -> 
 def create_job_group_member(
     *, workspace: str | None = None, group: str, index: int, body: CreateJobGroupMemberRequest
 ) -> HelixJobResponse: ...
+
+
+@put("/apis/jobs/v2/workspaces/{workspace}/job-groups/{group}/admissions/{attempt}")
+@abstractmethod
+def admit_job_group_attempt(*, workspace: str | None = None, group: str, attempt: str) -> None: ...
+
+
+@patch("/apis/jobs/v2/workspaces/{workspace}/job-groups/{group}/members")
+@abstractmethod
+def update_job_group_members(
+    *, workspace: str | None = None, group: str, body: JobGroupMembersUpdateRequest
+) -> JobGroupMembersUpdateResponse: ...
+
+
+@delete("/apis/jobs/v2/workspaces/{workspace}/job-groups/{group}")
+@abstractmethod
+def finalize_job_group_deletion(
+    *, workspace: str | None = None, group: str, query_params: FinalizeJobGroupQueryParams
+) -> None: ...
 
 
 @get("/apis/jobs/v2/workspaces/{workspace}/jobs")

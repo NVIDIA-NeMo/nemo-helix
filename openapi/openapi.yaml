@@ -7629,7 +7629,8 @@ paths:
       tags:
       - JobGroups
       summary: Delete Job Group
-      description: Request deletion of a settled JobGroup and its owned Jobs.
+      description: Request deletion, or finalize a deletion-pending group after member
+        cleanup.
       operationId: delete_job_group_apis_jobs_v2_workspaces__workspace__job_groups__identifier__delete
       parameters:
       - name: workspace
@@ -7644,6 +7645,15 @@ paths:
         schema:
           type: string
           title: Identifier
+      - name: finalize
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Service-only final cleanup, using the canonical group ID
+          default: false
+          title: Finalize
+        description: Service-only final cleanup, using the canonical group ID
       responses:
         '202':
           description: Successful Response
@@ -7651,6 +7661,50 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/JobGroupResponse'
+        '204':
+          description: Controller finalized deletion; no member Jobs remain
+        '403':
+          description: Finalization requires a service principal
+        '409':
+          description: Group changed or is not ready for deletion
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/jobs/v2/workspaces/{workspace}/job-groups/{identifier}/admissions/{attempt}:
+    put:
+      tags:
+      - JobGroups
+      summary: Admit Job Group Attempt
+      description: Hold a group slot, or return 409 so the scheduler waits.
+      operationId: admit_job_group_attempt_apis_jobs_v2_workspaces__workspace__job_groups__identifier__admissions__attempt__put
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: identifier
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Identifier
+      - name: attempt
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Attempt
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
         '422':
           description: Validation Error
           content:
@@ -7691,6 +7745,48 @@ paths:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
   /apis/jobs/v2/workspaces/{workspace}/job-groups/{identifier}/members:
+    patch:
+      tags:
+      - JobGroups
+      summary: Update Job Group Members
+      description: Apply a controller's ordered reports to the latest group, with
+        per-report refusals.
+      operationId: update_job_group_members_apis_jobs_v2_workspaces__workspace__job_groups__identifier__members_patch
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: identifier
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Identifier
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: '#/components/schemas/JobGroupMemberChange'
+              title: Changes
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobGroupMembersUpdateResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
     get:
       tags:
       - JobGroups
@@ -20450,6 +20546,81 @@ components:
       additionalProperties: false
       type: object
       title: JobGroupMember
+    JobGroupMemberChange:
+      properties:
+        retry_revision:
+          type: integer
+          minimum: 0.0
+          title: Retry Revision
+          description: Group retry revision observed by the controller.
+        index:
+          title: Index
+          type: integer
+          minimum: 0.0
+        job_id:
+          title: Job Id
+          type: string
+        job_name:
+          title: Job Name
+          type: string
+        phase:
+          title: Phase
+          type: string
+          const: preparing
+        attempt_name:
+          title: Attempt Name
+          type: string
+        attempt_id:
+          title: Attempt Id
+          type: string
+        outcome:
+          title: Outcome
+          type: string
+          enum:
+          - completed
+          - error
+          - cancelled
+        reason:
+          title: Reason
+          type: string
+        missing_job:
+          type: boolean
+          title: Missing Job
+          description: Finish a missing pre-Attempt Job and clear its identity.
+          default: false
+        abandoned_creation:
+          type: boolean
+          title: Abandoned Creation
+          description: Record failed setup without finishing the member.
+          default: false
+        cancel_on_failure:
+          type: boolean
+          title: Cancel On Failure
+          description: Controller requests fail-fast after this error report.
+          default: false
+      additionalProperties: false
+      type: object
+      required:
+      - retry_revision
+      title: JobGroupMemberChange
+    JobGroupMemberChangeResult:
+      properties:
+        index:
+          title: Index
+          type: integer
+        job_id:
+          title: Job Id
+          type: string
+        accepted:
+          type: boolean
+          title: Accepted
+        reason:
+          title: Reason
+          type: string
+      type: object
+      required:
+      - accepted
+      title: JobGroupMemberChangeResult
     JobGroupMemberResponse:
       properties:
         index:
@@ -20509,6 +20680,25 @@ components:
       required:
       - data
       title: JobGroupMemberResponsesPage
+    JobGroupMembersUpdateResponse:
+      properties:
+        status:
+          type: string
+          title: Status
+        retry_revision:
+          type: integer
+          title: Retry Revision
+        results:
+          items:
+            $ref: '#/components/schemas/JobGroupMemberChangeResult'
+          type: array
+          title: Results
+      type: object
+      required:
+      - status
+      - retry_revision
+      - results
+      title: JobGroupMembersUpdateResponse
     JobGroupResponse:
       properties:
         id:

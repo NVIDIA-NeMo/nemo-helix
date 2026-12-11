@@ -92,7 +92,7 @@ def run(parent_stop_signal: threading.Event | None = None):
         nemo_client,
         stop_signal=local_stop_signal,
         admission=admission,
-        group_admission=JobGroupAdmission(system_entities),
+        group_admission=JobGroupAdmission(system_entities, JobsClient.from_client(nemo_client)),
     )
     job_scheduler_monitored = TrackLastExecutionTime(job_scheduler)
     job_scheduler_loop = Loop(

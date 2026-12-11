@@ -398,7 +398,7 @@ def test_job_group_openapi_exposes_only_the_submission_and_action_contract() -> 
     paths = schema["paths"]
     assert set(paths[base]) == {"get", "post"}
     assert set(paths[base + "/{identifier}"]) == {"get", "patch", "delete"}
-    assert set(paths[base + "/{identifier}/members"]) == {"get"}
+    assert set(paths[base + "/{identifier}/members"]) == {"get", "patch"}
     for action in ("cancel", "retry"):
         assert "202" in paths[base + "/{identifier}/" + action]["post"]["responses"]
     assert "controller_state" not in schema["components"]["schemas"]["CreateJobGroupRequest"]["properties"]

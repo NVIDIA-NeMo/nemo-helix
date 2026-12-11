@@ -432,6 +432,8 @@ authz:
       service_only: true
       permissions:
       - jobs.members.create
+      - jobs.members.update
+      - jobs.admissions.reserve
       - jobs.attempts.prepare
       - jobs.attempts.publish
       - jobs.attempts.cancel
@@ -2117,6 +2119,14 @@ authz:
         - jobs:write
         - platform:write
     /apis/jobs/v2/workspaces/{workspace}/job-groups/{identifier}/members:
+      patch:
+        callers: [service_principal]
+        direct:
+          actor_perms: [jobs.members.update]
+        delegated:
+          actor_perms: [jobs.members.update]
+          subject_perms: []
+        scopes: [jobs:write, platform:write]
       get:
         direct:
           actor_perms:
@@ -2136,6 +2146,15 @@ authz:
         delegated:
           actor_perms: [jobs.members.create]
           subject_perms: [jobs.create]
+        scopes: [jobs:write, platform:write]
+    /apis/jobs/v2/workspaces/{workspace}/job-groups/{identifier}/admissions/{attempt}:
+      put:
+        callers: [service_principal]
+        direct:
+          actor_perms: [jobs.admissions.reserve]
+        delegated:
+          actor_perms: [jobs.admissions.reserve]
+          subject_perms: []
         scopes: [jobs:write, platform:write]
     /apis/jobs/v2/workspaces/{workspace}/job-groups/{identifier}/retry:
       post:
