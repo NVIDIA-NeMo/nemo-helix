@@ -54,20 +54,6 @@ The deployment controller uses PATCH when a deployment's URL changes. `nemo infe
 
 `nemo setup` checks what the server supports before it changes a secret or a provider. It reads `/openapi.json` and uses PATCH if the server has it. Otherwise it uses PUT and sends the provider's existing settings back. If the server does not publish `/openapi.json`, setup reads the version from `/cluster-info` and continues only for the 0.11 and 0.12 releases, which need the older top-level fields. In every other case it stops without changing anything.
 
-PATCH updates an existing provider only (404 if absent). Omitted fields preserve storage;
-explicit null clears nullable fields. `backend_config` and Runtime's nested discovery flags
-merge within the same backend; supplied maps/lists and the rewrite-rule object replace the
-whole field. A backend switch requires a valid new nested config and never inherits the old
-backend's connection fields. Flat HTTP fields are accepted, but duplicating a field flat and
-nested is rejected. Required fields such as `host_url` cannot be null.
-
-The service validates and authorizes the effective connection before mutation, including a
-retained secret when the endpoint changes. Any PATCH retaining an HTTP secret rechecks access.
-Existing entity optimistic locking rejects concurrent writes with 409. Setup and deployment
-endpoint updates use PATCH to preserve unrelated settings. Setup explicitly selects its HTTP
-backend and authentication, clearing absent selected credentials. The public CLI `providers
-update` still uses PUT; use the typed `ModelsClient.patch_provider` or HTTP API for PATCH.
-
 The CLI accepts `--backend-type generic_http --backend-config '{"host_url":"https://api.example.com/v1"}'` on provider create/update, as well as nested configuration through `--input-data` or `--input-file`.
 
 Keep endpoint details in the router modules and generated OpenAPI output, not duplicated here.

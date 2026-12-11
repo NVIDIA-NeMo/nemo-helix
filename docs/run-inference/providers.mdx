@@ -61,7 +61,7 @@ last known catalog. See [routing examples](/documentation/models-and-inference/r
 ### Legacy fields and read compatibility
 
 The flat fields `host_url`, `api_key_secret_name`, and `auth_header_format` remain accepted.
-For create, use either the flat connection or `backend_config`, not both populated.
+For POST creation, use either the flat connection or `backend_config`, not both populated.
 New writes store the nested form. GET/list returns both the nested HTTP connection and matching
 flat mirrors so existing clients keep working. Reading an old flat record does not migrate it;
 its next configuration update does. Prefer the nested form in new code.
@@ -136,13 +136,25 @@ can be cleared or reset. `calls_back_as_caller` is an exception: omission preser
 value on an existing provider. Status handling also retains current state unless supplied or
 reset by a connection change. Prefer PATCH for a single-setting edit.
 
-If PUT contains both complete flat and nested HTTP connections, identical copies are accepted.
-If one matches storage and the other differs, the changed copy is selected. Conflicting copies
-that neither match storage are rejected. Sending only the nested form avoids that ambiguity.
+Supply the HTTP connection either inside `backend_config` or through the legacy top-level fields.
+PUT also accepts both when the complete settings agree: endpoint, secret reference, and authentication
+header format. Conflicting copies return 422, regardless of the stored configuration. This applies
+whether PUT creates or updates a provider, so retrying an identical request cannot select the other
+copy. Prefer sending only one representation; when editing an exported response, remove the unused
+connection representation before submitting it. POST creation still rejects two populated forms.
 
-The setup workflow and deployment endpoint reconciler use PATCH to preserve unrelated settings.
+The deployment endpoint reconciler uses PATCH to preserve unrelated settings. After you select
+provider configuration, setup checks the server version and advertised API before changing any
+secret. It uses nested configuration and PATCH when supported, or the server's supported PUT
+format otherwise. For PUT, it carries forward the existing writable settings that you did not edit.
 Setup still explicitly selects its HTTP endpoint and authentication settings; choosing an
 unauthenticated connection clears its previous secret rather than retaining it accidentally.
+
+Setup checks the actual provider schema so development builds and backports do not depend on a
+predicted release date. If `/openapi.json` is unavailable with 404, stable 0.11 and 0.12 servers
+use the legacy flat format. Other unknown capabilities, authentication failures, or malformed
+schema responses stop setup before it changes secrets or providers. Setup does not retry a
+failed provider write using a different format after changing a secret.
 
 ## Gateway paths and query parameters
 
