@@ -19,8 +19,15 @@ interface Props extends Omit<ButtonProps, 'onClick'> {
 export const NewModelFilesetButton: FC<Props> = ({ open, onOpenChange, ...buttonProps }) => {
   const [isOpenState, setOpenState, setClosedState] = useBoolean(false);
   const isOpen = open ?? isOpenState;
-  const setOpen = onOpenChange ? () => onOpenChange(true) : setOpenState;
-  const setClosed = onOpenChange ? () => onOpenChange(false) : setClosedState;
+  // Local state too, so passing only onOpenChange still opens and closes the panel.
+  const setOpen = () => {
+    setOpenState();
+    onOpenChange?.(true);
+  };
+  const setClosed = () => {
+    setClosedState();
+    onOpenChange?.(false);
+  };
 
   return (
     <>

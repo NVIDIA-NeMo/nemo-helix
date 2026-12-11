@@ -58,6 +58,24 @@ describe('NewModelFilesetButton', () => {
     );
   });
 
+  it('opens and closes with only onOpenChange passed, and reports each change', async () => {
+    const user = userEvent.setup();
+    const onOpenChange = vi.fn();
+    render(
+      <MockToastProvider>
+        <NewModelFilesetButton onOpenChange={onOpenChange} />
+      </MockToastProvider>
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Create Model Fileset' }));
+    const panel = await screen.findByRole('dialog');
+    expect(onOpenChange).toHaveBeenLastCalledWith(true);
+
+    await user.click(within(panel).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
+  });
+
   it('creates a model fileset in the panel and opens it', async () => {
     const user = userEvent.setup();
     render(
