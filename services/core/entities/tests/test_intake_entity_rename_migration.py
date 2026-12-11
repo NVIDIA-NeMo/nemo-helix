@@ -299,3 +299,21 @@ def test_an_unrelated_experiment_row_under_another_parent_does_not_block_the_upg
     assert rows["experiment_group-1"][0] == "experiment"
     assert rows["experiment-1"][0] == "evaluation"
     assert rows["experiment-2"][0] == "experiment"
+
+
+def test_an_empty_legacy_scalar_still_leaves_the_row_recognisable_as_an_evaluation(config: Config) -> None:
+    """Dropping a falsy ``experiment_group_id`` must not strip the only marker the row had."""
+    upgrade(config, PRE_REVISION)
+    with _connect(config) as connection:
+        _seed(connection, [("experiment-empty", "experiment", "empty", {"experiment_group_id": ""})])
+    upgrade(config, RENAME_REVISION)
+    with _connect(config) as connection:
+        assert _snapshot(connection)["experiment-empty"][:3] == ("evaluation", "empty", {"experiment_ids": []})
+
+    # The reverse operation finds it again, and so does a rerun of the preflight.
+    downgrade(config, PRE_REVISION)
+    with _connect(config) as connection:
+        assert _snapshot(connection)["experiment-empty"][0] == "experiment"
+    upgrade(config, RENAME_REVISION)
+    with _connect(config) as connection:
+        assert _snapshot(connection)["experiment-empty"][0] == "evaluation"

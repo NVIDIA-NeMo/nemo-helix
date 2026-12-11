@@ -117,8 +117,10 @@ def _evaluation_body_up(data: Any) -> Any:
         return data if body is None else body
     folded = dict(body)
     legacy_group = folded.pop("experiment_group_id")
-    if not folded.get("experiment_ids") and legacy_group:
-        folded["experiment_ids"] = [legacy_group]
+    if not folded.get("experiment_ids"):
+        # Always leave ``experiment_ids`` behind, even empty: it is the marker that keeps the row
+        # recognisable as an Evaluation to the downgrade and to a rerun of the preflight.
+        folded["experiment_ids"] = [legacy_group] if legacy_group else []
     return folded
 
 
