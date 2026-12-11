@@ -3,3 +3,4 @@
 
 export { Root } from './Root';
 export { navItems } from './Nav';
+export { commands } from './Commands';
