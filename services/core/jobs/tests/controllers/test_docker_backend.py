@@ -3557,7 +3557,7 @@ def test_job_step_with_auth_context():
     return HelixJobStepWithContext(
         id="test-step-id",
         job="job-test-job-id",
-        job_id="job-uid-1234",
+        job_id="job-id-1234",
         attempt_id="test-job-attempt-id",
         fileset="test-logs-fileset",
         workspace="default",

@@ -232,17 +232,17 @@ def _pod_token(
     attributes: Attributes | None,
     subject: Principal = CREATOR,
     *,
-    job_uid: str | None = None,
+    job_id: str | None = None,
     attempt_id: str | None = None,
     actor: dict | None = None,
 ) -> str:
-    """The shape of a token exchanged for a Kubernetes or Docker Job's delegation, naming its Job when ``job_uid``
+    """The shape of a token exchanged for a Kubernetes or Docker Job's delegation, naming its Job when ``job_id``
     and its attempt when ``attempt_id``. A pod's service account acts unless ``actor`` says otherwise."""
     claims: dict = {"sub": subject.id, "email": subject.email, "act": actor or POD_ACTOR}
     if attributes is not None:
         claims[SERVICE_ATTRIBUTES_CLAIM] = attributes
-    if job_uid is not None:
-        claims["nhx_workload_job_id"] = job_uid
+    if job_id is not None:
+        claims["nhx_workload_job_id"] = job_id
     if attempt_id is not None:
         claims["nhx_workload_attempt_id"] = attempt_id
     return _encode_access_token(
@@ -346,12 +346,12 @@ def test_a_token_naming_another_job_is_refused_on_the_build_route(platform: Plat
     with _workload_exchange(platform) as auth:
         grant = _build_grant(platform)
         loaded = platform.ctx.test_client.get(platform.build_path, headers=_bearer(_pod_token(auth, grant)))
-        job_uid = loaded.json()["build"]["job_id"]
-        assert job_uid
+        job_id = loaded.json()["build"]["job_id"]
+        assert job_id
 
-        own = _bearer(_pod_token(auth, grant, job_uid=job_uid))
+        own = _bearer(_pod_token(auth, grant, job_id=job_id))
         assert platform.ctx.test_client.get(platform.build_path, headers=own).status_code == 200
-        other = _bearer(_pod_token(auth, grant, job_uid="another-job"))
+        other = _bearer(_pod_token(auth, grant, job_id="another-job"))
         assert platform.ctx.test_client.get(platform.build_path, headers=other).status_code == 403
         refused = platform.ctx.test_client.put(platform.build_path, headers=other, json=_progress(platform.build))
         assert refused.status_code == 403
@@ -557,7 +557,7 @@ def test_a_jobs_pod_writes_its_own_result_record_as_evals_for_the_submitter(
 ) -> None:
     job, ref = result_job("eval-own-docker" if actor is DOCKER_ACTOR else "eval-own-pod")  # one record per Job name
     with _workload_exchange(platform) as auth:
-        token = _pod_token(auth, None, job_uid=job.id, attempt_id=job.attempt_id, actor=actor)
+        token = _pod_token(auth, None, job_id=job.id, attempt_id=job.attempt_id, actor=actor)
         response = platform.ctx.test_client.put(_result_path(job.name), headers=_bearer(token), json=_report(ref))
 
     assert response.status_code == 200, response.text
@@ -578,10 +578,10 @@ def test_any_other_workload_is_refused_on_the_result_route(
     with _workload_exchange(platform) as auth:
         bearer = {
             "another-job": lambda: _pod_token(
-                auth, None, job_uid="id-eval-other", attempt_id=job.attempt_id, actor=actor
+                auth, None, job_id="id-eval-other", attempt_id=job.attempt_id, actor=actor
             ),
-            "earlier-attempt": lambda: _pod_token(auth, None, job_uid=job.id, attempt_id="att-1", actor=actor),
-            "no-attempt-claim": lambda: _pod_token(auth, None, job_uid=job.id, actor=actor),
+            "earlier-attempt": lambda: _pod_token(auth, None, job_id=job.id, attempt_id="att-1", actor=actor),
+            "no-attempt-claim": lambda: _pod_token(auth, None, job_id=job.id, actor=actor),
             "subprocess": lambda: _subprocess_token(auth, None),
         }[token]()
         response = platform.ctx.test_client.put(_result_path(job.name), headers=_bearer(bearer), json=_report(ref))
@@ -593,7 +593,7 @@ def test_the_result_write_checks_the_submitters_workspace_access(platform: Platf
     the submitter can't write stays closed."""
     job, ref = result_job("eval-elsewhere", workspace="other")
     with _workload_exchange(platform) as auth:
-        token = _pod_token(auth, None, job_uid=job.id, attempt_id=job.attempt_id)
+        token = _pod_token(auth, None, job_id=job.id, attempt_id=job.attempt_id)
         response = platform.ctx.test_client.put(
             _result_path(job.name, "other"), headers=_bearer(token), json=_report(ref)
         )

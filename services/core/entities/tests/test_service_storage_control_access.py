@@ -33,10 +33,10 @@ from nhx.core.entities.utils.relationships import Relationship
 
 @pytest.mark.parametrize("job", ["task-image-build-own", "task-image-build-other"])
 @pytest.mark.parametrize("workspace", ["private", "other"])
-@pytest.mark.parametrize("job_uid", ["own-id", "replacement-id", None, ""])
+@pytest.mark.parametrize("job_id", ["own-id", "replacement-id", None, ""])
 @pytest.mark.parametrize("bound_id", ["own-id", None])
 async def test_workload_can_only_report_progress_on_its_own_task_image_build(
-    job: str, workspace: str, job_uid: str | None, bound_id: str | None, monkeypatch: pytest.MonkeyPatch
+    job: str, workspace: str, job_id: str | None, bound_id: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     permission_check = AsyncMock(return_value=False)
     monkeypatch.setattr(AuthClient, "check_permissions", permission_check)
@@ -65,7 +65,7 @@ async def test_workload_can_only_report_progress_on_its_own_task_image_build(
                 raw_claims={
                     "nhx_workload_job": job,
                     "nhx_workload_workspace": workspace,
-                    "nhx_workload_job_id": job_uid,
+                    "nhx_workload_job_id": job_id,
                 },
             ),
         ),
@@ -78,7 +78,7 @@ async def test_workload_can_only_report_progress_on_its_own_task_image_build(
         project=target.project,
     )
 
-    if job != target.data["job"] or workspace != target.workspace or not job_uid or job_uid != bound_id:
+    if job != target.data["job"] or workspace != target.workspace or not job_id or job_id != bound_id:
         with pytest.raises(HTTPException, match="Workload does not own") as exc:
             await endpoints._update_entity_target(target, update, repository, workspace_repository, auth_client)
         assert exc.value.status_code == 403
