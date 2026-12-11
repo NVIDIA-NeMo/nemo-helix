@@ -319,7 +319,7 @@ job = customization.automodel.jobs.create(
     name=JOB_NAME,
 )
 
-print(f"Submitted job: {job.job.name}")
+print(f"Submitted job: {job.data().name}")
 print(f"Output adapter: {OUTPUT_NAME}")
 ```
 
@@ -332,7 +332,7 @@ time_check = max_wait_time_checker(3600, "Customization Job")
 
 while True:
     time_check()
-    status = client.jobs.get_job_status(name=job.job.name, workspace="default").data()
+    status = client.jobs.get_job_status(name=job.data().name, workspace="default").data()
     clear_output(wait=True)
     print(f"Job status: {status.status}")
 

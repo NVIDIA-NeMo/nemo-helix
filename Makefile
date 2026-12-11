@@ -127,6 +127,7 @@ DOCS_TYPED_SNIPPET_PATHS := \
 	docs/garak/targets/inference-gateway.mdx \
 	docs/auth/authorization/plugin-authorization.mdx \
 	docs/auth/authorization/policy-engine.mdx \
+	docs/customizer/tutorials/cord-v2-vision-lora.mdx \
 	docs/customizer/tutorials/embedding-customization-job.mdx \
 	docs/customizer/tutorials/grpo-environment-packages.mdx \
 	docs/data-designer/cli.mdx \
