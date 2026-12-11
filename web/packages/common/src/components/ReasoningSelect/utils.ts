@@ -55,7 +55,7 @@ export const withoutBudget = (
 };
 
 export const clampBudget = (tokens: number, budget: ReasoningBudget): number =>
-  Math.min(Math.max(tokens, budget.minimum ?? 1), budget.maximum ?? tokens);
+  Math.min(Math.max(tokens, budget.minimum ?? 1), budget.maximum ?? Number.POSITIVE_INFINITY);
 
 export const toOption = (label: string, setting?: ReasoningSetting): ReasoningOption => ({
   value: settingKey(setting),

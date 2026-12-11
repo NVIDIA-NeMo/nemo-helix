@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { reasoningOptions } from '@nemo/common/src/components/ReasoningSelect/utils';
+import { clampBudget, reasoningOptions } from '@nemo/common/src/components/ReasoningSelect/utils';
 
 const labels = (controls: Parameters<typeof reasoningOptions>[0]) =>
   reasoningOptions(controls).map((option) => option.label);
@@ -40,5 +40,20 @@ describe('reasoningOptions', () => {
     expect(
       reasoningOptions({ effort_levels: ['none', 'low'] }).map((option) => option.setting)
     ).toEqual([undefined, { enabled: false }, { effort: 'low' }]);
+  });
+});
+
+describe('clampBudget', () => {
+  it('raises a value to the minimum when the budget has no maximum', () => {
+    expect(clampBudget(20, { field: 'thinking_budget', minimum: 1024 })).toBe(1024);
+  });
+
+  it('keeps a value within the bounds', () => {
+    expect(clampBudget(2048, { field: 'thinking_budget', minimum: 1024, maximum: 4096 })).toBe(
+      2048
+    );
+    expect(clampBudget(9000, { field: 'thinking_budget', minimum: 1024, maximum: 4096 })).toBe(
+      4096
+    );
   });
 });
