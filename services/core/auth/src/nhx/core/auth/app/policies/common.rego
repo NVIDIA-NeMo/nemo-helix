@@ -30,6 +30,10 @@ valid_service_principal(principal) if {
 # ServiceSystem when they have no explicit bindings in policy data (see static-authz.yaml).
 effective_roles(principal, workspace) := roles if {
 	valid_service_principal(principal)
+	role := data.authz.restricted_service_roles[principal]
+	roles := [role]
+} else := roles if {
+	valid_service_principal(principal)
 	explicit := object.get(object.get(data.authz.principals, principal, {}).workspaces, workspace, [])
 	count(explicit) > 0
 	roles := explicit

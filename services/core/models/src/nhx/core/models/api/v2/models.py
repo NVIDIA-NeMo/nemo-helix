@@ -32,7 +32,12 @@ from nhx.common.api.utils import generate_openapi_extra_params
 from nhx.common.auth import AuthClient, Principal, get_auth_client
 from nhx.common.client_factory import get_async_nemo_client
 from nhx.common.entities.client import EntityConflictError, EntityNotFoundError, EntityValidationError
-from nhx.core.models.api.dependencies import get_adapter_entity_service, get_files_client, get_model_entity_service
+from nhx.core.models.api.dependencies import (
+    get_adapter_entity_service,
+    get_files_client,
+    get_metadata_resolver,
+    get_model_entity_service,
+)
 from nhx.core.models.api.permissions import check_fileset_access
 from nhx.core.models.api.service.adapter_entity_service import AdapterEntityService
 from nhx.core.models.api.service.model_entity_service import (
@@ -40,12 +45,17 @@ from nhx.core.models.api.service.model_entity_service import (
     InvalidFilterError,
     ModelEntityService,
     _has_tool_call_plugin,
+    _model_to_model_entity,
     fileset_has_tool_call_plugin,
     is_trusted_repo_id,
     validate_tool_call_plugin_allowed,
 )
 from nhx.core.models.config import config as models_config
 from nhx.core.models.entities import Model
+from nhx.core.models.metadata.controller import (
+    MetadataLookupResponse,
+    ModelMetadataController,
+)
 from nhx.core.models.schemas import (
     Adapter,
     CreateModelAdapterRequest,
@@ -388,6 +398,22 @@ async def start_update_model_spec_job(model_entity: ModelEntity):
         logger.warning(f"Failed to create model spec job. {err}")
     finally:
         await client.close()
+
+
+@router.post(
+    "/v2/workspaces/{workspace}/models/{model_id}/metadata/lookup",
+    include_in_schema=False,
+)
+async def lookup_model_metadata(
+    workspace: str,
+    model_id: str,
+    service: ModelEntityService = Depends(get_model_entity_service),
+    resolver: ModelMetadataController = Depends(get_metadata_resolver),
+) -> MetadataLookupResponse:
+    """Fetch metadata through the Models service without returning provider credentials."""
+    model = await service.get_model_by_id(workspace, model_id)
+    result = await resolver.lookup_registered_model(_model_to_model_entity(model, verbose=False))
+    return MetadataLookupResponse(metadata=result.metadata, provider_failed=result.failure is not None)
 
 
 @router.patch(
