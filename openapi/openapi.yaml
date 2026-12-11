@@ -11089,9 +11089,16 @@ paths:
 
         provider, first read its current configuration and preserve all fields you
 
-        intend to keep, especially api_key_secret_name. The NVIDIA API example requires
+        intend to keep, especially api_key_secret_name. Supply one HTTP connection
 
-        the named API-key secret to exist before this request.'
+        representation, or both with identical settings. Conflicting flat and nested
+
+        settings return 422, even when one matches storage. The same rule applies
+        when
+
+        PUT creates a missing provider. The NVIDIA API example requires the named
+
+        API-key secret to exist before this request.'
       operationId: upsert_provider_apis_models_v2_workspaces__workspace__providers__name__put
       parameters:
       - name: workspace
@@ -11118,7 +11125,10 @@ paths:
               description: PUT replaces the provider configuration. When updating,
                 first read the existing provider and preserve every configuration
                 field you intend to keep, including its API-key secret reference.
-                The example assumes the named API-key secret already exists.
+                Supply one HTTP connection representation, or both with identical
+                settings. Conflicting flat and nested settings return 422 for both
+                creation and updates. The example assumes the named API-key secret
+                already exists.
             examples:
               provider:
                 value:
@@ -14384,7 +14394,7 @@ components:
           - $ref: '#/components/schemas/GenericHTTPBackendConfig'
           - type: 'null'
           description: Canonical backend connection settings. Reads also expose legacy
-            HTTP mirrors; creates accept only one representation.
+            HTTP mirrors; POST accepts one representation and PUT accepts equal mirrors.
         host_url:
           oneOf:
           - type: string
@@ -21754,7 +21764,7 @@ components:
           - $ref: '#/components/schemas/GenericHTTPBackendConfig'
           - type: 'null'
           description: Canonical backend connection settings. Reads also expose legacy
-            HTTP mirrors; creates accept only one representation.
+            HTTP mirrors; POST accepts one representation and PUT accepts equal mirrors.
         host_url:
           oneOf:
           - type: string
@@ -25724,7 +25734,7 @@ components:
           - $ref: '#/components/schemas/GenericHTTPBackendConfig'
           - type: 'null'
           description: Canonical backend connection settings. Reads also expose legacy
-            HTTP mirrors; creates accept only one representation.
+            HTTP mirrors; POST accepts one representation and PUT accepts equal mirrors.
         host_url:
           oneOf:
           - type: string

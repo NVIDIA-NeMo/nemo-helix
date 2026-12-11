@@ -114,6 +114,25 @@ async def test_host_filter_matches_both_representations_before_pagination(
 
 
 @pytest.mark.asyncio
+async def test_host_filter_ignores_stale_flat_host_when_nested_config_exists(model_provider_service, client_context):
+    await client_context.entity_client.create(
+        ModelProviderEntity(
+            name="mirrored-provider",
+            workspace="default",
+            host_url="https://stale.example",
+            backend_config={"host_url": "https://current.example"},
+        )
+    )
+    for host, expected_count in [("stale", 0), ("current", 1)]:
+        # Exercise recursion as well as both representation branches.
+        operation = ModelProviderFilter.translate_operation(
+            parse_json_filter('{"$and": [{"host_url": "https://' + host + '.example"}]}')
+        )
+        result = await model_provider_service.list_model_providers("default", filter_operation=operation)
+        assert result.pagination.total_results == expected_count
+
+
+@pytest.mark.asyncio
 async def test_create_model_provider_integration(
     model_provider_service, sample_create_request, client_context, create_secret
 ):

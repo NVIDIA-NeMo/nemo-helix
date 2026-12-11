@@ -72,7 +72,7 @@ def test_legacy_response_does_not_revalidate_historical_url():
 
 @pytest.mark.parametrize(
     "legacy,nested,expected",
-    [("B", None, "B"), (None, "B", "B"), ("B", "B", "B"), ("B", "A", "B"), ("A", "B", "B"), ("B", "C", None)],
+    [("B", None, "B"), (None, "B", "B"), ("B", "B", "B"), ("B", "A", None), ("A", "B", None), ("B", "C", None)],
 )
 def test_update_connection_resolution(legacy, nested, expected):
     payload = {}
@@ -81,37 +81,54 @@ def test_update_connection_resolution(legacy, nested, expected):
     if nested is not None:
         payload["backend_config"] = {"host_url": f"https://{nested}.example"}
     request = UpsertModelProviderRequest.model_validate(payload)
-    previous = GenericHTTPBackendConfig(host_url="https://A.example")
     if expected is None:
         with pytest.raises(ValueError, match="Conflicting"):
-            request.resolve_update_connection(previous)
+            request.resolve_update_connection()
     else:
-        assert request.resolve_update_connection(previous).host_url == f"https://{expected}.example"
+        resolved = request.resolve_update_connection()
+        assert isinstance(resolved, GenericHTTPBackendConfig)
+        assert resolved.host_url == f"https://{expected}.example"
 
 
-def test_update_compares_whole_connection_not_individual_fields():
-    previous = GenericHTTPBackendConfig(host_url="https://A.example", api_key_secret_name="old")
-    request = UpsertModelProviderRequest(
-        host_url="https://B.example",
-        api_key_secret_name="old",
-        backend_config=GenericHTTPBackendConfig(host_url="https://A.example", api_key_secret_name="new"),
-    )
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("host_url", "https://other.example"),
+        ("api_key_secret_name", "new-key"),
+        ("auth_header_format", "X-Other: <auth_secret>"),
+        ("api_key_secret_name", None),
+        ("auth_header_format", None),
+    ],
+)
+def test_update_compares_whole_connection_not_individual_fields(field, value):
+    connection = {
+        "host_url": "https://example.com",
+        "api_key_secret_name": "key",
+        "auth_header_format": "X-Key: <auth_secret>",
+    }
+    request = UpsertModelProviderRequest.model_validate({**connection, "backend_config": {**connection, field: value}})
     with pytest.raises(ValueError, match="Conflicting"):
-        request.resolve_update_connection(previous)
+        request.resolve_update_connection()
 
 
-def test_update_does_not_inherit_omitted_optional_secret():
-    previous = GenericHTTPBackendConfig(host_url="https://A.example", api_key_secret_name="old")
+def test_update_defaults_omitted_optional_secret_to_none():
     request = UpsertModelProviderRequest(host_url="https://B.example")
-    assert request.resolve_update_connection(previous).api_key_secret_name is None
+    resolved = request.resolve_update_connection()
+    assert isinstance(resolved, GenericHTTPBackendConfig)
+    assert resolved.api_key_secret_name is None
 
 
-def test_upsert_create_rejects_equal_mirrors():
-    request = UpsertModelProviderRequest(
-        host_url="https://A.example", backend_config=GenericHTTPBackendConfig(host_url="https://A.example")
-    )
-    with pytest.raises(ValueError, match="not both"):
-        request.resolve_update_connection(None)
+def test_put_accepts_equal_mirrors_but_post_rejects_them():
+    connection = {
+        "host_url": "https://example.com",
+        "api_key_secret_name": "key",
+        "auth_header_format": "X-Key: <auth_secret>",
+    }
+    payload = {**connection, "backend_config": connection}
+    request = UpsertModelProviderRequest.model_validate(payload)
+    assert request.resolve_update_connection().model_dump() == connection
+    with pytest.raises(ValidationError, match="cannot be combined"):
+        CreateModelProviderRequest.model_validate({"name": "provider", **payload})
 
 
 def test_nested_config_rejects_unknown_fields():
