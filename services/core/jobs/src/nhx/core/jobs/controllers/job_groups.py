@@ -130,7 +130,7 @@ class MemberReports:
         else:
             state.finish_member(index, outcome, reason)
         if cancel and state.status in (JobGroupStatus.PENDING, JobGroupStatus.ACTIVE):
-            state.cancel()
+            state.cancel(failed_member_index=index)
 
     def claim(self, index: int) -> None:
         state = self.group.controller_state

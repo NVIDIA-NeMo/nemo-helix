@@ -68,6 +68,30 @@ nemo jobs update <job-name> \
 
 Definition updates must provide both `spec` and `platform_spec`; the Jobs Factory recompiles plugin job specs before forwarding the paired fields. To clear a job description, use `--input-data '{"description": null}'`.
 
+## Job groups
+
+Submit a template and ordered member overrides through `POST /apis/jobs/v2/workspaces/{workspace}/job-groups`. The group controller creates member Jobs and advances their Attempts. The submission is immutable; group PATCH accepts only `description` and `custom_fields`. Each member's `config_patch` is merged into the template step configs. `timeout_seconds` is a per-step inactivity timeout, not a total runtime deadline.
+
+Read member Jobs through the ordinary Jobs get/list endpoints. Users manage their lifecycle through the group APIs rather than independently editing, cancelling or deleting member Jobs. Controller lifecycle and runtime reporting operations remain available to services and workloads.
+
+### Group status and endings
+
+Group responses include `status` and `status_details`, with a human-readable `message` when cancellation is requested or the group settles. Member indexes in messages are zero-based, matching the submitted members array.
+
+| Terminal status | Meaning |
+|---|---|
+| `completed` | Every member completed successfully. |
+| `error` | At least one member failed, fail-fast stopped the group, or a member was cancelled without a user group cancellation. |
+| `cancelled` | A user group-cancel request was followed by at least one newly recorded cancelled member. If another member failed, the message says so. |
+
+`POST /job-groups/{group}/cancel` first records `cancelling`; the controller stops outstanding work and waits for member outcomes. A cancellation request does not force the terminal status to `cancelled`: if all members finish successfully, the result is `completed`; if members only fail, it is `error`. Attribution follows recorded outcomes, not a comparison of remote completion timestamps.
+
+With `fail_fast: true`, the first observed error stops further work. The result is `error`, with a message such as `Stopped after member 2 failed.` A user cancel arriving after fail-fast has already requested stopping does not rewrite that reason. A user cancel that starts stopping first retains user attribution.
+
+`POST /job-groups/{group}/retry` accepts `error` and `cancelled` groups, retries only unsuccessful members, and resets the group reason. Successful members are preserved. DELETE accepts any terminal group, records `deletion_pending`, and removes the group only after its owned Jobs have been cleaned up.
+
+The terminal names replace the earlier development-only `complete` and `incomplete` states. Persisted group schema version 8 is incompatible with version 7, including active version-7 groups; there is no automatic migration. Drain and remove old development groups with their original controller before upgrading, then resubmit as needed. Unsupported stored groups are logged and skipped by the controller, not silently reinterpreted.
+
 ## Referencing secrets
 
 Create the secret in the Secrets service. In the job step's `environment` list, use `{"name": "API_TOKEN", "from_secret": {"name": "my-secret"}}` to reference it by name.
@@ -137,7 +161,7 @@ nemo jobs user-limits list
 nemo jobs user-limits delete alice@example.com   # back to the default
 ```
 
-The scheduler reads all user overrides once per pass, not once per job, so a change applies on the first pass whose read succeeds, normally within one `schedule_interval_seconds` (5 by default). If a read fails, the scheduler keeps using the last overrides it loaded and tries again on the next pass, so a change can take longer to apply while reads fail. Until the first successful read after the scheduler starts, it queues steps rather than guess at a limit. A new limit applies to steps admitted afterward; it does not stop work that is already running. The user ID is the user's principal ID from your identity-provider configuration. In deployments that use email addresses as principal IDs, this is their email address, as in the examples above. It must match the submitting user's principal ID exactly, including case. An ID that does not match any user has no effect. Only admins can manage overrides. A limit per job group is not available yet.
+The scheduler reads all user overrides once per pass, not once per job, so a change applies on the first pass whose read succeeds, normally within one `schedule_interval_seconds` (5 by default). If a read fails, the scheduler keeps using the last overrides it loaded and tries again on the next pass, so a change can take longer to apply while reads fail. Until the first successful read after the scheduler starts, it queues steps rather than guess at a limit. A new limit applies to steps admitted afterward; it does not stop work that is already running. The user ID is the user's principal ID from your identity-provider configuration. In deployments that use email addresses as principal IDs, this is their email address, as in the examples above. It must match the submitting user's principal ID exactly, including case. An ID that does not match any user has no effect. Only admins can manage overrides. A group's `max_concurrent_jobs` adds a group-specific limit; its members must also satisfy the executor, workspace and user limits.
 
 ## Backend Links
 

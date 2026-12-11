@@ -85,7 +85,7 @@ async def test_submission_saves_only_the_group(groups_client: AsyncClient, mock_
     assert data["member_count"] == 2
     assert data["status"] == "pending"
     group = await mock_store.get_by_id(HelixJobGroup, data["id"])
-    assert group.controller_state.schema_version == 7
+    assert group.controller_state.schema_version == 8
     assert group.auth_context is not None
     assert group.auth_context.principal_id == "submitter"
     assert group.submission.members[1].config_patch == {"seed": 42}
@@ -329,7 +329,7 @@ async def test_retry_selects_only_unsuccessful_members(groups_client: AsyncClien
     assert (await groups_client.delete(path)).status_code == 409
 
     state = (await mock_store.get_by_id(HelixJobGroup, group.id)).controller_state
-    assert state.schema_version == 7
+    assert state.schema_version == 8
     assert state.retry_revision == 1
     assert state.member(0) == group.member_state(0)
     assert state.member(1).phase == "pending"
@@ -339,7 +339,7 @@ async def test_retry_selects_only_unsuccessful_members(groups_client: AsyncClien
 async def test_delete_records_intent_and_closes_the_group(groups_client: AsyncClient, mock_store: EntityClient) -> None:
     created = await groups_client.post(GROUPS, json=SUBMISSION)
     group = await mock_store.get_by_id(HelixJobGroup, created.json()["id"])
-    group.controller_state.status = JobGroupStatus.INCOMPLETE
+    group.controller_state.status = JobGroupStatus.ERROR
     await mock_store.update(group)
     path = f"{GROUPS}/{group.id}"
 
@@ -362,7 +362,7 @@ async def test_retry_and_delete_cannot_both_commit(
 ) -> None:
     created = await groups_client.post(GROUPS, json=SUBMISSION)
     group = await mock_store.get_by_id(HelixJobGroup, created.json()["id"])
-    group.controller_state.status = JobGroupStatus.INCOMPLETE
+    group.controller_state.status = JobGroupStatus.ERROR
     group.controller_state.finish_member(0, JobGroupMemberOutcome.ERROR)
     await mock_store.update(group)
     path = f"{GROUPS}/{group.id}"

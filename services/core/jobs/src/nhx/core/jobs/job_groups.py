@@ -97,13 +97,14 @@ class JobGroupStatus(StrEnum):
     PENDING = "pending"
     ACTIVE = "active"
     CANCELLING = "cancelling"
-    COMPLETE = "complete"
-    INCOMPLETE = "incomplete"
+    COMPLETED = "completed"
+    ERROR = "error"
+    CANCELLED = "cancelled"
     DELETION_PENDING = "deletion_pending"
 
     @property
     def terminal(self) -> bool:
-        return self in {self.COMPLETE, self.INCOMPLETE}
+        return self in {self.COMPLETED, self.ERROR, self.CANCELLED}
 
 
 class JobGroupMemberOutcome(StrEnum):
@@ -215,8 +216,13 @@ def group_member_job_name(group_id: str, index: int) -> str:
 
 
 class JobGroupControllerState(BaseModel):
-    schema_version: Literal[7] = 7
+    schema_version: Literal[8] = 8
     status: JobGroupStatus = JobGroupStatus.PENDING
+    status_details: dict[str, str] = Field(default_factory=dict)
+    cancellation_origin: Literal["user", "fail_fast"] | None = None
+    failed_member_index: int | None = Field(default=None, ge=0)
+    # Attribution follows recorded outcomes, not the remote Attempt's wall clock.
+    user_cancelled_member: bool = False
     retry_revision: int = Field(default=0, ge=0)
     members: dict[int, JobGroupMemberState] = Field(default_factory=dict)
 
@@ -360,30 +366,58 @@ class JobGroupControllerState(BaseModel):
         else:
             progress = _Unsuccessful(outcome=outcome, attempt_id=member.attempt_id, reason=reason)
         self.members[index] = member.model_copy(update={"progress": progress})
+        if outcome == JobGroupMemberOutcome.CANCELLED and self.cancellation_origin == "user":
+            self.user_cancelled_member = True
 
     def settle(self, member_count: int) -> bool:
         if self.status == JobGroupStatus.DELETION_PENDING or self.status.terminal:
             return False
         if len(self.members) != member_count or any(member.outcome is None for member in self.members.values()):
             return False
-        self.status = (
-            JobGroupStatus.COMPLETE
-            if all(member.outcome == JobGroupMemberOutcome.COMPLETED for member in self.members.values())
-            else JobGroupStatus.INCOMPLETE
+        failed = next((i for i, member in self.members.items() if member.outcome == JobGroupMemberOutcome.ERROR), None)
+        cancelled = next(
+            (i for i, member in self.members.items() if member.outcome == JobGroupMemberOutcome.CANCELLED), None
         )
+        if self.user_cancelled_member:
+            self.status = JobGroupStatus.CANCELLED
+            message = "Cancelled by user."
+            if failed is not None:
+                message += f" Member {failed} failed."
+        elif self.cancellation_origin == "fail_fast":
+            self.status = JobGroupStatus.ERROR
+            message = f"Stopped after member {self.failed_member_index} failed."
+        elif failed is not None:
+            self.status = JobGroupStatus.ERROR
+            message = f"Member {failed} failed."
+        elif cancelled is not None:
+            self.status = JobGroupStatus.ERROR
+            message = f"Member {cancelled} was cancelled without a user group cancellation."
+        else:
+            self.status = JobGroupStatus.COMPLETED
+            message = "All members completed."
+        self.status_details = {"message": message}
         return True
 
-    def cancel(self) -> bool:
+    def cancel(self, *, failed_member_index: int | None = None) -> bool:
         if self.status == JobGroupStatus.CANCELLING:
-            return False
+            return False  # The first stop request owns the reason; repeats cannot rewrite it.
         if self.status not in {JobGroupStatus.PENDING, JobGroupStatus.ACTIVE}:
             raise JobGroupTransitionError("JobGroup is already terminal")
+        if failed_member_index is not None and self.member(failed_member_index).outcome != JobGroupMemberOutcome.ERROR:
+            raise JobGroupTransitionError("Fail-fast requires a failed member")
         self.status = JobGroupStatus.CANCELLING
+        self.cancellation_origin = "user" if failed_member_index is None else "fail_fast"
+        self.failed_member_index = failed_member_index
+        self.status_details = {
+            "message": "Cancellation requested by user."
+            if failed_member_index is None
+            else f"Stopped after member {failed_member_index} failed."
+        }
         return True
 
     def retry_unsuccessful_members(self) -> bool:
-        if self.status != JobGroupStatus.INCOMPLETE:
-            raise JobGroupTransitionError("Only an incomplete JobGroup can be retried")
+        if self.status not in {JobGroupStatus.ERROR, JobGroupStatus.CANCELLED}:
+            raise JobGroupTransitionError("Only an error or cancelled JobGroup can be retried")
         selected = [index for index, member in self.members.items() if isinstance(member.progress, _Unsuccessful)]
         if not selected:
             raise JobGroupTransitionError("JobGroup has no unsuccessful members to retry")
@@ -394,6 +428,10 @@ class JobGroupControllerState(BaseModel):
                 update={"previous_attempt_id": member.attempt_id or member.previous_attempt_id, "progress": _Pending()}
             )
         self.status = JobGroupStatus.PENDING
+        self.status_details = {}
+        self.cancellation_origin = None
+        self.failed_member_index = None
+        self.user_cancelled_member = False
         return True
 
     def request_deletion(self) -> bool:
@@ -445,6 +483,7 @@ class JobGroupResponse(BaseModel):
     fail_fast: bool
     default_timeout_seconds: int | None
     status: JobGroupStatus
+    status_details: dict[str, str] = Field(default_factory=dict)
     member_count: int
     created_at: datetime | None
     updated_at: datetime | None
@@ -464,6 +503,7 @@ class JobGroupResponse(BaseModel):
             fail_fast=group.submission.fail_fast,
             default_timeout_seconds=group.submission.default_timeout_seconds,
             status=group.controller_state.status,
+            status_details=group.controller_state.status_details,
             member_count=len(group.submission.members),
             created_at=group.created_at,
             updated_at=group.updated_at,
