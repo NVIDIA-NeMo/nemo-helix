@@ -802,6 +802,45 @@ class TestStreamFabricRuntime:
         assert result.response == "hello"
         assert result.runtime_id == "runtime-1"
 
+    @pytest.mark.parametrize("status", ["succeeded", "failed"])
+    @pytest.mark.parametrize("method", list(StreamingMethod))
+    async def test_records_whether_the_terminal_result_succeeded(self, method: StreamingMethod, status: str) -> None:
+        fake_runtime = _FakeRuntime(result=_FakeRunResult(status=status))
+        stream = stream_fabric_runtime(cast(Any, fake_runtime), FabricInvocationRequest(), streaming_method=method)
+
+        assert not stream.succeeded
+        await stream.result()
+
+        assert stream.succeeded is (status == "succeeded")
+
+    @pytest.mark.parametrize("status", ["succeeded", "failed"])
+    async def test_closing_a_buffered_stream_records_the_finished_turn_outcome(self, status: str) -> None:
+        fake_runtime = _FakeRuntime(result=_FakeRunResult(status=status))
+        stream = stream_fabric_runtime(
+            cast(Any, fake_runtime), FabricInvocationRequest(), streaming_method=StreamingMethod.BUFFERED
+        )
+
+        await stream.aclose()
+
+        assert stream.succeeded is (status == "succeeded")
+
+    @pytest.mark.parametrize("method", [StreamingMethod.RELAY, StreamingMethod.OPENAI])
+    async def test_closing_a_live_stream_leaves_its_outcome_unknown(self, method: StreamingMethod) -> None:
+        stream = stream_fabric_runtime(cast(Any, _FakeRuntime()), FabricInvocationRequest(), streaming_method=method)
+
+        await stream.aclose()
+
+        assert not stream.succeeded
+
+    async def test_stream_result_error_is_not_recorded_as_success(self) -> None:
+        stream = _FakeInvokeStream(result_error=fabric_runtime.FabricError("stream failed"))
+        runtime_stream = fabric_runtime.FabricRuntimeStream(stream)
+
+        with pytest.raises(FabricRuntimeExecutionError):
+            await runtime_stream.result()
+
+        assert not runtime_stream.succeeded
+
     @pytest.mark.parametrize("method", [StreamingMethod.RELAY, StreamingMethod.OPENAI])
     async def test_wraps_stream_start_errors(self, method: StreamingMethod) -> None:
         fake_runtime = _FakeRuntime(invoke_error=fabric_runtime.FabricError("streaming unavailable"))

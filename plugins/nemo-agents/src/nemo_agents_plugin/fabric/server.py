@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
+import json
 import logging
 import sys
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -39,6 +41,7 @@ from nemo_agents_plugin.fabric.runtime import (
 )
 from nemo_agents_plugin.fabric.serving_models import (
     ChatCompletionChoice,
+    ChatCompletionMessage,
     ChatCompletionRequest,
     ChatCompletionResponse,
     ChatCompletionResponseMessage,
@@ -50,6 +53,7 @@ from nemo_agents_plugin.fabric.session_manager import (
     FabricSessionManager,
     FabricSessionStartError,
     FabricSessionStopError,
+    FabricSessionTurn,
 )
 from nemo_agents_plugin.fabric.session_registry import FabricSessionNotFoundError, FabricSessionRegistry
 from nemo_agents_plugin.fabric.streaming import (
@@ -87,15 +91,15 @@ def _to_fabric_invocation_request(
     request: ChatCompletionRequest,
     *,
     session_id: str | None,
+    latest_turn_only: bool = False,
 ) -> FabricInvocationRequest:
-    """Translate the chat transcript into a Platform-owned Fabric request."""
+    """Translate the chat transcript, or only its final user turn, into a Platform-owned Fabric request."""
     messages = request.messages
-    # Interim behavior to get multi-turn in Studio chat.
-    input_text = (
-        messages[0].content
-        if len(messages) == 1
-        else "\n\n".join(f"{message.role}: {message.content}" for message in messages)
-    )
+    if latest_turn_only or len(messages) == 1:
+        input_text = messages[-1].content
+    else:
+        # A runtime without earlier turns needs the caller's transcript replayed into it.
+        input_text = "\n\n".join(f"{message.role}: {message.content}" for message in messages)
     caller_context = {"session_id": session_id} if session_id is not None else {}
     relay_session_root = None
     if session_id is not None:
@@ -109,6 +113,24 @@ def _to_fabric_invocation_request(
         caller_context=caller_context,
         relay_session_root=relay_session_root,
     )
+
+
+def _to_fabric_session_turn(request: ChatCompletionRequest, *, session_id: str) -> FabricSessionTurn:
+    """Build a session turn that can either replay the transcript or send only its final user message."""
+    messages = request.messages
+    reply = ChatCompletionMessage(role="assistant", content="")
+    return FabricSessionTurn(
+        transcript_request=_to_fabric_invocation_request(request, session_id=session_id),
+        latest_turn_request=_to_fabric_invocation_request(request, session_id=session_id, latest_turn_only=True),
+        prior_history=_history_fingerprint(messages[:-1]),
+        history_after_reply=_history_fingerprint([*messages, reply]),
+    )
+
+
+def _history_fingerprint(messages: Sequence[ChatCompletionMessage]) -> str:
+    """Fingerprint a transcript by role and content, leaving out assistant text that clients re-render."""
+    entries = [[message.role, None if message.role == "assistant" else message.content] for message in messages]
+    return hashlib.sha256(json.dumps(entries).encode()).hexdigest()
 
 
 def _to_chat_completion_response(result: FabricRuntimeResult) -> ChatCompletionResponse:
@@ -422,8 +444,9 @@ def create_fabric_serving_app(
         session_id: Annotated[str | None, Header(alias=SESSION_ID_HEADER)] = None,
     ) -> ChatCompletionResponse | StreamingResponse:
         response_headers: dict[str, str] | None = None
+        invocation: FabricInvocationRequest | FabricSessionTurn
         if session_id is None:
-            invocation_request = _to_fabric_invocation_request(request, session_id=None)
+            invocation = _to_fabric_invocation_request(request, session_id=None)
             invoke = app.state.session_manager.invoke_once
             stream = app.state.session_manager.stream_once
         else:
@@ -433,13 +456,13 @@ def create_fabric_serving_app(
                 raise HTTPException(status_code=404, detail=str(error)) from error
             except FabricSessionStartError as error:
                 raise HTTPException(status_code=503, detail=str(error)) from error
-            invocation_request = _to_fabric_invocation_request(request, session_id=session.session_id)
+            invocation = _to_fabric_session_turn(request, session_id=session.session_id)
             response_headers = _session_headers(session.session_id)
             invoke = partial(app.state.session_manager.invoke_session, session)
             stream = partial(app.state.session_manager.stream_session, session)
 
         if request.stream:
-            stream_context = stream(invocation_request)
+            stream_context = stream(invocation)
             try:
                 fabric_stream = await stream_context.__aenter__()
             except FabricRuntimeStartError as error:
@@ -471,7 +494,7 @@ def create_fabric_serving_app(
             )
 
         try:
-            result = await invoke(invocation_request)
+            result = await invoke(invocation)
         except FabricRuntimeStartError as error:
             raise HTTPException(status_code=503, detail=str(error), headers=response_headers) from error
         except FabricSessionNotFoundError as error:

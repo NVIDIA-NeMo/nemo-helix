@@ -62,6 +62,20 @@ class FabricSessionStopError(RuntimeError):
     """Raised when a Fabric runtime cannot be stopped for a Platform session."""
 
 
+@dataclass(frozen=True, slots=True)
+class FabricSessionTurn:
+    """One chat turn for a session runtime, with the history fingerprints that decide what it receives.
+
+    ``prior_history`` fingerprints the transcript before the latest user message, and
+    ``history_after_reply`` fingerprints the whole transcript plus the reply this turn produces.
+    """
+
+    transcript_request: FabricInvocationRequest
+    latest_turn_request: FabricInvocationRequest
+    prior_history: str
+    history_after_reply: str
+
+
 @dataclass(slots=True)
 class _SessionCreationGate:
     """Per-session runtime-start lock and its current holder/waiter count."""
@@ -101,9 +115,19 @@ class FabricSessionManager:
 
     async def open_session(self, *, session_id: str | None = None) -> FabricRuntimeSession:
         """Materialize a Fabric config, start its runtime, and register the session."""
+        runtime, workspace_dir, method = await self._start_runtime()
+        try:
+            session = await self._session_registry.register(runtime, session_id=session_id, streaming_method=method)
+        except BaseException:
+            await self._discard_runtime(runtime, workspace_dir)
+            raise
+        session.workspace_dir = workspace_dir
+        return session
+
+    async def _start_runtime(self) -> tuple[Runtime, Path | None, StreamingMethod]:
+        """Start a runtime in its own private workspace, leaving nothing behind on failure."""
         workspace_dir: Path | None = None
         runtime: Runtime | None = None
-        registered = False
         try:
             try:
                 workspace_dir = await self._create_workspace()
@@ -130,20 +154,18 @@ class FabricSessionManager:
                 raise FabricSessionStartError(f"Fabric runtime startup failed: {error}") from error
 
             assert runtime is not None
-            session = await self._session_registry.register(runtime, session_id=session_id, streaming_method=method)
-            session.workspace_dir = workspace_dir
-            registered = True
-            return session
+            return runtime, workspace_dir, method
         except BaseException:
-            if runtime is not None:
-                try:
-                    await await_resource_task(asyncio.create_task(runtime.stop()))
-                except Exception:
-                    logger.exception("Failed to stop Fabric runtime after session startup was interrupted.")
+            await self._discard_runtime(runtime, workspace_dir)
             raise
-        finally:
-            if not registered:
-                await release_fabric_workspace(workspace_dir, runtime=runtime)
+
+    async def _discard_runtime(self, runtime: Runtime | None, workspace_dir: Path | None) -> None:
+        if runtime is not None:
+            try:
+                await await_resource_task(asyncio.create_task(runtime.stop()))
+            except Exception:
+                logger.exception("Failed to stop Fabric runtime after session startup was interrupted.")
+        await release_fabric_workspace(workspace_dir, runtime=runtime)
 
     async def resolve_session(self, session_id: str) -> FabricRuntimeSession:
         """Resolve a session, lazily starting a runtime under a supplied Platform ID."""
@@ -189,15 +211,24 @@ class FabricSessionManager:
     async def invoke_session(
         self,
         session: FabricRuntimeSession,
-        request: FabricInvocationRequest,
+        turn: FabricInvocationRequest | FabricSessionTurn,
     ) -> FabricRuntimeResult:
-        """Serialize and invoke one turn on a session's active runtime."""
+        """Serialize and invoke one turn on a session's runtime.
+
+        A ``FabricSessionTurn`` sends only its latest user message when the runtime has accepted the
+        rest of the transcript, and otherwise replays the transcript, on a fresh runtime if the
+        current one has already been used. A plain request is sent unchanged.
+        """
         async with session.invocation_lock:
             if session.closing:
                 raise FabricSessionNotFoundError(f"Fabric session '{session.session_id}' was not found.")
             try:
+                request = await self._select_turn_request(session, turn)
                 async with self._invocation_slot():
-                    return await invoke_fabric_runtime(session.runtime, request)
+                    result = await invoke_fabric_runtime(session.runtime, request)
+                if result.status == "succeeded" and isinstance(turn, FabricSessionTurn):
+                    session.accepted_history = turn.history_after_reply
+                return result
             finally:
                 await self._session_registry.refresh_activity(session)
 
@@ -205,17 +236,55 @@ class FabricSessionManager:
     async def stream_session(
         self,
         session: FabricRuntimeSession,
-        request: FabricInvocationRequest,
+        turn: FabricInvocationRequest | FabricSessionTurn,
     ) -> AsyncGenerator[FabricRuntimeStream, None]:
-        """Serialize and stream one turn on a session's active runtime."""
+        """Serialize and stream one turn on a session's runtime, choosing its input like ``invoke_session``."""
         async with session.invocation_lock:
             if session.closing:
                 raise FabricSessionNotFoundError(f"Fabric session '{session.session_id}' was not found.")
             try:
+                request = await self._select_turn_request(session, turn)
                 async with self._invocation_slot():
-                    yield stream_fabric_runtime(session.runtime, request, streaming_method=session.streaming_method)
+                    stream = stream_fabric_runtime(session.runtime, request, streaming_method=session.streaming_method)
+                    yield stream
+                if stream.succeeded and isinstance(turn, FabricSessionTurn):
+                    session.accepted_history = turn.history_after_reply
             finally:
                 await self._session_registry.refresh_activity(session)
+
+    async def _select_turn_request(
+        self,
+        session: FabricRuntimeSession,
+        turn: FabricInvocationRequest | FabricSessionTurn,
+    ) -> FabricInvocationRequest:
+        """Pick what the runtime receives; the caller holds the session's invocation lock."""
+        if isinstance(turn, FabricInvocationRequest):
+            request = turn
+        elif session.accepted_history == turn.prior_history:
+            request = turn.latest_turn_request
+        else:
+            if session.runtime_used:
+                await self._restart_runtime(session)
+            request = turn.transcript_request
+        # Until this turn is known to have succeeded, nothing the runtime holds can be trusted.
+        session.runtime_used = True
+        session.accepted_history = None
+        return request
+
+    async def _restart_runtime(self, session: FabricRuntimeSession) -> None:
+        """Swap in a fresh runtime, keeping the old one if the new one cannot start."""
+        old_runtime = session.runtime
+        old_workspace_dir = session.workspace_dir
+        runtime, workspace_dir, method = await self._start_runtime()
+        session.runtime = runtime
+        session.workspace_dir = workspace_dir
+        session.streaming_method = method
+        session.runtime_used = False
+        session.accepted_history = None
+        try:
+            await self._stop_runtime(old_runtime, old_workspace_dir)
+        except FabricSessionStopError:
+            logger.exception("Failed to stop the replaced Fabric runtime for session %s.", session.session_id)
 
     async def close_session(self, session_id: str) -> None:
         """Remove a session and stop its runtime after any active turn finishes."""
@@ -277,12 +346,18 @@ class FabricSessionManager:
 
         async def stop() -> None:
             async with session.invocation_lock:
-                try:
-                    await session.runtime.stop()
-                except FabricError as error:
-                    raise FabricSessionStopError(f"Fabric runtime shutdown failed: {error}") from error
-                finally:
-                    await release_fabric_workspace(session.workspace_dir, runtime=session.runtime)
+                await self._stop_runtime(session.runtime, session.workspace_dir)
+
+        await await_resource_task(asyncio.create_task(stop()))
+
+    async def _stop_runtime(self, runtime: Runtime, workspace_dir: Path | None) -> None:
+        async def stop() -> None:
+            try:
+                await runtime.stop()
+            except FabricError as error:
+                raise FabricSessionStopError(f"Fabric runtime shutdown failed: {error}") from error
+            finally:
+                await release_fabric_workspace(workspace_dir, runtime=runtime)
 
         await await_resource_task(asyncio.create_task(stop()))
 

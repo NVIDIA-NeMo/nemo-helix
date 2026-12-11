@@ -8,7 +8,7 @@ import json
 import subprocess
 import sys
 import threading
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -21,10 +21,15 @@ from nemo_agents_plugin.fabric import environment, server, session_manager
 from nemo_agents_plugin.fabric.runtime import (
     FabricInvocationRequest,
     FabricOneShotRequest,
+    FabricRuntimeExecutionError,
     FabricRuntimeResult,
     FabricRuntimeStream,
 )
-from nemo_agents_plugin.fabric.session_manager import FabricSessionManager
+from nemo_agents_plugin.fabric.session_manager import (
+    FabricSessionManager,
+    FabricSessionStartError,
+    FabricSessionTurn,
+)
 from nemo_agents_plugin.fabric.session_registry import (
     FabricSessionNotFoundError,
     FabricSessionRegistry,
@@ -929,12 +934,12 @@ async def test_stream_session_refreshes_activity(
         base_dir=tmp_path,
         session_registry=registry,
     )
-    stream = object()
+    stream = SimpleNamespace(succeeded=True)
     refresh_calls: list[Any] = []
 
     def stream_fabric_runtime(
         runtime: Any, request: FabricInvocationRequest, *, streaming_method: StreamingMethod
-    ) -> object:
+    ) -> SimpleNamespace:
         assert streaming_method is method
         return stream
 
@@ -948,6 +953,331 @@ async def test_stream_session_refreshes_activity(
         assert resolved_stream is stream
 
     assert refresh_calls == [session]
+
+
+def _turn(label: str, *, prior: str, after: str) -> FabricSessionTurn:
+    return FabricSessionTurn(
+        transcript_request=FabricInvocationRequest(input=f"{label} transcript"),
+        latest_turn_request=FabricInvocationRequest(input=f"{label} only"),
+        prior_history=prior,
+        history_after_reply=after,
+    )
+
+
+class _FlakyFabric(_SequenceFabric):
+    def __init__(self, runtimes: list[_FakeRuntime]) -> None:
+        super().__init__(runtimes)
+        self.fail_next_start = False
+
+    async def start_runtime(self, config: Any, *, base_dir: Path, streaming: bool = False) -> _FakeRuntime:
+        if self.fail_next_start:
+            self.fail_next_start = False
+            raise session_manager.FabricError("start failed")
+        return await super().start_runtime(config, base_dir=base_dir, streaming=streaming)
+
+
+@pytest.fixture
+def chat_runtimes() -> list[_FakeRuntime]:
+    return [_FakeRuntime() for _ in range(3)]
+
+
+@pytest.fixture
+def chat_fabric(chat_runtimes: list[_FakeRuntime]) -> _FlakyFabric:
+    return _FlakyFabric(chat_runtimes)
+
+
+@pytest.fixture
+def chat_manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chat_fabric: _FlakyFabric) -> FabricSessionManager:
+    monkeypatch.setattr(session_manager, "translate_agent_config", lambda config: _FakeFabricConfig())
+    return FabricSessionManager(
+        _agent_config(),
+        base_dir=tmp_path,
+        session_registry=FabricSessionRegistry(),
+        fabric=cast(Any, chat_fabric),
+    )
+
+
+def _record_invocations(
+    monkeypatch: pytest.MonkeyPatch,
+    outcomes: list[BaseException | FabricRuntimeResult] | None = None,
+) -> list[tuple[Any, str]]:
+    sent: list[tuple[Any, str]] = []
+
+    async def invoke_fabric_runtime(runtime: Any, request: FabricInvocationRequest) -> FabricRuntimeResult:
+        sent.append((runtime, request.input))
+        outcome = outcomes.pop(0) if outcomes else FabricRuntimeResult(status="succeeded", response="ok")
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(session_manager, "invoke_fabric_runtime", invoke_fabric_runtime)
+    return sent
+
+
+def _record_streams(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, str]]:
+    sent: list[tuple[Any, str]] = []
+
+    def stream_fabric_runtime(
+        runtime: Any, request: FabricInvocationRequest, *, streaming_method: StreamingMethod
+    ) -> SimpleNamespace:
+        sent.append((runtime, request.input))
+        return SimpleNamespace(succeeded=True)
+
+    monkeypatch.setattr(session_manager, "stream_fabric_runtime", stream_fabric_runtime)
+    return sent
+
+
+@pytest.mark.asyncio
+async def test_turn_extending_the_accepted_history_sends_only_the_latest_message(
+    chat_manager: FabricSessionManager,
+    chat_runtimes: list[_FakeRuntime],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = _record_invocations(monkeypatch)
+    session = await chat_manager.resolve_session("session-1")
+
+    await chat_manager.invoke_session(session, _turn("first", prior="", after="A"))
+    await chat_manager.invoke_session(session, _turn("second", prior="A", after="B"))
+
+    first = chat_runtimes[0]
+    assert sent == [(first, "first transcript"), (first, "second only")]
+    assert first.stop_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_diverged_history_restarts_the_runtime_and_replays_the_transcript(
+    chat_manager: FabricSessionManager,
+    chat_runtimes: list[_FakeRuntime],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = _record_invocations(monkeypatch)
+    session = await chat_manager.resolve_session("session-1")
+
+    await chat_manager.invoke_session(session, _turn("first", prior="", after="A"))
+    await chat_manager.invoke_session(session, _turn("second", prior="edited", after="E"))
+    await chat_manager.invoke_session(session, _turn("third", prior="E", after="F"))
+
+    first, second = chat_runtimes[:2]
+    assert sent == [(first, "first transcript"), (second, "second transcript"), (second, "third only")]
+    assert first.stop_calls == 1
+    assert session.runtime is second
+
+    await chat_manager.close_session("session-1")
+    assert second.stop_calls == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "unsuccessful_outcome",
+    [
+        FabricRuntimeExecutionError("invoke failed"),
+        FabricRuntimeResult(status="failed", error={"message": "boom"}),
+        asyncio.CancelledError(),
+    ],
+)
+async def test_unsuccessful_turn_restarts_the_runtime_before_the_next_turn(
+    chat_manager: FabricSessionManager,
+    chat_runtimes: list[_FakeRuntime],
+    monkeypatch: pytest.MonkeyPatch,
+    unsuccessful_outcome: BaseException | FabricRuntimeResult,
+) -> None:
+    succeeded = FabricRuntimeResult(status="succeeded", response="ok")
+    sent = _record_invocations(monkeypatch, [succeeded, unsuccessful_outcome, succeeded, succeeded])
+    session = await chat_manager.resolve_session("session-1")
+
+    await chat_manager.invoke_session(session, _turn("first", prior="", after="A"))
+    with suppress(FabricRuntimeExecutionError, asyncio.CancelledError):
+        await chat_manager.invoke_session(session, _turn("second", prior="A", after="B"))
+    await chat_manager.invoke_session(session, _turn("third", prior="B", after="C"))
+    await chat_manager.invoke_session(session, _turn("fourth", prior="C", after="D"))
+
+    first, second = chat_runtimes[:2]
+    assert sent == [
+        (first, "first transcript"),
+        (first, "second only"),
+        (second, "third transcript"),
+        (second, "fourth only"),
+    ]
+    assert first.stop_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_successful_stream_lets_the_next_turn_send_only_the_latest_message(
+    chat_manager: FabricSessionManager,
+    chat_runtimes: list[_FakeRuntime],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = _record_streams(monkeypatch)
+    session = await chat_manager.resolve_session("session-1")
+
+    async with chat_manager.stream_session(session, _turn("first", prior="", after="A")):
+        pass
+    async with chat_manager.stream_session(session, _turn("second", prior="A", after="B")):
+        pass
+
+    first = chat_runtimes[0]
+    assert sent == [(first, "first transcript"), (first, "second only")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_stream", ["closed early", "start error", "body error"])
+async def test_stream_without_a_recorded_success_restarts_the_runtime_before_the_next_turn(
+    chat_manager: FabricSessionManager,
+    chat_runtimes: list[_FakeRuntime],
+    monkeypatch: pytest.MonkeyPatch,
+    first_stream: str,
+) -> None:
+    sent: list[tuple[Any, str]] = []
+
+    def stream_fabric_runtime(
+        runtime: Any, request: FabricInvocationRequest, *, streaming_method: StreamingMethod
+    ) -> SimpleNamespace:
+        sent.append((runtime, request.input))
+        if len(sent) == 1 and first_stream == "start error":
+            raise FabricRuntimeExecutionError("stream rejected")
+        return SimpleNamespace(succeeded=len(sent) > 1 or first_stream == "body error")
+
+    monkeypatch.setattr(session_manager, "stream_fabric_runtime", stream_fabric_runtime)
+    session = await chat_manager.resolve_session("session-1")
+
+    with suppress(FabricRuntimeExecutionError):
+        async with chat_manager.stream_session(session, _turn("first", prior="", after="A")):
+            if first_stream == "body error":
+                raise FabricRuntimeExecutionError("client went away")
+    async with chat_manager.stream_session(session, _turn("second", prior="A", after="B")):
+        pass
+
+    first, second = chat_runtimes[:2]
+    assert sent == [(first, "first transcript"), (second, "second transcript")]
+    assert first.stop_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_plain_requests_never_restart_the_runtime_but_invalidate_its_history(
+    chat_manager: FabricSessionManager,
+    chat_runtimes: list[_FakeRuntime],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = _record_invocations(monkeypatch)
+    session = await chat_manager.resolve_session("session-1")
+
+    await chat_manager.invoke_session(session, _turn("first", prior="", after="A"))
+    await chat_manager.invoke_session(session, FabricInvocationRequest(input="raw"))
+    await chat_manager.invoke_session(session, FabricInvocationRequest(input="raw again"))
+    await chat_manager.invoke_session(session, _turn("second", prior="A", after="B"))
+
+    first, second = chat_runtimes[:2]
+    assert sent == [
+        (first, "first transcript"),
+        (first, "raw"),
+        (first, "raw again"),
+        (second, "second transcript"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_overlapping_turns_on_a_fresh_session_replay_the_transcript_once(
+    chat_manager: FabricSessionManager,
+    chat_runtimes: list[_FakeRuntime],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first_started = asyncio.Event()
+    release_first = asyncio.Event()
+    sent: list[tuple[Any, str]] = []
+
+    async def invoke_fabric_runtime(runtime: Any, request: FabricInvocationRequest) -> FabricRuntimeResult:
+        sent.append((runtime, request.input))
+        if request.input == "first transcript":
+            first_started.set()
+            await release_first.wait()
+        return FabricRuntimeResult(status="succeeded", response="ok")
+
+    monkeypatch.setattr(session_manager, "invoke_fabric_runtime", invoke_fabric_runtime)
+    session = await chat_manager.resolve_session("session-1")
+
+    first = asyncio.create_task(chat_manager.invoke_session(session, _turn("first", prior="", after="A")))
+    await first_started.wait()
+    second = asyncio.create_task(chat_manager.invoke_session(session, _turn("second", prior="A", after="B")))
+    await asyncio.sleep(0)
+
+    assert sent == [(chat_runtimes[0], "first transcript")]
+
+    release_first.set()
+    await asyncio.gather(first, second)
+
+    assert sent == [(chat_runtimes[0], "first transcript"), (chat_runtimes[0], "second only")]
+
+
+@pytest.mark.asyncio
+async def test_overlapping_streams_on_a_fresh_session_replay_the_transcript_once(
+    chat_manager: FabricSessionManager,
+    chat_runtimes: list[_FakeRuntime],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = _record_streams(monkeypatch)
+    session = await chat_manager.resolve_session("session-1")
+
+    async def stream_second() -> None:
+        async with chat_manager.stream_session(session, _turn("second", prior="A", after="B")):
+            pass
+
+    first = chat_manager.stream_session(session, _turn("first", prior="", after="A"))
+    await first.__aenter__()
+    second = asyncio.create_task(stream_second())
+    await asyncio.sleep(0)
+
+    assert sent == [(chat_runtimes[0], "first transcript")]
+
+    await first.__aexit__(None, None, None)
+    await second
+
+    assert sent == [(chat_runtimes[0], "first transcript"), (chat_runtimes[0], "second only")]
+
+
+@pytest.mark.asyncio
+async def test_runtime_recreated_after_idle_expiration_replays_the_transcript(
+    chat_manager: FabricSessionManager,
+    chat_runtimes: list[_FakeRuntime],
+    chat_fabric: _FlakyFabric,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = _record_invocations(monkeypatch)
+    first_session = await chat_manager.resolve_session("session-1")
+    await chat_manager.invoke_session(first_session, _turn("first", prior="", after="A"))
+    first_session.last_accessed_at = float("-inf")
+
+    assert await chat_manager.expire_idle_sessions(idle_timeout_seconds=30.0) == 1
+    second_session = await chat_manager.resolve_session("session-1")
+    await chat_manager.invoke_session(second_session, _turn("second", prior="A", after="B"))
+
+    first, second = chat_runtimes[:2]
+    assert sent == [(first, "first transcript"), (second, "second transcript")]
+    assert len(chat_fabric.start_calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_runtime_that_cannot_be_replaced_is_kept_and_replaced_on_the_next_turn(
+    chat_manager: FabricSessionManager,
+    chat_runtimes: list[_FakeRuntime],
+    chat_fabric: _FlakyFabric,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = _record_invocations(monkeypatch)
+    session = await chat_manager.resolve_session("session-1")
+    await chat_manager.invoke_session(session, _turn("first", prior="", after="A"))
+
+    chat_fabric.fail_next_start = True
+    with pytest.raises(FabricSessionStartError):
+        await chat_manager.invoke_session(session, _turn("second", prior="edited", after="E"))
+
+    first, second = chat_runtimes[:2]
+    assert session.runtime is first
+    assert first.stop_calls == 0
+
+    await chat_manager.invoke_session(session, _turn("third", prior="edited", after="E"))
+
+    assert sent == [(first, "first transcript"), (second, "third transcript")]
+    assert first.stop_calls == 1
 
 
 @pytest.mark.asyncio
@@ -1030,7 +1360,7 @@ async def test_stream_session_holds_lock_until_cleanup_finishes(
     ) -> FabricRuntimeStream:
         assert streaming_method is method
         invocation_order.append(request.input)
-        return cast(FabricRuntimeStream, SimpleNamespace(aclose=close_stream))
+        return cast(FabricRuntimeStream, SimpleNamespace(aclose=close_stream, succeeded=False))
 
     monkeypatch.setattr(session_manager, "stream_fabric_runtime", stream_fabric_runtime)
 
