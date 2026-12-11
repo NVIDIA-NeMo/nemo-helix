@@ -54,6 +54,7 @@ from nemo_helix_plugin.jobs.api_factory import (
     DeferWrite,
     HelixJobResultRoute,
     JobRouteOption,
+    ServiceAttributesProvider,
     SpecStorer,
     _submit_control_kwargs,
     job_route_factory,
@@ -61,6 +62,7 @@ from nemo_helix_plugin.jobs.api_factory import (
 from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
 from nemo_helix_plugin.jobs.profile import stamp_profile
 from nemo_helix_plugin.jobs.spec import HelixJobSpec
+from pydantic import JsonValue
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -77,6 +79,7 @@ def add_job_routes(
     authz: AuthzScope | None = None,
     job_discriminator: str | None = None,
     excluded_job_discriminator: str | None = None,
+    acting_service: str | None = None,
 ) -> APIRouter:
     """Mount submit/list/get/delete routes for *job_cls* on a fresh router.
 
@@ -115,6 +118,9 @@ def add_job_routes(
             ``service_name`` with another cannot act on the other's jobs. Passthrough to the factory.
         excluded_job_discriminator: Marker of another router's jobs this router must not act on, for a router
             that shares a ``service_name`` with a discriminated one but has no marker itself. Passthrough to the factory.
+        acting_service: The plugin's platform service name, such as ``"evals"``. Required when *job_cls*
+            overrides :meth:`~nemo_helix_plugin.job.NemoJob.service_attributes`: that service creates the job,
+            acting for the submitter, and the Jobs service stores the attributes under its name.
 
     Returns:
         An :class:`APIRouter` with the standard job endpoints mounted.
@@ -156,10 +162,23 @@ def add_job_routes(
         jobs_list_filter=job_cls.jobs_list_filter,
         dry_run_checks=_adapt_dry_run_checks(job_cls),
         store_spec=_adapt_store_spec(job_cls),
+        service_attributes=_adapt_service_attributes(job_cls),
+        acting_service=acting_service,
         job_discriminator=job_discriminator,
         excluded_job_discriminator=excluded_job_discriminator,
     )
     return _rebase_job_collection_routes(router, job_collection_path_for(job_cls))
+
+
+def _adapt_service_attributes(job_cls: type[NemoJob]) -> ServiceAttributesProvider | None:
+    """Bridge ``NemoJob.service_attributes`` to the factory's hook, for a job type that overrides it."""
+    if job_cls.service_attributes.__func__ is NemoJob.service_attributes.__func__:
+        return None
+
+    def service_attributes_adapter(spec: Any, workspace: str, job_name: str | None) -> dict[str, JsonValue] | None:
+        return job_cls.service_attributes(spec, workspace=workspace, job_name=job_name)
+
+    return service_attributes_adapter
 
 
 def _rebase_job_collection_routes(router: APIRouter, collection_path: str) -> APIRouter:
