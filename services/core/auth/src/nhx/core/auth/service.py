@@ -85,12 +85,12 @@ class AuthService(Service[AuthServiceConfig]):
         if not config.enabled:
             logger.info("Auth disabled - skipping embedded policy engine initialization")
             return
-        if config.oidc.brokered_login_enabled:
+        if config.oidc.user_token_signing_enabled:
             try:
                 await get_platform_signing_key(config)
             except RuntimeError as exc:
                 raise RuntimeError(
-                    "Brokered OIDC sign-in requires a usable RSA key at auth.token_signing.private_key_file"
+                    "OIDC user token signing requires a usable RSA key at auth.token_signing.private_key_file"
                 ) from exc
         self.configure_app(self.app)
         try:

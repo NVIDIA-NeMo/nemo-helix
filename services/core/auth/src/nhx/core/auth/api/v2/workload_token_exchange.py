@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Workload identity token exchange endpoints."""
+"""OIDC and workload identity token exchange endpoints."""
 
 from __future__ import annotations
 
@@ -28,6 +28,9 @@ from httpx import AsyncClient
 from nemo_helix_plugin.auth import SERVICE_ATTRIBUTES_CLAIM
 from nemo_helix_plugin.auth.workload_identity import docker_job_workload_group
 from nhx.common.auth.access_keys import public_jwk_from_private_key_pem_async
+from nhx.common.auth.broker_tokens import BROKER_ACCESS_TOKEN_TTL_SECONDS, mint_broker_access_token
+from nhx.common.auth.jwt import JWTValidator
+from nhx.common.auth.principal_identifier import is_service_principal
 from nhx.common.auth.signing_keys import RSASigningKey, RSASigningKeyCache
 from nhx.common.auth.token_claims import (
     SUBJECT_ALIASES_CLAIM,
@@ -36,6 +39,7 @@ from nhx.common.auth.token_claims import (
     service_attributes_claim,
     trusted_email_from_claims,
 )
+from nhx.common.auth.token_resolver import ResolvedBearerToken, ResolvedTokenKind
 from nhx.common.auth.workload_delegations import (
     DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE,
     KUBERNETES_POD_UID_REFERENCE_NAME,
@@ -48,9 +52,17 @@ from nhx.common.auth.workload_delegations import (
 )
 from nhx.common.auth.workload_tokens import has_kubernetes_service_account_subject
 from nhx.common.config import AuthConfig, get_auth_config, get_platform_config
-from nhx.common.config.base import OIDCWorkloadConfig
+from nhx.common.config.base import OIDCPublicClientConfig, OIDCWorkloadConfig
 from nhx.common.entities import EntityClient
 from nhx.common.service.dependencies import get_entity_client
+from nhx.core.auth.app.account_resolution import get_account_session_maker
+from nhx.core.auth.app.bundle import build_authorization_data
+from nhx.core.auth.app.scope_families import scope_family
+from nhx.core.entities.app.repository import (
+    AccountIdentityConflictError,
+    AccountIdentityStore,
+    AccountIdentityUnavailableError,
+)
 from opentelemetry import metrics
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -60,6 +72,7 @@ meter = metrics.get_meter(__name__)
 TOKEN_EXCHANGE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:token-exchange"
 JWT_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:jwt"
 ACCESS_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token"
+ID_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:id_token"
 
 WORKLOAD_TOKEN_PATH = "/apis/auth/token"
 WORKLOAD_JWKS_PATH = "/apis/auth/jwks"
@@ -95,16 +108,21 @@ _TOKEN_EXCHANGE_FORM_REQUEST_BODY: dict[str, Any] = {
                     },
                     "client_id": {
                         "type": "string",
-                        "description": "Workload token exchange OAuth client ID.",
+                        "description": "OAuth client ID selecting the workload or external OIDC exchange profile.",
                     },
                     "subject_token": {
                         "type": "string",
-                        "description": "JWT subject token to exchange.",
+                        "description": "Workload proof, OIDC access token, or OIDC ID token to exchange.",
                     },
                     "subject_token_type": {
                         "type": "string",
                         "description": "Token type identifier for the subject token.",
-                        "enum": [JWT_TOKEN_TYPE, DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE],
+                        "enum": [
+                            JWT_TOKEN_TYPE,
+                            DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE,
+                            ACCESS_TOKEN_TYPE,
+                            ID_TOKEN_TYPE,
+                        ],
                     },
                     "requested_token_type": {
                         "type": "string",
@@ -571,7 +589,7 @@ async def auth_jwks_response(
     keys: list[dict[str, Any]] = []
     if config.oidc.workload is not None:
         keys.append(await workload_token_exchange_service.public_jwk_async(config))
-    if config.access_keys.enabled or (config.oidc.brokered_login_enabled and config.token_signing.private_key_file):
+    if config.access_keys.enabled or (config.oidc.user_token_signing_enabled and config.token_signing.private_key_file):
         keys.append(await public_jwk_from_private_key_pem_async(config))
     return JsonWebKeySetResponse(keys=[JsonWebKey(**key) for key in _dedupe_public_jwks(keys)])
 
@@ -930,10 +948,101 @@ async def jwks(
     return await auth_jwks_response(get_auth_config(), workload_token_exchange_service)
 
 
+async def _exchange_oidc_token(
+    config: AuthConfig,
+    public_client: OIDCPublicClientConfig,
+    validator: JWTValidator,
+    subject_token: str,
+    subject_token_type: str,
+    requested_audience: str | None,
+    requested_scope: object,
+) -> WorkloadTokenExchangeResponse | JSONResponse:
+    audience = _platform_base_url()
+    if requested_audience is not None and requested_audience != audience:
+        return _oauth_error(400, "invalid_target", "Requested audience is not allowed")
+
+    source = public_client.bearer_token_source
+    expected_type = ID_TOKEN_TYPE if source == "id_token" else ACCESS_TOKEN_TYPE
+    if subject_token_type != expected_type:
+        return _oauth_error(400, "invalid_request", f"subject_token_type must match the OIDC {source} mode")
+    if source == "id_token" and requested_scope is not None:
+        return _oauth_error(400, "invalid_scope", "OIDC ID token exchange does not accept a scope")
+
+    try:
+        if jwt.get_unverified_header(subject_token).get("alg") not in _EXTERNAL_JWT_ALGORITHMS:
+            raise jwt.InvalidTokenError("Expected a signed OIDC token")
+        if source == "id_token":
+            claims = await validator.validate_direct_id_token(subject_token, client_id=public_client.client_id)
+        else:
+            claims = await validator.validate_token(subject_token, allow_introspection=False)
+    except jwt.InvalidTokenError:
+        claims = None
+    if claims is None or {"cnf", "act"}.intersection(claims.raw_claims):
+        return _oauth_error(400, "invalid_request", "Expected a signed OIDC bearer token")
+    if source == "access_token":
+        token_use = claims.raw_claims.get("token_use")
+        token_type = claims.raw_claims.get("typ")
+        if token_use == "id" or token_type == "ID":
+            return _oauth_error(400, "invalid_request", "Expected an OIDC access token")
+        if "nonce" in claims.raw_claims and not (
+            claims.verified_access_token_header or token_use == "access" or token_type == "Bearer"
+        ):
+            return _oauth_error(400, "invalid_request", "Expected an OIDC access token")
+
+    provider_exp = claims.raw_claims.get("exp")
+    now = int(time.time())
+    if type(provider_exp) is not int or provider_exp <= now:
+        return _oauth_error(400, "invalid_request", "Subject token is expired")
+
+    scopes: list[str] = []
+    if source == "access_token":
+        scopes = claims.scopes if requested_scope is None else _split_scope(requested_scope)
+        if not set(scopes).issubset(claims.scopes):
+            return _oauth_error(400, "invalid_scope", "Requested scope exceeds the subject token grant")
+        policy_data = await build_authorization_data()
+        families = policy_data["authz"]["scope_families"]
+        if not any(scope_family(scope) in families for scope in scopes):
+            return _oauth_error(400, "invalid_scope", "A granted Helix API scope is required for access token exchange")
+
+    expires_at = min(provider_exp, now + BROKER_ACCESS_TOKEN_TTL_SECONDS)
+    principal = ResolvedBearerToken(claims, ResolvedTokenKind.OIDC_ACCESS_TOKEN).principal
+    issuer = claims.raw_claims.get("iss")
+    if not isinstance(issuer, str) or not issuer or is_service_principal(principal.id):
+        return _oauth_error(400, "invalid_grant", "Expected a provider user identity")
+
+    try:
+        identity_store = AccountIdentityStore(await get_account_session_maker())
+        identity = await identity_store.resolve_or_materialize(
+            issuer=issuer,
+            subject=principal.id,
+            subject_claim=config.oidc.subject_claim,
+            account_type="user",
+            display_name=principal.email or principal.id,
+            primary_email=principal.email,
+            linked_via="oidc_token_exchange",
+            use_cache=False,
+        )
+    except (AccountIdentityConflictError, AccountIdentityUnavailableError):
+        return _oauth_error(400, "invalid_grant", "Provider account cannot be used for exchange")
+    except RuntimeError:
+        logger.exception("Could not resolve the account for OIDC token exchange")
+        return _oauth_error(503, "temporarily_unavailable", "Provider account resolution is unavailable")
+
+    principal = principal.model_copy(update={"account_id": identity.account_id})
+    access_token = await mint_broker_access_token(config, principal, expires_at, scopes, exchange_source=source)
+    return WorkloadTokenExchangeResponse(
+        access_token=access_token,
+        issued_token_type=ACCESS_TOKEN_TYPE,
+        token_type="Bearer",
+        expires_in=expires_at - now,
+        scope=" ".join(scopes) if scopes else None,
+    )
+
+
 @router.post(
     "/token",
-    summary="Exchange a workload identity subject token",
-    description="Exchange a configured workload identity subject token for a NeMo Helix access token.",
+    summary="Exchange a workload or OIDC subject token",
+    description="Exchange a configured workload proof or OIDC token for a NeMo Helix access token.",
     response_model=WorkloadTokenExchangeResponse,
     responses={
         400: {
@@ -944,6 +1053,10 @@ async def jwks(
             "description": "OAuth 2.0 invalid_client error",
             "model": WorkloadTokenExchangeErrorResponse,
         },
+        503: {
+            "description": "OIDC exchange is temporarily unavailable",
+            "model": WorkloadTokenExchangeErrorResponse,
+        },
     },
     openapi_extra={"requestBody": _TOKEN_EXCHANGE_FORM_REQUEST_BODY},
 )
@@ -952,21 +1065,23 @@ async def token_exchange(
     workload_token_exchange_service: WorkloadTokenExchangeService = Depends(get_workload_token_exchange_service),
     entity_client: EntityClient | None = Depends(get_entity_client),
 ) -> WorkloadTokenExchangeResponse | JSONResponse:
-    """Exchange an RFC 8693 workload identity subject token for a NeMo access token."""
+    """Exchange an RFC 8693 subject token using the selected client profile."""
     config = get_auth_config()
     workload = config.oidc.workload
-    if workload is None:
-        return _oauth_error(400, "invalid_request", "Workload token exchange is not enabled")
+    exchange_client_id = config.oidc.token_exchange_client_id if config.enabled else None
+    if workload is None and exchange_client_id is None:
+        return _oauth_error(400, "invalid_request", "Token exchange is not enabled")
 
     form = await request.form()
-    client_id = _workload_client_id(config)
+    client_id = form.get("client_id")
+    is_external_exchange = exchange_client_id is not None and client_id == exchange_client_id
 
     if form.get("grant_type") != TOKEN_EXCHANGE_GRANT_TYPE:
         return _oauth_error(400, "unsupported_grant_type", "Only RFC 8693 token exchange is supported")
-    if form.get("client_id") != client_id:
-        return _oauth_error(401, "invalid_client", "Unknown workload token exchange client")
+    if not is_external_exchange and (workload is None or client_id != workload.client_id):
+        return _oauth_error(401, "invalid_client", "Unknown token exchange client")
     subject_token_type = str(form.get("subject_token_type") or "")
-    if subject_token_type not in {JWT_TOKEN_TYPE, DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE}:
+    if not is_external_exchange and subject_token_type not in {JWT_TOKEN_TYPE, DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE}:
         return _oauth_error(400, "invalid_request", "subject_token_type must be a supported workload token type")
     if form.get("requested_token_type", ACCESS_TOKEN_TYPE) != ACCESS_TOKEN_TYPE:
         return _oauth_error(400, "invalid_request", "requested_token_type must be access_token")
@@ -983,12 +1098,42 @@ async def token_exchange(
     audience_values = [value for value in form.getlist("audience") if str(value or "").strip()]
     if len(audience_values) > 1:
         return _oauth_error(400, "invalid_target", "Only one audience is supported for workload token exchange")
-    requested_audience = audience_values[0] if audience_values else None
+    requested_audience = str(audience_values[0]) if audience_values else None
 
     subject_token = form.get("subject_token")
     if not subject_token:
         return _oauth_error(400, "invalid_request", "subject_token is required")
 
+    if is_external_exchange:
+        public_client = config.oidc.public_client
+        assert public_client is not None
+        if len(form.getlist("scope")) > 1:
+            return _oauth_error(400, "invalid_scope", "Only one scope parameter is supported")
+        # The authenticate router also depends on this module for workload verification.
+        from nhx.core.auth.api.v2.authenticate import (
+            TokenIssuerBoundaryMisconfigurationError,
+            get_issuer_boundary,
+        )
+
+        boundary = await get_issuer_boundary(request)
+        try:
+            verified = await boundary.check(workload_token_exchange_service)
+        except TokenIssuerBoundaryMisconfigurationError:
+            logger.exception("OIDC exchange issuer boundary is misconfigured")
+            return _oauth_error(503, "temporarily_unavailable", "OIDC token exchange is unavailable")
+        if not verified:
+            return _oauth_error(503, "temporarily_unavailable", "OIDC token exchange is unavailable")
+        return await _exchange_oidc_token(
+            config,
+            public_client,
+            boundary.jwt_validator,
+            str(subject_token),
+            subject_token_type,
+            requested_audience,
+            form.get("scope"),
+        )
+
+    assert workload is not None
     try:
         audience = _validated_audience(config, requested_audience)
     except jwt.InvalidAudienceError as exc:

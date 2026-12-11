@@ -14,7 +14,7 @@ For the security architecture, see [Security Model](/documentation/access-contro
 NeMo Helix services trust identity headers only after a bearer token has been validated. In gateway deployments, the recommended path is:
 
 1. The gateway calls `/apis/auth/ext-authz/<original-request-path>` before forwarding protected API requests.
-2. The auth service validates the credential. For direct OIDC access tokens, it returns success without trusted identity headers.
+2. The auth service validates the credential. For direct OIDC access tokens and Helix JWTs issued by access-token exchange, it returns success without trusted identity headers.
 3. The gateway forwards the credential or trusted headers as described below.
 4. The receiving service uses the trusted headers or validates the forwarded credential, then runs its normal PDP authorization checks.
 
@@ -26,7 +26,7 @@ If gateway enforcement is not required, the gateway can forward bearer tokens un
 
 Send the original `Authorization` header to the auth callout. On supported Inference Gateway routes, a client can also send its credential in `x-api-key`. Include that header in the callout request when a client uses it.
 
-On success, forward any trusted identity headers or replacement credential returned by the callout. If the callout returns neither, preserve the original credential in its original header. Direct OIDC access-token requests use this path so the receiving service can validate the token and check its granted API scopes. Before rolling out scope enforcement behind a custom gateway, confirm that it preserves `Authorization` or `x-api-key` on these requests.
+On success, forward any trusted identity headers or replacement credential returned by the callout. If the callout returns neither, preserve the original credential in its original header. This preserves scope enforcement for both direct OIDC access tokens and Helix JWTs issued by access-token exchange. Before rolling out scope enforcement behind a custom gateway, confirm that it preserves `Authorization` or `x-api-key` on these requests.
 
 <Note>
 

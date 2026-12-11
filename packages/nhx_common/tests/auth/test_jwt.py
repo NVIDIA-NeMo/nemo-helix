@@ -1008,8 +1008,9 @@ class TestOpaqueTokenIntrospection:
         mock_shared_client.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_jwt_shaped_opaque_token_introspects_after_jwks_failure(self):
-        """Opaque tokens that parse as JWT-like strings still fall back to introspection."""
+    @pytest.mark.parametrize("allow_introspection", [False, True])
+    async def test_jwt_shaped_opaque_token_introspects_after_jwks_failure(self, allow_introspection: bool):
+        """Only callers that allow introspection can fall back after JWT validation fails."""
         validator = self._validator(
             introspect_opaque_tokens=True,
             introspection_endpoint="https://sso.example.com/introspect",
@@ -1025,11 +1026,15 @@ class TestOpaqueTokenIntrospection:
             patch.object(validator, "_get_jwks_client", side_effect=httpx.HTTPError("Connection failed")),
             patch.object(http_clients, "shared_async_http_client", return_value=mock_client),
         ):
-            result = await validator.validate_token("opaque.token.value")
+            result = await validator.validate_token("opaque.token.value", allow_introspection=allow_introspection)
 
-        assert result is not None
-        assert result.subject == "user123"
-        mock_client.post.assert_called_once()
+        if allow_introspection:
+            assert result is not None
+            assert result.subject == "user123"
+            mock_client.post.assert_awaited_once()
+        else:
+            assert result is None
+            mock_client.post.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_opaque_token_introspection_can_use_separate_client_id(self):
