@@ -61,12 +61,28 @@ class ChatCompletionResponse(BaseModel):
     usage: dict[str, Any] | None = None
 
 
+class ChatCompletionStep(BaseModel):
+    """One step of an agent's work: a model call or a tool call, streamed as it starts and ends."""
+
+    id: str
+    kind: Literal["model", "tool"]
+    name: str
+    status: Literal["running", "succeeded", "failed"]
+    agent: str | None = None
+    agent_id: str | None = None
+    arguments: str | None = None
+    result: str | None = None
+    text: str | None = None
+    duration_ms: int | None = None
+
+
 class ChatCompletionStreamDelta(BaseModel):
     """OpenAI-compatible streaming response delta."""
 
     role: Literal["assistant"] | None = None
     content: str | None = None
     reasoning_content: str | None = None
+    nemo_step: ChatCompletionStep | None = None
 
 
 class ChatCompletionStreamChoice(BaseModel):

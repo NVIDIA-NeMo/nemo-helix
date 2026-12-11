@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterable, AsyncIterator, Mapping
-from typing import Any
+from datetime import datetime
+from typing import Any, Literal
 
 from nemo_agents_plugin.fabric.runtime import (
     FabricRuntimeResult,
@@ -21,6 +22,7 @@ from nemo_agents_plugin.fabric.runtime import (
     fabric_streaming_options,
 )
 from nemo_agents_plugin.fabric.serving_models import (
+    ChatCompletionStep,
     ChatCompletionStreamChoice,
     ChatCompletionStreamDelta,
     ChatCompletionStreamError,
@@ -42,6 +44,8 @@ _ATOF_EVENT_KINDS = frozenset({"scope", "mark"})
 _REASONING_PART_TYPES = frozenset({"reasoning", "thinking"})
 _REASONING_FIELDS = ("reasoning_content", "reasoning")
 _ASSISTANT_MESSAGE_KEYS = ("__nemo_relay_integrations_langchain_model_response", "message", "data", "payload")
+_TOOL_RESULT_SCHEMA = "nemo.relay.tool_result@1"
+_STEP_TEXT_LIMIT = 2000
 _TEXT_EVENT_TYPES = frozenset(
     {
         "agentMessage",
@@ -206,9 +210,14 @@ async def iter_fabric_assistant_deltas(stream: FabricRuntimeStream) -> AsyncIter
     emitted_text = False
     emitted_reasoning = False
     agents = _PrimaryAgentScopes()
+    steps = _Steps(agents)
     async for record in stream.records():
         agents.observe(record)
         is_llm_step = _is_atof_record(record) and _is_llm_output_scope(record)
+        if (step := steps.observe(record)) is not None:
+            yield ChatCompletionStreamDelta(nemo_step=step)
+        if not is_llm_step and step is not None:
+            continue
         if is_llm_step and not agents.is_primary(record):
             continue
         delta = extract_assistant_delta(record)
@@ -222,6 +231,8 @@ async def iter_fabric_assistant_deltas(stream: FabricRuntimeStream) -> AsyncIter
 
     result = await stream.result()
     if result.status != "succeeded":
+        for step in steps.fail_running(_failed_result_detail(result)):
+            yield ChatCompletionStreamDelta(nemo_step=step)
         raise FabricStreamResultError(result)
     if stream.streaming_method is StreamingMethod.BUFFERED and not isinstance(result.response, str):
         raise ValueError("Fabric invocation did not return a text response.")
@@ -234,13 +245,13 @@ class _PrimaryAgentScopes:
     """Treat the first agent-scoped LLM step's agent as primary; subagents only run after it delegates."""
 
     def __init__(self) -> None:
-        self._scopes: dict[str, tuple[Any, Any]] = {}
+        self._scopes: dict[str, tuple[Any, Any, Any]] = {}
         self._primary_agent: str | None = None
 
     def observe(self, record: Mapping[str, Any]) -> None:
         uuid = record.get("uuid")
         if record.get("kind") == "scope" and record.get("scope_category") == "start" and isinstance(uuid, str):
-            self._scopes[uuid] = (record.get("category"), record.get("parent_uuid"))
+            self._scopes[uuid] = (record.get("category"), record.get("parent_uuid"), record.get("name"))
 
     def is_primary(self, record: Mapping[str, Any]) -> bool:
         agent = self._nearest_agent(record.get("parent_uuid"))
@@ -250,14 +261,101 @@ class _PrimaryAgentScopes:
             self._primary_agent = agent
         return agent == self._primary_agent
 
+    def subagent(self, record: Mapping[str, Any]) -> tuple[str, str] | None:
+        agent = self._nearest_agent(record.get("parent_uuid"))
+        if agent is None or self._primary_agent in (None, agent):
+            return None
+        name = self._scopes[agent][2]
+        return agent, name if isinstance(name, str) else "subagent"
+
     def _nearest_agent(self, uuid: Any) -> str | None:
         visited: set[str] = set()
         while isinstance(uuid, str) and uuid in self._scopes and uuid not in visited:
             visited.add(uuid)
-            category, parent_uuid = self._scopes[uuid]
+            category, parent_uuid, _ = self._scopes[uuid]
             if category == "agent":
                 return uuid
             uuid = parent_uuid
+        return None
+
+
+class _Steps:
+    """Turn model and tool scopes into steps; a subagent's model step carries its thought as ``text``."""
+
+    def __init__(self, agents: _PrimaryAgentScopes) -> None:
+        self._agents = agents
+        self._running: dict[str, tuple[ChatCompletionStep, datetime | None]] = {}
+
+    def observe(self, record: Mapping[str, Any]) -> ChatCompletionStep | None:
+        uuid, name, phase = record.get("uuid"), record.get("name"), record.get("scope_category")
+        kind = _STEP_KINDS.get(record.get("category")) if record.get("kind") == "scope" else None
+        if kind is None or not isinstance(uuid, str) or not isinstance(name, str) or phase not in ("start", "end"):
+            return None
+        timestamp = _parse_timestamp(record.get("timestamp"))
+        if phase == "start":
+            agent_id, agent = self._agents.subagent(record) or (None, None)
+            arguments = _truncate(_json_text(record.get("data"))) if kind == "tool" else None
+            step = ChatCompletionStep(
+                id=uuid, kind=kind, name=name, status="running", agent=agent, agent_id=agent_id, arguments=arguments
+            )
+            self._running[uuid] = (step, timestamp)
+            return step
+        step, started = self._running.pop(uuid, (None, None))
+        if step is None:
+            agent_id, agent = self._agents.subagent(record) or (None, None)
+            step = ChatCompletionStep(id=uuid, kind=kind, name=name, status="running", agent=agent, agent_id=agent_id)
+        failed, result = _step_outcome(record, kind)
+        thought = _extract_llm_output_delta(record) if kind == "model" and step.agent_id else None
+        return step.model_copy(
+            update={
+                "status": "failed" if failed else "succeeded",
+                "arguments": None,
+                "result": _truncate(result),
+                "text": thought.reasoning_content if thought else None,
+                "duration_ms": round((timestamp - started).total_seconds() * 1000) if timestamp and started else None,
+            }
+        )
+
+    def fail_running(self, detail: str) -> list[ChatCompletionStep]:
+        failed = [
+            step.model_copy(update={"status": "failed", "arguments": None, "result": _truncate(detail)})
+            for step, _ in self._running.values()
+        ]
+        self._running.clear()
+        return failed
+
+
+_STEP_KINDS: dict[Any, Literal["model", "tool"]] = {"llm": "model", "tool": "tool"}
+
+
+def _step_outcome(record: Mapping[str, Any], kind: str) -> tuple[bool, str | None]:
+    metadata = record.get("metadata")
+    if not isinstance(metadata, Mapping):
+        metadata = {}
+    failed = metadata.get("otel.status_code") == "ERROR"
+    data = record.get("data")
+    if isinstance(data, Mapping) and data.get("schema") == _TOOL_RESULT_SCHEMA:
+        return failed or data.get("is_error") is True, _text_from_content(data.get("content"))
+    if failed:
+        description = metadata.get("otel.status_description")
+        return True, description if isinstance(description, str) else None
+    return False, _json_text(data) if kind == "tool" else None
+
+
+def _json_text(value: Any) -> str | None:
+    if value is None or isinstance(value, str):
+        return value or None
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _truncate(text: str | None) -> str | None:
+    return f"{text[:_STEP_TEXT_LIMIT]}…" if text and len(text) > _STEP_TEXT_LIMIT else text
+
+
+def _parse_timestamp(value: Any) -> datetime | None:
+    try:
+        return datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
         return None
 
 
@@ -352,7 +450,7 @@ def _extract_llm_output_delta(record: Mapping[str, Any]) -> ChatCompletionStream
     content = content or _text_from_content(annotated.get("message"))
     reasoning = _reasoning_from_message(message)
     if content is not None and _requested_tools(annotated, message):
-        reasoning = "\n\n".join(part for part in (reasoning, content) if part)
+        reasoning = "\n\n".join(part.strip() for part in (reasoning, content) if part and part.strip()) or None
         content = None
     if content is None and reasoning is None:
         return None
