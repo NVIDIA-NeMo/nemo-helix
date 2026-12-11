@@ -38,8 +38,8 @@ verify_preferred_listeners() {
   local config ips port ready v6 expected_v6
   local -a args probe
   mkdir "$tmp/config"
-  render --set global.ipFamilyPolicy=PreferDualStack --show-only templates/proxy/envoy-deployment.yaml > "$tmp/pod.yaml"
-  render --set global.ipFamilyPolicy=PreferDualStack --show-only templates/proxy/envoy-configmap.yaml > "$tmp/configmap.yaml"
+  render --set networking.ipFamilyPolicy=PreferDualStack --show-only templates/proxy/envoy-deployment.yaml > "$tmp/pod.yaml"
+  render --set networking.ipFamilyPolicy=PreferDualStack --show-only templates/proxy/envoy-configmap.yaml > "$tmp/configmap.yaml"
   for config in envoy.yaml envoy-ipv4.yaml; do
     KEY="$config" yq -er '.data[strenv(KEY)]' "$tmp/configmap.yaml" > "$tmp/config/$config"
   done

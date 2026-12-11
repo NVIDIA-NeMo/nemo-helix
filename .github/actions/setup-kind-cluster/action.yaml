@@ -63,7 +63,7 @@ inputs:
     required: false
     default: "false"
   opensandbox-server-host:
-    description: OpenSandbox listener (0.0.0.0 or ::); separate from NeMo global chart settings
+    description: OpenSandbox listener (0.0.0.0 or ::); separate from the Helix chart's networking settings
     default: "0.0.0.0"
   wait-for-api:
     description: Wait for the Gateway-routed API endpoint after installing NeMo Helix

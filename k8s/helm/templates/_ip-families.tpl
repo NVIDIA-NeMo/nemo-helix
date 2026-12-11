@@ -4,25 +4,25 @@ SPDX-License-Identifier: Apache-2.0
 */}}
 
 {{/* Empty settings intentionally omit both fields for backward-compatible upgrades.
-Default the global map too: legacy releases using --reuse-values may not have it. */}}
+Legacy releases using --reuse-values may not have a networking map. */}}
 {{- define "nemo-helix.serviceIpFamilies" -}}
-{{- $global := .Values.global | default dict -}}
-{{- with $global.ipFamilyPolicy }}
+{{- $networking := .Values.networking | default dict -}}
+{{- with $networking.ipFamilyPolicy }}
 ipFamilyPolicy: {{ . }}
 {{- end }}
-{{- with $global.ipFamilies }}
+{{- with $networking.ipFamilies }}
 ipFamilies:
 {{- toYaml . | nindent 2 }}
 {{- end }}
 {{- end -}}
 
 {{- define "nemo-helix.ipv6Enabled" -}}
-{{- $global := .Values.global | default dict -}}
-{{- if or (has "IPv6" ($global.ipFamilies | default list)) (has ($global.ipFamilyPolicy | default "") (list "PreferDualStack" "RequireDualStack")) -}}true{{- end -}}
+{{- $networking := .Values.networking | default dict -}}
+{{- if or (has "IPv6" ($networking.ipFamilies | default list)) (has ($networking.ipFamilyPolicy | default "") (list "PreferDualStack" "RequireDualStack")) -}}true{{- end -}}
 {{- end -}}
 
 {{- define "nemo-helix.preferDualStack" -}}
-{{- if eq ((.Values.global | default dict).ipFamilyPolicy | default "") "PreferDualStack" -}}true{{- end -}}
+{{- if eq ((.Values.networking | default dict).ipFamilyPolicy | default "") "PreferDualStack" -}}true{{- end -}}
 {{- end -}}
 
 {{/* Never silently downgrade an explicitly configured service.host. */}}
@@ -38,9 +38,9 @@ ipFamilies:
 {{- end -}}
 
 {{- define "nemo-helix.dnsLookupFamily" -}}
-{{- $global := .Values.global | default dict -}}
-{{- $families := $global.ipFamilies | default list -}}
-{{- if has ($global.ipFamilyPolicy | default "") (list "PreferDualStack" "RequireDualStack") -}}ALL
+{{- $networking := .Values.networking | default dict -}}
+{{- $families := $networking.ipFamilies | default list -}}
+{{- if has ($networking.ipFamilyPolicy | default "") (list "PreferDualStack" "RequireDualStack") -}}ALL
 {{- else if eq (len $families) 1 -}}
 {{- ternary "V6_ONLY" "V4_ONLY" (eq (first $families) "IPv6") -}}
 {{- else if include "nemo-helix.ipv6Enabled" . -}}ALL
