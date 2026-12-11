@@ -242,7 +242,7 @@ def _pod_token(
     if attributes is not None:
         claims[SERVICE_ATTRIBUTES_CLAIM] = attributes
     if job_uid is not None:
-        claims["nhx_workload_job_uid"] = job_uid
+        claims["nhx_workload_job_id"] = job_uid
     if attempt_id is not None:
         claims["nhx_workload_attempt_id"] = attempt_id
     return _encode_access_token(

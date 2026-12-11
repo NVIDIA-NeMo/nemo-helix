@@ -1170,7 +1170,7 @@ def test_opaque_docker_proof_token_mints_delegated_access_token(
     }
     # The proof is bound to its delegation by hash, not to a pod: the token names the Job's ID and attempt, but not
     # the Job's name or workspace, which other checks trust.
-    assert (claims["nhx_workload_job_uid"], claims["nhx_workload_attempt_id"]) == (
+    assert (claims["nhx_workload_job_id"], claims["nhx_workload_attempt_id"]) == (
         delegation.job_uid,
         delegation.attempt_id,
     )
@@ -1425,7 +1425,7 @@ def test_kubernetes_reference_row_mints_delegated_access_token(
     assert claims["nhx_service_attributes"] == {"auth": {"delegation_id": delegation.id}}
     assert claims["sub"] == "creator@example.com"
     assert claims["nhx_workload_job"] == delegation.job_id
-    assert claims["nhx_workload_job_uid"] == delegation.job_uid
+    assert claims["nhx_workload_job_id"] == delegation.job_uid
     assert claims["nhx_workload_attempt_id"] == delegation.attempt_id
     assert claims["nhx_workload_workspace"] == delegation.workload_workspace
     assert claims["nhx_subject_account_id"] == creator.account_id

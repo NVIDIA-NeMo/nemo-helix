@@ -193,7 +193,7 @@ class ResultRoutes:
     def as_job(self, job: HelixJobResponse, *, attempt: str | None = None) -> None:
         """The caller is ``job``'s pod: an exchanged token naming its ID and ``attempt`` (its current by default)."""
         self.auth.as_workload(None)
-        self.auth.workload_job_uid = job.id
+        self.auth.workload_job_id = job.id
         self.auth.workload_attempt_id = attempt or job.attempt_id
 
     async def write(self, kind: _Kind, job: str, *, bundle_ref: str, **changes: Any) -> httpx.Response:
@@ -285,7 +285,7 @@ async def test_an_earlier_attempts_token_is_refused(routes) -> None:
     assert response.status_code == 403 and routes.writes == 0
 
 
-@pytest.mark.parametrize("missing", ["workload_job_uid", "workload_attempt_id"])
+@pytest.mark.parametrize("missing", ["workload_job_id", "workload_attempt_id"])
 async def test_a_token_without_the_job_or_attempt_is_refused_before_any_read(routes, missing) -> None:
     """Docker and subprocess Job tokens, user tokens and access keys name no Job and attempt."""
     job = await _ready(routes, _AGENT)

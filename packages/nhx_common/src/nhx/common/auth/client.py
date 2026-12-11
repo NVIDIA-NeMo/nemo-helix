@@ -143,18 +143,18 @@ class AuthClient(BaseModel):
         return None
 
     @property
-    def workload_job_uid(self) -> Optional[str]:
-        """Implements ``RuntimeAuthClient.workload_job_uid``: the ``nhx_workload_job_uid`` claim of a verified
+    def workload_job_id(self) -> Optional[str]:
+        """Implements ``RuntimeAuthClient.workload_job_id``: the ``nhx_workload_job_id`` claim of a verified
         delegated workload access token, else ``None``."""
         resolved = self._verified_workload_delegation_token()
-        job_uid = resolved.claims.raw_claims.get("nhx_workload_job_uid") if resolved is not None else None
-        return job_uid if isinstance(job_uid, str) and job_uid else None
+        job_id = resolved.claims.raw_claims.get("nhx_workload_job_id") if resolved is not None else None
+        return job_id if isinstance(job_id, str) and job_id else None
 
     @property
     def workload_attempt_id(self) -> Optional[str]:
         """Implements ``RuntimeAuthClient.workload_attempt_id``: the ``nhx_workload_attempt_id`` claim of a
         verified delegated workload access token that also names its Job, else ``None``."""
-        if self.workload_job_uid is None:
+        if self.workload_job_id is None:
             return None
         resolved = self._verified_workload_delegation_token()
         attempt_id = resolved.claims.raw_claims.get("nhx_workload_attempt_id") if resolved is not None else None

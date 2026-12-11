@@ -125,7 +125,7 @@ async def load_job_image_build(
     record_id = admit(auth, TaskImageBuildGrant, spec)
     with _http_errors():
         head = await _head(entities, spec)
-        build = await _build(entities, head, spec, record_id, auth.workload_job_uid)
+        build = await _build(entities, head, spec, record_id, auth.workload_job_id)
         revision = await get_revision(entities, TaskRevisionEntity, head, spec.revision_digest)
     return TaskImageBuildState(build=build, revision=revision)
 
@@ -141,7 +141,7 @@ async def record_job_image_build(
 ) -> TaskImageBuildEntity:
     """Record the Job's progress on its build record."""
     record_id = admit(auth, TaskImageBuildGrant, spec)
-    return await _save(entities, partial(_load_build, entities, spec, record_id, auth.workload_job_uid), progress)
+    return await _save(entities, partial(_load_build, entities, spec, record_id, auth.workload_job_id), progress)
 
 
 @router.get(JOB_LAYER_PATH, include_in_schema=False)
@@ -194,11 +194,11 @@ async def _build(
     head: TaskEntity,
     spec: TaskImageBuildSpec,
     record_id: str | None,
-    job_uid: str | None,
+    job_id: str | None,
 ) -> TaskImageBuildEntity:
     name = build_entity_name(spec.revision_digest, spec.attempt)
     build = await entities.get(TaskImageBuildEntity, name=name, workspace=spec.workspace, parent=head.id)
-    return _bound_to_job(_bound(build, record_id), job_uid)
+    return _bound_to_job(_bound(build, record_id), job_id)
 
 
 async def _layer(
@@ -209,9 +209,9 @@ async def _layer(
 
 
 async def _load_build(
-    entities: NemoEntitiesClient, spec: TaskImageBuildSpec, record_id: str | None, job_uid: str | None
+    entities: NemoEntitiesClient, spec: TaskImageBuildSpec, record_id: str | None, job_id: str | None
 ) -> TaskImageBuildEntity:
-    return await _build(entities, await _head(entities, spec), spec, record_id, job_uid)
+    return await _build(entities, await _head(entities, spec), spec, record_id, job_id)
 
 
 async def _load_layer(
@@ -227,13 +227,13 @@ def _bound(record: RecordT, record_id: str | None) -> RecordT:
     return record
 
 
-def _bound_to_job(build: TaskImageBuildEntity, job_uid: str | None) -> TaskImageBuildEntity:
-    """``build``, if Evals bound it to the calling Job, the one ``job_uid`` names.
+def _bound_to_job(build: TaskImageBuildEntity, job_id: str | None) -> TaskImageBuildEntity:
+    """``build``, if Evals bound it to the calling Job, the one ``job_id`` names.
 
     The same check the Entity Store makes on a task-image build Job's direct reads and writes. Only a token exchanged
     for a Job names it; without one, such as a subprocess Job's token, the grant's ``record_id`` alone binds the record.
     """
-    if job_uid is None:
+    if job_id is None:
         return build
     if build.job_id is None:
         # Evals binds the build just after creating its Job: the Job retries until it can see the binding.
@@ -242,7 +242,7 @@ def _bound_to_job(build: TaskImageBuildEntity, job_uid: str | None) -> TaskImage
             detail={"code": BINDING_PENDING_CODE, "message": "Task image build binding pending"},
             headers={"Retry-After": "1"},
         )
-    if build.job_id != job_uid:
+    if build.job_id != job_id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "The build is bound to another Job")
     return build
 
@@ -384,7 +384,7 @@ async def _own_job(
     if isinstance(job_read, NotFoundError):
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Job {name} not found") from None
     job = _jobs_read(job_read).data()
-    if identity is not None and (job.id != identity.job_uid or job.attempt_id != identity.attempt_id):
+    if identity is not None and (job.id != identity.job_id or job.attempt_id != identity.attempt_id):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the Job's own current attempt may write its record")
     if job.status.is_terminal() or job.status == HelixJobStatus.DELETION_PENDING:
         raise HTTPException(status.HTTP_409_CONFLICT, f"Job {name} has ended ({job.status})", headers=_NO_RETRY)

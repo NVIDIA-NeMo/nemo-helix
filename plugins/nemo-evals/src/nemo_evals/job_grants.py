@@ -87,7 +87,7 @@ def admit(auth: RuntimeAuthClient, grant_type: type[Grant], spec: BaseModel) -> 
 class JobIdentity(NamedTuple):
     """The Job and attempt a verified workload access token was exchanged for."""
 
-    job_uid: str
+    job_id: str
     attempt_id: str
 
 
@@ -108,7 +108,7 @@ def admit_job(auth: RuntimeAuthClient) -> JobIdentity | None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, _ONLY_THE_JOB_ITSELF)
     if auth.trusted_header_identity and auth.caller_service_name == EVALS_SERVICE and auth.principal.is_delegated:
         return None
-    job_uid, attempt_id = auth.workload_job_uid, auth.workload_attempt_id
-    if job_uid is None or attempt_id is None:
+    job_id, attempt_id = auth.workload_job_id, auth.workload_attempt_id
+    if job_id is None or attempt_id is None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, _ONLY_THE_JOB_ITSELF)
-    return JobIdentity(job_uid, attempt_id)
+    return JobIdentity(job_id, attempt_id)

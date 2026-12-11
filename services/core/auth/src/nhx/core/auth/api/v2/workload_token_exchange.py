@@ -909,7 +909,7 @@ def _job_attempt_claims(delegation: WorkloadDelegationEntity) -> dict[str, str]:
     earlier attempt's unexpired one."""
     claims: dict[str, str] = {}
     if delegation.job_uid:
-        claims["nhx_workload_job_uid"] = delegation.job_uid
+        claims["nhx_workload_job_id"] = delegation.job_uid
     if delegation.attempt_id:
         claims["nhx_workload_attempt_id"] = delegation.attempt_id
     return claims
