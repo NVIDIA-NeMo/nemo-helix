@@ -70,7 +70,7 @@ def build_metric(args: argparse.Namespace) -> DecisionJudgeMetric:
             DecisionChoiceQuestion(
                 name="route",
                 instructions="Which team should handle this ticket?",
-                criteria=TEAMS,
+                rubric=TEAMS,
             )
         ],
         confidence_threshold=args.threshold,

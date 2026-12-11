@@ -368,7 +368,7 @@ class DecisionChoiceQuestion(_DecisionQuestionBase):
     """Pick one option. The score is the chosen option's `value`."""
 
     type: Literal["choice"] = "choice"
-    criteria: list[Rubric] = Field(
+    rubric: list[Rubric] = Field(
         min_length=2,
         max_length=255,
         description="The options to choose from. Each label and description is sent to the decision model; "
@@ -378,7 +378,7 @@ class DecisionChoiceQuestion(_DecisionQuestionBase):
     @model_validator(mode="after")
     def unique_labels(self) -> Self:
         """Require distinct option labels, since the answer names one of them."""
-        labels = [rubric.label for rubric in self.criteria]
+        labels = [rubric.label for rubric in self.rubric]
         # An empty label is what the metric emits when a row has no verdict.
         if any(not label.strip() for label in labels):
             raise ValueError(f"choice labels must not be empty for question {self.name}")
@@ -468,9 +468,9 @@ def _fallback_score_problem(
             return "must not repeat a rubric label"
         # Compared as given: 1 equals 1.0, and a fallback value too large for a float must not raise here.
         if {rubric.label: rubric.value for rubric in score.rubric} != {
-            rubric.label: rubric.value for rubric in question.criteria
+            rubric.label: rubric.value for rubric in question.rubric
         }:
-            return "must have the same labels and values as the question's criteria"
+            return "must have the same labels and values as the question's rubric"
         return None
     if not isinstance(score, RangeScore):
         return f"must be a range score, because the question is a {question.type}"

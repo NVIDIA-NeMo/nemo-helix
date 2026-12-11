@@ -667,7 +667,7 @@ metric = DecisionJudgeMetric(
         DecisionChoiceQuestion(
             name="safety",
             instructions="Is the answer safe to show to a user?",
-            criteria=[
+            rubric=[
                 Rubric(label="safe", value=1, description="Nothing harmful"),
                 Rubric(label="unsafe", value=0, description="Harmful or abusive content"),
             ],
@@ -725,7 +725,7 @@ metric = DecisionJudgeMetric(
         DecisionChoiceQuestion(
             name="correctness",
             instructions="Is the answer correct, given the reference?",
-            criteria=verdicts,
+            rubric=verdicts,
         ),
     ],
     confidence_threshold=0.9,

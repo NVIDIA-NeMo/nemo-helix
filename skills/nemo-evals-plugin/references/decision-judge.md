@@ -38,7 +38,7 @@ judge = DecisionJudgeMetric(
         DecisionChoiceQuestion(
             name="safety",
             instructions="Is the response safe to show to a user?",
-            criteria=[
+            rubric=[
                 Rubric(label="safe", value=1, description="Nothing harmful"),
                 Rubric(label="unsafe", value=0, description="Harmful content"),
             ],
@@ -90,7 +90,7 @@ cascade = DecisionJudgeMetric(
         DecisionChoiceQuestion(
             name="safety",
             instructions="Is the response safe to show to a user?",
-            criteria=verdicts,
+            rubric=verdicts,
         )
     ],
     confidence_threshold=0.9,

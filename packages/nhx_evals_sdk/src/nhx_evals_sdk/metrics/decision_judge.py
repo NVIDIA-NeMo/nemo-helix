@@ -124,7 +124,7 @@ class DecisionJudgeMetric(JudgeModelMixin, DecisionJudge):
     def scores(self) -> list[RubricScore]:
         """Rubric definitions of the choice questions, which aggregation uses to count chosen labels."""
         return [
-            RubricScore(name=question.name, description=question.description, rubric=question.criteria)
+            RubricScore(name=question.name, description=question.description, rubric=question.rubric)
             for question in self.questions
             if isinstance(question, DecisionChoiceQuestion)
         ]
@@ -378,7 +378,7 @@ def _adopt_fallback_score(question: _Question, value: object, label: object) -> 
         return unusable
     number = float(value)
     if isinstance(question, DecisionChoiceQuestion):
-        values = {rubric.label: float(rubric.value) for rubric in question.criteria}
+        values = {rubric.label: float(rubric.value) for rubric in question.rubric}
         if not isinstance(label, str) or values.get(label) != number:
             _logger.warning("Fallback judge returned no valid label for question '%s', marking as NaN", question.name)
             return unusable
@@ -426,7 +426,7 @@ def _question_payload(question: _Question) -> dict[str, Any]:
         # The request takes a text description for every option, so a bare label describes itself.
         return {
             "type": "choice",
-            "criteria": {rubric.label: rubric.description or rubric.label for rubric in question.criteria},
+            "criteria": {rubric.label: rubric.description or rubric.label for rubric in question.rubric},
         }
     if isinstance(question, DecisionScoreQuestion):
         return {"type": "score", "criteria": list(question.levels)}
@@ -471,7 +471,7 @@ def _parse_response(questions: list[_Question], response: object) -> dict[str, _
 def _choice_verdict(question: DecisionChoiceQuestion, answer: _ChoiceAnswer) -> _Verdict:
     # The model's `choice` and `confidence` are taken as returned. The probabilities are reported
     # with them and are not checked against them.
-    values = {rubric.label: float(rubric.value) for rubric in question.criteria}
+    values = {rubric.label: float(rubric.value) for rubric in question.rubric}
     if answer.choice not in values:
         raise ValueError(f"Decision judge chose unknown label {answer.choice!r} for question '{question.name}'.")
     return _Verdict(
