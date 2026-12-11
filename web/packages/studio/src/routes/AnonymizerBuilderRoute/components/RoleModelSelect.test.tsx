@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { ModelReasoning } from '@nemo/sdk/generated/platform/schema';
+import type { ModelMetadata } from '@nemo/sdk/generated/platform/schema';
 import { RoleModelSelect } from '@studio/routes/AnonymizerBuilderRoute/components/RoleModelSelect';
 import { REPLACE_ROLE } from '@studio/routes/AnonymizerBuilderRoute/constants';
 import {
@@ -24,13 +24,14 @@ vi.mock('@nemo/sdk/generated/platform/models', async (importOriginal) => ({
   useModelsGetModel: (...args: unknown[]) => useModelsGetModel(...args),
 }));
 
-const renderRole = (reasoning?: ModelReasoning, maxOutputTokens?: number | null) => {
+// The API sends null for an unknown output limit, which the generated type leaves out.
+type ServedModelMetadata = Omit<ModelMetadata, 'max_output_tokens'> & {
+  max_output_tokens?: number | null;
+};
+
+const renderRole = (metadata: ServedModelMetadata = {}) => {
   useModelsGetModel.mockReturnValue({
-    data: {
-      workspace: 'ws',
-      name: 'qwen3',
-      metadata: { reasoning, max_output_tokens: maxOutputTokens },
-    },
+    data: { workspace: 'ws', name: 'qwen3', metadata },
     isLoading: false,
   });
   let form: UseFormReturn<AnonymizerFormData> | undefined;
@@ -66,7 +67,7 @@ const renderRole = (reasoning?: ModelReasoning, maxOutputTokens?: number | null)
 
 describe('RoleModelSelect reasoning', () => {
   it('looks up the selected model and stores the picked setting on the role', async () => {
-    const { getForm } = renderRole({ thinking_toggle: 'enable_thinking' });
+    const { getForm } = renderRole({ reasoning: { thinking_toggle: 'enable_thinking' } });
 
     await userEvent.click(await screen.findByRole('combobox', { name: /Reasoning/ }));
     await userEvent.click(await screen.findByRole('option', { name: 'Off' }));
@@ -85,11 +86,25 @@ describe('RoleModelSelect reasoning', () => {
   });
 
   it('stores a valid role for a model whose output limit is null', async () => {
-    const { getForm } = renderRole(undefined, null);
+    const { getForm } = renderRole({ max_output_tokens: null });
 
     expect(await screen.findByText('Temperature')).toBeInTheDocument();
     expect(
       roleModelSchema.safeParse(getForm().getValues(`roleModels.${REPLACE_ROLE}`)).success
     ).toBe(true);
+  });
+
+  it('caps max tokens at the context window when the output limit is unknown', async () => {
+    const { getForm } = renderRole({ context_length: 8192 });
+
+    expect(await screen.findByText('Temperature')).toBeInTheDocument();
+    expect(getForm().getValues(`roleModels.${REPLACE_ROLE}.maxOutputTokens`)).toBe(8192);
+  });
+
+  it('prefers the output limit over the context window', async () => {
+    const { getForm } = renderRole({ context_length: 131072, max_output_tokens: 4096 });
+
+    expect(await screen.findByText('Temperature')).toBeInTheDocument();
+    expect(getForm().getValues(`roleModels.${REPLACE_ROLE}.maxOutputTokens`)).toBe(4096);
   });
 });
