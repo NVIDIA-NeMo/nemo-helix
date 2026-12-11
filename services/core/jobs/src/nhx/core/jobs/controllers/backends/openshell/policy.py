@@ -23,9 +23,20 @@ import yaml
 from google.protobuf import json_format
 from nemo_helix_plugin.capabilities import CapabilityUnavailableError
 from nemo_helix_plugin.jobs.constants import OPENSHELL_JOB_LAUNCHER_PATH
+from nhx.core.jobs.controllers.backends.exceptions import ExecutionProfileConfigError
 
 if TYPE_CHECKING:
     from openshell._proto import sandbox_pb2 as sb  # ty: ignore[unresolved-import]
+
+
+class SandboxPolicyError(ExecutionProfileConfigError):
+    """A ``policy_path`` file (or a generated policy) that does not describe a valid policy.
+
+    Raised for everything the proto cannot type or would silently weaken: unknown or
+    misspelled keys, enum values outside the accepted set, and contradictory files.
+    The jobs controller treats this as an invalid *profile*, not an invalid process.
+    """
+
 
 # Read-only system paths plus the venv and launcher locations of the nhx-tasks-openshell
 # image (/app, /tools); paths an image lacks are skipped.
@@ -138,7 +149,7 @@ def load_policy_dict(path: str) -> dict[str, Any]:
     with open(path, encoding="utf-8") as handle:
         data = yaml.safe_load(handle) or {}
     if not isinstance(data, dict):
-        raise ValueError(f"sandbox policy file {path} must contain a YAML mapping")
+        raise SandboxPolicyError(f"sandbox policy file {path} must contain a YAML mapping")
     return data
 
 
@@ -190,7 +201,7 @@ def inject_platform_egress(policy: dict[str, Any], egress: HelixEgress) -> dict[
     """
     network = policy.setdefault("network_policies", {})
     if not isinstance(network, dict):
-        raise ValueError("network_policies must be a mapping of rule name -> rule")
+        raise SandboxPolicyError("network_policies must be a mapping of rule name -> rule")
     network[egress.key] = _platform_egress_rule(egress)
     return policy
 
@@ -220,7 +231,7 @@ def _with_proto_field_names(data: dict[str, Any]) -> dict[str, Any]:
     renamed = dict(data)
     filesystem = renamed.pop("filesystem_policy")
     if "filesystem" in renamed and renamed["filesystem"] != filesystem:
-        raise ValueError("sandbox policy sets both filesystem_policy and filesystem; keep one")
+        raise SandboxPolicyError("sandbox policy sets both filesystem_policy and filesystem; keep one")
     renamed["filesystem"] = filesystem
     return renamed
 
@@ -253,7 +264,7 @@ def _with_proto_enum_values(data: dict[str, Any]) -> dict[str, Any]:
                     continue
                 value = endpoint[field]
                 if value not in values:
-                    raise ValueError(
+                    raise SandboxPolicyError(
                         f"invalid sandbox policy: network_policies.{key} {field} must be one of "
                         f"{', '.join(repr(v) for v in values)}, got {value!r}"
                     )
@@ -273,7 +284,7 @@ def _apply_defaults_and_check(policy: Any) -> None:
     if not policy.version:
         policy.version = DEFAULT_POLICY_VERSION
     if policy.HasField("landlock") and policy.landlock.compatibility not in LANDLOCK_COMPATIBILITIES:
-        raise ValueError(
+        raise SandboxPolicyError(
             f"invalid sandbox policy: landlock.compatibility must be one of "
             f"{', '.join(LANDLOCK_COMPATIBILITIES)}, got '{policy.landlock.compatibility}'"
         )
@@ -289,7 +300,7 @@ def build_sandbox_policy(data: dict[str, Any]) -> Any:
     try:
         policy = json_format.ParseDict(_with_proto_enum_values(_with_proto_field_names(data)), sb.SandboxPolicy())
     except json_format.ParseError as exc:
-        raise ValueError(f"invalid sandbox policy: {exc}") from exc
+        raise SandboxPolicyError(f"invalid sandbox policy: {exc}") from exc
     _apply_defaults_and_check(policy)
     return policy
 
