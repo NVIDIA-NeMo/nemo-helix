@@ -4,9 +4,16 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
 from nhx.common.jobs.schemas import HelixJobStatus
 from nhx.core.jobs.controllers import reconciler as module
 from nhx.core.jobs.controllers.reconciler import JobReconciler
+
+
+@pytest.fixture(autouse=True)
+def small_pages(monkeypatch):
+    # The 40 steps below span three pages.
+    monkeypatch.setattr(module, "RETENTION_PAGE_SIZE", 16)
 
 
 def controller(backend_registry, mock_nemo_client, mock_jobs_client, test_step_error):
@@ -40,7 +47,7 @@ def test_retention_yields_for_cancellation_and_resumes_before_interval(
 
     def retain(step):
         seen.append(step.id)
-        now[0] += 2  # one slow operation exhausts this tick, not the whole scan
+        now[0] += module.RETENTION_BUDGET_SECONDS  # one slow operation exhausts this tick, not the whole scan
 
     monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: now[0]))
     reconciler._retain_step_storage = MagicMock(side_effect=retain)
@@ -62,24 +69,75 @@ def test_retention_yields_for_cancellation_and_resumes_before_interval(
     assert len(requests) == 1
 
 
-def test_retention_one_page_per_tick_and_eventual_fairness_after_delete_insert_failure(
-    backend_registry, mock_nemo_client, mock_jobs_client, test_step_error
+def test_retention_skims_swept_steps_without_spending_budget(
+    backend_registry, mock_nemo_client, mock_jobs_client, test_step_error, monkeypatch
 ):
     reconciler, steps, requests = controller(backend_registry, mock_nemo_client, mock_jobs_client, test_step_error)
+    unswept = {"step-5", "step-37"}
+    for index, step in enumerate(steps):
+        if step.id not in unswept:
+            steps[index] = step.model_copy(update={"status_details": {module.STORAGE_SWEPT_AT: "2026-01-01"}})
+    now = [0.0]
+    seen = []
+
+    def retain(step):
+        seen.append(step.id)
+        now[0] += module.RETENTION_BUDGET_SECONDS / 2
+
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    reconciler._retain_step_storage = MagicMock(side_effect=retain)
+    reconciler._enforce_storage_retention()
+    # One tick reads past 38 swept steps on three pages and spends its budget on the other two.
+    assert seen == ["step-5", "step-37"]
+    assert [query["page"] for query in requests] == [1, 2, 3]
+    assert reconciler._retention_scan_in_progress
+    reconciler._enforce_storage_retention()
+    assert not reconciler._retention_scan_in_progress
+    assert len(requests) == 3
+
+
+def test_retention_stops_reading_pages_when_listing_spends_the_budget(
+    backend_registry, mock_nemo_client, mock_jobs_client, test_step_error, monkeypatch
+):
+    reconciler, steps, requests = controller(backend_registry, mock_nemo_client, mock_jobs_client, test_step_error)
+    steps[:] = [step.model_copy(update={"status_details": {module.STORAGE_SWEPT_AT: "2026-01-01"}}) for step in steps]
+    now = [0.0]
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    listing = mock_jobs_client.list_steps.side_effect
+
+    def slow_listing(**kwargs):
+        now[0] += module.RETENTION_BUDGET_SECONDS * 0.75
+        return listing(**kwargs)
+
+    mock_jobs_client.list_steps.side_effect = slow_listing
+    reconciler._retain_step_storage = MagicMock()
+    reconciler._enforce_storage_retention()
+    assert [query["page"] for query in requests] == [1, 2]
+    reconciler._enforce_storage_retention()
+    assert [query["page"] for query in requests] == [1, 2, 3]
+    assert not reconciler._retention_scan_in_progress
+    reconciler._retain_step_storage.assert_not_called()
+
+
+def test_retention_eventual_fairness_after_delete_insert_failure(
+    backend_registry, mock_nemo_client, mock_jobs_client, test_step_error, monkeypatch
+):
+    reconciler, steps, requests = controller(backend_registry, mock_nemo_client, mock_jobs_client, test_step_error)
+    now = [0.0]
     seen = []
     failed = {"step-2"}
 
     def retain(step):
         seen.append(step.id)
+        now[0] += module.RETENTION_BUDGET_SECONDS / 2  # two steps fit in one tick
         if step.id in failed:
             raise RuntimeError("temporary")
 
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: now[0]))
     reconciler._retain_step_storage = MagicMock(side_effect=retain)
-    for _ in range(4):
-        before = len(requests)
+    for _ in range(8):
         reconciler._enforce_storage_retention()
-        assert len(requests) - before <= 1
-    assert len(seen) == 16
+    assert len(seen) == 16 and len(requests) == 1
     # Removing early rows shifts offsets. Any skipped rows are revisited in the
     # next finite scan; failure never pins an offset or prevents later work.
     del steps[:4]
@@ -87,9 +145,10 @@ def test_retention_one_page_per_tick_and_eventual_fairness_after_delete_insert_f
     for _ in range(15):
         reconciler._enforce_storage_retention()
     assert "new-step" in seen
+    assert not reconciler._retention_scan_in_progress
     failed.clear()
     reconciler._last_retention_at = None
-    for _ in range(15):
+    for _ in range(25):
         reconciler._enforce_storage_retention()
     assert {s.id for s in steps} <= set(seen)
 
@@ -105,19 +164,20 @@ def test_retention_revisits_failed_and_unexpired_rows_despite_continuous_arrival
 
     def retain(step):
         seen.append(step.id)
-        if step.id == "step-0" and now[0] < 10:
+        first_scan = now[0] < 10
+        now[0] += module.RETENTION_BUDGET_SECONDS / 2  # two steps fit in one tick
+        if step.id == "step-0" and first_scan:
             raise RuntimeError("temporary failure")
-        if step.id == "step-1" and now[0] < 10:
+        if step.id == "step-1" and first_scan:
             return  # still inside its retention TTL
         completed.add(step.id)
 
     reconciler._retain_step_storage = MagicMock(side_effect=retain)
-    for tick in range(30):
+    for tick in range(36):
         now[0] = tick * (reconciler._storage_config.retention_interval_seconds + 1)
-        before_fetch, before_work = len(requests), len(seen)
+        before_work = len(seen)
         reconciler._enforce_storage_retention()
-        assert len(requests) - before_fetch <= 1
-        assert len(seen) - before_work <= 4
+        assert len(seen) - before_work <= 2
         # More arrivals than this tick can process: a moving page endpoint never ends.
         steps.extend(test_step_error.model_copy(update={"id": f"arrival-{tick}-{i}"}) for i in range(16))
         if tick == 3:

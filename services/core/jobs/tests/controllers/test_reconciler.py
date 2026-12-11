@@ -30,7 +30,7 @@ from nhx.core.jobs.controllers.backends.kubernetes.common import (
 )
 from nhx.core.jobs.controllers.backends.registry import BackendRegistry
 from nhx.core.jobs.controllers.backends.test import MockDockerCPUJobBackend
-from nhx.core.jobs.controllers.reconciler import JobReconciler
+from nhx.core.jobs.controllers.reconciler import RETENTION_PAGE_SIZE, JobReconciler
 from nhx.core.jobs.entities import HelixJob, HelixJobAttempt, HelixJobStorageReclaim, JobStorageTarget
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
@@ -130,7 +130,12 @@ def test_job_reconciler_syncs_active_job(
     mock_jobs_client.list_steps.assert_any_call(
         workspace="-",
         name="-",
-        query_params={"filter[status]": "paused,error,cancelled", "sort": "created_at", "page": 1, "page_size": 16},
+        query_params={
+            "filter[status]": "paused,error,cancelled",
+            "sort": "created_at",
+            "page": 1,
+            "page_size": RETENTION_PAGE_SIZE,
+        },
     )
     assert mock_jobs_client.list_steps.call_count == 3
 
