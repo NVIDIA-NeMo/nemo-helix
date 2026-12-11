@@ -15,6 +15,7 @@ import {
   checkedPurposes,
   DEFAULT_PURPOSE_FILTER,
   isDefaultPurposeFilter,
+  VISIBLE_PURPOSES,
 } from '@studio/components/FilesetsTable/constants';
 import type {
   DatasetWithId,
@@ -111,6 +112,21 @@ export function useFilesetsTable({
     ? (dataViewState.apiFilter.filter ?? {})
     : {};
   const selectedPurposes = checkedPurposes(purposeValue);
+  // Until the seeded default clears the filter debounce, request it directly so generic filesets
+  // never flash in. An empty selection after that (the chip removed) lists every purpose.
+  const purposeDebounced = useRef(false);
+  useEffect(() => {
+    if (purposeValue !== undefined) {
+      purposeDebounced.current = true;
+    }
+  }, [purposeValue]);
+  const awaitingDefaultPurposes =
+    enablePurposeFilter &&
+    purposeValue === undefined &&
+    !purposeDebounced.current &&
+    (!seededDefaults.current ||
+      dataViewState.columnFiltering.state.some((f) => f.id === 'purpose'));
+  const requestedPurposes = awaitingDefaultPurposes ? VISIBLE_PURPOSES : selectedPurposes;
   const filter: FilesetFilter = {
     ...columnFilters,
     ...(enableFilters && dataViewState.apiFilter.searchText
@@ -118,8 +134,8 @@ export function useFilesetsTable({
           name: { $like: `%${dataViewState.apiFilter.searchText}%` },
         })
       : {}),
-    ...(enablePurposeFilter && selectedPurposes.length > 0
-      ? withOperators<FilesetFilter>({ purpose: { $in: selectedPurposes } })
+    ...(enablePurposeFilter && requestedPurposes.length > 0
+      ? withOperators<FilesetFilter>({ purpose: { $in: [...requestedPurposes] } })
       : {}),
     ...(purposeFilter !== undefined ? { purpose: purposeFilter } : {}),
   };
