@@ -17199,8 +17199,9 @@ components:
           additionalProperties:
             $ref: '#/components/schemas/GatewayInjectionProfile'
           type: object
-          minProperties: 1
           title: Profiles
+          description: Approved injection profiles for secret bindings. May be empty
+            when platform_profile is set.
         renewal_mode:
           type: string
           enum:
@@ -17218,6 +17219,19 @@ components:
           description: Minimum time between Helix provider updates; allow controller
             polling and propagation within the configured driver cache lifetime.
           default: 10
+        platform_profile:
+          title: Platform Profile
+          description: Endpointless gateway profile with one bearer credential, NHX_PLATFORM_ACCESS_TOKEN,
+            that carries the workload creator's delegated Helix access token. Required
+            for workloads when auth.oidc.workload is set.
+          type: string
+          minLength: 1
+        platform_profile_workspace:
+          type: string
+          title: Platform Profile Workspace
+          description: Gateway workspace that owns platform_profile; empty for a global
+            profile.
+          default: ''
         credential_refresh_verified:
           type: boolean
           title: Credential Refresh Verified
@@ -17230,7 +17244,6 @@ components:
       required:
       - gateway_id
       - registration_key_file
-      - profiles
       title: GatewayCredentialConfig
       description: 'Configure backend provider registration: gateway identity, signing
         key and profiles.'

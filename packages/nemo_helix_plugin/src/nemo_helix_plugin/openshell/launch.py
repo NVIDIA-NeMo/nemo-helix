@@ -3,12 +3,17 @@
 
 """Start a deployed agent after its local Helix auth proxy is ready.
 
-The proxy adds the deployment's service and creator identity to Helix requests.
+The proxy authenticates the agent's Helix requests in one of two ways. With
+trusted identity headers it adds the deployment's service and creator identity.
+With workload token exchange it sends the gateway's platform access placeholder
+as its bearer and no identity: OpenShell swaps in the creator's delegated access
+token on the way to Helix, so no Helix credential exists inside the sandbox.
 OpenShell's network policy controls which requests the sandbox can make.
 """
 
 import argparse
 import asyncio
+import os
 import signal
 from contextlib import suppress
 
@@ -21,12 +26,23 @@ async def run(
     command: list[str],
     *,
     upstream: str,
-    principal: str,
-    on_behalf_of: str,
     port: int,
+    principal: str | None = None,
+    on_behalf_of: str | None = None,
     creator_context: AuthContext | None = None,
+    bearer_env: str | None = None,
 ) -> int:
-    headers = {"X-NHX-Principal-Id": f"service:{principal}", "X-NHX-Principal-On-Behalf-Of": on_behalf_of}
+    if bearer_env is not None:
+        if principal or on_behalf_of or creator_context is not None:
+            raise ValueError("A bearer proxy carries no identity headers")
+        placeholder = os.environ.get(bearer_env)
+        if not placeholder:
+            raise ValueError("Platform access placeholder is missing")
+        headers = {"Authorization": f"Bearer {placeholder}"}
+    elif principal and on_behalf_of:
+        headers = {"X-NHX-Principal-Id": f"service:{principal}", "X-NHX-Principal-On-Behalf-Of": on_behalf_of}
+    else:
+        raise ValueError("Provide a bearer environment variable, or a principal and its delegation")
     if creator_context is not None:
         if creator_context.principal_id != on_behalf_of:
             raise ValueError("Proxy delegation does not match captured creator context")
@@ -100,15 +116,21 @@ async def run(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--upstream", required=True)
-    parser.add_argument("--principal", required=True)
-    parser.add_argument("--on-behalf-of", required=True)
+    parser.add_argument("--principal")
+    parser.add_argument("--on-behalf-of")
     parser.add_argument("--creator-context")
+    parser.add_argument("--bearer-env", help="Environment variable holding the gateway's platform access placeholder.")
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command:
         parser.error("An agent command is required.")
+    if args.bearer_env:
+        if args.principal or args.on_behalf_of or args.creator_context:
+            parser.error("--bearer-env cannot be combined with identity arguments.")
+    elif not (args.principal and args.on_behalf_of):
+        parser.error("Provide --bearer-env, or --principal with --on-behalf-of.")
     raise SystemExit(
         asyncio.run(
             run(
@@ -118,6 +140,7 @@ def main() -> None:
                 on_behalf_of=args.on_behalf_of,
                 port=args.port,
                 creator_context=AuthContext.model_validate_json(args.creator_context) if args.creator_context else None,
+                bearer_env=args.bearer_env,
             )
         )
     )

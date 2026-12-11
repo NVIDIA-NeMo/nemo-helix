@@ -21,7 +21,7 @@ from nemo_helix_plugin.entity_client import NemoEntitiesClient, NemoEntityNotFou
 from nemo_helix_plugin.iam.client import AsyncIAMClient
 from nemo_helix_plugin.iam.types import AuthzRequest
 from nemo_helix_plugin.jobs.client import AsyncJobsClient
-from nemo_helix_plugin.openshell.types import GatewayWorkload
+from nemo_helix_plugin.openshell.types import PLATFORM_ACCESS_EXPIRY_MARGIN_SECONDS, GatewayWorkload
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 from openshell._proto import credential_driver_pb2 as driver_pb
 from openshell._proto import credential_driver_pb2_grpc as driver_grpc  # ty: ignore[unresolved-import]
@@ -29,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
 from . import wire
+from .delegated_access import DelegatedAccessExchange
 from .owned import OWNED_HANDLE_PREFIX, OwnedCredentials
 from .registry import Binding, BindingRegistry, ProviderOwner
 from .tickets import RegistrationDenied
@@ -148,6 +149,7 @@ class CredentialDriver(driver_grpc.CredentialDriverServicer):
         auth_enabled: bool = True,
         clock: Callable[[], float] = time.time,
         owned: OwnedCredentials | None = None,
+        delegated_access: DelegatedAccessExchange | None = None,
     ) -> None:
         if not 1 <= cache_lifetime <= 3600:
             raise ValueError("Credential cache lifetime must be between 1 and 3600 seconds.")
@@ -157,6 +159,7 @@ class CredentialDriver(driver_grpc.CredentialDriverServicer):
         self.auth_enabled = auth_enabled
         self.clock = clock
         self.owned = owned
+        self.delegated_access = delegated_access
 
     def _owned_credentials(self) -> OwnedCredentials:
         if self.owned is None:
@@ -184,6 +187,21 @@ class CredentialDriver(driver_grpc.CredentialDriverServicer):
         )
         if response.data().result.get("allowed") is not True:
             raise RegistrationDenied("The workload creator cannot use this secret.")
+
+    async def _delegated_access_token(self, proof: str) -> tuple[str, int]:
+        """Exchange a workload proof; the value expires shortly before the token does.
+
+        The cache lifetime does not apply. It bounds how long a rotated secret
+        stays in use, and a token cannot be rotated. The controller schedules
+        renewal from the token's lifetime, so a shorter lease here would lapse.
+        """
+        if self.delegated_access is None or not self.auth_enabled:
+            raise RegistrationDenied("Delegated Helix access is not configured for this driver.")
+        token = await self.delegated_access.access_token(proof)
+        deadline = token.expires_at - PLATFORM_ACCESS_EXPIRY_MARGIN_SECONDS
+        if deadline <= int(self.clock()):
+            raise RegistrationDenied("Delegated Helix access token expires too soon to serve.")
+        return token.value, deadline
 
     async def _require_active_workload(self, workload: GatewayWorkload | None) -> None:
         if workload is None:
@@ -298,7 +316,14 @@ class CredentialDriver(driver_grpc.CredentialDriverServicer):
                         owner, request.value, object_id=request.object_id, existing_handle=existing_handle
                     )
             else:
-                self._require_auth_mode(self.registry.tickets.verify(request.value).principal_id)
+                claims = self.registry.tickets.verify(request.value)
+                self._require_auth_mode(claims.principal_id)
+                if claims.workload_proof is not None:
+                    # Fail provisioning rather than the workload's first Helix call.
+                    if self.delegated_access is None:
+                        raise RegistrationDenied("Delegated Helix access is not configured for this driver.")
+                    async with asyncio.timeout(15):
+                        await self.delegated_access.require_available()
                 handle = await asyncio.to_thread(
                     self.registry.register,
                     owner,
@@ -350,18 +375,30 @@ class CredentialDriver(driver_grpc.CredentialDriverServicer):
                 deadline = int(self.clock()) + self.cache_lifetime
                 if binding.claims.workload is None:
                     deadline = min(deadline, binding.claims.binding_expires_at)
+                if binding.claims.workload_proof is not None:
+                    # Helix authorizes the proof itself: the delegation carries the
+                    # creator, so the driver's own identity plays no part here.
+                    async with asyncio.timeout(15):
+                        await self._require_active_workload(binding.claims.workload)
+                        value, deadline = await self._delegated_access_token(binding.claims.workload_proof)
+                    deadlines.append(deadline)
+                    results.append({"request_id": item.request_id, "value": value})
+                    continue
                 deadlines.append(deadline)
+                secret_workspace, secret_name = binding.claims.secret_workspace, binding.claims.secret_name
+                if secret_workspace is None or secret_name is None:
+                    raise RegistrationDenied("Credential binding names no secret.")
                 # The bearer token authenticates the driver. The signed creator
                 # is checked explicitly by the PDP, never through identity headers.
                 async with asyncio.timeout(15):
                     await self._require_active_workload(binding.claims.workload)
-                    await self._require_creator_access(binding.claims.principal_id, binding.claims.secret_workspace)
+                    await self._require_creator_access(binding.claims.principal_id, secret_workspace)
                     response = await self.secrets_client.access_secret(
-                        workspace=binding.claims.secret_workspace,
-                        name=binding.claims.secret_name,
+                        workspace=secret_workspace,
+                        name=secret_name,
                     )
                 secret = response.data()
-                if (secret.workspace, secret.name) != (binding.claims.secret_workspace, binding.claims.secret_name):
+                if (secret.workspace, secret.name) != (secret_workspace, secret_name):
                     raise RegistrationDenied("Secret response scope mismatch.")
                 results.append({"request_id": item.request_id, "value": secret.value})
             # A revoke/expiry while the remote read was pending must win.

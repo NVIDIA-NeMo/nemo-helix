@@ -3,6 +3,7 @@
 
 import sys
 
+import pytest
 from nemo_helix_plugin.auth import AuthContext
 from nemo_helix_plugin.openshell.launch import run
 
@@ -45,3 +46,54 @@ raise SystemExit(17)
         == 17
     )
     httpserver.check_assertions()
+
+
+async def test_bearer_proxy_sends_the_placeholder_and_no_identity(httpserver, unused_tcp_port, monkeypatch):
+    monkeypatch.setenv("NHX_PLATFORM_ACCESS_TOKEN", "openshell:resolve:env:placeholder")
+    received = []
+
+    def record(request):
+        received.append(dict(request.headers))
+        from werkzeug.wrappers import Response
+
+        return Response("{}", content_type="application/json")
+
+    httpserver.expect_request("/apis/entities/v2/workspaces").respond_with_handler(record)
+    command = [
+        sys.executable,
+        "-c",
+        f"""
+import urllib.request
+request = urllib.request.Request(
+    "http://127.0.0.1:{unused_tcp_port}/apis/entities/v2/workspaces",
+    headers={{"Authorization": "Bearer spoofed", "X-NHX-Principal-Id": "spoofed", "X-NHX-Principal-On-Behalf-Of": "spoofed"}},
+)
+urllib.request.urlopen(request).read()
+""",
+    ]
+
+    assert (
+        await run(
+            command, upstream=httpserver.url_for("/"), port=unused_tcp_port, bearer_env="NHX_PLATFORM_ACCESS_TOKEN"
+        )
+        == 0
+    )
+
+    (headers,) = received
+    assert headers["Authorization"] == "Bearer openshell:resolve:env:placeholder"
+    assert not [name for name in headers if name.lower().startswith("x-nhx-")]
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"bearer_env": "NHX_MISSING_PLACEHOLDER"},
+        {"bearer_env": "NHX_PLATFORM_ACCESS_TOKEN", "principal": "agents", "on_behalf_of": "user-1"},
+        {"principal": "agents"},
+        {},
+    ],
+)
+async def test_proxy_refuses_an_ambiguous_or_missing_identity(unused_tcp_port, monkeypatch, arguments):
+    monkeypatch.setenv("NHX_PLATFORM_ACCESS_TOKEN", "openshell:resolve:env:placeholder")
+    with pytest.raises(ValueError):
+        await run([sys.executable, "-c", "pass"], upstream="http://127.0.0.1:9", port=unused_tcp_port, **arguments)

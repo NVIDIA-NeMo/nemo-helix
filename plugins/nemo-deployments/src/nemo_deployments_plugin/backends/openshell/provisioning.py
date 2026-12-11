@@ -15,15 +15,18 @@ from pathlib import Path
 
 import grpc
 from nemo_helix_plugin.auth import AuthContext
+from nemo_helix_plugin.auth.workload_identity import get_workload_access_token_ttl_seconds
 from nemo_helix_plugin.client.errors import NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.entities.base import parse_qualified_name
 from nemo_helix_plugin.openshell.provider_client import ProviderGatewayClient
 from nemo_helix_plugin.openshell.registration import BindingScope, RegistrationTickets
 from nemo_helix_plugin.openshell.types import (
+    PLATFORM_ACCESS_TOKEN_ENV,
     GatewayCredentialConfig,
     GatewayProviderBinding,
     GatewayWorkload,
     ProviderAccessRevoked,
+    platform_access_renewal_interval,
 )
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 from openshell._proto import datamodel_pb2 as dm
@@ -337,12 +340,196 @@ class DeploymentProviderProvisioner:
 
     async def _authorize_binding(self, scope: BindingScope, *, requester_secrets: AsyncSecretsClient) -> None:
         """Check creator permission and secret metadata before registration or renewal."""
+        if scope.secret_workspace is None or scope.secret_name is None:
+            raise ProviderProvisioningError("Expected a secret credential binding.")
         await authorize_secret_binding(
             workspace=scope.secret_workspace,
             name=scope.secret_name,
             principal_id=scope.principal_id,
             secrets_client=requester_secrets,
         )
+
+    def _creator(self, auth_context: AuthContext | None) -> str:
+        principal = (auth_context.principal_on_behalf_of or auth_context.principal_id) if auth_context else None
+        if not principal or principal.startswith("service:"):
+            raise ProviderProvisioningError("Platform access requires a user or service-account creator.")
+        return principal
+
+    def _platform_access_identity(
+        self, *, workload_workspace: str, workload_id: str, workload: GatewayWorkload, principal: str
+    ) -> tuple[str, dict[str, str]]:
+        """Name and ownership labels of a workload's platform access provider."""
+        owner = _digest([self.config.gateway_id, workload_workspace, workload_id])
+        # A JSON object, so it differs from every secret provider's name input, whatever its alias.
+        name = "nhx-" + _digest({"platform_access": [owner, workload.id, workload.attempt_id]})[:40]
+        labels = {
+            _OWNER: owner,
+            _BINDING: _digest(
+                ["platform-access", principal, self.config.platform_profile_workspace, workload.model_dump()]
+            ),
+            _GATEWAY: _digest(self.config.gateway_id),
+            _SANDBOX: workload_id,
+        }
+        return name, labels
+
+    async def prepare_platform_access(
+        self,
+        *,
+        workload_workspace: str,
+        workload_id: str,
+        workload: GatewayWorkload,
+        auth_context: AuthContext | None,
+        proof: str,
+    ) -> str:
+        """Create the provider that injects the creator's delegated Helix access; return its name.
+
+        The delegation proof travels to the credential driver inside the signed
+        ticket, which the gateway relays, and nowhere else. Call this only before
+        the sandbox exists: a provider left by an interrupted attempt holds a
+        proof that no longer matches the grant, so it is replaced rather than
+        reused.
+        """
+        if workload.kind != "deployment":
+            raise ProviderProvisioningError("Expected a deployment credential binding.")
+        profile_id = self.config.platform_profile
+        if profile_id is None:
+            raise ProviderProvisioningError("gateway_credentials.platform_profile is not configured.")
+        if self.config.platform_profile_workspace not in ("", self.workspace):
+            raise ProviderProvisioningError("Profile workspace must be global or match the gateway workspace.")
+        principal = self._creator(auth_context)
+        profile = (
+            await self.client.get_provider_profile(
+                pb.GetProviderProfileRequest(
+                    workspace_scope=dm.WorkspaceSelector(workspace=self.config.platform_profile_workspace)
+                    if self.config.platform_profile_workspace
+                    else None,
+                    id=profile_id,
+                )
+            )
+        ).profile
+        credentials = list(profile.credentials)
+        if (
+            profile.endpoints
+            or len(credentials) != 1
+            or list(credentials[0].env_vars) != [PLATFORM_ACCESS_TOKEN_ENV]
+            or credentials[0].auth_style != "bearer"
+            or credentials[0].header_name.lower() not in ("", "authorization")
+            or credentials[0].HasField("token_grant")
+            or credentials[0].HasField("refresh")
+        ):
+            # Endpoints come only from the sandbox policy, so the token can reach nothing but Helix.
+            raise ProviderProvisioningError(
+                "The platform access profile must declare no endpoints and exactly one static bearer "
+                f"credential, {PLATFORM_ACCESS_TOKEN_ENV}."
+            )
+        if self.config.renewal_mode == "helix" and not credentials[0].stable_placeholder:
+            # The workload captures its placeholder once. Without this it stops resolving at the first renewal.
+            raise ProviderProvisioningError(
+                "With renewal_mode: helix, the platform access profile must set stable_placeholder: true "
+                f"on {PLATFORM_ACCESS_TOKEN_ENV}."
+            )
+        name, labels = self._platform_access_identity(
+            workload_workspace=workload_workspace, workload_id=workload_id, workload=workload, principal=principal
+        )
+        try:
+            existing = await self.client.get_provider(pb.GetProviderRequest(workspace_scope=self._scope(), name=name))
+        except grpc.RpcError as exc:
+            if _rpc_code(exc) != grpc.StatusCode.NOT_FOUND:
+                raise
+        else:
+            if any(existing.provider.metadata.labels.get(key) != value for key, value in labels.items()):
+                raise ProviderProvisioningError("Existing provider does not belong to this workload binding.")
+            # OpenShell refuses to delete a provider that is still attached to a sandbox.
+            await self._delete(name)
+        scope = BindingScope(
+            gateway_id=self.config.gateway_id,
+            gateway_workspace=self.workspace,
+            provider=name,
+            credential_key=PLATFORM_ACCESS_TOKEN_ENV,
+            workload_proof=proof,
+            job_id=workload_id,
+            principal_id=principal,
+            workload=workload,
+        )
+        await self.client.create_provider(
+            pb.CreateProviderRequest(
+                workspace_scope=self._scope(),
+                provider=dm.Provider(
+                    metadata=dm.ObjectMeta(
+                        name=name, workspace=self.workspace, labels={**labels, _CREATED: str(int(self.clock()))}
+                    ),
+                    type=profile_id,
+                    profile_workspace=self.config.platform_profile_workspace,
+                    credentials={PLATFORM_ACCESS_TOKEN_ENV: self.tickets.sign(scope).get_secret_value()},
+                    config={_RENEWED: str(self.clock())},
+                ),
+            )
+        )
+        return name
+
+    async def renew_platform_access(
+        self,
+        *,
+        workload_workspace: str,
+        workload_id: str,
+        workload: GatewayWorkload,
+        auth_context: AuthContext | None,
+    ) -> None:
+        """Advance the provider version so the gateway resolves a fresh access token.
+
+        Only for Helix-managed renewal, from the moment the sandbox is created:
+        a slow image pull can outlast the first token. A missing or detached
+        provider is never recreated: the proof is gone, so the workload must be
+        started again.
+
+        The interval follows the token's lifetime, not renewal_interval_seconds:
+        OpenShell closes the sandbox's open connections on every provider
+        update, so renewing more often than the token needs cuts long requests.
+        """
+        if self.config.renewal_mode != "helix":
+            return
+        name, labels = self._platform_access_identity(
+            workload_workspace=workload_workspace,
+            workload_id=workload_id,
+            workload=workload,
+            principal=self._creator(auth_context),
+        )
+        sandbox = (
+            await self.client.get_sandbox(pb.GetSandboxRequest(workspace_scope=self._scope(), name=workload_id))
+        ).sandbox
+        if sandbox.status.phase not in (pb.SANDBOX_PHASE_PROVISIONING, pb.SANDBOX_PHASE_READY):
+            return
+        try:
+            existing = await self.client.get_provider(pb.GetProviderRequest(workspace_scope=self._scope(), name=name))
+        except grpc.RpcError as exc:
+            if _rpc_code(exc) != grpc.StatusCode.NOT_FOUND:
+                raise
+            raise ProviderAccessRevoked(
+                "Platform access was removed. Start a new workload to restore access."
+            ) from None
+        if name not in sandbox.spec.providers or any(
+            existing.provider.metadata.labels.get(key) != value for key, value in labels.items()
+        ):
+            raise ProviderAccessRevoked("Platform access was removed. Start a new workload to restore access.")
+        try:
+            renewed = float(existing.provider.config.get(_RENEWED, "0"))
+        except ValueError:
+            renewed = 0
+        token_ttl = get_workload_access_token_ttl_seconds()
+        interval = (
+            platform_access_renewal_interval(token_ttl)
+            if token_ttl is not None
+            else self.config.renewal_interval_seconds
+        )
+        if 0 <= self.clock() - renewed < interval:
+            return
+        # Keep the gateway's version and handles; never send values or handles back.
+        updated = dm.Provider()
+        updated.CopyFrom(existing.provider)
+        updated.credentials.clear()
+        updated.credential_handles.clear()
+        updated.config[_RENEWED] = str(self.clock())
+        await self.client.update_provider(pb.UpdateProviderRequest(workspace_scope=self._scope(), provider=updated))
 
     async def _finish_revocation(self, name: str, sandbox_name: str) -> None:
         """Detach the provider from the sandbox, then delete the provider from OpenShell."""
