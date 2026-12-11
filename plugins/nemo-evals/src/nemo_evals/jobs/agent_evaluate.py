@@ -41,6 +41,7 @@ from nemo_evals.gateway.policy import ModelAccess, ModelPolicy
 from nemo_evals.harbor.resolution import map_with_limited_concurrency
 from nemo_evals.harbor.trial_credentials import TrialCredentialIssuer, gateway_job_scope
 from nemo_evals.harbor.trial_progress import TrialProgressReporter
+from nemo_evals.job_grants import ResultPublishGrant, ResultType, encode
 from nemo_evals.jobs.agent_compiler import (
     _compile_agent_eval_cpu_job,
     _secret_refs,
@@ -171,7 +172,7 @@ from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import HarborAgentTaskRunn
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig, AgentEvalTask
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTarget, AgentEvalTrial
 from nhx_evals_sdk.values import AgentBase, Model, ModelRef, RunConfigOnline, RunConfigOnlineModel
-from pydantic import BaseModel
+from pydantic import BaseModel, JsonValue
 
 logger = logging.getLogger(__name__)
 
@@ -298,6 +299,7 @@ class _AgentEvalJobBase(NemoJob):
     #: replaced; a changed evaluation is a new job.
     stored_spec_schema: ClassVar[type[BaseModel] | None] = AgentEvalOutputSpec
     job_collection_path: ClassVar[str | None] = "/agent-evaluate/jobs"
+
     adapters: ClassVar[Mapping[str, TaskKindAdapter]] = KIND_ADAPTERS
     #: Delete a registered agent's files snapshot after a successful run. A taskset run's task Jobs
     #: share one snapshot, so they keep it. TODO(M4 story 8): the run controller deletes it.
@@ -305,6 +307,12 @@ class _AgentEvalJobBase(NemoJob):
     #: Stamp the run's and the publish's durations onto the Evaluation after publishing. A taskset run's
     #: task Jobs share one Evaluation, so they leave it to the run controller.
     record_publication_durations: ClassVar[bool] = True
+
+    @classmethod
+    def service_attributes(cls, spec: BaseModel, *, workspace: str, job_name: str | None) -> dict[str, JsonValue]:
+        """The grant that lets the Job publish its own agent-eval record (see :mod:`nemo_evals.job_grants`)."""
+        del spec, workspace, job_name
+        return encode(ResultPublishGrant(result_type=ResultType.AGENT_EVAL))
 
     @classmethod
     async def to_spec(

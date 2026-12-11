@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from nemo_evals.api.schemas import HarborTaskDefinition, TaskRef
 from nemo_evals.api.task_definitions.harbor import HarborArchiveSource, HarborTaskHash
 from nemo_evals.entities import TaskEntity, TaskRevisionEntity, TasksetEntity, TasksetRevisionEntity
+from nemo_evals.gateway.tokens import EVALS_SERVICE
 from nemo_evals.jobs.agent_evaluate import AgentEvalJob
 from nemo_evals.jobs.attempt_tasks import TASKS_DIGEST_KEY
 from nemo_evals.revisions import publish_revision
@@ -129,7 +130,9 @@ async def test_post_snapshots_tasks_before_creating_job(entity_store, monkeypatc
     monkeypatch.setattr("nemo_helix_plugin.jobs.api_factory.AsyncJobsClient.from_client", lambda *args: jobs)
     monkeypatch.setattr("nemo_evals.jobs.agent_evaluate.client_from_platform", lambda *args: jobs)
     app = FastAPI()
-    routes = add_job_routes(AgentEvalJob, route_options=[JobRouteOption.CORE, JobRouteOption.DRY_RUN])
+    routes = add_job_routes(
+        AgentEvalJob, route_options=[JobRouteOption.CORE, JobRouteOption.DRY_RUN], acting_service=EVALS_SERVICE
+    )
     app.include_router(routes, prefix="/apis/evals/v2/workspaces/{workspace}")
     app.dependency_overrides[get_entity_client] = lambda: entity_store
     app.dependency_overrides[get_nemo_client] = lambda: MagicMock()
@@ -152,6 +155,8 @@ async def test_post_snapshots_tasks_before_creating_job(entity_store, monkeypatc
         return
     assert response.status_code == 201, response.text
     body = captured[0]
+    # The grant that lets the Job publish its own record: only a Job Evals submitted carries one.
+    assert body.service_attributes == {"result_publish": {"result_type": "agent_eval"}}
     assert isinstance(task.spec, HarborTaskDefinition)
     expected = [
         {

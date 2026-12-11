@@ -20,7 +20,9 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from nemo_evals.api.v2 import job_runtime as job_runtime_routes
 from nemo_evals.entities import AgentEvalResultEntity, EvaluateResultEntity
+from nemo_evals.job_grants import ResultPublishGrant, ResultType, encode
 from nemo_evals.job_sources import AGENT_EVAL_JOB_SOURCE, EVALUATE_JOB_SOURCE, TASK_JOB_SOURCE
+from nemo_evals.jobs.agent_evaluate import AgentEvalJob
 from nemo_evals.jobs.evaluate import EvaluateJob
 from nemo_helix_plugin.auth import current_auth_client
 from nemo_helix_plugin.client.client import AsyncNemoClient
@@ -42,10 +44,11 @@ _JOBS = f"/apis/jobs/v2/workspaces/{_WS}/jobs"
 
 @dataclass(frozen=True)
 class _Kind:
-    """One result route: the record it writes, the Job sources it admits and the result name Jobs keeps."""
+    """One result route: the record it writes, the grant and Job sources it admits and the result name Jobs keeps."""
 
     name: str
     path: str
+    result_type: ResultType
     source: str
     result_name: str
     entity: type[AgentEvalResultEntity | EvaluateResultEntity]
@@ -55,6 +58,7 @@ class _Kind:
 _AGENT = _Kind(
     name="agent-eval",
     path="agent-eval-result",
+    result_type=ResultType.AGENT_EVAL,
     source=AGENT_EVAL_JOB_SOURCE,
     result_name="agent-eval-results",
     entity=AgentEvalResultEntity,
@@ -63,6 +67,7 @@ _AGENT = _Kind(
 _TASK = _Kind(
     name="taskset-task",
     path="agent-eval-result",
+    result_type=ResultType.AGENT_EVAL,
     source=TASK_JOB_SOURCE,
     result_name="agent-eval-results",
     entity=AgentEvalResultEntity,
@@ -71,6 +76,7 @@ _TASK = _Kind(
 _EVALUATE = _Kind(
     name="evaluate",
     path="evaluate-result",
+    result_type=ResultType.EVALUATE,
     source=EVALUATE_JOB_SOURCE,
     result_name="evaluation-results",
     entity=EvaluateResultEntity,
@@ -190,9 +196,12 @@ class ResultRoutes:
         app.dependency_overrides[job_runtime_routes.get_result_entities] = lambda: entity_store
         self.http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://evals.test")
 
-    def as_job(self, job: HelixJobResponse, *, attempt: str | None = None) -> None:
-        """The caller is ``job``'s pod: an exchanged token naming its ID and ``attempt`` (its current by default)."""
-        self.auth.as_workload(None)
+    def as_job(self, job: HelixJobResponse, *, attempt: str | None = None, grant: _Kind | None = _AGENT) -> None:
+        """The caller is ``job``'s pod: an exchanged token naming its ID and ``attempt`` (its current by default).
+
+        The token carries the grant Evals sets on a Job of kind ``grant``; ``None`` is a Job Evals didn't create.
+        """
+        self.auth.as_workload(None if grant is None else _grant(grant))
         self.auth.workload_job_id = job.id
         self.auth.workload_attempt_id = attempt or job.attempt_id
 
@@ -212,6 +221,11 @@ class ResultRoutes:
         return await self.entities.get(kind.entity, name=name, workspace=_WS)
 
 
+def _grant(kind: _Kind) -> dict[str, Any]:
+    """What Evals sets on a Job of ``kind``, as Auth signs it into the Job's tokens under ``evals``."""
+    return encode(ResultPublishGrant(result_type=kind.result_type))
+
+
 @pytest.fixture
 def routes(entity_store, job_auth) -> ResultRoutes:
     return ResultRoutes(entity_store, job_auth)
@@ -221,7 +235,7 @@ async def _ready(routes: ResultRoutes, kind: _Kind, name: str = "eval-7", **chan
     """A Job of ``kind`` that registered its result, called from its own pod."""
     job = routes.jobs.put(name, kind, **changes)
     routes.jobs.register(job, kind)
-    routes.as_job(job)
+    routes.as_job(job, grant=kind)
     return job
 
 
@@ -325,9 +339,10 @@ async def test_without_a_token_to_check_the_job_is_admitted(routes, job_auth, au
 async def test_a_job_writes_only_its_own_kind_of_record(routes, job_kind, route) -> None:
     job = routes.jobs.put("eval-7", job_kind)
     routes.jobs.register(job, route)
-    routes.as_job(job)
+    routes.as_job(job, grant=route)  # the route's grant, so the source is what refuses the Job
     response = await routes.write(route, job.name, bundle_ref=own_ref(job, route))
     assert response.status_code == 403 and routes.writes == 0
+    assert len(routes.jobs.reads) == 2  # admitted by its grant, refused once the Job was read
 
 
 async def test_a_non_evals_job_is_refused(routes) -> None:
@@ -336,12 +351,61 @@ async def test_a_non_evals_job_is_refused(routes) -> None:
     assert response.status_code == 403 and routes.writes == 0
 
 
-async def test_a_raw_job_with_an_evals_source_publishes(routes) -> None:
-    """Decision 7: publication rests on the Job's identity. ``source`` is a create field anyone with ``jobs.create``
-    sets, so a Job created through the Jobs API with an evals source writes its own record."""
-    job = await _ready(routes, _AGENT, ownership={"created_by": "user:mallory"})
+# --- the grant: only a Job Evals submitted publishes ------------------------------------------------------------------
+
+
+@_KINDS
+async def test_a_generic_job_without_a_grant_is_refused_before_any_read(routes, kind) -> None:
+    """``source`` is a create field anyone with ``jobs.create`` sets. A Job created through the Jobs API with an evals
+    source, holding a registered result and its own Job and attempt claims, still has no grant: Jobs lets only a
+    platform service acting for a principal set one."""
+    job = await _ready(routes, kind, ownership={"created_by": "user:mallory"})
+    routes.as_job(job, grant=None)
+    response = await routes.write(kind, job.name, bundle_ref=own_ref(job, kind))
+    assert response.status_code == 403
+    assert routes.jobs.reads == [] and routes.writes == 0
+
+
+@pytest.mark.parametrize(
+    ("kind", "granted"),
+    [(_AGENT, _EVALUATE), (_TASK, _EVALUATE), (_EVALUATE, _AGENT)],
+    ids=["agent-eval route, evaluate grant", "task job, evaluate grant", "evaluate route, agent-eval grant"],
+)
+async def test_a_grant_for_the_other_result_type_is_refused_before_any_read(routes, kind, granted) -> None:
+    job = await _ready(routes, kind)
+    routes.as_job(job, grant=granted)
+    response = await routes.write(kind, job.name, bundle_ref=own_ref(job, kind))
+    assert response.status_code == 403
+    assert routes.jobs.reads == [] and routes.writes == 0
+
+
+@pytest.mark.parametrize(
+    "attributes",
+    [
+        {"evals": {}},
+        {"evals": {"result_publish": None}},
+        {"evals": {"result_publish": "agent_eval"}},
+        {"evals": {"result_publish": {"result_type": "anything"}}},
+        {"evals": {"task_image_build": {"result_type": "agent_eval"}}},
+        {"customizer": {"result_publish": {"result_type": "agent_eval"}}},
+    ],
+    ids=["no grant", "null", "not an object", "unknown result type", "under a build grant's key", "another service's"],
+)
+async def test_a_malformed_or_foreign_grant_is_refused_not_an_error(routes, attributes) -> None:
+    job = await _ready(routes, _AGENT)
+    routes.auth.service_attributes = attributes
     response = await routes.write(_AGENT, job.name, bundle_ref=own_ref(job, _AGENT))
-    assert response.status_code == 200, response.text
+    assert response.status_code == 403
+    assert routes.jobs.reads == [] and routes.writes == 0
+
+
+@pytest.mark.parametrize(
+    ("job_type", "kind"),
+    [(AgentEvalJob, _AGENT), (EvaluateJob, _EVALUATE)],
+    ids=["agent-evaluate", "evaluate"],
+)
+def test_each_job_type_sets_the_grant_its_route_admits(job_type, kind) -> None:
+    assert job_type.service_attributes(None, workspace=_WS, job_name="eval-7") == _grant(kind)
 
 
 # --- the Job, its status and its result --------------------------------------------------------------------------------

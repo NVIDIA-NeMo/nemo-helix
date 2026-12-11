@@ -29,7 +29,7 @@ from nemo_evals.image_builds.models import ImageBuildRequest, TaskImageBuildEnti
 from nemo_evals.image_builds.runner import TaskImageBuildSpec
 from nemo_evals.image_builds.runtime import RuntimeBuildRecords
 from nemo_evals.image_builds.service import BuildJob, ImageBuildService
-from nemo_evals.job_grants import AgentLayerBuildGrant, TaskImageBuildGrant, encode
+from nemo_evals.job_grants import AgentLayerBuildGrant, ResultPublishGrant, ResultType, TaskImageBuildGrant, encode
 from nemo_evals.job_records import RecordConflictError
 from nemo_evals.job_sources import AGENT_EVAL_JOB_SOURCE
 from nemo_evals.revisions import get_revision
@@ -468,7 +468,8 @@ def test_a_job_cannot_rewrite_what_its_build_is(platform: Platform) -> None:
 
 # --- result records -------------------------------------------------------------------------------------------------
 #
-# A Job writes its own result record through Evals, admitted by the Job and attempt its pod token names. The Jobs
+# A Job Evals submitted writes its own result record through Evals, admitted by the result grant Evals set on the Job
+# and by the Job and attempt its pod token names. The Jobs
 # reads are stood in for at the route's Jobs client: the Jobs service isn't part of this platform. Auth's policy for
 # the route, the token's claims and the Entity Store write as ``service:evals`` for the submitter are all real.
 
@@ -547,8 +548,18 @@ def _report(ref: str) -> dict:
     }
 
 
-def _result_path(name: str, workspace: str = "default") -> str:
-    return f"/apis/evals/v2/workspaces/{workspace}/job-runtime/jobs/{name}/agent-eval-result"
+def _result_path(name: str, workspace: str = "default", route: str = "agent-eval-result") -> str:
+    return f"/apis/evals/v2/workspaces/{workspace}/job-runtime/jobs/{name}/{route}"
+
+
+def _result_grant(result_type: ResultType = ResultType.AGENT_EVAL, *, service: str = "evals") -> Attributes:
+    """What Evals sets on an evaluation Job, as the Job's delegation carries it and Auth signs it into its tokens."""
+    return {service: encode(ResultPublishGrant(result_type=result_type))}
+
+
+def _evaluate_report(ref: str) -> dict:
+    extra = {"dataset_ref": "default/rows", "metric_types": ["exact_match"], "row_count": 3, "error_row_count": 0}
+    return {key: value for key, value in _report(ref).items() if key != "summary"} | extra
 
 
 @_ACTORS
@@ -557,7 +568,7 @@ def test_a_jobs_pod_writes_its_own_result_record_as_evals_for_the_submitter(
 ) -> None:
     job, ref = result_job("eval-own-docker" if actor is DOCKER_ACTOR else "eval-own-pod")  # one record per Job name
     with _workload_exchange(platform) as auth:
-        token = _pod_token(auth, None, job_uid=job.id, attempt_id=job.attempt_id, actor=actor)
+        token = _pod_token(auth, _result_grant(), job_uid=job.id, attempt_id=job.attempt_id, actor=actor)
         response = platform.ctx.test_client.put(_result_path(job.name), headers=_bearer(token), json=_report(ref))
 
     assert response.status_code == 200, response.text
@@ -572,19 +583,48 @@ def test_a_jobs_pod_writes_its_own_result_record_as_evals_for_the_submitter(
 def test_any_other_workload_is_refused_on_the_result_route(
     platform: Platform, result_job, token: str, actor: dict
 ) -> None:
-    """Another Job's pod or container, an earlier attempt's unexpired token, a token from an Auth that doesn't name
-    the attempt, and a subprocess Job's token, which names no Job."""
+    """Each holds the grant, so the Job and attempt claims are what refuse it: another Job's pod or container, an
+    earlier attempt's unexpired token, a token from an Auth that doesn't name the attempt, and a subprocess Job's
+    token, which names no Job."""
     job, ref = result_job("eval-refused")
+    grant = _result_grant()
     with _workload_exchange(platform) as auth:
         bearer = {
             "another-job": lambda: _pod_token(
-                auth, None, job_uid="id-eval-other", attempt_id=job.attempt_id, actor=actor
+                auth, grant, job_uid="id-eval-other", attempt_id=job.attempt_id, actor=actor
             ),
-            "earlier-attempt": lambda: _pod_token(auth, None, job_uid=job.id, attempt_id="att-1", actor=actor),
-            "no-attempt-claim": lambda: _pod_token(auth, None, job_uid=job.id, actor=actor),
-            "subprocess": lambda: _subprocess_token(auth, None),
+            "earlier-attempt": lambda: _pod_token(auth, grant, job_uid=job.id, attempt_id="att-1", actor=actor),
+            "no-attempt-claim": lambda: _pod_token(auth, grant, job_uid=job.id, actor=actor),
+            "subprocess": lambda: _subprocess_token(auth, grant),
         }[token]()
         response = platform.ctx.test_client.put(_result_path(job.name), headers=_bearer(bearer), json=_report(ref))
+    assert response.status_code == 403, response.text
+
+
+@_ACTORS
+@pytest.mark.parametrize("route", ["agent-eval-result", "evaluate-result"])
+@pytest.mark.parametrize(
+    "granted",
+    ["none", "other-result-type", "another-service", "build-grant"],
+)
+def test_a_job_evals_did_not_submit_is_refused_on_both_result_routes(
+    platform: Platform, result_job, actor: dict, route: str, granted: str
+) -> None:
+    """A generic Job holding a registered result and its own Job and attempt claims, but no grant for the route's
+    result type: none at all, the other result type's, one another service set, or a build Job's grant."""
+    job, ref = result_job("eval-ungranted")
+    other = ResultType.EVALUATE if route == "agent-eval-result" else ResultType.AGENT_EVAL
+    mine = ResultType.AGENT_EVAL if route == "agent-eval-result" else ResultType.EVALUATE
+    attributes = {
+        "none": None,
+        "other-result-type": _result_grant(other),
+        "another-service": _result_grant(mine, service="customizer"),
+        "build-grant": _build_grant(platform),
+    }[granted]
+    body = _report(ref) if route == "agent-eval-result" else _evaluate_report(ref)
+    with _workload_exchange(platform) as auth:
+        token = _pod_token(auth, attributes, job_uid=job.id, attempt_id=job.attempt_id, actor=actor)
+        response = platform.ctx.test_client.put(_result_path(job.name, route=route), headers=_bearer(token), json=body)
     assert response.status_code == 403, response.text
 
 
@@ -593,7 +633,7 @@ def test_the_result_write_checks_the_submitters_workspace_access(platform: Platf
     the submitter can't write stays closed."""
     job, ref = result_job("eval-elsewhere", workspace="other")
     with _workload_exchange(platform) as auth:
-        token = _pod_token(auth, None, job_uid=job.id, attempt_id=job.attempt_id)
+        token = _pod_token(auth, _result_grant(), job_uid=job.id, attempt_id=job.attempt_id)
         response = platform.ctx.test_client.put(
             _result_path(job.name, "other"), headers=_bearer(token), json=_report(ref)
         )

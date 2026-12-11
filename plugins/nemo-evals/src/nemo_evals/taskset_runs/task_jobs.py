@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 from typing import Any, Literal, NamedTuple, Protocol
 
+from nemo_evals.job_grants import ResultPublishGrant, ResultType, encode
 from nemo_evals.job_sources import TASK_JOB_SOURCE
 from nemo_evals.jobs.harbor_task_dispatch import HarborTaskDispatchJob
 from nemo_evals.jobs.harbor_task_spec import PreparedHarborEnvironment, build_task_job_input
@@ -93,6 +94,8 @@ async def task_job_request(
             spec=spec, profile=plan.dispatcher_profile, gateway_url_override=plan.gateway_url_override
         ),
         source=TASK_JOB_SOURCE,
+        # The controller creates the Job as service:evals for the run's submitter, so Jobs accepts the grant.
+        service_attributes=encode(ResultPublishGrant(result_type=ResultType.AGENT_EVAL)),
     )
 
 

@@ -8,7 +8,7 @@ the Job's submitter: the Entity Store still checks the submitter's workspace acc
 
 - Build records: only the Job Evals created for a record may use these routes, and only for that record
   (:func:`nemo_evals.job_grants.admit`). The write rules are in :mod:`nemo_evals.job_records`.
-- Result records: an evals Job writes the record named after itself, once, from its current attempt
+- Result records: a Job Evals submitted writes the record named after itself, once, from its current attempt
   (:func:`nemo_evals.job_grants.admit_job`, ``_own_job``, ``_save_result``).
 """
 
@@ -38,7 +38,7 @@ from nemo_evals.entities import (
 from nemo_evals.image_builds.models import TERMINAL_BUILD_STATUSES, TaskImageBuildEntity, build_entity_name
 from nemo_evals.image_builds.runner import BINDING_PENDING_CODE, TaskImageBuildSpec
 from nemo_evals.image_builds.runtime import JOB_BUILD_PATH, TaskImageBuildProgress, TaskImageBuildState
-from nemo_evals.job_grants import AgentLayerBuildGrant, TaskImageBuildGrant, admit, admit_job
+from nemo_evals.job_grants import AgentLayerBuildGrant, ResultType, TaskImageBuildGrant, admit, admit_job
 from nemo_evals.job_records import RecordProgress
 from nemo_evals.job_sources import AGENT_EVAL_JOB_SOURCE, EVALUATE_JOB_SOURCE, TASK_JOB_SOURCE
 from nemo_evals.jobs.agent_evaluate import DEFAULT_RESULT_NAME as AGENT_EVAL_RESULT_NAME
@@ -327,7 +327,14 @@ async def record_job_agent_eval_result(
 ) -> AgentEvalResultEntity:
     """Write the calling Job's own agent-eval record, as Evals acting for the Job's submitter."""
     own = await _own_job(
-        auth, client, workspace, job, sources=AGENT_EVAL_SOURCES, result_name=AGENT_EVAL_RESULT_NAME, report=report
+        auth,
+        client,
+        workspace,
+        job,
+        result_type=ResultType.AGENT_EVAL,
+        sources=AGENT_EVAL_SOURCES,
+        result_name=AGENT_EVAL_RESULT_NAME,
+        report=report,
     )
     if is_run_name(own.name):  # the resolved name: the path may give the name or the ID
         raise HTTPException(
@@ -352,7 +359,14 @@ async def record_job_evaluate_result(
     No run-name check: run names key agent-eval records only, and this is another entity type.
     """
     own = await _own_job(
-        auth, client, workspace, job, sources=EVALUATE_SOURCES, result_name=EVALUATE_RESULT_NAME, report=report
+        auth,
+        client,
+        workspace,
+        job,
+        result_type=ResultType.EVALUATE,
+        sources=EVALUATE_SOURCES,
+        result_name=EVALUATE_RESULT_NAME,
+        report=report,
     )
     return await _save_result(entities, report.entity(name=own.name, workspace=workspace))
 
@@ -363,6 +377,7 @@ async def _own_job(
     workspace: str,
     name: str,
     *,
+    result_type: ResultType,
     sources: frozenset[str],
     result_name: str,
     report: AgentEvalResultReport | EvaluateResultReport,
@@ -370,11 +385,12 @@ async def _own_job(
     """The Job the path names, once it's shown to be the caller's own, current and holding ``report``'s result.
 
     Reads the Job and its result as the caller (``jobs.read`` as the submitter), in parallel: both take the path's
-    name. ``source`` is a guard, not authorization: the creator sets it, so it keeps non-evals Jobs out without
-    proving Evals created the Job. Only ended Jobs are refused: Jobs' status lags the pod, and the attempt claim,
+    name. The token's grant for ``result_type`` is the authorization: only a Job Evals created carries one
+    (:func:`nemo_evals.job_grants.admit_job`). ``source`` stays as a guard: the creator sets it, so it keeps a Job of
+    another kind out without proving Evals created the Job. Only ended Jobs are refused: Jobs' status lags the pod, and the attempt claim,
     not the status, proves the writer is the current attempt's. The status is checked once, at admission.
     """
-    identity = admit_job(auth)
+    identity = admit_job(auth, result_type)
     jobs = AsyncJobsClient.from_client(client)
     job_read, result_read = await asyncio.gather(
         jobs.get_job(workspace=workspace, name=name),  # Jobs resolves a name or an ID
