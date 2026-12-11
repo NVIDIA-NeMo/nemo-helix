@@ -775,22 +775,28 @@ def test_non_object_extra_evaluation_context_is_rejected(client: TestClient) -> 
     assert response.status_code == 422, response.text
 
 
-def test_an_agent_tagged_session_with_no_score_is_left_out_of_the_evaluation(client: TestClient) -> None:
-    """A late agent trace next to its scored fallback copy is counted once; a scored agent trace still counts."""
+def test_an_agent_tagged_session_is_left_out_only_when_another_session_of_its_row_replaced_it(
+    client: TestClient,
+) -> None:
+    """A row's copy or its scored sibling replaces an unscored agent trace; an unfinished publish leaves it counted."""
     suffix = uuid4().hex[:8]
     baseline, candidate = f"late-agent-base-{suffix}", f"late-agent-cand-{suffix}"
     _create_named_evaluation(client, baseline)
     _create_named_evaluation(client, candidate)
+    copy_of_case_1 = f"{candidate}-fallback-case-1"
 
-    # (evaluation, run, test case, score, cost, tagged by the agent)
-    seeds: list[tuple[str, str, str, float | None, float, bool]] = [
-        (baseline, "run", "case-1", 1.0, 0.10, False),
-        (baseline, "run", "case-2", 0.5, 0.20, False),
-        (candidate, "fallback", "case-1", 1.0, 0.10, False),
-        (candidate, "late-agent", "case-1", None, 0.90, True),
-        (candidate, "agent", "case-2", 0.5, 0.20, True),
+    # (evaluation, run, test case, score, cost, the eval session id the agent tagged its trace with)
+    seeds: list[tuple[str, str, str, float | None, float, str | None]] = [
+        (baseline, "run", "case-1", 1.0, 0.10, None),
+        (baseline, "run", "case-2", 0.5, 0.20, None),
+        (baseline, "run", "case-3", 0.0, 0.30, None),
+        (candidate, "fallback", "case-1", 1.0, 0.10, None),
+        (candidate, "late-agent", "case-1", None, 0.90, copy_of_case_1),
+        (candidate, "agent", "case-2", 0.5, 0.20, "job-1:case-2"),
+        (candidate, "retry", "case-2", None, 0.70, "job-1:case-2"),
+        (candidate, "unpublished", "case-3", None, 0.30, "job-1:case-3"),
     ]
-    for index, (evaluation_id, run_id, test_case_id, score, cost_usd, tagged) in enumerate(seeds):
+    for index, (evaluation_id, run_id, test_case_id, score, cost_usd, eval_session_id) in enumerate(seeds):
         body = _atif_body(
             started_at=SESSION_STARTED_AT,
             evaluation_id=evaluation_id,
@@ -801,23 +807,24 @@ def test_an_agent_tagged_session_with_no_score_is_left_out_of_the_evaluation(cli
             latency_ms=1000,
             offset_seconds=index * 10,
         )
-        if tagged:
-            body["agent"]["extra"] = {"nemo.eval.session_id": f"job-1:{test_case_id}"}
+        if eval_session_id is not None:
+            body["agent"]["extra"] = {"nemo.eval.session_id": eval_session_id}
         response = _post_atif(client, body)
         assert response.status_code == 201, response.text
 
     evaluation = client.get(f"{EVALUATIONS}/{candidate}").json()
-    assert evaluation["run_count"] == 2
-    assert evaluation["cost_usd"]["sum"] == pytest.approx(0.30)
+    assert evaluation["run_count"] == 3
+    assert evaluation["cost_usd"]["sum"] == pytest.approx(0.60)
 
     sessions = client.get(f"{EVALUATIONS}/{candidate}/sessions").json()
-    assert sessions["pagination"]["total_results"] == 2
+    assert sessions["pagination"]["total_results"] == 3
     assert {row["session_id"] for row in sessions["data"]} == {
-        f"{candidate}-fallback-case-1",
+        copy_of_case_1,
         f"{candidate}-agent-case-2",
+        f"{candidate}-unpublished-case-3",
     }
 
     compared = client.get(
         f"{EVALUATIONS}/compare", params={"baseline": baseline, "candidate": candidate, "metric": "cost_usd"}
     ).json()
-    assert (compared["n_pairs"], compared["better"], compared["same"], compared["worse"]) == (2, 0, 2, 0)
+    assert (compared["n_pairs"], compared["better"], compared["same"], compared["worse"]) == (3, 0, 3, 0)

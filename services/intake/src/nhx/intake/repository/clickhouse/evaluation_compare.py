@@ -30,7 +30,7 @@ from nhx.intake.repository.clickhouse.evaluation_lifetime import (
 from nhx.intake.repository.clickhouse.evaluation_session import (
     SESSION_USAGE,
     usage_by_session_sql,
-    without_unscored_agent_sessions_sql,
+    without_replaced_agent_sessions_sql,
 )
 from nhx.intake.repository.clickhouse.executor import ClickHouseExecutor, ClickHouseQuery
 from nhx.intake.repository.clickhouse.tables import ClickHouseTable
@@ -64,7 +64,7 @@ class ClickHouseEvaluationCompareRepository(EvaluationCompareRepository):
         trace_index_table = self._executor.table(ClickHouseTable.TRACE_INDEX)
         spans_table = self._executor.table(ClickHouseTable.SPANS)
         evaluator_results_table = self._executor.table(ClickHouseTable.EVALUATOR_RESULTS)
-        scoped_sessions = without_unscored_agent_sessions_sql(
+        scoped_sessions = without_replaced_agent_sessions_sql(
             _scoped_sessions_sql(
                 trace_index_table=trace_index_table,
                 evaluation_names_sql=evaluation_names_sql,

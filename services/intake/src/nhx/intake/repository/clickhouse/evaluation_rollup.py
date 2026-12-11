@@ -16,7 +16,7 @@ from nhx.intake.repository.clickhouse.evaluation_lifetime import (
     joined_lifetime_sql,
     require_created_after_entries,
 )
-from nhx.intake.repository.clickhouse.evaluation_session import without_unscored_agent_sessions_sql
+from nhx.intake.repository.clickhouse.evaluation_session import without_replaced_agent_sessions_sql
 from nhx.intake.repository.clickhouse.executor import ClickHouseExecutor, ClickHouseQuery
 from nhx.intake.repository.clickhouse.tables import ClickHouseTable
 from nhx.intake.repository.evaluation_rollup import (
@@ -153,7 +153,7 @@ def _scoped_sessions_sql(
         ORDER BY root_started_at ASC, root_span_id ASC
         LIMIT 1 BY workspace, session_id, evaluation_name
     """
-    return without_unscored_agent_sessions_sql(
+    return without_replaced_agent_sessions_sql(
         scoped_sessions_sql, spans_table=spans_table, evaluator_results_table=evaluator_results_table
     )
 

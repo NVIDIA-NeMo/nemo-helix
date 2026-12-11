@@ -271,34 +271,49 @@ def _scoped_sessions_sql(
         ORDER BY root_started_at ASC, root_span_id ASC
         LIMIT 1 BY workspace, session_id, evaluation_name
     """
-    return without_unscored_agent_sessions_sql(
+    return without_replaced_agent_sessions_sql(
         scoped_sessions_sql, spans_table=spans_table, evaluator_results_table=evaluator_results_table
     )
 
 
-def without_unscored_agent_sessions_sql(
+def without_replaced_agent_sessions_sql(
     scoped_sessions_sql: str, *, spans_table: str, evaluator_results_table: str
 ) -> str:
-    """Drop the scope's agent-tagged sessions that have no evaluator result.
+    """Drop the scope's agent-tagged sessions that another session of the same row replaced.
 
-    An agent tags its own trace with the eval session id. The eval job scores that trace when it finds
-    it, and scores a fallback copy of the row when it doesn't, so a tagged session with no result is a
-    late or retried duplicate of a run that is already counted.
+    An agent tags its own trace with the row's eval session id. The eval job scores that trace when it finds it, and
+    otherwise publishes and scores a copy of the row whose session id is that eval session id. An unscored tagged
+    session is dropped only when the row's copy is in scope or another session with its tag holds the scores; one
+    whose publish never finished stays, counted as unscored.
     """
     return f"""
         SELECT *
         FROM ({scoped_sessions_sql}) AS in_scope
         WHERE session_id NOT IN (
-            SELECT session_id
-            FROM {spans_table}
-            WHERE workspace = %(workspace)s
-                AND session_id IN (SELECT session_id FROM ({scoped_sessions_sql}))
-                AND mapContains(attributes_string, '{EVAL_SESSION_ATTRIBUTE}')
-                AND session_id NOT IN (
-                    SELECT session_id
+            WITH
+                scope_sessions AS (SELECT session_id FROM ({scoped_sessions_sql})),
+                tagged AS (
+                    SELECT session_id, any(attributes_string['{EVAL_SESSION_ATTRIBUTE}']) AS eval_session_id
+                    FROM {spans_table}
+                    WHERE workspace = %(workspace)s
+                        AND session_id IN (SELECT session_id FROM scope_sessions)
+                        AND mapContains(attributes_string, '{EVAL_SESSION_ATTRIBUTE}')
+                    GROUP BY session_id
+                ),
+                scored AS (
+                    SELECT DISTINCT session_id
                     FROM {evaluator_results_table}
                     WHERE workspace = %(workspace)s
-                        AND session_id IN (SELECT session_id FROM ({scoped_sessions_sql}))
+                        AND session_id IN (SELECT session_id FROM scope_sessions)
+                )
+            SELECT session_id
+            FROM tagged
+            WHERE session_id NOT IN (SELECT session_id FROM scored)
+                AND (
+                    eval_session_id IN (SELECT session_id FROM scope_sessions)
+                    OR eval_session_id IN (
+                        SELECT eval_session_id FROM tagged WHERE session_id IN (SELECT session_id FROM scored)
+                    )
                 )
         )
     """
