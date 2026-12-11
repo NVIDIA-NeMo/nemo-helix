@@ -4,7 +4,7 @@
 import {
   ReasoningSelect,
   reasoningOptions,
-} from '@nemo/common/src/components/ModelSelectV2/ReasoningSelect';
+} from '@nemo/common/src/components/ReasoningSelect/ReasoningSelect';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 

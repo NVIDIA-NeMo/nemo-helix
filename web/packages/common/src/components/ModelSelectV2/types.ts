@@ -4,7 +4,7 @@
 import type { ModelFilterControls } from '@nemo/common/src/api/models/modelFilters';
 import type { ModelWorkspaceGroup } from '@nemo/common/src/api/models/useModels';
 import type { InferenceParametersProps } from '@nemo/common/src/components/ModelSelectV2/InferenceParameters';
-import type { ReasoningSelectProps } from '@nemo/common/src/components/ModelSelectV2/ReasoningSelect';
+import type { ReasoningSelectProps } from '@nemo/common/src/components/ReasoningSelect';
 import type { InferenceParams, ModelEntity } from '@nemo/sdk/generated/platform/schema';
 
 export interface ModelSelection {

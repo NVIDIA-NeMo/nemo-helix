@@ -8,7 +8,7 @@ import {
 import {
   ReasoningSelect,
   type ReasoningSelectProps,
-} from '@nemo/common/src/components/ModelSelectV2/ReasoningSelect';
+} from '@nemo/common/src/components/ReasoningSelect';
 import { ChevronDown, Sliders } from '@nemo/icons/icons';
 import type { InferenceParams } from '@nemo/sdk/generated/platform/schema';
 import {

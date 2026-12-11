@@ -5,7 +5,7 @@ import {
   INFERENCE_PARAMETER_FIELDS,
   type InferenceParameterField,
 } from '@nemo/common/src/components/ModelSelectV2/InferenceParameters';
-import type { ReasoningSetting } from '@nemo/common/src/components/ModelSelectV2/ReasoningSelect';
+import type { ReasoningSetting } from '@nemo/common/src/components/ReasoningSelect';
 import { generateDefaultName } from '@nemo/common/src/utils/generateDefaultName';
 import type {
   AnonymizerConfig,
