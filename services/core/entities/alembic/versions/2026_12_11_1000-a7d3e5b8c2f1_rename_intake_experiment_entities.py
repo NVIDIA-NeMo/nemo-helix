@@ -18,9 +18,9 @@ rerun must not treat them as Evaluations. Only ``experiment`` rows that look lik
 (an Evaluation always carries ``dataset_name`` and ``experiment_ids``, or the legacy scalar
 ``experiment_group_id``; an Experiment carries none of them), so a rerun finds nothing to do.
 
-The legacy scalar ``experiment_group_id`` on an Evaluation is folded into ``experiment_ids`` here too (the
-list wins when both are present, matching what the model validator reads), so migrated rows no longer need
-read-time coercion.
+The legacy scalar ``experiment_group_id`` on an Evaluation is folded into ``experiment_ids`` here too, so
+migrated rows no longer need read-time coercion. A row that already has a non-empty list keeps its scalar
+untouched: the model reads the list, and the migration cannot restore a value it drops.
 
 Before changing anything the migration refuses to run, with a message naming the rows, when it cannot
 tell the rows apart safely: an ``evaluation`` row that does not look like an Intake Evaluation, or a row
@@ -115,12 +115,15 @@ def _evaluation_body_up(data: Any) -> Any:
     body = _as_dict(_rename_key("parent_experiment_id", "parent_evaluation_id")(data))
     if body is None or "experiment_group_id" not in body:
         return data if body is None else body
+    if body.get("experiment_ids"):
+        # The list already says everything the scalar did, and the model reads the list. Leave the
+        # scalar where it is rather than destroy a value the migration cannot restore.
+        return body
     folded = dict(body)
     legacy_group = folded.pop("experiment_group_id")
-    if not folded.get("experiment_ids"):
-        # Always leave ``experiment_ids`` behind, even empty: it is the marker that keeps the row
-        # recognisable as an Evaluation to the downgrade and to a rerun of the preflight.
-        folded["experiment_ids"] = [legacy_group] if legacy_group else []
+    # Always leave ``experiment_ids`` behind, even empty: it is the marker that keeps the row
+    # recognisable as an Evaluation to the downgrade and to a rerun of the preflight.
+    folded["experiment_ids"] = [legacy_group] if legacy_group else []
     return folded
 
 

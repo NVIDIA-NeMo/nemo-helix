@@ -189,7 +189,7 @@ def _migrate_expecting_refusal(config: Config, rows: list[tuple[str, str, str, d
     return str(refusal.value)
 
 
-def test_a_legacy_scalar_never_overrides_an_existing_experiment_ids_list(config: Config) -> None:
+def test_a_legacy_scalar_is_neither_folded_over_nor_dropped_when_a_list_exists(config: Config) -> None:
     upgrade(config, PRE_REVISION)
     with _connect(config) as connection:
         _seed(
@@ -208,6 +208,8 @@ def test_a_legacy_scalar_never_overrides_an_existing_experiment_ids_list(config:
         assert _snapshot(connection)["experiment-both"][2] == {
             "dataset_name": "ds",
             "experiment_ids": ["experiment_group-a"],
+            # Left alone: the migration cannot restore a value it drops, and the model reads the list.
+            "experiment_group_id": "stale",
         }
 
 
