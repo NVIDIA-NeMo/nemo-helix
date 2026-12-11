@@ -12,10 +12,15 @@ import { logger } from '@nemo/common/src/utils/logger';
  * loads a page it asks for a file the server no longer has. Reloading fetches the current build.
  * A timestamp in sessionStorage (per tab, survives the reload) stops this from looping: if the
  * reloaded page fails the same way within CHUNK_RELOAD_GUARD_MS, the error is shown instead.
+ *
+ * Vite reports every failed dynamic import this way, including files that are not part of Studio's
+ * build, such as plugin bundles. Those go through importPluginBundle so they don't reload.
  */
 
 export const CHUNK_RELOAD_GUARD_KEY = 'nemo-studio:chunk-load-reload-at';
 export const CHUNK_RELOAD_GUARD_MS = 60_000;
+/** Longest a plugin import keeps the listener from reloading, even if it never settles. */
+export const PLUGIN_IMPORT_WINDOW_MS = 10_000;
 
 // Each browser words a failed dynamic import differently; Vite adds its own for CSS.
 const CHUNK_LOAD_ERROR_PATTERNS: readonly RegExp[] = [
@@ -26,6 +31,7 @@ const CHUNK_LOAD_ERROR_PATTERNS: readonly RegExp[] = [
 ];
 
 let reloadInProgress = false;
+let pluginImportsInFlight = 0;
 
 /** Whether *error* is a browser's report that a lazily loaded JS or CSS file failed to load. */
 export const isChunkLoadError = (error: unknown): boolean =>
@@ -72,11 +78,38 @@ export const reloadForChunkLoadError = (now: number = Date.now()): boolean => {
 };
 
 /**
+ * Imports a plugin bundle with *load*. A missing plugin bundle is not a sign of a stale Studio
+ * build, so the listener ignores failures while this import runs, for at most
+ * PLUGIN_IMPORT_WINDOW_MS. A reload would also cancel any navigation under way, such as the
+ * redirect to sign in.
+ */
+export const importPluginBundle = async <T>(load: () => Promise<T>): Promise<T> => {
+  let inFlight = true;
+  const end = () => {
+    if (inFlight) {
+      inFlight = false;
+      pluginImportsInFlight -= 1;
+    }
+  };
+  pluginImportsInFlight += 1;
+  const timer = setTimeout(end, PLUGIN_IMPORT_WINDOW_MS);
+  try {
+    return await load();
+  } finally {
+    clearTimeout(timer);
+    end();
+  }
+};
+
+/**
  * Reloads instead of failing when Vite cannot load a lazily imported file. Call once, before the
  * app's first dynamic import. Returns a function that removes the listener.
  */
 export const installChunkLoadRecovery = (): (() => void) => {
   const onPreloadError = (event: VitePreloadErrorEvent) => {
+    if (pluginImportsInFlight > 0) {
+      return;
+    }
     if (isChunkLoadError(event.payload) && reloadForChunkLoadError()) {
       event.preventDefault();
     }
@@ -85,7 +118,8 @@ export const installChunkLoadRecovery = (): (() => void) => {
   return () => window.removeEventListener('vite:preloadError', onPreloadError);
 };
 
-/** Forgets an in-progress reload. For tests. */
+/** Forgets an in-progress reload and any plugin imports in flight. For tests. */
 export const resetChunkLoadRecovery = (): void => {
   reloadInProgress = false;
+  pluginImportsInFlight = 0;
 };
