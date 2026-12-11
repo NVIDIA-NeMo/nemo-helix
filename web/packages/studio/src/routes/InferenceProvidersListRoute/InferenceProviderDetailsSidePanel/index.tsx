@@ -16,7 +16,10 @@ import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
 import type { ModelProvider } from '@nemo/sdk/generated/platform/schema';
 import { ModelProviderStatus } from '@nemo/sdk/generated/platform/schema/ModelProviderStatus';
 import { Banner, SidePanel, Stack, Text } from '@nvidia/foundations-react-core';
-import { modelProviderConnection } from '@studio/utils/modelProviderConnection';
+import {
+  isHTTPModelProvider,
+  modelProviderConnection,
+} from '@studio/utils/modelProviderConnection';
 import { type FC, useMemo } from 'react';
 
 function servedModelLabels(provider: ModelProvider): string[] {
@@ -95,13 +98,15 @@ export const InferenceProviderDetailsSidePanel: FC<InferenceProviderDetailsSideP
               )
             }
           />
-          <KVPair
-            label="Host URL"
-            orientation="horizontal"
-            size="medium"
-            truncate={false}
-            value={connection.host_url || '—'}
-          />
+          {isHTTPModelProvider(provider) ? (
+            <KVPair
+              label="Host URL"
+              orientation="horizontal"
+              size="medium"
+              truncate={false}
+              value={connection.host_url || '—'}
+            />
+          ) : null}
           {connection.api_key_secret_name ? (
             <KVPair
               label="API key secret"
