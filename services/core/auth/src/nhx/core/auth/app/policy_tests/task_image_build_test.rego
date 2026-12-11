@@ -15,9 +15,11 @@ build_principals := {
 	"viewer": {"workspaces": {"default": ["Viewer"]}},
 }
 
+# The entities routes send the entity type from the path as the authorization target.
 build_input(method, path, actor, subject) := {
 	"method": method,
 	"path": path,
+	"target": {"service": "entities", "entity_type": split(path, "/")[7]},
 	"principal_id": actor,
 	"on_behalf_of_principal_id": subject,
 	"verified_workload_delegation": true,
