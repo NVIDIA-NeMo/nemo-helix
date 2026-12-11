@@ -8,10 +8,16 @@ SPDX-License-Identifier: Apache-2.0
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ include "nhx-envoy.servicename" . }}
+  name: {{ include "nhx-envoy.bootstrapName" . }}
+  annotations:
+    helm.sh/resource-policy: keep
   labels:
     {{- include "nhx-envoy.labels" . | nindent 4 }}
 data:
+{{ include "nhx-envoy.bootstrapData" . }}
+{{- end }}
+
+{{- define "nhx-envoy.bootstrapData" -}}
 {{- if .Values.envoyProxy.configOverride }}
   envoy.yaml: |
 {{ tpl .Values.envoyProxy.configOverride . | nindent 4 }}

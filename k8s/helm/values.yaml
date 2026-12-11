@@ -1610,7 +1610,7 @@ envoyProxy:
   # Example: ["--concurrency", "4"]
   extraArgs: []
 
-  # -- Full Envoy config override. When set, this replaces the chart's default passthrough Envoy config.
+  # -- Full Envoy config override. Bootstrap ConfigMaps are retained across upgrades, rollbacks and uninstall; remove unused revisions manually when no pods or ReplicaSets need them.
   configOverride: ""
 
   # -- Additional volume mounts to add to the Envoy container.
