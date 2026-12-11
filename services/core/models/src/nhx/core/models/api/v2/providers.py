@@ -175,6 +175,8 @@ async def upsert_provider(
             description=(
                 "PUT replaces the provider configuration. When updating, first read the existing provider and "
                 "preserve every configuration field you intend to keep, including its API-key secret reference. "
+                "Supply one HTTP connection representation, or both with identical settings. Conflicting flat "
+                "and nested settings return 422 for both creation and updates. "
                 "The example assumes the named API-key secret already exists."
             ),
             openapi_examples={
@@ -197,8 +199,11 @@ async def upsert_provider(
 
     PUT replaces the configuration, including optional fields. For an existing
     provider, first read its current configuration and preserve all fields you
-    intend to keep, especially api_key_secret_name. The NVIDIA API example requires
-    the named API-key secret to exist before this request.
+    intend to keep, especially api_key_secret_name. Supply one HTTP connection
+    representation, or both with identical settings. Conflicting flat and nested
+    settings return 422, even when one matches storage. The same rule applies when
+    PUT creates a missing provider. The NVIDIA API example requires the named
+    API-key secret to exist before this request.
     """
     logger.debug(f"Upserting model provider: {workspace}/{name}")
     auth_context = AuthContext.from_principal(auth_client.principal)

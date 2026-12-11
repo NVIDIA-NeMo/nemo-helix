@@ -52,19 +52,24 @@ async def test_connection_refresh_never_publishes_old_credential_for_new_host(mo
     cache.rebuild_model_entity_map_if_changed([provider])
     replacement = provider.model_copy(update={"host_url": "https://new.example", "api_key_secret_name": new_secret})
 
+    observed_connections = []
+
     async def fetch_secret(**kwargs):
         visible = cache.get_from_provider("default", "new")
-        assert visible.model_provider.host_url == "http://localhost:8080"
-        assert visible.secret_value == "old-secret"
+        observed_connections.append((visible.model_provider.host_url, visible.secret_value) if visible else None)
         raise HTTPException(status_code=404, detail="missing new key")
 
     fetch = AsyncMock(side_effect=fetch_secret)
     monkeypatch.setattr(model_cache_module, "retrieve_secret_value", fetch)
     await refresh_model_cache(cache, AsyncMock(return_value=[replacement]), Mock())
+    assert observed_connections == ([("http://localhost:8080", "old-secret")] if new_secret else [])
     refreshed = cache.get_from_provider("default", "new")
+    assert refreshed is not None
     assert refreshed.model_provider.host_url == "https://new.example"
     assert refreshed.secret_value is None
-    assert cache.get_from_model_entity("default", "model").model_providers[0][1] is refreshed
+    model = cache.get_from_model_entity("default", "model")
+    assert model is not None
+    assert model.model_providers[0][1] is refreshed
     assert fetch.await_count == (1 if new_secret else 0)
 
 

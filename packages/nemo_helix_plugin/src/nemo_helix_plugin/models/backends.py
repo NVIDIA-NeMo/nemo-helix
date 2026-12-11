@@ -9,61 +9,79 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 
-def _connection_schema(schema: dict[str, Any], *, write: bool = False, create: bool = False) -> None:
-    """Keep explicit nulls in the published schema and describe write alternatives."""
+def _preserve_nullable_fields(schema: dict[str, Any]) -> None:
     properties = schema.get("properties", {})
-    for name in ("host_url", "api_key_secret_name", "auth_header_format", "backend_config"):
+    for name in (
+        "host_url",
+        "api_key_secret_name",
+        "auth_header_format",
+        "backend_config",
+    ):
         field = properties.get(name, {})
-        # The platform strips nullable anyOf branches; disjoint oneOf preserves this wire contract.
+        # The platform strips nullable anyOf branches. Keep null in a disjoint oneOf.
         if "anyOf" in field and {"type": "null"} in field["anyOf"]:
-            field["oneOf"] = field.pop("anyOf")
-    if write:
-        schema["anyOf"] = [
-            {"required": ["host_url"], "properties": {"host_url": {"type": "string", "minLength": 1}}},
-            {
-                "required": ["backend_config"],
-                "properties": {
-                    "backend_config": {
-                        "type": "object",
-                        "required": ["host_url"],
-                        "properties": {"host_url": {"type": "string", "minLength": 1}},
-                    }
-                },
-            },
-        ]
-    if write and not create:
-        schema["allOf"] = [
-            {
-                "if": {
-                    "anyOf": [
-                        {"required": [name], "properties": {name: {"type": "string"}}}
-                        for name in ("api_key_secret_name", "auth_header_format")
-                    ]
-                },
-                "then": {"required": ["host_url"], "properties": {"host_url": {"type": "string"}}},
-            }
-        ]
-    if create:
-        schema["not"] = {
+            alternatives = [item for item in field.pop("anyOf") if item != {"type": "null"}]
+            field["oneOf"] = [
+                alternatives[0] if len(alternatives) == 1 else {"anyOf": alternatives},
+                {"type": "null"},
+            ]
+
+
+def _require_connection(schema: dict[str, Any]) -> None:
+    schema["anyOf"] = [
+        {"required": ["host_url"], "properties": {"host_url": {"type": "string", "minLength": 1}}},
+        {
             "required": ["backend_config"],
-            "properties": {"backend_config": {"type": "object"}},
-            "anyOf": [
-                {"required": [name], "properties": {name: {"type": "string"}}}
-                for name in ("host_url", "api_key_secret_name", "auth_header_format")
-            ],
+            "properties": {
+                "backend_config": {
+                    "type": "object",
+                    "required": ["host_url"],
+                    "properties": {"host_url": {"type": "string", "minLength": 1}},
+                }
+            },
+        },
+    ]
+
+
+def _require_host_for_legacy_fields(schema: dict[str, Any]) -> None:
+    schema.setdefault("allOf", []).append(
+        {
+            "if": {
+                "anyOf": [
+                    {"required": [name], "properties": {name: {"type": "string"}}}
+                    for name in ("api_key_secret_name", "auth_header_format")
+                ]
+            },
+            "then": {"required": ["host_url"], "properties": {"host_url": {"type": "string"}}},
         }
+    )
+
+
+def _reject_duplicate_connection_forms(schema: dict[str, Any]) -> None:
+    schema["not"] = {
+        "required": ["backend_config"],
+        "properties": {"backend_config": {"type": "object"}},
+        "anyOf": [
+            {"required": [name], "properties": {name: {"type": "string"}}}
+            for name in ("host_url", "api_key_secret_name", "auth_header_format")
+        ],
+    }
 
 
 def connection_schema(schema: dict[str, Any]) -> None:
-    _connection_schema(schema)
+    _preserve_nullable_fields(schema)
 
 
 def create_connection_schema(schema: dict[str, Any]) -> None:
-    _connection_schema(schema, write=True, create=True)
+    _preserve_nullable_fields(schema)
+    _require_connection(schema)
+    _reject_duplicate_connection_forms(schema)
 
 
 def update_connection_schema(schema: dict[str, Any]) -> None:
-    _connection_schema(schema, write=True)
+    _preserve_nullable_fields(schema)
+    _require_connection(schema)
+    _require_host_for_legacy_fields(schema)
 
 
 class ModelProviderBackendType(StrEnum):
@@ -96,7 +114,7 @@ class ModelProviderConnection(BaseModel):
     )
     backend_config: GenericHTTPBackendConfig | None = Field(
         default=None,
-        description="Canonical backend connection settings. Reads also expose legacy HTTP mirrors; creates accept only one representation.",
+        description="Canonical backend connection settings. Reads also expose legacy HTTP mirrors; POST accepts one representation and PUT accepts equal mirrors.",
     )
     host_url: str | None = Field(default=None, description="Legacy upstream endpoint URL.", max_length=2048)
     api_key_secret_name: str | None = Field(default=None, max_length=255)
@@ -128,15 +146,13 @@ class ModelProviderConnection(BaseModel):
     def has_legacy_connection(self) -> bool:
         return any(value is not None for value in (self.host_url, self.api_key_secret_name, self.auth_header_format))
 
-    def resolve_update_connection(self, previous: GenericHTTPBackendConfig | None) -> GenericHTTPBackendConfig:
-        """Resolve whole submitted configurations against storage, without filling omitted values."""
+    def resolve_update_connection(self) -> GenericHTTPBackendConfig:
+        """Resolve one complete PUT connection without consulting storage or inheriting omitted values."""
         nested = self.backend_config
         if nested is None:
             return self.http_config
         if not self.has_legacy_connection:
             return nested
-        if previous is None:
-            raise ValueError("Creating a provider requires either nested configuration or legacy fields, not both")
         if self.host_url is None:
             raise ValueError("A populated legacy connection must include host_url")
         legacy = GenericHTTPBackendConfig(
@@ -146,8 +162,4 @@ class ModelProviderConnection(BaseModel):
         )
         if legacy == nested:
             return nested
-        if legacy == previous:
-            return nested
-        if nested == previous:
-            return legacy
         raise ValueError("Conflicting connection configurations: submit either backend_config or legacy fields")

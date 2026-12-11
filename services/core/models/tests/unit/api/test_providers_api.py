@@ -419,7 +419,11 @@ def test_update_resolved_secret_authorized_before_entity_write(test_app, monkeyp
     monkeypatch.setattr("nhx.core.models.api.v2.providers.check_secret_access", check)
     response = TestClient(test_app).put(
         "/apis/models/v2/workspaces/default/providers/provider",
-        json={"host_url": "https://new.example", "api_key_secret_name": "new-key", "backend_config": fields},
+        json={
+            "host_url": "https://new.example",
+            "api_key_secret_name": "new-key",
+            "backend_config": {"host_url": "https://new.example", "api_key_secret_name": "new-key"},
+        },
     )
     assert response.status_code == 403
     assert check.await_args.args[1:] == ("new-key", "default")

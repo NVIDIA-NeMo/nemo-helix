@@ -27,12 +27,14 @@ def test_published_connection_schema_accepts_null_mirrors_and_requires_endpoint(
     assert validator.is_valid({"name": "provider", **connection}) is valid
 
 
-def test_create_schema_rejects_equal_populated_mirrors():
-    schema = CreateModelProviderRequest.model_json_schema()
-    assert not Draft202012Validator(schema).is_valid(
+@pytest.mark.parametrize("request_type", [CreateModelProviderRequest, UpsertModelProviderRequest])
+def test_published_schema_allows_equal_mirrors_only_for_put(request_type):
+    schema = request_type.model_json_schema()
+    _walk_spec(schema, _anyof_null_visitor)
+    assert Draft202012Validator(schema).is_valid(
         {
             "name": "provider",
             "host_url": "https://example.com",
             "backend_config": {"host_url": "https://example.com"},
         }
-    )
+    ) is (request_type is UpsertModelProviderRequest)

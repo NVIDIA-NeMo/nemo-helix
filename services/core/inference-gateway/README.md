@@ -25,9 +25,13 @@ Generic HTTP providers accept nested connection settings:
 
 The secret reference and header format are optional. Create the referenced secret before registering the provider. Request defaults, required body/header overrides, model selection, and caller delegation remain top-level provider fields.
 
-Existing clients can continue using top-level `host_url`, `api_key_secret_name`, and `auth_header_format`. Omitted `backend_type` means `generic_http`. Creates accept either legacy or nested configuration, not both populated. Every create/update stores nested configuration; reads expose both forms for compatibility, including for old records that have not yet been updated.
+Existing clients can continue using top-level `host_url`, `api_key_secret_name`, and `auth_header_format`. Omitted `backend_type` means `generic_http`. POST creation accepts either legacy or nested configuration, not both populated. Every create/update stores nested configuration; reads expose both forms for compatibility, including for old records that have not yet been updated.
 
-PUT remains a replacement: supply a valid endpoint in at least one form, and preserve other settings you intend to keep. An omitted or null optional secret/header setting is not inherited from storage. When both complete connection configurations are supplied, identical copies are accepted. If they differ and exactly one matches the stored configuration, the changed copy is used. If neither matches, the update is rejected as ambiguous; submit one form instead. Updates of old records migrate storage automatically; reads do not modify storage.
+To update a provider, send a `PUT` request to `/apis/models/v2/workspaces/{workspace}/providers/{name}` with the complete configuration you want to save. Include the endpoint and any optional settings you want to retain. Omitting the API-key secret reference removes it; omitting the authentication-header format restores the default. If the named provider does not exist, PUT creates it.
+
+Supply connection settings either inside `backend_config` or through the legacy top-level fields. Prefer sending only one representation.
+
+Provider reads return both representations for compatibility. PUT accepts both only when the complete connection settings agree: endpoint, secret reference, and authentication-header format. Conflicting copies are rejected with 422, regardless of what is currently stored. This rule applies to both creation and updates, so retrying the same request cannot select a different connection. POST creation still requires only one representation. Updates of old records migrate storage automatically; reads do not modify storage.
 
 The CLI accepts `--backend-type generic_http --backend-config '{"host_url":"https://api.example.com/v1"}'` on provider create/update, as well as nested configuration through `--input-data` or `--input-file`.
 

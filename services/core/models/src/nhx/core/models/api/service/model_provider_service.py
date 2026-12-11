@@ -242,7 +242,7 @@ class ModelProviderService:
             pass
 
         try:
-            connection = request.resolve_update_connection(existing_entity.http_config if existing_entity else None)
+            connection = request.resolve_update_connection()
             _validate_host_url(connection.host_url)
             _validate_auth_header_format(connection.auth_header_format)
         except ValueError as exc:
