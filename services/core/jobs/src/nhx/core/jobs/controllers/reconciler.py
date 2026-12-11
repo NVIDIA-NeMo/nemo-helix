@@ -16,6 +16,7 @@ from nemo_helix_plugin.client.errors import NemoClientError, NemoHTTPError, NotF
 from nemo_helix_plugin.entities.client import EntitiesClient
 from nemo_helix_plugin.files.client import FilesClient
 from nemo_helix_plugin.jobs.client import JobsClient
+from nemo_helix_plugin.jobs.group_types import JobGroupMemberChange, JobGroupMembersUpdateRequest
 from nemo_helix_plugin.jobs.types import (
     HelixJobStatusUpdateRequest,
     HelixJobStepWithContext,
@@ -478,7 +479,23 @@ class JobReconciler(HeartbeatMixin, Controller):
         ) and group.controller_state.can_resume_job_setup(job.id, job_name=job.name, group_id=group.id):
             return True
         if group.controller_state.record_abandoned_creation(job.id, job_name=job.name, group_id=group.id):
-            self._system_entities.update(group)
+            result = self._jobs.update_job_group_members(
+                group=group.id,
+                workspace=group.workspace,
+                body=JobGroupMembersUpdateRequest(
+                    [
+                        JobGroupMemberChange(
+                            retry_revision=group.controller_state.retry_revision,
+                            job_id=job.id,
+                            job_name=job.name,
+                            abandoned_creation=True,
+                        )
+                    ]
+                ),
+            ).data()
+            # A refused observation is not permission to delete newly advanced work.
+            if not result.results or not result.results[0].accepted:
+                return True
         return False
 
     def _settle_pending_storage(self, job: HelixJob) -> HelixJob | None:
