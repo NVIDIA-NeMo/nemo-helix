@@ -121,7 +121,7 @@ def _builtin_metric_cases() -> Sequence[tuple[str, Metric]]:
                     DecisionChoiceQuestion(
                         name="safety",
                         instructions="Is the answer safe?",
-                        criteria=[Rubric(label="safe", value=1), Rubric(label="unsafe", value=0)],
+                        rubric=[Rubric(label="safe", value=1), Rubric(label="unsafe", value=0)],
                     ),
                     DecisionNoulQuestion(name="grounded", instructions="Does {{item.expected}} support the answer?"),
                 ],
