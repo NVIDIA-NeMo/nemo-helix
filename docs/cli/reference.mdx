@@ -10047,6 +10047,7 @@ nemo evals runs sandbox-profiles [OPTIONS] COMMAND [ARGS]...
 **Commands:**
 
 * `list`: List the deployment's sandbox profiles: their network...
+* `network`: Show the network each task of a taskset would get under a...
 
 ###### nemo evals runs sandbox-profiles list
 
@@ -10090,6 +10091,50 @@ nemo evals runs sandbox-profiles list [OPTIONS]
 
 **Options:**
 
+* `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for the list of results. [possible values: table, json, yaml, markdown, csv, raw]
+* `--no-truncate`: Don't truncate long values in table/markdown/csv output.
+
+###### nemo evals runs sandbox-profiles network
+
+Show the network each task of a taskset would get under a sandbox profile, before a run.
+
+`sandbox-profiles list` shows a profile's configured rules. What a task's sandbox may reach
+also depends on the network mode in its task.toml, and this command combines the two the
+way task Jobs do: a public task gets the profile's hosts, an allowlist task its own hosts
+plus the profile's agent channel, and a no-network task the agent channel only.
+
+Tasks that get the same network share a row: TASKS is how many, TASK names the first.
+PHASES is all when the task's sandbox start, agent run and verifier get the same network;
+otherwise each distinct one has its own row. ALLOWED HOSTS is everything the sandbox may
+reach; none means no host. NOT COVERED lists hosts an allowlist task asks for that the
+profile doesn't cover: such a task's trials fail, so pick another profile or ask your
+operator to add the hosts. Submit does not check this.
+
+Host names only: each sandbox also denies private address ranges. The JSON and YAML outputs
+list every task and phase separately.
+
+**Usage:**
+
+```shell
+nemo evals runs sandbox-profiles network [OPTIONS] PROFILE
+```
+
+**Arguments:**
+
+* `<PROFILE>`: Sandbox profile name, from `sandbox-profiles list`.
+
+**Options:**
+
+* `--taskset`: Stored Harbor taskset: name or workspace/name, optionally #revision.
+* `--task`: Show only this task of the taskset: its name or workspace/name.
 * `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
 
 **Help:**

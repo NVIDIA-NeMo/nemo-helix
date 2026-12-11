@@ -93,6 +93,7 @@ With platform auth on, a model-calling agent also needs [Scoped Access Keys](/do
   - An empty list means taskset runs aren't enabled on the deployment. See the Note above.
 - **Network access:** `harbor-standard` lets the sandbox reach only the platform API.
   - The list shows each profile's rules. A task's own network policy can narrow them further, never widen them: a `no-network` task is allowed the profile's agent channel hosts and nothing else. See [how they combine](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles#network).
+  - To see what each task of a stored taskset would reach under a profile, see [Preview a taskset's network](#preview-a-tasksets-network).
   - If no listed profile matches your taskset's egress needs, ask a cluster admin to add one.
   - Symptoms of a blocked host:
     - During agent setup: the trial ends with an install error, before the agent runs.
@@ -103,6 +104,39 @@ With platform auth on, a model-calling agent also needs [Scoped Access Keys](/do
 Harbor task packages contain build, solution and verifier code that runs in your cluster. Submit only packages you trust.
 
 </Warning>
+
+### Preview a taskset's network
+
+The profile list shows each profile's rules. What one task's sandbox may reach also depends on the network mode in its `task.toml`. To see the result for every task of a stored taskset before you submit:
+
+```bash
+nemo evals runs sandbox-profiles network harbor-web --taskset default/sort-suite --no-truncate
+```
+
+```console
+Profile harbor-web, taskset default/sort-suite#3f9c…, egress check strict.
+Also open only while the agent installs itself (not on an agent layer): registry.npmjs.org, pypi.org
+1 task(s) ask for hosts this profile doesn't cover (NOT COVERED) and would fail: default/fetch-pypi
+
+TASKS  TASK                          PHASES  MODE        ALLOWED HOSTS                                                  NOT COVERED
+12     default/sort-1 (+11 more)     all     public      nemo-helix-api.nemo-helix.svc.cluster.local, *.wikipedia.org   -
+3      default/offline-1 (+2 more)   all     no-network  nemo-helix-api.nemo-helix.svc.cluster.local                    -
+1      default/fetch-pypi            all     allowlist   pypi.org, nemo-helix-api.nemo-helix.svc.cluster.local          pypi.org
+```
+
+- **Rows:** tasks that get the same network share a row. TASKS is how many, and TASK names the first. Add `--task <name>` to show one task.
+- **ALLOWED HOSTS:** everything the task's sandbox may reach. Everything else is denied. `none` means no host.
+  - `public` task: the profile's hosts.
+  - `allowlist` task: its own hosts plus the profile's agent channel.
+  - `no-network` task: the agent channel only.
+- **PHASES:** `all` when the sandbox's start, the agent's run and the verifier get the same network. A task that sets a different mode for one phase has a row for each.
+  - A task whose verifier runs in its own sandbox also has a `verifier_environment` phase: the network that sandbox starts with. Hosts it asks for count toward NOT COVERED even when the verifier's own run has no network.
+- **NOT COVERED:** hosts an `allowlist` task asks for that the profile doesn't cover. Such a task's trials fail. Use a profile that covers the hosts, or ask your operator to add them. Submit doesn't check this.
+- The lines above the table name the taskset revision, the hosts opened only while an agent installs itself, and the tasks that would fail.
+  - If the egress check is `off`, they also say the rules are unenforced.
+- The preview uses the deployment's current configuration. It lists host names only: each sandbox also denies private address ranges.
+- `--output-format json` lists every task and phase separately. In Python, use `Evaluator.taskset_runs.sandbox_profiles.network("harbor-web", taskset="default/sort-suite")`.
+- You need read access to the taskset and every task in it. Without it the preview is refused before any task is read.
 
 ### Use a restricted sandbox profile
 

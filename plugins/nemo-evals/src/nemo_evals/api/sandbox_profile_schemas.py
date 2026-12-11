@@ -152,3 +152,76 @@ def list_public_profiles(
             for name, profile in sorted(harbor.sandbox_profiles.items())
         ]
     )
+
+
+class TaskPhaseNetwork(BaseModel):
+    """What one phase of a task's trial may reach under the profile."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    step: Annotated[str | None, NullInSpec()] = Field(description="The task step, for a multi-step task; else null.")
+    phase: Literal["environment", "agent", "verifier_environment", "verifier"] = Field(
+        description=(
+            "environment: the policy the agent's sandbox is created with, which also holds during agent setup. "
+            "agent: while the agent runs. verifier_environment: the policy a separate verifier sandbox is created "
+            "with; absent when the verifier shares the agent's sandbox. verifier: while the verifier runs, in the "
+            "agent's sandbox or its own."
+        )
+    )
+    network_mode: Literal["public", "allowlist", "no-network"] = Field(
+        description="The network mode task.toml gives this phase."
+    )
+    allowed_hosts: list[str] = Field(
+        description=(
+            "The hosts the sandbox is allowed to reach in this phase, with everything else denied: the profile's "
+            "egress_allow for a public task, the task's own hosts plus the profile's agent_channel for an "
+            "allowlist task, and the agent_channel alone for a no-network task. Empty means no host."
+        )
+    )
+    uncovered_hosts: list[str] = Field(
+        description=(
+            "Hosts an allowlist task asks for that no egress_allow entry of the profile covers. Any entry here "
+            "fails the trial: a task may narrow the profile's hosts, never extend them."
+        )
+    )
+
+
+class TaskSandboxNetwork(BaseModel):
+    """The network one task of the taskset gets under the profile."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    task: str = Field(description="The stored task, as workspace/name.")
+    task_index: int = Field(description="The task's position in the taskset, as a run numbers its tasks.")
+    refused: bool = Field(description="True when some phase has uncovered_hosts, so the task's trials would fail.")
+    phases: list[TaskPhaseNetwork] = Field(description="Each phase of the trial, per step, in the order it runs.")
+
+
+class SandboxNetworkPreview(BaseModel):
+    """The network each task of a taskset would get under one sandbox profile, as the deployment is configured now.
+
+    Host names only: the policy a sandbox is sent also denies private address ranges, which depends on DNS
+    answers inside the task Job and isn't reproduced here.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    profile: str = Field(description="The sandbox profile the preview is for.")
+    taskset: str = Field(description="The taskset revision previewed, pinned as workspace/name#digest.")
+    egress_verification: Literal["strict", "default_action", "off"] = Field(
+        description="How the profile's rules are checked on each sandbox; see the profile listing."
+    )
+    enforced: bool = Field(
+        description=(
+            "False when egress_verification is off: the rules are sent to each sandbox but never read back, so "
+            "nothing confirms the hosts listed here are the only ones reachable."
+        )
+    )
+    agent_setup_hosts: list[str] = Field(
+        description=(
+            "Hosts opened on top of a phase's allowed_hosts only while the agent installs itself, then removed. "
+            "Empty when the profile configures none or egress_verification is off. They also aren't opened in a "
+            "trial that runs on its agent layer, where the agent is already installed."
+        )
+    )
+    tasks: list[TaskSandboxNetwork] = Field(description="Every task of the taskset, in taskset order.")

@@ -27,6 +27,7 @@ from typing import Any, Literal, override
 from harbor.environments.base import ExecResult
 from harbor.models.task.config import NetworkMode
 from harbor.models.trial.config import ResourceMode
+from nemo_evals.harbor.remote.network import sandbox_egress_targets
 from nemo_evals.harbor.remote.resources import effective_resources
 from nemo_evals.harbor.setup_cleanup import KILL_CONNECTION_HOLDERS_SCRIPT, LIST_PROCESSES_SCRIPT, SHELL, SYSTEM_PATH
 from nemo_evals.harbor.setup_egress_readiness import (
@@ -171,11 +172,10 @@ class AgentChannelOpenSandboxEnvironment(NemoOpenSandboxEnvironment):
     @override
     def egress_policy(self) -> EgressPolicy:
         """No-network and allowlist tasks also get the agent channel (empty channel: unchanged); public is unchanged."""
-        mode = self._network_policy.network_mode
-        if mode == NetworkMode.PUBLIC or not self._agent_channel_hosts:
+        if self._network_policy.network_mode == NetworkMode.PUBLIC or not self._agent_channel_hosts:
             return super().egress_policy()
-        task_hosts = tuple(self._network_policy.allowed_hosts) if mode == NetworkMode.ALLOWLIST else ()
-        return build_egress_policy(self._egress_allowlist((*task_hosts, *self._agent_channel_hosts)))
+        targets = sandbox_egress_targets(self._network_policy, self._trusted_allowed_hosts, self._agent_channel_hosts)
+        return build_egress_policy(self._egress_allowlist(targets))
 
     @override
     def _operator_hosts(self) -> tuple[str, ...]:

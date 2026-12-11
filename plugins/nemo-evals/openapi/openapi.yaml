@@ -1303,6 +1303,98 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /apis/evals/v2/workspaces/{workspace}/agent-evaluate/sandbox-profiles/{profile}/network:
+    get:
+      tags:
+      - Evals Plugin Sandbox Profile Routes
+      summary: Preview Sandbox Network
+      description: 'Preview the network each task of a taskset would get under a sandbox
+        profile, before submitting a run.
+
+
+        A profile''s listing shows its configured rules. What one task''s sandbox
+        may reach also depends on the
+
+        network mode in its `task.toml`: a `public` task gets the profile''s `egress_allow`,
+        an `allowlist` task
+
+        its own hosts plus the profile''s `agent_channel`, and a `no-network` task
+        the `agent_channel` only.
+
+        This combines them with the code task Jobs build each sandbox''s policy with,
+        for the deployment''s
+
+        current configuration, and writes nothing.
+
+
+        Each task lists the phases of its trial: the policy its sandbox starts with,
+        the agent''s run and the
+
+        verifier''s, per step for a multi-step task. A phase with `uncovered_hosts`
+        asks for hosts the profile
+
+        doesn''t cover, which fails the task''s trials; the task is then marked `refused`.
+        A submit does not
+
+        check this: it is reported here so it can be fixed first.
+
+
+        Only host names are reported. The policy a sandbox is sent also denies private
+        address ranges. When
+
+        `enforced` is false the profile''s rules are never read back from the sandbox,
+        so treat the hosts as
+
+        unenforced.
+
+
+        The caller must be able to read the taskset and each of its tasks.'
+      operationId: preview_sandbox_profile_network_apis_evals_v2_workspaces__workspace__agent_evaluate_sandbox_profiles__profile__network_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: profile
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Profile
+      - name: taskset
+        in: query
+        required: true
+        schema:
+          type: string
+          description: 'The stored Harbor taskset to preview: `name` or `workspace/name`,
+            optionally with `#revision` (a tag or content digest). Without a revision,
+            the latest.'
+          examples:
+          - default/sort-suite
+          title: Taskset
+        description: 'The stored Harbor taskset to preview: `name` or `workspace/name`,
+          optionally with `#revision` (a tag or content digest). Without a revision,
+          the latest.'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SandboxNetworkPreview'
+        '400':
+          description: 'The workspace is `-`: name the workspace to preview in.'
+        '403':
+          description: Caller lacks permission to preview, or to read the taskset
+            or one of its tasks.
+        '404':
+          description: The deployment has no sandbox profile of that name.
+        '422':
+          description: Kubernetes taskset runs aren't configured, the taskset or one
+            of its tasks is missing or isn't a Harbor task, or a task's task.toml
+            config is invalid.
   /apis/evals/v2/workspaces/{workspace}/eval-results:
     get:
       tags:
@@ -9550,6 +9642,64 @@ components:
       type: object
       title: RunConfigOnlineModel
       description: Job parameters for model online evaluation.
+    SandboxNetworkPreview:
+      properties:
+        profile:
+          type: string
+          title: Profile
+          description: The sandbox profile the preview is for.
+        taskset:
+          type: string
+          title: Taskset
+          description: The taskset revision previewed, pinned as workspace/name#digest.
+        egress_verification:
+          type: string
+          enum:
+          - strict
+          - default_action
+          - 'off'
+          title: Egress Verification
+          description: How the profile's rules are checked on each sandbox; see the
+            profile listing.
+        enforced:
+          type: boolean
+          title: Enforced
+          description: 'False when egress_verification is off: the rules are sent
+            to each sandbox but never read back, so nothing confirms the hosts listed
+            here are the only ones reachable.'
+        agent_setup_hosts:
+          items:
+            type: string
+          type: array
+          title: Agent Setup Hosts
+          description: Hosts opened on top of a phase's allowed_hosts only while the
+            agent installs itself, then removed. Empty when the profile configures
+            none or egress_verification is off. They also aren't opened in a trial
+            that runs on its agent layer, where the agent is already installed.
+        tasks:
+          items:
+            $ref: '#/components/schemas/TaskSandboxNetwork'
+          type: array
+          title: Tasks
+          description: Every task of the taskset, in taskset order.
+      additionalProperties: false
+      type: object
+      required:
+      - profile
+      - taskset
+      - egress_verification
+      - enforced
+      - agent_setup_hosts
+      - tasks
+      title: SandboxNetworkPreview
+      description: 'The network each task of a taskset would get under one sandbox
+        profile, as the deployment is configured now.
+
+
+        Host names only: the policy a sandbox is sent also denies private address
+        ranges, which depends on DNS
+
+        answers inside the task Job and isn''t reproduced here.'
     SandboxSelection:
       properties:
         cpus:
@@ -9844,6 +9994,63 @@ components:
 
         Additional task- or runtime-specific inputs, such as `gym_row` for Gym tasks,
         are also accepted fields.'
+    TaskPhaseNetwork:
+      properties:
+        step:
+          oneOf:
+          - type: string
+          - type: 'null'
+          title: Step
+          description: The task step, for a multi-step task; else null.
+        phase:
+          type: string
+          enum:
+          - environment
+          - agent
+          - verifier_environment
+          - verifier
+          title: Phase
+          description: 'environment: the policy the agent''s sandbox is created with,
+            which also holds during agent setup. agent: while the agent runs. verifier_environment:
+            the policy a separate verifier sandbox is created with; absent when the
+            verifier shares the agent''s sandbox. verifier: while the verifier runs,
+            in the agent''s sandbox or its own.'
+        network_mode:
+          type: string
+          enum:
+          - public
+          - allowlist
+          - no-network
+          title: Network Mode
+          description: The network mode task.toml gives this phase.
+        allowed_hosts:
+          items:
+            type: string
+          type: array
+          title: Allowed Hosts
+          description: 'The hosts the sandbox is allowed to reach in this phase, with
+            everything else denied: the profile''s egress_allow for a public task,
+            the task''s own hosts plus the profile''s agent_channel for an allowlist
+            task, and the agent_channel alone for a no-network task. Empty means no
+            host.'
+        uncovered_hosts:
+          items:
+            type: string
+          type: array
+          title: Uncovered Hosts
+          description: 'Hosts an allowlist task asks for that no egress_allow entry
+            of the profile covers. Any entry here fails the trial: a task may narrow
+            the profile''s hosts, never extend them.'
+      additionalProperties: false
+      type: object
+      required:
+      - step
+      - phase
+      - network_mode
+      - allowed_hosts
+      - uncovered_hosts
+      title: TaskPhaseNetwork
+      description: What one phase of a task's trial may reach under the profile.
     TaskProvenance:
       properties:
         entity_name:
@@ -9877,6 +10084,36 @@ components:
         \ It may name a tag or a content\ndigest. Anything **persisted** as a published\
         \ snapshot must carry a resolved digest: tags move,\nand a stored tag fragment\
         \ would silently re-point published membership."
+    TaskSandboxNetwork:
+      properties:
+        task:
+          type: string
+          title: Task
+          description: The stored task, as workspace/name.
+        task_index:
+          type: integer
+          title: Task Index
+          description: The task's position in the taskset, as a run numbers its tasks.
+        refused:
+          type: boolean
+          title: Refused
+          description: True when some phase has uncovered_hosts, so the task's trials
+            would fail.
+        phases:
+          items:
+            $ref: '#/components/schemas/TaskPhaseNetwork'
+          type: array
+          title: Phases
+          description: Each phase of the trial, per step, in the order it runs.
+      additionalProperties: false
+      type: object
+      required:
+      - task
+      - task_index
+      - refused
+      - phases
+      title: TaskSandboxNetwork
+      description: The network one task of the taskset gets under the profile.
     TaskSort:
       type: string
       enum:

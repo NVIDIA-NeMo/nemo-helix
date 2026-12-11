@@ -176,6 +176,7 @@ Anyone who can read a workspace can list the deployment's profiles with `nemo ev
 - The list is the same in every workspace: profiles belong to the deployment. Only `can_use` depends on the workspace, because a restricted profile is granted per workspace.
 - The cross-workspace path, `-` as the workspace, returns 400: a caller's permission is checked in the workspace the path names.
 - With taskset runs off (`platformConfig.evals.runs.harbor: null`), the list is empty.
+- Users can also preview what each task of a stored taskset would reach under a profile, with `nemo evals runs sandbox-profiles network <profile> --taskset <taskset>`. It applies the [combination rules above](#network) and reports `allowlist` hosts the profile doesn't cover. See [Preview a taskset's network](/documentation/evaluate-models/agent-eval/harbor-kubernetes#preview-a-tasksets-network).
 - The same list is at `GET /apis/evals/v2/workspaces/{workspace}/agent-evaluate/sandbox-profiles` and, in Python, `Evaluator.taskset_runs.sandbox_profiles.list()`.
 
 ## Restricted sandbox profiles
