@@ -20,7 +20,6 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from nemo_agent_hardener_plugin.config import AgentHardenerConfig
-from nemo_agent_hardener_plugin.entities import AGENT_HARDENER_MANIFEST_TYPE
 from nemo_agent_hardener_plugin.jobs import _common
 from nemo_agent_hardener_plugin.jobs.errors import (
     AGENT_HARDENER_ERROR_FILE_ENVVAR,
@@ -31,11 +30,9 @@ from nemo_agent_hardener_plugin.jobs.errors import (
     read_run_error,
 )
 from nemo_agent_hardener_plugin.jobs.execution import _build_native_subprocess_env
-from nemo_agent_hardener_plugin.jobs.manifest import _materialize_manifest
+from nemo_agent_hardener_plugin.jobs.manifest import _materialize_manifest, _read_saved_manifest
 from nemo_agent_hardener_plugin.jobs.victim_build import build_in_cluster
 from nemo_helix_plugin.agent_hardener.types import VictimContextSpec
-from nemo_helix_plugin.client.adapter import client_from_platform
-from nemo_helix_plugin.entities.client import EntitiesClient
 from nemo_helix_plugin.job import NemoJob
 from nemo_helix_plugin.job_context import JobContext
 from nemo_helix_plugin.jobs.api_factory import HelixJobSpec, HelixJobStep
@@ -122,12 +119,7 @@ class AgentHardenerVictimContextJob(NemoJob):
 
 def _project_fileset(sdk: Any, manifest_id: str, workspace: str) -> str:
     """The project upload the manifest points at now ('' for an agent-source manifest)."""
-    record = (
-        client_from_platform(sdk, EntitiesClient)
-        .get_entity_by_name(name=manifest_id, entity_type=AGENT_HARDENER_MANIFEST_TYPE, workspace=workspace)
-        .data()
-    )
-    return str((getattr(record, "data", None) or {}).get("project_fileset") or "")
+    return _read_saved_manifest(sdk, manifest_id, workspace).project_fileset
 
 
 def _stage(plugin_config: AgentHardenerConfig, manifest: str, ctx: JobContext) -> Path:

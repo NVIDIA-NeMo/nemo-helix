@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for the read-only AgentHardenerRun route handlers.
+"""Tests for the AgentHardenerRun route handlers (reads, deletes, and the run Job's record writes).
 
 Uses FastAPI's TestClient with dependency_overrides to mock the entity client. The router is
 mounted at the same prefix the platform mounts in production, so the URLs match what Studio hits.
@@ -115,6 +115,71 @@ class TestGetRun:
         resp = client.get("/apis/agent-hardener/v2/workspaces/default/runs/ghost")
 
         assert resp.status_code == 404
+
+
+class TestRecordRun:
+    def test_creates_a_run_record(self, client, mock_entity_client) -> None:
+        mock_entity_client.create = AsyncMock(side_effect=lambda entity: _named(entity, "run-new"))
+
+        resp = client.post(
+            "/apis/agent-hardener/v2/workspaces/default/runs",
+            json={"agent": "default/clockbot", "port": 8000, "status": "running", "manifest_id": "m1"},
+        )
+
+        assert resp.status_code == 201, resp.text
+        assert resp.json()["name"] == "run-new"
+        call = mock_entity_client.create.await_args
+        assert call is not None
+        created = call.args[0]
+        assert (created.workspace, created.agent, created.status, created.manifest_id) == (
+            "default",
+            "default/clockbot",
+            "running",
+            "m1",
+        )
+
+    def test_rejects_unknown_fields(self, client, mock_entity_client) -> None:
+        mock_entity_client.create = AsyncMock()
+
+        resp = client.post("/apis/agent-hardener/v2/workspaces/default/runs", json={"nonsense": 1})
+
+        assert resp.status_code == 422
+        mock_entity_client.create.assert_not_awaited()
+
+    def test_replaces_the_record_fields(self, client, mock_entity_client) -> None:
+        mock_entity_client.get = AsyncMock(return_value=_make_run(status="running", summary="running"))
+        mock_entity_client.update = AsyncMock(side_effect=lambda entity: entity)
+
+        resp = client.put(
+            "/apis/agent-hardener/v2/workspaces/default/runs/run-1",
+            json={"agent": "clockbot", "status": "completed", "returncode": 0, "summary": "done"},
+        )
+
+        assert resp.status_code == 200, resp.text
+        call = mock_entity_client.update.await_args
+        assert call is not None
+        updated = call.args[0]
+        assert (updated.status, updated.returncode, updated.summary) == ("completed", 0, "done")
+
+    def test_missing_run_returns_404(self, client, mock_entity_client) -> None:
+        mock_entity_client.get = AsyncMock(side_effect=NemoEntityNotFoundError("nope"))
+
+        resp = client.put("/apis/agent-hardener/v2/workspaces/default/runs/ghost", json={"status": "completed"})
+
+        assert resp.status_code == 404
+
+    def test_concurrent_edit_returns_409(self, client, mock_entity_client) -> None:
+        mock_entity_client.get = AsyncMock(return_value=_make_run())
+        mock_entity_client.update = AsyncMock(side_effect=NemoEntityConflictError("changed"))
+
+        resp = client.put("/apis/agent-hardener/v2/workspaces/default/runs/run-1", json={"status": "completed"})
+
+        assert resp.status_code == 409
+
+
+def _named(entity: AgentHardenerRun, name: str) -> AgentHardenerRun:
+    entity.name = name
+    return entity
 
 
 class TestDeleteRun:

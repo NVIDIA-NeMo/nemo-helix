@@ -720,6 +720,11 @@ async def update_manifest(
     `POST /manifests/{name}/refresh` to re-resolve the one it already targets.
     """
     existing = (await _get_manifest_or_404(entity_client, workspace, name)).model_copy(deep=True)
+    if body.expected_project_fileset is not None and existing.project_fileset != body.expected_project_fileset:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Manifest '{name}' no longer points at project fileset '{body.expected_project_fileset}'.",
+        )
     await _require_secrets_exist(workspace, model_key_refs(body.models))
     existing = await run_in_threadpool(
         migrate_schema_manifest,
@@ -728,6 +733,8 @@ async def update_manifest(
     )
     if body.benign_suite is not None:
         existing.benign_suite = body.benign_suite
+    if body.benign_interview is not None:
+        existing.benign_interview = body.benign_interview
     if body.defenders is not None:
         existing.defenders = body.defenders
     if body.attack_intensity is not None:
