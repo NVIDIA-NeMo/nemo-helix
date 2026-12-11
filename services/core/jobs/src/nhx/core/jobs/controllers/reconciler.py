@@ -64,9 +64,9 @@ meter = metrics.get_meter(__name__)
 logger = logging.getLogger(__name__)
 
 # A stopped-work sweep must yield to the next active/cancelling reconciliation tick.
-RETENTION_PAGE_SIZE = 16
-RETENTION_STEPS_PER_TICK = 4
-RETENTION_BUDGET_SECONDS = 1.0
+RETENTION_PAGE_SIZE = 100
+# At most half of a default tick, so a backlog of stopped steps cannot starve reconciliation.
+RETENTION_BUDGET_SECONDS = 2.0
 
 
 class JobReconciler(HeartbeatMixin, Controller):
@@ -577,55 +577,63 @@ class JobReconciler(HeartbeatMixin, Controller):
             self._retention_scan_in_progress = True
             self._retention_page = 1
             self._retention_end_page = None
-        if not self._retention_pending:
-            query = cast(
-                ListStepsQueryParams,
-                {
-                    "filter[status]": "paused,error,cancelled",
-                    # Sweeping changes updated_at. Never use it as the traversal order.
-                    "sort": "created_at",
-                    "page": self._retention_page,
-                    "page_size": RETENTION_PAGE_SIZE,
-                },
-            )
-            try:
-                page = self._jobs.list_steps(name="-", workspace="-", query_params=query).page()
-            except NemoClientError:
-                logger.exception("Could not fetch paused and failed steps for storage retention")
+        while not (self._stop_signal and self._stop_signal.is_set()):
+            if not self._retention_pending and not self._fetch_retention_page():
                 return  # Resume this page next tick, not after the retention interval.
-            self._retention_pending.extend(page.items)
-            if self._retention_end_page is None:
-                # Freeze this scan's horizon: new arrivals must not indefinitely
-                # postpone revisiting failed, unexpired or offset-skipped rows.
-                self._retention_end_page = max(1, page.metadata["total_pages"])
-            elif not page.items:
-                self._retention_end_page = self._retention_page
-            self.emit_heartbeat()
-
-        for _ in range(RETENTION_STEPS_PER_TICK):
-            if not self._retention_pending or (self._stop_signal and self._stop_signal.is_set()):
-                break
-            step = self._retention_pending.popleft()
-            try:
-                if not (step.status_details or {}).get(STORAGE_SWEPT_AT):
+            while self._retention_pending:
+                if self._stop_signal and self._stop_signal.is_set():
+                    return
+                step = self._retention_pending.popleft()
+                if (step.status_details or {}).get(STORAGE_SWEPT_AT):
+                    continue  # Costs no request, so it does not count against the budget.
+                try:
                     self._retain_step_storage(step)
-            except Exception:
-                # Do not let a failing row starve subsequent rows. Next scan retries it.
-                logger.exception(
-                    "Could not enforce storage retention",
-                    extra={"job": step.job, "step": step.name, "workspace": step.workspace},
-                )
-            finally:
-                self.emit_heartbeat()
-            # This is cooperative: a single HTTP operation keeps its existing timeout.
-            if time.monotonic() - started >= RETENTION_BUDGET_SECONDS:
-                break
-        if not self._retention_pending:
-            if self._retention_page == self._retention_end_page:
-                self._retention_scan_in_progress = False
-                self._last_retention_at = time.monotonic()
-            else:
+                except Exception:
+                    # Do not let a failing row starve subsequent rows. Next scan retries it.
+                    logger.exception(
+                        "Could not enforce storage retention",
+                        extra={"job": step.job, "step": step.name, "workspace": step.workspace},
+                    )
+                finally:
+                    self.emit_heartbeat()
+                # This is cooperative: a single HTTP operation keeps its existing timeout.
+                if time.monotonic() - started >= RETENTION_BUDGET_SECONDS:
+                    break
+            if not self._retention_pending:
+                if self._retention_page == self._retention_end_page:
+                    self._retention_scan_in_progress = False
+                    self._last_retention_at = time.monotonic()
+                    return
                 self._retention_page += 1
+            if time.monotonic() - started >= RETENTION_BUDGET_SECONDS:
+                return
+
+    def _fetch_retention_page(self) -> bool:
+        """Queue the current page of stopped steps. Return False if the listing failed."""
+        query = cast(
+            ListStepsQueryParams,
+            {
+                "filter[status]": "paused,error,cancelled",
+                # Sweeping changes updated_at. Never use it as the traversal order.
+                "sort": "created_at",
+                "page": self._retention_page,
+                "page_size": RETENTION_PAGE_SIZE,
+            },
+        )
+        try:
+            page = self._jobs.list_steps(name="-", workspace="-", query_params=query).page()
+        except NemoClientError:
+            logger.exception("Could not fetch paused and failed steps for storage retention")
+            return False
+        self._retention_pending.extend(page.items)
+        if self._retention_end_page is None:
+            # Freeze this scan's horizon: new arrivals must not indefinitely
+            # postpone revisiting failed, unexpired or offset-skipped rows.
+            self._retention_end_page = max(1, page.metadata["total_pages"])
+        elif not page.items:
+            self._retention_end_page = self._retention_page
+        self.emit_heartbeat()
+        return True
 
     def _reclaim_queued_storage(self) -> None:
         """Reclaim the storage of deleted and stopped jobs, and clear each record once it is gone.
