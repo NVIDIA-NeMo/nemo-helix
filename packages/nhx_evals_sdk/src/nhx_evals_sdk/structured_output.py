@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from nhx_evals_sdk.inference import InferenceFn, PreprocessRequest, deep_merge
 from nhx_evals_sdk.logging_utils import escape_log_value
+from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
 from nhx_evals_sdk.session import session_cache, session_lock
 from nhx_evals_sdk.values import Model
 
@@ -293,6 +294,8 @@ async def _probe_structured_output_mode(
                     _PROBE_MAX_TOKENS,
                     mode.value,
                 )
+        except ResilienceCancelledError:
+            raise
         except Exception as e:
             if _looks_like_unsupported_guided_json_error(str(e)):
                 continue

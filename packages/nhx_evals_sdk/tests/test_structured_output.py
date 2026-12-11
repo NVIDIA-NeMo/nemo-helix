@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from nhx_evals_sdk.enums import ModelFormat
+from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
 from nhx_evals_sdk.session import begin_evaluation_session
 from nhx_evals_sdk.structured_output import (
     InferenceStructuredOutput,
@@ -252,6 +253,16 @@ async def test_detect_structured_output_mode_returns_unsupported_on_probe_except
     )
 
     assert mode == StructuredOutputMode.UNSUPPORTED
+
+
+@pytest.mark.asyncio
+async def test_detect_structured_output_mode_propagates_cancellation():
+    inference_fn = AsyncMock(side_effect=ResilienceCancelledError("cancelled", endpoint_key="judge", attempt=1))
+
+    with pytest.raises(ResilienceCancelledError):
+        await detect_structured_output_mode(model=_test_model(), inference_fn=inference_fn, api_key=None)
+
+    inference_fn.assert_awaited_once()
 
 
 @pytest.mark.asyncio
