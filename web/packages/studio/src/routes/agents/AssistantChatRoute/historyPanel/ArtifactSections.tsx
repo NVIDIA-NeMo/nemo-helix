@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { ArrowRight, IconDocument, Wrench } from '@nemo/icons/icons';
 import { Anchor, Flex, Stack, Text } from '@nvidia/foundations-react-core';
 import { useWorkspaceFromPathIfExists } from '@studio/hooks/useWorkspaceFromPath';
@@ -16,7 +17,6 @@ import type {
 } from '@studio/routes/agents/AssistantChatRoute/types';
 import { getJobProgressDetailRoute } from '@studio/routes/agents/AssistantChatRoute/utils/jobProgress';
 import type { ReactNode } from 'react';
-import { Link } from 'react-router';
 
 export const ToolCallSummary = ({ toolCalls }: { toolCalls: string[] }) => {
   if (!toolCalls.length) {

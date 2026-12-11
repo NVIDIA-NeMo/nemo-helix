@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { Button, PageHeader, Stack } from '@nvidia/foundations-react-core';
 import { AnonymizerJobsDataView } from '@studio/components/dataViews/AnonymizerJobsDataView';
 import { ANONYMIZER_ENABLED } from '@studio/constants/environment';
@@ -9,7 +10,7 @@ import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
 import { getNewAnonymizerRoute } from '@studio/routes/utils';
 import type { FC } from 'react';
-import { Link, Outlet } from 'react-router';
+import { Outlet } from 'react-router';
 
 export const AnonymizerListRoute: FC | null = ANONYMIZER_ENABLED
   ? () => {

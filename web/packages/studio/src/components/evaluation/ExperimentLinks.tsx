@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import type { ExperimentReference } from '@nemo/sdk/generated/platform/schema';
 import { Flex, Stack, Text, Tooltip } from '@nvidia/foundations-react-core';
 import { getExperimentDetailRoute } from '@studio/routes/utils';
-import { Link } from 'react-router';
 
 interface ExperimentLinksProps {
   workspace: string;

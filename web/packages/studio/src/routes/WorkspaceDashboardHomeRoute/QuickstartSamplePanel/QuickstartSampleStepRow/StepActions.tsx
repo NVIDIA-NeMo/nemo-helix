@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { Button, Flex } from '@nvidia/foundations-react-core';
 import type { QuickstartSampleAction } from '@studio/routes/WorkspaceDashboardHomeRoute/QuickstartSamplePanel/quickstartSampleContent';
 import type { FC } from 'react';
-import { Link } from 'react-router';
 
 export interface StepActionsProps {
   actions: readonly QuickstartSampleAction[];

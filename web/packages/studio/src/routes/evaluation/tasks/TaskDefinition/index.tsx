@@ -3,6 +3,7 @@
 
 import { KVPair } from '@nemo/common/src/components/KVPair';
 import { MarkdownContent } from '@nemo/common/src/components/MarkdownContent';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import type {
   EvaluatorTaskDefinition,
   HarborTaskDefinition,
@@ -17,7 +18,6 @@ import {
 } from '@studio/routes/evaluation/tasksets/helpers';
 import { getFilesetDetailRoute } from '@studio/routes/utils';
 import type { FC } from 'react';
-import { Link } from 'react-router';
 
 const Json: FC<{ value: unknown }> = ({ value }) => (
   <CodeSnippet kind="block" language="json" value={JSON.stringify(value, null, 2)} />

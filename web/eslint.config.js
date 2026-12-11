@@ -183,6 +183,13 @@ const vitestImportPath = {
   allowTypeImports: true,
 };
 
+const routerLinkImportPath = {
+  name: 'react-router',
+  importNames: ['Link', 'NavLink'],
+  message:
+    "Import Link and NavLink from '@nemo/common/src/components/PrefetchLink' instead. They load the page's code when the link is hovered or focused.",
+};
+
 const ignores = [
   `${pathPrefix}packages/studio/dist`,
   `${pathPrefix}packages/studio/public/vendor`,
@@ -230,7 +237,10 @@ export default [
     rules: {
       ...baseRules,
       'import/no-default-export': 'error',
-      'no-restricted-imports': ['error', { patterns: [relativeImportPattern] }],
+      'no-restricted-imports': [
+        'error',
+        { paths: [routerLinkImportPath], patterns: [relativeImportPattern] },
+      ],
     },
     languageOptions: baseLanguageOptions,
   },
@@ -247,7 +257,10 @@ export default [
       ...baseRules,
       'import/no-default-export': 'error',
       'no-console': 'error',
-      'no-restricted-imports': ['error', { patterns: [relativeImportPattern] }],
+      'no-restricted-imports': [
+        'error',
+        { paths: [routerLinkImportPath], patterns: [relativeImportPattern] },
+      ],
     },
     languageOptions: baseLanguageOptions,
   },
@@ -270,6 +283,17 @@ export default [
       'vitest/consistent-test-it': ['error', { fn: 'it' }],
       'testing-library/no-debugging-utils': 'error',
       'no-restricted-imports': ['error', { paths: [vitestImportPath] }],
+    },
+  },
+  // The prefetching links wrap React Router's own. The side nav's rows prefetch through their own
+  // `prefetch`, so they keep the plain NavLink.
+  {
+    files: [
+      `${pathPrefix}packages/common/src/components/PrefetchLink/index.tsx`,
+      `${pathPrefix}packages/studio/src/components/Layouts/NavigationDrawer/**/*.tsx`,
+    ],
+    rules: {
+      'no-restricted-imports': ['error', { patterns: [relativeImportPattern] }],
     },
   },
   // Re-merge the alias rule into common/studio tests, since the block above replaces no-restricted-imports

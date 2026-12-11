@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { Cube, Bookmark } from '@nemo/icons/icons';
 import { Banner, Flex, Spinner } from '@nvidia/foundations-react-core';
@@ -30,7 +31,6 @@ import {
   type CustomizationFormFields,
 } from '@studio/util/forms/customization';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FC } from 'react';
-import { Link } from 'react-router';
 
 // Inlines the customizer skill's references (~75 KB), so it loads only once AI is picked.
 const DescribeWithAiPanel = lazy(() =>

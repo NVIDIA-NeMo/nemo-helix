@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { configureLogger } from '@nemo/common/src/utils/logger';
+import { registerPrefetchRoutes } from '@nemo/common/src/utils/prefetchRoute';
 import {
   ThemeProvider as KaizenThemeProvider,
   type Theme,
@@ -62,6 +63,8 @@ if (import.meta.hot) {
   import.meta.hot.dispose(() => router.dispose());
 }
 
+// Before the router exists, so the first hover on a link can already prefetch its page's code.
+registerPrefetchRoutes(routes);
 const router = createBrowserRouter(routes, { basename: BASE_URL ?? '/' });
 configureLogger(OTEL_SERVICE_NAME);
 logVersion();

@@ -5,6 +5,7 @@ import { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataV
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { getDataViewEmptyStateVariant } from '@nemo/common/src/components/EntityEmptyState/getDataViewEmptyStateVariant';
 import { KVPair } from '@nemo/common/src/components/KVPair';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import {
   getFilesListFilesetFilesQueryKey,
@@ -28,7 +29,7 @@ import {
   type FC,
   type ReactNode,
 } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { useNavigate } from 'react-router';
 
 type FileRow = FilesetFileOutput & { id: string };
 

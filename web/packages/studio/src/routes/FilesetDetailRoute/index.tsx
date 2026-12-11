@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { creatorToIcon } from '@nemo/common/src/constants/modelMetadata';
 import { getEntityReference } from '@nemo/common/src/namedEntity';
 import {
@@ -26,7 +27,7 @@ import type { FilesetDetailOutletContext } from '@studio/routes/FilesetDetailRou
 import { getModelSource, isRootReadme } from '@studio/routes/FilesetDetailRoute/utils';
 import { useRequiredPathParams } from '@studio/util/hooks/useRequiredPathParams';
 import type { FC } from 'react';
-import { Link, Navigate, Outlet, useNavigate, useParams, useSearchParams } from 'react-router';
+import { Navigate, Outlet, useNavigate, useParams, useSearchParams } from 'react-router';
 
 interface FilesetDetailRouteProps {
   /** The list page this detail page sits under (default: Filesets). */
