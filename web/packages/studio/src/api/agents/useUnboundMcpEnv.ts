@@ -3,21 +3,22 @@
 
 import { getPartsFromReference } from '@nemo/common/src/namedEntity';
 import { useAgentsGetEnvironmentSpec } from '@nemo/sdk/generated/agents/agent-environment-specs';
+import { useAgentsGetEnvironment } from '@nemo/sdk/generated/agents/agent-environments';
 import { useAgentsGetAgent } from '@nemo/sdk/generated/agents/agents';
-import type { AgentEnvironment } from '@nemo/sdk/generated/agents/schema/AgentEnvironment';
 import { unboundMcpEnvReferences } from '@studio/api/agents/agentEnvironment';
 
 /** MCP env vars the agent reads that the chosen environment leaves unset; empty until both load. */
 export const useUnboundMcpEnv = (
   workspace: string,
-  {
-    enabled,
-    agent,
-    environment,
-  }: { enabled: boolean; agent: string; environment?: AgentEnvironment }
+  { enabled, agent, environment }: { enabled: boolean; agent: string; environment: string }
 ): string[] => {
-  const specField = environment?.environment_spec;
-  const specWorkspace = environment?.workspace ?? workspace;
+  const { data: environmentDetails, isLoading: isEnvironmentLoading } = useAgentsGetEnvironment(
+    workspace,
+    environment,
+    { query: { enabled: enabled && !!environment } }
+  );
+  const specField = environmentDetails?.environment_spec;
+  const specWorkspace = environmentDetails?.workspace ?? workspace;
   const specRef =
     typeof specField === 'string'
       ? getPartsFromReference(specField.includes('/') ? specField : `${specWorkspace}/${specField}`)
@@ -30,7 +31,7 @@ export const useUnboundMcpEnv = (
     specRef?.name ?? '',
     { query: { enabled: enabled && !!specRef } }
   );
-  if (!enabled || !agentDetails || isSpecLoading) {
+  if (!enabled || !agentDetails || isEnvironmentLoading || isSpecLoading) {
     return [];
   }
   const spec = typeof specField === 'object' ? specField : fetchedSpec;

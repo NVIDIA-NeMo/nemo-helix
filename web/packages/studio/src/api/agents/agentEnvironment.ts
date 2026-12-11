@@ -6,8 +6,6 @@ import type { AgentConfig } from '@nemo/sdk/generated/agents/schema/AgentConfig'
 import type { AgentEnvironmentInline } from '@nemo/sdk/generated/agents/schema/AgentEnvironmentInline';
 import type { EnvironmentSpecInline } from '@nemo/sdk/generated/agents/schema/EnvironmentSpecInline';
 
-export const NO_ENVIRONMENT = '__none__';
-
 const BRACED_VAR = /\$\{([^}]+)\}/g;
 
 const PLATFORM_ENV = ['NHX_WORKSPACE', 'NHX_AGENT_NAME', 'NHX_BASE_URL'];

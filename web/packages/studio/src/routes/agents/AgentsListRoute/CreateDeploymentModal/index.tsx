@@ -16,10 +16,8 @@ import {
   getAgentsListDeploymentsQueryKey,
   useAgentsCreateDeployment,
 } from '@nemo/sdk/generated/agents/agent-deployments';
-import { useAgentsListEnvironments } from '@nemo/sdk/generated/agents/agent-environments';
 import { useAgentsListAgents } from '@nemo/sdk/generated/agents/agents';
 import { Banner, Stack, Text } from '@nvidia/foundations-react-core';
-import { NO_ENVIRONMENT } from '@studio/api/agents/agentEnvironment';
 import { buildThenDeployNavigation } from '@studio/api/agents/buildThenDeploy';
 import {
   type DeploymentPlan,
@@ -27,6 +25,7 @@ import {
 } from '@studio/api/agents/deploymentTarget';
 import { useDeploymentTarget } from '@studio/api/agents/useDeploymentTarget';
 import { useUnboundMcpEnv } from '@studio/api/agents/useUnboundMcpEnv';
+import { AgentEnvironmentSelect } from '@studio/components/AgentEnvironmentSelect';
 import {
   DeploymentModesError,
   DeploymentTargetFields,
@@ -73,7 +72,7 @@ const makeDefaultValues = (agent: string | undefined): DeploymentFormData => ({
   ...deploymentTargetFormSchema.parse({}),
   name: agent ? generateDeploymentName(agent) : '',
   agent: agent ?? '',
-  environment: NO_ENVIRONMENT,
+  environment: '',
 });
 
 const UnboundEnvWarning: FC<{ names: string[]; environment?: string }> = ({
@@ -134,10 +133,6 @@ export const CreateDeploymentModal: FC<CreateDeploymentModalProps> = ({
   );
   const agents = agentsResponse?.data ?? [];
 
-  const { data: environmentsResponse, isLoading: isEnvironmentsLoading } =
-    useAgentsListEnvironments(workspace, undefined, { query: { enabled: open } });
-  const environments = environmentsResponse?.data ?? [];
-
   const {
     mutateAsync: createDeploymentMutation,
     error: createError,
@@ -180,8 +175,7 @@ export const CreateDeploymentModal: FC<CreateDeploymentModalProps> = ({
   const deploymentPreview = rawDeploymentName ? toValidEntityName(rawDeploymentName, '') : '';
   const nameError = touchedFields.name || isSubmitted ? errors.name?.message : undefined;
   const nameEdited = rawDeploymentName !== generated.name;
-  const selectedEnvironmentName = watch('environment');
-  const selectedEnvironment = environments.find((env) => env.name === selectedEnvironmentName);
+  const selectedEnvironment = watch('environment');
   const unboundEnv = useUnboundMcpEnv(workspace, {
     enabled: open && deploymentMode !== 'subprocess',
     agent: selectedAgent,
@@ -226,8 +220,7 @@ export const CreateDeploymentModal: FC<CreateDeploymentModalProps> = ({
   };
 
   const deploy = (formData: DeploymentFormData, plan: DeploymentPlan) => {
-    const environment =
-      formData.environment === NO_ENVIRONMENT ? undefined : `${workspace}/${formData.environment}`;
+    const environment = formData.environment ? `${workspace}/${formData.environment}` : undefined;
     if (plan.buildImage) {
       resetAndClose();
       navigate(
@@ -315,21 +308,14 @@ export const CreateDeploymentModal: FC<CreateDeploymentModalProps> = ({
             }}
           />
         )}
-        <ControlledSelect
+        <AgentEnvironmentSelect
+          workspace={workspace}
+          enabled={open}
+          disabled={isPending}
           useControllerProps={{ control, name: 'environment' }}
-          loading={isEnvironmentsLoading}
-          items={[
-            { value: NO_ENVIRONMENT, children: 'None' },
-            ...environments.flatMap((env) =>
-              env.name ? [{ value: env.name, children: env.name }] : []
-            ),
-          ]}
-          formFieldProps={{
-            slotLabel: 'Environment',
-          }}
         />
         {unboundEnv.length > 0 ? (
-          <UnboundEnvWarning names={unboundEnv} environment={selectedEnvironment?.name} />
+          <UnboundEnvWarning names={unboundEnv} environment={selectedEnvironment || undefined} />
         ) : null}
       </Stack>
     </FormModal>

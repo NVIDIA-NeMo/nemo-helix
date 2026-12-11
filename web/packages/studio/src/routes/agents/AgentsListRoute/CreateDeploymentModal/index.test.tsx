@@ -188,6 +188,9 @@ describe('CreateDeploymentModal', () => {
             },
           })
         ),
+        http.get(`${environmentsUrl}/:name`, ({ params }) =>
+          HttpResponse.json({ name: params['name'], workspace, environment_spec: 'teams-top-spec' })
+        ),
         http.get(specUrl, () =>
           HttpResponse.json({ workspace, secrets: { TEAMS_TOP_GITHUB_TOKEN: 'default/gh' } })
         )
