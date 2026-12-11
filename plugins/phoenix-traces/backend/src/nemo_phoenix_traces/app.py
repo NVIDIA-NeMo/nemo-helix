@@ -165,6 +165,7 @@ def plugin_manifest(settings: Settings) -> dict:
 def create_app(settings: Settings | None = None, *, intake_client: AsyncIntakeClient | None = None) -> FastAPI:
     settings = settings or Settings()
     intake_origin = callback_origin(settings)
+    needs_proxy = PLUGIN_CALLBACK_URL_ENV in os.environ
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
@@ -225,6 +226,14 @@ def create_app(settings: Settings | None = None, *, intake_client: AsyncIntakeCl
 
     @app.get("/health")
     async def health() -> dict[str, str]:
+        if needs_proxy:
+            # Docker's API probe must not declare readiness while the sidecar
+            # is still starting (or its token-exchange discovery failed).
+            async with httpx.AsyncClient(timeout=1, trust_env=False) as probe:
+                try:
+                    (await probe.get(f"{intake_origin}/healthz")).raise_for_status()
+                except httpx.HTTPError as exc:
+                    raise HTTPException(503, "Callback proxy is not ready") from exc
         return {"status": "ok"}
 
     access = [Depends(verifier if verifier is not None else require_adapter_key), Depends(require_workspace)]

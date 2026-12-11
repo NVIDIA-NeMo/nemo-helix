@@ -71,14 +71,37 @@ adapter refuses a separate `PHOENIX_INTAKE_URL` or `PHOENIX_INTAKE_TOKEN` and
 sends neither the incoming token nor its cookies to Intake. Span listing needs
 `intake.spans.list`, project grouping needs `intake.spans.read`, and ingestion
 needs `intake.ingest.create`. These are distinct permissions. For a read-only `default` deployment, request
-`permissions: [intake.spans.list, intake.spans.read]` with
+`permissions: [workspaces.read, intake.spans.list, intake.spans.read]` (Intake checks workspace metadata before reading spans) with
 `callback_workspaces: [default]`. The latter is an admin-reviewed ceiling on
 Phoenix's **service** grant, not a list of workspaces the invoking user can
 access. `PHOENIX_WORKSPACE` configures the adapter; it does not grant access.
 
-This image is for the authenticated callback integration; the public installer
-does not yet provision those grants. Use the external-URL flow below for the
-current installable Phoenix demo.
+To install the image on an authenticated Docker platform, enable OIDC workload
+token exchange and the embedded PDP, configure a Docker-reachable HTTPS
+`platform.advertised_base_url` (including the workload token endpoint in Auth
+discovery), and make sure both the Phoenix and `nhx-api` auth-proxy images trust
+the TLS CA. Use a platform signing key as for other image plugins. Do not
+supply an Intake token or trust the caller's identity headers.
+
+```bash
+image=$(docker image inspect --format '{{index .RepoDigests 0}}' helix-local/phoenix:dev)
+publisher=$(mktemp -d)
+bash plugins/phoenix-traces/deploy-manifest.sh "$image" default > "$publisher/plugin.json"
+uv run python -m http.server 6011 --bind 127.0.0.1 --directory "$publisher"
+```
+
+As a signed-in HelixAdmin, preview and install `http://127.0.0.1:6011/plugin.json`
+using `nemo plugins preview` and `nemo plugins install`. The read-only example
+supports `nemo plugins call phoenix projects` and `nemo plugins call phoenix spans
+-q project=example`. Enable/disable controls both the workload and its IAM
+bindings. For an external adapter without managed callbacks, use the flow below.
+
+To rerun the callback acceptance test, point `NHX_TEST_PHOENIX_IMAGE` at the
+digest and set `NHX_ACCESS_TOKEN` to a test HelixAdmin credential for a disposable
+auth-enabled platform on `127.0.0.1:8080`. Run `uv run --frozen pytest
+packages/nhx_platform_runner/tests/test_community_plugin_authenticated_callbacks.py`.
+It installs under a unique name, verifies allowed reads and denied ingestion,
+then disables, re-enables, and uninstalls the workload.
 
 ## Local demo
 

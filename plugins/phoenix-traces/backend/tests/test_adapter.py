@@ -176,7 +176,8 @@ def test_managed_intake_client_reaches_loopback_without_forwarding_inbound_crede
             thread.join(timeout=3)
     path, authorization, cookie = seen.pop()
     assert path.split("?")[0] == "/apis/intake/v2/workspaces/default/spans"
-    assert not seen and authorization is None and cookie is None
+    assert seen == [("/healthz", None, None)]
+    assert authorization is None and cookie is None
 
 
 @pytest.mark.parametrize(
