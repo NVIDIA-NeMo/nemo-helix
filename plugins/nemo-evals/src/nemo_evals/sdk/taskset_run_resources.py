@@ -161,12 +161,13 @@ def _record_for_bundle(named: NamedTask, found: builtins.list[AgentEvalResult]) 
     """The record found for the task's Job, if it's for the task's own bundle.
 
     Records are keyed by Job name: another record under it, such as a deleted run's under a reused name, isn't
-    this task's.
+    this task's. A trailing ``/`` doesn't count: the run stores the bundle's ref without it, the record as the Job
+    registered it.
     """
     result = found[0] if found else None
-    if result is None or named.task is None or result.bundle_ref != named.task.bundle_ref:
+    if result is None or named.task is None or named.task.bundle_ref is None:
         return None
-    return result
+    return result if result.bundle_ref.rstrip("/") == named.task.bundle_ref.rstrip("/") else None
 
 
 def _with_result(named: NamedTask, result: AgentEvalResult | None) -> TaskResult:

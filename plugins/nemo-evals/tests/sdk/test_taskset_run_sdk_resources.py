@@ -631,6 +631,23 @@ def test_a_succeeded_task_without_its_own_record_has_no_result(make_runs, task, 
     assert sum(p.endswith("/agent-eval-results") for p in platform.paths) == 1
 
 
+def test_a_record_whose_ref_ends_in_a_slash_is_the_tasks_own(make_runs):
+    """The run stores the bundle's ref without a trailing ``/``; the record keeps the one the Job registered."""
+    record = result_record(f"{RUN_ID}-task-0") | {"bundle_ref": f"default/{RUN_ID}-task-0#bundle/"}
+    platform = Platform(rows=[completed(0)], results={f"{RUN_ID}-task-0": record})
+    first, *_ = make_runs(platform).results(RUN_ID).tasks
+    assert first.result is not None and first.result.bundle_ref == record["bundle_ref"]
+
+
+def test_a_record_for_another_attempts_bundle_is_not_the_tasks(make_runs):
+    job = f"{RUN_ID}-task-0"
+    task = completed(0, bundle_ref=f"default/job-fileset-{job}#results/att-2/agent-eval-results")
+    record = result_record(job) | {"bundle_ref": f"default/job-fileset-{job}#results/att-1/agent-eval-results/"}
+    platform = Platform(rows=[task], results={job: record})
+    first, *_ = make_runs(platform).results(RUN_ID).tasks
+    assert first.result is None
+
+
 @pytest.mark.parametrize(
     "task",
     [
