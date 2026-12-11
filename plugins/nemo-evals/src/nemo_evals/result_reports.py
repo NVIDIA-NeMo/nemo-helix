@@ -11,7 +11,7 @@ and ``job_id`` come from the route's path, never the body: a Job writes only the
 from __future__ import annotations
 
 from abc import abstractmethod
-from typing import Any, Self
+from typing import Self
 
 from nemo_evals.api.schemas import AgentEvalResultSummary
 from nemo_evals.entities import AgentEvalResultEntity, EvaluateResultEntity
@@ -37,24 +37,37 @@ class _ResultReport(BaseModel):
     scores: AggregatedMetricResult
     bundle_ref: str = Field(min_length=1)
 
-    @classmethod
-    def of(cls, entity: AgentEvalResultEntity | EvaluateResultEntity) -> Self:
-        """The report of ``entity``, the record the Job built with the same helpers it always has."""
-        return cls(**{field: getattr(entity, field) for field in cls.model_fields})
-
-    def _entity_fields(self, *, name: str, workspace: str) -> dict[str, Any]:
-        content = {field: getattr(self, field) for field in type(self).model_fields}
-        return {**content, "name": name, "workspace": workspace, "job_id": name}
-
 
 class AgentEvalResultReport(_ResultReport):
     """An agent-eval Job's record content: a standalone ``agent-evaluate`` Job's or a taskset task's."""
 
     summary: AgentEvalResultSummary | None
 
+    @classmethod
+    def of(cls, entity: AgentEvalResultEntity) -> Self:
+        """The report of ``entity``, the record the Job built with the same helpers it always has."""
+        return cls(
+            target_kind=entity.target_kind,
+            target_name=entity.target_name,
+            target_url=entity.target_url,
+            scores=entity.scores,
+            bundle_ref=entity.bundle_ref,
+            summary=entity.summary,
+        )
+
     def entity(self, *, name: str, workspace: str) -> AgentEvalResultEntity:
         """The record for the Job named ``name``: ``job_id`` is the name, as the Job itself always set it."""
-        return AgentEvalResultEntity(**self._entity_fields(name=name, workspace=workspace))
+        return AgentEvalResultEntity(
+            name=name,
+            workspace=workspace,
+            job_id=name,
+            target_kind=self.target_kind,
+            target_name=self.target_name,
+            target_url=self.target_url,
+            scores=self.scores,
+            bundle_ref=self.bundle_ref,
+            summary=self.summary,
+        )
 
 
 class EvaluateResultReport(_ResultReport):
@@ -65,9 +78,37 @@ class EvaluateResultReport(_ResultReport):
     row_count: int | None = Field(ge=0)
     error_row_count: int | None = Field(ge=0)
 
+    @classmethod
+    def of(cls, entity: EvaluateResultEntity) -> Self:
+        """The report of ``entity``, the record the Job built with the same helpers it always has."""
+        return cls(
+            target_kind=entity.target_kind,
+            target_name=entity.target_name,
+            target_url=entity.target_url,
+            scores=entity.scores,
+            bundle_ref=entity.bundle_ref,
+            dataset_ref=entity.dataset_ref,
+            metric_types=entity.metric_types,
+            row_count=entity.row_count,
+            error_row_count=entity.error_row_count,
+        )
+
     def entity(self, *, name: str, workspace: str) -> EvaluateResultEntity:
         """The record for the Job named ``name``: ``job_id`` is the name, as the Job itself always set it."""
-        return EvaluateResultEntity(**self._entity_fields(name=name, workspace=workspace))
+        return EvaluateResultEntity(
+            name=name,
+            workspace=workspace,
+            job_id=name,
+            target_kind=self.target_kind,
+            target_name=self.target_name,
+            target_url=self.target_url,
+            scores=self.scores,
+            bundle_ref=self.bundle_ref,
+            dataset_ref=self.dataset_ref,
+            metric_types=self.metric_types,
+            row_count=self.row_count,
+            error_row_count=self.error_row_count,
+        )
 
 
 @put(_PREFIX + JOB_AGENT_EVAL_RESULT_PATH)
@@ -85,10 +126,3 @@ class ResultRuntimeClient(AsyncNemoClient):
 
     record_agent_eval_result = method(_record_agent_eval_result)
     record_evaluate_result = method(_record_evaluate_result)
-
-
-def report_of(entity: AgentEvalResultEntity | EvaluateResultEntity) -> AgentEvalResultReport | EvaluateResultReport:
-    """The report a Job sends for ``entity``."""
-    if isinstance(entity, AgentEvalResultEntity):
-        return AgentEvalResultReport.of(entity)
-    return EvaluateResultReport.of(entity)

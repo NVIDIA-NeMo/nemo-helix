@@ -291,6 +291,37 @@ def test_persist_evaluate_result_sends_dataset_and_metric_types(tmp_path: Path, 
     assert isinstance(report.entity(name="job-2", workspace="dev"), EvaluateResultEntity)
 
 
+_RECORD: dict[str, Any] = {"name": "job-3", "workspace": "dev", "job_id": "job-3", "target_kind": "model"}
+_RECORD |= {
+    "target_name": "m",
+    "target_url": "http://m",
+    "scores": AggregatedMetricResult(scores=[]),
+    "bundle_ref": _EVAL_REF,
+}
+
+
+@pytest.mark.parametrize(
+    "entity",
+    [
+        AgentEvalResultEntity(
+            **_RECORD,
+            summary=AgentEvalResultSummary(
+                task_count=1, trial_count=2, score_count=2, error_count=0, metric_coverage={}
+            ),
+        ),
+        EvaluateResultEntity(**_RECORD, dataset_ref="dev/ds", metric_types=["f1"], row_count=3, error_row_count=1),
+    ],
+    ids=["agent-eval", "evaluate"],
+)
+def test_a_report_carries_every_field_of_its_record(entity: AgentEvalResultEntity | EvaluateResultEntity) -> None:
+    report = (
+        AgentEvalResultReport.of(entity)
+        if isinstance(entity, AgentEvalResultEntity)
+        else EvaluateResultReport.of(entity)
+    )
+    assert report.entity(name="job-3", workspace="dev") == entity
+
+
 def test_persist_skips_when_no_job_id(tmp_path: Path, evals) -> None:
     routes, client = evals()
     # Without a job id, there is no run to key the result on, so skip.
