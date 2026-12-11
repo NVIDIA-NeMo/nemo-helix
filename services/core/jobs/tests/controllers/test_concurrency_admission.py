@@ -14,7 +14,7 @@ from nhx.core.jobs.controllers.backends.registry import BackendRegistry
 from nhx.core.jobs.controllers.concurrency_admission import ConcurrencyAdmission, round_robin_by_user
 from nhx.core.jobs.controllers.scheduler import JobScheduler, _count_by_workspace_and_user
 from nhx.core.jobs.entities import JobsUserConcurrencyLimit
-from pytest import fixture
+from pytest import fixture, mark
 
 from services.core.jobs.tests.controllers.client_mocks import paginated_response
 
@@ -162,6 +162,39 @@ def test_admitted_steps_count_against_later_steps_in_same_pass(mock_jobs_client,
 
     assert admission.check(_step(test_step_created, "first")).admitted
     assert not admission.check(_step(test_step_created, "second", user="bob")).admitted
+
+
+@mark.parametrize("limit", ["executor", "workspace", "user"])
+@mark.parametrize("identity", ["user", "delegated", "anonymous"])
+def test_release_restores_admitted_capacity(mock_jobs_client, test_step_created, limit, identity):
+    admission = _admission(
+        mock_jobs_client,
+        [],
+        executor=1 if limit == "executor" else 100,
+        workspace=1 if limit == "workspace" else 100,
+        user=1 if limit == "user" else 100,
+    )
+    step = _step(test_step_created, "first", user=None if identity == "anonymous" else "alice")
+    if identity == "delegated":
+        step = step.model_copy(
+            update={
+                "auth_context": AuthContext(
+                    principal_id="service:evals",
+                    principal_on_behalf_of="alice",
+                    service_attributes={"evals": {"build": "b-1"}},
+                )
+            }
+        )
+    waiting = _step(test_step_created, "waiting", user=None if identity == "anonymous" else "alice")
+
+    assert admission.check(step).admitted
+    if identity != "anonymous" or limit != "user":
+        assert not admission.check(waiting).admitted
+
+    admission.release(step)
+
+    assert admission.check(waiting).admitted
+    assert not admission._by_user.get("service:evals", 0)
 
 
 def test_step_without_principal_skips_user_limit(mock_jobs_client, test_step_created):

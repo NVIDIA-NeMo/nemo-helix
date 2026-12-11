@@ -6,6 +6,7 @@ import datetime
 import logging
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import cast
@@ -15,6 +16,7 @@ from nemo_helix_plugin.client.errors import NemoClientError, NemoHTTPError, NotF
 from nemo_helix_plugin.entities.client import EntitiesClient
 from nemo_helix_plugin.files.client import FilesClient
 from nemo_helix_plugin.jobs.client import JobsClient
+from nemo_helix_plugin.jobs.group_types import JobGroupMemberChange, JobGroupMembersUpdateRequest
 from nemo_helix_plugin.jobs.types import (
     HelixJobStatusUpdateRequest,
     HelixJobStepWithContext,
@@ -22,6 +24,7 @@ from nemo_helix_plugin.jobs.types import (
     JobStatusDetailsUpdate,
     ListStepsQueryParams,
 )
+from nhx.common.api.filter import ComparisonOperation, FilterOperator, LogicalOperation
 from nhx.common.controller import Controller, HeartbeatMixin
 from nhx.common.entities import SYSTEM_WORKSPACE, EntityConflictError, EntityNotFoundError, SyncEntityClient
 from nhx.common.jobs.schemas import HelixJobStatus
@@ -53,11 +56,17 @@ from nhx.core.jobs.entities import (
     HelixJobStorageReclaim,
     JobStorageTarget,
 )
+from nhx.core.jobs.job_groups import HelixJobGroup
 from opentelemetry import metrics, trace
 
 tracer = trace.get_tracer(__name__)
 meter = metrics.get_meter(__name__)
 logger = logging.getLogger(__name__)
+
+# A stopped-work sweep must yield to the next active/cancelling reconciliation tick.
+RETENTION_PAGE_SIZE = 100
+# At most half of a default tick, so a backlog of stopped steps cannot starve reconciliation.
+RETENTION_BUDGET_SECONDS = 2.0
 
 
 class JobReconciler(HeartbeatMixin, Controller):
@@ -96,6 +105,10 @@ class JobReconciler(HeartbeatMixin, Controller):
         self._is_healthy = False
         self._logger = logger
         self._last_retention_at: float | None = None
+        self._retention_page = 1
+        self._retention_scan_in_progress = False
+        self._retention_pending: deque[HelixJobStepWithContext] = deque()
+        self._retention_end_page: int | None = None
         # Storage reclaim records outlive the jobs they describe, so they are read from the
         # entity store as the jobs service rather than through the jobs API.
         self._system_entities = system_entity_client or SyncEntityClient(
@@ -300,8 +313,7 @@ class JobReconciler(HeartbeatMixin, Controller):
         retries status projection from the persisted ERROR record after failures
         or controller replacement.
 
-        Initial creation uses pending-Job cleanup. A rerun belongs to an
-        existing Job whose earlier Attempts and results must remain intact.
+        Both standalone and grouped initial creation use pending-Job cleanup.
         """
         try:
             response = self._system_entities.list(
@@ -417,11 +429,14 @@ class JobReconciler(HeartbeatMixin, Controller):
                     continue
             try:
                 if job.status == HelixJobStatus.CREATION_PENDING:
+                    if self._preserve_recoverable_group_setup(job):
+                        continue
                     # Claim abandoned setup before cleanup; stale publication loses its version.
                     job.status = HelixJobStatus.DELETION_PENDING
                     job = self._system_entities.update(job)
                 self._delegation_cleanup.cleanup_job(job, on_progress=self.emit_heartbeat)
-                if not self._settle_pending_storage(job):
+                job = self._settle_pending_storage(job)
+                if job is None:
                     continue
                 job = self._settle_pending_artifacts(job)
                 self._system_entities.delete_by_id(HelixJob, job.id, expected_db_version=job.db_version)
@@ -444,27 +459,92 @@ class JobReconciler(HeartbeatMixin, Controller):
         elif not deleted_any:
             self._pending_job_page += 1
 
-    def _settle_pending_storage(self, job: HelixJob) -> bool:
-        targets = storage_targets(job.platform_spec)
-        if not targets:
+    def _preserve_recoverable_group_setup(self, job: HelixJob) -> bool:
+        group_id = job.parent
+        if group_id is None:
+            return False
+        try:
+            group = self._system_entities.get_by_id(HelixJobGroup, group_id)
+        except EntityNotFoundError:
+            return False
+        if group.workspace != job.workspace:
+            return False
+        if (
+            job.fileset_id is not None or job.output_location is not None
+        ) and group.controller_state.can_resume_job_setup(job.id, job_name=job.name, group_id=group.id):
             return True
+        if group.controller_state.record_abandoned_creation(job.id, job_name=job.name, group_id=group.id):
+            result = self._jobs.update_job_group_members(
+                group=group.id,
+                workspace=group.workspace,
+                body=JobGroupMembersUpdateRequest(
+                    [
+                        JobGroupMemberChange(
+                            retry_revision=group.controller_state.retry_revision,
+                            job_id=job.id,
+                            job_name=job.name,
+                            abandoned_creation=True,
+                        )
+                    ]
+                ),
+            ).data()
+            # A refused observation is not permission to delete newly advanced work.
+            if not result.results or not result.results[0].accepted:
+                return True
+        return False
+
+    def _settle_pending_storage(self, job: HelixJob) -> HelixJob | None:
         name = HelixJobStorageReclaim.name_for_job(job.id)
         try:
             record = self._system_entities.get(HelixJobStorageReclaim, name, workspace=SYSTEM_WORKSPACE)
         except EntityNotFoundError:
-            record = self._system_entities.create(
-                HelixJobStorageReclaim(
-                    name=name,
-                    workspace=SYSTEM_WORKSPACE,
-                    job_id=job.id,
-                    job_workspace=job.workspace,
-                    job_name=job.name,
-                    targets=targets,
+            record = None
+
+        if record is not None and record.targets:
+            return None
+
+        settled = True
+        storage_owner = job.id if job.parent is not None else job.name
+        for target in self._storage_targets_for_deletion(job):
+            if job.storage_deletion_completed(target):
+                continue
+            context = {"job": job.id, "provider": target.provider, "profile": target.profile}
+            try:
+                backend = self._backend_registry.get_backend(provider=target.provider, profile=target.profile)
+            except KeyError:
+                logger.warning(
+                    "Restore the execution provider and profile with its original storage configuration to finish Job deletion",
+                    extra=context,
                 )
+                settled = False
+                continue
+            try:
+                if not backend.reclaim_persistent_storage(job.workspace, storage_owner, job_id=job.id):
+                    settled = False
+                    continue
+            except Exception:
+                logger.exception("Could not reclaim Job storage on execution profile", extra=context)
+                settled = False
+                continue
+            finally:
+                self.emit_heartbeat()
+            job = self._system_entities.update(job.with_completed_storage_deletion(target))
+        return job if settled else None
+
+    def _storage_targets_for_deletion(self, job: HelixJob) -> list[JobStorageTarget]:
+        targets = storage_targets(job.platform_spec)
+        parent = ComparisonOperation(field="parent", operator=FilterOperator.EQ, value=job.id)
+        page = 1
+        while True:
+            attempts = self._system_entities.list(
+                HelixJobAttempt, workspace=job.workspace, filter_operation=parent, page=page, page_size=100
             )
-        # Empty records stay durable until the Job is gone, so restart cannot
-        # reintroduce a finished backend cleanup workload.
-        return self._reclaim_storage(record)
+            for attempt in attempts.data:
+                targets.extend(target for target in storage_targets(attempt.platform_spec) if target not in targets)
+            self.emit_heartbeat()
+            if page >= attempts.pagination.total_pages:
+                return targets
+            page += 1
 
     def _settle_pending_artifacts(self, job: HelixJob) -> HelixJob:
         if job.output_location is not None:
@@ -487,33 +567,73 @@ class JobReconciler(HeartbeatMixin, Controller):
         with tracer.start_as_current_span("jobs_reconciler/reclaim_queued_storage"):
             self._reclaim_queued_storage()
 
-        # Listing every stopped step is the expensive part, so it runs on a slower interval.
-        now = time.monotonic()
-        interval = self._storage_config.retention_interval_seconds
-        if self._last_retention_at is not None and now - self._last_retention_at < interval:
-            return
-        self._last_retention_at = now
+        started = time.monotonic()
+        if not self._retention_scan_in_progress:
+            if (
+                self._last_retention_at is not None
+                and started - self._last_retention_at < self._storage_config.retention_interval_seconds
+            ):
+                return
+            self._retention_scan_in_progress = True
+            self._retention_page = 1
+            self._retention_end_page = None
+        while not (self._stop_signal and self._stop_signal.is_set()):
+            if not self._retention_pending and not self._fetch_retention_page():
+                return  # Resume this page next tick, not after the retention interval.
+            while self._retention_pending:
+                if self._stop_signal and self._stop_signal.is_set():
+                    return
+                step = self._retention_pending.popleft()
+                if (step.status_details or {}).get(STORAGE_SWEPT_AT):
+                    continue  # Costs no request, so it does not count against the budget.
+                try:
+                    self._retain_step_storage(step)
+                except Exception:
+                    # Do not let a failing row starve subsequent rows. Next scan retries it.
+                    logger.exception(
+                        "Could not enforce storage retention",
+                        extra={"job": step.job, "step": step.name, "workspace": step.workspace},
+                    )
+                finally:
+                    self.emit_heartbeat()
+                # This is cooperative: a single HTTP operation keeps its existing timeout.
+                if time.monotonic() - started >= RETENTION_BUDGET_SECONDS:
+                    break
+            if not self._retention_pending:
+                if self._retention_page == self._retention_end_page:
+                    self._retention_scan_in_progress = False
+                    self._last_retention_at = time.monotonic()
+                    return
+                self._retention_page += 1
+            if time.monotonic() - started >= RETENTION_BUDGET_SECONDS:
+                return
+
+    def _fetch_retention_page(self) -> bool:
+        """Queue the current page of stopped steps. Return False if the listing failed."""
+        query = cast(
+            ListStepsQueryParams,
+            {
+                "filter[status]": "paused,error,cancelled",
+                # Sweeping changes updated_at. Never use it as the traversal order.
+                "sort": "created_at",
+                "page": self._retention_page,
+                "page_size": RETENTION_PAGE_SIZE,
+            },
+        )
         try:
-            steps = self._list_steps_with_status(
-                [HelixJobStatus.PAUSED.value, HelixJobStatus.ERROR.value, HelixJobStatus.CANCELLED.value],
-                on_progress=self.emit_heartbeat,
-            )
+            page = self._jobs.list_steps(name="-", workspace="-", query_params=query).page()
         except NemoClientError:
             logger.exception("Could not fetch paused and failed steps for storage retention")
-            return
-
-        for step in steps:
-            if (step.status_details or {}).get(STORAGE_SWEPT_AT):
-                continue
-            try:
-                self._retain_step_storage(step)
-            except Exception:
-                logger.exception(
-                    "Could not enforce storage retention",
-                    extra={"job": step.job, "step": step.name, "workspace": step.workspace},
-                )
-            finally:
-                self.emit_heartbeat()
+            return False
+        self._retention_pending.extend(page.items)
+        if self._retention_end_page is None:
+            # Freeze this scan's horizon: new arrivals must not indefinitely
+            # postpone revisiting failed, unexpired or offset-skipped rows.
+            self._retention_end_page = max(1, page.metadata["total_pages"])
+        elif not page.items:
+            self._retention_end_page = self._retention_page
+        self.emit_heartbeat()
+        return True
 
     def _reclaim_queued_storage(self) -> None:
         """Reclaim the storage of deleted and stopped jobs, and clear each record once it is gone.
@@ -538,12 +658,12 @@ class JobReconciler(HeartbeatMixin, Controller):
         for reclaim in reclaims:
             extra = {"job": reclaim.job_name, "workspace": reclaim.job_workspace}
             try:
-                if not self._reclaim_storage(reclaim):
-                    continue
                 try:
                     owner = self._system_entities.get_by_id(HelixJob, reclaim.job_id)
                 except EntityNotFoundError:
                     owner = None
+                if not self._reclaim_storage(reclaim, owner):
+                    continue
                 if owner is not None and owner.status in HelixJobStatus.lifecycle_pending():
                     continue
                 current = self._system_entities.get_by_id(HelixJobStorageReclaim, reclaim.id)
@@ -556,7 +676,7 @@ class JobReconciler(HeartbeatMixin, Controller):
             finally:
                 self.emit_heartbeat()
 
-    def _reclaim_storage(self, reclaim: HelixJobStorageReclaim) -> bool:
+    def _reclaim_storage(self, reclaim: HelixJobStorageReclaim, owner: HelixJob | None) -> bool:
         """Persist each completed target before moving on to another one.
 
         Backends may consume their completed cleanup workload when returning True. Calling
@@ -564,22 +684,28 @@ class JobReconciler(HeartbeatMixin, Controller):
         This also lets provider aliases sharing a cleanup workload make forward progress.
         """
         for target in reclaim.targets:
-            try:
-                backend = self._backend_registry.get_backend(provider=target.provider, profile=target.profile)
-            except KeyError:
-                # The profile is no longer configured, so nothing here can reach its storage.
-                logger.warning(
-                    "Skipping storage reclaim for an execution profile this controller does not have",
-                    extra={
-                        "job": reclaim.job_name,
-                        "workspace": reclaim.job_workspace,
-                        "provider": target.provider,
-                        "profile": target.profile,
-                    },
-                )
-            else:
-                if not backend.reclaim_persistent_storage(reclaim.job_workspace, reclaim.job_name):
-                    continue
+            if owner is None or not owner.storage_deletion_completed(target):
+                try:
+                    backend = self._backend_registry.get_backend(provider=target.provider, profile=target.profile)
+                except KeyError:
+                    # The deletion pass still needs to reclaim this target if the owner exists.
+                    logger.warning(
+                        "Skipping storage reclaim for an execution profile this controller does not have",
+                        extra={
+                            "job": reclaim.job_name,
+                            "workspace": reclaim.job_workspace,
+                            "provider": target.provider,
+                            "profile": target.profile,
+                        },
+                    )
+                else:
+                    if not backend.reclaim_persistent_storage(
+                        reclaim.job_workspace, reclaim.job_name, job_id=reclaim.job_id
+                    ):
+                        continue
+                    if owner is not None:
+                        # Save the receipt before removing the target from the queue.
+                        owner = self._system_entities.update(owner.with_completed_storage_deletion(target))
             reclaim = self._system_entities.update(
                 reclaim.model_copy(update={"targets": [pending for pending in reclaim.targets if pending != target]})
             )
@@ -589,10 +715,23 @@ class JobReconciler(HeartbeatMixin, Controller):
         job = self._jobs.get_job(name=step.job, workspace=step.workspace).data()
         # An older attempt's stopped step must not reclaim storage from under a rerun. It is not
         # marked either: step names repeat across attempts, so the update could land on the rerun's.
-        current_attempt_id = getattr(job, "attempt_id", None)
-        if current_attempt_id is not None and step.attempt_id != current_attempt_id:
+        if job.attempt_id != step.attempt_id:
             return
-        targets = storage_targets(job.platform_spec)
+        try:
+            attempt = self._system_entities.find_one(
+                HelixJobAttempt,
+                workspace=step.workspace,
+                filter_operation=LogicalOperation(
+                    operator=FilterOperator.AND,
+                    operations=[
+                        ComparisonOperation(field="id", operator=FilterOperator.EQ, value=step.attempt_id),
+                        ComparisonOperation(field="parent", operator=FilterOperator.EQ, value=job.id),
+                    ],
+                ),
+            )
+        except EntityNotFoundError:
+            return
+        targets = storage_targets(attempt.platform_spec)
         if not targets:
             self._mark_step_swept(step)
             return
@@ -612,6 +751,20 @@ class JobReconciler(HeartbeatMixin, Controller):
                 return
             if not self._mark_storage_reclaimed(step):
                 return
+
+        try:
+            current = self._system_entities.get_by_id(HelixJob, job.id)
+            if current.current_attempt_id != step.attempt_id or current.status not in {
+                HelixJobStatus.PAUSED,
+                HelixJobStatus.ERROR,
+                HelixJobStatus.CANCELLED,
+            }:
+                return
+            # Advance the Job version after marking the Attempt. A retry that missed
+            # the mark either already published or now has a stale Job version.
+            self._system_entities.update(current)
+        except (EntityConflictError, EntityNotFoundError):
+            return
 
         self._queue_storage_reclaim(job.id, step, targets)
         swept_status = step.status

@@ -166,6 +166,16 @@ authz:
         read:
           description: "Read intake traces"
     jobs:
+      members:
+        create:
+          description: "Create group-owned member Jobs"
+      attempts:
+        prepare:
+          description: "Prepare group-owned Job Attempts"
+        publish:
+          description: "Publish group-owned Job Attempts"
+        cancel:
+          description: "Cancel group-owned Job Attempts"
       cancel:
         description: "Cancel jobs"
       create:
@@ -417,6 +427,16 @@ authz:
       - workspaces.members.delete
       - models.trust-remote-code.set
       - models.tool-call-plugin.set
+    JobsController:
+      description: "Internal Jobs controller operations"
+      service_only: true
+      permissions:
+      - jobs.members.create
+      - jobs.members.update
+      - jobs.admissions.reserve
+      - jobs.attempts.prepare
+      - jobs.attempts.publish
+      - jobs.attempts.cancel
     ServiceEntityStore:
       description: "Internal service access to operational entities in the bound workspace"
       service_only: true
@@ -2099,6 +2119,14 @@ authz:
         - jobs:write
         - platform:write
     /apis/jobs/v2/workspaces/{workspace}/job-groups/{identifier}/members:
+      patch:
+        callers: [service_principal]
+        direct:
+          actor_perms: [jobs.members.update]
+        delegated:
+          actor_perms: [jobs.members.update]
+          subject_perms: []
+        scopes: [jobs:write, platform:write]
       get:
         direct:
           actor_perms:
@@ -2110,6 +2138,24 @@ authz:
         scopes:
         - jobs:read
         - platform:read
+    /apis/jobs/v2/workspaces/{workspace}/job-groups/{identifier}/members/{index}/job:
+      put:
+        callers: [service_principal]
+        direct:
+          actor_perms: [jobs.members.create]
+        delegated:
+          actor_perms: [jobs.members.create]
+          subject_perms: [jobs.create]
+        scopes: [jobs:write, platform:write]
+    /apis/jobs/v2/workspaces/{workspace}/job-groups/{identifier}/admissions/{attempt}:
+      put:
+        callers: [service_principal]
+        direct:
+          actor_perms: [jobs.admissions.reserve]
+        delegated:
+          actor_perms: [jobs.admissions.reserve]
+          subject_perms: []
+        scopes: [jobs:write, platform:write]
     /apis/jobs/v2/workspaces/{workspace}/job-groups/{identifier}/retry:
       post:
         direct:
@@ -2169,7 +2215,33 @@ authz:
         scopes:
         - jobs:read
         - platform:read
+    /apis/jobs/v2/workspaces/{workspace}/jobs/{job}/attempts/{attempt}/publish:
+      post:
+        callers: [service_principal]
+        direct:
+          actor_perms: [jobs.attempts.publish]
+        delegated:
+          actor_perms: [jobs.attempts.publish]
+          subject_perms: []
+        scopes: [jobs:write, platform:write]
+    /apis/jobs/v2/workspaces/{workspace}/jobs/{job}/attempts/{attempt}/cancel:
+      post:
+        callers: [service_principal]
+        direct:
+          actor_perms: [jobs.attempts.cancel]
+        delegated:
+          actor_perms: [jobs.attempts.cancel]
+          subject_perms: []
+        scopes: [jobs:write, platform:write]
     /apis/jobs/v2/workspaces/{workspace}/jobs/{job}/attempts/{attempt}:
+      put:
+        callers: [service_principal]
+        direct:
+          actor_perms: [jobs.attempts.prepare]
+        delegated:
+          actor_perms: [jobs.attempts.prepare]
+          subject_perms: []
+        scopes: [jobs:write, platform:write]
       get:
         direct:
           actor_perms:

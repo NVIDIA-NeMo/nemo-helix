@@ -13,7 +13,7 @@ Two list-response wrappers (``HelixJobListResultResponse``,
 entity instances server-side; the plugin exposes DTO equivalents for clients.
 """
 
-from typing import Annotated, Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional
 
 # Re-exported shared types (single source of truth in the plugin).
 # NB: ``AuthContext`` is intentionally NOT re-exported from the plugin here —
@@ -33,7 +33,7 @@ from nhx.common.entities import (
 from nhx.common.jobs.schemas import HelixJobResultResponse
 from nhx.common.jobs.schemas import HelixJobStatus as HelixJobStatus
 from nhx.core.jobs.entities import HelixJobTask
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 CreateHelixJobRequest = _types.CreateHelixJobRequest
 UpdateHelixJobRequest = _types.UpdateHelixJobRequest
@@ -47,6 +47,16 @@ HelixJobStatusDetailsUpdateRequest = _types.HelixJobStatusDetailsUpdateRequest
 HelixJobStatusUpdateRequest = _types.HelixJobStatusUpdateRequest
 HelixJobTaskUpdate = _types.HelixJobTaskUpdate
 job_artifact_base_path = _types.job_artifact_base_path
+
+
+class AttemptOperationConflictDetail(BaseModel):
+    code: Literal["operation_conflict", "concurrent_update"]
+    message: str
+
+
+class AttemptOperationConflictResponse(BaseModel):
+    detail: AttemptOperationConflictDetail
+
 
 # =============================================================================
 # Utilities

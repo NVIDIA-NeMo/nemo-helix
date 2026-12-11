@@ -94,7 +94,16 @@ class _SystemEntities:
         matching = [row for row in self._rows(entity_type) if _matches(row, filters)]
         page, page_size = kwargs.get("page", 1), kwargs.get("page_size", 100)
         start = (page - 1) * page_size
-        return SimpleNamespace(data=matching[start : start + page_size])
+        return SimpleNamespace(
+            data=matching[start : start + page_size],
+            pagination=SimpleNamespace(total_pages=max(1, (len(matching) + page_size - 1) // page_size)),
+        )
+
+    def get(self, entity_type, name, *, workspace):
+        for row in self._rows(entity_type):
+            if row.name == name and row.workspace == workspace:
+                return row
+        raise EntityNotFoundError(name)
 
     def get_by_id(self, entity_type, entity_id):
         if entity_type is HelixJobAttempt and entity_id in self.attempts:
@@ -145,6 +154,7 @@ def _deleting_job(job_id: str) -> SimpleNamespace:
         id=job_id,
         workspace="ws",
         name=job_id,
+        parent=None,
         status=HelixJobStatus.DELETION_PENDING,
         platform_spec=SimpleNamespace(steps=[]),
         output_location=None,
@@ -237,7 +247,7 @@ def test_storage_reclaim_and_pending_job_cleanup_are_not_throttled_by_housekeepi
 
     assert entities.jobs == []
     assert entities.reclaims == []
-    backend.reclaim_persistent_storage.assert_called_once_with("ws", "job-stopped")
+    backend.reclaim_persistent_storage.assert_called_once_with("ws", "job-stopped", job_id="job-stopped")
 
 
 def test_housekeeping_due_after_interval_elapses(backend_registry, mock_nemo_client):
@@ -352,6 +362,7 @@ def test_pending_job_cleanup_does_not_skip_rows_after_deleting_earlier_page(
             id=f"job-{i}",
             workspace="ws",
             name=f"job-{i}",
+            parent=None,
             status=HelixJobStatus.DELETION_PENDING,
             created_at=created_at,
             platform_spec=SimpleNamespace(steps=[]),
@@ -371,7 +382,12 @@ def test_pending_job_cleanup_does_not_skip_rows_after_deleting_earlier_page(
             page_size = kwargs["page_size"]
             start = (page - 1) * page_size
             return SimpleNamespace(data=list(remaining[start : start + page_size]))
-        return SimpleNamespace(data=[])
+        return SimpleNamespace(data=[], pagination=SimpleNamespace(total_pages=1))
+
+    def get(entity_type, name, *, workspace):
+        assert entity_type is HelixJobStorageReclaim
+        assert workspace == SYSTEM_WORKSPACE
+        raise EntityNotFoundError(name)
 
     def delete_by_id(entity_type, entity_id, **_kwargs):
         assert entity_type is HelixJob
@@ -380,6 +396,7 @@ def test_pending_job_cleanup_does_not_skip_rows_after_deleting_earlier_page(
 
     entities = MagicMock()
     entities.list.side_effect = list_entities
+    entities.get.side_effect = get
     entities.delete_by_id.side_effect = delete_by_id
     mock_jobs_client.list_steps.side_effect = _empty_list
     reconciler = JobReconciler(
