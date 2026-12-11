@@ -535,4 +535,86 @@ describe('NavigationDrawer', () => {
       expect(summaryCount()).toBe(2);
     });
   });
+
+  describe('Prefetching', () => {
+    const prefetchItems = () => {
+      const prefetch = {
+        jobs: vi.fn(() => Promise.resolve()),
+        traces: vi.fn(() => Promise.resolve()),
+        entries: vi.fn(() => Promise.resolve()),
+      };
+      const items = [
+        { id: 'jobs', slotLabel: 'Jobs', href: '/jobs', prefetch: prefetch.jobs },
+        {
+          id: 'traces',
+          slotLabel: 'Traces',
+          href: '/traces',
+          prefetch: prefetch.traces,
+          subItems: [
+            {
+              id: 'entries',
+              slotLabel: 'Entries',
+              href: '/traces/entries',
+              prefetch: prefetch.entries,
+            },
+          ],
+        },
+        { id: 'settings', slotLabel: 'Settings', href: '/settings' },
+      ];
+      return { prefetch, items };
+    };
+
+    it('starts loading a page when its link is hovered', async () => {
+      const user = userEvent.setup();
+      const { prefetch, items } = prefetchItems();
+      const NavigationDrawer = await importNavigationDrawer();
+      renderWithProjectRoute(<NavigationDrawer items={items} />);
+
+      await user.hover(await screen.findByRole('link', { name: 'Jobs' }));
+      await user.hover(screen.getByRole('link', { name: 'Traces' }));
+      await user.hover(screen.getByRole('link', { name: 'Entries' }));
+
+      expect(prefetch.jobs).toHaveBeenCalled();
+      expect(prefetch.traces).toHaveBeenCalled();
+      expect(prefetch.entries).toHaveBeenCalled();
+    });
+
+    it('starts loading a page when its link takes keyboard focus', async () => {
+      const user = userEvent.setup();
+      const { prefetch, items } = prefetchItems();
+      const NavigationDrawer = await importNavigationDrawer();
+      renderWithProjectRoute(<NavigationDrawer items={items} />);
+      await screen.findByRole('link', { name: 'Jobs' });
+
+      await user.tab();
+
+      expect(screen.getByRole('link', { name: 'Jobs' })).toHaveFocus();
+      expect(prefetch.jobs).toHaveBeenCalledTimes(1);
+      expect(prefetch.traces).not.toHaveBeenCalled();
+    });
+
+    it('prefetches from the collapsed rail as well', async () => {
+      const user = userEvent.setup();
+      const { prefetch, items } = prefetchItems();
+      const NavigationDrawer = await importNavigationDrawer();
+      renderWithProjectRoute(<NavigationDrawer items={items} collapsed />);
+
+      await user.hover(await screen.findByRole('link', { name: 'Entries' }));
+
+      expect(prefetch.entries).toHaveBeenCalled();
+    });
+
+    it('leaves a link without a prefetch as a plain link', async () => {
+      const user = userEvent.setup();
+      const { prefetch, items } = prefetchItems();
+      const NavigationDrawer = await importNavigationDrawer();
+      renderWithProjectRoute(<NavigationDrawer items={items} />);
+
+      await user.hover(await screen.findByRole('link', { name: 'Settings' }));
+
+      for (const fn of Object.values(prefetch)) {
+        expect(fn).not.toHaveBeenCalled();
+      }
+    });
+  });
 });

@@ -6,29 +6,29 @@ import { ENTITY_ICONS } from '@nemo/common/src/constants/entityIcons';
 import { VIRTUAL_MODELS_ROUTE_ENABLED } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
 import { iconColorClass } from '@studio/routes/constants';
+import { lazyRoute } from '@studio/routes/lazyRoute';
 import { gateVirtualModelsRoutes, getWorkspaceVirtualModelsRoute } from '@studio/routes/utils';
-import { lazy } from 'react';
 import { Navigate, type RouteObject } from 'react-router';
 
-const VirtualModelsListRoute = lazy(() =>
+const VirtualModelsListRoute = lazyRoute(() =>
   import('@studio/routes/VirtualModelsListRoute').then((module) => ({
     default: module.VirtualModelsListRoute,
   }))
 );
 
-const VirtualModelDetailRoute = lazy(() =>
+const VirtualModelDetailRoute = lazyRoute(() =>
   import('@studio/routes/virtualModels/VirtualModelDetailRoute').then((m) => ({
     default: m.VirtualModelDetailRoute,
   }))
 );
 
-const VirtualModelDetailsTab = lazy(() =>
+const VirtualModelDetailsTab = lazyRoute(() =>
   import('@studio/routes/virtualModels/VirtualModelDetailsTab').then((m) => ({
     default: m.VirtualModelDetailsTab,
   }))
 );
 
-const VirtualModelChatTab = lazy(() =>
+const VirtualModelChatTab = lazyRoute(() =>
   import('@studio/routes/virtualModels/VirtualModelChatTab').then((m) => ({
     default: m.VirtualModelChatTab,
   }))
@@ -71,6 +71,7 @@ export const getVirtualModelsSideNavItems = (workspace: string) =>
           slotIcon: <NavIcon className={iconColorClass} />,
           slotLabel: 'Virtual Models',
           href: getWorkspaceVirtualModelsRoute(workspace),
+          prefetch: VirtualModelsListRoute.preload,
         },
       ]
     : [];

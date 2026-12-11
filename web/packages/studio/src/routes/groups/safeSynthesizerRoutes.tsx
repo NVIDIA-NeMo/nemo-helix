@@ -5,26 +5,27 @@ import { RouteErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { ENTITY_ICONS } from '@nemo/common/src/constants/entityIcons';
 import { ROUTES } from '@studio/constants/routes';
 import { iconColorClass } from '@studio/routes/constants';
+import { lazyRoute } from '@studio/routes/lazyRoute';
 import { getWorkspaceSafeSynthesizerRoute } from '@studio/routes/utils';
-import { type FC, lazy } from 'react';
+import type { FC } from 'react';
 import type { RouteObject } from 'react-router';
 
-const SafeSynthesizerListRoute = lazy(() =>
+const SafeSynthesizerListRoute = lazyRoute(() =>
   import('@studio/routes/SafeSynthesizerListRoute').then((m) => ({
     default: m.SafeSynthesizerListRoute as FC,
   }))
 );
-const SafeSynthesizerNewRoute = lazy(() =>
+const SafeSynthesizerNewRoute = lazyRoute(() =>
   import('@studio/routes/SafeSynthesizerNewRoute').then((m) => ({
     default: m.SafeSynthesizerNewRoute as FC,
   }))
 );
-const GenerateJobDetailsRoute = lazy(() =>
+const GenerateJobDetailsRoute = lazyRoute(() =>
   import('@studio/routes/SafeSynthesizerJobDetailsRoute').then((m) => ({
     default: m.GenerateJobDetailsRoute as FC,
   }))
 );
-const GenerateJobReportRoute = lazy(() =>
+const GenerateJobReportRoute = lazyRoute(() =>
   import('@studio/routes/SafeSynthesizerJobReportRoute').then((m) => ({
     default: m.GenerateJobReportRoute as FC,
   }))
@@ -61,5 +62,6 @@ export const getSafeSynthesizerSideNavItems = (workspace: string) => [
     slotIcon: <NavIcon className={iconColorClass} />,
     slotLabel: 'Safe Synthesizer',
     href: getWorkspaceSafeSynthesizerRoute(workspace),
+    prefetch: SafeSynthesizerListRoute.preload,
   },
 ];

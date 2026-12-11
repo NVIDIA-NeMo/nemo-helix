@@ -6,45 +6,47 @@ import { Apps } from '@nemo/icons/icons';
 import { DASHBOARD_ROUTE_ENABLED, DASHBOARD_SANDBOX_ENABLED } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
 import { iconColorClass } from '@studio/routes/constants';
+import { lazyRoute } from '@studio/routes/lazyRoute';
 import {
   gateAssistantStudioRoutes,
   gateDashboardRoutes,
   getWorkspaceDashboardRoute,
 } from '@studio/routes/utils';
-import { lazy, type ReactNode } from 'react';
 import type { RouteObject } from 'react-router';
 
-const DashboardLandingRoute = lazy(() =>
+const DashboardLandingRoute = lazyRoute(() =>
   import('@studio/routes/DashboardLandingRoute').then((module) => ({
     default: module.DashboardLandingRoute,
   }))
 );
-const WorkspaceDashboardHomeRoute = lazy(() =>
+const WorkspaceDashboardHomeRoute = lazyRoute(() =>
   import('@studio/routes/WorkspaceDashboardHomeRoute').then((module) => ({
     default: module.WorkspaceDashboardHomeRoute,
   }))
 );
-const AssistantChatRoute = lazy(() =>
+const AssistantChatRoute = lazyRoute(() =>
   import('@studio/routes/agents/AssistantChatRoute').then((module) => ({
     default: module.AssistantChatRoute,
   }))
 );
 
 /**
- * Picks which page renders at `/workspaces/:workspace/dashboard`; DASHBOARD_SANDBOX_ENABLED wins
- * over ASSISTANT_STUDIO_ENABLED since the new dashboard replaces every prior landing.
+ * Picks which page renders at `/workspaces/:workspace/dashboard`. The side-nav row prefetches the
+ * same pick, so it never loads a dashboard the route will not render.
  */
-const getDashboardElement = (): ReactNode => {
+const getDashboardPage = () => {
   if (DASHBOARD_SANDBOX_ENABLED) {
-    return <WorkspaceDashboardHomeRoute />;
+    return WorkspaceDashboardHomeRoute;
   }
-  return <DashboardLandingRoute />;
+  return DashboardLandingRoute;
 };
+
+const DashboardPage = getDashboardPage();
 
 export const dashboardRoutes: RouteObject[] = gateDashboardRoutes([
   {
     path: ROUTES.workspace.dashboard,
-    element: getDashboardElement(),
+    element: <DashboardPage />,
     errorElement: <RouteErrorPanel title="Workspace" />,
   },
   ...gateAssistantStudioRoutes([
@@ -64,6 +66,7 @@ export const getDashboardSideNavItems = (workspace: string) =>
           slotIcon: <Apps className={iconColorClass} />,
           slotLabel: 'Dashboard',
           href: getWorkspaceDashboardRoute(workspace),
+          prefetch: DashboardPage.preload,
         },
       ]
     : [];

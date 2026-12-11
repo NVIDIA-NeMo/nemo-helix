@@ -7,35 +7,35 @@ import { GUARDRAILS_ENABLED } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
 import { iconColorClass } from '@studio/routes/constants';
 import { GUARDRAIL_CHECKS_DEFAULT_SUB_TAB } from '@studio/routes/guardrails/GuardrailChecksTab/constants';
+import { lazyRoute } from '@studio/routes/lazyRoute';
 import { gateGuardrailsRoutes, getGuardrailsRoute } from '@studio/routes/utils';
-import { lazy } from 'react';
 import { Navigate, type RouteObject } from 'react-router';
 
-const GuardrailsRoute = lazy(() =>
+const GuardrailsRoute = lazyRoute(() =>
   import('@studio/routes/guardrails/GuardrailsRoute').then((m) => ({
     default: m.GuardrailsRoute,
   }))
 );
 
-const GuardrailDetailRoute = lazy(() =>
+const GuardrailDetailRoute = lazyRoute(() =>
   import('@studio/routes/guardrails/GuardrailDetailRoute').then((m) => ({
     default: m.GuardrailDetailRoute,
   }))
 );
 
-const GuardrailConfigTab = lazy(() =>
+const GuardrailConfigTab = lazyRoute(() =>
   import('@studio/routes/guardrails/GuardrailConfigTab').then((m) => ({
     default: m.GuardrailConfigTab,
   }))
 );
 
-const GuardrailChecksTab = lazy(() =>
+const GuardrailChecksTab = lazyRoute(() =>
   import('@studio/routes/guardrails/GuardrailChecksTab').then((m) => ({
     default: m.GuardrailChecksTab,
   }))
 );
 
-const GuardrailVirtualModelsTab = lazy(() =>
+const GuardrailVirtualModelsTab = lazyRoute(() =>
   import('@studio/routes/guardrails/GuardrailVirtualModelsTab').then((m) => ({
     default: m.GuardrailVirtualModelsTab,
   }))
@@ -86,6 +86,7 @@ export const getGuardrailsSideNavItems = (workspace: string) =>
           slotIcon: <NavIcon className={iconColorClass} />,
           slotLabel: 'Guardrails',
           href: getGuardrailsRoute(workspace),
+          prefetch: GuardrailsRoute.preload,
         },
       ]
     : [];
