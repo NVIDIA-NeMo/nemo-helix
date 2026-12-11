@@ -772,7 +772,9 @@ class FakeJobAuth:
         self.principal = FakeJobPrincipal(principal_id, on_behalf_of)
         self.service_attributes = attributes
         #: The Job ID an exchanged token names; ``None`` for any other credential, as for a subprocess Job's token.
-        self.workload_job_uid: str | None = None
+        self.workload_job_id: str | None = None
+        #: The Job attempt an exchanged token names; ``None`` whenever ``workload_job_id`` is.
+        self.workload_attempt_id: str | None = None
 
     @property
     def trusted_header_identity(self) -> bool:
