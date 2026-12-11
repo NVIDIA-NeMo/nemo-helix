@@ -245,8 +245,8 @@ async def _build_authorization_data_internal(
             plugin_role_grants=plugin_role_grants,
             quarantined_permissions=quarantined_permissions,
         )
-    # Callback roles can only be projected from an active private registration.
-    # Static data or plugin role contributions must not manufacture one.
+    # Interactive callbacks are authorized as users. Never resurrect a retired
+    # sidecar role from static data or an installed plugin's role contribution.
     validate_static_authz_data(static_data)
     roles = static_data["authz"].get("roles", {})
     for role_name in list(roles):

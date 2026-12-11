@@ -10,12 +10,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Literal, Mapping
 
-from nemo_helix_plugin.auth.workload_delegations import SYSTEM_WORKSPACE
-from nemo_helix_plugin.community_plugins.callback_identity import (
-    PLUGIN_INSTALLATION_POLICY_FIELD,
-    PLUGIN_PRINCIPAL_PREFIX,
-    canonical_installation_id,
-)
+from nemo_helix_plugin.community_plugins.callback_identity import PLUGIN_PRINCIPAL_PREFIX
 from nemo_helix_plugin.discovery import discover_entry_points
 from nhx.common.auth.principal_identifier import (
     InvalidPrincipalIdentifier,
@@ -31,10 +26,8 @@ from nhx.core.entities.app.repository import (
     get_async_session_maker,
     initialize_async_engine,
 )
-from nhx.core.entities.app.repository.sqlalchemy.models import DBEntity
 from nhx.core.entities.config import EntitiesConfig
 from nhx.core.entities.initialize import initialize_database
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 logger = logging.getLogger(__name__)
@@ -272,10 +265,14 @@ class AccountResolver:
 
     async def resolve_authz_input(self, auth_input: Mapping[str, Any]) -> ResolvedAccountContext:
         """Resolve account context for a PDP input document."""
+        # Never rematerialize a legacy sidecar identity from a cached service
+        # token or an operator allowlist. Interactive callbacks are user calls.
+        if any(
+            (_string_value(auth_input, k) or "").startswith(PLUGIN_PRINCIPAL_PREFIX)
+            for k in ("principal_id", "on_behalf_of_principal_id")
+        ):
+            raise ServicePrincipalNotAllowedError("Interactive plugins do not have platform identities")
         use_cache = not _issues_access_key(auth_input)
-        principal = _string_value(auth_input, "principal_id") or ""
-        if principal.startswith(PLUGIN_PRINCIPAL_PREFIX):
-            return await self._resolve_installed_plugin(principal, auth_input, use_cache=use_cache)
         context = ResolvedAccountContext(
             actor_account_id=_string_value(auth_input, "actor_account_id"),
             actor_aliases=_list_of_strings(auth_input, "actor_aliases"),
@@ -317,40 +314,8 @@ class AccountResolver:
 
         return context
 
-    async def _resolve_installed_plugin(
-        self, principal: str, auth_input: Mapping[str, Any], *, use_cache: bool
-    ) -> ResolvedAccountContext:
-        # This opt-in applies to this exact direct actor, not arbitrary aliases or
-        # caller-provided identity_resolution descriptors. Authorization still needs IAM.
-        generation = canonical_installation_id(auth_input.get(PLUGIN_INSTALLATION_POLICY_FIELD))
-        if not generation or auth_input.get("on_behalf_of_principal_id"):
-            raise ServicePrincipalNotAllowedError("Missing direct plugin installation proof")
-        maker = await get_account_session_maker()
-        async with maker() as session:
-            active = await session.scalar(
-                select(DBEntity.id).where(
-                    DBEntity.workspace == SYSTEM_WORKSPACE,
-                    DBEntity.parent.is_(None),
-                    DBEntity.entity_type == "plugins_installation",
-                    DBEntity.name == principal.removeprefix(PLUGIN_PRINCIPAL_PREFIX),
-                    DBEntity.data["authenticated_workload"].as_boolean().is_(True),
-                    DBEntity.data["desired"].as_string() == "enabled",
-                    DBEntity.data["phase"].as_string() == "ready",
-                    DBEntity.data["resources"]["installation_id"].as_string() == generation,
-                )
-            )
-        if not active:
-            raise ServicePrincipalNotAllowedError("Plugin installation is not active")
-        descriptor = _descriptor_from_input({"principal_id": principal})
-        if descriptor is None:
-            raise ServicePrincipalNotAllowedError("Malformed plugin principal")
-        account_id, aliases, kind = await self._resolve_descriptor(
-            descriptor, use_cache=use_cache, installed_service=principal.removeprefix("service:")
-        )
-        return ResolvedAccountContext(actor_account_id=account_id, actor_aliases=aliases, caller_kind=kind)
-
     async def _resolve_descriptor(
-        self, descriptor: Mapping[str, Any], *, use_cache: bool = True, installed_service: str | None = None
+        self, descriptor: Mapping[str, Any], *, use_cache: bool = True
     ) -> tuple[str, list[str], CallerKind]:
         issuer = _string_value(descriptor, "issuer")
         subject = _string_value(descriptor, "subject")
@@ -360,7 +325,7 @@ class AccountResolver:
             raise AccountResolutionError("Identity descriptor is missing issuer or subject")
 
         caller_kind: CallerKind = "service_principal" if account_type == "service" else "principal"
-        if account_type == "service" and subject != installed_service:
+        if account_type == "service":
             self._require_allowed_service(subject)
 
         claims_snapshot = descriptor.get("claims_snapshot")

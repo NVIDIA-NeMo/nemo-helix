@@ -271,18 +271,9 @@ allow_request if {
 # Default allow (deny_request overrides allow_request when true)
 default deny_request := false
 
-# Always intersect normal route authorization with the approved callback role.
-# This deny also fences the service no-match, admin, and wildcard shortcuts.
-deny_request if {
-	data.common.plugin_identity_request
-	not plugin_callback_route_allowed
-}
-
-plugin_callback_route_allowed if {
-	workspace := workspace_scan
-	data.common.plugin_callback_permissions(workspace, selected_route_contract.actor_perms)
-	scope_check_passed
-}
+# Retired sidecar credentials never acquire the default service role or an
+# admin/no-match bypass. Interactive callbacks reach Intake as the caller.
+deny_request if data.common.plugin_identity_request
 
 # A selected branch must exist even for admins and permissionless routes.
 # Delegated requirements pass independently; no other branch supplies them.

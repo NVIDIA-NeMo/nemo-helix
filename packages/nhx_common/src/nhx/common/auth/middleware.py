@@ -12,6 +12,7 @@ import httpx
 from fastapi import Request, Response
 from nemo_helix_plugin.client.errors import NemoClientError, NotFoundError
 from nemo_helix_plugin.community_plugins.callback_identity import PLUGIN_PRINCIPAL_PREFIX
+from nemo_helix_plugin.community_plugins.invocation import is_invocation_callback
 from nhx.common.config import AuthConfig, get_auth_config
 from nhx.common.observability.context import get_app_ctx
 from nhx.common.platform_endpoint import parse_platform_endpoint
@@ -550,7 +551,7 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
         """
         path = request.url.path
 
-        if is_auth_middleware_excluded_path(path):
+        if is_auth_middleware_excluded_path(path) or is_invocation_callback(request.method, path):
             return await call_next(request)
 
         if request.method in ("GET", "HEAD") and path in PUBLIC_GET_PATHS:

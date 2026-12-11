@@ -14,9 +14,10 @@ from nemo_deployments_plugin.backends.docker.containers import (
     build_docker_plan,
     validate_config_for_docker,
 )
-from nemo_deployments_plugin.config import DeploymentsConfig
-from nemo_deployments_plugin.entities import Container, ContainerPort, DeploymentConfig, EnvVar, WorkloadIdentitySpec
+from nemo_deployments_plugin.deployment_auth import resolve_deployment_auth_config
+from nemo_deployments_plugin.entities import Container, ContainerPort, DeploymentConfig, WorkloadIdentitySpec
 from nemo_helix_plugin.auth import AuthContext
+from nemo_helix_plugin.community_plugins.invocation import INVOCATION_KIND
 
 _AUTH_PROXY_MOD = "nemo_deployments_plugin.auth_proxy"
 
@@ -54,41 +55,27 @@ def test_auth_proxy_injected_as_docker_sidecar_when_auth_on(exchange: bool) -> N
     assert proxy.ports == []
 
 
-@pytest.mark.parametrize("misconfiguration", [None, "port", "env", "sidecar"])
-def test_plugin_primary_receives_only_managed_loopback_origin(misconfiguration: str | None) -> None:
-    api = Container(
-        name="api",
-        image="example/phoenix",
-        ports=[ContainerPort(containerPort=9310 if misconfiguration == "port" else 6007)],
-        env=[EnvVar(name="NHX_PLUGIN_CALLBACK_URL", value="https://other.test")] if misconfiguration == "env" else [],
-    )
-    containers = [api, Container(name="extra", image="example/extra")] if misconfiguration == "sidecar" else [api]
-    config = DeploymentConfig(
-        name="plugin-phoenix-api",
+def test_invocation_api_has_only_an_uncredentialed_primary() -> None:
+    cfg = DeploymentConfig(
         workspace="system",
-        containers=containers,
+        name="plugin-phoenix-api",
+        containers=[Container(name="api", image="example/phoenix")],
         workload_identity=WorkloadIdentitySpec(
-            enabled=True, workload_kind="community-plugin", workload_id="aaaaaaaa-1111-4222-8333-444444444444"
+            enabled=True, workload_kind=INVOCATION_KIND, workload_id="aaaaaaaa-1111-4222-8333-444444444444"
         ),
     )
     with (
         patch(f"{_AUTH_PROXY_MOD}.platform_auth_enabled", return_value=True),
-        patch(f"{_AUTH_PROXY_MOD}.is_workload_identity_token_exchange_enabled", return_value=True),
-        patch(f"{_AUTH_PROXY_MOD}._upstream_base_url", return_value="https://platform.test"),
-        patch(
-            f"{_AUTH_PROXY_MOD}.get_nemo_config",
-            return_value=DeploymentsConfig(auth_proxy_port=9310, auth_proxy_image="example/nhx-api"),
-        ),
+        patch("nemo_deployments_plugin.deployment_auth.platform_auth_enabled", return_value=True),
     ):
-        if misconfiguration:
-            with pytest.raises(DeploymentConfigError):
-                build_docker_plan(config, auth_context=AuthContext(principal_id="service:plugins"))
-            return
-        plan = build_docker_plan(config, auth_context=AuthContext(principal_id="service:plugins"))
-    assert plan.primary.env == [EnvVar(name="NHX_PLUGIN_CALLBACK_URL", value="http://127.0.0.1:9310")]
-    assert config.containers[0].env == []
-    assert [c.name for c in plan.sidecars] == ["auth-proxy"]
-    assert EnvVar(name="NHX_AUTH_PROXY_PORT", value="9310") in plan.sidecars[0].env
+        plan = build_docker_plan(cfg, auth_context=AuthContext(principal_id="service:plugins"))
+        assert plan.primary.name == "api" and not plan.sidecars and not plan.init_containers
+        resolved = resolve_deployment_auth_config(cfg, allow_invocation_api=True)
+        assert not resolved.auth_proxy_sidecar and resolved.workload_identity and not resolved.workload_identity.enabled
+        with pytest.raises(ValueError, match="registry-owned"):
+            build_docker_plan(cfg, auth_context=AuthContext(principal_id="someone"))
+        with pytest.raises(ValueError, match="Docker executor"):
+            resolve_deployment_auth_config(cfg)
 
 
 def test_auth_proxy_not_injected_when_auth_off() -> None:

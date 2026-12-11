@@ -3,7 +3,7 @@
 
 """Auth-proxy sidecar compilation.
 
-Every deployment with platform auth enabled gets a loopback auth-proxy
+Except for invocation-only Docker plugin APIs, deployments with platform auth enabled get a loopback auth-proxy
 sidecar injected: the nhx-api image running ``nemo services run --sidecars
 auth-proxy``, which stamps ``X-NHX-Principal-Id: service:<identity>`` on the
 workload's platform calls. The workload targets the proxy on localhost.
@@ -26,14 +26,13 @@ from nemo_deployments_plugin.entities import (
     RestartPolicy,
 )
 from nemo_helix_plugin.auth import AuthContext, platform_auth_enabled
-from nemo_helix_plugin.auth.workload_identity import is_workload_identity_token_exchange_enabled
 from nemo_helix_plugin.community_plugins.callback_identity import (
-    PLUGIN_PRINCIPAL_PREFIX,
     PLUGIN_WORKLOAD_KIND,
     REGISTRY_PRINCIPAL,
     api_callback_principal,
     canonical_installation_id,
 )
+from nemo_helix_plugin.community_plugins.invocation import INVOCATION_KIND
 from nemo_helix_plugin.config import LOOPBACK_ADDRESSES, get_nemo_config
 from nemo_helix_plugin.jobs.image import get_qualified_image
 
@@ -55,7 +54,7 @@ def auth_proxy_port() -> int:
     return get_nemo_config(DeploymentsConfig).auth_proxy_port
 
 
-def _upstream_base_url(*, docker: bool, advertised: bool = False) -> str:
+def _upstream_base_url(*, docker: bool) -> str:
     """Return the platform base URL the sidecar forwards to, reachable from its container.
 
     In docker mode the platform base URL is often a host loopback the container
@@ -65,8 +64,7 @@ def _upstream_base_url(*, docker: bool, advertised: bool = False) -> str:
     """
     from nemo_helix_plugin.config import determine_loopback_override, get_platform_config
 
-    platform = get_platform_config()
-    base_url = (platform.effective_advertised_base_url if advertised else platform.base_url).rstrip("/")
+    base_url = get_platform_config().base_url.rstrip("/")
     if not docker:
         return base_url
     override = determine_loopback_override()
@@ -84,8 +82,8 @@ def build_auth_proxy_container(
 ) -> Container | None:
     """Return the auth-proxy sidecar Container for *config*, or None.
 
-    Returns None when platform auth is disabled. Every authenticated managed
-    deployment gets a proxy, regardless of persisted opt-in flags.
+    Returns None when platform auth is disabled or a registry-owned Docker API
+    uses invocation-only callbacks. Ordinary authenticated deployments always get a proxy.
     Pass ``docker=True`` so the sidecar's upstream is rewritten to a
     docker-reachable host.
 
@@ -95,6 +93,28 @@ def build_auth_proxy_container(
     if not platform_auth_enabled():
         return None
 
+    spec = config.workload_identity
+    registry_owned = auth_context is not None and REGISTRY_PRINCIPAL in (
+        auth_context.principal_id,
+        auth_context.principal_on_behalf_of,
+    )
+    if spec and spec.workload_kind == INVOCATION_KIND:
+        if (
+            not docker
+            or not auth_context
+            or auth_context.principal_id != REGISTRY_PRINCIPAL
+            or auth_context.principal_on_behalf_of
+            or not api_callback_principal(f"{config.workspace}/{config.name}")
+            or not canonical_installation_id(spec.workload_id)
+            or spec.enabled
+            or len(config.containers) != 1
+            or config.containers[0].name != "api"
+            or config.init_containers
+        ):
+            raise ValueError("Invocation mode requires a registry-owned Docker API without workload credentials")
+        return None
+    if registry_owned or (spec and spec.workload_kind == PLUGIN_WORKLOAD_KIND):
+        raise ValueError("Legacy plugin sidecars require uninstall and reinstall")
     deployments_config = get_nemo_config(DeploymentsConfig)
     identity = config.auth_proxy_sidecar_identity or "deployments"
     if auth_context is None:
@@ -104,36 +124,11 @@ def build_auth_proxy_container(
         raise ValueError("auth-proxy delegation requires a captured creator identity")
     if config.auth_proxy_sidecar_on_behalf_of and config.auth_proxy_sidecar_on_behalf_of != on_behalf_of:
         raise ValueError("auth-proxy on-behalf-of identity does not match its captured creator")
-    spec = config.workload_identity
-    plugin_workload = (spec is not None and spec.workload_kind == PLUGIN_WORKLOAD_KIND) or REGISTRY_PRINCIPAL in (
-        auth_context.principal_id,
-        auth_context.principal_on_behalf_of,
-    )
-    if plugin_workload:
-        principal = api_callback_principal(f"{config.workspace}/{config.name}")
-        if (
-            not docker
-            or not is_workload_identity_token_exchange_enabled()
-            or not spec
-            or not spec.enabled
-            or spec.workload_kind != PLUGIN_WORKLOAD_KIND
-            or canonical_installation_id(spec.workload_id) is None
-            or principal is None
-            or auth_context.principal_id != REGISTRY_PRINCIPAL
-            or auth_context.principal_on_behalf_of
-        ):
-            raise ValueError("Plugin callback sidecar requires registry-owned Docker workload token exchange")
-        identity = principal.removeprefix("service:")
-    elif f"service:{identity}".startswith(PLUGIN_PRINCIPAL_PREFIX):
-        raise ValueError("Plugin service identities are reserved for registry-owned deployments")
     port = deployments_config.auth_proxy_port
     image = deployments_config.auth_proxy_image or get_qualified_image(deployments_config.auth_proxy_image_name)
 
-    upstream = _upstream_base_url(docker=docker, advertised=plugin_workload)
-    if plugin_workload and urlsplit(upstream).scheme != "https":
-        raise ValueError("Plugin callback sidecar requires a Docker-reachable HTTPS platform endpoint")
     env = [
-        EnvVar(name="NHX_BASE_URL", value=upstream),
+        EnvVar(name="NHX_BASE_URL", value=_upstream_base_url(docker=docker)),
         EnvVar(name=_AUTH_PROXY_PRINCIPAL_ENVVAR, value=identity),
         EnvVar(name=_AUTH_PROXY_HOST_ENVVAR, value="127.0.0.1"),
         EnvVar(name=_AUTH_PROXY_PORT_ENVVAR, value=str(port)),
@@ -145,20 +140,13 @@ def build_auth_proxy_container(
         # Same reason: keep the default data dir off the image-owned home.
         EnvVar(name=_AUTH_PROXY_DATA_DIR_ENVVAR, value="/tmp/nhx-data"),
     ]
-    if not plugin_workload:
-        env.append(EnvVar(name=_AUTH_PROXY_ON_BEHALF_OF_ENVVAR, value=on_behalf_of))
-        env.append(EnvVar(name=_AUTH_PROXY_AUTH_CONTEXT_ENVVAR, value=auth_context.model_dump_json()))
+    env.append(EnvVar(name=_AUTH_PROXY_ON_BEHALF_OF_ENVVAR, value=on_behalf_of))
+    env.append(EnvVar(name=_AUTH_PROXY_AUTH_CONTEXT_ENVVAR, value=auth_context.model_dump_json()))
 
     # Token exchange uses the same gateway and mounted CA files as the primary
     # workload. Copy only its CA paths, never its credentials or identity knobs.
     # Trusted-header delegation uses platform trust rather than workload input.
-    # Plugin env is publisher-authored. Its CA overrides are not the proxy's trust roots.
-    if (
-        not plugin_workload
-        and config.workload_identity is not None
-        and config.workload_identity.enabled
-        and config.containers
-    ):
+    if config.workload_identity is not None and config.workload_identity.enabled and config.containers:
         env.extend(
             item.model_copy()
             for item in config.containers[0].env

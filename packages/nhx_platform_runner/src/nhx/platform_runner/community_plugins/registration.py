@@ -26,6 +26,7 @@ class PluginInstallation(NemoEntity, entity_type="plugins_installation"):
     consent_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     approved_by: str = Field(min_length=1)
     authenticated_workload: bool = Field(default=False, strict=True)
+    invocation_callbacks: bool = Field(default=False, strict=True)
     callback_bindings_provisioned: bool = False
     desired: Literal["enabled", "disabled", "removed"] = "enabled"
     resources: ComponentResources = Field(default_factory=lambda: ComponentResources(installation_id=uuid4()))
@@ -35,6 +36,8 @@ class PluginInstallation(NemoEntity, entity_type="plugins_installation"):
     def check_snapshot(self) -> Self:
         if self.workspace != SYSTEM_WORKSPACE or self.snapshot.plugin.name != self.name:
             raise ValueError("Plugin installation must match its name in the system workspace")
+        if self.invocation_callbacks and not self.authenticated_workload:
+            raise ValueError("Invocation callbacks require an authenticated workload")
         if self.authenticated_workload and (
             self.approved_by == "local-operator" or not isinstance(self.snapshot, DeploymentManifest)
         ):
@@ -50,7 +53,11 @@ class PluginInstallation(NemoEntity, entity_type="plugins_installation"):
 
     @property
     def allows_traffic(self) -> bool:
-        return self.desired == "enabled" and self.phase == "ready"
+        return (
+            self.desired == "enabled"
+            and self.phase == "ready"
+            and (not self.authenticated_workload or self.invocation_callbacks)
+        )
 
 
 async def set_desired_state(
@@ -58,6 +65,8 @@ async def set_desired_state(
 ) -> PluginInstallation:
     """Commit the routing decision before touching deployments. Removal is terminal."""
     record = await entities_client.get(PluginInstallation, name=name, workspace=SYSTEM_WORKSPACE)
+    if desired == "enabled" and record.authenticated_workload and not record.invocation_callbacks:
+        raise ValueError("Legacy sidecar deployment requires uninstall and reinstall")
     if record.desired == desired:
         return record
     if record.desired == "removed":
@@ -92,17 +101,19 @@ async def reconcile_registration(
         record.snapshot, installation_id=record.resources.installation_id if record.authenticated_workload else None
     )
     provisioned = record.callback_bindings_provisioned
-    if record.snapshot.plugin.permissions and (
-        record.desired == "removed"
-        or (record.desired == "disabled" and record.phase != "disabled")
-        or (record.desired == "enabled" and not provisioned)
+    if record.authenticated_workload and not record.invocation_callbacks and record.desired == "enabled":
+        raise ValueError("Legacy sidecar deployment requires uninstall and reinstall")
+    # Legacy registrations can only tear down bindings; invocation mode never
+    # creates a plugin IAM grant, including across restart and re-enable.
+    if (
+        not record.invocation_callbacks
+        and record.snapshot.plugin.permissions
+        and (record.desired == "removed" or (record.desired == "disabled" and record.phase != "disabled"))
     ):
         if sync_bindings is None:
             raise ValueError("Cannot reconcile callback permissions without IAM")
         await sync_bindings(record)
-        # Do not undo a later IAM revocation because the workload restarts or a
-        # probe temporarily fails. Only an explicit enable starts a new grant pass.
-        record.callback_bindings_provisioned = record.desired == "enabled"
+        record.callback_bindings_provisioned = False
     observation = await reconcile_image_api(deployments_client, plan, record.desired, record.resources)
     if observation.phase == "removed":
         await entities_client.delete_by_id(PluginInstallation, record.id, expected_db_version=record.db_version)

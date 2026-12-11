@@ -173,7 +173,7 @@ class DeployablePlugin[E: EnvName](PluginIdentity):
         max_length=128,
         # Existing v2 snapshots without this field must retain their consent digest.
         exclude_if=lambda workspaces: not workspaces,
-        description="Temporary upper bound on this service identity's callback grants. Empty grants none. Does not grant users access or restrict where the plugin is installed.",
+        description="Additional ceiling on invocation callbacks. Empty permits none. The callback must also match the caller's workspace and permissions.",
     )
     endpoints: tuple[EndpointMapping | ComponentMapping, ...] = Field(default=(), max_length=256)
     bundle: BundleSpec | ComponentBundle | None = None

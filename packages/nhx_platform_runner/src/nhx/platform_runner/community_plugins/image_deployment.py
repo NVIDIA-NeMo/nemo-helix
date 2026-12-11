@@ -8,8 +8,9 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from nemo_helix_plugin.auth.workload_delegations import SYSTEM_WORKSPACE
-from nemo_helix_plugin.community_plugins.callback_identity import PLUGIN_WORKLOAD_KIND
+from nemo_helix_plugin.community_plugins.callback_identity import PLUGIN_CALLBACK_URL_ENV
 from nemo_helix_plugin.community_plugins.deployable import ComponentMapping, DeploymentManifest, EnvSetting, ImageSource
+from nemo_helix_plugin.community_plugins.invocation import CALLBACK_PREFIX, INVOCATION_KIND
 from nemo_helix_plugin.community_plugins.token_contract import (
     PLUGIN_AUDIENCE_ENV,
     PLUGIN_ISSUER_ENV,
@@ -75,6 +76,12 @@ def plan_image_api(
             RequestEnvVar(name=PLUGIN_JWKS_ENV, value=origin.geturl().rstrip("/") + ACCESS_KEY_JWKS_PATH),
         ]
     )
+    if installation_id is not None:
+        env.append(
+            RequestEnvVar(
+                name=PLUGIN_CALLBACK_URL_ENV, value=origin.geturl().rstrip("/") + CALLBACK_PREFIX + "/" + plugin.name
+            )
+        )
     container = RequestContainer(
         name="api",
         image=api.source.image,
@@ -89,7 +96,7 @@ def plan_image_api(
             containers=[container],
             restartPolicy="Always",
             workloadIdentity=WorkloadIdentitySpec(
-                enabled=True, workloadKind=PLUGIN_WORKLOAD_KIND, workloadId=str(installation_id)
+                enabled=False, workloadKind=INVOCATION_KIND, workloadId=str(installation_id)
             )
             if installation_id is not None
             else None,

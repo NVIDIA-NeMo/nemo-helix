@@ -115,6 +115,7 @@ def test_proxy_strips_platform_credentials_and_unapproved_headers(
             "x-nhx-principal": "admin",
             "x-nhx-internal": "true",
             "x-forwarded-for": "spoofed",
+            "x-nhx-plugin-callback": "do-not-forward",
             "proxy-authorization": "secret",
             "accept": "application/json",
             "mcp-session-id": "caller-session",
@@ -127,7 +128,14 @@ def test_proxy_strips_platform_credentials_and_unapproved_headers(
     assert "authorization" not in request.headers
     assert request.headers["accept"] == "application/json"
     assert request.headers["mcp-session-id"] == "caller-session"
-    for name in ["cookie", "x-nhx-principal", "x-nhx-internal", "x-forwarded-for", "proxy-authorization"]:
+    for name in [
+        "cookie",
+        "x-nhx-principal",
+        "x-nhx-internal",
+        "x-forwarded-for",
+        "proxy-authorization",
+        "x-nhx-plugin-callback",
+    ]:
         assert name not in request.headers
     for name in ["set-cookie", "x-nhx-principal", "access-control-allow-origin", "x-secret", "connection"]:
         assert name not in response.headers

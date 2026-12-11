@@ -16,7 +16,7 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=6007)
     parser.add_argument(
-        "--managed", action="store_true", help="Require the gateway verifier and loopback callback proxy"
+        "--managed", action="store_true", help="Require gateway verification and an invocation callback endpoint"
     )
     args = parser.parse_args()
     if args.managed and not os.environ.get(PLUGIN_CALLBACK_URL_ENV):

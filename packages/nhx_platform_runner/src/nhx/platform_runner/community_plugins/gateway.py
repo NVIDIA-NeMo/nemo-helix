@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from pathlib import Path
 
 import httpx
@@ -22,8 +22,10 @@ from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NemoClientError, NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.community_plugins.assets import AssetStore
 from nemo_helix_plugin.community_plugins.deployable import ComponentMapping
+from nemo_helix_plugin.community_plugins.invocation import CAPABILITY_HEADER
 from nemo_helix_plugin.community_plugins.registry import ExternalPluginRegistry, RegistryStore, resolve_target
-from nemo_helix_plugin.community_plugins.types import InstalledPlugins
+from nemo_helix_plugin.community_plugins.token_contract import PLUGIN_TOKEN_TTL
+from nemo_helix_plugin.community_plugins.types import InstalledImagePlugin, InstalledPlugins
 from nemo_helix_plugin.config import nhx_user_data_dir
 from nemo_helix_plugin.dependencies import get_nemo_client
 from nemo_helix_plugin.entities import EntityStoreError
@@ -31,7 +33,9 @@ from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 from nemo_helix_plugin.service import NemoService, RouterSpec
 from nhx.common.auth.dependencies import get_auth_client
 from nhx.common.auth.plugin_tokens import mint_plugin_token
+from nhx.common.auth.token_resolver import ResolvedTokenKind
 from nhx.platform_runner.community_plugins.installation import build_installation_router, fetch_artifact
+from nhx.platform_runner.community_plugins.invocations import Invocation, InvocationBroker, callback_router
 from nhx.platform_runner.community_plugins.runtime import CommunityRuntime, public_registration
 from pydantic import ValidationError
 from starlette.background import BackgroundTask
@@ -68,6 +72,7 @@ class ExternalPluginsService(NemoService):
             if registry_path is None
             else None
         )
+        self.broker = InvocationBroker()
         self.worker: asyncio.Task[None] | None = None
         # This client must not use platform auth defaults, netrc, proxy env, or
         # ambient client cookies. Build requests directly rather than merging a
@@ -108,6 +113,8 @@ class ExternalPluginsService(NemoService):
 
     def get_routers(self) -> list[RouterSpec]:
         router = APIRouter()
+        if self.runtime is not None:
+            router.include_router(callback_router(self.broker, self.runtime))
         router.include_router(build_installation_router(self.store, self._client, self.runtime))
 
         @router.get("/-/installed", response_model=InstalledPlugins)
@@ -181,7 +188,10 @@ class ExternalPluginsService(NemoService):
             # Core wildcard-list semantics must not accidentally authorize an
             # external server's interpretation of '-' (potentially all tenants).
             raise HTTPException(400, "Wildcard workspaces are not supported by the plugin gateway")
+        if name == "-":
+            raise HTTPException(404, "Reserved plugin name")
         base = None
+        record = None
         if self.runtime is None:
             registry = self._registry()
             plugin = next((p for p in registry.plugins if p.name == name and p.enabled), None)
@@ -229,6 +239,7 @@ class ExternalPluginsService(NemoService):
         }
         # Resolve only the explicitly consented secret in the PATH workspace,
         # using the request-scoped typed client (never a service-wide identity).
+        invocation = None
         if managed_endpoint is not None:
             caller = get_auth_client(request)
             subject = caller.principal.effective_id if caller.auth_enabled else "local-anonymous"
@@ -247,6 +258,35 @@ class ExternalPluginsService(NemoService):
                     503, "Plugin signing key unavailable; configure auth.token_signing.private_key_file"
                 ) from exc
             headers["authorization"] = f"Bearer {token}"
+            if (
+                record
+                and record.invocation_callbacks
+                and isinstance(plugin, InstalledImagePlugin)
+                and workspace
+                and workspace in plugin.callback_workspaces
+                and plugin.permissions
+            ):
+                if (
+                    not caller.auth_enabled
+                    or not caller.bearer_token
+                    or not caller.resolved_bearer_token
+                    or caller.resolved_bearer_token.token_kind
+                    not in {ResolvedTokenKind.OIDC_ACCESS_TOKEN, ResolvedTokenKind.HELIX_USER_ACCESS_TOKEN}
+                    or caller.principal.caller_kind != "principal"
+                    or caller.principal.on_behalf_of
+                ):
+                    raise HTTPException(
+                        403, "Interactive callbacks require the invoking user's validated bearer credential"
+                    )
+                invocation = Invocation(
+                    name,
+                    record.resources.installation_id,
+                    record.consent_sha256,
+                    workspace,
+                    subject,
+                    managed_endpoint.access,
+                    caller.bearer_token,
+                )
         elif plugin.credential is not None:
             workspace = request.path_params.get("workspace")
             if not workspace or workspace == "-":
@@ -271,16 +311,18 @@ class ExternalPluginsService(NemoService):
             ):
                 raise HTTPException(412, "Workspace plugin credential has an invalid format")
             headers["authorization"] = f"Bearer {credential}"
-        outgoing = httpx.Request(
-            request.method,
-            target,
-            params=request.url.query,
-            headers=headers,
-            content=bytes(body),
-        )
         try:
-            upstream = await self.http_client.send(outgoing, stream=True, follow_redirects=False)
-        except httpx.TimeoutException as exc:
+            # Callbacks are valid only until the component returns response headers,
+            # or the short deadline, whichever happens first (also on cancellation).
+            with self.broker.open(invocation) if invocation else nullcontext() as capability:
+                if capability:
+                    headers[CAPABILITY_HEADER] = capability
+                outgoing = httpx.Request(
+                    request.method, target, params=request.url.query, headers=headers, content=bytes(body)
+                )
+                async with asyncio.timeout(PLUGIN_TOKEN_TTL if invocation else None):
+                    upstream = await self.http_client.send(outgoing, stream=True, follow_redirects=False)
+        except (httpx.TimeoutException, TimeoutError) as exc:
             raise HTTPException(504, "Plugin upstream timed out") from exc
         except httpx.HTTPError as exc:
             raise HTTPException(502, "Plugin upstream is unavailable") from exc

@@ -6,6 +6,7 @@
 import asyncio
 import json
 import os
+from contextlib import closing
 from datetime import datetime, timezone
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -26,6 +27,8 @@ from nemo_helix_plugin.community_plugins.types import (
     ManifestSource,
 )
 from nemo_helix_plugin.deployments.client import AsyncDeploymentsClient
+
+import docker
 
 
 @pytest.mark.skipif(
@@ -94,7 +97,31 @@ async def test_installed_phoenix_callbacks(tmp_path: Path) -> None:
                 prefix = f"/apis/plugins/{name}/v2/workspaces/default"
                 try:
                     await wait("ready")
+                    cfg = (
+                        await deployments_client.get_deployment_config(workspace="system", name=f"plugin-{name}-api")
+                    ).data()
+                    assert not cfg.auth_proxy_sidecar and cfg.workload_identity and not cfg.workload_identity.enabled
+                    with closing(docker.from_env()) as docker_client:
+                        containers = docker_client.containers.list(
+                            filters={
+                                "label": [
+                                    "nemo.nvidia.com/deployment-workspace=system",
+                                    f"nemo.nvidia.com/deployment-name=plugin-{name}-api",
+                                ]
+                            }
+                        )
+                        assert len(containers) == 1
+                        assert not any(
+                            v.startswith("NHX_WORKLOAD_IDENTITY_TOKEN_FILE=")
+                            for v in containers[0].attrs["Config"]["Env"]
+                        )
                     assert "data" in (await caller.get(prefix + "/projects")).raise_for_status().json()
+                    if limited := os.environ.get("NHX_TEST_PLUGIN_ONLY_USER_TOKEN"):
+                        # This user may invoke the plugin but lacks Intake API scope.
+                        denied_read = await caller.get(
+                            prefix + "/projects", headers={"authorization": f"Bearer {limited}"}
+                        )
+                        assert denied_read.status_code == 403 and "Intake request failed" in denied_read.text
                     assert (
                         "data"
                         in (await caller.get(prefix + "/spans", params={"project": name})).raise_for_status().json()

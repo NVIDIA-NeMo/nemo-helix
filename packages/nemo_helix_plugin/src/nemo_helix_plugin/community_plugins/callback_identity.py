@@ -10,8 +10,6 @@ PLUGIN_CALLBACK_URL_ENV = "NHX_PLUGIN_CALLBACK_URL"
 REGISTRY_PRINCIPAL = "service:plugins"
 PLUGIN_PRINCIPAL_PREFIX = "service:plugin-"
 PLUGIN_WORKLOAD_KIND = "community-plugin"
-PLUGIN_INSTALLATION_CLAIM = "nhx_plugin_installation_id"
-PLUGIN_INSTALLATION_POLICY_FIELD = "verified_plugin_installation_id"
 
 
 def callback_role_name(principal: str, installation_id: str, workspace: str) -> str:

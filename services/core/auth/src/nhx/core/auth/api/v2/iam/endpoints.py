@@ -8,7 +8,6 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
-from nemo_helix_plugin.community_plugins.callback_identity import REGISTRY_PRINCIPAL
 from nemo_helix_plugin.iam.naming import role_binding_name
 from nhx.common.api.common import DeleteResponse, ErrorResponse, Page
 from nhx.common.api.filter import ComparisonOperation, FilterOperation, FilterOperator, LogicalOperation
@@ -17,7 +16,6 @@ from nhx.common.api.utils import generate_openapi_extra_params
 from nhx.common.auth import AuthClient, get_auth_client
 from nhx.common.entities import ALL_WORKSPACES, EntityClient, EntityConflictError, EntityNotFoundError
 from nhx.common.service.dependencies import get_entity_client
-from nhx.core.auth.app.embedded_pdp.plugin_grants import validate_callback_binding
 from nhx.core.auth.entities import RoleBindingEntity
 
 from .schemas import (
@@ -155,16 +153,7 @@ async def create_role_binding(
     # Check if there's already an active binding for this principal/workspace/role
     target_workspace = role_binding.workspace or "system"
     if role_binding.role.startswith("PluginCallback:"):
-        if (
-            not auth_client.auth_enabled
-            or auth_client.principal.id != REGISTRY_PRINCIPAL
-            or auth_client.principal.on_behalf_of
-        ):
-            raise HTTPException(403, "Only the authenticated plugin registry may provision callback roles")
-        if not await validate_callback_binding(role_binding.principal, target_workspace, role_binding.role):
-            raise HTTPException(
-                422, "Callback role must match an active consent snapshot, workspace and catalog permissions"
-            )
+        raise HTTPException(422, "Interactive callbacks do not use IAM service-role bindings")
     existing_all = await entities_client.list(
         RoleBindingEntity,
         workspace=ALL_WORKSPACES,

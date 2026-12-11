@@ -175,7 +175,7 @@ def test_v2_review_binds_hidden_values_and_refuses_install(rig: Rig) -> None:
     reviewed = rig.preview()
     assert reviewed["manifest"]["plugin"]["callback_workspaces"] == ["default"]
     assert reviewed["manifest_sha256"] != unscoped["manifest_sha256"]
-    assert "not to the invoking user" in reviewed["warning"]
+    assert "invoking user's current access" in reviewed["warning"]
     assert binding["value"] not in json.dumps(reviewed)
     controller = reviewed["manifest"]["plugin"]["components"]["controller"]
     assert controller["env"] == [{"name": "MODE"}]

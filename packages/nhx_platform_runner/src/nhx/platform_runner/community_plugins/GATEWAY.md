@@ -85,39 +85,17 @@ proofs, callback tokens, or a way to authenticate a local user to Helix.
 
 ## Plugin → Helix callbacks
 
-A callback is a separate credential flow. A managed Docker API must call a
-loopback auth proxy, not forward the incoming gateway JWT or delegate to the
-installer. With workload token exchange enabled, Auth verifies the proxy's opaque
-Docker proof against its active delegation. Only a registry-created API in
-`system` with the `auth-proxy` container role can receive the direct subject
-`service:plugin-<name>` and the installation UUID. The primary container's
-proof does not qualify. No creator identity, groups, or permissions are copied.
-The proxy requires a Docker-reachable HTTPS upstream; it cannot fall back to
-trusted service headers if its proof is missing. Auth-disabled Docker continues
-to inject no proxy.
+Interactive Docker APIs run in **one container**, without a workload proof, auth-proxy sidecar, or IAM role. On a workspace-bound managed invocation, the gateway can send a separate `X-NHX-Plugin-Callback` header alongside the gateway JWT. Its value is a secret opaque capability, not the user's bearer token. Never log or persist either header. Only authenticated direct user bearer invocations can receive a capability; external v1 targets never do.
 
-The embedded PDP uses normal IAM workspace bindings and route permissions. A
-reserved callback role is specific to the plugin, the installation UUID and one
-concrete workspace. That workspace must be in `plugin.callback_workspaces`
-**and** have a matching IAM binding. Omitting the list grants no callbacks.
-The role contains only catalog permissions from the consented, ready registration;
-adding a workspace or permission changes the consent digest. Removal or disable invalidates the role, even if a binding or
-signed token remains. A missing role never grants `ServiceSystem`. This path
-does not grant an IAM role to the human invoking the gateway. The list is a
-temporary service-identity limit, not the user's workspace boundary: the
-gateway authorizes the caller, but downstream Intake calls run as the plugin.
-Do not treat this as enforcing the user's own Intake permissions.
+Use the capability as `Authorization: Bearer …` **only** at the injected HTTPS `NHX_PLUGIN_CALLBACK_URL`. This URL is a base for the Intake client's `GET .../spans`, `GET .../spans/groups`, and `POST .../ingest/spans` methods. The gateway dispatches those operations to fixed typed clients; this is not a general URL proxy. Redemption requires all of the following:
 
-On an authenticated Docker install, the registry creates a generation-specific
-IAM binding in each consented callback workspace. An omitted list cannot grant
-access. Disable withdraws routes and revokes the bindings; enable restores the
-same installation's bindings. Uninstall revokes them and removes the registration.
-There is no separate service allowlist entry to add for each plugin. The platform
-requires native OIDC with a discoverable client profile, signed workload token
-exchange, the embedded PDP, and a Docker-reachable HTTPS `platform.advertised_base_url`.
-The auth-proxy image must trust the operator's TLS CA; plugin-provided CA paths
-are never copied into the proxy. Auth-disabled installs cannot request these
-grants or silently turn into authenticated installs after a config change.
+- The original invocation is still waiting for response headers, the capability is less than 60 seconds old, and it has not exceeded 32 callbacks. A read invocation cannot ingest.
+- The plugin name, installation UUID, consent digest and concrete workspace still match, the deployment is ready/enabled, and that workspace is in the approved `callback_workspaces`.
+- The manifest declares the Intake operation's permission and `workspaces.read`. Intake receives the original user bearer **from the gateway**, not from the plugin, and authorizes the request normally, including token scopes and workspace access. The plugin cannot pick another caller or send platform identity headers.
+
+A capability is local to the issuing gateway worker. For now use a single local gateway; restart or redemption at another worker fails closed. Async work after the API response, background controller/task credentials, and multi-replica callback routing are not supported by this protocol. Other deployments keep their existing workload authentication.
+
+Use the authenticated Docker platform profile with signed workload exchange (so untrusted workloads cannot assert trusted headers), the embedded PDP and a Docker-reachable HTTPS `platform.advertised_base_url`. Rebuild and reinstall old sidecar-based plugin images. The registry disables old installations, cleans up their bindings on teardown and never provisions new ones.
 
 ## YAML manifest (version 1)
 

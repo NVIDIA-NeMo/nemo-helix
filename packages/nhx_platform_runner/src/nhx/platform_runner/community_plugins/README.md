@@ -27,7 +27,8 @@ while the CLI waits for readiness.
 Controller, task, build, boot and multi-replica installs are not supported yet. Use v1 for external services.
 
 With authenticated Docker workload exchange and the embedded PDP, `plugin.callback_workspaces` lists the concrete, non-system
-workspaces in which the service identity may receive the requested permissions.
+workspaces where the gateway may broker the listed operations during a user invocation.
+The invocation must be in that workspace and the user must be authorized by Intake.
 The list defaults to empty (no callback grants) and is covered by the consent
 digest. It is not a user-access setting or a per-workspace installation switch;
 see [callback authorization](GATEWAY.md#plugin--helix-callbacks).

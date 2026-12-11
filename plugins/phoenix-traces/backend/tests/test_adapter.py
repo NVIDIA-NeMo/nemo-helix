@@ -10,9 +10,7 @@ import time
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Thread
 
 import httpx
 import jwt
@@ -122,7 +120,7 @@ def test_managed_adapter_requires_gateway_jwt_even_if_legacy_key_exists(
         assert len(seen) == 1
 
 
-def test_managed_intake_client_reaches_loopback_without_forwarding_inbound_credentials(
+def test_managed_intake_client_uses_only_this_requests_gateway_capability(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -130,54 +128,53 @@ def test_managed_intake_client_reaches_loopback_without_forwarding_inbound_crede
     monkeypatch.setattr(jwt.PyJWKClient, "get_signing_key_from_jwt", lambda self, token: jwk)
     monkeypatch.setenv("NHX_PLUGIN_AUDIENCE", "nhx-plugin:phoenix")
     monkeypatch.setenv("NHX_PLUGIN_ISSUER", "gateway")
-    monkeypatch.setenv("NHX_PLUGIN_JWKS_URL", "http://localhost/jwks")
     monkeypatch.setenv("NHX_ACCESS_TOKEN", "must-not-forward")
     seen = []
 
-    class Loopback(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:
-            seen.append((self.path, self.headers.get("authorization"), self.headers.get("cookie")))
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps(envelope([])).encode())
+    def upstream(req: httpx.Request) -> httpx.Response:
+        seen.append((req.url.path, req.headers.get("authorization"), req.headers.get("cookie")))
+        return httpx.Response(200, json=envelope([]))
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Loopback) as proxy:
-        thread = Thread(target=proxy.serve_forever, daemon=True)
-        thread.start()
-        try:
-            monkeypatch.setenv("NHX_PLUGIN_CALLBACK_URL", f"http://127.0.0.1:{proxy.server_port}")
-            now = int(time.time())
-            token = jwt.encode(
-                {
-                    "iss": "gateway",
-                    "aud": "nhx-plugin:phoenix",
-                    "sub": "viewer",
-                    "workspace": "default",
-                    "access": "read",
-                    "iat": now,
-                    "exp": now + 60,
-                    "jti": "test",
-                },
-                key,
-                algorithm="RS256",
-                headers={"kid": "demo", "typ": "nhx-plugin-request+jwt"},
+    monkeypatch.setenv("NHX_PLUGIN_JWKS_URL", "https://platform.example/apis/auth/jwks")
+    origin = "https://platform.example/apis/plugins/-/callbacks/phoenix"
+    monkeypatch.setenv("NHX_PLUGIN_CALLBACK_URL", origin)
+    async_client = AsyncNemoClient(
+        base_url=origin, http_client=httpx.AsyncClient(transport=httpx.MockTransport(upstream)), owns_http_client=True
+    )
+    now = int(time.time())
+    token = jwt.encode(
+        {
+            "iss": "gateway",
+            "aud": "nhx-plugin:phoenix",
+            "sub": "viewer",
+            "workspace": "default",
+            "access": "read",
+            "iat": now,
+            "exp": now + 60,
+            "jti": "test",
+        },
+        key,
+        algorithm="RS256",
+        headers={"kid": "demo", "typ": "nhx-plugin-request+jwt"},
+    )
+    try:
+        with TestClient(
+            create_app(Settings(bundle_dir=tmp_path), intake_client=AsyncIntakeClient.from_client(async_client))
+        ) as browser:
+            assert browser.get("/health").status_code == 200
+            headers = {"Authorization": f"Bearer {token}", "Cookie": "private=1"}
+            assert browser.get(f"{BASE}/spans", params={"project": "demo"}, headers=headers).status_code == 403
+            response = browser.get(
+                f"{BASE}/spans",
+                params={"project": "demo"},
+                headers=headers | {"X-NHX-Plugin-Callback": "invocation-ticket"},
             )
-            with TestClient(create_app(Settings(bundle_dir=tmp_path))) as browser:
-                assert browser.get("/health").status_code == 200
-                response = browser.get(
-                    f"{BASE}/spans",
-                    params={"project": "demo"},
-                    headers={"Authorization": f"Bearer {token}", "Cookie": "private=1"},
-                )
-                assert response.status_code == 200, response.text
-        finally:
-            proxy.shutdown()
-            thread.join(timeout=3)
+            assert response.status_code == 200, response.text
+    finally:
+        asyncio.run(async_client.aclose())
     path, authorization, cookie = seen.pop()
-    assert path.split("?")[0] == "/apis/intake/v2/workspaces/default/spans"
-    assert seen == [("/healthz", None, None)]
-    assert authorization is None and cookie is None
+    assert path == "/apis/plugins/-/callbacks/phoenix/apis/intake/v2/workspaces/default/spans"
+    assert not seen and authorization == "Bearer invocation-ticket" and cookie is None
 
 
 @pytest.mark.parametrize(
