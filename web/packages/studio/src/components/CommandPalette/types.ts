@@ -4,6 +4,11 @@
 import type { Shortcut } from '@studio/components/CommandPalette/shortcuts';
 import type { ReactNode } from 'react';
 
+/** Ids of commands a page registers. Pages reuse the same ids, e.g. every list's `page.create`. */
+export const PAGE_COMMAND_PREFIX = 'page.';
+/** Ids of the "Switch to" commands, one per recent workspace that still exists. */
+export const WORKSPACE_COMMAND_PREFIX = 'workspace.';
+
 /**
  * Sections commands register into, in display order. The palette adds two of its own
  * around these: Recent (only before you type) and Resources (search results).

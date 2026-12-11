@@ -13,7 +13,10 @@ import {
   SHOW_SHORTCUTS_COMMAND_ID,
   SHOW_SHORTCUTS_SHORTCUT,
 } from '@studio/components/CommandPalette/shortcuts';
-import type { StudioCommand } from '@studio/components/CommandPalette/types';
+import {
+  WORKSPACE_COMMAND_PREFIX,
+  type StudioCommand,
+} from '@studio/components/CommandPalette/types';
 import type { NavInputItem, NavItem } from '@studio/components/Layouts/NavigationDrawer/types';
 import { isGroup } from '@studio/components/Layouts/NavigationDrawer/utils';
 import { useRecentWorkspaces } from '@studio/components/WorkspaceDropdown/useRecentWorkspaces';
@@ -86,7 +89,7 @@ const WorkspaceSwitchCommands: FC<{ workspace: string | undefined }> = ({ worksp
     return recentWorkspaces
       .filter((name) => name !== workspace && available.has(name))
       .map((name) => ({
-        id: `workspace.${name}`,
+        id: `${WORKSPACE_COMMAND_PREFIX}${name}`,
         title: `Switch to ${name}`,
         section: 'Workspaces',
         keywords: ['workspace', 'change'],
