@@ -40,6 +40,7 @@ from nhx.common.config.base import (
     AccessKeyConfig,
     OIDCConfidentialClientConfig,
     OIDCConfig,
+    OIDCIdTokenClientConfig,
     OIDCPublicClientConfig,
     OIDCServerSessionsConfig,
     OIDCWorkloadConfig,
@@ -676,10 +677,14 @@ def test_external_oidc_id_token_exchange_preserves_role_only_authorization(
             issuer=issuer,
             jwks_uri=jwks_uri,
             audience="helix-api",
-            additional_audiences=["evalhub"],
+            additional_audiences=["s:extra"],
             public_client=OIDCPublicClientConfig(
                 client_id="public", bearer_token_source="id_token", token_exchange=True
             ),
+            id_token_clients=[
+                OIDCIdTokenClientConfig(client_id="evalhub", audiences=["s:evalhub"]),
+                OIDCIdTokenClientConfig(client_id="other", audiences=["s:other"]),
+            ],
         ),
         token_signing=TokenSigningConfig(private_key_file=_workload(exchange_config).token_private_key_file),
     )
@@ -688,7 +693,7 @@ def test_external_oidc_id_token_exchange_preserves_role_only_authorization(
     now = int(exchange.time.time())
     claims = {
         "iss": issuer,
-        "aud": ["evalhub", "helix-api"],
+        "aud": ["evalhub", "s:evalhub", "helix-api"],
         "azp": "evalhub",
         "sub": "alice",
         "iat": now,
@@ -703,9 +708,23 @@ def test_external_oidc_id_token_exchange_preserves_role_only_authorization(
         response = client.post("/token", data=form)
         scoped_request = client.post("/token", data={**form, "scope": "platform:read"})
         wrong_type = client.post("/token", data={**form, "subject_token_type": exchange.ACCESS_TOKEN_TYPE})
-        for bad_claims in ({"aud": "unknown"}, {"scp": "platform:read"}):
+        for bad_claims in (
+            {"aud": "unknown"},
+            {"scp": "platform:read"},
+            {"aud": ["evalhub", "s:other"]},
+            {"aud": ["evalhub", "s:extra"]},
+            {"aud": ["unlisted", "s:evalhub"], "azp": "unlisted"},
+            {"aud": ["public", "s:evalhub"], "azp": "public"},
+        ):
             invalid = exchange.jwt.encode({**claims, **bad_claims}, provider_key, algorithm="RS256", headers=header)
-            assert client.post("/token", data={**form, "subject_token": invalid}).status_code == 400
+            assert client.post("/token", data={**form, "subject_token": invalid}).status_code == 400, bad_claims
+        # A client listed only in additional_audiences is not an ID-token client.
+        legacy = config.oidc.model_copy(
+            update={"additional_audiences": ["evalhub", "s:evalhub"], "id_token_clients": []}
+        )
+        Configuration.set_override(config.model_copy(update={"oidc": legacy}))
+        assert client.post("/token", data=form).status_code == 400
+        Configuration.set_override(config)
 
     assert response.status_code == 200, response.text
     assert response.json()["scope"] is None
