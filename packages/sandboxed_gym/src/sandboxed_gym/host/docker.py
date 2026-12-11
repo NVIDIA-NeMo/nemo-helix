@@ -89,10 +89,8 @@ class DockerGymHostProvider:
 
     def _mount_args(self, spec: GymHostSpec) -> list[str]:
         args: list[str] = []
-        mounts = [spec.environment_mount, spec.workspace_mount]
-        if spec.dataset_mount is not None:
-            mounts.append(spec.dataset_mount)
-        for mount in mounts:
+        mounts = [spec.environment_mount, spec.workspace_mount, spec.dataset_mount]
+        for mount in filter(None, mounts):
             source = self._host_path(mount)
             suffix = ":ro" if mount.read_only else ""
             args += ["-v", f"{source}:{mount.mount_path}{suffix}"]
@@ -154,6 +152,10 @@ class DockerGymHostProvider:
             headers={},
             provider=self,
         )
+
+    async def push_environment(self, handle: GymHostHandle, path: str, archive: bytes, timeout_s: float) -> None:
+        """Not needed: the Docker host binds its directories from this machine."""
+        raise NotImplementedError("the docker host provider mounts its environment; it takes no push")
 
     async def wait_ready(self, handle: GymHostHandle, timeout_s: float) -> None:
         """Poll ``/health`` until the runtime reports ready.

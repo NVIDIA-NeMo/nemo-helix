@@ -422,6 +422,44 @@ def test_gym_host_spec_carries_a_configured_entrypoint_through():
     assert spec.entrypoint == ("/bin/sh", "/opt/nemo-rl/gym_host.sh")
 
 
+def test_a_pushed_environment_replaces_the_pvc_mounts():
+    from sandboxed_gym.config import BrokerEndpoint
+    from sandboxed_gym.orchestrator import build_gym_host_spec
+
+    local = {"image": "runtime:dev", "network_policy": {"egress_allow": []}}
+    broker = BrokerEndpoint(url="http://broker:51234", host="broker", port=51234, token="token")
+
+    spec = build_gym_host_spec(
+        _serve_cfg(sandbox=local, environment_path="/tmp/nhx-environment", environment_source_dir="/stage/env"),
+        broker,
+    )
+    assert spec.environment_mount is None and spec.workspace_mount is None
+    assert spec.entrypoint is not None
+    assert spec.entrypoint[:2] == ("sh", "-c") and ".nhx-ready" in spec.entrypoint[2]
+    assert spec.entrypoint[3:] == (
+        "/tmp/nhx-environment",
+        "python",
+        "-I",
+        "-u",
+        "-m",
+        "sandboxed_gym.runtime.gym_host_runtime",
+    )
+
+    # With the claims set, nothing changes: both mounts, the configured entrypoint as-is.
+    claimed = build_gym_host_spec(_serve_cfg(), broker)
+    assert claimed.environment_mount is not None and claimed.workspace_mount is not None
+    assert claimed.entrypoint is None
+
+    with pytest.raises(ValueError, match="must be set together"):
+        _serve_cfg(sandbox={**local, "environment_pvc_claim": "env-pvc"})
+    with pytest.raises(ValueError, match="leave the sandbox claims unset"):
+        _serve_cfg(environment_source_dir="/stage/env")
+    with pytest.raises(ValueError, match="only with the opensandbox host provider"):
+        _serve_cfg(host_provider="docker", environment_source_dir="/stage/env")
+    with pytest.raises(ValueError, match="sandbox-backend host provider needs the sandbox's PVC claims"):
+        _serve_cfg(sandbox=local, host_provider="sandbox-backend")
+
+
 def test_gym_host_spec_forwards_the_rollout_deadline():
     """The host has to know when to give up, and only the caller's config knows when that is.
 
