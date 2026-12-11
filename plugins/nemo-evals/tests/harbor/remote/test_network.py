@@ -92,3 +92,19 @@ def test_each_step_has_its_own_phases():
         ("solve", "agent", "no-network"),
         ("solve", "verifier", "public"),
     ]
+
+
+def test_a_separate_verifier_adds_the_policy_its_sandbox_starts_with():
+    """Harbor checks the verifier sandbox's startup policy even when the verifier phase closes the network."""
+    verifier = {
+        "network_mode": "no-network",
+        "environment": {"network_mode": "allowlist", "allowed_hosts": ["pypi.org"]},
+    }
+    phases = task_network_phases(TaskConfig.model_validate({"verifier": verifier}))
+    assert [(phase.phase, phase.policy.network_mode.value) for phase in phases] == [
+        ("environment", "public"),
+        ("agent", "public"),
+        ("verifier_environment", "allowlist"),
+        ("verifier", "no-network"),
+    ]
+    assert phases[2].policy.allowed_hosts == ["pypi.org"]

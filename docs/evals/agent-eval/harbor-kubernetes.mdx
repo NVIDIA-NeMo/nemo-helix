@@ -130,12 +130,13 @@ TASKS  TASK                          PHASES  MODE        ALLOWED HOSTS          
   - `allowlist` task: its own hosts plus the profile's agent channel.
   - `no-network` task: the agent channel only.
 - **PHASES:** `all` when the sandbox's start, the agent's run and the verifier get the same network. A task that sets a different mode for one phase has a row for each.
+  - A task whose verifier runs in its own sandbox also has a `verifier_environment` phase: the network that sandbox starts with. Hosts it asks for count toward NOT COVERED even when the verifier's own run has no network.
 - **NOT COVERED:** hosts an `allowlist` task asks for that the profile doesn't cover. Such a task's trials fail. Use a profile that covers the hosts, or ask your operator to add them. Submit doesn't check this.
 - The lines above the table name the taskset revision, the hosts opened only while an agent installs itself, and the tasks that would fail.
   - If the egress check is `off`, they also say the rules are unenforced.
 - The preview uses the deployment's current configuration. It lists host names only: each sandbox also denies private address ranges.
 - `--output-format json` lists every task and phase separately. In Python, use `Evaluator.taskset_runs.sandbox_profiles.network("harbor-web", taskset="default/sort-suite")`.
-- You need read access to the taskset and its tasks.
+- You need read access to the taskset and every task in it. Without it the preview is refused before any task is read.
 
 ### Use a restricted sandbox profile
 

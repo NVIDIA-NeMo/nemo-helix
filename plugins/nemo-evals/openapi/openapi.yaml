@@ -10007,11 +10007,14 @@ components:
           enum:
           - environment
           - agent
+          - verifier_environment
           - verifier
           title: Phase
           description: 'environment: the policy the agent''s sandbox is created with,
-            which also holds during agent setup. agent: while the agent runs. verifier:
-            while the verifier runs, in the agent''s sandbox or its own.'
+            which also holds during agent setup. agent: while the agent runs. verifier_environment:
+            the policy a separate verifier sandbox is created with; absent when the
+            verifier shares the agent''s sandbox. verifier: while the verifier runs,
+            in the agent''s sandbox or its own.'
         network_mode:
           type: string
           enum:

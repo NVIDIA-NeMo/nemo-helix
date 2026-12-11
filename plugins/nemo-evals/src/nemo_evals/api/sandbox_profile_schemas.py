@@ -160,10 +160,12 @@ class TaskPhaseNetwork(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     step: Annotated[str | None, NullInSpec()] = Field(description="The task step, for a multi-step task; else null.")
-    phase: Literal["environment", "agent", "verifier"] = Field(
+    phase: Literal["environment", "agent", "verifier_environment", "verifier"] = Field(
         description=(
             "environment: the policy the agent's sandbox is created with, which also holds during agent setup. "
-            "agent: while the agent runs. verifier: while the verifier runs, in the agent's sandbox or its own."
+            "agent: while the agent runs. verifier_environment: the policy a separate verifier sandbox is created "
+            "with; absent when the verifier shares the agent's sandbox. verifier: while the verifier runs, in the "
+            "agent's sandbox or its own."
         )
     )
     network_mode: Literal["public", "allowlist", "no-network"] = Field(

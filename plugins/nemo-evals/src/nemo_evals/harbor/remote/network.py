@@ -22,7 +22,7 @@ from nemo_evals.harbor.remote.profile import ResolvedHarborSandboxPolicy
 from nhx_sandbox.harbor_network_policy import egress_targets
 from pydantic import BaseModel, ConfigDict
 
-NetworkPhase = Literal["environment", "agent", "verifier"]
+NetworkPhase = Literal["environment", "agent", "verifier_environment", "verifier"]
 
 
 def trusted_hosts(policy: ResolvedHarborSandboxPolicy) -> list[str]:
@@ -69,8 +69,10 @@ def task_network_phases(task: TaskConfig) -> list[PhaseNetworkPolicy]:
     """Every network policy a task's trial runs under, in order: per step, sandbox start, agent run, verifier.
 
     ``environment`` is the policy the agent sandbox is created with, which also holds during agent setup.
-    ``verifier`` is the policy while the verifier runs, in the agent sandbox or in its own. Resolved by
-    Harbor's own trial planner with no run-level host additions, as task Jobs run it.
+    ``verifier_environment`` is the policy a separate verifier sandbox is created with; a verifier that
+    shares the agent sandbox has none. ``verifier`` is the policy while the verifier runs, in the agent
+    sandbox or in its own. Resolved by Harbor's own trial planner with no run-level host additions, as task
+    Jobs run it.
     """
     phases: list[PhaseNetworkPolicy] = []
     steps: Sequence[StepConfig | None] = task.steps or [None]
@@ -81,6 +83,11 @@ def task_network_phases(task: TaskConfig) -> list[PhaseNetworkPolicy]:
         phases += [
             PhaseNetworkPolicy(step=name, phase="environment", policy=plan.agent_env_baseline),
             PhaseNetworkPolicy(step=name, phase="agent", policy=plan.agent_phase),
-            PhaseNetworkPolicy(step=name, phase="verifier", policy=plan.verifier_phase),
         ]
+        if plan.verifier_env_baseline is not None:
+            # Harbor validates this policy when it starts the verifier's sandbox, whatever the verifier phase sets.
+            phases.append(
+                PhaseNetworkPolicy(step=name, phase="verifier_environment", policy=plan.verifier_env_baseline)
+            )
+        phases.append(PhaseNetworkPolicy(step=name, phase="verifier", policy=plan.verifier_phase))
     return phases
