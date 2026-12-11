@@ -12,6 +12,7 @@ import {
 import {
   computeCompletionMetrics,
   getReasoningDelta,
+  getStepDelta,
   getUsageCompletionTokens,
 } from '@nemo/common/src/components/AssistantChat/completionMetrics';
 import { appendCompletionDeltaParts } from '@nemo/common/src/components/AssistantChat/completionSections';
@@ -39,6 +40,7 @@ import {
   getUserMessageContent,
 } from '@nemo/common/src/components/AssistantChat/messageUtils';
 import type { AssistantChatProps } from '@nemo/common/src/components/AssistantChat/types';
+import { getStepArtifact } from '@nemo/common/src/components/AssistantChat/work/workParts';
 import { useChatCompletion } from '@nemo/common/src/hooks/useChatCompletion';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
@@ -54,13 +56,17 @@ const getMessageContent = (
   ...images,
 ];
 
-/** Reasoning alone isn't an answer: a reply needs text, a tool call, or an image. */
+/** Reasoning or agent steps alone aren't an answer: a reply needs text, a tool call, or an image. */
 const hasAnswer = (
   parts: readonly ThreadAssistantMessagePart[],
   images: readonly ImagePart[]
 ): boolean =>
   images.length > 0 ||
-  parts.some((part) => part.type === 'tool-call' || (part.type === 'text' && part.text.trim()));
+  parts.some(
+    (part) =>
+      (part.type === 'tool-call' && !getStepArtifact(part.artifact).stepKind) ||
+      (part.type === 'text' && part.text.trim())
+  );
 
 const getFinishedStatus = (
   aborted: boolean,
@@ -231,6 +237,16 @@ export const useAssistantChatRuntime = ({
             const reasoningDelta = getReasoningDelta(chunk);
             const toolCalls = chunk.choices[0]?.delta.tool_calls ?? [];
             const images = getCompletionImages(chunk);
+            const step = getStepDelta(chunk);
+            if (step) {
+              responseParts = appendCompletionDeltaParts(responseParts, { step });
+              updateAssistantMessage(
+                assistantMessage.id!,
+                responseParts,
+                responseImages,
+                RUNNING_STATUS
+              );
+            }
             if (!reasoningDelta && !delta && !toolCalls.length && !images.length) {
               continue;
             }

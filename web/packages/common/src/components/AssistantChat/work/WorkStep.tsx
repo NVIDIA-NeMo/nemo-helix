@@ -12,6 +12,8 @@ interface WorkStepProps {
   readonly contentClassName?: string;
   readonly 'data-testid'?: string;
   readonly defaultOpen?: boolean;
+  /** A step with nothing to reveal shows as a plain row, without a chevron. */
+  readonly disabled?: boolean;
   readonly icon?: ReactNode;
   readonly open?: boolean;
   readonly onOpenChange?: (open: boolean) => void;
@@ -25,6 +27,7 @@ export const WorkStep = ({
   contentClassName,
   'data-testid': testId,
   defaultOpen = false,
+  disabled,
   icon,
   onOpenChange,
   open,
@@ -36,9 +39,10 @@ export const WorkStep = ({
     className="w-full min-w-0"
     data-testid={testId}
     defaultOpen={defaultOpen}
+    disabled={disabled}
     open={open}
     onOpenChange={onOpenChange}
-    showChevron
+    showChevron={!disabled}
     slotTrigger={
       <>
         {icon ? (
@@ -54,8 +58,12 @@ export const WorkStep = ({
     attributes={{
       CollapsibleTrigger: {
         ref: triggerRef,
-        className:
-          'group/step flex w-full cursor-pointer items-center gap-density-sm py-density-sm text-secondary hover:text-primary data-[state=open]:text-primary',
+        className: cn(
+          'group/step flex w-full items-center gap-density-sm py-density-sm text-secondary',
+          disabled
+            ? 'opacity-100!'
+            : 'cursor-pointer hover:text-primary data-[state=open]:text-primary'
+        ),
       },
       CollapsibleContent: { className: cn('pb-density-sm', contentClassName) },
     }}

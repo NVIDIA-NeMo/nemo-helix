@@ -10,6 +10,7 @@ import {
   ASSISTANT_WORK_DETAILS_LABEL,
   isAssistantJobProgressToolName,
 } from '@nemo/common/src/components/AssistantChat/toolParts';
+import type { AgentStepArtifact } from '@nemo/common/src/components/AssistantChat/types';
 import { isPlainObject } from '@nemo/common/src/utils/isPlainObject';
 import type { CodeSnippetLanguage } from '@nvidia/foundations-react-core';
 
@@ -18,12 +19,36 @@ const JSON_NUMBER_PATTERN = /-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
 const numberTokens = (text: string): string => (text.match(JSON_NUMBER_PATTERN) ?? []).join(',');
 
 export const WORK_GROUP_KEY = 'group-work';
+export const SUBAGENT_GROUP_PREFIX = 'group-subagent:';
+
+type SubagentGroupKey = `${typeof SUBAGENT_GROUP_PREFIX}${string}`;
 
 interface WorkPartLike {
   readonly type: string;
   readonly toolName?: string;
   readonly args?: unknown;
+  readonly artifact?: unknown;
+  readonly parentId?: string;
 }
+
+export const getStepArtifact = (artifact: unknown): AgentStepArtifact => {
+  if (!isPlainObject(artifact)) {
+    return {};
+  }
+  return {
+    stepKind:
+      artifact.stepKind === 'model' || artifact.stepKind === 'tool' ? artifact.stepKind : undefined,
+    durationMs: typeof artifact.durationMs === 'number' ? artifact.durationMs : undefined,
+  };
+};
+
+export const isSubagentGroupKey = (key: string): key is SubagentGroupKey =>
+  key.startsWith(SUBAGENT_GROUP_PREFIX);
+
+export const getSubagentGroupName = (key: SubagentGroupKey): string => {
+  const runAndName = key.slice(SUBAGENT_GROUP_PREFIX.length);
+  return runAndName.slice(runAndName.indexOf(':') + 1);
+};
 
 // Job progress cards stay visible next to the answer instead of hiding in the work group.
 const isWorkPart = (part: WorkPartLike): boolean => {
@@ -33,11 +58,16 @@ const isWorkPart = (part: WorkPartLike): boolean => {
   return part.type === 'tool-call' && !isAssistantJobProgressToolName(part.toolName ?? '');
 };
 
-export const groupWorkParts = (part: WorkPartLike): readonly [typeof WORK_GROUP_KEY] | null => {
-  if (isWorkPart(part)) {
-    return [WORK_GROUP_KEY];
+export const groupWorkParts = (
+  part: WorkPartLike
+): readonly [typeof WORK_GROUP_KEY] | readonly [typeof WORK_GROUP_KEY, SubagentGroupKey] | null => {
+  if (!isWorkPart(part)) {
+    return null;
   }
-  return null;
+  if (part.parentId) {
+    return [WORK_GROUP_KEY, `${SUBAGENT_GROUP_PREFIX}${part.parentId}`];
+  }
+  return [WORK_GROUP_KEY];
 };
 
 const toWorkPart = (value: unknown): WorkPartLike | undefined => {
@@ -52,7 +82,7 @@ const toWorkPart = (value: unknown): WorkPartLike | undefined => {
 };
 
 const computeToolCallCount = (part: WorkPartLike): number => {
-  if (part.type !== 'tool-call') {
+  if (part.type !== 'tool-call' || getStepArtifact(part.artifact).stepKind === 'model') {
     return 0;
   }
   const args = isPlainObject(part.args) ? part.args : {};

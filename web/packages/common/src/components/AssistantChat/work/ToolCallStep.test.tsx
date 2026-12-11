@@ -131,6 +131,27 @@ describe('ToolCallStep', () => {
     );
   });
 
+  it.each([
+    { props: { running: true }, title: 'Calling nemotron' },
+    { props: { durationMs: 2000, result: '' }, title: 'Called nemotron · 2s' },
+  ])('titles a model call by its model: $title', async ({ props, title }) => {
+    await renderStep({ model: true, toolName: 'nemotron', ...props });
+
+    expect(getStepTitle()).toBe(title);
+  });
+
+  it.each([
+    { props: { result: '' }, expandable: false },
+    { props: { isError: true, result: 'RateLimitError: 429' }, expandable: true },
+  ])('lets a model call expand only to show an error: $props', async ({ props, expandable }) => {
+    await renderStep({ model: true, toolName: 'nemotron', ...props });
+
+    const trigger = within(screen.getByTestId('assistant-work-tool-call')).getByTestId(
+      'nv-collapsible-trigger'
+    );
+    expect(trigger.getAttribute('aria-disabled') === 'true').toBe(!expandable);
+  });
+
   it('reveals and copies the exact Bash command instead of its description', async () => {
     const user = userEvent.setup();
     await renderStep({
@@ -312,6 +333,22 @@ describe('ToolCallStep', () => {
 
     expect(getStepTitle()).toBe('Ran pnpm testFailed');
     expect(screen.getByTestId('assistant-work-step-failed')).toHaveClass('text-feedback-danger');
+  });
+
+  it.each([
+    { durationMs: 340, expected: 'Used lookup · 340ms' },
+    { durationMs: 42_400, expected: 'Used lookup · 42s' },
+    { durationMs: 65_600, expected: 'Used lookup · 1m 6s' },
+  ])('shows a finished call’s duration of $durationMs ms', async ({ durationMs, expected }) => {
+    await renderStep({ args: {}, durationMs, result: 'ok', toolName: 'lookup' });
+
+    expect(getStepTitle()).toBe(expected);
+  });
+
+  it('hides the duration while the call runs', async () => {
+    await renderStep({ args: {}, durationMs: 340, running: true, toolName: 'lookup' });
+
+    expect(screen.queryByTestId('assistant-work-step-duration')).not.toBeInTheDocument();
   });
 
   it('shows the arguments as sent rather than the parsed, rounded args', async () => {
