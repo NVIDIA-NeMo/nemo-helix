@@ -18,11 +18,24 @@ interface PageModule<T> {
   default: T;
 }
 
+/** Wait before a preload retries a page whose code failed to load. Doubles per failure, capped. */
+export const PRELOAD_RETRY_BASE_MS = 5_000;
+export const PRELOAD_RETRY_MAX_MS = 5 * 60_000;
+
+/**
+ * How long preloads skip a page after `failures` consecutive failed imports: 5 s, 10 s, 20 s, 40 s,
+ * and so on up to 5 min. Hovering across the sidebar would otherwise refetch a missing file on
+ * every pass. Rendering the page never waits: a click always tries the import.
+ */
+export const preloadRetryDelay = (failures: number): number =>
+  Math.min(PRELOAD_RETRY_BASE_MS * 2 ** (failures - 1), PRELOAD_RETRY_MAX_MS);
+
 /** A lazily loaded page whose code can be fetched before the router renders it. */
 export type PreloadableLazy<T extends LazyPage> = FC<ComponentProps<T>> & {
   /**
    * Starts loading the page's code, or joins the load already under way. Resolves once the code
-   * is in. Never rejects, so callers can fire and forget.
+   * is in, or at once while a recent failure holds preloads back (see `preloadRetryDelay`). Never
+   * rejects, so callers can fire and forget.
    */
   preload: () => Promise<void>;
 };
@@ -30,8 +43,8 @@ export type PreloadableLazy<T extends LazyPage> = FC<ComponentProps<T>> & {
 /**
  * A route's page, loaded on first render like `React.lazy`, plus `preload()`. The router's render
  * and every preload share one in-flight import, so a prefetch warms exactly the module the router
- * will render. A preload that fails is forgotten, so the next preload, or the router's first
- * render of the page, tries again. A render that already joined the failed import can't retry:
+ * will render. A failed import is forgotten, so the router's first render of the page tries again,
+ * and so does a preload once its backoff (`preloadRetryDelay`) has passed. A render that already joined the failed import can't retry:
  * `React.lazy` keeps a rejected import for good, so the page shows the route's error on that visit
  * and on later ones, until a preload succeeds or the tab reloads.
  *
@@ -49,15 +62,22 @@ export const lazyRoute = <T extends LazyPage>(
 
   let pending: Promise<PageModule<T>> | undefined;
   let loaded: ComponentType<Props> | undefined;
+  // Consecutive failed imports of this page, by render or preload, and the earliest time a
+  // preload may try again. Per tab: a reload starts clean.
+  let failures = 0;
+  let retryPreloadAt = 0;
 
   const loadOnce = (): Promise<PageModule<T>> => {
     pending ??= load().then(
       (module) => {
         loaded = module.default as ComponentType<Props>;
+        failures = 0;
         return module;
       },
       (error: unknown) => {
         pending = undefined;
+        failures += 1;
+        retryPreloadAt = Date.now() + preloadRetryDelay(failures);
         throw error;
       }
     );
@@ -72,13 +92,22 @@ export const lazyRoute = <T extends LazyPage>(
     return createElement(Component, props);
   };
 
-  const preload = (): Promise<void> =>
-    loadOnce().then(
+  const preload = (): Promise<void> => {
+    // Only preloads back off. The router's render calls `loadOnce` through `React.lazy`, so
+    // opening the page always tries again.
+    if (!pending && Date.now() < retryPreloadAt) {
+      return Promise.resolve();
+    }
+    return loadOnce().then(
       () => undefined,
       (error: unknown) => {
-        logger.debug('[routes] Prefetching page code failed; the next visit retries it.', error);
+        logger.debug(
+          `[routes] Prefetching page code failed ${failures} time(s); preloads skip it for ${preloadRetryDelay(failures) / 1000} s.`,
+          error
+        );
       }
     );
+  };
 
   return Object.assign(Page, { preload });
 };

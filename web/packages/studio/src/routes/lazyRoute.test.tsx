@@ -1,7 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { lazyRoute } from '@studio/routes/lazyRoute';
+import {
+  lazyRoute,
+  PRELOAD_RETRY_BASE_MS,
+  PRELOAD_RETRY_MAX_MS,
+  preloadRetryDelay,
+} from '@studio/routes/lazyRoute';
 import { act, render, screen } from '@testing-library/react';
 import { type ElementType, type FC, Suspense } from 'react';
 
@@ -33,6 +38,7 @@ const renderLazy = (Lazy: ElementType) =>
 
 describe('lazyRoute', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -98,7 +104,7 @@ describe('lazyRoute', () => {
     expect(load).toHaveBeenCalledTimes(1);
   });
 
-  it('swallows a failed preload and lets the router retry the import', async () => {
+  it('swallows a failed preload and lets the router retry the import at once', async () => {
     vi.spyOn(console, 'debug').mockImplementation(() => {});
     const load = vi
       .fn<() => Promise<{ default: FC }>>()
@@ -111,5 +117,110 @@ describe('lazyRoute', () => {
 
     expect(await screen.findByText('Page content')).toBeInTheDocument();
     expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  describe('preload backoff after a failed import', () => {
+    // Only Date is faked: React and Testing Library keep their real timers.
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.spyOn(console, 'debug').mockImplementation(() => {});
+    });
+
+    const failingLoad = () =>
+      vi.fn<() => Promise<{ default: FC }>>().mockRejectedValue(new Error('chunk failed'));
+
+    it('doubles the wait after each failure, up to the cap', () => {
+      expect([1, 2, 3, 4].map(preloadRetryDelay)).toEqual([
+        PRELOAD_RETRY_BASE_MS,
+        2 * PRELOAD_RETRY_BASE_MS,
+        4 * PRELOAD_RETRY_BASE_MS,
+        8 * PRELOAD_RETRY_BASE_MS,
+      ]);
+      expect(preloadRetryDelay(20)).toBe(PRELOAD_RETRY_MAX_MS);
+    });
+
+    it('skips preloads until the wait has passed, then tries again', async () => {
+      const load = failingLoad();
+      const Lazy = lazyRoute(load);
+
+      await Lazy.preload();
+      vi.advanceTimersByTime(PRELOAD_RETRY_BASE_MS - 1);
+      await Lazy.preload();
+      expect(load).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(1);
+      await Lazy.preload();
+      expect(load).toHaveBeenCalledTimes(2);
+    });
+
+    it('waits longer after each consecutive failure', async () => {
+      const load = failingLoad();
+      const Lazy = lazyRoute(load);
+
+      await Lazy.preload();
+      vi.advanceTimersByTime(PRELOAD_RETRY_BASE_MS);
+      await Lazy.preload();
+      vi.advanceTimersByTime(PRELOAD_RETRY_BASE_MS);
+      await Lazy.preload();
+      expect(load).toHaveBeenCalledTimes(2);
+
+      vi.advanceTimersByTime(PRELOAD_RETRY_BASE_MS);
+      await Lazy.preload();
+      expect(load).toHaveBeenCalledTimes(3);
+    });
+
+    it('starts over after the page loads', async () => {
+      const load = vi
+        .fn<() => Promise<{ default: FC }>>()
+        .mockRejectedValueOnce(new Error('chunk failed'))
+        .mockRejectedValueOnce(new Error('chunk failed'))
+        .mockResolvedValueOnce({ default: Page });
+      const Lazy = lazyRoute(load);
+
+      await Lazy.preload();
+      vi.advanceTimersByTime(PRELOAD_RETRY_BASE_MS);
+      await Lazy.preload();
+      vi.advanceTimersByTime(2 * PRELOAD_RETRY_BASE_MS);
+      await Lazy.preload();
+      expect(load).toHaveBeenCalledTimes(3);
+
+      // Loaded: further preloads reuse the module instead of importing again.
+      await Lazy.preload();
+      expect(load).toHaveBeenCalledTimes(3);
+    });
+
+    it('lets the router render the page while preloads are backing off', async () => {
+      const load = vi
+        .fn<() => Promise<{ default: FC }>>()
+        .mockRejectedValueOnce(new Error('chunk failed'))
+        .mockResolvedValue({ default: Page });
+      const Lazy = lazyRoute(load);
+      await Lazy.preload();
+
+      await Lazy.preload();
+      expect(load).toHaveBeenCalledTimes(1);
+      renderLazy(Lazy);
+
+      expect(await screen.findByText('Page content')).toBeInTheDocument();
+      expect(load).toHaveBeenCalledTimes(2);
+    });
+
+    it('lets a preload join a render already retrying the import', async () => {
+      const retry = deferred<{ default: FC }>();
+      const load = vi
+        .fn<() => Promise<{ default: FC }>>()
+        .mockRejectedValueOnce(new Error('chunk failed'))
+        .mockReturnValueOnce(retry.promise);
+      const Lazy = lazyRoute(load);
+      await Lazy.preload();
+
+      renderLazy(Lazy);
+      const preloaded = Lazy.preload();
+      await act(async () => retry.resolve({ default: Page }));
+
+      await expect(preloaded).resolves.toBeUndefined();
+      expect(await screen.findByText('Page content')).toBeInTheDocument();
+      expect(load).toHaveBeenCalledTimes(2);
+    });
   });
 });
