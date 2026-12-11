@@ -26,7 +26,7 @@ from nemo_evals.api.task_definitions.harbor import HarborArchiveSource, HarborTa
 from nemo_evals.api.v2 import job_runtime as job_runtime_routes
 from nemo_evals.entities import AgentEvalResultEntity, TaskEntity, TaskRevisionEntity
 from nemo_evals.image_builds.models import ImageBuildRequest, TaskImageBuildEntity, build_entity_name
-from nemo_evals.image_builds.runner import TaskImageBuildSpec
+from nemo_evals.image_builds.runner import BINDING_PENDING_CODE, TaskImageBuildSpec
 from nemo_evals.image_builds.runtime import RuntimeBuildRecords
 from nemo_evals.image_builds.service import BuildJob, ImageBuildService
 from nemo_evals.job_grants import AgentLayerBuildGrant, TaskImageBuildGrant, encode
@@ -224,7 +224,8 @@ def _workload_exchange(platform: Platform) -> Generator[AuthConfig]:
 POD_ACTOR = {"sub": "system:serviceaccount:jobs:runner"}
 #: A Docker Job's actor: its delegation, in the group Auth gives a live Docker Job delegation.
 DOCKER_ACTOR = {"sub": "nhx:docker:jobs:default:eval-own:att-2:step-1", "groups": "nhx:docker:jobs:default"}
-_ACTORS = pytest.mark.parametrize("actor", [POD_ACTOR, DOCKER_ACTOR], ids=["pod", "docker"])
+#: The backends whose Job tokens name the Job and its attempt.
+_JOB_KINDS = ("pod", "docker", "subprocess")
 
 
 def _pod_token(
@@ -250,9 +251,33 @@ def _pod_token(
     )
 
 
-def _subprocess_token(auth: AuthConfig, attributes: Attributes | None, subject: Principal = CREATOR) -> str:
-    """The token the subprocess backend mints for a task: ``nhx:jobs:runtime`` acting for the submitter."""
-    return issue_subprocess_job_access_token(auth, task_id="task-1", submitter=subject, service_attributes=attributes)
+def _subprocess_token(
+    auth: AuthConfig,
+    attributes: Attributes | None,
+    subject: Principal = CREATOR,
+    *,
+    job_id: str | None = None,
+    attempt_id: str | None = None,
+) -> str:
+    """The token the subprocess backend mints for a task: ``nhx:jobs:runtime`` acting for the submitter, naming
+    the step's Job and attempt when it has both."""
+    return issue_subprocess_job_access_token(
+        auth,
+        task_id="task-1",
+        submitter=subject,
+        job_id=job_id,
+        attempt_id=attempt_id,
+        service_attributes=attributes,
+    )
+
+
+def _job_token(auth: AuthConfig, kind: str, *, job_id: str | None = None, attempt_id: str | None = None) -> str:
+    """A ``kind`` Job's token: exchanged by Auth for a pod or a Docker container, or signed by the subprocess
+    backend."""
+    if kind == "subprocess":
+        return _subprocess_token(auth, None, job_id=job_id, attempt_id=attempt_id)
+    actor = DOCKER_ACTOR if kind == "docker" else POD_ACTOR
+    return _pod_token(auth, None, job_uid=job_id, attempt_id=attempt_id, actor=actor)
 
 
 _MINTS = pytest.mark.parametrize("mint", [_pod_token, _subprocess_token], ids=["pod", "subprocess"])
@@ -355,6 +380,58 @@ def test_a_token_naming_another_job_is_refused_on_the_build_route(platform: Plat
         assert platform.ctx.test_client.get(platform.build_path, headers=other).status_code == 403
         refused = platform.ctx.test_client.put(platform.build_path, headers=other, json=_progress(platform.build))
         assert refused.status_code == 403
+
+
+async def _current_build(platform: Platform) -> TaskImageBuildEntity:
+    head = await platform.entities().get(TaskEntity, name="sort-task", workspace="default")
+    name = build_entity_name(platform.build.revision_digest, 1)
+    return await platform.entities().get(TaskImageBuildEntity, name=name, workspace="default", parent=head.id)
+
+
+def test_a_subprocess_build_job_is_bound_to_its_build(platform: Platform) -> None:
+    """A subprocess token names its Job, so the build route checks the binding as it does a pod's."""
+    build = asyncio.run(_current_build(platform))
+    assert build.job_id
+    with _workload_exchange(platform) as auth:
+        grant = _build_grant(platform)
+        own = _bearer(_subprocess_token(auth, grant, job_id=build.job_id, attempt_id="att-1"))
+        other = _bearer(_subprocess_token(auth, grant, job_id="another-job", attempt_id="att-1"))
+        own_read = platform.ctx.test_client.get(platform.build_path, headers=own)
+        own_write = platform.ctx.test_client.put(
+            platform.build_path, headers=own, json=_progress(build, error="noted by a subprocess Job")
+        )
+        other_read = platform.ctx.test_client.get(platform.build_path, headers=other)
+        other_write = platform.ctx.test_client.put(platform.build_path, headers=other, json=_progress(build))
+
+    assert (own_read.status_code, own_write.status_code) == (200, 200), (own_read.text, own_write.text)
+    assert (other_read.status_code, other_write.status_code) == (403, 403)
+
+
+def test_a_subprocess_build_job_waits_until_evals_binds_its_build(platform: Platform) -> None:
+    """Evals binds the build just after creating its Job; until then the Job's reads get 409 and it retries."""
+    build = asyncio.run(_current_build(platform))
+    job_id = build.job_id
+    assert job_id
+    build.job_id = None
+    unbound = asyncio.run(platform.entities().update(build))
+    try:
+        with _workload_exchange(platform) as auth:
+            own = _bearer(_subprocess_token(auth, _build_grant(platform), job_id=job_id, attempt_id="att-1"))
+            pending = platform.ctx.test_client.get(platform.build_path, headers=own)
+        # Evals binds with its trusted headers, which exchange mode refuses: bind outside it.
+        unbound.job_id = job_id
+        asyncio.run(platform.entities().update(unbound))
+        with _workload_exchange(platform):
+            bound = platform.ctx.test_client.get(platform.build_path, headers=own)
+    finally:
+        current = asyncio.run(_current_build(platform))
+        if current.job_id != job_id:
+            current.job_id = job_id
+            asyncio.run(platform.entities().update(current))
+
+    assert pending.status_code == 409, pending.text
+    assert pending.json()["detail"]["code"] == BINDING_PENDING_CODE
+    assert bound.status_code == 200, bound.text
 
 
 def test_a_build_grant_is_refused_on_the_layer_route(platform: Platform) -> None:
@@ -551,13 +628,13 @@ def _result_path(name: str, workspace: str = "default") -> str:
     return f"/apis/evals/v2/workspaces/{workspace}/job-runtime/jobs/{name}/agent-eval-result"
 
 
-@_ACTORS
-def test_a_jobs_pod_writes_its_own_result_record_as_evals_for_the_submitter(
-    platform: Platform, result_job, actor: dict
+@pytest.mark.parametrize("kind", _JOB_KINDS)
+def test_a_job_writes_its_own_result_record_as_evals_for_the_submitter(
+    platform: Platform, result_job, kind: str
 ) -> None:
-    job, ref = result_job("eval-own-docker" if actor is DOCKER_ACTOR else "eval-own-pod")  # one record per Job name
+    job, ref = result_job(f"eval-own-{kind}")  # one record per Job name
     with _workload_exchange(platform) as auth:
-        token = _pod_token(auth, None, job_uid=job.id, attempt_id=job.attempt_id, actor=actor)
+        token = _job_token(auth, kind, job_id=job.id, attempt_id=job.attempt_id)
         response = platform.ctx.test_client.put(_result_path(job.name), headers=_bearer(token), json=_report(ref))
 
     assert response.status_code == 200, response.text
@@ -567,22 +644,28 @@ def test_a_jobs_pod_writes_its_own_result_record_as_evals_for_the_submitter(
     assert record.created_by is not None and CREATOR.id in record.created_by
 
 
-@_ACTORS
-@pytest.mark.parametrize("token", ["another-job", "earlier-attempt", "no-attempt-claim", "subprocess"])
+@pytest.mark.parametrize(
+    ("kind", "token"),
+    [
+        (kind, token)
+        for kind in _JOB_KINDS
+        for token in ("another-job", "earlier-attempt", "no-attempt-claim", "no-job-claims")
+        # The subprocess backend never signs a Job without its attempt.
+        if (kind, token) != ("subprocess", "no-attempt-claim")
+    ],
+)
 def test_any_other_workload_is_refused_on_the_result_route(
-    platform: Platform, result_job, token: str, actor: dict
+    platform: Platform, result_job, kind: str, token: str
 ) -> None:
-    """Another Job's pod or container, an earlier attempt's unexpired token, a token from an Auth that doesn't name
-    the attempt, and a subprocess Job's token, which names no Job."""
+    """Another Job's token, an earlier attempt's unexpired token, a token from an Auth that doesn't name the attempt,
+    and a token that names no Job, such as a subprocess token minted for a step without a Job ID."""
     job, ref = result_job("eval-refused")
     with _workload_exchange(platform) as auth:
         bearer = {
-            "another-job": lambda: _pod_token(
-                auth, None, job_uid="id-eval-other", attempt_id=job.attempt_id, actor=actor
-            ),
-            "earlier-attempt": lambda: _pod_token(auth, None, job_uid=job.id, attempt_id="att-1", actor=actor),
-            "no-attempt-claim": lambda: _pod_token(auth, None, job_uid=job.id, actor=actor),
-            "subprocess": lambda: _subprocess_token(auth, None),
+            "another-job": lambda: _job_token(auth, kind, job_id="id-eval-other", attempt_id=job.attempt_id),
+            "earlier-attempt": lambda: _job_token(auth, kind, job_id=job.id, attempt_id="att-1"),
+            "no-attempt-claim": lambda: _job_token(auth, kind, job_id=job.id),
+            "no-job-claims": lambda: _job_token(auth, kind),
         }[token]()
         response = platform.ctx.test_client.put(_result_path(job.name), headers=_bearer(bearer), json=_report(ref))
     assert response.status_code == 403, response.text
