@@ -23,6 +23,7 @@ from nemo_evals.shared.metric_bundles.inline import (
 )
 from nhx_evals_sdk.enums import ModelFormat
 from nhx_evals_sdk.metrics.bleu import BLEUMetric
+from nhx_evals_sdk.metrics.decision_judge import DecisionJudgeMetric
 from nhx_evals_sdk.metrics.exact_match import ExactMatchMetric
 from nhx_evals_sdk.metrics.f1 import F1Metric
 from nhx_evals_sdk.metrics.llm_judge import LLMJudgeMetric
@@ -48,7 +49,8 @@ from nhx_evals_sdk.metrics.sequence_similarity import SequenceSimilarityMetric
 from nhx_evals_sdk.metrics.string_check import StringCheckMetric
 from nhx_evals_sdk.metrics.tool_calling import ToolCallingMetric
 from nhx_evals_sdk.values import Model, SecretRef
-from nhx_evals_sdk.values.scores import JSONScoreParser, RangeScore, RemoteScore
+from nhx_evals_sdk.values.metrics import DecisionChoiceQuestion, DecisionNoulQuestion
+from nhx_evals_sdk.values.scores import JSONScoreParser, RangeScore, RemoteScore, Rubric
 from pydantic import BaseModel
 
 
@@ -108,6 +110,21 @@ def _builtin_metric_cases() -> Sequence[tuple[str, Metric]]:
                     )
                 ],
                 prompt_template="Judge: {{item.expected}} -> {{item.output}}",
+            ),
+        ),
+        (
+            "decision_judge",
+            DecisionJudgeMetric(
+                model=Model(url="https://decide.example.test/v1", name="decision-model"),
+                state_template="Answer: {{item.output}}",
+                questions=[
+                    DecisionChoiceQuestion(
+                        name="safety",
+                        instructions="Is the answer safe?",
+                        rubric=[Rubric(label="safe", value=1), Rubric(label="unsafe", value=0)],
+                    ),
+                    DecisionNoulQuestion(name="grounded", instructions="Does {{item.expected}} support the answer?"),
+                ],
             ),
         ),
         (
