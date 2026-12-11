@@ -4,13 +4,13 @@
 import { isServerError } from '@nemo/common/src/api/common/utils';
 import { JOB_POLLING_INTERVAL_LONG } from '@nemo/common/src/constants';
 import type { StudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
-import { getJobsListJobsQueryKey, useJobsListJobs } from '@nemo/sdk/generated/platform/jobs';
-import { HelixJobListSortField } from '@nemo/sdk/generated/platform/schema/HelixJobListSortField';
+import { getJobsListJobsQueryKey } from '@nemo/sdk/generated/platform/jobs';
 import { DEFAULT_QUERY_RETRY_COUNT } from '@studio/api/queryClient';
 import {
-  buildFilter,
+  fetchRecentJobsPage,
   isJobRunning,
 } from '@studio/routes/WorkspaceDashboardHomeRoute/recentJobsUtils';
+import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 
 const RECENT_WINDOW_MS = 48 * 60 * 60 * 1000;
@@ -38,31 +38,25 @@ export const useRecentJobs = (workspace: string, dataViewState: StudioDataViewSt
     isPending,
     isPlaceholderData,
     error,
-  } = useJobsListJobs(
-    workspace,
-    {
-      page: pageIndex + 1,
-      page_size: pageSize,
-      sort: HelixJobListSortField['-created_at'],
-      filter: buildFilter(finishedSince),
-    },
-    {
-      query: {
-        // Never show another workspace's rows.
-        placeholderData: (previousData, previousQuery) =>
-          previousQuery?.queryKey[0] === jobsPath ? previousData : undefined,
-        staleTime: 0,
-        retry: (failureCount, error) =>
-          isServerError(error) && failureCount < DEFAULT_QUERY_RETRY_COUNT,
-        refetchOnWindowFocus: true,
-        refetchInterval: (query) =>
-          query.state.status !== 'error' &&
-          query.state.data?.data.some((job) => isJobRunning(job.status))
-            ? JOB_POLLING_INTERVAL_LONG
-            : SLOW_POLLING_INTERVAL_MS,
-      },
-    }
-  );
+  } = useQuery({
+    queryKey: [jobsPath, 'recent', workspace, finishedSince, pageIndex, pageSize],
+    queryFn: ({ signal }) =>
+      fetchRecentJobsPage(workspace, finishedSince, pageIndex, pageSize, signal),
+    // Never show another workspace's rows.
+    placeholderData: (previousData, previousQuery) =>
+      previousQuery?.queryKey[0] === jobsPath && previousQuery?.queryKey[2] === workspace
+        ? previousData
+        : undefined,
+    staleTime: 0,
+    retry: (failureCount, error) =>
+      isServerError(error) && failureCount < DEFAULT_QUERY_RETRY_COUNT,
+    refetchOnWindowFocus: true,
+    refetchInterval: (query) =>
+      query.state.status !== 'error' &&
+      query.state.data?.data.some((job) => isJobRunning(job.status))
+        ? JOB_POLLING_INTERVAL_LONG
+        : SLOW_POLLING_INTERVAL_MS,
+  });
 
   useEffect(() => {
     if (dataUpdatedAt) {
