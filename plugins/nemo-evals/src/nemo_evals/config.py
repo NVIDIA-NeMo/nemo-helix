@@ -59,6 +59,15 @@ class HarborSandboxProfileConfig(BaseModel):
             'you trust. Write it quoted, `"off"`: YAML reads a bare `off` as the boolean false.'
         ),
     )
+    restricted: bool = Field(
+        default=False,
+        description=(
+            "Only a caller who holds `evaluator.sandbox-profiles.restricted.admin` in the run's workspace may "
+            "submit a run with this profile: the workspace's Admin role and the `EvalsRestrictedSandbox` role "
+            "grant it. For a profile that relaxes egress or isolation. With authentication off nobody can be "
+            "granted the permission, so a restricted profile is refused for every caller."
+        ),
+    )
     max_sandbox_lifetime_s: int = Field(
         default=8 * 3600 + 30 * 60, ge=1, description="OpenSandbox TTL backstop: longest trial plus margin."
     )

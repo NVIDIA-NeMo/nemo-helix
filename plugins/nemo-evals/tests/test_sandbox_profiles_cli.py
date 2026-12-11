@@ -19,7 +19,7 @@ import yaml
 from click.testing import Result
 from nemo_evals.api.sandbox_profile_schemas import HarborSandboxProfile
 from nemo_evals.runs_cli import add_runs_commands
-from nemo_evals.sandbox_profiles_cli import RUNS_OFF, gpus_cell, network_cell, table_rows
+from nemo_evals.sandbox_profiles_cli import RUNS_OFF, access_cell, gpus_cell, network_cell, table_rows
 from nemo_helix_plugin.client.client import NemoClient
 from typer.testing import CliRunner
 
@@ -28,6 +28,8 @@ API_HOST = "api.nemo.svc.cluster.local"
 STANDARD: dict[str, object] = {
     "name": "harbor-standard",
     "is_default": True,
+    "restricted": False,
+    "can_use": True,
     "egress_allow": [API_HOST],
     "agent_channel": [API_HOST],
     "agent_setup_egress": ["pypi.org"],
@@ -42,6 +44,8 @@ STANDARD: dict[str, object] = {
 WEB: dict[str, object] = {
     "name": "harbor-web",
     "is_default": False,
+    "restricted": False,
+    "can_use": True,
     "egress_allow": [API_HOST, "*.wikipedia.org"],
     "agent_channel": [API_HOST],
     "agent_setup_egress": [],
@@ -181,6 +185,7 @@ def test_table_rows_show_default_network_and_ceilings() -> None:
         {
             "name": "harbor-standard",
             "default": "yes",
+            "access": "open",
             "egress_check": "strict",
             "network": API_HOST,
             "max_cpus": "8",
@@ -191,6 +196,7 @@ def test_table_rows_show_default_network_and_ceilings() -> None:
         {
             "name": "harbor-web",
             "default": "no",
+            "access": "open",
             "egress_check": "strict",
             "network": f"{API_HOST}, *.wikipedia.org",
             "max_cpus": "-",
@@ -199,6 +205,26 @@ def test_table_rows_show_default_network_and_ceilings() -> None:
             "max_gpus": "0",
         },
     ]
+
+
+@pytest.mark.parametrize(
+    "restricted,can_use,expected",
+    [
+        (False, True, "open"),
+        (True, True, "restricted (granted)"),
+        (True, False, "restricted (no access)"),
+    ],
+)
+def test_access_cell(restricted: bool, can_use: bool, expected: str) -> None:
+    assert access_cell(_profile(restricted=restricted, can_use=can_use)) == expected
+
+
+def test_the_table_shows_a_restricted_profile_the_caller_cannot_use() -> None:
+    api = _Api(profiles=[STANDARD, WEB | {"restricted": True, "can_use": False}])
+    result = _invoke(api, "--no-truncate", output_format="table")
+    assert result.exit_code == 0, result.output
+    web = next(line for line in result.stdout.splitlines() if "harbor-web" in line)
+    assert _cells(web)[:3] == ["harbor-web", "no", "restricted (no access)"]
 
 
 @pytest.mark.parametrize(
@@ -227,14 +253,24 @@ def test_gpus_cell(max_gpus: int, gpu_types: list[str], expected: str) -> None:
 def test_table_output_has_the_columns_and_one_row_per_profile(api: _Api) -> None:
     result = _invoke(api, "--no-truncate", output_format="table")
     assert result.exit_code == 0, result.output
-    for header in ("NAME", "DEFAULT", "EGRESS CHECK", "NETWORK", "MAX CPUS", "MAX MEMORY", "MAX STORAGE", "MAX GPUS"):
+    for header in (
+        "NAME",
+        "DEFAULT",
+        "ACCESS",
+        "EGRESS CHECK",
+        "NETWORK",
+        "MAX CPUS",
+        "MAX MEMORY",
+        "MAX STORAGE",
+        "MAX GPUS",
+    ):
         assert header in result.stdout
     lines = result.stdout.splitlines()
     standard = next(line for line in lines if "harbor-standard" in line)
     web = next(line for line in lines if "harbor-web" in line)
     for cell in ("yes", "strict", API_HOST, "8", "32768 MB", "102400 MB", "2 (A100)"):
         assert cell in standard
-    assert _cells(web) == ["harbor-web", "no", "strict", f"{API_HOST}, *.wikipedia.org", "-", "-", "-", "0"]
+    assert _cells(web) == ["harbor-web", "no", "open", "strict", f"{API_HOST}, *.wikipedia.org", "-", "-", "-", "0"]
 
 
 def test_the_table_inherits_no_truncate_from_the_context() -> None:
@@ -276,7 +312,7 @@ def test_csv_output_uses_the_table_columns(api: _Api) -> None:
     result = _invoke(api, "-f", "csv")
     assert result.exit_code == 0, result.output
     header, standard, web = result.stdout.strip().splitlines()
-    assert header == "NAME,DEFAULT,EGRESS CHECK,NETWORK,MAX CPUS,MAX MEMORY,MAX STORAGE,MAX GPUS"
+    assert header == "NAME,DEFAULT,ACCESS,EGRESS CHECK,NETWORK,MAX CPUS,MAX MEMORY,MAX STORAGE,MAX GPUS"
     assert standard == f"harbor-standard,yes,strict,{API_HOST},8,32768 MB,102400 MB,2 (A100)"
     assert web == f'harbor-web,no,strict,"{API_HOST}, *.wikipedia.org",-,-,-,0'
 

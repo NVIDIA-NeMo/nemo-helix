@@ -28,6 +28,8 @@ PROFILES = [
     {
         "name": "harbor-standard",
         "is_default": True,
+        "restricted": False,
+        "can_use": True,
         "egress_allow": ["api.svc"],
         "agent_channel": ["api.svc"],
         "agent_setup_egress": ["pypi.org"],
@@ -42,6 +44,8 @@ PROFILES = [
     {
         "name": "harbor-web",
         "is_default": False,
+        "restricted": True,
+        "can_use": False,
         "egress_allow": ["api.svc", "*.wikipedia.org"],
         "agent_channel": ["api.svc"],
         "agent_setup_egress": [],

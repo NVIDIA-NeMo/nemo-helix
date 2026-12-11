@@ -3,18 +3,22 @@
 
 """``GET …/agent-evaluate/sandbox-profiles``: the public view of the operator's sandbox profiles."""
 
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import cast
 
 import httpx
 import pytest
 import yaml
 from fastapi import FastAPI
 from jsonschema import Draft202012Validator
+from nemo_evals.api.sandbox_profile_access import RestrictedProfileAccess, get_restricted_profile_access
 from nemo_evals.api.sandbox_profile_schemas import HarborSandboxProfile, list_public_profiles
 from nemo_evals.api.v2.sandbox_profiles import router
 from nemo_evals.config import EvaluatorConfig, HarborSandboxProfileConfig, HarborTaskJobsConfig, get_config
 from nemo_evals.harbor.remote.profile import SandboxSelection
 from nemo_evals.harbor.remote.sandbox_policy import SandboxPolicyError, resolve_sandbox_policy
+from nemo_helix_plugin.auth import RuntimeAuthClient
 from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT202012
 
@@ -23,6 +27,8 @@ API_HOST = "api.nemo.svc.cluster.local"
 PUBLIC_FIELDS = {
     "name",
     "is_default",
+    "restricted",
+    "can_use",
     "egress_allow",
     "agent_channel",
     "agent_setup_egress",
@@ -77,10 +83,38 @@ def evals_config(harbor_config: HarborTaskJobsConfig | None) -> EvaluatorConfig:
     return config.model_copy(update={"runs": config.runs.model_copy(update={"harbor": harbor_config})})
 
 
-async def get_profiles(harbor_config: HarborTaskJobsConfig | None, path: str = PATH) -> httpx.Response:
+@dataclass
+class GrantedIn:
+    """An auth client whose caller holds the restricted-profile permission in ``workspaces``.
+
+    Attributes:
+        workspaces: Where the permission is held.
+        auth_enabled: Whether authentication is on.
+        asked: Each workspace a permission check named.
+    """
+
+    workspaces: tuple[str, ...] = ()
+    auth_enabled: bool = True
+    asked: list[str] = field(default_factory=list)
+
+    async def has_permissions(self, workspace_id: str, permissions: list[str]) -> bool:
+        assert permissions == ["evaluator.sandbox-profiles.restricted.admin"]
+        self.asked.append(workspace_id)
+        return workspace_id in self.workspaces
+
+    @property
+    def access(self) -> RestrictedProfileAccess:
+        return RestrictedProfileAccess(cast(RuntimeAuthClient, self))
+
+
+async def get_profiles(
+    harbor_config: HarborTaskJobsConfig | None, path: str = PATH, access: RestrictedProfileAccess | None = None
+) -> httpx.Response:
+    """GET the listing; without ``access`` the caller holds no restricted-profile permission."""
     app = FastAPI()
     app.include_router(router, prefix="/apis/evals/v2/workspaces/{workspace}")
     app.dependency_overrides[get_config] = lambda: evals_config(harbor_config)
+    app.dependency_overrides[get_restricted_profile_access] = lambda: access or RestrictedProfileAccess()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         return await client.get(path)
 
@@ -93,6 +127,8 @@ async def test_lists_every_profile_in_name_order_with_unset_ceilings_null():
             {
                 "name": "harbor-standard",
                 "is_default": True,
+                "restricted": False,
+                "can_use": True,
                 "egress_allow": [API_HOST],
                 "agent_channel": [API_HOST],
                 "agent_setup_egress": ["pypi.org"],
@@ -107,6 +143,8 @@ async def test_lists_every_profile_in_name_order_with_unset_ceilings_null():
             {
                 "name": "harbor-unverified",
                 "is_default": False,
+                "restricted": False,
+                "can_use": True,
                 "egress_allow": [API_HOST],
                 "agent_channel": [],
                 "agent_setup_egress": [],
@@ -121,6 +159,8 @@ async def test_lists_every_profile_in_name_order_with_unset_ceilings_null():
             {
                 "name": "harbor-web",
                 "is_default": False,
+                "restricted": False,
+                "can_use": True,
                 "egress_allow": [API_HOST, "*.wikipedia.org"],
                 "agent_channel": [API_HOST],
                 "agent_setup_egress": ["registry.npmjs.org"],
@@ -213,7 +253,66 @@ async def test_operator_internals_never_reach_the_response():
 def test_the_public_view_names_its_fields():
     """A key added to the operator's profile config doesn't become public by being added there."""
     assert set(HarborSandboxProfile.model_fields) == PUBLIC_FIELDS
-    assert PUBLIC_FIELDS - {"name", "is_default"} < set(HarborSandboxProfileConfig.model_fields)
+    assert PUBLIC_FIELDS - {"name", "is_default", "can_use"} < set(HarborSandboxProfileConfig.model_fields)
+
+
+def restricted_harbor() -> HarborTaskJobsConfig:
+    """The three profiles, with ``harbor-web`` marked restricted."""
+    config = harbor()
+    config.sandbox_profiles["harbor-web"].restricted = True
+    return config
+
+
+def access_by_name(response: httpx.Response) -> dict[str, tuple[bool, bool]]:
+    return {p["name"]: (p["restricted"], p["can_use"]) for p in response.json()["data"]}
+
+
+async def test_a_restricted_profile_is_listed_with_can_use_false_for_a_caller_without_the_permission():
+    auth = GrantedIn()
+    response = await get_profiles(restricted_harbor(), access=auth.access)
+    assert response.status_code == 200
+    assert access_by_name(response) == {
+        "harbor-standard": (False, True),
+        "harbor-unverified": (False, True),
+        "harbor-web": (True, False),
+    }
+    assert auth.asked == ["default"]
+
+
+async def test_a_granted_caller_can_use_the_restricted_profile_in_that_workspace_only():
+    auth = GrantedIn(("team-a",))
+    granted = await get_profiles(restricted_harbor(), PATH.replace("/default/", "/team-a/"), access=auth.access)
+    elsewhere = await get_profiles(restricted_harbor(), access=auth.access)
+    assert access_by_name(granted)["harbor-web"] == (True, True)
+    assert access_by_name(elsewhere)["harbor-web"] == (True, False)
+    assert auth.asked == ["team-a", "default"]
+
+
+async def test_no_permission_is_checked_when_no_profile_is_restricted():
+    auth = GrantedIn(("default",))
+    response = await get_profiles(harbor(), access=auth.access)
+    assert all(p["can_use"] and not p["restricted"] for p in response.json()["data"])
+    assert auth.asked == []
+
+
+async def test_auth_off_lists_a_restricted_profile_as_unusable():
+    """With auth off the platform's check would allow everything, so it isn't asked: the profile fails closed."""
+    auth = GrantedIn(("default",), auth_enabled=False)
+    response = await get_profiles(restricted_harbor(), access=auth.access)
+    assert access_by_name(response)["harbor-web"] == (True, False)
+    assert auth.asked == []
+
+
+@pytest.mark.parametrize("granted", [True, False])
+async def test_can_use_agrees_with_what_submit_decides(granted, sandbox_platform):
+    """The listing and submit ask the same access object, and read the same ``restricted`` flag."""
+    config = restricted_harbor()
+    access = GrantedIn(("default",) if granted else ()).access
+    listed = access_by_name(await get_profiles(config, access=access))
+    for name in config.sandbox_profiles:
+        policy = resolve_sandbox_policy(config, sandbox_platform, SandboxSelection(profile=name))
+        submit_allows = not policy.restricted or await access.can_use("default")
+        assert listed[name] == (policy.restricted, submit_allows)
 
 
 async def test_taskset_runs_off_returns_an_empty_list():

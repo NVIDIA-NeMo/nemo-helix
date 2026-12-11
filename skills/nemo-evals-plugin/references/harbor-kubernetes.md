@@ -18,6 +18,8 @@ commands with `uv run`.
   sandbox lifetime. EGRESS CHECK `off` means the
   rules are sent to the sandbox but never read back, so nothing confirms they are enforced, and `default_action` means a missing rule or an unrequested allowed host is
   logged without failing the trial: tell the user before using such a profile. An empty list means Kubernetes runs aren't configured.
+  ACCESS `restricted (no access)` means submit with that profile returns 403 `restricted_sandbox_profile`:
+  the user needs the `EvalsRestrictedSandbox` role from a workspace admin. Don't work around it; use an `open` profile or tell the user.
   Admins define profiles:
   https://docs.nvidia.com/nemo-helix/latest/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import ClassVar
 
 from fastapi import APIRouter
+from nemo_evals.api.sandbox_profile_access import RESTRICTED_SANDBOX_ROLE, RestrictedSandboxPerms
 from nemo_evals.api.v2 import image_builds as image_builds_routes
 from nemo_evals.api.v2 import job_runtime as job_runtime_routes
 from nemo_evals.api.v2 import live as live_routes
@@ -23,7 +24,7 @@ from nemo_evals.jobs.agent_evaluate import AgentEvalJob
 from nemo_evals.jobs.evaluate import EvaluateJob
 from nemo_evals.jobs.retrieve_eval import RetrieveEvalJob
 from nemo_evals.schema import HelloResponse
-from nemo_helix_plugin.authz import CallerKind, PermissionSet, path_rule, perm
+from nemo_helix_plugin.authz import CallerKind, Permission, PermissionSet, path_rule, perm
 from nemo_helix_plugin.jobs.api_factory import JobRouteOption
 from nemo_helix_plugin.jobs.routes import add_job_routes
 from nemo_helix_plugin.service import NemoService, RouterSpec
@@ -56,6 +57,18 @@ class EvaluatorPluginService(NemoService):
 
     name: ClassVar[str] = "evals"
     dependencies: ClassVar[list[str]] = ["nhx-evals-sdk", "entities", "files"]
+
+    def extra_role_permissions(self) -> dict[str, list[Permission]]:
+        """Grant the restricted sandbox profile permission, which no route requires and no role gets by default.
+
+        Its ID ends in ``.admin``, so the suffix defaults give it to neither Viewer nor Editor. A workspace
+        Admin gets it, since an Admin can bind any role to themselves anyway, and so does the plugin's own
+        ``EvalsRestrictedSandbox`` role, which exists so an admin can grant just this to a user or group.
+        """
+        return {
+            "Admin": [RestrictedSandboxPerms.RESTRICTED],
+            RESTRICTED_SANDBOX_ROLE: [RestrictedSandboxPerms.RESTRICTED],
+        }
 
     def get_routers(self) -> list[RouterSpec]:
         router = APIRouter()

@@ -24,6 +24,20 @@ class HarborSandboxProfile(BaseModel):
 
     name: str = Field(description="The name to pass as execution.sandbox.profile (`--sandbox-profile`).")
     is_default: bool = Field(description="True for the one profile a run gets when it names none.")
+    restricted: bool = Field(
+        description=(
+            "True when the operator limits who may use the profile: submitting with it needs the permission "
+            "evaluator.sandbox-profiles.restricted.admin in the run's workspace, which the workspace Admin role "
+            "and the EvalsRestrictedSandbox role grant."
+        )
+    )
+    can_use: bool = Field(
+        description=(
+            "Whether the caller may submit a run with this profile in this workspace, as submit decides it: "
+            "always true for a profile that isn't restricted, and for a restricted one true only when the caller "
+            "holds the permission. With authentication off no restricted profile can be used."
+        )
+    )
     egress_allow: list[str] = Field(
         description=(
             "Configured egress rule: the hostnames, IPs or CIDRs the sandbox of a public task is allowed to "
@@ -90,12 +104,20 @@ class HarborSandboxProfileList(BaseModel):
     data: list[HarborSandboxProfile]
 
 
-def public_profile(name: str, profile: HarborSandboxProfileConfig, *, is_default: bool) -> HarborSandboxProfile:
-    """``profile``'s public view. Every field is named here: nothing else of the config is copied."""
+def public_profile(
+    name: str, profile: HarborSandboxProfileConfig, *, is_default: bool, can_use_restricted: bool = False
+) -> HarborSandboxProfile:
+    """``profile``'s public view. Every field is named here: nothing else of the config is copied.
+
+    ``can_use_restricted`` is whether the caller holds the restricted-profile permission; it only matters
+    for a restricted profile.
+    """
     storage_ceilings = [limit for _, limit in profile.storage_request_ceilings()]
     return HarborSandboxProfile(
         name=name,
         is_default=is_default,
+        restricted=profile.restricted,
+        can_use=can_use_restricted or not profile.restricted,
         egress_allow=list(profile.egress_allow),
         agent_channel=list(profile.agent_channel),
         agent_setup_egress=list(profile.agent_setup_egress),
@@ -109,13 +131,24 @@ def public_profile(name: str, profile: HarborSandboxProfileConfig, *, is_default
     )
 
 
-def list_public_profiles(harbor: HarborTaskJobsConfig | None) -> HarborSandboxProfileList:
-    """The deployment's profiles in name order; none when ``runs.harbor`` is unset (taskset runs are off)."""
+def list_public_profiles(
+    harbor: HarborTaskJobsConfig | None, *, can_use_restricted: bool = False
+) -> HarborSandboxProfileList:
+    """The deployment's profiles in name order; none when ``runs.harbor`` is unset (taskset runs are off).
+
+    ``can_use_restricted`` is whether the caller may use restricted profiles; by default they are listed
+    with ``can_use`` false.
+    """
     if harbor is None:
         return HarborSandboxProfileList(data=[])
     return HarborSandboxProfileList(
         data=[
-            public_profile(name, profile, is_default=name == harbor.default_sandbox_profile)
+            public_profile(
+                name,
+                profile,
+                is_default=name == harbor.default_sandbox_profile,
+                can_use_restricted=can_use_restricted,
+            )
             for name, profile in sorted(harbor.sandbox_profiles.items())
         ]
     )

@@ -121,6 +121,12 @@ Roll it out in this order:
 
 A run is accepted with the mode and the task image it had at submit. One accepted while the task image was older fails every task before a sandbox starts, and changing the config doesn't repair it: submit it again as a new run.
 
+### Access
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `restricted` | `false` | `true`: only a caller who was granted the profile may submit a run with it. Use it on a profile that relaxes egress or isolation. See [Restricted sandbox profiles](#restricted-sandbox-profiles) |
+
 ### Resources
 
 | Key | Default | What it does |
@@ -157,6 +163,7 @@ Anyone who can read a workspace can list the deployment's profiles with `nemo ev
 
 | Column or JSON field | Profile key |
 | --- | --- |
+| ACCESS | `restricted`, and whether the caller was granted it: `open`, `restricted (granted)` or `restricted (no access)`. In JSON, `restricted` and `can_use` |
 | EGRESS CHECK | `egress_verification`, as you set it |
 | NETWORK | `egress_allow` |
 | `agent_channel`, `agent_setup_egress` (JSON only) | The same keys |
@@ -166,10 +173,103 @@ Anyone who can read a workspace can list the deployment's profiles with `nemo ev
 | `max_sandbox_lifetime_s` (JSON only) | The same key |
 
 - Hidden from users: the `connection` settings, the disk-limit keys, and the timing keys other than the lifetime.
-- The list is the same in every workspace: profiles belong to the deployment.
+- The list is the same in every workspace: profiles belong to the deployment. Only `can_use` depends on the workspace, because a restricted profile is granted per workspace.
 - The cross-workspace path, `-` as the workspace, returns 400: a caller's permission is checked in the workspace the path names.
 - With taskset runs off (`platformConfig.evals.runs.harbor: null`), the list is empty.
 - The same list is at `GET /apis/evals/v2/workspaces/{workspace}/agent-evaluate/sandbox-profiles` and, in Python, `Evaluator.taskset_runs.sandbox_profiles.list()`.
+
+## Restricted sandbox profiles
+
+By default, anyone who can submit a taskset run in a workspace (the Editor role) can name any profile. Mark a profile `restricted: true` when it relaxes egress or isolation and you want to decide who uses it.
+
+- A run with a restricted profile is accepted only if the caller holds the permission `evaluator.sandbox-profiles.restricted.admin` in the run's workspace.
+  - This also applies when the restricted profile is the default and the request names none.
+- Two roles grant the permission:
+  - The workspace `Admin` role. An Admin can bind any role to themselves, so this adds no access.
+  - `EvalsRestrictedSandbox`, a role the evals plugin adds. It grants only this permission, so bind it on top of a member's Viewer or Editor role.
+- One permission covers every restricted profile on the deployment. A caller who holds it in a workspace can use all of them there.
+- A caller without it gets a 403 before the run is accepted:
+
+  ```text
+  403 restricted_sandbox_profile: 'harbor-open' needs evaluator.sandbox-profiles.restricted.admin in workspace
+  'ml-team'. Ask a workspace admin to grant role EvalsRestrictedSandbox (see "Restricted sandbox profiles").
+  ```
+
+- A profile that isn't restricted behaves as before: no permission is checked.
+
+<Warning>
+
+With authentication off (`auth.enabled: false`), nobody can be granted a permission, so a restricted profile is refused for every caller. On a deployment that runs with authentication off, leave a profile `restricted: false` if users must be able to use it.
+
+</Warning>
+
+### Grant access
+
+Access is managed in two places:
+
+- **Identity provider admin:** adds the user to a group, such as `evals-open-network`. NeMo Helix has no group-membership API. It reads a caller's groups from the token claim named by [`groups_claim`](/documentation/access-control/authentication/oidc-setup#claim-mapping).
+- **Workspace admin:** binds the group to the role, once per workspace. After that, group membership alone decides access.
+
+```bash
+# Once per workspace: bind the identity-provider group to the role
+nemo workspaces members create --principal evals-open-network \
+  --roles EvalsRestrictedSandbox --workspace ml-team
+```
+
+For a one-off exception, grant the role to a single user. `members update` replaces the member's role list, so repeat the roles they keep:
+
+```bash
+nemo workspaces members update alice@example.com \
+  --roles Editor --roles EvalsRestrictedSandbox --workspace ml-team
+```
+
+The user can then check their access with `nemo evals runs sandbox-profiles list --workspace ml-team`: the ACCESS column shows `restricted (granted)`.
+
+### Audit and revoke
+
+```bash
+# Who holds which role; granted_by and granted_at are the member's first grant
+nemo workspaces members list --workspace ml-team
+
+# Revoke a single user's grant: set the roles they keep
+nemo workspaces members update alice@example.com --roles Editor --workspace ml-team
+
+# Revoke a group's grant
+nemo workspaces members delete evals-open-network --workspace ml-team
+```
+
+- Removing a user from the identity-provider group also revokes their access, once they sign in again and their token no longer carries the group.
+- A revoked grant stops new submits after the authorization data refreshes (`auth.policy_data_refresh_interval`, 30 seconds by default).
+- Runs accepted before the revoke keep running with the profile they were accepted with. To stop one, cancel it: `nemo evals runs cancel <run-id>`.
+- Each run's plan (`plan.json` in the run's plan fileset) records `sandbox_policy.restricted` and `submitted_by`, the caller's principal ID. Each role binding stores `granted_by` and `granted_at`, so together they show who ran with a restricted profile and who allowed it.
+
+### Exception process
+
+Decide these for your deployment and tell your users, because the 403 sends them to a workspace admin:
+
+- **Who approves.** The workspace admin grants the role. Name the person or team that must approve first when the profile opens the internet to task and agent code, such as your security contact.
+- **Where the request is filed.** Use your team's ticket queue, so each grant has a request that states the taskset, the profile and the reason.
+- **Prefer a group** for people who need the profile regularly: membership is then reviewed in the identity provider.
+- **Use a single-user grant for one run or one project**, and revoke it when the work is done.
+- **Review grants regularly** with `nemo workspaces members list`.
+
+## Network policy inventory
+
+What each pod class of a deployment with taskset runs can reach and be reached from, and what enforces it. Kubernetes NetworkPolicy needs a CNI that enforces it.
+
+| Pod class | Ingress | Egress | Enforced by | Helm switch |
+| --- | --- | --- | --- | --- |
+| Platform API | Same-release pods, job pods, model pullers and adapters, job pods in the builder namespace, and `networkPolicies.api.extraIngress` | Not restricted | NetworkPolicy `<release>-api-ingress` | `networkPolicies.enabled` and `networkPolicies.api.enabled` |
+| Core controller | Same-release pods and `networkPolicies.controller.extraIngress` | Not restricted | NetworkPolicy `<release>-core-controller-ingress` | `networkPolicies.enabled` and `networkPolicies.controller.enabled` |
+| Embedded PostgreSQL | API and controller pods, port 5432 | Not restricted | NetworkPolicy `<release>-postgres-ingress` | `networkPolicies.enabled` and `networkPolicies.postgresql.enabled` |
+| Jobs, including task (dispatcher) Jobs | Not restricted, except steps that declare `network` when `networkPolicies.jobSteps.enabled` is on | DNS, the platform API, and public addresses. Private, loopback and link-local ranges are denied unless listed in `networkPolicies.jobs.extraEgress` | NetworkPolicy `<release>-jobs-egress` | `networkPolicies.enabled` and `networkPolicies.jobs.enabled` |
+| OpenSandbox sandboxes | Only from the OpenSandbox server's namespace, plus `opensandbox.sandboxNetworkPolicy.extraIngress` | Denied except the hosts of the run's [sandbox profile](#network), narrowed by the task | Ingress: NetworkPolicy `<release>-opensandbox-sandbox-ingress`. Egress: the OpenSandbox egress sidecar in each sandbox, checked per `egress_verification` | Ingress: always on when `sandboxClusterCapable` is true. Egress: `platformConfig.evals.runs.harbor.sandbox_profiles` |
+| Builder (kaniko) | Not restricted | Not restricted: the cluster's default egress | Nothing. **Accepted risk:** the chart creates no NetworkPolicy in the builder namespace | None |
+
+- `networkPolicies.enabled` is `false` by default. Until you turn it on, only the sandbox rows are enforced.
+- With `networkPolicies.jobs.enabled`, task Jobs reach the OpenSandbox server only if its address is allowed. An in-cluster server has a private address, so add it to `networkPolicies.jobs.extraEgress`.
+- Builder pods run task-supplied Dockerfiles with unrestricted egress. Build only task packages you trust, or add your own NetworkPolicy to the builder namespace that allows the registries and package mirrors your builds need.
+- After changing these values, run the [network policy smoke test](/documentation/kubernetes-deployment/setup/helm/network-policy-smoke-test).
 
 ## Run limits and controller
 
@@ -278,6 +378,33 @@ platformConfig:
 
 - The API host in `egress_allow` and `agent_channel` keeps model-calling agents reaching the gateway.
 - `*.wikipedia.org` opens Wikipedia's subdomains, such as `en.wikipedia.org`, to `public` tasks. Add `wikipedia.org` too if tasks need the bare domain. A Harbor task in `allowlist` mode lists the Wikipedia hosts it needs in its own `allowed_hosts`, such as `en.wikipedia.org`.
+
+### Add a restricted profile with wider egress
+
+```yaml
+platformConfig:
+  evals:
+    runs:
+      harbor:
+        sandbox_profiles:
+          harbor-open:
+            restricted: true
+            egress_allow:
+              - <api-service>.<namespace>.svc.cluster.local
+              - github.com
+              - pypi.org
+              - files.pythonhosted.org
+              - registry.npmjs.org
+            agent_channel:
+              - <api-service>.<namespace>.svc.cluster.local
+            agent_setup_egress:
+              - registry.npmjs.org
+              # … every host from harbor-standard's list
+```
+
+- `restricted: true` limits the profile to callers who were granted it. See [Restricted sandbox profiles](#restricted-sandbox-profiles) for how to grant it.
+- Keep `harbor-standard` unrestricted and the default, so every user has a profile they can submit with.
+- Needs authentication on: with it off, the profile is refused for everyone.
 
 ### Set ceilings on a profile
 
