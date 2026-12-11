@@ -10759,6 +10759,11 @@ components:
           - $ref: '#/components/schemas/TrialCounts'
           description: The task Job's trials counted by phase, as the controller last
             read them; every planned trial counts as pending until the Job reports.
+        bundle_ref:
+          title: Bundle Ref
+          description: The task's result bundle, accepted from its Job when the task
+            succeeded.
+          type: string
       additionalProperties: false
       type: object
       required:
@@ -10817,6 +10822,11 @@ components:
           - $ref: '#/components/schemas/TrialCounts'
           description: The task Job's trials counted by phase, as the controller last
             read them; every planned trial counts as pending until the Job reports.
+        bundle_ref:
+          title: Bundle Ref
+          description: The task's result bundle, accepted from its Job when the task
+            succeeded.
+          type: string
         trials:
           title: Trials
           description: Each of the task's trials, read from its Job on this request;

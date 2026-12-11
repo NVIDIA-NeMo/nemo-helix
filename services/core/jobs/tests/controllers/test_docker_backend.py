@@ -1288,6 +1288,7 @@ def test_docker_job_injects_workload_identity_volume_when_token_exchange_enabled
         f"{test_job_step_with_auth_context.attempt_id}/{test_job_step_with_auth_context.id}"
     )
     assert delegation.job_id == test_job_step_with_auth_context.job
+    assert delegation.job_uid == test_job_step_with_auth_context.job_id  # the Job's immutable ID, as on Kubernetes
     assert delegation.attempt_id == test_job_step_with_auth_context.attempt_id
     assert delegation.step_id == test_job_step_with_auth_context.id
     assert delegation.auth_context.principal_id == "creator@example.com"

@@ -3,7 +3,10 @@
 
 """Stable caller-scoped run names and per-task record/Job names."""
 
+import re
 from hashlib import sha256
+
+_RUN_NAME = re.compile(r"run-[0-9a-f]{16}")
 
 
 def derive_run_id(workspace: str, caller: str, idempotency_key: str) -> str:
@@ -23,6 +26,14 @@ def derive_run_id(workspace: str, caller: str, idempotency_key: str) -> str:
     """
     digest = sha256(f"{workspace}\0{caller}\0{idempotency_key}".encode("utf-8")).hexdigest()
     return f"run-{digest[:16]}"
+
+
+def is_run_name(name: str) -> bool:
+    """Whether ``name`` has the shape :func:`derive_run_id` gives a run: ``run-`` plus 16 lowercase hex characters.
+
+    A run's merged result record is an ``AgentEvalResultEntity`` under the run's name, so no Job may take it.
+    """
+    return _RUN_NAME.fullmatch(name) is not None
 
 
 def member_name(task_index: int) -> str:
