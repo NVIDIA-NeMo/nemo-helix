@@ -33,9 +33,11 @@ from nemo_helix_ext.cli.commands.setup import (
     _update_provider,
     _wait_for_models,
 )
+from nemo_helix_ext.cli.commands.setup_provider_connection import ProviderConnectionAPI, ProviderWritePlan
 from nemo_helix_ext.cli.core.context import CLIContext
 from nemo_helix_ext.cli.telemetry.events import TaskStatusEnum
 from nemo_helix_plugin.client.client import NemoClient
+from nemo_helix_plugin.client.errors import NotFoundError
 from nemo_helix_plugin.inference_gateway.client import InferenceGatewayClient
 from nemo_helix_plugin.models.client import ModelsClient
 from nemo_helix_plugin.secrets.client import SecretsClient
@@ -134,6 +136,16 @@ def body_of(request: httpx.Request) -> dict:
 
 @pytest.fixture(autouse=True)
 def _quiet(monkeypatch: pytest.MonkeyPatch, tmp_path) -> Iterator[None]:
+    # Negotiation is covered against real schemas/transports in
+    # test_setup_provider_connection.py. Keep these scripts focused on resource calls.
+    def prepare(client, name, workspace, **kwargs):
+        try:
+            existing = client.get_provider(name=name, workspace=workspace).data()
+        except NotFoundError:
+            existing = None
+        return ProviderWritePlan(ProviderConnectionAPI.NESTED_PATCH, existing)
+
+    monkeypatch.setattr(f"{SETUP_MOD}.prepare_provider_write", prepare)
     config_file = tmp_path / "config.yaml"
     config_file.touch()
     monkeypatch.setenv("NHX_CONFIG_FILE", str(config_file))
@@ -169,9 +181,9 @@ class TestAutoSetupWire:
     def test_fresh_install_creates_secret_then_provider(self) -> None:
         recorder = Recorder(
             [
+                httpx.Response(404, json={"detail": "not found"}),  # GET provider
                 httpx.Response(404, json={"detail": "not found"}),  # GET secret
                 httpx.Response(201, json=SECRET),  # POST secret
-                httpx.Response(404, json={"detail": "not found"}),  # GET provider
                 httpx.Response(201, json=provider_json("openai", "https://api.openai.com/v1")),  # POST provider
             ]
         )
@@ -181,24 +193,27 @@ class TestAutoSetupWire:
             assert _auto_setup(clients, "default") == "openai"
 
         assert recorder.calls() == [
+            ("GET", f"{PROVIDERS_BASE}/openai"),
             ("GET", f"{SECRETS_BASE}/openai-api-key"),
             ("POST", SECRETS_BASE),
-            ("GET", f"{PROVIDERS_BASE}/openai"),
             ("POST", PROVIDERS_BASE),
         ]
-        assert body_of(recorder.requests[1]) == {"name": "openai-api-key", "value": "sk-test"}
+        assert body_of(recorder.requests[2]) == {"name": "openai-api-key", "value": "sk-test"}
         assert body_of(recorder.requests[3]) == {
             "name": "openai",
-            "host_url": "https://api.openai.com/v1",
-            "api_key_secret_name": "openai-api-key",
+            "backend_type": "generic_http",
+            "backend_config": {
+                "host_url": "https://api.openai.com/v1",
+                "api_key_secret_name": "openai-api-key",
+            },
         }
 
     def test_existing_provider_is_patched_with_auth_template(self) -> None:
         recorder = Recorder(
             [
+                httpx.Response(200, json=provider_json("anthropic", "https://api.anthropic.com")),  # GET provider
                 httpx.Response(200, json={**SECRET, "name": "anthropic-api-key"}),  # GET secret
                 httpx.Response(200, json={**SECRET, "name": "anthropic-api-key"}),  # PATCH secret
-                httpx.Response(200, json=provider_json("anthropic", "https://api.anthropic.com")),  # GET provider
                 httpx.Response(200, json=provider_json("anthropic", "https://api.anthropic.com")),  # PATCH provider
             ]
         )
@@ -208,12 +223,12 @@ class TestAutoSetupWire:
             assert _auto_setup(clients, "default") == "anthropic"
 
         assert recorder.calls() == [
+            ("GET", f"{PROVIDERS_BASE}/anthropic"),
             ("GET", f"{SECRETS_BASE}/anthropic-api-key"),
             ("PATCH", f"{SECRETS_BASE}/anthropic-api-key"),
-            ("GET", f"{PROVIDERS_BASE}/anthropic"),
             ("PATCH", f"{PROVIDERS_BASE}/anthropic"),
         ]
-        assert body_of(recorder.requests[1]) == {"value": "sk-ant"}
+        assert body_of(recorder.requests[2]) == {"value": "sk-ant"}
         # The legacy required_extra_headers auth path is explicitly cleared as JSON null.
         assert body_of(recorder.requests[3]) == {
             "backend_type": "generic_http",
@@ -230,8 +245,8 @@ class TestAutoSetupWire:
         recorder = Recorder(
             [
                 httpx.Response(404, json={"detail": "not found"}),
-                httpx.Response(201, json={**SECRET, "name": "openrouter-api-key"}),
                 httpx.Response(404, json={"detail": "not found"}),
+                httpx.Response(201, json={**SECRET, "name": "openrouter-api-key"}),
                 httpx.Response(201, json=provider_json("openrouter", "https://openrouter.ai/api/v1")),
             ]
         )
@@ -366,7 +381,11 @@ class TestRegisterProviderWire:
         )
 
         assert recorder.calls() == [("GET", f"{PROVIDERS_BASE}/ollama"), ("POST", PROVIDERS_BASE)]
-        assert body_of(recorder.last) == {"name": "ollama", "host_url": "http://localhost:11434/v1"}
+        assert body_of(recorder.last) == {
+            "name": "ollama",
+            "backend_type": "generic_http",
+            "backend_config": {"host_url": "http://localhost:11434/v1"},
+        }
 
     def test_locally_invalid_provider_name_still_emits_error_telemetry(self) -> None:
         recorder = Recorder([])  # any request would be an assertion failure
@@ -390,8 +409,8 @@ class TestRegisterProviderWire:
         recorder = Recorder(
             [
                 httpx.Response(404, json={"detail": "not found"}),
-                httpx.Response(201, json={**SECRET, "workspace": "team"}),
                 httpx.Response(404, json={"detail": "not found"}),
+                httpx.Response(201, json={**SECRET, "workspace": "team"}),
                 httpx.Response(201, json={**provider_json("openai", "https://api.openai.com/v1"), "workspace": "team"}),
             ]
         )
@@ -406,9 +425,9 @@ class TestRegisterProviderWire:
         )
 
         assert recorder.calls() == [
+            ("GET", "/apis/models/v2/workspaces/team/providers/openai"),
             ("GET", "/apis/secrets/v2/workspaces/team/secrets/openai-api-key"),
             ("POST", "/apis/secrets/v2/workspaces/team/secrets"),
-            ("GET", "/apis/models/v2/workspaces/team/providers/openai"),
             ("POST", "/apis/models/v2/workspaces/team/providers"),
         ]
 
