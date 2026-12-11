@@ -23,6 +23,7 @@ import { routes } from '@studio/routes';
 import { useLocalStorage } from '@studio/util/hooks/useLocalStorage';
 import { UI_THEME } from '@studio/util/localStorage';
 import { logVersion } from '@studio/util/logVersion';
+import { enablePageTransitions } from '@studio/util/pageTransitions';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { WebStorageStateStore } from 'oidc-client-ts';
 import { StrictMode } from 'react';
@@ -62,7 +63,7 @@ if (import.meta.hot) {
   import.meta.hot.dispose(() => router.dispose());
 }
 
-const router = createBrowserRouter(routes, { basename: BASE_URL ?? '/' });
+const router = enablePageTransitions(createBrowserRouter(routes, { basename: BASE_URL ?? '/' }));
 configureLogger(OTEL_SERVICE_NAME);
 logVersion();
 

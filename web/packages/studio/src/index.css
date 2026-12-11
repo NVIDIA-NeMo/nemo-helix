@@ -150,3 +150,78 @@ body {
 .nv-radio-group-item[data-disabled] {
   cursor: not-allowed;
 }
+
+/* Page transitions. enablePageTransitions (@studio/util/pageTransitions) opts
+   route changes into document.startViewTransition; these rules shape the
+   result. Anything without a view-transition-name is part of the `root`
+   snapshot and slides. */
+
+/* Clicks during a transition go to the live, already-updated DOM instead of
+   the snapshot overlay, so fast repeated clicks are never swallowed. */
+::view-transition {
+  pointer-events: none;
+}
+
+/* Going forward, the old page slides out to the left as the new one comes in
+   from the right, each fading over the move. Back (data-nav-direction, set by
+   enablePageTransitions) reverses the direction. */
+:root {
+  --studio-page-slide-distance: 48px;
+}
+
+:root[data-nav-direction='back'] {
+  --studio-page-slide-distance: -48px;
+}
+
+@keyframes studio-page-slide-out {
+  to {
+    opacity: 0;
+    transform: translateX(calc(-1 * var(--studio-page-slide-distance)));
+  }
+}
+
+@keyframes studio-page-slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(var(--studio-page-slide-distance));
+  }
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 250ms;
+  animation-timing-function: cubic-bezier(0.2, 0, 0, 1);
+}
+
+::view-transition-old(root) {
+  animation-name: studio-page-slide-out;
+}
+
+::view-transition-new(root) {
+  animation-name: studio-page-slide-in;
+}
+
+/* GlobalNav names the sidebar, logo bar and app bar so they swap to their new
+   state at once and only the page content slides. */
+::view-transition-group(studio-sidebar),
+::view-transition-group(studio-logobar),
+::view-transition-group(studio-header),
+::view-transition-new(studio-sidebar),
+::view-transition-new(studio-logobar),
+::view-transition-new(studio-header) {
+  animation: none;
+}
+
+::view-transition-old(studio-sidebar),
+::view-transition-old(studio-logobar),
+::view-transition-old(studio-header) {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}
