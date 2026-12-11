@@ -395,3 +395,54 @@ async def test_a_scoped_access_key_with_the_same_claim_is_not_a_grant(tmp_path: 
     auth_client.resolved_bearer_token = replace(resolved, token_kind="access_key")
 
     assert auth_client.workload_service_attributes("evals") is None
+
+
+def _with_claims(auth_client: AuthClient, **claims: object) -> AuthClient:
+    resolved = auth_client.resolved_bearer_token
+    assert resolved is not None
+    raw_claims = resolved.claims.raw_claims | claims
+    auth_client.resolved_bearer_token = replace(resolved, claims=replace(resolved.claims, raw_claims=raw_claims))
+    return auth_client
+
+
+@pytest.mark.asyncio
+async def test_a_delegated_workload_token_names_its_job_and_attempt(tmp_path: Path) -> None:
+    auth_client = _with_claims(
+        await _granted_auth_client(tmp_path, {}), nhx_workload_job_id="job-id", nhx_workload_attempt_id="att-2"
+    )
+
+    assert (auth_client.workload_job_id, auth_client.workload_attempt_id) == ("job-id", "att-2")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [pytest.param("", id="empty"), pytest.param(2, id="not a string")])
+async def test_a_malformed_attempt_reads_as_absent(tmp_path: Path, value: object) -> None:
+    auth_client = _with_claims(
+        await _granted_auth_client(tmp_path, {}), nhx_workload_job_id="job-id", nhx_workload_attempt_id=value
+    )
+
+    assert auth_client.workload_attempt_id is None
+
+
+@pytest.mark.asyncio
+async def test_an_attempt_without_its_job_reads_as_absent(tmp_path: Path) -> None:
+    auth_client = _with_claims(await _granted_auth_client(tmp_path, {}), nhx_workload_attempt_id="att-2")
+
+    assert auth_client.workload_attempt_id is None
+
+
+@pytest.mark.asyncio
+async def test_a_subprocess_token_names_no_attempt(tmp_path: Path) -> None:
+    assert (await _granted_auth_client(tmp_path, {"evals": GRANT})).workload_attempt_id is None
+
+
+@pytest.mark.asyncio
+async def test_a_scoped_access_key_with_the_attempt_claim_names_no_attempt(tmp_path: Path) -> None:
+    auth_client = _with_claims(
+        await _granted_auth_client(tmp_path, {}), nhx_workload_job_id="job-id", nhx_workload_attempt_id="att-2"
+    )
+    resolved = auth_client.resolved_bearer_token
+    assert resolved is not None
+    auth_client.resolved_bearer_token = replace(resolved, token_kind="access_key")
+
+    assert auth_client.workload_attempt_id is None
