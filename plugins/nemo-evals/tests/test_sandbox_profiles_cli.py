@@ -290,7 +290,7 @@ def test_a_profile_that_is_not_the_default_says_no(output_format: str, flags: tu
     result = _invoke(_Api(profiles=[WEB | {"egress_allow": ["api.svc"]}]), *flags, output_format=output_format)
     assert result.exit_code == 0, result.output
     row = next(line for line in result.stdout.splitlines() if "harbor-web" in line)
-    assert _cells(row) == ["harbor-web", "no", "strict", "api.svc", "-", "-", "-", "0"]
+    assert _cells(row) == ["harbor-web", "no", "open", "strict", "api.svc", "-", "-", "-", "0"]
 
 
 LONG_HOSTS = ["nemo-helix-api.nemo-helix.svc.cluster.local", "*.wikipedia.org"]
@@ -313,8 +313,8 @@ def test_csv_output_uses_the_table_columns(api: _Api) -> None:
     assert result.exit_code == 0, result.output
     header, standard, web = result.stdout.strip().splitlines()
     assert header == "NAME,DEFAULT,ACCESS,EGRESS CHECK,NETWORK,MAX CPUS,MAX MEMORY,MAX STORAGE,MAX GPUS"
-    assert standard == f"harbor-standard,yes,strict,{API_HOST},8,32768 MB,102400 MB,2 (A100)"
-    assert web == f'harbor-web,no,strict,"{API_HOST}, *.wikipedia.org",-,-,-,0'
+    assert standard == f"harbor-standard,yes,open,strict,{API_HOST},8,32768 MB,102400 MB,2 (A100)"
+    assert web == f'harbor-web,no,open,strict,"{API_HOST}, *.wikipedia.org",-,-,-,0'
 
 
 # --- Taskset runs off, and errors ---------------------------------------------------------------------------
