@@ -12,6 +12,10 @@ from typing import Any, Literal, Self
 from pydantic import BaseModel, Field, model_validator
 
 NEMO_STEP_ID_ATTRIBUTE = "nemo.step_id"
+NEMO_INPUT_SOURCE_SPAN_ID_ATTRIBUTE = "nemo.input.source_span_id"
+NEMO_INPUT_SOURCE_AGENT_NAME_ATTRIBUTE = "nemo.input.source_agent_name"
+NEMO_OUTPUT_SOURCE_SPAN_ID_ATTRIBUTE = "nemo.output.source_span_id"
+NEMO_OUTPUT_SOURCE_AGENT_NAME_ATTRIBUTE = "nemo.output.source_agent_name"
 
 
 class SpanKind(StrEnum):
