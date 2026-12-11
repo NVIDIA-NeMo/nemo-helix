@@ -123,8 +123,8 @@ class RuntimeAuthClient(Protocol):
     def workload_attempt_id(self) -> str | None:
         """The Job attempt a verified delegated workload access token was exchanged for.
 
-        Minted beside :attr:`workload_job_uid`, from the same delegation. ``None`` whenever that is, and for a
-        token minted before Auth named the attempt.
+        Comes from the same delegation as :attr:`workload_job_uid`, so it is ``None`` whenever that is.
+        Also ``None`` for a token minted before Auth started recording the attempt.
         """
         ...
 

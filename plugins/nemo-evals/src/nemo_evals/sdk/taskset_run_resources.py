@@ -157,7 +157,7 @@ def _succeeded_job(named: NamedTask) -> str | None:
     return row.job
 
 
-def _own_record(named: NamedTask, found: builtins.list[AgentEvalResult]) -> AgentEvalResult | None:
+def _record_for_bundle(named: NamedTask, found: builtins.list[AgentEvalResult]) -> AgentEvalResult | None:
     """The record found for the task's Job, if it's for the task's own bundle.
 
     Records are keyed by Job name: another record under it, such as a deleted run's under a reused name, isn't
@@ -308,7 +308,9 @@ class EvaluatorTasksetRunsResource:
             result = None
             # Result records carry the Job's name as job_id (NEMO_JOB_ID), not its platform id.
             if (job := _succeeded_job(named)) is not None:
-                result = _own_record(named, self._results.list(workspace=run.workspace, job_id=job, page_size=1).data)
+                result = _record_for_bundle(
+                    named, self._results.list(workspace=run.workspace, job_id=job, page_size=1).data
+                )
             tasks.append(_with_result(named, result))
         record = self._results.retrieve(run.run_id, workspace=run.workspace) if run.result_state == "ready" else None
         return TasksetRunResults(run=run, tasks=tasks, result=record)
@@ -481,7 +483,7 @@ class AsyncEvaluatorTasksetRunsResource:
             # Result records carry the Job's name as job_id (NEMO_JOB_ID), not its platform id.
             if (job := _succeeded_job(named)) is not None:
                 found = (await self._results.list(workspace=run.workspace, job_id=job, page_size=1)).data
-                result = _own_record(named, found)
+                result = _record_for_bundle(named, found)
             tasks.append(_with_result(named, result))
         record = (
             await self._results.retrieve(run.run_id, workspace=run.workspace) if run.result_state == "ready" else None
