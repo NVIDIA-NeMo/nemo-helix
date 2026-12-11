@@ -1803,6 +1803,27 @@ async def test_compute_scores_self_preflight_keeps_the_unresolved_model_ref_erro
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["probe", "scoring"])
+async def test_judge_deadline_stops_stalled_inference(phase):
+    metric = LLMJudgeMetric(
+        model=_make_model(),
+        scores=[_make_metric_score()],
+        probe_timeout_seconds=0.05 if phase == "probe" else 60,
+        scoring_timeout_seconds=0.05 if phase == "scoring" else 120,
+    )
+
+    async def inference_fn(model, request, max_retries, **kwargs):
+        if _is_structured_output_probe(request) and phase == "scoring":
+            return {"choices": [{"message": {"content": '{"__nhx_probe_score": 1}'}}]}
+        await asyncio.sleep(5)
+        pytest.fail("Judge deadline did not interrupt inference")
+
+    metric.set_inference_fn(inference_fn)
+    with pytest.raises(TimeoutError, match=f"LLM judge {phase}"):
+        await compute_scores(metric, {"prompt": "hello"}, {"output_text": "world"})
+
+
+@pytest.mark.asyncio
 async def test_concurrent_direct_compute_scores_probe_the_endpoint_once():
     """Direct callers may gather many compute_scores() with no run session to cache detection.
 

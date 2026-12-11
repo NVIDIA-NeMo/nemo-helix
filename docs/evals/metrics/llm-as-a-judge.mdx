@@ -51,6 +51,8 @@ The `model` field accepts both inline model definitions and model references (fo
 </Tip>
 Live evaluation is designed for rapid iteration when developing and refining your evaluation metrics. Use it to quickly test different judge prompts, scoring criteria, and data formats before committing to a full evaluation job. Results return immediately, making it easy to experiment and debug.
 
+Use `probe_timeout_seconds` to limit the wait for a shared probe (default 60 seconds) and `scoring_timeout_seconds` to limit each scoring call (default 120 seconds). Both limits include retries and backoff, even with a custom async inference function.
+
 ### Basic Example with Range Scores
 
 Evaluate responses using numerical range scores, such as a 1-5 scale:

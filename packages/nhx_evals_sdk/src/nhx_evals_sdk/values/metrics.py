@@ -286,6 +286,15 @@ class LLMJudge(MetricBase):
         default=None,
         description="JSON schema to apply structured output for the judge model evaluation. Structured output is derived from scores when omitted. Use this option if there are custom requirements for the output of the judge.",
     )
+    probe_timeout_seconds: float = Field(
+        default=60.0, gt=0, allow_inf_nan=False, description="Total time to wait for the structured-output probe."
+    )
+    scoring_timeout_seconds: float = Field(
+        default=120.0,
+        gt=0,
+        allow_inf_nan=False,
+        description="Total time for one judge scoring request, including retries.",
+    )
     inference: InferenceParams | None = Field(default=None, description="Inference parameters for the judge model.")
     system_prompt: str | None = Field(
         default=None,
