@@ -16,6 +16,8 @@ describe('AgentRuntimePanel', () => {
             deployment_mode: 'docker',
             spec_revision: '0123456789abcdef0123456789abcdef01234567',
             error: 'Health check timed out after 120s.',
+            workspace: 'default',
+            environment: 'default/teams-top',
           } as AgentDeployment
         }
         modelNames={['nvidia/nemotron']}
@@ -29,6 +31,14 @@ describe('AgentRuntimePanel', () => {
     expect(screen.getByText('0123456')).toBeInTheDocument();
     expect(screen.getByText('Health check timed out after 120s.')).toBeInTheDocument();
     expect(screen.getByText('nvidia/nemotron')).toBeInTheDocument();
+    expect(screen.getByText('teams-top')).toBeInTheDocument();
+  });
+
+  it('says when a deployment runs without an environment', () => {
+    render(<AgentRuntimePanel deployment={{ name: 'dep' } as AgentDeployment} modelNames={[]} />);
+
+    expect(screen.getByText('Environment')).toBeInTheDocument();
+    expect(screen.getByText('None')).toBeInTheDocument();
   });
 
   it('still lists the models without a deployment', () => {

@@ -36,6 +36,7 @@ interface CapturedDeployment {
   name?: string;
   deployment_mode?: string;
   image?: string;
+  environment?: string;
 }
 
 const renderModal = () =>
@@ -163,6 +164,82 @@ describe('CreateDeploymentModal', () => {
           new RegExp(`^${longAgent.slice(0, 54)}-[0-9a-f]{8}$`)
         )
       );
+    });
+  });
+
+  describe('with agent environments', () => {
+    const environmentsUrl = `${PLATFORM_BASE_URL}/apis/agents/v2/workspaces/:workspace/environments`;
+    const agentUrl = `${PLATFORM_BASE_URL}/apis/agents/v2/workspaces/:workspace/agents/:name`;
+    const specUrl = `${PLATFORM_BASE_URL}/apis/agents/v2/workspaces/:workspace/environment-specs/:name`;
+
+    beforeEach(() => {
+      server.use(
+        http.get(environmentsUrl, () =>
+          HttpResponse.json({
+            data: [{ name: 'teams-top', workspace, environment_spec: 'teams-top-spec' }],
+          })
+        ),
+        http.get(agentUrl, ({ params }) =>
+          HttpResponse.json({
+            name: params['name'],
+            workspace,
+            config: {
+              mcp: { servers: { github: { env: { GITHUB_TOKEN: '${TEAMS_TOP_GITHUB_TOKEN}' } } } },
+            },
+          })
+        ),
+        http.get(specUrl, () =>
+          HttpResponse.json({ workspace, secrets: { TEAMS_TOP_GITHUB_TOKEN: 'default/gh' } })
+        )
+      );
+    });
+
+    const pickEnvironment = async (dialog: HTMLElement, name: string) => {
+      const user = userEvent.setup();
+      await user.click(within(dialog).getByRole('combobox', { name: 'Environment' }));
+      await user.click(await screen.findByRole('option', { name }));
+    };
+
+    it('deploys under the selected environment', async () => {
+      const user = userEvent.setup();
+      const captured = captureCreate();
+      renderModal();
+      const dialog = await getDeploymentDialog();
+      await pickEnvironment(dialog, 'teams-top');
+      await user.click(within(dialog).getByRole('button', { name: 'Deploy' }));
+      await waitFor(() =>
+        expect(captured.body).toEqual({
+          agent,
+          name: GENERATED_NAME,
+          deployment_mode: 'subprocess',
+          environment: `${workspace}/teams-top`,
+        })
+      );
+    });
+
+    it('warns about MCP env vars in a container until an environment binds them', async () => {
+      const user = userEvent.setup();
+      renderModal();
+      const dialog = await getDeploymentDialog();
+      await user.click(await within(dialog).findByRole('combobox', { name: 'Runtime' }));
+      await user.click(await screen.findByRole('option', { name: 'Docker' }));
+      expect(
+        await within(dialog).findByText(/\$\{TEAMS_TOP_GITHUB_TOKEN\}.*no environment is selected/)
+      ).toBeInTheDocument();
+      await pickEnvironment(dialog, 'teams-top');
+      await waitFor(() =>
+        expect(within(dialog).queryByText(/TEAMS_TOP_GITHUB_TOKEN/)).not.toBeInTheDocument()
+      );
+    });
+
+    it('does not warn for a subprocess, which inherits the platform environment', async () => {
+      renderModal();
+      const dialog = await getDeploymentDialog();
+      await within(dialog).findByRole('combobox', { name: 'Environment' });
+      await waitFor(() =>
+        expect(within(dialog).getByRole('button', { name: 'Deploy' })).toBeEnabled()
+      );
+      expect(within(dialog).queryByText(/TEAMS_TOP_GITHUB_TOKEN/)).not.toBeInTheDocument();
     });
   });
 
@@ -339,7 +416,9 @@ describe('CreateDeploymentModal', () => {
       const runtime = await within(dialog).findByRole('combobox', { name: 'Runtime' });
       await user.click(runtime);
 
-      const options = await screen.findAllByRole('option');
+      const options = await within(
+        await screen.findByRole('listbox', { name: 'Runtime' })
+      ).findAllByRole('option');
       expect(options.map((option) => option.textContent)).toEqual(['Subprocess', 'Kubernetes']);
     });
   });
@@ -383,7 +462,9 @@ describe('CreateDeploymentModal', () => {
       await waitFor(() => expect(runtime).toHaveTextContent('Kubernetes'));
       await user.click(runtime);
 
-      const options = await screen.findAllByRole('option');
+      const options = await within(
+        await screen.findByRole('listbox', { name: 'Runtime' })
+      ).findAllByRole('option');
       expect(options.map((option) => option.textContent)).toEqual(['Kubernetes']);
     });
 

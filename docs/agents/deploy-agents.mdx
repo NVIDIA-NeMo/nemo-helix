@@ -316,6 +316,10 @@ nemo agents environments create research \
 nemo agents deploy --agent research-agent --environment default/research
 ```
 
+In [NeMo Studio](/documentation/studio/agents), choose the environment in the **Environment** field of
+the **Deploy Agent** dialog. For a Docker or Kubernetes runtime, the dialog warns when an MCP server
+reads a `${VAR}` that neither the agent config nor the chosen environment sets.
+
 The environment is merged into the agent config and snapshotted onto the deployment when it is
 created. Where both set the same field, the environment wins. The same environments work for
 [execute-agent jobs](/documentation/agents/execute-agents-as-jobs).
