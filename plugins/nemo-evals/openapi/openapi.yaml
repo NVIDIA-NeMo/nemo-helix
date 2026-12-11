@@ -7576,10 +7576,10 @@ components:
         built-in metric types.'
     IntakePublicationSpec:
       properties:
-        evaluation_id:
+        evaluation_name:
           type: string
           minLength: 1
-          title: Evaluation Id
+          title: Evaluation Name
           description: Name of the existing Evaluation to publish under. Must already
             exist; the job does not create it.
         agent_name:
@@ -7621,16 +7621,17 @@ components:
       additionalProperties: false
       type: object
       required:
-      - evaluation_id
+      - evaluation_name
       title: IntakePublicationSpec
       description: "Publish this run's trials and scores to Intake, under an Evaluation\
-        \ that already exists.\n\n``evaluation_id`` is the *name* of a ``client.evaluations``\
-        \ record. Intake stores that record as\nits ``Experiment`` entity and the\
-        \ SDK's ``publish_to_intake`` calls the argument\n``experiment_id``, but the\
-        \ value is the same one either way \u2014 the parent ``client.experiments``\n\
-        group is a different resource and is not what goes here. The job never creates\
-        \ the Evaluation: a\nmissing one is an error, because nothing in an eval spec\
-        \ can supply the dataset identity\n``evaluations.create`` requires."
+        \ that already exists.\n\n``evaluation_name`` is the *name* of a ``client.evaluations``\
+        \ record \u2014 not an entity id, and not\nthe parent ``client.experiments``\
+        \ group, which is a different resource. The job never creates\nthe Evaluation:\
+        \ a missing one is an error, because nothing in an eval spec can supply the\n\
+        dataset identity ``evaluations.create`` requires.\n\n``evaluation_id`` is\
+        \ the former name of this field and is still accepted on input as a\ndeprecated\
+        \ alias, because saved job specs and older clients send it. Output always\
+        \ uses\n``evaluation_name``."
     JobControl:
       properties:
         pause_ttl_seconds:
@@ -8459,10 +8460,10 @@ components:
           - $ref: '#/components/schemas/HelixJobStatus'
           description: 'Platform job status vocabulary: COMPLETED when everything
             published, ERROR otherwise. Only those two are ever emitted here.'
-        evaluation_id:
+        evaluation_name:
           type: string
-          title: Evaluation Id
-          description: Evaluation the results were published under.
+          title: Evaluation Name
+          description: Name of the Evaluation the results were published under.
         trial_count:
           type: integer
           title: Trial Count
@@ -8488,18 +8489,15 @@ components:
       type: object
       required:
       - status
-      - evaluation_id
+      - evaluation_name
       title: PublicationOutcome
       description: 'What publication did, as reported in the job output.
 
 
-        Deliberately not ``PublishReport``: that is the publisher''s internal shape
-        and names the
+        Deliberately not ``PublishReport``: that is the publisher''s internal shape.
+        This is the public
 
-        Evaluation ``experiment_id``, which contradicts the ``evaluation_id`` the
-        job API accepts. This
-
-        is the public contract, so it uses the API''s vocabulary and omits the rest.'
+        contract, so it carries only what the job API reports and omits the rest.'
     PublicationSpec:
       properties:
         intake:
@@ -9317,10 +9315,10 @@ components:
       title: RevisionsPage
     RowIntakePublicationSpec:
       properties:
-        evaluation_id:
+        evaluation_name:
           type: string
           minLength: 1
-          title: Evaluation Id
+          title: Evaluation Name
           description: Name of the existing Evaluation to publish under. Must already
             exist; the job does not create it.
         agent_name:
@@ -9373,7 +9371,7 @@ components:
       additionalProperties: false
       type: object
       required:
-      - evaluation_id
+      - evaluation_name
       title: RowIntakePublicationSpec
       description: Intake publication for a dataset-driven evaluation, where a trial
         is a dataset row.

@@ -1027,7 +1027,7 @@ def _trial_credential_issuer(
         async_client,
         run_id=run_id,
         intake_workspace=ctx.workspace,
-        evaluation_name=publication.evaluation_id if publication is not None else None,
+        evaluation_name=publication.evaluation_name if publication is not None else None,
         policy=ModelPolicy(
             model_access=ModelAccess.CLOSED if closed else ModelAccess.OPEN,
             models=tuple(gateway_model_id(model) for model in reachable) if reachable is not None else None,

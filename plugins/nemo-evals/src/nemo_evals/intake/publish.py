@@ -88,7 +88,7 @@ class PublishReport(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    experiment_id: str = Field(description="Experiment the results were published under.")
+    evaluation_name: str = Field(description="Name of the Evaluation the results were published under.")
     workspace: str = Field(description="Workspace the writes targeted.")
     run_id: str = Field(description="Source AgentEvalResult run id.")
     published_trials: list[PublishedTrial] = Field(
@@ -145,7 +145,7 @@ async def publish_to_intake(
     result: AgentEvalResult,
     *,
     client: AsyncIntakeClient,
-    experiment_id: str,
+    evaluation_name: str,
     workspace: str | None = None,
     agent_name: str = "agent",
     agent_version: str = mapping.DEFAULT_AGENT_VERSION,
@@ -155,7 +155,7 @@ async def publish_to_intake(
     usage_superseded_by_gateway: bool = False,
     retained_output_names: Mapping[tuple[str, str], Sequence[str]] | None = None,
 ) -> PublishReport:
-    """Publish a completed ``AgentEvalResult`` to Intake under an existing Experiment.
+    """Publish a completed ``AgentEvalResult`` to Intake under an existing Evaluation.
 
     For each trial: POST its OTLP trace when it has one, else fall back to the ATIF
     trajectory, then POST one evaluator-result per metric output against the trial's
@@ -188,7 +188,7 @@ async def publish_to_intake(
     ``usage_superseded_by_gateway`` marks each published trace as one whose model calls the Inference Gateway
     recorded in the trial's session, so Intake counts the gateway's usage for them instead.
 
-    ``experiment_id`` must reference an evaluation that already exists and is not
+    ``evaluation_name`` must reference an evaluation that already exists and is not
     deleted; it is checked once up front. ATIF ingest enforces this server-side, but
     OTLP ingest does not, so nothing else would stop the primary path from writing
     spans against an evaluation that cannot hold them. Creating the evaluation is a
@@ -223,10 +223,10 @@ async def publish_to_intake(
         )
 
     try:
-        await intake.get_evaluation(name=experiment_id, workspace=resolved_workspace)
+        await intake.get_evaluation(name=evaluation_name, workspace=resolved_workspace)
     except NotFoundError as error:
         raise PublishError(
-            f"Cannot publish run {result.run_id!r}: evaluation {experiment_id!r} does not exist in "
+            f"Cannot publish run {result.run_id!r}: evaluation {evaluation_name!r} does not exist in "
             f"workspace {resolved_workspace!r}, or has been deleted."
         ) from error
 
@@ -249,7 +249,7 @@ async def publish_to_intake(
         otlp = await mapping.otlp_ingest_for_trial(
             trial,
             session_id=session_id,
-            evaluation_name=experiment_id,
+            evaluation_name=evaluation_name,
             measurements=measurements,
             started_at=started_at,
             usage_superseded=usage_superseded_by_gateway,
@@ -295,7 +295,7 @@ async def publish_to_intake(
             body = mapping.trial_to_atif_ingest(
                 trial,
                 run_id=result.run_id,
-                evaluation_name=experiment_id,
+                evaluation_name=evaluation_name,
                 agent_name=agent_name,
                 started_at=started_at,
                 agent_version=agent_version,
@@ -382,7 +382,7 @@ async def publish_to_intake(
             failures.append((trial.id, outcome))
 
     report = PublishReport(
-        experiment_id=experiment_id,
+        evaluation_name=evaluation_name,
         workspace=resolved_workspace,
         run_id=result.run_id,
         published_trials=published,

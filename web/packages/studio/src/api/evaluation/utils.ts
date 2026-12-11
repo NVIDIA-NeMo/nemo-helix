@@ -90,10 +90,15 @@ export const evalDurationMs = (metadata?: Record<string, string> | null): number
   return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : undefined;
 };
 
-export const publishedEvaluationName = (job: HelixJobResponse): string | null => {
-  const intake = asRecord(asRecord(specOf(job).publication)?.intake);
-  return asNonEmptyString(intake?.evaluation_id) ?? null;
+/** The Evaluation a spec's `publication.intake` names. Specs stored before `evaluation_id` was
+ *  renamed to `evaluation_name` still carry the old key, so both are read. */
+export const intakeEvaluationName = (intake: unknown): string | undefined => {
+  const record = asRecord(intake);
+  return asNonEmptyString(record?.evaluation_name) ?? asNonEmptyString(record?.evaluation_id);
 };
+
+export const publishedEvaluationName = (job: HelixJobResponse): string | null =>
+  intakeEvaluationName(asRecord(specOf(job).publication)?.intake) ?? null;
 
 export const toEvalJobRow = (job: HelixJobResponse): EvalJobRow => ({
   id: job.id || job.name,

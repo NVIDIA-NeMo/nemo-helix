@@ -226,9 +226,17 @@ describe('DetailsPanel', () => {
       ...metricEvaluationJob1,
       spec: {
         ...metricEvaluationJob1.spec,
-        publication: { intake: { evaluation_id: 'eval-a' } },
+        publication: { intake: { evaluation_name: 'eval-a' } },
       },
     };
+    // A job stored before `evaluation_id` was renamed to `evaluation_name`.
+    const legacyPublishedRun = {
+      ...metricEvaluationJob1,
+      spec: {
+        ...metricEvaluationJob1.spec,
+        publication: { intake: { evaluation_id: 'eval-a' } },
+      },
+    } as unknown as typeof metricEvaluationJob1;
     const evaluationWith = (experiments: Array<{ id: string; name: string }>) =>
       http.get(mockApiUrl(getGetEvaluationQueryKey, ':workspace', ':name'), () =>
         HttpResponse.json({
@@ -263,6 +271,14 @@ describe('DetailsPanel', () => {
       const link = await screen.findByRole('link', { name: 'nightly' });
       expect(link).toHaveAttribute('href', getExperimentDetailRoute(workspace, 'nightly'));
       expect(screen.getByText('Experiment')).toBeInTheDocument();
+    });
+
+    it('still links the experiment for a job stored with the legacy evaluation_id key', async () => {
+      server.use(evaluationWith([{ id: 'exp-1', name: 'nightly' }]));
+
+      renderPanel(legacyPublishedRun);
+
+      expect(await screen.findByRole('link', { name: 'nightly' })).toBeInTheDocument();
     });
 
     it('links every experiment of an evaluation that belongs to several', async () => {

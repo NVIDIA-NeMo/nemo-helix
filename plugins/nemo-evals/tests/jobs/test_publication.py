@@ -137,7 +137,7 @@ def _publish(
 ) -> PublicationOutcome:
     return publish_agent_eval_result(
         _result(),
-        spec=IntakePublicationSpec(evaluation_id="eval-1", agent_name=agent_name, required=required),
+        spec=IntakePublicationSpec(evaluation_name="eval-1", agent_name=agent_name, required=required),
         target=None,
         workspace="default",
         intake=client,
@@ -193,7 +193,7 @@ def test_publication_is_optional() -> None:
 def test_publication_defaults_to_required(intake: InMemoryIntakeService) -> None:
     spec = _input_spec(
         AgentTarget(agent=NemoAgentToolkitAgent(name="a", url="http://a")),
-        PublicationSpec(intake=IntakePublicationSpec(evaluation_id="eval-1")),
+        PublicationSpec(intake=IntakePublicationSpec(evaluation_name="eval-1")),
     )
     assert spec.publication is not None
     assert spec.publication.intake is not None
@@ -203,7 +203,7 @@ def test_publication_defaults_to_required(intake: InMemoryIntakeService) -> None
 def test_agent_name_derived_from_agent_target_needs_no_override(intake: InMemoryIntakeService) -> None:
     spec = _input_spec(
         AgentTarget(agent=NemoAgentToolkitAgent(name="derived", url="http://a")),
-        PublicationSpec(intake=IntakePublicationSpec(evaluation_id="eval-1")),
+        PublicationSpec(intake=IntakePublicationSpec(evaluation_name="eval-1")),
     )
     assert spec.publication is not None
     assert spec.publication.intake is not None
@@ -216,7 +216,7 @@ def test_agent_name_derived_from_gym_target_needs_no_override(intake: InMemoryIn
         GymRunnerTarget(
             source=GymAgentSource(component="simple_agent", config="conf/agent.yaml"), resources_server="mcqa"
         ),
-        PublicationSpec(intake=IntakePublicationSpec(evaluation_id="eval-1")),
+        PublicationSpec(intake=IntakePublicationSpec(evaluation_name="eval-1")),
     )
     assert spec.publication is not None
     assert spec.publication.intake is not None
@@ -234,16 +234,16 @@ def test_agent_name_derived_from_gym_target_needs_no_override(intake: InMemoryIn
 )
 def test_undeducible_agent_name_is_rejected_at_submit(target: Target | None) -> None:
     with pytest.raises(ValidationError, match="agent_name` is required"):
-        _input_spec(target, PublicationSpec(intake=IntakePublicationSpec(evaluation_id="eval-1")))
+        _input_spec(target, PublicationSpec(intake=IntakePublicationSpec(evaluation_name="eval-1")))
 
 
 def test_blank_identity_fields_are_rejected() -> None:
     # An empty `agent_name` satisfies `is not None` in the identity validator, so it would skip the
     # derivation that validator exists to require and resolve back to "" at publish time.
     with pytest.raises(ValidationError):
-        IntakePublicationSpec(evaluation_id="eval-1", agent_name="")
+        IntakePublicationSpec(evaluation_name="eval-1", agent_name="")
     with pytest.raises(ValidationError):
-        IntakePublicationSpec(evaluation_id="eval-1", agent_version="")
+        IntakePublicationSpec(evaluation_name="eval-1", agent_version="")
 
 
 @pytest.mark.parametrize(
@@ -256,7 +256,7 @@ def test_blank_identity_fields_are_rejected() -> None:
 )
 def test_explicit_agent_name_satisfies_undeducible_targets(target: Target | None) -> None:
     spec = _input_spec(
-        target, PublicationSpec(intake=IntakePublicationSpec(evaluation_id="eval-1", agent_name="explicit"))
+        target, PublicationSpec(intake=IntakePublicationSpec(evaluation_name="eval-1", agent_name="explicit"))
     )
     assert spec.publication is not None
 
@@ -272,7 +272,7 @@ def test_publishes_and_reports_what_landed(intake: InMemoryIntakeService, mocker
     # Publication runs on a throwaway HTTP client so the injected one never binds to its event loop.
     assert with_http_client.call_count == 1
     assert outcome.status == HelixJobStatus.COMPLETED
-    assert outcome.evaluation_id == "eval-1"
+    assert outcome.evaluation_name == "eval-1"
     assert outcome.trial_count == 1
     assert outcome.evaluator_result_count == 1
     assert outcome.error is None
@@ -298,7 +298,7 @@ def test_a_taskset_task_job_publishes_without_touching_the_shared_evaluation(int
     # A taskset run's task Jobs share one Evaluation; each stamping its own duration would race.
     outcome = publish_agent_eval_result(
         _result(),
-        spec=IntakePublicationSpec(evaluation_id="eval-1", agent_name="a", required=False),
+        spec=IntakePublicationSpec(evaluation_name="eval-1", agent_name="a", required=False),
         target=None,
         workspace="default",
         intake=intake.client(),
@@ -319,7 +319,7 @@ def test_a_started_at_only_result_does_not_count_publish_time_as_run_time(intake
 
     publish_agent_eval_result(
         result,
-        spec=IntakePublicationSpec(evaluation_id="eval-1", agent_name="a", required=True),
+        spec=IntakePublicationSpec(evaluation_name="eval-1", agent_name="a", required=True),
         target=None,
         workspace="default",
         intake=client,
@@ -482,7 +482,7 @@ def _job_spec(*, required: bool = True) -> AgentEvalSpec:
         tasks=[ResolvedTask(id="task-1", spec=ResolvedEvaluatorTaskDefinition(kind="evaluator", intent="Answer."))],
         target=FabricRunnerTarget(source=FabricConfigSource(config={}, model="p/m")),
         publication=PublicationSpec(
-            intake=IntakePublicationSpec(evaluation_id="eval-1", agent_name="a", required=required)
+            intake=IntakePublicationSpec(evaluation_name="eval-1", agent_name="a", required=required)
         ),
     )
 
@@ -526,7 +526,7 @@ def test_job_publishes_through_the_real_sync_bridge(
     assert result["status"] == HelixJobStatus.COMPLETED
     assert result["publication"] == {
         "status": HelixJobStatus.COMPLETED,
-        "evaluation_id": "eval-1",
+        "evaluation_name": "eval-1",
         "trial_count": 1,
         "evaluator_result_count": 1,
         "skipped": [],
@@ -624,7 +624,7 @@ def _evaluate_spec(*, required: bool = True, **intake: Any) -> EvaluateSpec:
         target=Model(name="gpt-4o", url="http://model"),
         params=RunConfigOnlineModel(),
         publication=RowPublicationSpec(
-            intake=RowIntakePublicationSpec(evaluation_id="eval-1", agent_name="a", required=required, **intake)
+            intake=RowIntakePublicationSpec(evaluation_name="eval-1", agent_name="a", required=required, **intake)
         ),
     )
 
@@ -711,7 +711,7 @@ def test_evaluate_job_publishes_a_model_target_under_its_model_name_alone(
         dataset=[{"question": "2+2?", "qid": "q-1"}],
         target=Model(name="gpt-4o", url="http://model"),
         params=RunConfigOnlineModel(),
-        publication=RowPublicationSpec(intake=RowIntakePublicationSpec(evaluation_id="eval-1")),
+        publication=RowPublicationSpec(intake=RowIntakePublicationSpec(evaluation_name="eval-1")),
     )
 
     result = AsyncEvaluateJob().run(spec.model_dump(), ctx=_job_context(tmp_path, job_id="job-1"), async_client=client)
@@ -784,7 +784,7 @@ def test_row_model_target_publishes_without_an_agent_name() -> None:
         dataset=[{"question": "2+2?"}],
         target=Model(name="gpt-4o", url="http://model"),
         params=RunConfigOnlineModel(),
-        publication=RowPublicationSpec(intake=RowIntakePublicationSpec(evaluation_id="eval-1")),
+        publication=RowPublicationSpec(intake=RowIntakePublicationSpec(evaluation_name="eval-1")),
     )
 
     assert spec.publication is not None and spec.publication.intake is not None
@@ -799,7 +799,7 @@ def test_row_model_ref_target_publishes_without_an_agent_name() -> None:
         dataset=[{"question": "2+2?"}],
         target="default/my-model",
         params=RunConfigOnlineModel(),
-        publication=RowPublicationSpec(intake=RowIntakePublicationSpec(evaluation_id="eval-1")),
+        publication=RowPublicationSpec(intake=RowIntakePublicationSpec(evaluation_name="eval-1")),
     )
 
     assert spec.publication is not None and spec.publication.intake is not None
@@ -815,7 +815,7 @@ def test_row_model_target_with_a_blank_name_and_no_agent_name_is_rejected_at_sub
             dataset=[{"question": "2+2?"}],
             target=Model(name=name, url="http://model"),
             params=RunConfigOnlineModel(),
-            publication=RowPublicationSpec(intake=RowIntakePublicationSpec(evaluation_id="eval-1")),
+            publication=RowPublicationSpec(intake=RowIntakePublicationSpec(evaluation_name="eval-1")),
         )
 
 
@@ -825,7 +825,7 @@ def test_row_offline_evaluation_without_an_agent_name_is_rejected_at_submit() ->
         EvaluateInputSpec(
             metrics=[_INLINE_METRIC],
             dataset=[{"question": "2+2?", "response": "4"}],
-            publication=RowPublicationSpec(intake=RowIntakePublicationSpec(evaluation_id="eval-1")),
+            publication=RowPublicationSpec(intake=RowIntakePublicationSpec(evaluation_name="eval-1")),
         )
 
 
@@ -836,7 +836,7 @@ def test_row_agent_target_derives_its_name() -> None:
         target=NemoAgentToolkitAgent(name="my-agent", url="http://agent"),
         params=RunConfigOnline(),
         prompt_template="{{item.question}}",
-        publication=RowPublicationSpec(intake=RowIntakePublicationSpec(evaluation_id="eval-1")),
+        publication=RowPublicationSpec(intake=RowIntakePublicationSpec(evaluation_name="eval-1")),
     )
     assert target_agent_identity(spec.target) == ("my-agent", None)
 
@@ -846,14 +846,14 @@ def test_row_agent_target_derives_its_name() -> None:
 
 @pytest.mark.parametrize("spec_type", [IntakePublicationSpec, RowIntakePublicationSpec])
 def test_otlp_request_budget_defaults_to_4_mib(spec_type: type[IntakePublicationSpec]) -> None:
-    assert spec_type(evaluation_id="eval-1").max_otlp_request_bytes == 4 * 1024 * 1024
+    assert spec_type(evaluation_name="eval-1").max_otlp_request_bytes == 4 * 1024 * 1024
 
 
 @pytest.mark.parametrize("spec_type", [IntakePublicationSpec, RowIntakePublicationSpec])
 @pytest.mark.parametrize("budget", [0, -1])
 def test_a_non_positive_otlp_request_budget_is_rejected(spec_type: type[IntakePublicationSpec], budget: int) -> None:
     with pytest.raises(ValidationError, match="max_otlp_request_bytes"):
-        spec_type(evaluation_id="eval-1", max_otlp_request_bytes=budget)
+        spec_type(evaluation_name="eval-1", max_otlp_request_bytes=budget)
 
 
 def test_agent_publication_splits_otlp_traces_at_the_spec_budget(intake: InMemoryIntakeService) -> None:
@@ -882,7 +882,7 @@ def test_agent_publication_splits_otlp_traces_at_the_spec_budget(intake: InMemor
 
     outcome = publish_agent_eval_result(
         result,
-        spec=IntakePublicationSpec(evaluation_id="eval-1", agent_name="a", max_otlp_request_bytes=2500),
+        spec=IntakePublicationSpec(evaluation_name="eval-1", agent_name="a", max_otlp_request_bytes=2500),
         target=None,
         workspace="default",
         intake=intake.client(),
@@ -907,3 +907,27 @@ def test_evaluate_job_forwards_the_otlp_request_budget(
     )
 
     assert forwarded.call_args.kwargs["max_otlp_request_bytes"] == 2_097_152
+
+
+def test_spec_accepts_the_deprecated_evaluation_id_alias() -> None:
+    spec = IntakePublicationSpec.model_validate({"evaluation_id": "eval-a"})
+    assert spec.evaluation_name == "eval-a"
+    assert IntakePublicationSpec.model_validate({"evaluation_name": "eval-a"}) == spec
+
+
+def test_spec_serializes_evaluation_name_only() -> None:
+    dumped = IntakePublicationSpec.model_validate({"evaluation_id": "eval-a"}).model_dump()
+    assert dumped["evaluation_name"] == "eval-a"
+    assert "evaluation_id" not in dumped
+
+
+def test_spec_rejects_both_the_name_and_its_alias() -> None:
+    with pytest.raises(ValueError, match="deprecated alias"):
+        IntakePublicationSpec.model_validate({"evaluation_name": "a", "evaluation_id": "a"})
+
+
+def test_outcome_reads_a_job_output_stored_before_the_rename() -> None:
+    legacy = {"status": HelixJobStatus.COMPLETED, "evaluation_id": "eval-1"}
+    outcome = PublicationOutcome.model_validate(legacy)
+    assert outcome.evaluation_name == "eval-1"
+    assert "evaluation_id" not in outcome.model_dump()

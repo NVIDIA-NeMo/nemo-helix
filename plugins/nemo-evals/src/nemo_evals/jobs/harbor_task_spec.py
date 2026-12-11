@@ -56,7 +56,7 @@ def build_task_job_input(
         # drop its scored result from the run's bundle. The agent version comes from each trial's own
         # trajectory (codex records its release), so there's none to pass.
         publication = IntakePublicationSpec(
-            evaluation_id=run.name,
+            evaluation_name=run.name,
             agent_name=plan.intake.agent_name,
             required=False,
         )

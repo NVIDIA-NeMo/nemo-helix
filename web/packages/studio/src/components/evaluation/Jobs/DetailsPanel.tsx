@@ -21,7 +21,7 @@ import type { EvaluateJob } from '@nemo/sdk/generated/evals/schema';
 import { useGetEvaluation } from '@nemo/sdk/generated/platform/evaluations';
 import { Banner, Button, Flex, Panel, Stack, Text } from '@nvidia/foundations-react-core';
 import { evalRunOutcomeOf } from '@studio/api/evaluation/runOutcome';
-import { evalDurationMs } from '@studio/api/evaluation/utils';
+import { evalDurationMs, intakeEvaluationName } from '@studio/api/evaluation/utils';
 import { ButtonLaunchEvaluation } from '@studio/components/evaluation/ButtonLaunchEvaluation';
 import { EvalRunOutcomeBanner } from '@studio/components/evaluation/EvalRunOutcomeBanner';
 import { ExperimentLinks } from '@studio/components/evaluation/ExperimentLinks';
@@ -72,7 +72,7 @@ export const DetailsPanel = ({ evaluationJob, error }: DetailsPanelProps) => {
   // never on a status change — so the run's length comes from the evaluation it published under.
   // That same evaluation names the Experiment(s) the run belongs to, so it is fetched whatever the
   // status; only the duration waits for a terminal one.
-  const publishedEvaluation = evaluationJob?.spec.publication?.intake?.evaluation_id;
+  const publishedEvaluation = intakeEvaluationName(evaluationJob?.spec.publication?.intake);
   const { data: evaluation, refetch: refetchEvaluation } = useGetEvaluation(
     workspace,
     publishedEvaluation ?? '',

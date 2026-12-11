@@ -483,7 +483,7 @@ curl -g --fail-with-body \
 You typically do not create Evaluations manually. Common producers include:
 
 - **Agent evaluation jobs**: publish each run's trials and scores to the Evaluation named by
-  `publication.intake.evaluation_id`. The **Run Evaluation** wizard in
+  `publication.intake.evaluation_name`. The **Run Evaluation** wizard in
   [NeMo Studio Agents](/documentation/studio/agents#evaluate-an-agent) creates the Experiment and
   Evaluation for you. Refer to [Optimize Agents](/documentation/agents/optimize-agents).
 - **Evaluation framework**: a framework like Harbor sends trajectories through Intake's ATIF or OTLP
@@ -520,9 +520,12 @@ runs to NeMo Experiments.
   ```yaml
   publication:
     intake:
-      evaluation_id: my-evaluation
+      evaluation_name: my-evaluation
       max_otlp_request_bytes: 2097152  # 2 MiB
   ```
+
+  `evaluation_id` is the former name of `evaluation_name`; saved specs and older clients that send it
+  are still accepted.
 
   A trial with a single span too large for the budget fails publication before any of its trace is
   sent. A trial whose later request Intake rejects fails before its scores are sent. Publication is

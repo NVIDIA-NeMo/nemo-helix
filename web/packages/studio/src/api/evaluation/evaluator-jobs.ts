@@ -88,8 +88,18 @@ export const fetchEvaluationJob = async (
       page_size: 1,
       sort: '-created_at' as HelixJobListSortField,
       filter: jsonFilter<HelixJobsListFilter>({
-        source: { $in: [...EVALUATOR_JOB_SOURCES] },
-        'spec.publication.intake.evaluation_id': { $eq: evaluationName },
+        // Keep the source restriction in its own $and branch: the Jobs filter
+        // parser drops predicates written beside a $or.
+        $and: [
+          { source: { $in: [...EVALUATOR_JOB_SOURCES] } },
+          {
+            // Specs stored before the `evaluation_id` rename carry the old key.
+            $or: [
+              { 'spec.publication.intake.evaluation_name': { $eq: evaluationName } },
+              { 'spec.publication.intake.evaluation_id': { $eq: evaluationName } },
+            ],
+          },
+        ],
       }),
     },
     signal
