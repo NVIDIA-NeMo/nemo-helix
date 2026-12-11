@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from nemo_helix_plugin.client.client import AsyncNemoClient
 from nhx.common.auth import AuthClient, Principal, get_auth_client
 from nhx.common.config import AuthConfig
 from nhx.common.entities import EntityConflictError
@@ -49,6 +50,9 @@ async def report_client(mock_store) -> AsyncIterator[tuple[AsyncClient, FastAPI]
         principal=Principal(id="service:jobs"), config=AuthConfig(enabled=True)
     )
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        app.dependency_overrides[endpoints.get_nemo_client] = lambda: AsyncNemoClient(
+            base_url="http://test", http_client=client
+        )
         yield client, app
 
 
@@ -174,7 +178,7 @@ async def test_cancel_prevents_claims_and_terminal_reports_repeat(report_client,
     assert not refused.json()["results"][0]["accepted"]
     reports = [change(outcome="cancelled"), change(1, outcome="cancelled")]
     first = await client.patch(path, json=reports)
-    assert first.json()["status"] == JobGroupStatus.INCOMPLETE.value
+    assert first.json()["status"] == JobGroupStatus.CANCELLED.value
     assert (await client.patch(path, json=reports)).json() == first.json()
 
 
@@ -269,6 +273,144 @@ async def test_repeated_error_applies_fail_fast_and_prevents_further_claims(
     monkeypatch.setattr(mock_store, "update", update)
     assert (await client.patch(path, json=[stop])).json()["results"][0]["accepted"]
     update.assert_not_awaited()
+
+
+async def test_fail_fast_rollup_exposes_reason_and_retry_clears_it(report_client, report_group, mock_store):
+    client, _ = report_client
+    report_group.submission.fail_fast = True
+    await mock_store.update(report_group)
+    path = f"{BASE}/{report_group.id}"
+    response = await client.patch(
+        path + "/members",
+        json=[
+            change(outcome="error", reason="invalid secret", cancel_on_failure=True),
+            change(1, outcome="cancelled"),
+        ],
+    )
+    assert response.json()["status"] == "error"
+    detail = (await client.get(path)).json()
+    assert detail["status_details"] == {"message": "Stopped after member 0 failed."}
+    assert (await client.get(BASE)).json()["data"][0]["status_details"] == detail["status_details"]
+    retried = await client.post(path + "/retry")
+    assert retried.json()["status"] == "pending"
+    assert retried.json()["status_details"] == {}
+    saved = await mock_store.get_by_id(HelixJobGroup, report_group.id)
+    assert saved.controller_state.cancellation_origin is None
+    assert saved.controller_state.failed_member_index is None
+    assert not saved.controller_state.user_cancelled_member
+
+
+async def test_successful_report_rollup_exposes_completed_response(report_client, report_group, mock_store):
+    client, _ = report_client
+    for index in range(2):
+        report_group.controller_state.claim_member(index, f"reserved-{index}")
+        report_group.controller_state.record_job(index, f"job-{index}")
+        report_group.controller_state.record_attempt(index, f"job-{index}", f"attempt-{index}")
+    await mock_store.update(report_group)
+    path = f"{BASE}/{report_group.id}"
+    response = await client.patch(
+        path + "/members",
+        json=[
+            change(index, job_id=f"job-{index}", attempt_id=f"attempt-{index}", outcome="completed")
+            for index in range(2)
+        ],
+    )
+    assert response.json()["status"] == "completed"
+    assert (await client.get(path)).json()["status_details"] == {"message": "All members completed."}
+    assert (await client.post(path + "/retry")).status_code == 409
+    assert (await client.delete(path)).status_code == 202
+
+
+async def test_user_cancel_after_failure_rollup_mentions_both(report_client, report_group):
+    client, _ = report_client
+    path = f"{BASE}/{report_group.id}"
+    assert (await client.patch(path + "/members", json=[change(outcome="error")])).status_code == 200
+    requested = await client.post(path + "/cancel")
+    assert requested.json()["status_details"] == {"message": "Cancellation requested by user."}
+    assert (await client.patch(path + "/members", json=[change(1, outcome="cancelled")])).json()[
+        "status"
+    ] == "cancelled"
+    assert (await client.get(path)).json()["status_details"] == {"message": "Cancelled by user. Member 0 failed."}
+
+
+async def test_refused_report_rolls_back_stop_metadata_and_cancellation_attribution(
+    report_client, report_group, mock_store, monkeypatch
+):
+    from nhx.core.jobs.app import job_groups as service
+    from nhx.core.jobs.job_groups import JobGroupTransitionError
+
+    client, _ = report_client
+    report_group.controller_state.cancel()
+    report_group = await mock_store.update(report_group)
+    original = service.apply_member_change
+
+    def reject_after_transition(group, index, report):
+        original(group, index, report)
+        if index == 0:
+            group.controller_state.status_details = {"message": "must roll back"}
+            group.controller_state.cancellation_origin = "fail_fast"
+            group.controller_state.failed_member_index = 1
+            raise JobGroupTransitionError("refused after transition")
+
+    monkeypatch.setattr(service, "apply_member_change", reject_after_transition)
+    response = await client.patch(
+        f"{BASE}/{report_group.id}/members",
+        json=[change(outcome="cancelled"), change(1, outcome="error")],
+    )
+    assert response.status_code == 200
+    assert [result["accepted"] for result in response.json()["results"]] == [False, True]
+    saved = await mock_store.get_by_id(HelixJobGroup, report_group.id)
+    expected = report_group.controller_state.model_copy(deep=True)
+    expected.finish_member(1, JobGroupMemberOutcome.ERROR)
+    assert saved.controller_state == expected
+    assert saved.db_version == report_group.db_version + 1
+
+
+async def test_duplicate_cancelled_outcome_does_not_gain_user_attribution(report_client, report_group, mock_store):
+    client, _ = report_client
+    path = f"{BASE}/{report_group.id}"
+    report = change(outcome="cancelled")
+    assert (await client.patch(path + "/members", json=[report])).json()["results"][0]["accepted"]
+    assert (await client.post(path + "/cancel")).status_code == 202
+    repeated = await client.patch(path + "/members", json=[report, change(1, outcome="error")])
+    assert repeated.json()["status"] == "error"
+    saved = await mock_store.get_by_id(HelixJobGroup, report_group.id)
+    assert not saved.controller_state.user_cancelled_member
+
+
+async def test_concurrent_user_cancel_keeps_origin_when_failfast_report_reapplied(
+    report_client, report_group, mock_store, monkeypatch
+):
+    client, _ = report_client
+    report_group.submission.fail_fast = True
+    await mock_store.update(report_group)
+    update = mock_store.update
+    calls = 0
+
+    async def cancel_before_report_commit(group):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            fresh = await mock_store.get_by_id(HelixJobGroup, group.id)
+            fresh.controller_state.cancel()
+            await update(fresh)
+            raise EntityConflictError("user cancel won")
+        return await update(group)
+
+    monkeypatch.setattr(mock_store, "update", cancel_before_report_commit)
+    response = await client.patch(
+        f"{BASE}/{report_group.id}/members",
+        json=[
+            change(outcome="error", cancel_on_failure=True),
+            change(1, outcome="cancelled"),
+        ],
+    )
+    assert response.json()["status"] == "cancelled"
+    saved = await mock_store.get_by_id(HelixJobGroup, report_group.id)
+    assert saved.controller_state.cancellation_origin == "user"
+    assert saved.controller_state.failed_member_index is None
+    assert saved.controller_state.status_details == {"message": "Cancelled by user. Member 0 failed."}
+    assert calls == 2
 
 
 async def test_reports_require_service_actor(report_client, report_group):

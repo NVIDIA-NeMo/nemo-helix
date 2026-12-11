@@ -20750,6 +20750,11 @@ components:
           title: Default Timeout Seconds
         status:
           $ref: '#/components/schemas/JobGroupStatus'
+        status_details:
+          additionalProperties:
+            type: string
+          type: object
+          title: Status Details
         member_count:
           type: integer
           title: Member Count
@@ -20818,8 +20823,9 @@ components:
       - pending
       - active
       - cancelling
-      - complete
-      - incomplete
+      - completed
+      - error
+      - cancelled
       - deletion_pending
       title: JobGroupStatus
     JsonValue:

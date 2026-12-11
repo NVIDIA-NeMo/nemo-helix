@@ -172,12 +172,14 @@ async def test_deferred_authorization_uses_current_grants_without_saved_groups(
         client.assert_not_called()
 
 
+@pytest.mark.parametrize("schema_version", [7, 99])
 async def test_controller_skips_unsupported_group_and_advances_page(
     reconciler: JobGroupReconciler,
     mock_store: EntityClient,
     group: HelixJobGroup,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    schema_version: int,
 ) -> None:
     assert isinstance(reconciler, GroupControllerHarness)
     entities_client = mock_store._client
@@ -187,7 +189,7 @@ async def test_controller_skips_unsupported_group_and_advances_page(
             entity_type=HelixJobGroup.__entity_type__,
             entity_id=group.id,
             body=EntityUpdate(
-                data={"controller_state": {"schema_version": 99, "status": "active"}},
+                data={"controller_state": {"schema_version": schema_version, "status": "active"}},
                 expected_db_version=group.db_version,
             ),
         )
@@ -220,13 +222,13 @@ async def test_controller_skips_unsupported_group_and_advances_page(
         await reconciler.step(stopped=lambda: False)
 
     assert any(
-        record.levelname == "ERROR" and group.id in record.message and "schema version 99" in record.message
+        record.levelname == "ERROR"
+        and group.id in record.message
+        and f"schema version {schema_version}" in record.message
         for record in caplog.records
     )
     assert reconciler.page == 1
-    assert (
-        await mock_store.get_by_id(HelixJobGroup, groups[1].id)
-    ).controller_state.status == JobGroupStatus.INCOMPLETE
+    assert (await mock_store.get_by_id(HelixJobGroup, groups[1].id)).controller_state.status == JobGroupStatus.ERROR
     saved = (await entities_client.get_entity_by_id(entity_id=group.id)).data()
     assert saved.db_version == unsupported.db_version
 
@@ -452,7 +454,7 @@ async def test_retry_of_missing_job_only_recreates_members_without_an_attempt(
     await store.delete_by_id(HelixJob, original.job_id)
     for _ in range(2 if had_attempt else 1):
         group = await reconcile(reconciler, mock_dispatcher, group)
-    assert group.controller_state.status == JobGroupStatus.INCOMPLETE
+    assert group.controller_state.status == JobGroupStatus.ERROR
     assert group.member_state(0).outcome == JobGroupMemberOutcome.ERROR
     assert group.member_state(0).job_id == (original.job_id if had_attempt else None)
 
@@ -462,7 +464,7 @@ async def test_retry_of_missing_job_only_recreates_members_without_an_attempt(
         group = await reconcile(reconciler, mock_dispatcher, group)
 
     if had_attempt:
-        assert group.controller_state.status == JobGroupStatus.INCOMPLETE
+        assert group.controller_state.status == JobGroupStatus.ERROR
         assert group.member_state(0).job_id == original.job_id
         assert (await store.list(HelixJob)).data == []
     else:
@@ -561,7 +563,7 @@ async def test_scheduler_checks_capacity_and_group_version_before_dispatch(
     with pytest.raises(JobGroupTransitionError, match="not recorded as a JobGroup member"):
         await admit_attempt(store, group.workspace, group.id, attempt.id)
     group.controller_state.members[1] = saved_member
-    group.controller_state.status = JobGroupStatus.CANCELLING
+    group.controller_state.cancel()
     await store.update(group)
     with pytest.raises(JobGroupTransitionError, match="no longer accepting"):
         await admit_attempt(store, group.workspace, group.id, attempt.id)
@@ -576,7 +578,7 @@ async def test_cancel_drains_a_late_job_insert(
 ) -> None:
     store = mock_dispatcher.store
     group = await reconcile(reconciler, mock_dispatcher, group)
-    group.controller_state.status = JobGroupStatus.CANCELLING
+    group.controller_state.cancel()
     group = await store.update(group)
 
     late = await store.create(
@@ -603,7 +605,7 @@ async def test_cancel_drains_a_late_job_insert(
     await store.delete_by_id(HelixJob, late.id)
     assert (await store.list(HelixJobAttempt)).data == []
     group = await reconcile(reconciler, mock_dispatcher, group)
-    assert group.controller_state.status == JobGroupStatus.INCOMPLETE
+    assert group.controller_state.status == JobGroupStatus.CANCELLED
     assert {group.member_state(index).outcome for index in range(len(group.submission.members))} == {
         JobGroupMemberOutcome.CANCELLED
     }
@@ -713,7 +715,7 @@ async def test_fileset_denial_waits_for_job_cleanup_before_retry(
     await store.delete_by_id(HelixJob, job.id)
 
     group = await reconcile(reconciler, mock_dispatcher, group)
-    assert group.controller_state.status == JobGroupStatus.INCOMPLETE
+    assert group.controller_state.status == JobGroupStatus.ERROR
     assert group.member_state(0).reason == failed.reason
     assert group.controller_state.retry_unsuccessful_members()
     group = await store.update(group)
@@ -946,7 +948,8 @@ async def test_fail_fast_stops_unclaimed_members_after_definitive_failure(
     assert group.member_state(0).outcome == JobGroupMemberOutcome.ERROR
 
     group = await reconcile(reconciler, mock_dispatcher, group)
-    assert group.controller_state.status == JobGroupStatus.INCOMPLETE
+    assert group.controller_state.status == JobGroupStatus.ERROR
+    assert group.controller_state.status_details == {"message": "Stopped after member 0 failed."}
     assert group.member_state(1).outcome == JobGroupMemberOutcome.CANCELLED
     assert (await mock_dispatcher.store.list(HelixJob)).data == []
 
@@ -964,12 +967,12 @@ async def test_cancel_settles_an_unpublished_initial_attempt(
     pending = await store.get_by_id(HelixJob, member.job_id)
     assert pending.status == HelixJobStatus.CREATION_PENDING and pending.current_attempt_id is None
 
-    group.controller_state.status = JobGroupStatus.CANCELLING
+    group.controller_state.cancel()
     group = await store.update(group)
     for _ in range(3):
         group = await reconcile(reconciler, mock_dispatcher, group)
 
-    assert group.controller_state.status == JobGroupStatus.INCOMPLETE
+    assert group.controller_state.status == JobGroupStatus.CANCELLED
     assert group.member_state(0).outcome == JobGroupMemberOutcome.CANCELLED
     attempt = await store.get_by_id(HelixJobAttempt, member.attempt_id)
     assert attempt.status == HelixJobStatus.CANCELLED
@@ -1004,13 +1007,13 @@ async def test_cancel_fences_first_step_of_a_prepared_retry(
             platform_spec=original.platform_spec,
         )
     )
-    group.controller_state.status = JobGroupStatus.CANCELLING
+    group.controller_state.cancel()
     group = await store.update(group)
 
     group = await reconcile(reconciler, mock_dispatcher, group)
     group = await reconcile(reconciler, mock_dispatcher, group)
     group = await reconcile(reconciler, mock_dispatcher, group)
-    assert group.controller_state.status == JobGroupStatus.INCOMPLETE
+    assert group.controller_state.status == JobGroupStatus.CANCELLED
     assert group.member_state(0).attempt_id == attempt.id
     assert group.member_state(0).outcome == JobGroupMemberOutcome.CANCELLED
     job = await store.get_by_id(HelixJob, member.job_id)

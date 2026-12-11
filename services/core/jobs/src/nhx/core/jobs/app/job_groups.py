@@ -105,7 +105,7 @@ def apply_member_change(group: HelixJobGroup, index: int, change: JobGroupMember
             else:
                 state.finish_member(index, outcome, change.reason)
         if change.cancel_on_failure and state.status in (JobGroupStatus.PENDING, JobGroupStatus.ACTIVE):
-            state.cancel()
+            state.cancel(failed_member_index=index)
         return
     if change.job_id is not None:
         if member.job_id != change.job_id:
@@ -191,7 +191,8 @@ async def report_members(
         for change in changes:
             index = None
             saved = None
-            previous_status = state.status
+            # Snapshot group-level fields without copying thousands of members.
+            previous = state.model_copy(update={"members": {}, "status_details": dict(state.status_details)})
             try:
                 index = member_index(group, change)
                 saved = state.members.get(index)
@@ -204,12 +205,14 @@ async def report_members(
                         state.members.pop(index, None)
                     else:
                         state.members[index] = saved
-                state.status = previous_status
+                for field in type(state).model_fields:
+                    if field != "members":
+                        setattr(state, field, getattr(previous, field))
                 results.append(
                     JobGroupMemberChangeResult(index=index, job_id=change.job_id, accepted=False, reason=str(exc))
                 )
             else:
-                changed |= state.members.get(index) != saved or state.status != previous_status
+                changed |= state.members.get(index) != saved or state.model_copy(update={"members": {}}) != previous
                 results.append(JobGroupMemberChangeResult(index=index, job_id=change.job_id, accepted=True))
         changed |= state.settle(len(group.submission.members))
         return changed

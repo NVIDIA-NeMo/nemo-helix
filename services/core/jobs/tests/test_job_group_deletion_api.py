@@ -83,7 +83,7 @@ async def test_finalization_guard_runs_before_lookup(
 
 async def test_user_delete_only_requests_deletion(deletion_client, deleting_group, mock_store):
     client, app = deletion_client
-    deleting_group.controller_state.status = JobGroupStatus.COMPLETE
+    deleting_group.controller_state.status = JobGroupStatus.COMPLETED
     await mock_store.update(deleting_group)
     app.dependency_overrides[get_auth_client] = lambda: AuthClient(
         principal=Principal(id="human"), config=AuthConfig(enabled=True)
@@ -121,7 +121,7 @@ async def test_not_pending_or_noncanonical_selector_refused(deletion_client, del
     client, _ = deletion_client
     assert (await client.delete(f"{BASE}/{deleting_group.name}?finalize=true")).status_code == 409
     assert (await client.delete(f"{BASE}/missing-name?finalize=true")).status_code == 409
-    deleting_group.controller_state.status = JobGroupStatus.COMPLETE
+    deleting_group.controller_state.status = JobGroupStatus.COMPLETED
     await mock_store.update(deleting_group)
     assert (await client.delete(f"{BASE}/{deleting_group.id}?finalize=true")).status_code == 409
     assert (
