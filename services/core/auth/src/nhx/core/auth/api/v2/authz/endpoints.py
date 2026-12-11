@@ -128,6 +128,10 @@ async def evaluate_policy(
         account_context = await resolve_authz_account_context(request.input, config)
         enriched_input = {**request.input, **account_context.to_policy_fields()}
 
+        actor = enriched_input.get("principal_id")
+        if config.bundle_cache_seconds != 0 and isinstance(actor, str) and actor.startswith(PLUGIN_PRINCIPAL_PREFIX):
+            if not await load_policy_data():
+                raise HTTPException(status_code=503, detail="Plugin callback policy unavailable")
         evaluated_version = get_published_policy_version()
         result = evaluate(entrypoint, enriched_input)
         if config.deny_refresh_enabled and config.bundle_cache_seconds != 0:
@@ -138,18 +142,6 @@ async def evaluate_policy(
                 )
                 if refreshed or get_published_policy_version() != evaluated_version:
                     result = evaluate(entrypoint, enriched_input)
-        actor = enriched_input.get("principal_id")
-        if (
-            config.bundle_cache_seconds != 0
-            and isinstance(actor, str)
-            and actor.startswith(PLUGIN_PRINCIPAL_PREFIX)
-            and (result.get("allowed") is True or result.get("allowed_workspaces"))
-        ):
-            # A cached denial is safe. A cached allow may predate disabling or
-            # uninstalling the registration, even while the JWT is still valid.
-            if not await load_policy_data():
-                raise HTTPException(status_code=503, detail="Plugin callback policy unavailable")
-            result = evaluate(entrypoint, enriched_input)
         return AuthzResponse(result={**result, **account_context.to_policy_fields()})
 
     except ServicePrincipalNotAllowedError as e:

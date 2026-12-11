@@ -20,6 +20,7 @@ from nhx.common.config.base import DatabaseConfig
 from nhx.core.auth.api.v2.authz.endpoints import router
 from nhx.core.auth.app.embedded_pdp import data as policy_data
 from nhx.core.auth.app.embedded_pdp.engine import _reset_policy_state_for_testing, evaluate
+from nhx.core.auth.app.embedded_pdp.plugin_grants import validate_callback_binding
 from nhx.core.auth.config import AuthServiceConfig
 from nhx.core.entities.app.repository import (
     dispose_async_engine,
@@ -199,6 +200,7 @@ async def test_plugin_roles_require_consent_and_live_workspace_binding(policy_st
         "desired": "enabled",
         "phase": "ready",
         "approved_by": "admin",
+        "authenticated_workload": True,
         "resources": {"installation_id": generation, "deployment_id": "dep", "config_id": "cfg"},
     }
     async with policy_store() as session:
@@ -213,18 +215,24 @@ async def test_plugin_roles_require_consent_and_live_workspace_binding(policy_st
         await session.commit()
     other_role = f"PluginCallback:{actor}:{generation}:other"
     await add_binding(policy_store, name="out-of-scope", principal=actor, role=other_role, workspace="other")
-    Configuration.set_override(
-        AuthServiceConfig(enabled=True, bundle_cache_seconds=60, allowed_service_principals=["plugin-phoenix"])
-    )
+    Configuration.set_override(AuthServiceConfig(enabled=True, bundle_cache_seconds=60))
     document = await policy_data.apply_embedded_policy_document()
     assert document["authz"]["roles"][role] == {"service_only": True, "permissions": ["intake.spans.list"]}
+    assert await validate_callback_binding(actor, "default", role)
+    assert not await validate_callback_binding(actor, "other", other_role)
+    assert not await validate_callback_binding(actor, "default", "Editor")
     assert other_role not in document["authz"]["roles"]
     assert "private-snapshot-value" not in json.dumps(document)
     legacy_doc = snapshot.model_dump(mode="json", by_alias=True, exclude={"plugin": {"callback_workspaces"}})
     legacy_snapshot = DeploymentManifest[EnvSetting].model_validate(legacy_doc)
+    unknown_doc = snapshot.model_dump(mode="json", by_alias=True)
+    unknown_doc["plugin"]["permissions"] = ["intake.not-in-catalog"]
+    unknown_snapshot = DeploymentManifest[EnvSetting].model_validate(unknown_doc)
     for invalid in (
         {"snapshot": legacy_doc, "consent_sha256": review_manifest(legacy_snapshot)[1]},
+        {"snapshot": unknown_doc, "consent_sha256": review_manifest(unknown_snapshot)[1]},
         {"approved_by": "local-operator"},
+        {"authenticated_workload": False},
         {"phase": "pending"},
         {"desired": "disabled"},
         {"consent_sha256": "0" * 64},
@@ -233,6 +241,7 @@ async def test_plugin_roles_require_consent_and_live_workspace_binding(policy_st
             await session.execute(update(DBEntity).where(DBEntity.id == "registration").values(data=state | invalid))
             await session.commit()
         assert role not in (await policy_data.apply_embedded_policy_document())["authz"]["roles"]
+        assert (await validate_callback_binding(actor, "default", role)) == (invalid.get("phase") == "pending")
     async with policy_store() as session:
         await session.execute(update(DBEntity).where(DBEntity.id == "registration").values(data=state))
         await session.commit()

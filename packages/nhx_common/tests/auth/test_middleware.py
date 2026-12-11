@@ -1538,8 +1538,11 @@ class TestPrincipalHeadersAuth:
 
         assert response.status_code == 400
 
-    def test_token_exchange_mode_accepts_service_bearer_on_pdp_entrypoint(self, auth_config_token_exchange):
-        """PDP entrypoints accept NeMo workload bearer tokens for internal PDP calls."""
+    @pytest.mark.parametrize("service,code", [("service:models", 200), ("service:plugin-phoenix", 403)])
+    def test_pdp_entrypoint_is_for_internal_services_not_plugin_callbacks(
+        self, auth_config_token_exchange, service, code
+    ):
+        """Plugin callback identities may not use the PDP recursion bypass."""
         app = FastAPI()
 
         @app.post("/apis/auth/v2/authz/allow")
@@ -1551,7 +1554,7 @@ class TestPrincipalHeadersAuth:
         client = TestClient(app, raise_server_exceptions=False)
         resolved = ResolvedBearerToken(
             claims=TokenClaims(
-                subject="service:models",
+                subject=service,
                 email=None,
                 groups=[],
                 scopes=[],
@@ -1570,8 +1573,9 @@ class TestPrincipalHeadersAuth:
                 json={"input": {}},
             )
 
-        assert response.status_code == 200
-        assert response.json() == {"principal": "service:models"}
+        assert response.status_code == code
+        if code == 200:
+            assert response.json() == {"principal": service}
         resolver.assert_awaited_once()
 
     def test_principal_headers_auth_disabled(self, auth_config_disabled):
