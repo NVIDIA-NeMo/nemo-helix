@@ -27,6 +27,7 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from nemo_evals.api.v2 import live as live_routes
+from nemo_evals.gateway.tokens import EVALS_SERVICE
 from nemo_evals.jobs import evaluate as evaluate_module
 from nemo_evals.jobs.evaluate import EvaluateInputSpec, EvaluateJob
 from nemo_evals.jobs.metric_resolution import caller_model_read_authorizer, resolve_metrics_to_inline
@@ -214,7 +215,9 @@ _SPECS = {"judge-ref": _judge_ref_spec, "target-ref": _target_ref_spec}
 
 def _jobs_app(platform: _Platform) -> FastAPI:
     app = FastAPI()
-    app.include_router(add_job_routes(EvaluateJob), prefix="/apis/evals/v2/workspaces/{workspace}")
+    app.include_router(
+        add_job_routes(EvaluateJob, acting_service=EVALS_SERVICE), prefix="/apis/evals/v2/workspaces/{workspace}"
+    )
     app.dependency_overrides[get_nemo_client] = platform.client
     app.dependency_overrides[get_entity_client] = lambda: MagicMock()
     return app

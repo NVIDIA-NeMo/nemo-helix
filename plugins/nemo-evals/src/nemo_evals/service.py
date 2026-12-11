@@ -19,6 +19,8 @@ from nemo_evals.api.v2 import taskset_runs as taskset_run_routes
 from nemo_evals.api.v2 import tasksets as tasksets_routes
 from nemo_evals.authz import scope
 from nemo_evals.core import say_hello
+from nemo_evals.gateway.tokens import EVALS_SERVICE
+from nemo_evals.job_sources import AGENT_EVAL_JOB_SOURCE, EVALUATE_JOB_SOURCE
 from nemo_evals.jobs.agent_evaluate import AgentEvalJob
 from nemo_evals.jobs.evaluate import EvaluateJob
 from nemo_evals.jobs.retrieve_eval import RetrieveEvalJob
@@ -27,12 +29,6 @@ from nemo_helix_plugin.authz import CallerKind, PermissionSet, path_rule, perm
 from nemo_helix_plugin.jobs.api_factory import JobRouteOption
 from nemo_helix_plugin.jobs.routes import add_job_routes
 from nemo_helix_plugin.service import NemoService, RouterSpec
-
-#: The ``source`` tag for agent-evaluate job records, passed as ``add_job_routes(..., service_name=)``.
-#: Distinct from ``EvaluateJob``'s derived ``nemo-evals`` source: the evals plugin owns two job
-#: types (row ``evaluate`` + ``agent-evaluate``), and a shared source makes each collection's list
-#: endpoint 500 when it renders the other type's spec. ``EvaluateJob`` keeps the module-derived default.
-AGENT_EVAL_JOB_SOURCE = "nemo-evals.agent-evaluate"
 
 #: The ``source`` tag for retrieve-eval job records. Same rationale as
 #: :data:`AGENT_EVAL_JOB_SOURCE`: BEIR retrieval specs share none of the row evaluate shape, so a
@@ -59,16 +55,21 @@ class EvaluatorPluginService(NemoService):
 
     def get_routers(self) -> list[RouterSpec]:
         router = APIRouter()
-        jobs_router = add_job_routes(EvaluateJob, authz=scope)
+        # Explicit, though it's the derived value: the job-runtime result route admits Jobs by this source.
+        # ``acting_service``: both job types set a result grant, so Evals creates their Jobs for the submitter.
+        jobs_router = add_job_routes(
+            EvaluateJob, service_name=EVALUATE_JOB_SOURCE, authz=scope, acting_service=EVALS_SERVICE
+        )
         # A distinct ``service_name`` gives agent-evaluate jobs their own ``source`` tag so this
         # collection's list endpoint doesn't return (and 500 rendering) row EvaluateJob specs, and
-        # vice versa. EvaluateJob keeps its derived ``nemo-evals`` source. See AGENT_EVAL_JOB_SOURCE.
+        # vice versa. See nemo_evals.job_sources.
         # ``?dry_run=true`` runs every check a create does, and none of its writes: the job's are deferred.
         agent_jobs_router = add_job_routes(
             AgentEvalJob,
             service_name=AGENT_EVAL_JOB_SOURCE,
             authz=scope,
             route_options=[JobRouteOption.CORE, JobRouteOption.DRY_RUN],
+            acting_service=EVALS_SERVICE,
         )
         retrieve_jobs_router = add_job_routes(
             RetrieveEvalJob,
@@ -160,7 +161,7 @@ class EvaluatorPluginService(NemoService):
                 # /apis/evals/v2/workspaces/{workspace}/job-runtime/..., hidden from the OpenAPI spec.
                 router=job_runtime_routes.router,
                 tag="Evals Plugin Job Runtime Routes",
-                description="Record reads and writes for the build Jobs Evals creates.",
+                description="Record reads and writes for evals Jobs.",
                 prefix="/v2/workspaces/{workspace}",
             ),
             RouterSpec(

@@ -904,6 +904,17 @@ def _build_workload_only_claims(verified_subject: VerifiedSubjectToken) -> dict[
     return claims
 
 
+def _job_attempt_claims(delegation: WorkloadDelegationEntity) -> dict[str, str]:
+    """The Job's immutable ID and the attempt the workload runs for, so a route can refuse another Job's token or an
+    earlier attempt's unexpired one."""
+    claims: dict[str, str] = {}
+    if delegation.job_uid:
+        claims["nhx_workload_job_id"] = delegation.job_uid
+    if delegation.attempt_id:
+        claims["nhx_workload_attempt_id"] = delegation.attempt_id
+    return claims
+
+
 def _build_delegated_claims(
     delegation: WorkloadDelegationEntity,
     verified_subject: VerifiedSubjectToken,
@@ -921,8 +932,11 @@ def _build_delegated_claims(
     if delegation.job_id and verified_subject.bound_reference is not None:
         claims["nhx_workload_job"] = delegation.job_id
         claims["nhx_workload_workspace"] = delegation.workload_workspace
-        if delegation.job_uid:
-            claims["nhx_workload_job_uid"] = delegation.job_uid
+        claims.update(_job_attempt_claims(delegation))
+    elif delegation.job_id and verified_subject.is_opaque_docker_proof:
+        # A Docker proof is bound to the delegation the Jobs controller made for this attempt by its hash, not to a
+        # pod. Only the claims a Job's own-attempt check reads: no Job name or workspace, which other checks trust.
+        claims.update(_job_attempt_claims(delegation))
 
     actor_claims: dict[str, Any] = {"sub": verified_subject.subject}
     if verified_subject.groups:

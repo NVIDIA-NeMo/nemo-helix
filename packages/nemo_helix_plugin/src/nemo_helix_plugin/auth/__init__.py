@@ -112,10 +112,19 @@ class RuntimeAuthClient(Protocol):
         ...
 
     @property
-    def workload_job_uid(self) -> str | None:
+    def workload_job_id(self) -> str | None:
         """The immutable ID of the Job a verified delegated workload access token was exchanged for.
 
         ``None`` for any other credential, and for a token that doesn't name its Job, such as a subprocess Job's.
+        """
+        ...
+
+    @property
+    def workload_attempt_id(self) -> str | None:
+        """The Job attempt a verified delegated workload access token was exchanged for.
+
+        Comes from the same delegation as :attr:`workload_job_id`, so it is ``None`` whenever that is.
+        Also ``None`` for a token minted before Auth started recording the attempt.
         """
         ...
 

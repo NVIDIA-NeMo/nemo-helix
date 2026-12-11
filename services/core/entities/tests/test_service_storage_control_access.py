@@ -65,7 +65,7 @@ async def test_workload_can_only_report_progress_on_its_own_task_image_build(
                 raw_claims={
                     "nhx_workload_job": job,
                     "nhx_workload_workspace": workspace,
-                    "nhx_workload_job_uid": job_uid,
+                    "nhx_workload_job_id": job_uid,
                 },
             ),
         ),
@@ -93,7 +93,7 @@ async def test_workload_can_only_report_progress_on_its_own_task_image_build(
     permission_check.assert_awaited_once_with(target.workspace, actor=["entities.update"], subject=[])
 
 
-@pytest.mark.parametrize("claims", [{}, {"nhx_workload_job_uid": "another-job-id", "nhx_workload_job": "another-job"}])
+@pytest.mark.parametrize("claims", [{}, {"nhx_workload_job_id": "another-job-id", "nhx_workload_job": "another-job"}])
 async def test_workload_with_ordinary_update_permission_keeps_full_entity_updates(claims, monkeypatch) -> None:
     permission_check = AsyncMock(return_value=True)
     monkeypatch.setattr(AuthClient, "check_permissions", permission_check)
@@ -150,7 +150,7 @@ async def test_progress_only_workload_rejects_protected_changes(change, monkeypa
                 scopes=["platform:write"],
                 raw_claims={
                     "nhx_workload_job": "builder",
-                    "nhx_workload_job_uid": "builder-id",
+                    "nhx_workload_job_id": "builder-id",
                     "nhx_workload_workspace": target.workspace,
                 },
             ),

@@ -5,7 +5,14 @@
 
 from hashlib import sha256
 
-from nemo_evals.taskset_runs.identifiers import derive_run_id, member_name, task_job_name
+import pytest
+from nemo_evals.taskset_runs.identifiers import (
+    bundle_job_name,
+    derive_run_id,
+    is_run_name,
+    member_name,
+    task_job_name,
+)
 
 
 def test_identifiers_and_scope() -> None:
@@ -30,3 +37,24 @@ def test_identifiers_and_scope() -> None:
         ("a", "bc", "d"),
     ]
     assert len({derive_run_id(*scope) for scope in scopes}) == len(scopes)
+
+
+def test_only_a_run_id_is_a_run_name() -> None:
+    """A run's own name is reserved; its task and bundle Jobs' names, near misses and Jobs' generated names aren't."""
+    run = derive_run_id("default", "user:alice", "key")
+    assert is_run_name(run)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        task_job_name(derive_run_id("default", "user:alice", "key"), 0),
+        bundle_job_name(derive_run_id("default", "user:alice", "key"), 1),
+        "run-0123456789abcde",  # 15 hex digits
+        "run-0123456789abcdef0",  # 17
+        "run-0123456789ABCDEF",  # upper case
+        "nemo-evals-agent-evaluate-0123456789abcdef",  # as Jobs generates a name from the source
+    ],
+)
+def test_other_names_are_not_run_names(name: str) -> None:
+    assert not is_run_name(name)

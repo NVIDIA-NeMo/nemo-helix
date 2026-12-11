@@ -22,6 +22,7 @@ from fastapi import HTTPException, status
 from nemo_evals.api.dependencies import delegated_service_client
 from nemo_evals.api.schemas import MetricInline
 from nemo_evals.filesets import FilesetRef, download_dataset, download_dataset_sync
+from nemo_evals.job_grants import ResultPublishGrant, ResultType, encode
 from nemo_evals.jobs.agent_spec import target_agent_identity
 from nemo_evals.jobs.metric_resolution import (
     caller_model_read_authorizer,
@@ -63,7 +64,7 @@ from nhx_evals_sdk.values import (
 )
 from nhx_evals_sdk.values.multi_metric_results import BenchmarkEvaluationResult
 from nhx_evals_sdk.values.results import EvaluationResult
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 logger = logging.getLogger(__name__)
 
@@ -295,6 +296,12 @@ class _EvaluateJobBase(NemoJob):
     input_spec_schema: ClassVar[type[BaseModel] | None] = EvaluateInputSpec
     spec_schema: ClassVar[type[BaseModel] | None] = EvaluateSpec
     job_collection_path: ClassVar[str | None] = "/evaluate/jobs"
+
+    @classmethod
+    def service_attributes(cls, spec: BaseModel, *, workspace: str, job_name: str | None) -> dict[str, JsonValue]:
+        """The grant that lets the Job publish its own evaluate record (see :mod:`nemo_evals.job_grants`)."""
+        del spec, workspace, job_name
+        return encode(ResultPublishGrant(result_type=ResultType.EVALUATE))
 
     @classmethod
     async def compile(
