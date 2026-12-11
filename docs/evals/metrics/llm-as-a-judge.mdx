@@ -699,7 +699,11 @@ result.print_summary()
 
 Each row's diagnostics carry the full probabilities, the token usage, and the model name the endpoint returned.
 
-A failed request or an answer the metric cannot use (a missing answer, an unknown label, or probabilities that do not sum to 1) raises an error. Set `ignore_request_failure=True` to mark the row as `NaN` instead.
+A `noul` answer carries no confidence of its own, so the metric derives one as `max(p, 1 - p)`. That measures how far the probability is from an even split. It is not the same quantity as the model's own confidence on `choice` and `score` questions, so do not compare the two directly.
+
+For a `choice` question, the label and the confidence are the model's. The probabilities are reported as the model returned them, and a label it leaves out counts as 0.
+
+A failed request or an answer the metric cannot use (a missing answer, an unknown label, or a value out of range) raises an error. Set `ignore_request_failure=True` to mark the row as `NaN` instead. A `404` or `405` response usually means the model does not serve the System One API.
 
 ### Escalate Unsure Rows to an LLM Judge
 

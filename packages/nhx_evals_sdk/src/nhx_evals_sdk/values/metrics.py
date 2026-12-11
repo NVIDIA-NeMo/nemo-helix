@@ -10,7 +10,6 @@ directly for inline metric definitions in API requests.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Iterable
 from typing import Annotated, Any, ClassVar, Literal
 
@@ -345,21 +344,7 @@ class LLMJudge(MetricBase):
 
 
 DECISION_JUDGE_ESCALATED_OUTPUT = "escalated"
-"""Output name reserved for the per-row escalation flag, so no question may take it."""
-
-
-MAX_DECISION_SCORE_MAGNITUDE = 1e100
-"""Largest absolute score a decision question may produce. Aggregation squares scores, so a larger
-one would overflow there even though the row itself scored."""
-
-
-def _is_usable_score(value: float | int) -> bool:
-    """Whether a configured score value is finite and small enough to aggregate."""
-    try:
-        return math.isfinite(value) and abs(value) <= MAX_DECISION_SCORE_MAGNITUDE
-    except OverflowError:
-        # An integer too large for a float is not a usable score either.
-        return False
+"""Output name of the per-row escalation flag, so no question may take it."""
 
 
 class _DecisionQuestionBase(BaseModel):
@@ -401,17 +386,6 @@ class DecisionChoiceQuestion(_DecisionQuestionBase):
             raise ValueError(f"choice labels must be unique for question {self.name}")
         return self
 
-    @model_validator(mode="after")
-    def finite_values(self) -> Self:
-        """Require finite option values, since the chosen one becomes the score."""
-        for rubric in self.criteria:
-            if not _is_usable_score(rubric.value):
-                raise ValueError(
-                    f"the value of choice '{rubric.label}' must be finite and within "
-                    f"±{MAX_DECISION_SCORE_MAGNITUDE:g} for question {self.name}"
-                )
-        return self
-
 
 class DecisionScoreQuestion(_DecisionQuestionBase):
     """Grade on ordered levels. The score is the probability-weighted level, so it can fall between levels."""
@@ -442,12 +416,6 @@ class DecisionScoreQuestion(_DecisionQuestionBase):
         """Require `minimum` and `maximum` together, in order."""
         if (self.minimum is None) != (self.maximum is None):
             raise ValueError(f"minimum and maximum must be set together for question {self.name}")
-        for bound in (self.minimum, self.maximum):
-            if bound is not None and not _is_usable_score(bound):
-                raise ValueError(
-                    f"minimum and maximum must be finite and within ±{MAX_DECISION_SCORE_MAGNITUDE:g} "
-                    f"for question {self.name}"
-                )
         if self.minimum is not None and self.maximum is not None and self.minimum >= self.maximum:
             raise ValueError(f"minimum must be less than maximum: {self.minimum} < {self.maximum}")
         return self
@@ -469,7 +437,11 @@ class DecisionNoulCriteria(BaseModel):
 
 
 class DecisionNoulQuestion(_DecisionQuestionBase):
-    """Ask a yes/no question. The score is the probability of yes, between 0 and 1."""
+    """Ask a yes/no question. The score is the probability of yes, between 0 and 1.
+
+    The decision model returns no confidence for this type, so the metric derives one as
+    `max(p, 1 - p)`: how far the probability is from an even split.
+    """
 
     type: Literal["noul"] = "noul"
     criteria: DecisionNoulCriteria | None = Field(
@@ -537,7 +509,7 @@ class DecisionJudge(MetricBase):
         min_length=1,
         description="The questions to ask about the state. Each one yields a score and a confidence.",
     )
-    timeout_seconds: float = Field(default=30.0, gt=0, allow_inf_nan=False, description="Request timeout in seconds.")
+    timeout_seconds: float = Field(default=10.0, gt=0, allow_inf_nan=False, description="Request timeout in seconds.")
     max_retries: int = Field(default=3, ge=0, description="Maximum number of retry attempts.")
     ignore_request_failure: bool = Field(
         default=False,

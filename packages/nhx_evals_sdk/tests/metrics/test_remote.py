@@ -8,7 +8,7 @@ import pytest
 from metrics.helpers import compute_scores, output_names
 from nhx_evals_sdk.inference import requests_log_var
 from nhx_evals_sdk.metrics.protocol import MetricOutput, MetricResult
-from nhx_evals_sdk.metrics.remote import NemoAgentToolkitRemoteMetric, RemoteMetric, _post_to_remote_endpoint
+from nhx_evals_sdk.metrics.remote import NemoAgentToolkitRemoteMetric, RemoteMetric, post_json
 from nhx_evals_sdk.values.common import SecretRef
 from nhx_evals_sdk.values.scores import JSONScoreParser, RemoteScore
 from pytest_mock import MockerFixture
@@ -42,7 +42,7 @@ class TestRemoteMetric:
 
         mocker.patch("nhx_evals_sdk.metrics.remote.run_with_resilience", side_effect=passthrough)
 
-        result = await _post_to_remote_endpoint(
+        result = await post_json(
             url="https://remote.example.test",
             payload={"input": "hello"},
             api_key="secret-value",
@@ -62,7 +62,7 @@ class TestRemoteMetric:
         )
 
         with pytest.raises(RuntimeError, match="boom"):
-            await _post_to_remote_endpoint("https://remote.example.test", {"input": "hello"}, log=logger)
+            await post_json("https://remote.example.test", {"input": "hello"}, log=logger)
 
         logger.exception.assert_called_once()
 
@@ -85,7 +85,7 @@ class TestRemoteMetric:
     @pytest.mark.asyncio
     async def test_compute_scores(self, mocker: MockerFixture):
         mock_post = mocker.patch(
-            "nhx_evals_sdk.metrics.remote._post_to_remote_endpoint",
+            "nhx_evals_sdk.metrics.remote.post_json",
             new_callable=AsyncMock,
             return_value={"result": {"quality": 0.75}},
         )
@@ -117,7 +117,7 @@ class TestRemoteMetric:
     @pytest.mark.asyncio
     async def test_missing_extracted_score_returns_nan(self, mocker: MockerFixture):
         mocker.patch(
-            "nhx_evals_sdk.metrics.remote._post_to_remote_endpoint",
+            "nhx_evals_sdk.metrics.remote.post_json",
             new_callable=AsyncMock,
             return_value={"result": {}},
         )
@@ -133,7 +133,7 @@ class TestRemoteMetric:
     @pytest.mark.asyncio
     async def test_compute_scores_passes_rendered_body_dict_to_remote_endpoint(self, mocker: MockerFixture):
         mock_post = mocker.patch(
-            "nhx_evals_sdk.metrics.remote._post_to_remote_endpoint",
+            "nhx_evals_sdk.metrics.remote.post_json",
             new_callable=AsyncMock,
             return_value={"result": {"quality": 0.75}},
         )
@@ -152,7 +152,7 @@ class TestRemoteMetric:
     @pytest.mark.asyncio
     async def test_compute_scores_logs_and_reraises_invalid_score_values(self, mocker: MockerFixture):
         mocker.patch(
-            "nhx_evals_sdk.metrics.remote._post_to_remote_endpoint",
+            "nhx_evals_sdk.metrics.remote.post_json",
             new_callable=AsyncMock,
             return_value={"result": {"quality": {"nested": "value"}}},
         )
@@ -233,7 +233,7 @@ class TestRemoteMetric:
             return {"result": {"quality": 1.0}}
 
         mocker.patch(
-            "nhx_evals_sdk.metrics.remote._post_to_remote_endpoint",
+            "nhx_evals_sdk.metrics.remote.post_json",
             new_callable=AsyncMock,
             side_effect=fake_post,
         )
@@ -288,7 +288,7 @@ class TestRemoteMetric:
             return {"result": {"quality": 1.0}}
 
         mocker.patch(
-            "nhx_evals_sdk.metrics.remote._post_to_remote_endpoint",
+            "nhx_evals_sdk.metrics.remote.post_json",
             new_callable=AsyncMock,
             side_effect=fake_post,
         )
@@ -308,7 +308,7 @@ class TestRemoteMetric:
     @pytest.mark.asyncio
     async def test_compute_scores_appends_request_log(self, mocker: MockerFixture):
         mocker.patch(
-            "nhx_evals_sdk.metrics.remote._post_to_remote_endpoint",
+            "nhx_evals_sdk.metrics.remote.post_json",
             new_callable=AsyncMock,
             return_value={"result": {"quality": 0.75}},
         )
@@ -332,7 +332,7 @@ class TestNemoAgentToolkitRemoteMetric:
     @pytest.mark.asyncio
     async def test_nemo_agent_toolkit_remote_metric(self, mocker: MockerFixture):
         mock_post = mocker.patch(
-            "nhx_evals_sdk.metrics.remote._post_to_remote_endpoint",
+            "nhx_evals_sdk.metrics.remote.post_json",
             new_callable=AsyncMock,
             return_value={"result": {"score": 1.0}},
         )
@@ -353,7 +353,7 @@ class TestNemoAgentToolkitRemoteMetric:
     @pytest.mark.asyncio
     async def test_nemo_agent_toolkit_missing_score_returns_nan(self, mocker: MockerFixture):
         mocker.patch(
-            "nhx_evals_sdk.metrics.remote._post_to_remote_endpoint",
+            "nhx_evals_sdk.metrics.remote.post_json",
             new_callable=AsyncMock,
             return_value={"result": {}},
         )
@@ -383,7 +383,7 @@ class TestNemoAgentToolkitRemoteMetric:
             return {"result": {"score": 1.0}}
 
         mocker.patch(
-            "nhx_evals_sdk.metrics.remote._post_to_remote_endpoint",
+            "nhx_evals_sdk.metrics.remote.post_json",
             new_callable=AsyncMock,
             side_effect=fake_post,
         )
@@ -411,7 +411,7 @@ class TestNemoAgentToolkitRemoteMetric:
             return {"result": {"score": 1.0}}
 
         mocker.patch(
-            "nhx_evals_sdk.metrics.remote._post_to_remote_endpoint",
+            "nhx_evals_sdk.metrics.remote.post_json",
             new_callable=AsyncMock,
             side_effect=fake_post,
         )
@@ -430,7 +430,7 @@ class TestNemoAgentToolkitRemoteMetric:
     @pytest.mark.asyncio
     async def test_nemo_agent_toolkit_compute_scores_appends_request_log(self, mocker: MockerFixture):
         mocker.patch(
-            "nhx_evals_sdk.metrics.remote._post_to_remote_endpoint",
+            "nhx_evals_sdk.metrics.remote.post_json",
             new_callable=AsyncMock,
             return_value={"result": {"score": 1.0}},
         )
@@ -458,7 +458,7 @@ class TestNemoAgentToolkitRemoteMetric:
             evaluator_name="tool-accuracy",
         )
         mocker.patch(
-            "nhx_evals_sdk.metrics.remote._post_to_remote_endpoint",
+            "nhx_evals_sdk.metrics.remote.post_json",
             new_callable=AsyncMock,
             return_value={"result": {"score": 0.9}},
         )

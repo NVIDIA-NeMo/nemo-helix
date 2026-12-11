@@ -19,7 +19,7 @@ from nhx_evals_sdk.metrics.protocol import (
     MetricOutputSpec,
     MetricResult,
 )
-from nhx_evals_sdk.metrics.resolution import collect_model_refs, resolve_model_refs
+from nhx_evals_sdk.metrics.resolution import JudgeModelMixin, resolve_model_refs
 from nhx_evals_sdk.metrics.template_rendering import (
     TemplateSample,
     build_template_context,
@@ -32,7 +32,7 @@ from nhx_evals_sdk.structured_output import (
     detect_structured_output_mode,
 )
 from nhx_evals_sdk.templates import render_request
-from nhx_evals_sdk.values.common import SecretRef, SupportedJobTypes
+from nhx_evals_sdk.values.common import SupportedJobTypes
 from nhx_evals_sdk.values.llm_judge_defaults import (
     default_judge_prompt_template_chat,
     default_judge_prompt_template_completions,
@@ -77,7 +77,7 @@ class _LLMJudgeHookParams(InferenceHookParams, Protocol):
     prompt_template: str | dict | None
 
 
-class LLMJudgeMetric(HooksBase, LLMJudge):
+class LLMJudgeMetric(JudgeModelMixin, HooksBase, LLMJudge):
     """Runtime metric implementation for LLM-as-a-judge scoring."""
 
     _use_max_completion_tokens: bool = False
@@ -96,15 +96,6 @@ class LLMJudgeMetric(HooksBase, LLMJudge):
         if self._client is None:
             self._client = inference.new_inference_client(self._require_model(), api_key=self._api_key)
         return self._client
-
-    def _require_model(self) -> Model:
-        """Return the resolved model or fail clearly when a ModelRef remains unresolved."""
-        if isinstance(self.model, Model):
-            return self.model
-        raise ValueError(
-            f"Model reference '{self.model.root}' has not been resolved. "
-            "Register it with LocalBackend.model_resolver.register_model() before local execution."
-        )
 
     def __deepcopy__(self, memo: dict[int, Any] | None = None) -> Self:
         """
@@ -209,10 +200,6 @@ class LLMJudgeMetric(HooksBase, LLMJudge):
         preprocess_hooks, postprocess_hooks = new_hooks(self)
         self.with_hooks(preprocess=preprocess_hooks, postprocess=postprocess_hooks)
 
-    def model_refs(self) -> dict[str, ModelRef]:
-        """Return judge model references present on this metric."""
-        return collect_model_refs(self)
-
     async def resolve_secrets(self, secret_resolver: SecretResolver) -> None:
         """Resolve API key secret if configured and reinitialize AsyncOpenAI client. Must be called before using the metric."""
         model = self._require_model()
@@ -266,14 +253,6 @@ class LLMJudgeMetric(HooksBase, LLMJudge):
             isinstance(hook, InferenceStructuredOutput) and hook.mode == StructuredOutputMode.OPENAI_RESPONSE_FORMAT
             for hook in self._preprocess_hooks
         )
-
-    def secrets(self) -> dict[str, SecretRef]:
-        """Return secret env mappings required by this metric."""
-        if isinstance(self.model, ModelRef):
-            return {}
-        if self.model.api_key_secret and self.model.api_key_env:
-            return {self.model.api_key_env: self.model.api_key_secret}
-        return {}
 
     @property
     def inference_fn(self) -> InferenceFn:
