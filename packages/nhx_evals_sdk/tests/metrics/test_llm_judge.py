@@ -4,6 +4,7 @@
 import asyncio
 import json
 import math
+import pickle
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -841,15 +842,6 @@ class TestLLMJudgeMetric:
         assert request["messages"][0]["content"] == "sample 1"
         assert request["max_tokens"] == 1024
 
-    def test_retry_with_max_completion_tokens_updates_request(self):
-        metric = LLMJudgeMetric(model=_make_model(), scores=[_make_metric_score()])
-        request = {"max_tokens": 64, "messages": []}
-
-        rewritten = metric._retry_with_max_completion_tokens(request)
-
-        assert metric._use_max_completion_tokens is True
-        assert rewritten == {"max_completion_tokens": 64, "messages": []}
-
     def test_render_request_uses_max_completion_tokens_when_flag_enabled(self):
         metric = LLMJudgeMetric(model=_make_model(), scores=[_make_metric_score()])
         metric._use_max_completion_tokens = True
@@ -872,12 +864,13 @@ class TestLLMJudgeMetric:
 
         async def inference_fn(*args, **kwargs):
             request = kwargs.get("request", args[1])
+            if "max_tokens" in request:
+                if not _is_structured_output_probe(request):
+                    captured_requests.append(deepcopy(request))
+                raise error
             if _is_structured_output_probe(request):
-                # Preflight probes share this inference_fn; they are not scoring requests.
                 return {"choices": [{"message": {"content": '{"__nhx_probe_score": 1}'}}]}
             captured_requests.append(deepcopy(request))
-            if len(captured_requests) == 1:
-                raise error
             return {"choices": [{"message": {"content": '{"helpfulness": 3}'}}]}
 
         metric.set_inference_fn(inference_fn)
@@ -925,7 +918,8 @@ class TestLLMJudgeMetric:
             ignore_request_failure=True,
         )
         error = ClientInferenceError(mocker.Mock(status_code=500, response=mocker.Mock(text="boom")))
-        metric.set_inference_fn(mocker.AsyncMock(side_effect=error))
+        probe = {"choices": [{"message": {"content": '{"__nhx_probe_score": 1}'}}]}
+        metric.set_inference_fn(mocker.AsyncMock(side_effect=[probe, error]))
 
         result = await compute_scores(metric, {"prompt": "hello"}, {"output_text": "world"})
 
@@ -1805,6 +1799,16 @@ async def test_compute_scores_self_preflight_keeps_the_unresolved_model_ref_erro
         await compute_scores(metric, {"prompt": "hello"}, {"output_text": "world"})
 
 
+def test_legacy_pickled_judge_restores_missing_defaults():
+    metric = LLMJudgeMetric(model=_make_model(), scores=[_make_metric_score()], scoring_max_retries=7)
+    del metric.probe_timeout_seconds
+
+    restored = pickle.loads(pickle.dumps(metric))
+
+    assert restored.probe_timeout_seconds == 60
+    assert restored.scoring_max_retries == 7
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("phase", ["probe", "scoring"])
 async def test_judge_deadline_stops_stalled_inference(phase):
@@ -1818,7 +1822,10 @@ async def test_judge_deadline_stops_stalled_inference(phase):
     async def inference_fn(model, request, max_retries, **kwargs):
         if _is_structured_output_probe(request) and phase == "scoring":
             return {"choices": [{"message": {"content": '{"__nhx_probe_score": 1}'}}]}
-        await asyncio.sleep(5)
+        try:
+            await asyncio.sleep(5)
+        except asyncio.CancelledError as error:
+            raise RuntimeError("inference interrupted") from error
         pytest.fail("Judge deadline did not interrupt inference")
 
     metric.set_inference_fn(inference_fn)

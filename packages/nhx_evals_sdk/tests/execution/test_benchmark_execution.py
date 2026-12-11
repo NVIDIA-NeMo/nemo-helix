@@ -21,7 +21,6 @@ from nhx_evals_sdk.execution.benchmark_execution import (
     _metric_worker,
     _MetricPipeline,
     _normalize_metric_result,
-    _put_pipeline_sentinels,
     evaluate_benchmark,
 )
 from nhx_evals_sdk.execution.values import EvaluationError, EvaluationPhase
@@ -958,43 +957,6 @@ class TestMetricWorker:
             )
 
 
-class TestPutPipelineSentinelsCancellation:
-    """Verify cancellation-safe sentinel signaling does not deadlock."""
-
-    @pytest.mark.asyncio
-    async def test_put_pipeline_sentinels_uses_put_nowait_when_cancelling(self, mocker: MockerFixture) -> None:
-        """When the running task has pending cancellations, sentinel insertion must not await."""
-        queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=1)
-        queue.put_nowait("filler")  # Saturate the queue so a blocking put would deadlock.
-        pipeline = _MetricPipeline(
-            metric_ref="a",
-            metric=_ScriptedMetric("a", lambda item, sample: 1.0),
-            output_spec=[MetricOutputSpec.continuous_score("score")],
-            queue=queue,
-            results=[None],
-        )
-
-        # Stub current_task so cancelling() > 0 is observable without actually
-        # sending a cancellation through the event loop (which would re-raise
-        # at the next await point and mask the behavior under test).
-        fake_task = mocker.Mock()
-        fake_task.cancelling.return_value = 1
-        mocker.patch(
-            "nhx_evals_sdk.execution.benchmark_execution.current_task",
-            return_value=fake_task,
-        )
-
-        await asyncio.wait_for(
-            _put_pipeline_sentinels(pipelines=[pipeline], worker_count=1),
-            timeout=0.5,
-        )
-
-        # Queue was already full; put_nowait raised QueueFull (swallowed), so
-        # the filler item stays put and no sentinel ends up enqueued.
-        assert queue.qsize() == 1
-        assert queue.get_nowait() == "filler"
-
-
 @pytest.mark.asyncio
 async def test_cancelling_resilient_inference_propagates_under_ignore_request_failure(
     online_params: RunConfigOnlineModel,
@@ -1002,13 +964,19 @@ async def test_cancelling_resilient_inference_propagates_under_ignore_request_fa
     """Task cancellation must not become an ignored NaN benchmark row."""
     from nhx_evals_sdk.resilience.api import run_with_resilience
 
-    rows = [{"prompt": "cancel-me"}]
+    rows = [{"prompt": "cancel-me"}] * 10
+    online_params.parallelism = 1
     model = _make_model()
     started = asyncio.Event()
 
-    async def _never_finishes() -> dict:
-        started.set()
-        await asyncio.sleep(60)
+    calls = 0
+
+    async def _stall_first_call() -> dict:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            started.set()
+            await asyncio.sleep(60)
         return {"choices": [{"message": {"content": "ok"}}]}
 
     async def _resilient_inference(
@@ -1017,7 +985,7 @@ async def test_cancelling_resilient_inference_propagates_under_ignore_request_fa
         max_retries: int | None,
         **kwargs,
     ) -> dict:
-        return await run_with_resilience("cancel-endpoint", _never_finishes, max_attempts=1)
+        return await run_with_resilience("cancel-endpoint", _stall_first_call, max_attempts=1)
 
     online_params.ignore_request_failure = True
     task = asyncio.create_task(
@@ -1034,5 +1002,6 @@ async def test_cancelling_resilient_inference_propagates_under_ignore_request_fa
     await started.wait()
     task.cancel()
 
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    done, _ = await asyncio.wait([task], timeout=2)
+    assert task in done and task.cancelled()
+    assert calls == 1

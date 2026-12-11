@@ -6,6 +6,7 @@ import copy
 import logging
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from nhx_evals_sdk.enums import ModelFormat
 from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
@@ -15,7 +16,7 @@ from nhx_evals_sdk.structured_output import (
     Model,
     StructuredOutputMode,
     _default_probe_schema,
-    _looks_like_unsupported_guided_json_error,
+    _is_format_rejection,
     default_structured_output_mode,
     detect_structured_output_mode,
 )
@@ -194,8 +195,7 @@ async def test_detect_structured_output_mode_falls_back_to_root_guided_json():
     async def inference_fn(model, request, max_retries, **kwargs):
         requests.append(request)
         if "response_format" in request:
-            # Endpoint ignores response_format and answers in prose.
-            return {"choices": [{"message": {"content": "Sure, the value is true."}}]}
+            return {"choices": [{"message": None}]}
         return {"choices": [{"message": {"content": '{"ok":true}'}}]}
 
     mode = await detect_structured_output_mode(
@@ -240,19 +240,27 @@ async def test_detect_structured_output_mode_falls_back_to_nvext_when_root_inval
 
 
 @pytest.mark.asyncio
-async def test_detect_structured_output_mode_returns_unsupported_on_probe_exceptions():
-    async def inference_fn(model, request, max_retries, **kwargs):
-        raise RuntimeError("Error code: 500 - {'detail': 'internal server error'}")
-
-    mode = await detect_structured_output_mode(
-        format=ModelFormat.NVIDIA_NIM,
-        model=_test_model(),
-        inference_fn=inference_fn,
-        api_key=None,
-        probe_schema={"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]},
+async def test_rate_limited_probe_does_not_try_or_cache_another_format():
+    error = httpx.HTTPStatusError(
+        "Rate limited",
+        request=httpx.Request("POST", "https://judge.test"),
+        response=httpx.Response(429, headers={"Retry-After": "30"}),
     )
-
-    assert mode == StructuredOutputMode.UNSUPPORTED
+    unsupported = httpx.HTTPStatusError(
+        "Unprocessable entity",
+        request=error.request,
+        response=httpx.Response(422, json={"detail": "Unsupported response_format"}),
+    )
+    wrapped = RuntimeError("adapter request failed")
+    wrapped.__cause__ = unsupported
+    success = {"choices": [{"message": {"content": '{"__nhx_probe_score": 1}'}}]}
+    infer = AsyncMock(side_effect=[error, wrapped, success])
+    async with begin_evaluation_session():
+        with pytest.raises(httpx.HTTPStatusError):
+            await detect_structured_output_mode(model=_test_model(), inference_fn=infer, api_key=None)
+        mode = await detect_structured_output_mode(model=_test_model(), inference_fn=infer, api_key=None)
+    assert mode == StructuredOutputMode.ROOT_GUIDED_JSON
+    assert infer.await_count == 3
 
 
 @pytest.mark.asyncio
@@ -288,11 +296,15 @@ async def test_detect_structured_output_mode_unsupported_signature_then_unsuppor
         ("extra inputs are not permitted: nvext.guided_json", True),
         ("unexpected keyword argument 'guided_json'", True),
         ("unexpected keyword argument 'nvext'", True),
+        ("response_format is not supported", True),
+        ("Unsupported response_format: json_schema", True),
+        ("Invalid value: 'json_schema'. Supported values are: 'json_object' and 'text'.", True),
+        ("Unknown model; request payload: {'response_format': {'type': 'json_schema'}}", False),
         ("extra inputs are not permitted", False),
     ],
 )
-def test_looks_like_unsupported_guided_json_error(message: str, expected: bool):
-    assert _looks_like_unsupported_guided_json_error(message) is expected
+def test_is_format_rejection(message: str, expected: bool):
+    assert _is_format_rejection(RuntimeError(message)) is expected
 
 
 @pytest.mark.asyncio
@@ -383,14 +395,14 @@ async def test_unsupported_is_cached_within_a_run_but_re_probed_by_the_next():
     """Run scoping is what makes caching a negative safe.
 
     Within a run an unsupported endpoint must not be re-probed per row. Across runs the negative
-    must not persist, so a transient failure cannot silently disable enforcement thereafter.
+    must not persist if endpoint capabilities change.
     """
     attempts = {"n": 0}
 
     async def flaky_inference_fn(model, request, max_retries, **kwargs):
         attempts["n"] += 1
-        if attempts["n"] <= 3:  # first run: every candidate fails transiently
-            raise RuntimeError("Error code: 429 - rate limited")
+        if attempts["n"] <= 3:
+            return {"choices": [{"message": {"content": "plain text"}}]}
         return {"choices": [{"message": {"content": '{"__nhx_probe_score": 1}'}}]}
 
     async with begin_evaluation_session():

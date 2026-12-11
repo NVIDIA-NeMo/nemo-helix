@@ -25,6 +25,7 @@ from nhx_evals_sdk.metrics.protocol import (
     validate_metric_result,
 )
 from nhx_evals_sdk.metrics.utils import metric_type_name
+from nhx_evals_sdk.resilience.api import await_with_cancellation
 from nhx_evals_sdk.values import (
     EvaluationResult,
     RowScore,
@@ -156,9 +157,8 @@ async def score_row(
 
     try:
         output_spec = metric.output_spec()
-        result = validate_metric_result(
-            await metric.compute_scores(build_metric_input(row, sample, index)), output_spec
-        )
+        metric_input = build_metric_input(row, sample, index)
+        result = validate_metric_result(await await_with_cancellation(metric.compute_scores(metric_input)), output_spec)
         active_logger.debug(
             "Computed metric",
             extra={

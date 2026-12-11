@@ -3,7 +3,7 @@
 
 import logging
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from typing import Any, Dict, Optional, Protocol, runtime_checkable
 from urllib.parse import parse_qsl, urlparse, urlunparse
@@ -17,7 +17,7 @@ from pydantic import BaseModel, PrivateAttr
 from nhx_evals_sdk.constants import PLACEHOLDER_INFERENCE_API_KEY
 from nhx_evals_sdk.enums import ModelFormat
 from nhx_evals_sdk.logging_utils import escape_log_value
-from nhx_evals_sdk.resilience.api import run_with_resilience
+from nhx_evals_sdk.resilience.api import await_with_cancellation, run_with_resilience
 from nhx_evals_sdk.resilience.classifier import endpoint_identity
 from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
 from nhx_evals_sdk.values import Model, ReasoningParams
@@ -74,6 +74,7 @@ class StreamingNotSupportedError(ValueError):
 class ClientInferenceError(RuntimeError):
     def __init__(self, e: openai.APIStatusError, context: str | None = None):
         self.status_code: int = e.status_code
+        self.response = e.response
         error_detail = getattr(e.response, "text", str(e))
         # Build the base message
         message = f"Unable to complete inference because a {e.status_code} error occurred."
@@ -101,6 +102,25 @@ class InferenceFn(Protocol):
         default_headers: dict | None = None,
         timeout: float | None = None,
     ) -> Awaitable[dict]: ...
+
+
+async def infer_with_token_fallback(
+    send: Callable[[], Awaitable[dict]], request: dict, on_fallback: Callable[[], None] | None = None
+) -> dict:
+    """Retry with max_completion_tokens when the endpoint rejects max_tokens."""
+    try:
+        return await await_with_cancellation(send())
+    except ClientInferenceError as error:
+        if (
+            error.status_code != 400
+            or "max_tokens" not in request
+            or "'max_tokens' is not supported with this model" not in str(error)
+        ):
+            raise
+    request["max_completion_tokens"] = request.pop("max_tokens")
+    if on_fallback is not None:
+        on_fallback()
+    return await await_with_cancellation(send())
 
 
 class InferenceHookParams(Protocol):
