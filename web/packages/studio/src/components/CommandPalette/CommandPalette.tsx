@@ -21,6 +21,7 @@ import {
   WORKSPACE_COMMAND_PREFIX,
   type ResolvedCommand,
 } from '@studio/components/CommandPalette/types';
+import { usePreloadOnHighlight } from '@studio/components/CommandPalette/usePreloadOnHighlight';
 import {
   findResourceType,
   matchResourceTypes,
@@ -39,7 +40,7 @@ const RESOURCE_PREFIX = '/';
 /** `/agents sup` (type word, space, term) jumps straight into a scoped search for "sup". */
 const TYPED_SCOPE = /^\/(\S+)\s+(.*)$/s;
 
-/** A palette row before it becomes a KUI entry: the command plus what Recent needs. */
+/** A palette row before it becomes a KUI entry: the command plus what Recent and preload need. */
 interface Row {
   id: string;
   title: string;
@@ -244,6 +245,17 @@ export const CommandPalette: FC<Props> = ({ workspaceNav = true }) => {
     [addRecent, workspaceNav]
   );
 
+  const pathsById = useMemo(
+    () =>
+      new Map(
+        sections.flatMap((section) =>
+          section.rows.flatMap((row) => (row.path ? [[row.id, row.path] as const] : []))
+        )
+      ),
+    [sections]
+  );
+  usePreloadOnHighlight(paletteOpen, pathsById);
+
   const items = useMemo<CommandEntry[]>(
     () =>
       sections.map(
@@ -273,6 +285,8 @@ export const CommandPalette: FC<Props> = ({ workspaceNav = true }) => {
               attributes: {
                 CommandItem: {
                   'aria-keyshortcuts': shortcut ? ariaKeyShortcut(shortcut, isMac) : undefined,
+                  // Read by usePreloadOnHighlight to find the highlighted row's path.
+                  ...({ 'data-command-id': row.id } as object),
                 },
               },
             };
