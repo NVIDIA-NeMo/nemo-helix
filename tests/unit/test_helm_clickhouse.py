@@ -74,7 +74,7 @@ def _envoy_config(documents: list[dict]) -> dict:
     config_map = next(
         document
         for document in documents
-        if document["kind"] == "ConfigMap" and document["metadata"]["name"] == "nemo-helix-envoy"
+        if document["kind"] == "ConfigMap" and "envoy.yaml" in document.get("data", {})
     )
     return yaml.safe_load(config_map["data"]["envoy.yaml"])
 

@@ -160,6 +160,23 @@ def test_dual_policy_configures_both_families_but_only_prefer_enables_fallback(p
                 assert "exec" in container[probe] and "httpGet" not in container[probe]
 
 
+def test_envoy_revision_keeps_its_own_bootstrap_on_rollback():
+    def bootstrap(policy):
+        docs = render(*all_services_args(), "--set", f"networking.ipFamilyPolicy={policy}")
+        pod = next(d for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"].endswith("-envoy"))
+        volume = next(v for v in pod["spec"]["template"]["spec"]["volumes"] if v["name"] == "config")
+        name = volume["configMap"]["name"]
+        config = next(d for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"] == name)
+        assert config["metadata"]["annotations"]["helm.sh/resource-policy"] == "keep"
+        return name, config["data"]
+
+    previous, old_data = bootstrap("RequireDualStack")
+    preferred, new_data = bootstrap("PreferDualStack")
+    assert old_data == {"envoy.yaml": new_data["envoy.yaml"]}
+    assert "envoy-ipv4.yaml" in new_data
+    assert previous != preferred  # Adding only the fallback file must change the pod's ConfigMap reference.
+
+
 def test_local_admin_probe_rejects_unready_envoy(httpserver):
     httpserver.expect_request("/ready", method="GET").respond_with_data("not ready", status=503)
     docs = render(

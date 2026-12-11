@@ -10,6 +10,12 @@ Create a named Envoy service name which can be included from parent chart
 {{- printf "%s-envoy" ( include "nemo-helix.fullname" . | trunc 57 ) }}
 {{- end }}
 
+{{/* A ConfigMap name may be a DNS subdomain: keep the full release-specific
+name and put the digest in its own label. */}}
+{{- define "nhx-envoy.bootstrapName" -}}
+{{- printf "%s.%s" (include "nhx-envoy.servicename" .) (include "nhx-envoy.bootstrapData" . | sha256sum | trunc 16) -}}
+{{- end -}}
+
 {{/* Kubelet cannot HTTP GET a pod's loopback. Adapt only the stock handler,
 preserving probe timing and custom handlers, including on --reuse-values upgrades. */}}
 {{- define "nhx-envoy.adminProbe" -}}

@@ -27,11 +27,10 @@ spec:
       {{- include "nemo-helix.selectorLabels" . | nindent 6 }}
   template:
     metadata:
+      {{- with .Values.envoyProxy.podAnnotations }}
       annotations:
-        checksum/config: {{ include (print $.Template.BasePath "/proxy/envoy-configmap.yaml") . | sha256sum }}
-        {{- with .Values.envoyProxy.podAnnotations }}
         {{- toYaml . | nindent 8 }}
-        {{- end }}
+      {{- end }}
       labels:
         {{- include "nhx-envoy.labels" . | nindent 8 }}
         {{- with .Values.envoyProxy.podLabels }}
@@ -102,7 +101,7 @@ spec:
       volumes:
         - name: config
           configMap:
-            name: {{ include "nhx-envoy.servicename" . }}
+            name: {{ include "nhx-envoy.bootstrapName" . }}
         {{- with .Values.envoyProxy.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
