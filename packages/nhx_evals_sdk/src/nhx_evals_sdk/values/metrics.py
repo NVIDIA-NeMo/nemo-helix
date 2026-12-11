@@ -38,7 +38,7 @@ from nhx_evals_sdk.values.llm_judge_defaults import (
 from nhx_evals_sdk.values.models import Model, ModelRef, ReasoningParams
 from nhx_evals_sdk.values.params import InferenceParams
 from nhx_evals_sdk.values.protocol import MetricTypeName
-from nhx_evals_sdk.values.scores import RemoteScore, Rubric, Score
+from nhx_evals_sdk.values.scores import RemoteScore, Rubric, Score, check_range
 
 # =============================================================================
 # Prompt Template Constants and Helpers
@@ -412,8 +412,8 @@ class DecisionScoreQuestion(_DecisionQuestionBase):
         """Require `minimum` and `maximum` together, in order."""
         if (self.minimum is None) != (self.maximum is None):
             raise ValueError(f"minimum and maximum must be set together for question {self.name}")
-        if self.minimum is not None and self.maximum is not None and self.minimum >= self.maximum:
-            raise ValueError(f"minimum must be less than maximum: {self.minimum} < {self.maximum}")
+        if self.minimum is not None and self.maximum is not None:
+            check_range(self.minimum, self.maximum)
         return self
 
     def value_range(self) -> tuple[float, float]:
@@ -461,7 +461,8 @@ class DecisionJudge(MetricBase):
 
     type: Literal[MetricType.DECISION_JUDGE] = MetricType.DECISION_JUDGE
     model: Model | ModelRef = Field(
-        description="The decision model. Its URL is the `/v1` base of an endpoint that serves the System One API.",
+        description="The decision model. Its URL is the `/v1` base of an endpoint that serves the System One API: "
+        "the metric posts to `<url>/systemone`, so any other URL gets a 404.",
         examples=["my-workspace/my-decision-model"],
     )
     state_template: str | dict[str, Any] | list[Any] = Field(
