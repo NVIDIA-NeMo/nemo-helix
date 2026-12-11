@@ -166,6 +166,8 @@ class DBEntity(Base):
         Index("idx_entities_project", "project"),
         Index("idx_entities_updated", "updated_at"),
         Index("idx_entities_created", "created_at"),
+        # Serves `WHERE workspace AND entity_type ORDER BY created_at DESC, id LIMIT n` list queries.
+        Index("idx_entities_type_created", "workspace", "entity_type", created_at.desc(), "id"),
     )
 
     def to_pydantic(self) -> Entity:
