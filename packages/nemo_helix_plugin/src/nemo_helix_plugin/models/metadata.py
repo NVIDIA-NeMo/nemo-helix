@@ -3,7 +3,7 @@
 
 """Extension point for model metadata sources.
 
-For each ModelProvider the Models service asks the one source that handles it: a plugin source registered
+For each ModelProvider the Models service asks the first source that handles it: a plugin source registered
 under ``nemo.models.metadata_sources``, or the built-in source that reads the provider's ``GET /v1/models``::
 
     [project.entry-points."nemo.models.metadata_sources"]
@@ -42,6 +42,10 @@ class SourceUnavailableError(Exception):
     """The source could not answer, so a missing result says nothing about the model."""
 
 
+class SourceDeclinedError(Exception):
+    """The provider turned out not to be one this source reads, so the next source is asked."""
+
+
 @dataclass(frozen=True)
 class MetadataTarget:
     """A model as its provider knows it."""
@@ -69,6 +73,9 @@ class NemoModelMetadataSource(ABC):
     """Reads metadata for the models of the providers it handles."""
 
     name: ClassVar[str]
+    detects_at_fetch: ClassVar[bool] = False
+    """Whether the source recognises its providers only by asking them. Such a source is asked after the
+    ones that recognise a provider up front, and raises :class:`SourceDeclinedError` for the rest."""
 
     @abstractmethod
     def handles(self, provider: ModelProvider) -> bool:

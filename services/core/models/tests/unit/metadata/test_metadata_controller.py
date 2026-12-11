@@ -12,6 +12,7 @@ from nemo_helix_plugin.models.metadata import (
     MetadataSourceContext,
     MetadataTarget,
     NemoModelMetadataSource,
+    SourceDeclinedError,
     SourceUnavailableError,
 )
 from nemo_helix_plugin.models.types import (
@@ -19,11 +20,13 @@ from nemo_helix_plugin.models.types import (
     ModelEntity,
     ModelMetadata,
     ModelProvider,
+    ModelReasoning,
     ServedModelMapping,
 )
 from nhx.core.models.config import MetadataControllerConfig
 from nhx.core.models.metadata import controller as controller_module
 from nhx.core.models.metadata.controller import ModelMetadataController, build_http_client, upstream_model_id
+from nhx.core.models.metadata.reasoning_table import REASONING_TABLE_SOURCE
 from pydantic import ValidationError
 
 NOW = datetime(2026, 11, 10, tzinfo=timezone.utc)
@@ -49,6 +52,26 @@ class FakeSource(NemoModelMetadataSource):
 class FailingSource(FakeSource):
     async def fetch(self, target: MetadataTarget, ctx: MetadataSourceContext) -> ModelMetadata | None:
         raise SourceUnavailableError("NGC returned HTTP 503")
+
+
+class DecliningSource(FakeSource):
+    name = "declining"
+    detects_at_fetch = True
+
+    def handles(self, provider: ModelProvider) -> bool:
+        return True
+
+    async def fetch(self, target: MetadataTarget, ctx: MetadataSourceContext) -> ModelMetadata | None:
+        self.targets.append(target)
+        raise SourceDeclinedError("not a LiteLLM proxy")
+
+
+class AnsweringSource(FakeSource):
+    name = "answering"
+    detects_at_fetch = True
+
+    def handles(self, provider: ModelProvider) -> bool:
+        return True
 
 
 class BrokenHandlesSource(FakeSource):
@@ -119,18 +142,37 @@ def test_metadata_rejects_naive_refreshed_at():
         ModelMetadata(sources=["ngc"], refreshed_at=datetime(2026, 11, 10))
 
 
-def test_source_for_picks_plugin_that_handles_provider():
+def test_sources_for_asks_the_plugin_that_handles_the_provider_first():
     plugin = FakeSource(None)
     controller, _ = _controller([plugin])
 
-    assert controller.source_for(_provider()) is plugin
+    assert [source.name for source in controller.sources_for(_provider())] == ["fake", "provider"]
+
+
+def test_sources_for_asks_a_source_that_detects_at_fetch_after_the_others():
+    controller, _ = _controller([DecliningSource(None), FakeSource(None)])
+
+    assert [source.name for source in controller.sources_for(_provider())] == ["fake", "declining", "provider"]
+
+
+async def test_look_up_asks_the_next_source_when_one_declines():
+    declining = DecliningSource(None)
+    answering = AnsweringSource(ModelMetadata(context_length=8192))
+    controller, _ = _controller([declining, answering])
+
+    result = await controller.look_up(_model(), refreshed_at=NOW)
+
+    assert result.metadata is not None
+    assert result.metadata.context_length == 8192
+    assert result.metadata.sources == ["answering"]
+    assert len(declining.targets) == 1
 
 
 @pytest.mark.parametrize("plugins", [[], [FakeSource(None, host="https://other")], [BrokenHandlesSource(None)]])
-def test_source_for_falls_back_to_provider_models(plugins: list[NemoModelMetadataSource]):
+def test_sources_for_falls_back_to_provider_models(plugins: list[NemoModelMetadataSource]):
     controller, _ = _controller(plugins)
 
-    assert controller.source_for(_provider()).name == "provider"
+    assert [source.name for source in controller.sources_for(_provider())] == ["provider"]
 
 
 @pytest.mark.parametrize(
@@ -319,6 +361,107 @@ async def test_provider_api_key_failure_makes_the_source_unavailable():
 
     with pytest.raises(SourceUnavailableError):
         await controller._ctx.provider_api_key(provider)
+
+
+def _serving(served_model_name: str) -> ModelProvider:
+    mapping = ServedModelMapping(model_entity_id="default/llama", served_model_name=served_model_name)
+    return _provider().model_copy(update={"served_models": [mapping]})
+
+
+async def test_reconcile_model_fills_reasoning_gaps_from_the_family_table():
+    source = FakeSource(ModelMetadata(reasoning=ModelReasoning(effort_levels=["none", "low", "high"])))
+    controller, models_client = _controller([source])
+    controller._providers["default/nim"] = _serving("nvidia/nemotron-3.5-super-vl-120b-a12b")
+
+    await controller.reconcile_model(_model())
+
+    metadata = _written_metadata(models_client)
+    assert metadata.reasoning == ModelReasoning(
+        effort_levels=["none", "low", "high"],
+        thinking_toggle="enable_thinking",
+    )
+    assert metadata.sources == ["fake", REASONING_TABLE_SOURCE]
+
+
+async def test_reconcile_model_writes_table_reasoning_when_no_source_answers():
+    controller, models_client = _controller([FakeSource(None)])
+    controller._providers["default/nim"] = _serving("nemotron3-5-lightning")
+
+    await controller.reconcile_model(_model())
+
+    metadata = _written_metadata(models_client)
+    assert metadata.reasoning == ModelReasoning(thinking_toggle="enable_thinking")
+    assert metadata.sources == [REASONING_TABLE_SOURCE]
+    assert metadata.refreshed_at is not None
+
+
+async def test_reconcile_model_does_not_write_table_reasoning_while_a_source_is_failing():
+    controller, models_client = _controller([FailingSource(None)])
+    controller._providers["default/nim"] = _serving("nemotron3-5-lightning")
+
+    await controller.reconcile_model(_model())
+
+    models_client.update_model.assert_not_awaited()
+
+
+async def test_reconcile_model_keeps_stored_fields_when_adding_table_reasoning():
+    controller, models_client = _controller([FakeSource(None)])
+    controller._providers["default/nim"] = _serving("nemotron3-5-lightning")
+
+    await controller.reconcile_model(_model(ModelMetadata(context_length=131072)))
+
+    metadata = _written_metadata(models_client)
+    assert metadata.context_length == 131072
+    assert metadata.reasoning == ModelReasoning(thinking_toggle="enable_thinking")
+
+
+async def test_reconcile_model_replaces_stale_table_reasoning():
+    stale = ModelMetadata(reasoning=ModelReasoning(effort_levels=["low"]), sources=[REASONING_TABLE_SOURCE])
+    controller, models_client = _controller([FakeSource(None)])
+    controller._providers["default/nim"] = _serving("nemotron3-5-lightning")
+
+    await controller.reconcile_model(_model(stale))
+
+    assert _written_metadata(models_client).reasoning == ModelReasoning(thinking_toggle="enable_thinking")
+
+
+async def test_reconcile_model_withdraws_table_reasoning_the_table_no_longer_gives():
+    stale = ModelMetadata(reasoning=ModelReasoning(effort_levels=["low"]), sources=[REASONING_TABLE_SOURCE])
+    controller, models_client = _controller([FakeSource(None)])
+    controller._providers["default/nim"] = _serving("meta/llama-3.1-8b-instruct")
+
+    await controller.reconcile_model(_model(stale))
+
+    metadata = _written_metadata(models_client)
+    assert metadata.reasoning is None
+    assert metadata.sources == []
+
+
+async def test_reconcile_model_does_not_write_table_reasoning_when_another_provider_failed():
+    controller, models_client = _controller([FailingSource(None)])
+    controller._provider_source.fetch = AsyncMock(return_value=None)
+    controller._providers["default/nim"] = _serving("nemotron3-5-lightning")
+    controller._providers["default/vllm"] = _vllm_serving("nemotron3-5-lightning")
+
+    await controller.reconcile_model(_model(providers=["default/nim", "default/vllm"]))
+
+    models_client.update_model.assert_not_awaited()
+
+
+def _vllm_serving(served_model_name: str) -> ModelProvider:
+    return _serving(served_model_name).model_copy(update={"name": "vllm", "host_url": "http://vllm:8000/v1"})
+
+
+@pytest.mark.parametrize("nim_source", [FailingSource(None), FakeSource(None)], ids=["source-failing", "source-miss"])
+async def test_reconcile_model_keeps_source_metadata_when_only_the_table_answers(nim_source: FakeSource):
+    stored = ModelMetadata(context_length=131072, sources=["fake"], refreshed_at=NOW - timedelta(days=2))
+    controller, models_client = _controller([nim_source])
+    controller._provider_source.fetch = AsyncMock(return_value=None)
+    controller._providers["default/vllm"] = _vllm_serving("nemotron3-5-lightning")
+
+    await controller.reconcile_model(_model(stored, providers=["default/nim", "default/vllm"]))
+
+    models_client.update_model.assert_not_awaited()
 
 
 async def test_reconcile_model_treats_empty_metadata_as_a_miss():

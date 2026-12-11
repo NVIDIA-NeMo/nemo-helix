@@ -17,7 +17,14 @@ from nemo_helix_plugin.models.metadata import (
     bounded_text,
     modalities,
 )
-from nemo_helix_plugin.models.types import ModelCapability, ModelMetadata, ModelProvider
+from nemo_helix_plugin.models.reasoning import CHAT_TEMPLATE_KWARGS_FIELD, REASONING_EFFORT_FIELD
+from nemo_helix_plugin.models.types import (
+    ModelCapability,
+    ModelMetadata,
+    ModelProvider,
+    ModelReasoning,
+    ReasoningBudget,
+)
 from nemo_ngc_plugin.config import NgcConfig
 
 NVIDIA_BUILD_HOST = "integrate.api.nvidia.com"
@@ -74,6 +81,58 @@ def spec_model_id(openapi_spec: object) -> str | None:
     return None
 
 
+def _chat_request_properties(openapi_spec: object) -> dict[str, Any]:
+    components = _json_object(openapi_spec).get("components")
+    schemas = components.get("schemas") if isinstance(components, dict) else None
+    if not isinstance(schemas, dict):
+        return {}
+    for schema in schemas.values():
+        properties = schema.get("properties") if isinstance(schema, dict) else None
+        if isinstance(properties, dict) and "messages" in properties:
+            return properties
+    return {}
+
+
+def _effort_levels(properties: dict[str, Any]) -> list[str]:
+    effort = _json_object(properties.get(REASONING_EFFORT_FIELD))
+    levels = effort.get("enum")
+    if not isinstance(levels, list):
+        return []
+    return [level for level in levels if isinstance(level, str)]
+
+
+_BUDGET_FIELDS = ("reasoning_budget", "max_thinking_tokens")
+
+
+def _budget(properties: dict[str, Any]) -> ReasoningBudget | None:
+    for field in _BUDGET_FIELDS:
+        budget = _json_object(properties.get(field))
+        if budget.get("type") != "integer":
+            continue
+        minimum = budget.get("minimum")
+        maximum = budget.get("maximum")
+        return ReasoningBudget(
+            field=field,
+            minimum=minimum if isinstance(minimum, int) else None,
+            maximum=maximum if isinstance(maximum, int) else None,
+        )
+    return None
+
+
+def parse_ngc_reasoning(openapi_spec: object) -> ModelReasoning | None:
+    properties = _chat_request_properties(openapi_spec)
+    template_kwargs = _json_object(_json_object(properties.get(CHAT_TEMPLATE_KWARGS_FIELD)).get("properties"))
+    toggle = _json_object(template_kwargs.get("enable_thinking"))
+    always_on = toggle.get("const") is True or toggle.get("enum") == [True]
+    reasoning = ModelReasoning(
+        effort_levels=_effort_levels(properties),
+        thinking_toggle="enable_thinking" if toggle and not always_on else None,
+        budget=_budget(properties),
+        always_on=True if always_on else None,
+    )
+    return None if reasoning == ModelReasoning() else reasoning
+
+
 def parse_ngc_endpoint(spec: dict[str, Any], artifact: dict[str, Any] | None) -> ModelMetadata:
     attributes = _json_object(spec.get("attributes"))
     specifications = attributes.get("specifications")
@@ -90,6 +149,7 @@ def parse_ngc_endpoint(spec: dict[str, Any], artifact: dict[str, Any] | None) ->
         output_modalities=modalities(specifications.get("outputModalities")),
         parameter_count=parse_parameter_count(specifications.get("parameters")),
         context_length=as_positive_int(specifications.get("contextLength")),
+        reasoning=parse_ngc_reasoning(spec.get("openAPISpec")),
     )
 
 

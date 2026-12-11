@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 from fastapi import HTTPException
 from nemo_helix_plugin.inference_middleware import BackendFormat
-from nemo_helix_plugin.models.types import ServedModelMapping
+from nemo_helix_plugin.models.types import ModelMetadata, ModelReasoning, ServedModelMapping
 from nhx.core.inference_gateway.api import model_cache as model_cache_module
 from nhx.core.inference_gateway.api.backend_format import resolve_backend_format
 from nhx.core.inference_gateway.api.middleware_registry import MiddlewareRegistry
@@ -83,6 +83,7 @@ def _model_entity(
     spec: object | None = None,
     finetuning_type: str | None = None,
     backend_format: object | None = "ANTHROPIC_MESSAGES",
+    metadata: ModelMetadata | None = None,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         workspace=workspace,
@@ -90,6 +91,7 @@ def _model_entity(
         spec=spec,
         finetuning_type=finetuning_type,
         backend_format=backend_format,
+        metadata=metadata,
     )
 
 
@@ -395,6 +397,44 @@ def test_rebuild_model_entity_map_lora_entity_id():
     assert entity_info.model_providers[0][0] == "adapter-backend-id"
 
 
+def test_metadata_for_a_lora_route_falls_back_to_its_base_model():
+    cache = ModelCache()
+    base_metadata = ModelMetadata(reasoning=ModelReasoning(thinking_toggle="enable_thinking"))
+    cache.model_entity_info_map = {
+        ("ws", "base"): ModelEntityInfo(workspace="ws", name="base", metadata=base_metadata),
+        ("ws", "base&adapters/ws/adder"): ModelEntityInfo(workspace="ws", name="base&adapters/ws/adder"),
+        ("ws", "other"): ModelEntityInfo(workspace="ws", name="other"),
+    }
+
+    assert cache.metadata_for(cache.model_entity_info_map[("ws", "base&adapters/ws/adder")]) == base_metadata
+    assert cache.metadata_for(cache.model_entity_info_map[("ws", "other")]) is None
+
+
+@pytest.mark.asyncio
+async def test_refresh_model_cache_clears_metadata_when_the_models_list_omits_it(mock_client):
+    cache = ModelCache()
+    stored = ModelMetadata(reasoning=ModelReasoning(thinking_toggle="enable_thinking"))
+    listed_without_metadata = _model_entity()
+    listed_without_metadata.model_fields_set = {"workspace", "name", "backend_format"}
+
+    await refresh_model_cache(
+        cache,
+        _model_provider_getter_for(),
+        client=mock_client,
+        model_entity_getter=_model_entity_getter_for(_model_entity(metadata=stored)),
+    )
+    await refresh_model_cache(
+        cache,
+        _model_provider_getter_for(),
+        client=mock_client,
+        model_entity_getter=_model_entity_getter_for(listed_without_metadata),
+    )
+
+    entity_info = cache.get_from_model_entity("test-ns", "claude-sonnet")
+    assert entity_info is not None
+    assert entity_info.metadata is None
+
+
 def test_rebuild_model_entity_map_lora_cross_workspace():
     """Cross-workspace LoRA: ``provider.workspace="ws-a"``, ``base_ws="ws-a"``, ``adapter_ws="ws-b"``.
 
@@ -598,6 +638,7 @@ async def test_refresh_model_cache_preserves_omitted_model_entity_metadata_field
         spec=updated_spec,
         finetuning_type=None,
         backend_format=None,
+        metadata=None,
         model_fields_set={"workspace", "name", "spec"},
     )
 
