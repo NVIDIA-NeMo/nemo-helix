@@ -414,7 +414,7 @@ jobs:
       actions: write
       contents: read
       issues: write
-    steps:
+    steps: &report-steps
       - name: Checkout the report helper
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -432,7 +432,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NEEDS_JSON: ${{ toJson(needs) }}
-          SOURCE_SHA: ${{ needs.plan.outputs.source_sha }}
+          SOURCE_SHA: ${{ needs.plan.outputs.source_sha || github.sha }}
           CLASSIFY_FOR: ${{ inputs.classify_for }}
+          SLACK_ALERTS_WEBHOOK: ${{ github.event_name == 'schedule' && secrets.SLACK_ALERTS_WEBHOOK || '' }}
           ARTIFACTS: ${{ runner.temp }}/artifacts
         run: python3 .github/scripts/nightly_taskset_runs_report.py
+
+  summary:
+    name: Manual run summary
+    needs: [plan, find-images, build-images, kind-taskset-runs-e2e]
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.classify_for == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps: *report-steps

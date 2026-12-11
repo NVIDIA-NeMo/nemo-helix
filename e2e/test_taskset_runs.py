@@ -149,9 +149,11 @@ def driver(
 def test_taskset_run_on_kubernetes(
     driver: RunDriver,
     subtests: pytest.Subtests,
+    request: pytest.FixtureRequest,
     tmp_path: Path,
     record_property: Callable[[str, object], None],
 ) -> None:
+    failed_before = request.session.testsfailed
     fresh = driver.evidence.data["fresh_workspace"]
     exchange = {"true": True, "false": False}.get(os.environ.get("NHX_E2E_WORKLOAD_TOKEN_EXCHANGE", ""))
     if exchange is not None:  # before anything else: in the wrong mode the row would pass while proving nothing
@@ -221,6 +223,7 @@ def test_taskset_run_on_kubernetes(
     with subtests.test("no sandbox left"):
         context = os.environ.get("NHX_E2E_KUBE_CONTEXT")
         if not context:
+            driver.evidence.record("test_1", skipped=True)
             pytest.skip("NHX_E2E_KUBE_CONTEXT is not set; the nightly sets it")
         left = subprocess.run(
             ["kubectl", "--context", context, "get", "batchsandboxes", "-A", "-l", f"nemo-run={run_id}", "-o", "name"],
@@ -232,6 +235,8 @@ def test_taskset_run_on_kubernetes(
         assert left.returncode == 0, f"[dispatch] kubectl failed: {left.stderr.strip()}"
         assert not left.stdout.strip(), f"[dispatch] sandboxes left behind: {left.stdout.split()}"
 
+    # JUnit groups both submissions under one case. A failed subtest does not stop the resubmission.
+    driver.evidence.record("test_1", checks_passed=request.session.testsfailed == failed_before)
     with subtests.test("resubmit by taskset"):
         test_2_end = time.monotonic() + TEST_2_CAP
         driver.evidence.record("test_2", taskset_ref=taskset_ref)  # test_2's output never prints it
@@ -308,6 +313,8 @@ def test_taskset_run_cancel_paths(driver: RunDriver) -> None:
     cancelled = driver.wait("e1", queued, cap=120)
     jobs, _ = driver.task_jobs(cancelled)
     check_cancelled_while_queued(cancelled, jobs)
+    # Submitting the hold run comes first, but checking its cancellation comes last.
+    driver.evidence.record("e1", checks_passed=True)
 
     assert driver.job_status(hold_jobs[0]) == "active", f"[cancel] {hold_jobs[0]} ended before C3's cancel"
     out = driver.cli("jobs", "cancel", hold_jobs[0], cap=30)

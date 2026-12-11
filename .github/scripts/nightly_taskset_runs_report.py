@@ -6,34 +6,25 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""The nightly taskset-runs e2e's report.
+"""Render the taskset E2E matrix for Actions. Only nightlies publish failures to GitHub and Slack.
 
-Keeps a single GitHub issue for the nightly test and posts each night's result there:
-
-- Test failed -> open the issue, or comment on it if already open. Then rerun the same commit once: the rerun
-  labels the failure ``flaky`` (passed this time) or ``regression`` (failed again).
-- Test passed, but a step was slow -> comment on the issue, opening it if needed.
-- Test passed -> comment "Green again" and close the issue; nothing to do if none is open.
-
-A red report also lists each failed matrix row (auth, workload token exchange, copy) with its own stage, so a row
-that stays red, such as one waiting on a bug fix, can't hide a new failure in another.
-
-Reads the workflow's environment (``NEEDS_JSON``, ``SOURCE_SHA``, ``CLASSIFY_FOR``, ``ARTIFACTS`` and GitHub's
-defaults) and calls the API through ``gh api``, which authenticates with ``GH_TOKEN``. Exits 1 on a red report.
-
-Under nektos/act (``ACT`` set) it calls nothing: each call is printed and answered with a harmless stand-in, so
-the report runs locally without a token or side effects.
+One marked issue body or comment owns each scheduled failure, including its same-commit rerun verdict.
+Slow green runs warn on the issue; a normal green closes it. ACT makes no network requests.
 """
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
 import subprocess
 import sys
-from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
+import urllib.error
+import urllib.request
+import xml.etree.ElementTree as ET
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -43,13 +34,25 @@ SLOW_SHARE = 0.5  # a green run that used more than this share of a step's cap g
 FAILING = "Nightly taskset runs e2e is failing"
 SLOWING = "Nightly taskset runs e2e is slowing down"
 EVIDENCE_NAME = re.compile(r"taskset-runs-e2e-[0-9a-f]{32}\.json$")
-STAGE_IN_FAILURE = re.compile(r'<failure[^>]*message="[^"]*?\[([a-z][a-z-]*)\]')
+STAGE_IN_FAILURE = re.compile(r'<failure[^>]*message="[^"]*?\[([a-z][a-z-]{0,31})\]')
 #: A JUnit suite with skips: the workflow fails a row on any, since a skipped step is a check that didn't run.
 SKIPPED = re.compile(r'\bskipped="[1-9][0-9]*"')
 #: The e2e matrix job's name (``kind-taskset-runs-e2e`` in the workflow); its row matches the artifact name.
-E2E_JOB = re.compile(r"^Kind taskset runs e2e \((?P<auth>[^,]+), (?P<exchange>[^,]+), (?P<copy>[^)]+)\)$")
+E2E_JOB = re.compile(r"^Kind taskset runs e2e \((auth-(?:on|off)), (exchange-(?:true|false)), (\d+)\)$")
 FAILED_CONCLUSIONS = frozenset({"failure", "cancelled", "timed_out"})
-ROW_ARTIFACT = re.compile(r"^kind-taskset-runs-e2e-(?P<row>.+)-kubernetes-artifacts$")
+ROW_ARTIFACT = re.compile(r"^kind-taskset-runs-e2e-(auth-(?:on|off)-exchange-(?:true|false)-\d+)-kubernetes-artifacts$")
+SCENARIOS = {
+    "test_1": (
+        "Build & execute taskset",
+        "Build images from a local dataset, execute tasks, verify scores and result bundle.",
+    ),
+    "test_2": (
+        "Reuse published taskset",
+        "Resubmit the published taskset and verify existing images are reused without rebuilding.",
+    ),
+    "hold": ("Cancel running task job", "Cancel one running job and verify the remaining tasks complete."),
+    "e1": ("Cancel queued run", "Cancel a queued run and verify no task job is created."),
+}
 
 
 class GitHub(Protocol):
@@ -80,7 +83,11 @@ def dry_run_api(method: str, path: str, body: Mapping[str, Any] | None = None) -
     print(f"[dry run] {method} {path}" + (f" {json.dumps(body)}" if body is not None else ""))
     if method == "GET":
         return []
-    return {"number": 0} if method == "POST" and path.endswith("/issues") else None
+    return (
+        {"number": 0, "html_url": "https://example.invalid/issues/0"}
+        if method == "POST" and path.endswith("/issues")
+        else None
+    )
 
 
 @dataclass(frozen=True)
@@ -94,9 +101,14 @@ class Run:
     needs: Mapping[str, Mapping[str, Any]]
     classify_for: str = ""
     dispatch_ref: str = "main"
+    attempt: int = 1
 
     def url(self, run_id: str) -> str:
         return f"{self.server_url}/{self.repo}/actions/runs/{run_id}"
+
+    @property
+    def commit_url(self) -> str:
+        return f"{self.server_url}/{self.repo}/commit/{self.source_sha}"
 
 
 #: The image build jobs; runs from before the split have one, ``build-images``.
@@ -136,44 +148,192 @@ def failure_stage(needs: Mapping[str, Mapping[str, Any]], junit: str) -> str:
     return "test" if junit else "setup"
 
 
-def failed_rows(rows: Mapping[str, str | None], failed_jobs: Collection[str] = ()) -> list[str]:
-    """``<row>: [<stage>]`` for each row whose JUnit failed or skipped a test, or that has none (it failed before
-    pytest, or uploaded nothing). A row in ``failed_jobs`` whose JUnit passed failed after pytest: ``[job]``."""
-    failed = []
-    for row, junit in sorted(rows.items()):
-        if junit is None:
-            failed.append(f"{row}: [setup]")
-        elif match := STAGE_IN_FAILURE.search(junit):
-            failed.append(f"{row}: [{match.group(1)}]")
-        elif "<failure" in junit or "<error" in junit:
-            failed.append(f"{row}: [test]")
-        elif SKIPPED.search(junit):
-            failed.append(f"{row}: [skipped]")
-        elif row in failed_jobs:
-            failed.append(f"{row}: [job]")
-    return failed
+@dataclass
+class Row:
+    """One kind cluster. Both pytest cases upload evidence into its artifact."""
+
+    evidence: dict[str, Any] = field(default_factory=dict)
+    junit: str = ""
+    job: Mapping[str, Any] = field(default_factory=dict)
+
+    @property
+    def failed_step(self) -> Mapping[str, Any]:
+        return next((s for s in self.job.get("steps", []) if s.get("conclusion") in FAILED_CONCLUSIONS), {})
+
+    @property
+    def stage(self) -> str:
+        if match := STAGE_IN_FAILURE.search(self.junit):
+            return match.group(1)
+        if "<failure" in self.junit or "<error" in self.junit:
+            return "test"
+        if SKIPPED.search(self.junit) or "<skipped" in self.junit:
+            return "skipped"
+        if self.job.get("conclusion") in FAILED_CONCLUSIONS:
+            if self.junit or self.failed_step.get("name") == "Finalize":
+                return "job"
+            return "test" if self.failed_step.get("name") == "Run taskset runs e2e" else "setup"
+        return ""
+
+    def logs(self, fallback: str) -> str:
+        url = self.job.get("html_url") or fallback
+        number = self.failed_step.get("number")
+        return f"{url}#step:{number}:1" if number and url != fallback else url
 
 
-def failed_job_rows(github: GitHub, run: Run) -> list[str]:
-    """The rows whose e2e matrix job failed, from the run's jobs: a row that failed early may upload no artifact.
+def read_artifacts(root: Path) -> dict[str, Row]:
+    rows = {}
+    for artifact in root.iterdir() if root.is_dir() else ():
+        match = ROW_ARTIFACT.fullmatch(artifact.name)
+        if not match or not artifact.is_dir():
+            continue
+        row = rows[match[1]] = Row()
+        for path in sorted(artifact.rglob("*")):
+            try:
+                if path.name == "report-kubernetes-taskset-runs-e2e.xml":
+                    row.junit = path.read_text(encoding="utf-8")
+                elif EVIDENCE_NAME.fullmatch(path.name):
+                    evidence = json.loads(path.read_text(encoding="utf-8"))
+                    for key in (*SCENARIOS, "c3"):
+                        if isinstance(evidence, dict) and isinstance(evidence.get(key), dict):
+                            row.evidence[key] = evidence[key]
+            except (OSError, ValueError):
+                print(f"::warning::Unreadable taskset evidence for {match[1]}")
+    return rows
 
-    Only adds detail to a red report, so a failed lookup is a warning and the report goes out without it.
-    """
+
+def matrix(github: GitHub, run: Run, rows: dict[str, Row]) -> dict[str, Row]:
+    outputs = run.needs.get("plan", {}).get("outputs", {})
+    for auth in json.loads(outputs.get("auths") or "[]"):
+        for exchange in ["false", "true"] if auth == "on" else ["false"]:
+            for copy in json.loads(outputs.get("copies") or "[1]"):
+                rows.setdefault(f"auth-{auth}-exchange-{exchange}-{copy}", Row())
     try:
         body = github("GET", f"repos/{run.repo}/actions/runs/{run.run_id}/jobs?per_page=100")
     except RuntimeError as exc:
-        print(f"::warning::couldn't list this run's jobs, so rows without artifacts aren't listed: {exc}")
-        return []
-    jobs = body.get("jobs", []) if isinstance(body, Mapping) else []
-    return sorted(
-        f"auth-{m['auth'].removeprefix('auth-')}-exchange-{m['exchange'].removeprefix('exchange-')}-{m['copy']}"
-        for job in jobs
-        if job.get("conclusion") in FAILED_CONCLUSIONS and (m := E2E_JOB.match(job.get("name", "")))
+        print(f"::warning::Could not list jobs; using artifact evidence and run links: {exc}")
+        return rows
+    for job in body.get("jobs", []) if isinstance(body, Mapping) else []:
+        if match := E2E_JOB.fullmatch(job["name"]):
+            rows.setdefault("-".join(match.groups()), Row()).job = job
+    return rows
+
+
+def scenario_results(row: Row, blocked: bool) -> dict[str, str]:
+    """A terminal run phase alone doesn't prove the test's assertions passed."""
+    if blocked or row.job.get("conclusion") == "skipped" or (row.stage == "setup" and not row.evidence):
+        return dict.fromkeys(SCENARIOS, "Not run")
+    results = dict.fromkeys(SCENARIOS, "Unknown")
+    try:
+        suite = ET.fromstring(row.junit)
+    except ET.ParseError:
+        return results
+    evidence = row.evidence
+    for case in suite.iter("testcase"):
+        name = case.get("name", "")
+        if name == "test_taskset_run_on_kubernetes":
+            keys = ("test_1", "test_2")
+        elif name == "test_taskset_run_cancel_paths":
+            keys = ("hold", "e1")
+        else:
+            continue
+        if case.find("error") is not None:
+            continue  # fixture or teardown error: no per-submission verdict
+        if case.find("failure") is None and case.find("skipped") is None:
+            for key in keys:
+                if results[key] == "Unknown" and evidence.get(key, {}).get("run_id"):
+                    results[key] = "Passed"
+            continue
+        failure = "Failed" if case.find("failure") is not None else "Skipped"
+        if keys[0] == "test_1":
+            initial, reuse = evidence.get("test_1", {}), evidence.get("test_2", {})
+            if initial.get("checks_passed") is False:
+                results["test_1"] = "Failed"
+            elif initial.get("skipped"):
+                results["test_1"] = "Skipped"
+            elif initial.get("checks_passed"):
+                results["test_1"] = "Passed"
+            elif initial and (not reuse.get("taskset_ref") or reuse.get("builds_unchanged")):
+                results["test_1"] = failure
+            if reuse.get("builds_unchanged"):
+                results["test_2"] = "Passed"
+            elif reuse.get("taskset_ref"):
+                results["test_2"] = failure
+            elif initial:
+                results["test_2"] = "Not run"
+        elif evidence.get("e1", {}).get("checks_passed") or "c3" in evidence:
+            results["hold"], results["e1"] = failure, "Passed"
+        elif "e1" in evidence:
+            results["hold"], results["e1"] = "Not run", failure
+        elif "hold" in evidence:
+            results["hold"], results["e1"] = failure, "Not run"
+    return results
+
+
+def row_title(key: str, repeated: bool) -> str:
+    _, auth, _, exchange, copy = key.split("-")
+    title = f"Auth {auth.upper()} · Token exchange {'ON' if exchange == 'true' else 'OFF'}"
+    return f"{title} · Repetition {copy}" if repeated else title
+
+
+def diagnostic(junit: str, key: str) -> tuple[str, str]:
+    """Expose only known assertion shapes, never arbitrary CLI stderr or exception text from artifacts."""
+    case_name = "test_taskset_run_cancel_paths" if key in ("hold", "e1") else "test_taskset_run_on_kubernetes"
+    messages = [
+        node.get("message", "")
+        for case in ET.fromstring(junit).iter("testcase")
+        if case.get("name") == case_name
+        for node in case.findall("failure")
+    ]
+    message = (messages[-1] if key == "test_2" else messages[0]) if messages else ""
+    stage = re.search(r"\[([a-z][a-z-]{0,31})\]", message)
+    match = re.search(
+        r"\[cancel\] (?:task Job [\w.-]+ is (?:failed|cancelled|succeeded) \((?:None|job_cancelled)\), "
+        r"expected (?:failed|succeeded) \((?:None|job_cancelled)\)|"
+        r"surviving task [\w.-]+: reward [\d.]+ with \d+ errored trials|"
+        r"queued run is \w+, expected cancelled|a task Job was created for the queued run)|"
+        r"\[dispatch\] run run-[\w-]+ still running after \d+ s|"
+        r"\[image-build\] [\w.-]+: HTTP \d{3}|"
+        r"\[reuse\] test_2 has no build after test_1",
+        message,
     )
+    return (stage[1] if stage else "test", match[0][:240] if match else "")
 
 
-def run_ids(evidence: Sequence[Mapping[str, Any]]) -> list[str]:
-    return [e[step]["run_id"] for e in evidence for step in ("test_1", "test_2") if (e.get(step) or {}).get("run_id")]
+def render_row(run: Run, title: str, row: Row, blocked: bool) -> str:
+    url = run.url(run.run_id)
+    logs = row.logs(url)
+    lines = [f"### {title}", "", "| Scenario | Description | Result | Run ID |", "|---|---|---|---|"]
+    details = []
+    for key, status in scenario_results(row, blocked).items():
+        name, description = SCENARIOS[key]
+        run_id = row.evidence.get(key, {}).get("run_id")
+        if key == "hold" and not run_id:
+            run_id = row.evidence.get("c3", {}).get("run_id")
+        identifier = f"`{run_id}`" if re.fullmatch(r"run-[a-zA-Z0-9-]+", str(run_id)) else "—"
+        if status in ("Failed", "Skipped"):
+            result = f"❌ [{status}]({logs})"
+            stage, error = diagnostic(row.junit, key)
+            if status == "Skipped":
+                stage = "skipped"
+            actual = error.partition("] ")[2] or f"{status} during {stage}; see the linked logs."
+            details.extend(
+                [
+                    "",
+                    f"**❌ {name}**",
+                    f"- **Stage:** `{stage}`",
+                    f"- **Expected:** {description}",
+                    f"- **Actual:** {actual}",
+                    *([f"- **Error:** `AssertionError: {error}`"] if error else []),
+                    f"- **Diagnostics:** [Job logs]({logs}) · [Workflow artifacts]({url}#artifacts)",
+                ]
+            )
+        else:
+            result = "✅ Passed" if status == "Passed" else f"⚪ {status}"
+        lines.append(f"| {name} | {description} | {result} | {identifier} |")
+    if row.stage and not details:
+        step = row.failed_step.get("name") or row.job.get("conclusion") or "See job logs"
+        details.extend(["", f"❌ **{row.stage.capitalize()} failure:** {html.escape(step)} · [View logs]({logs})"])
+    return "\n".join(lines + details)
 
 
 def slow_steps(evidence: Sequence[Mapping[str, Any]]) -> list[str]:
@@ -182,123 +342,242 @@ def slow_steps(evidence: Sequence[Mapping[str, Any]]) -> list[str]:
     for e in evidence:
         for step in ("test_1", "test_2"):
             caps = (e.get(step) or {}).get("caps_s") or {}
-            for name, seconds in ((e.get(step) or {}).get("durations_s") or {}).items():
-                if caps.get(name) and seconds > SLOW_SHARE * caps[name]:
+            durations = (e.get(step) or {}).get("durations_s") or {}
+            if not isinstance(caps, dict) or not isinstance(durations, dict):
+                continue
+            for name, seconds in durations.items():
+                if (
+                    name in ("submit", "run")
+                    and isinstance(seconds, (int, float))
+                    and isinstance(caps.get(name), (int, float))
+                    and caps[name] > 0
+                    and seconds > SLOW_SHARE * caps[name]
+                ):
                     slow.append(f"{step}.{name}: {seconds} of {caps[name]} s")
     return slow
 
 
-def report(
-    github: GitHub,
-    run: Run,
-    evidence: Sequence[Mapping[str, Any]],
-    junit: str,
-    rows: Mapping[str, str | None] | None = None,
-) -> dict[str, Any]:
-    """File this run's outcome on the tracking issue; returns what it did.
+@dataclass(frozen=True)
+class Summary:
+    markdown: str
+    stage: str
+    failures: list[tuple[str, str]]
+    slow: list[str]
+    total: int
 
-    ``rows`` maps each matrix row to its own JUnit (None without one), for the failed-rows line.
-    """
+
+PENDING = "**Classification:** Pending — rerunning the same commit."
+
+
+def summarize(run: Run, rows: Mapping[str, Row], *, scheduled: bool) -> Summary:
     green = is_green(run.needs)
-    stage = None if green else failure_stage(run.needs, junit)
-    if green:
-        failed = []
-    else:  # every failed matrix job counts, with or without an artifact
-        failed_jobs = failed_job_rows(github, run)
-        failed = failed_rows({**{row: None for row in failed_jobs}, **(rows or {})}, failed_jobs)
-    ids = run_ids(evidence)
-    facts = "\n".join(
-        [f"Run: {run.url(run.run_id)}", f"Commit: {run.source_sha}"]
-        + ([f"Stage: `[{stage}]`"] if stage else [])
-        + ([f"Failed rows: {'; '.join(f'`{r}`' for r in failed)}"] if failed else [])
-        + ([f"Taskset runs: {', '.join(ids)}"] if ids else [])
+    stage = "" if green else failure_stage(run.needs, "")
+    blocked = stage in ("plan", "find-images", "build-images")
+    url = run.url(run.run_id)
+    heading = "Nightly taskset E2E" if scheduled or run.classify_for else "Taskset E2E"
+    sections = [
+        f"## {heading} — {'Passed' if green else 'Failed'}",
+        f"[Workflow run]({url}/attempts/{run.attempt}) · [Commit {run.source_sha[:7]}]({run.commit_url})",
+    ]
+    if run.classify_for:
+        sections.append(
+            f"**Classification:** {'Flaky' if green else 'Regression'} · [Original run]({run.url(run.classify_for)})"
+        )
+    elif scheduled and not green:
+        sections.append(PENDING)
+    slow = slow_steps([row.evidence for row in rows.values()]) if green else []
+    if slow:
+        sections.append(f"Steps over {SLOW_SHARE:.0%} of their caps:\n" + "\n".join(f"- {item}" for item in slow))
+    repeated = any(not key.endswith("-1") for key in rows)
+    failures = []
+    for key, row in sorted(rows.items()):
+        if not green and not blocked and row.stage:
+            if not failures:
+                stage = row.stage
+            detail = row.failed_step.get("name") or row.stage
+            failures.append((f"{row_title(key, repeated)} — {detail} [{row.stage}]", row.logs(url)))
+    total = len(rows) if failures else 0  # no count for prerequisites or an unidentified failure
+    if not green:
+        if not failures:
+            failures.append((stage, url))
+        sections.append("**Failure:** " + " · ".join(f"[{html.escape(name)}]({link})" for name, link in failures))
+    sections.extend(render_row(run, row_title(key, repeated), row, blocked) for key, row in sorted(rows.items()))
+    return Summary("\n\n".join(sections), stage, failures, slow, total)
+
+
+def pages(github: GitHub, path: str) -> Iterator[dict[str, Any]]:
+    separator = "&" if "?" in path else "?"
+    page = 1
+    while True:
+        items = github("GET", f"{path}{separator}per_page=100&page={page}")
+        yield from items
+        if len(items) < 100:
+            return
+        page += 1
+
+
+def marker(run: Run) -> str:
+    return f"<!-- taskset-e2e:{run.classify_for or run.run_id} -->"
+
+
+def find_report(github: GitHub, run: Run, issues: Sequence[Mapping[str, Any]]) -> tuple[int, str, str] | None:
+    """The first red owns the issue body. Later nights own individual comments, even after closure."""
+    base = f"repos/{run.repo}/issues"
+    for issue in issues:
+        number = issue["number"]
+        path = f"{base}/{number}"
+        if issue.get("user", {}).get("login") == "github-actions[bot]" and marker(run) in (issue.get("body") or ""):
+            return number, path, issue["body"]
+        if issue.get("comments"):
+            for comment in pages(github, f"{path}/comments"):
+                if comment["user"]["login"] == "github-actions[bot]" and marker(run) in (comment.get("body") or ""):
+                    return number, f"{base}/comments/{comment['id']}", comment["body"]
+    return None
+
+
+def classify(github: GitHub, run: Run, summary: Summary, target: tuple[int, str, str] | None) -> str:
+    if not target:
+        print("::warning::No matching nightly report; leaving issues unchanged")
+        return "unmatched"
+    number, path, body = target
+    original = github("GET", f"repos/{run.repo}/actions/runs/{run.classify_for}")
+    if (
+        original.get("event") != "schedule"
+        or original.get("head_sha") != run.source_sha
+        or original.get("path") != f".github/workflows/{WORKFLOW}"
+        or run.commit_url not in body
+    ):
+        print("::warning::Classification does not match the scheduled workflow and tested SHA")
+        return "unmatched"
+    if PENDING not in body:
+        return "duplicate"
+    verdict = "regression" if summary.stage else "flaky"
+    line = f"**Classification: {verdict.capitalize()}** — [same-commit rerun]({run.url(run.run_id)})"
+    if summary.failures:
+        name, logs = summary.failures[0]
+        line += f" failed at [{html.escape(name)}]({logs})."
+    else:
+        line += " passed."
+    github("PATCH", path, {"body": body.replace(PENDING, line, 1)})
+    github("POST", f"repos/{run.repo}/issues/{number}/labels", {"labels": [verdict]})
+    return "classified"
+
+
+def slack_message(run: Run, summary: Summary, issue_url: str) -> str:
+    title = ":rotating_light: *Nightly taskset E2E failed"
+    if summary.total:
+        title += f" — {len(summary.failures)} of {summary.total} jobs"
+    return "\n".join(
+        [
+            title + "*",
+            f"{html.escape(run.repo)} · <{run.commit_url}|{run.source_sha[:7]}>",
+            *(f"• <{link}|{html.escape(name)}>" for name, link in summary.failures),
+            f"<{run.url(run.run_id)}|View run> · <{issue_url}|Test matrix and rerun verdict>",
+        ]
     )
-    issues = github("GET", f"repos/{run.repo}/issues?labels={LABEL}&state=open&per_page=10") or []
-    issue = issues[0]["number"] if issues else None  # the newest: the API lists newest first
+
+
+def post_slack(webhook: str, text: str) -> None:
+    if not webhook:
+        raise RuntimeError("SLACK_ALERTS_WEBHOOK is required for scheduled failures")
+    try:
+        request = urllib.request.Request(
+            webhook, data=json.dumps({"text": text}).encode(), headers={"Content-Type": "application/json"}
+        )
+        with urllib.request.urlopen(request, timeout=30) as response:
+            if not 200 <= response.status < 300:
+                raise RuntimeError(f"Slack webhook returned HTTP {response.status}")
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"Slack webhook returned HTTP {exc.code}") from None
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"Slack delivery failed ({type(exc).__name__})") from None
+
+
+def publish(github: GitHub, run: Run, summary: Summary, notify: Callable[[str], None]) -> str:
+    base = f"repos/{run.repo}/issues"
+    # A rerun of a closed incident must not publish another failure on the newest open issue.
+    state = "all" if run.classify_for or run.attempt > 1 else "open"
+    issues = list(pages(github, f"{base}?labels={LABEL}&state={state}"))
+    if run.classify_for or summary.stage or run.attempt > 1:
+        target = find_report(github, run, issues)
+        if run.classify_for:
+            return classify(github, run, summary, target)
+        if target:
+            return "duplicate"
+    issues = [item for item in issues if item["state"] == "open"]
+    issue = issues[0]["number"] if issues else None
     if len(issues) > 1:
         others = ", ".join(f"#{other['number']}" for other in issues[1:])
         print(f"::warning::{len(issues)} open issues are labelled {LABEL}; reporting on #{issue}, not {others}")
 
-    def comment(title: str, body: str) -> int:
-        """Comment on the open issue, or open one; returns its number."""
+    def comment(title: str, body: str) -> tuple[int, str]:
         if issue is not None:
-            github("POST", f"repos/{run.repo}/issues/{issue}/comments", {"body": body})
-            return issue
-        return github("POST", f"repos/{run.repo}/issues", {"title": title, "body": body, "labels": [LABEL]})["number"]
+            result = github("POST", f"{base}/{issue}/comments", {"body": body})
+            return issue, result["html_url"]
+        result = github("POST", base, {"title": title, "body": body, "labels": [LABEL]})
+        return result["number"], result["html_url"]
 
-    def label(number: int, labels: list[str]) -> None:
-        github("POST", f"repos/{run.repo}/issues/{number}/labels", {"labels": labels})
-
-    if run.classify_for:
-        # The second run only labels the first red; it never closes the issue.
-        verdict = "flaky" if green else "regression"
-        again = "passed" if green else "failed"
-        target = comment(
-            FAILING,
-            f"Classification of {run.url(run.classify_for)}: **{verdict}** (the same commit {again} again).\n\n{facts}",
-        )
-        label(target, [verdict])
-        return {"action": "classified", "verdict": verdict}
-
-    if green:
-        if slow := slow_steps(evidence):
-            # Still needs attention before it becomes a timeout: keep (or open) the issue rather than closing it.
-            listed = "\n".join(f"- {s}" for s in slow)
-            share = f"{SLOW_SHARE:.0%}"
-            comment(SLOWING, f"Green, but steps used more than {share} of their caps:\n\n{listed}\n\n{facts}")
-            return {"action": "slow", "slow": slow}
+    if not summary.stage:
+        if summary.slow:
+            comment(SLOWING, summary.markdown)
+            return "slow"
         if issue is None:
-            return {"action": "none"}
-        github("POST", f"repos/{run.repo}/issues/{issue}/comments", {"body": f"Green again.\n\n{facts}"})
-        github("PATCH", f"repos/{run.repo}/issues/{issue}", {"state": "closed"})
-        return {"action": "closed"}
+            return "none"
+        comment(FAILING, f"Green again.\n\n{summary.markdown}")
+        github("PATCH", f"{base}/{issue}", {"state": "closed"})
+        return "closed"
 
-    target = comment(FAILING, f"Red.\n\n{facts}")
-    label(target, [f"stage:{stage}"])
-    # One more run of the same commit decides flaky or regression; the red above stands either way.
-    github(
-        "POST",
-        f"repos/{run.repo}/actions/workflows/{WORKFLOW}/dispatches",
-        {"ref": run.dispatch_ref, "inputs": {"classify_for": run.run_id, "source_sha": run.source_sha}},
-    )
-    return {"action": "reported", "stage": stage}
-
-
-def read_artifacts(root: Path) -> tuple[list[dict[str, Any]], str, dict[str, str | None]]:
-    """The evidence JSONs, the JUnit XML concatenated, and each row's own JUnit under ``root``.
-
-    Each artifact is a directory of ``root``, named for its matrix row; a row without JUnit maps to None. All empty
-    when ``root`` doesn't exist.
-    """
-    files = sorted(path for path in root.rglob("*") if path.is_file()) if root.is_dir() else []
-    evidence = [json.loads(path.read_text(encoding="utf-8")) for path in files if EVIDENCE_NAME.search(path.name)]
-    junit = "\n".join(path.read_text(encoding="utf-8") for path in files if path.suffix == ".xml")
-    rows: dict[str, str | None] = {}
-    for artifact in sorted(path for path in root.iterdir() if path.is_dir()) if root.is_dir() else []:
-        if match := ROW_ARTIFACT.match(artifact.name):
-            xml = [
-                path.read_text(encoding="utf-8") for path in files if path.suffix == ".xml" and artifact in path.parents
-            ]
-            rows[match.group("row")] = "\n".join(xml) if xml else None
-    return evidence, junit, rows
+    number, link = comment(FAILING, f"{marker(run)}\n{summary.markdown}")
+    try:
+        notify(slack_message(run, summary, link))
+    finally:
+        # Delivery errors must not prevent classification, or expose the webhook in a retry.
+        github("POST", f"{base}/{number}/labels", {"labels": [f"stage:{summary.stage}"]})
+        github(
+            "POST",
+            f"repos/{run.repo}/actions/workflows/{WORKFLOW}/dispatches",
+            {"ref": run.dispatch_ref, "inputs": {"classify_for": run.run_id, "source_sha": run.source_sha}},
+        )
+    return "reported"
 
 
-def main(env: Mapping[str, str] = os.environ, github: GitHub | None = None) -> int:
-    github = github or (dry_run_api if env.get("ACT") else gh_api)
+def main(
+    env: Mapping[str, str] = os.environ, github: GitHub = gh_api, slack: Callable[[str, str], None] = post_slack
+) -> int:
+    if env.get("ACT"):
+        github = dry_run_api
+    scheduled = env.get("GITHUB_EVENT_NAME") == "schedule"
+    classify_for = env.get("CLASSIFY_FOR", "")
+    if classify_for and not re.fullmatch(r"[0-9]+", classify_for):
+        raise ValueError("classify_for must be a numeric workflow run ID")
     run = Run(
         repo=env["GITHUB_REPOSITORY"],
         server_url=env.get("GITHUB_SERVER_URL", "https://github.com"),
         run_id=env["GITHUB_RUN_ID"],
         source_sha=env["SOURCE_SHA"],
         needs=json.loads(env["NEEDS_JSON"]),
-        classify_for=env.get("CLASSIFY_FOR", ""),
+        classify_for=classify_for,
         dispatch_ref=env.get("DISPATCH_REF") or "main",
+        attempt=int(env.get("GITHUB_RUN_ATTEMPT", "1")),
     )
-    evidence, junit, rows = read_artifacts(Path(env["ARTIFACTS"])) if env.get("ARTIFACTS") else ([], "", {})
-    outcome = report(github, run, evidence, junit, rows)
-    print(json.dumps(outcome))
-    if outcome["action"] == "reported":
-        print(f"::error::nightly taskset runs e2e failed at [{outcome['stage']}]")
+    rows = read_artifacts(Path(env["ARTIFACTS"])) if env.get("ARTIFACTS") else {}
+    summary = summarize(run, matrix(github, run, rows), scheduled=scheduled)
+    if path := env.get("GITHUB_STEP_SUMMARY"):
+        with Path(path).open("a", encoding="utf-8") as output:
+            print(summary.markdown, file=output)
+    if not scheduled and not classify_for:
+        return 0
+
+    def notify(text: str) -> None:
+        if env.get("ACT"):
+            print(f"[dry run] Slack: {text}")
+        else:
+            slack(env.get("SLACK_ALERTS_WEBHOOK", ""), text)
+
+    action = publish(github, run, summary, notify)
+    print(json.dumps({"action": action, "stage": summary.stage}))
+    if scheduled and summary.stage:
+        print(f"::error::nightly taskset runs e2e failed at [{summary.stage}]")
         return 1
     return 0
 

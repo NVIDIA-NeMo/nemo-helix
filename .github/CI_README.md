@@ -181,6 +181,13 @@ link; success/skipped results do not alert. Missing webhooks or failed delivery
 fail the notification job rather than silently dropping alerts. PR and manual
 E2E runs do not send Slack alerts.
 
+`Nightly taskset runs e2e` groups submissions by auth and token exchange in
+the Actions summary. On a scheduled failure, it posts once to the same alerts
+webhook and links to the matrix on the tracking issue. The same-commit rerun
+edits that report with `flaky` or `regression`; retrying the original workflow
+does not send another alert. Slow green runs warn on the issue only. A normal
+green nightly closes it. Ordinary manual runs only write the Actions summary.
+
 ## GitHub Apps
 
 - DCO app
