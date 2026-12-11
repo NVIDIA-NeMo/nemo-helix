@@ -10,6 +10,7 @@ from nhx.common.config import AuthConfig, Configuration
 from nhx.common.config.base import (
     OIDCConfidentialClientConfig,
     OIDCConfig,
+    OIDCIdTokenClientConfig,
     OIDCPublicClientConfig,
     OIDCServerSessionsConfig,
     OIDCWorkloadConfig,
@@ -300,3 +301,69 @@ def test_oidc_external_exchange_is_public_client_opt_in(settings: dict[str, bool
         }
     )
     assert config.token_exchange_client_id == ("public" if settings.get("token_exchange") else None)
+
+
+def _id_token_oidc(**overrides: object) -> dict[str, object]:
+    return {
+        "enabled": True,
+        "issuer": "https://idp.example.com",
+        "audience": "s:helix",
+        "public_client": {"client_id": "helix-cli", "bearer_token_source": "id_token"},
+        **overrides,
+    }
+
+
+def test_oidc_id_token_clients_load_with_their_own_audiences() -> None:
+    config = OIDCConfig.model_validate(
+        _id_token_oidc(
+            id_token_clients=[
+                {"client_id": "evalhub-cli", "audiences": ["s:evalhub"]},
+                {"client_id": "other-cli"},
+            ]
+        )
+    )
+
+    assert config.id_token_clients == [
+        OIDCIdTokenClientConfig(client_id="evalhub-cli", audiences=["s:evalhub"]),
+        OIDCIdTokenClientConfig(client_id="other-cli", audiences=[]),
+    ]
+    assert config.additional_audiences == []
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        (
+            {"public_client": {"client_id": "helix-cli"}},
+            "id_token_clients requires auth.oidc.public_client.bearer_token_source=id_token",
+        ),
+        ({"public_client": None}, "id_token_clients requires auth.oidc.public_client.bearer_token_source=id_token"),
+        (
+            {
+                "public_client": None,
+                "confidential_client": {
+                    "client_id": "helix-web",
+                    "client_secret_env_var": "SECRET",
+                    "login_redirect_uri": "https://helix.example.com/apis/auth/v2/login/callback",
+                    "bearer_token_source": "id_token",
+                },
+                "server_sessions": {"encryption_key_env_var": "SESSION_KEY"},
+            },
+            "id_token_clients requires auth.oidc.public_client.bearer_token_source=id_token",
+        ),
+        (
+            {"id_token_clients": [{"client_id": "evalhub-cli"}, {"client_id": "evalhub-cli"}]},
+            "client_id values must be distinct",
+        ),
+        ({"id_token_clients": [{"client_id": "helix-cli"}]}, "client_id values must be distinct"),
+        ({"id_token_clients": [{"client_id": ""}]}, "non-empty"),
+        ({"id_token_clients": [{"client_id": "evalhub-cli", "audiences": [""]}]}, "non-empty"),
+        ({"id_token_clients": [{"client_id": "evalhub-cli", "audiences": ["  "]}]}, "non-empty"),
+        ({"id_token_clients": [{"client_id": "evalhub-cli", "audiences": [None]}]}, "audiences"),
+    ],
+)
+def test_oidc_id_token_clients_validation(overrides: dict[str, object], message: str) -> None:
+    payload = _id_token_oidc(id_token_clients=[{"client_id": "evalhub-cli"}])
+    payload.update(overrides)
+    with pytest.raises(ValidationError, match=message):
+        OIDCConfig.model_validate(payload)

@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import jwt
 import pytest
+import respx
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
 from nhx.common import http_clients
@@ -25,7 +26,7 @@ from nhx.common.auth.token_claims import (
     scopes_from_claim,
 )
 from nhx.common.config import AuthConfig
-from nhx.common.config.base import OIDCConfig, OIDCPublicClientConfig
+from nhx.common.config.base import OIDCConfig, OIDCIdTokenClientConfig, OIDCPublicClientConfig
 
 
 @pytest.fixture
@@ -1259,3 +1260,42 @@ class TestOpaqueTokenWithoutIntrospection:
 
         assert result is None
         mock_shared_client.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_id_token_clients_do_not_widen_access_token_audiences() -> None:
+    """Listing an ID-token client does not make its client id or audiences acceptable access-token audiences."""
+    config = AuthConfig(
+        enabled=True,
+        oidc=OIDCConfig(
+            enabled=True,
+            issuer="https://sso.example.com",
+            audience="s:helix",
+            jwks_uri="https://sso.example.com/jwks",
+            public_client=OIDCPublicClientConfig(client_id="helix-cli", bearer_token_source="id_token"),
+            id_token_clients=[OIDCIdTokenClientConfig(client_id="evalhub-cli", audiences=["s:evalhub"])],
+        ),
+    )
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk = dict(RSAAlgorithm.to_jwk(private_key.public_key(), as_dict=True), kid="oidc-key")
+    now = int(time.time())
+
+    def access_token(aud: str) -> str:
+        claims = {
+            "iss": "https://sso.example.com",
+            "sub": "alice",
+            "iat": now,
+            "exp": now + 60,
+            "aud": aud,
+            "azp": "evalhub-cli",
+            "scope": "openid platform:read",
+        }
+        return jwt.encode(claims, private_key, algorithm="RS256", headers={"kid": "oidc-key", "typ": "at+jwt"})
+
+    with respx.mock:
+        respx.get("https://sso.example.com/jwks").respond(200, json={"keys": [jwk]})
+        validator = JWTValidator(config)
+        assert await validator.validate_token(access_token("s:helix")) is not None
+        for audience in ("evalhub-cli", "s:evalhub"):
+            assert await validator.validate_token(access_token(audience)) is None, audience
+            assert await validator.validate_direct_id_token(access_token(audience), client_id="helix-cli") is None

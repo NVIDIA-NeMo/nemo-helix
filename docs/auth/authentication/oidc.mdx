@@ -135,21 +135,41 @@ directly. In `access_token` mode, Helix validates the token against the configur
 provider and API audience. Client ID claims do not determine acceptance, including
 when both public and confidential profiles are configured.
 
-In direct `id_token` mode, the signed ID token must name the configured public
-client, or a client listed in `additional_audiences`, in its audience. Helix uses
-role bindings to grant permissions.
+In direct `id_token` mode, the signed ID token must be issued to the configured
+public client or to a client listed in `id_token_clients`. Helix uses role
+bindings to grant permissions.
 
-Listing another client of the same provider in `additional_audiences` lets
-users who signed in to that client call Helix with its ID tokens, for example a
-service that signs users in itself and calls Helix for them. List every `aud`
-value the client's ID tokens carry. Helix accepts such a token only if:
+Listing another client of the same provider in `id_token_clients` lets users
+who signed in to that client call Helix with its ID tokens, for example a
+service that signs users in itself and calls Helix for them. Give each client
+the extra `aud` values its own ID tokens carry:
+
+```yaml
+auth:
+  oidc:
+    public_client:
+      client_id: helix-cli
+      bearer_token_source: id_token
+    id_token_clients:
+      - client_id: evalhub-cli
+        audiences: ["s:evalhub"]
+```
+
+Helix accepts such a token only if:
 
 - its `iss` matches `issuer` or an entry in `additional_issuers`, and its
-  signature verifies against the configured provider's signing keys.
-- every `aud` value is the public client, `audience` or one of
-  `additional_audiences`;
-- any `azp`, `client_id` or `appid` claim names the client that `aud` names;
+  signature verifies against the configured provider's signing keys;
+- its `azp`, `client_id` or `appid` claim names the public client or a listed
+  client, or, when it has none of those claims, its `aud` names exactly one of
+  them;
+- every `aud` value is that client, `audience`, or one of that client's own
+  `audiences`. Another listed client's audiences and `additional_audiences` do
+  not count;
 - it carries no `scope` or `scp` claim.
+
+`id_token_clients` requires `public_client.bearer_token_source: id_token`. Client
+IDs must differ from each other and from the public client. Listing a client
+does not change which `aud` values Helix accepts on access tokens.
 
 Helix keys provider accounts by issuer and subject. Sign-ins with the same
 issuer and subject resolve to the same account. With `server_side_sessions: true`,
@@ -284,6 +304,7 @@ nemo workspaces list
 | `additional_issuers` | list | Extra issuer URLs to accept (e.g., Azure AD v1 format). |
 | `audience` | string | Expected `aud` claim. Required when `enabled` is true. If several applications share this audience at your IdP, restrict which clients can get tokens for it. |
 | `additional_audiences` | list of strings | Other accepted `aud` values, for IdPs that set `aud` to each client's ID. Default: empty. |
+| `id_token_clients` | list of objects | Other clients whose ID tokens Helix accepts in direct `id_token` mode. Each has a `client_id` and the extra `audiences` its ID tokens carry. Default: empty. |
 | `email_claim` | string | JWT claim for email (default: `email`). |
 | `require_verified_email` | bool | Trust the email only when the token has `email_verified: true` (default: `true`). |
 | `subject_claim` | string | JWT claim for subject (default: `sub`). |
