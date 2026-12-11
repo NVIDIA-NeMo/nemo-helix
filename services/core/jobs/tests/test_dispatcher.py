@@ -4263,6 +4263,8 @@ async def test_accepted_delete_blocks_rerun_until_cleanup(
     [
         ("NHX_PRINCIPAL", None),
         ("NEMO_JOB_SECRETS", None),
+        ("NEMO_JOB_UID", None),
+        ("NEMO_JOB_ATTEMPT_ID", None),
         ("X=default/a,NHX_PRINCIPAL", SimpleNamespace(name="b")),
     ],
 )
