@@ -881,13 +881,22 @@ jobs:
             wheel_index="${RELEASE_STABLE_WHEEL_INDEX}"
           fi
 
+          download_dir="$(mktemp -d)"
+
+          # Checks that pip can fetch the wheel, regardless of the runner's Python.
+          wheel_is_available() {
+            python3 -m pip download \
+              --quiet --no-deps --no-cache-dir --disable-pip-version-check \
+              --only-binary :all: --ignore-requires-python \
+              --index-url "${wheel_index}" --dest "${download_dir}" \
+              "${package}==${WHEEL_VERSION}"
+          }
+
           while IFS= read -r wheel_id; do
             package="$(jq -r --arg id "${wheel_id}" '.[] | select(.id == $id) | .package' <<< "${WHEEL_CATALOG}")"
-            filename_prefix="${package//-/_}-${WHEEL_VERSION}"
-            wheel_url="${wheel_index}/${package}/"
 
-            until curl --silent --location "${wheel_url}" | grep -Fq "${filename_prefix}"; do
-              echo "Waiting for ${package}==${WHEEL_VERSION} at ${wheel_url}"
+            until pip_output="$(wheel_is_available 2>&1)"; do
+              echo "Waiting for ${package}==${WHEEL_VERSION} at ${wheel_index}: $(tail -n 1 <<< "${pip_output}")"
               sleep "${POLL_INTERVAL_SECONDS}"
             done
             echo "Found ${package}==${WHEEL_VERSION}"
