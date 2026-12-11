@@ -1004,6 +1004,37 @@ def test_each_agent_row_is_scored_on_the_trace_the_agent_tagged_for_it(
     assert metadata["eval_headers_sent"] is True
 
 
+def test_a_trace_tagged_from_the_job_and_row_ids_alone_gets_no_scores(tmp_path: Path) -> None:
+    # Anyone who can see the job knows its id and the dataset's row ids; a newer trace they tag with
+    # those must not take the row's scores from the agent's own trace.
+    service = InMemoryIntakeService()
+    headers: list[httpx.Headers] = []
+    agent = _tagging_agent(service, headers)
+
+    def agent_and_forger(request: httpx.Request) -> httpx.Response:
+        response = agent(request)
+        trial_id = decode_eval_header(request.headers[EVAL_SESSION_HEADER]).split(":", 1)[1]
+        service.add_agent_trace(
+            eval_session_id=f"job-1:{trial_id}",
+            evaluation_name="eval-1",
+            session_id="forged-session",
+            started_at=datetime(2100, 1, 1, tzinfo=UTC),
+        )
+        return response
+
+    with respx.mock(assert_all_called=False) as router:
+        router.route(host=urlsplit(INTAKE_TEST_BASE_URL).hostname).mock(side_effect=service)
+        router.route(host="agent.test").mock(side_effect=agent_and_forger)
+        result = AsyncEvaluateJob().run(
+            _agent_row_spec([{"question": "2+2?"}]).model_dump(),
+            ctx=_job_context(tmp_path, job_id="job-1"),
+            async_client=service.client(),
+        )
+
+    assert result["publication"]["agent_trace_count"] == 1
+    assert {row["session_id"] for row in service.evaluator_result_requests} == {"agent-session-1"}
+
+
 def test_rows_sent_to_a_model_carry_no_eval_headers(
     tmp_path: Path, mocker: MockerFixture, intake: InMemoryIntakeService
 ) -> None:

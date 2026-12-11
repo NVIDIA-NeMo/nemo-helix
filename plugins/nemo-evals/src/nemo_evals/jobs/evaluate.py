@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import secrets
 from collections.abc import Iterator
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -112,6 +113,7 @@ class EvaluationRunResult:
     artifact_url: str
     output: dict[str, object]
     outcome: RunOutcome
+    run_id: str | None = None
     eval_headers_sent: bool = False
 
 
@@ -424,12 +426,15 @@ class _EvaluateJobBase(NemoJob):
         # when it was published, or re-ingest duplicates spans instead of replacing them.
         started_at = datetime.now(UTC)
         publication = spec.publication.intake if spec.publication is not None else None
+        tags_agent_traces = (
+            isinstance(spec.target, AgentBase) and calls_platform_agent_route(spec.target) and publication is not None
+        )
+        # The eval session ids the agent tags its traces with derive from the run id. A secret in it means
+        # only this job can name them; the job id alone is visible to anyone who can see the job.
+        run_id = f"{ctx.job_id}.{secrets.token_hex(16)}" if tags_agent_traces and ctx.job_id else ctx.job_id
         row_headers = (
-            EvalRowHeaders(run_id=ctx.job_id, spec=publication, workspace=ctx.workspace)
-            if isinstance(spec.target, AgentBase)
-            and calls_platform_agent_route(spec.target)
-            and ctx.job_id
-            and publication is not None
+            EvalRowHeaders(run_id=run_id, spec=publication, workspace=ctx.workspace)
+            if tags_agent_traces and run_id and publication is not None
             else None
         )
         evaluator = job_evaluator(evaluate_secret_refs(spec), row_headers=row_headers)
@@ -480,7 +485,7 @@ class _EvaluateJobBase(NemoJob):
         result_files = self._write_result_files(
             result,
             ctx.storage.persistent,
-            run_id=ctx.job_id,
+            run_id=run_id,
             started_at=started_at,
             eval_headers_sent=eval_headers_sent,
         )
@@ -507,6 +512,7 @@ class _EvaluateJobBase(NemoJob):
             artifact_url=artifact.artifact_url,
             output=output,
             outcome=outcome,
+            run_id=run_id,
             eval_headers_sent=eval_headers_sent,
         )
 
@@ -548,6 +554,7 @@ class _EvaluateJobBase(NemoJob):
         started_at: datetime,
         intake: AsyncIntakeClient | None,
         output: dict[str, object],
+        run_id: str | None,
         eval_headers_sent: bool = False,
     ) -> None:
         """Publish the result if the spec requested it, mutating ``output`` with the outcome."""
@@ -561,7 +568,7 @@ class _EvaluateJobBase(NemoJob):
                 result,
                 spec=publication,
                 target=spec.target,
-                run_id=ctx.job_id,
+                run_id=run_id,
                 started_at=started_at,
                 workspace=ctx.workspace,
                 intake=intake,
@@ -594,6 +601,7 @@ class _EvaluateJobBase(NemoJob):
                 started_at=run.started_at,
                 intake=AsyncIntakeClient.from_client(async_client),
                 output=run.output,
+                run_id=run.run_id,
                 eval_headers_sent=run.eval_headers_sent,
             )
         return run.output
@@ -640,6 +648,7 @@ class AsyncEvaluateJob(_EvaluateJobBase):
             started_at=run.started_at,
             intake=AsyncIntakeClient.from_client(async_client),
             output=run.output,
+            run_id=run.run_id,
             eval_headers_sent=run.eval_headers_sent,
         )
         return run.output
