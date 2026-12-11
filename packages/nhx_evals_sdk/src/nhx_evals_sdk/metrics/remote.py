@@ -32,7 +32,7 @@ __all__ = ["RemoteMetric", "NemoAgentToolkitRemoteMetric", "SecretRef"]
 _logger = logging.getLogger(__name__)
 
 
-async def _post_to_remote_endpoint(
+async def post_json(
     url: str,
     payload: dict[str, Any],
     api_key: str | None = None,
@@ -44,7 +44,7 @@ async def _post_to_remote_endpoint(
 ) -> dict[str, Any]:
     """Make a POST request to the remote endpoint.
 
-    ``extra_headers`` are non-auth headers to add; they cannot replace the content type or ``api_key``.
+    ``extra_headers`` are added to the request; they cannot replace the content type or ``api_key``.
     ``model_id`` separates the retry and rate-limit state of models that share one URL.
     """
     # Header names are case-insensitive, so a plain dict would send `content-type` twice.
@@ -100,7 +100,7 @@ class _RemoteMetricBase(_RemoteBase, ABC):
 
     async def _post_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Send one rendered payload to the remote endpoint and log the result."""
-        result_data = await _post_to_remote_endpoint(
+        result_data = await post_json(
             url=self.url,
             payload=payload,
             api_key=self._get_api_key(),
