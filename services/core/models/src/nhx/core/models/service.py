@@ -4,12 +4,16 @@
 """Models service implementation."""
 
 import logging
+from contextlib import AsyncExitStack
 from typing import ClassVar, List
 
-from fastapi import Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
+from nhx.common.client_factory import get_async_nemo_client
 from nhx.common.service import RouterConfig, Service
-from nhx.core.models.config import ModelsConfig
+from nhx.core.models.api.dependencies import get_metadata_resolver
+from nhx.core.models.config import ModelsConfig, config
+from nhx.core.models.metadata.controller import ModelMetadataController, build_http_client, load_plugin_sources
 from starlette import status
 from starlette.responses import JSONResponse
 
@@ -24,6 +28,27 @@ class ModelsService(Service[ModelsConfig]):
     def __init__(self):
         """Initialize the models service."""
         super().__init__(name="models", module_name="nhx.core.models")
+        self._metadata_resources = AsyncExitStack()
+        self._metadata_resolver: ModelMetadataController | None = None
+
+    async def on_startup(self) -> None:
+        async with AsyncExitStack() as resources:
+            client = await resources.enter_async_context(get_async_nemo_client(as_service=self.name, internal=True))
+            http = await resources.enter_async_context(build_http_client(config.metadata))
+            self._metadata_resolver = ModelMetadataController(config.metadata, client, http, load_plugin_sources())
+            self._metadata_resources = resources.pop_all()
+
+    async def on_shutdown(self) -> None:
+        self._metadata_resolver = None
+        try:
+            await self._metadata_resources.aclose()
+        finally:
+            await super().on_shutdown()
+
+    async def _get_metadata_resolver(self) -> ModelMetadataController:
+        if self._metadata_resolver is None:
+            raise HTTPException(status_code=503, detail="Model metadata resolver is unavailable")
+        return self._metadata_resolver
 
     @property
     def title(self) -> str:
@@ -69,6 +94,10 @@ class ModelsService(Service[ModelsConfig]):
                 description="CRUD operations for reusable chat prompt entities.",
             ),
         ]
+
+    def _setup_dependencies(self, app: FastAPI) -> None:
+        super()._setup_dependencies(app)
+        app.dependency_overrides[get_metadata_resolver] = self._get_metadata_resolver
 
     def configure_app(self) -> None:
         """Configure exception handlers for the app."""

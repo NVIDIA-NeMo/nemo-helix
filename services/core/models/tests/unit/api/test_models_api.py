@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from nemo_helix_plugin.client.errors import NemoTransportError
 from nemo_helix_plugin.client.types import RESPONSE_VALIDATION_CONTEXT
 from nemo_helix_plugin.entities.types import WORKSPACE_NOT_FOUND_CODE
+from nemo_helix_plugin.models.types import ModelMetadata
 from nhx.common.api.common import Page, PaginationData
 from nhx.common.auth import AuthClient, AuthContext, Principal, get_auth_client
 from nhx.common.entities.client import EntityConflictError, EntityNotFoundError, EntityValidationError
@@ -20,6 +21,8 @@ from nhx.common.errors.sdk_exception_handlers import register_sdk_exception_hand
 from nhx.core.models.api.service.adapter_entity_service import AdapterEntityService
 from nhx.core.models.api.service.model_entity_service import ModelEntityService
 from nhx.core.models.api.v2.models import router, start_update_model_spec_job
+from nhx.core.models.entities import Model
+from nhx.core.models.metadata.controller import LookupResult
 from nhx.core.models.schemas import ModelEntity
 
 
@@ -590,6 +593,59 @@ async def test_model_spec_job_no_on_behalf_of_when_auth_disabled(sample_model_en
         await start_update_model_spec_job(sample_model_entity)
 
     assert factory.call_args.kwargs["on_behalf_of"] is None
+
+
+@pytest.mark.asyncio
+async def test_models_app_owns_one_metadata_resolver_and_closes_its_clients():
+    from nemo_helix_plugin.client.client import AsyncNemoClient
+    from nhx.core.models.api.dependencies import get_metadata_resolver
+    from nhx.core.models.service import ModelsService
+
+    internal_http = httpx.AsyncClient()
+    upstream_http = httpx.AsyncClient()
+    sdk_client = AsyncNemoClient(base_url="http://models.test", http_client=internal_http, owns_http_client=True)
+    service = ModelsService()
+    app = FastAPI()
+    app.dependency_overrides.update(service.app.dependency_overrides)
+    app.include_router(service.app.router)
+    with (
+        patch.object(service, "startup", new_callable=AsyncMock),
+        patch("nhx.core.models.service.get_async_nemo_client", return_value=sdk_client) as client_factory,
+        patch("nhx.core.models.service.build_http_client", return_value=upstream_http),
+        patch("nhx.core.models.service.load_plugin_sources", return_value=[]),
+    ):
+        async with app.router.lifespan_context(app):
+            resolve = app.dependency_overrides[get_metadata_resolver]
+            assert await resolve() is await resolve()
+            client_factory.assert_called_once_with(as_service="models", internal=True)
+
+    assert internal_http.is_closed
+    assert upstream_http.is_closed
+
+
+def test_metadata_lookup_returns_metadata_for_stored_model(
+    test_app, client, mock_model_entity_service, sample_model_entity
+):
+    from nhx.core.models.api.dependencies import get_metadata_resolver
+
+    stored_model = Mock(spec=Model, workspace="nvidia")
+    mock_model_entity_service.get_model_by_id = AsyncMock(
+        side_effect=[EntityNotFoundError("Model not found", code="model_metadata_target_not_found"), stored_model]
+    )
+    resolver = Mock()
+    resolver.lookup_registered_model = AsyncMock(return_value=LookupResult(ModelMetadata()))
+    test_app.dependency_overrides[get_metadata_resolver] = lambda: resolver
+    with patch("nhx.core.models.api.v2.models._model_to_model_entity", return_value=sample_model_entity):
+        bad_workspace = client.post("/apis/models/v2/workspaces/other/models/model-1/metadata/lookup")
+        response = client.post("/apis/models/v2/workspaces/nvidia/models/model-1/metadata/lookup")
+
+    assert bad_workspace.status_code == 404
+    assert bad_workspace.json()["code"] == "model_metadata_target_not_found"
+    assert response.status_code == 200
+    assert set(response.json()) == {"metadata", "provider_failed"}
+    assert response.json()["provider_failed"] is False
+    mock_model_entity_service.get_model_by_id.assert_awaited_with("nvidia", "model-1")
+    resolver.lookup_registered_model.assert_awaited_once_with(sample_model_entity)
 
 
 def test_update_model_entity_validation_error_returns_422(client, mock_model_entity_service, sample_model_entity):

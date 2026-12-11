@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
 import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -10,7 +11,7 @@ from typing import Protocol
 
 import httpx
 from nemo_helix_plugin.client.client import AsyncNemoClient
-from nemo_helix_plugin.client.errors import ConflictError, NemoClientError, NotFoundError
+from nemo_helix_plugin.client.errors import ConflictError, NemoClientError, NotFoundError, UnprocessableEntityError
 from nemo_helix_plugin.client.types import PreparedRequest
 from nemo_helix_plugin.discovery import discover_entry_points
 from nemo_helix_plugin.models.client import AsyncModelsClient
@@ -22,7 +23,7 @@ from nemo_helix_plugin.models.metadata import (
     SourceDeclinedError,
     SourceUnavailableError,
 )
-from nemo_helix_plugin.models.refs import ModelEntityRefLike, served_model_name_for_entity
+from nemo_helix_plugin.models.refs import ModelEntityRefLike, parse_workspace_name_ref, served_model_name_for_entity
 from nemo_helix_plugin.models.types import (
     ModelEntity,
     ModelMetadata,
@@ -35,6 +36,7 @@ from nhx.core.models.constants import MODEL_METADATA_TARGET_NOT_FOUND
 from nhx.core.models.entities import Model
 from nhx.core.models.metadata.provider_source import ProviderModelsSource
 from nhx.core.models.metadata.reasoning_table import REASONING_TABLE_SOURCE, with_family_reasoning
+from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +89,11 @@ class LookupResult:
     failure: str | None = None
 
 
+class MetadataLookupResponse(BaseModel):
+    metadata: ModelMetadata | None
+    provider_failed: bool
+
+
 def _metadata_target_missing(exc: NotFoundError) -> bool:
     return isinstance(exc.body, dict) and exc.body.get("code") == MODEL_METADATA_TARGET_NOT_FOUND
 
@@ -108,6 +115,8 @@ class ModelMetadataController:
         self._plugin_sources = plugin_sources
         self._provider_source = ProviderModelsSource(client, request_timeout_seconds=config.request_timeout_seconds)
         self._providers: dict[str, ModelProvider] = {}
+        self._registered_lookup_lock = asyncio.Lock()
+        self._registered_cache_expires_at = 0.0
         self._retry_after: dict[str, float] = {}
         self._consecutive_failures: dict[str, int] = {}
 
@@ -280,6 +289,28 @@ class ModelMetadataController:
             if table_only is not None and (table_only.reasoning is not None or dropped_table_reasoning):
                 return LookupResult(metadata=table_only.model_copy(update={"refreshed_at": refreshed_at}))
         return LookupResult(metadata=None, failure=failure)
+
+    async def lookup_registered_model(self, model: ModelEntity) -> LookupResult:
+        """Resolve credentials only for providers linked to the stored model."""
+        async with self._registered_lookup_lock:
+            now = monotonic()
+            if now >= self._registered_cache_expires_at:
+                for source in [*self._plugin_sources, self._provider_source]:
+                    source.begin_cycle()
+                self._registered_cache_expires_at = now + self._config.interval_seconds
+
+            self._providers = {}
+            for reference in model.model_providers:
+                try:
+                    workspace, name = parse_workspace_name_ref(reference, label="Provider reference")
+                except ValueError:
+                    continue
+                try:
+                    response = await self._models_client.get_provider(workspace=workspace, name=name)
+                    self._providers[reference] = response.data()
+                except (NotFoundError, UnprocessableEntityError):
+                    continue
+            return await self.look_up(model, datetime.now(timezone.utc))
 
     async def _list_providers(self) -> dict[str, ModelProvider]:
         page = await self._models_client.list_providers(workspace="-", query_params={"page_size": _PAGE_SIZE})
