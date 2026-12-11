@@ -262,6 +262,38 @@ Helix services.
 For Intake reader and writer tokens, see
 [Scoped Intake Tokens](/documentation/access-control/deployment/scoped-intake-tokens).
 
+## OIDC Access Token Exchange
+
+Set `auth.oidc.public_client.token_exchange: true` to let external callers
+exchange a provider token using the configured public client ID. It defaults
+to `false`. Workload identity exchange uses its own client ID and can run
+independently.
+
+Clients read `oidc.token_exchange_client_id` and `oidc.token_exchange_endpoint`
+from `/apis/auth/discovery` and submit an RFC 8693 request. Send the signed
+provider token that matches `public_client.bearer_token_source`.
+
+| Public client mode | `subject_token_type` | Authorization for the issued Helix token |
+| --- | --- | --- |
+| `id_token` | `urn:ietf:params:oauth:token-type:id_token` | Role bindings. Omit the `scope` parameter. |
+| `access_token` | `urn:ietf:params:oauth:token-type:access_token` | Role bindings and a matching Helix API scope. |
+
+In ID-token mode, Helix applies the same issuer and audience rules as for
+direct ID-token authentication. In access-token mode, Helix accepts the
+configured API audience and `additional_audiences`. The access token must
+grant a Helix API scope. Omit `scope` to preserve the provider grant, or
+request a subset that includes a Helix API scope. For example, an access
+token with `platform:read platform:write` can be exchanged with
+`scope=platform:read` to get a read-only Helix token.
+
+The issued Helix token expires within five minutes and never outlives the
+provider token. Configure the shared RSA key at
+`auth.token_signing.private_key_file` on the Auth service. Services that only
+verify tokens can use the public key from Helix JWKS. Disabling exchange
+rejects existing exchanged tokens while the flag stays off. If you need to
+keep them invalid after re-enabling exchange, wait for them to expire or rotate
+the signing key before re-enabling.
+
 ## OIDC Workload Identity Exchange
 
 `auth.oidc.workload` configures SDK workload identity token exchange. The

@@ -921,6 +921,62 @@ def test_broker_authorization_expands_only_short_custom_scopes(broker_app, clien
 
 
 @pytest.mark.asyncio
+async def test_session_and_external_tokens_have_independent_validation(broker_app, monkeypatch) -> None:
+    monkeypatch.setattr("nhx.common.auth.access_keys._ACCESS_KEY_JWKS_CLIENTS", {})
+    config = get_auth_config()
+    public_client = OIDCPublicClientConfig(client_id="public")
+    config.oidc.public_client = public_client
+    platform = await get_platform_signing_key(config)
+    now = int(time.time())
+    claims = {
+        "iss": f"{platform_token_issuer(config)}/oidc-broker",
+        "aud": "https://nemo.example.com",
+        "sub": "user-1",
+        "iat": now,
+        "exp": now + 120,
+        "groups": [],
+        "nhx_actor_aliases": ["user-1"],
+    }
+    exchanged = jwt.encode(
+        {**claims, "nhx_exchange_source": "access_token", "nhx_actor_account_id": "account-1"},
+        platform.private_key,
+        algorithm="RS256",
+        headers={"kid": platform.kid, "typ": "nhx-oidc-exchange+jwt"},
+    )
+    session = jwt.encode(
+        {**claims, "nhx_actor_account_id": "account-1"},
+        platform.private_key,
+        algorithm="RS256",
+        headers={"kid": platform.kid, "typ": "nhx-oidc-broker+jwt"},
+    )
+    unbound_session = jwt.encode(
+        claims, platform.private_key, algorithm="RS256", headers={"kid": platform.kid, "typ": "nhx-oidc-broker+jwt"}
+    )
+
+    assert await validate_broker_access_token(config, session) is not None
+    assert await validate_broker_access_token(config, exchanged) is None
+
+    public_client.token_exchange = True
+
+    assert await validate_broker_access_token(config, exchanged) is not None
+    assert await validate_broker_access_token(config, session) is not None
+    assert await validate_broker_access_token(config, unbound_session) is None
+    verifier = AuthConfig.model_validate(
+        {
+            **config.model_dump(),
+            "token_signing": {"issuer": config.token_signing.issuer, "key_id": platform.kid},
+        }
+    )
+    with respx.mock:
+        respx.get(access_key_jwks_uri(verifier)).respond(200, json={"keys": [dict(platform.public_jwk)]})
+        assert await validate_broker_access_token(verifier, exchanged) is not None
+
+    public_client.bearer_token_source = "id_token"
+    assert await validate_broker_access_token(config, exchanged) is None
+    assert await validate_broker_access_token(config, session) is not None
+
+
+@pytest.mark.asyncio
 async def test_broker_jwks_verification_requires_the_platform_signing_key(broker_app) -> None:
     config = get_auth_config()
     platform = await get_platform_signing_key(config)

@@ -92,8 +92,8 @@ class AuthClient(BaseModel):
     bearer_token: Optional[str] = Field(
         default=None,
         description=(
-            "Raw bearer token that authenticated this request. Used only for forwarding auth to downstream "
-            "services in workload token-exchange mode, where trusted identity headers are rejected."
+            "Raw bearer token that authenticated this request. Forwarded when downstream services need "
+            "to validate the credential or enforce its scopes."
         ),
     )
     identity_resolution: Optional[dict[str, Any]] = Field(
@@ -296,10 +296,10 @@ class AuthClient(BaseModel):
         self._add_principal_context(auth_input, principal=self.principal, include_identity_resolution=True)
 
         # This fact belongs to the verified credential, never a caller-supplied snapshot.
-        if (resolved := self._verified_workload_delegation_token()) is not None:
+        if (delegation := self._verified_workload_delegation_token()) is not None:
             auth_input["verified_workload_delegation"] = True
             for claim in ("nhx_workload_job", "nhx_workload_workspace"):
-                value = resolved.claims.raw_claims.get(claim)
+                value = delegation.claims.raw_claims.get(claim)
                 if isinstance(value, str):
                     auth_input[claim] = value
 

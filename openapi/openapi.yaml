@@ -198,10 +198,12 @@ paths:
         \n- `auth_enabled`: Whether authentication is enabled on this cluster\n- `oidc`:\
         \ OIDC configuration (only present when OIDC is enabled)\n  - `issuer`: The\
         \ OIDC issuer URL\n  - `userinfo_endpoint`: UserInfo endpoint\n  - `clients`:\
-        \ Complete public and confidential user-login client contracts. Exactly one\
-        \ is the default.\n  - `workload_token_exchange_enabled`: Whether SDK workload\
-        \ identity token exchange is enabled\n  - `workload_client_id`: OAuth client\
-        \ ID to use for workload identity token exchange\n  - `workload_token_endpoint`:\
+        \ Configured public and confidential login clients. If present, exactly one\
+        \ is the default.\n  - `token_exchange_client_id`: Public client ID for external\
+        \ OIDC token exchange\n  - `token_exchange_endpoint`: Endpoint for external\
+        \ OIDC token exchange\n  - `workload_token_exchange_enabled`: Whether SDK\
+        \ workload identity token exchange is enabled\n  - `workload_client_id`: OAuth\
+        \ client ID to use for workload identity token exchange\n  - `workload_token_endpoint`:\
         \ Token endpoint to use only for workload identity token exchange\n  - `workload_audience`:\
         \ RFC 8693 audience for exchanged workload tokens\n  - `workload_scope`: OAuth\
         \ scopes for exchanged workload tokens"
@@ -232,9 +234,9 @@ paths:
     post:
       tags:
       - Workload Identity
-      summary: Exchange a workload identity subject token
-      description: Exchange a configured workload identity subject token for a NeMo
-        Helix access token.
+      summary: Exchange a workload or OIDC subject token
+      description: Exchange a configured workload proof or OIDC token for a NeMo Helix
+        access token.
       operationId: token_exchange_apis_auth_token_post
       requestBody:
         content:
@@ -248,15 +250,19 @@ paths:
                   description: OAuth 2.0 token exchange grant type.
                 client_id:
                   type: string
-                  description: Workload token exchange OAuth client ID.
+                  description: OAuth client ID selecting the workload or external
+                    OIDC exchange profile.
                 subject_token:
                   type: string
-                  description: JWT subject token to exchange.
+                  description: Workload proof, OIDC access token, or OIDC ID token
+                    to exchange.
                 subject_token_type:
                   type: string
                   enum:
                   - urn:ietf:params:oauth:token-type:jwt
                   - urn:nvidia:nemo:params:oauth:token-type:docker-opaque-workload-proof
+                  - urn:ietf:params:oauth:token-type:access_token
+                  - urn:ietf:params:oauth:token-type:id_token
                   description: Token type identifier for the subject token.
                 requested_token_type:
                   type: string
@@ -305,6 +311,12 @@ paths:
                 $ref: '#/components/schemas/WorkloadTokenExchangeErrorResponse'
         '401':
           description: OAuth 2.0 invalid_client error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkloadTokenExchangeErrorResponse'
+        '503':
+          description: OIDC exchange is temporarily unavailable
           content:
             application/json:
               schema:
@@ -6167,6 +6179,21 @@ paths:
           default: -created_at
           title: Sort
         description: Sort field; prefix with '-' for descending.
+      - name: include_evaluation_count
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Whether to compute each experiment's `evaluation_count`. Counting
+            reads every live evaluation in the returned experiments, so pass false
+            when only the experiments (or the pagination totals) are needed. When
+            false, `evaluation_count` is reported as 0.
+          default: true
+          title: Include Evaluation Count
+        description: Whether to compute each experiment's `evaluation_count`. Counting
+          reads every live evaluation in the returned experiments, so pass false when
+          only the experiments (or the pagination totals) are needed. When false,
+          `evaluation_count` is reported as 0.
       - name: page
         in: query
         required: false
@@ -16401,6 +16428,8 @@ components:
           type: integer
           title: Evaluation Count
           description: Number of live (non-soft-deleted) evaluations in this experiment.
+            Reported as 0 when the list request passes `include_evaluation_count=false`,
+            which skips the count.
           default: 0
       type: object
       required:
@@ -22376,6 +22405,12 @@ components:
                 public: '#/components/schemas/PublicOidcAdvertisedClient'
           type: array
           title: Clients
+        token_exchange_client_id:
+          title: Token Exchange Client Id
+          type: string
+        token_exchange_endpoint:
+          title: Token Exchange Endpoint
+          type: string
         workload_token_exchange_enabled:
           type: boolean
           title: Workload Token Exchange Enabled

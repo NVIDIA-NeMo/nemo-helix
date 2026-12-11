@@ -202,6 +202,8 @@ class NHXOIDCConfig:
     workload_token_endpoint: str | None = None
     workload_audience: str | None = None
     workload_scope: str | None = None
+    token_exchange_client_id: str | None = None
+    token_exchange_endpoint: str | None = None
 
 
 def select_advertised_client(config: NHXOIDCConfig, name: OidcClientName | None = None) -> AdvertisedOidcClient:
@@ -301,7 +303,7 @@ def _parse_advertised_clients(raw: object) -> tuple[AdvertisedOidcClient, ...]:
             )
         )
     defaults = [client for client in clients if client.default]
-    if len(defaults) != 1:
+    if clients and len(defaults) != 1:
         raise ValueError("OIDC discovery must advertise exactly one default client")
     for client in clients:
         if (client.name == "confidential" or client.server_side_sessions) and (
@@ -409,6 +411,8 @@ def parse_nhx_config(data: object) -> NHXOIDCConfig:
         workload_token_endpoint=_optional_string(oidc.get("workload_token_endpoint")),
         workload_audience=_optional_string(oidc.get("workload_audience")),
         workload_scope=_optional_string(oidc.get("workload_scope")),
+        token_exchange_client_id=_optional_string(oidc.get("token_exchange_client_id")),
+        token_exchange_endpoint=_optional_string(oidc.get("token_exchange_endpoint")),
     )
 
 
