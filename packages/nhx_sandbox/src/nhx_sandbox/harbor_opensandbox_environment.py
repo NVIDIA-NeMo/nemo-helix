@@ -68,6 +68,7 @@ from nhx_sandbox.backends.opensandbox.termination import OpenSandboxTerminationD
 from nhx_sandbox.compose_env import expand_env
 from nhx_sandbox.core.termination import check_termination, write_termination
 from nhx_sandbox.egress import EgressAllowlist, EgressPolicy, build_egress_policy
+from nhx_sandbox.harbor_network_policy import egress_targets, uncovered_allowlist_hosts
 from nhx_sandbox.harbor_opensandbox_cleanup import applied_egress_filename
 from nhx_sandbox.harbor_opensandbox_driver import (
     CREATE_ATTEMPT_METADATA_KEY,
@@ -96,7 +97,6 @@ from nhx_sandbox.opensandbox_policy import (
     EgressVerificationError,
     EgressVerificationMode,
     canonical_egress_target,
-    egress_target_covers,
     to_opensandbox_policy,
     verify_applied_egress,
 )
@@ -413,14 +413,7 @@ class NemoOpenSandboxEnvironment(BaseEnvironment):
     def validate_network_policy_support(self, network_policy: NetworkPolicy | None = None) -> None:
         """Run Harbor's checks, then reject ``allowlist`` tasks that ask for hosts outside the trusted allowlist."""
         super().validate_network_policy_support(network_policy)
-        network_policy = network_policy or self._network_policy
-        if network_policy.network_mode != NetworkMode.ALLOWLIST:
-            return
-        outside = sorted(
-            host
-            for host in network_policy.allowed_hosts
-            if not any(egress_target_covers(trusted, host) for trusted in self._trusted_allowed_hosts)
-        )
+        outside = uncovered_allowlist_hosts(network_policy or self._network_policy, self._trusted_allowed_hosts)
         if outside:
             raise ValueError(
                 f"Task requests egress to {outside}, which the trusted allowlist for this run does not "
@@ -429,12 +422,9 @@ class NemoOpenSandboxEnvironment(BaseEnvironment):
 
     def egress_policy(self) -> EgressPolicy:
         """Return the egress policy for the current network mode."""
-        mode = self._network_policy.network_mode
-        if mode == NetworkMode.NO_NETWORK:
+        if self._network_policy.network_mode == NetworkMode.NO_NETWORK:
             return EgressPolicy()
-        targets = (
-            tuple(self._network_policy.allowed_hosts) if mode == NetworkMode.ALLOWLIST else self._trusted_allowed_hosts
-        )
+        targets = egress_targets(self._network_policy, self._trusted_allowed_hosts)
         return build_egress_policy(self._egress_allowlist(targets))
 
     async def _build_egress_policy(self) -> EgressPolicy:
