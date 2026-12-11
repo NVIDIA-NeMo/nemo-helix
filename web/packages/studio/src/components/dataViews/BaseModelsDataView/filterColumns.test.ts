@@ -5,7 +5,7 @@ import {
   isSupportedFilter,
   makeFilterColumns,
   toModelEntityFilter,
-} from '@studio/routes/WorkspaceBaseModelsRoute/filterColumns';
+} from '@studio/components/dataViews/BaseModelsDataView/filterColumns';
 
 const mockEnvironment = vi.hoisted(() => ({ customizerEnabled: true }));
 
