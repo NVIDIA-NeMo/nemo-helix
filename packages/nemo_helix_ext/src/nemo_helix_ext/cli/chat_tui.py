@@ -177,7 +177,6 @@ ANSI_MOVE_UP_CLEAR_LINE = "\033[1A\033[2K"
 THINKING_TAG_PATTERN = r"<think>(.*?)</think>"
 THINKING_UNCLOSED_PATTERN = r"<think>(.*?)$"
 PROGRESS_VISIBLE_LINES = 8
-PROGRESS_ERROR_LENGTH = 80
 PROGRESS_ICONS = {"running": "…", "succeeded": "[green]✓[/green]", "failed": "[red]✗[/red]"}
 
 terminal_width = _get_terminal_width()
@@ -355,7 +354,7 @@ def _stream_delta_content(delta: dict[str, Any]) -> str:
 
 
 class _StepLog:
-    """The agent's latest model and tool steps, plus each subagent's latest thought."""
+    """The agent's latest model and tool steps, named by their model or tool."""
 
     def __init__(self) -> None:
         self._lines: dict[str, str] = {}
@@ -363,24 +362,21 @@ class _StepLog:
     def update(self, step: Any) -> bool:
         if not isinstance(step, dict) or not isinstance(step.get("id"), str):
             return False
-        status, agent, text = step.get("status"), step.get("agent"), step.get("text")
+        status, agent = step.get("status"), step.get("agent")
         name = escape(str(step.get("name", "step")))
         if step.get("kind") == "model":
-            name = f"model {name}"
+            name = f"Model {name} is thinking" if status == "running" else f"Model {name}"
         label = f"{escape(agent)} › {name}" if isinstance(agent, str) and agent else name
         line = f"{PROGRESS_ICONS.get(status, '…')} [dim]{label}"
         duration_ms = step.get("duration_ms")
         if isinstance(duration_ms, int):
             line += f" · {_format_progress_duration(duration_ms)}"
-        result = step.get("result")
-        if status == "failed" and isinstance(result, str) and result:
-            line += f" · {escape(result.splitlines()[0][:PROGRESS_ERROR_LENGTH])}"
+        error_type, http_status = step.get("error_type"), step.get("http_status")
+        reason = [escape(error_type) if isinstance(error_type, str) else None]
+        reason.append(f"HTTP {http_status}" if isinstance(http_status, int) else None)
+        if status == "failed" and any(reason):
+            line += f" · {', '.join(part for part in reason if part)}"
         self._lines[step["id"]] = f"{line}[/dim]"
-        if isinstance(text, str) and text.strip():
-            key = f"thought:{step.get('agent_id')}"
-            self._lines.pop(key, None)
-            thought = escape(text.strip().splitlines()[-1][:PROGRESS_ERROR_LENGTH])
-            self._lines[key] = f"💭 [dim]{escape(agent or 'subagent')}: {thought}[/dim]"
         return True
 
     def renderables(self) -> list[str]:
