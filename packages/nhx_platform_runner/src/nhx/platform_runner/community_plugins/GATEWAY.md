@@ -83,7 +83,7 @@ and reinstall previous demo images: injecting a token does not make an older
 backend verify it. These are short-lived bearer assertions, **not** one-time-use
 proofs, callback tokens, or a way to authenticate a local user to Helix.
 
-## Plugin → Helix callbacks (authorization foundation; install not enabled)
+## Plugin → Helix callbacks
 
 A callback is a separate credential flow. A managed Docker API must call a
 loopback auth proxy, not forward the incoming gateway JWT or delegate to the
@@ -108,11 +108,16 @@ temporary service-identity limit, not the user's workspace boundary: the
 gateway authorizes the caller, but downstream Intake calls run as the plugin.
 Do not treat this as enforcing the user's own Intake permissions.
 
-The public installer still rejects authenticated image installs and nonempty
-callback permissions. Issuance and policy checks are tested with a binding in
-one workspace; **install-time workspace grant provisioning is not enabled**.
-Platform-wide gateway registration is not blanket permission to read all
-workspaces' Intake data.
+On an authenticated Docker install, the registry creates a generation-specific
+IAM binding in each consented callback workspace. An omitted list cannot grant
+access. Disable withdraws routes and revokes the bindings; enable restores the
+same installation's bindings. Uninstall revokes them and removes the registration.
+There is no separate service allowlist entry to add for each plugin. The platform
+requires native OIDC with a discoverable client profile, signed workload token
+exchange, the embedded PDP, and a Docker-reachable HTTPS `platform.advertised_base_url`.
+The auth-proxy image must trust the operator's TLS CA; plugin-provided CA paths
+are never copied into the proxy. Auth-disabled installs cannot request these
+grants or silently turn into authenticated installs after a config change.
 
 ## YAML manifest (version 1)
 

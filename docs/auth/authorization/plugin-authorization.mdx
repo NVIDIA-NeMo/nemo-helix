@@ -18,13 +18,13 @@ For outbound calls, the current callback design uses a separate service identity
 ```yaml
 plugin:
   # Excerpt: callback request, not a complete manifest.
-  permissions: [intake.spans.list, intake.spans.read]
+  permissions: [workspaces.read, intake.spans.list, intake.spans.read]
   callback_workspaces: [default]
 ```
 
-This asks for the two Intake permissions **for `service:plugin-phoenix` in `default` only**. The list is part of admin consent; omitted or empty means no callback grant, never all workspaces. A matching IAM binding is still required. Even with a binding in `research`, this manifest cannot authorize a callback there. Conversely, listing `default` does not let a user from `research` invoke the `default` gateway route.
+This asks for the workspace metadata read that Intake performs, plus the two Intake permissions, **for `service:plugin-phoenix` in `default` only**. The list is part of admin consent; omitted or empty means no callback grant, never all workspaces. A matching IAM binding is still required. For authenticated Docker workloads the installer manages those bindings: one per approved workspace, revoked on disable or uninstall. Even with a binding in `research`, this manifest cannot authorize a callback there. Conversely, listing `default` does not let a user from `research` invoke the `default` gateway route.
 
-**This is not per-user delegation.** Intake checks the service identity on a callback, not the invoking user's Intake permissions. If `default` and `research` are both approved and bound, the service credential can be authorized in either workspace; it is not narrowed to `default` just because an invocation came from `default`. Prefer one workspace for now. Check the signed invocation workspace in the handler, and never use the service's workspace list to decide which data a user may see. For interactive plugins, the intended direction is to constrain callbacks by the verified caller's workspace and permissions as well. Background work without a caller needs its own explicit service grant. The current installer can preview the requested scope but does not yet provision authenticated callback installs.
+**This is not per-user delegation.** Intake checks the service identity on a callback, not the invoking user's Intake permissions. If `default` and `research` are both approved and bound, the service credential can be authorized in either workspace; it is not narrowed to `default` just because an invocation came from `default`. Prefer one workspace for now. Check the signed invocation workspace in the handler, and never use the service's workspace list to decide which data a user may see. For interactive plugins, the intended direction is to constrain callbacks by the verified caller's workspace and permissions as well. Background work without a caller needs its own explicit service grant.
 
 ## How Plugin Authz Is Derived
 

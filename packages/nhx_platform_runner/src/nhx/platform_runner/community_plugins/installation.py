@@ -131,7 +131,7 @@ async def review_snapshot(client: httpx.AsyncClient, source: ManifestSource) -> 
             sources = [c.source for c in (components.api, components.controller) if c is not None]
             warning = (
                 TRUST_WARNING
-                + " Deployable plugins run publisher code with the approved secrets and permissions. Local Docker supports one digest-pinned API image and requires a platform signing key published by the Auth service. Other sources and callback permissions are preview-only."
+                + " Deployable plugins run publisher code with the approved secrets and permissions. Local Docker supports one digest-pinned API image and requires a platform signing key published by the Auth service. Other artifact sources are preview-only. Callback grants require authenticated Docker workload token exchange."
             )
             if authored.plugin.permissions:
                 if authored.plugin.callback_workspaces:

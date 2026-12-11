@@ -25,6 +25,8 @@ class PluginInstallation(NemoEntity, entity_type="plugins_installation"):
     snapshot: PluginManifest | DeploymentManifest[EnvSetting]
     consent_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     approved_by: str = Field(min_length=1)
+    authenticated_workload: bool = Field(default=False, strict=True)
+    callback_bindings_provisioned: bool = False
     desired: Literal["enabled", "disabled", "removed"] = "enabled"
     resources: ComponentResources = Field(default_factory=lambda: ComponentResources(installation_id=uuid4()))
     phase: Literal["pending", "deploying", "ready", "failed", "stopping", "disabled"] = "pending"
@@ -33,6 +35,10 @@ class PluginInstallation(NemoEntity, entity_type="plugins_installation"):
     def check_snapshot(self) -> Self:
         if self.workspace != SYSTEM_WORKSPACE or self.snapshot.plugin.name != self.name:
             raise ValueError("Plugin installation must match its name in the system workspace")
+        if self.authenticated_workload and (
+            self.approved_by == "local-operator" or not isinstance(self.snapshot, DeploymentManifest)
+        ):
+            raise ValueError("Authenticated workloads require authenticated consent to an image manifest")
         digest = (
             self.snapshot.plugin.manifest_sha256
             if isinstance(self.snapshot, PluginManifest)
@@ -57,6 +63,8 @@ async def set_desired_state(
     if record.desired == "removed":
         raise ValueError("Plugin is uninstalling")
     record.desired = desired
+    if desired == "enabled":
+        record.callback_bindings_provisioned = False
     record.phase = "pending" if desired == "enabled" else "stopping"
     return await entities_client.update(record)
 
@@ -67,6 +75,7 @@ async def reconcile_registration(
     name: str,
     *,
     verify_ready: Callable[[PluginInstallation], Awaitable[None]] | None = None,
+    sync_bindings: Callable[[PluginInstallation], Awaitable[None]] | None = None,
 ) -> PluginInstallation | None:
     """One pass against persisted intent; retry conflicts by re-reading, never by writing stale state."""
     record = await entities_client.get(PluginInstallation, name=name, workspace=SYSTEM_WORKSPACE)
@@ -79,13 +88,30 @@ async def reconcile_registration(
             return record
         record.phase = external_phase
         return await entities_client.update(record)
-    observation = await reconcile_image_api(
-        deployments_client, plan_image_api(record.snapshot), record.desired, record.resources
+    plan = plan_image_api(
+        record.snapshot, installation_id=record.resources.installation_id if record.authenticated_workload else None
     )
+    provisioned = record.callback_bindings_provisioned
+    if record.snapshot.plugin.permissions and (
+        record.desired == "removed"
+        or (record.desired == "disabled" and record.phase != "disabled")
+        or (record.desired == "enabled" and not provisioned)
+    ):
+        if sync_bindings is None:
+            raise ValueError("Cannot reconcile callback permissions without IAM")
+        await sync_bindings(record)
+        # Do not undo a later IAM revocation because the workload restarts or a
+        # probe temporarily fails. Only an explicit enable starts a new grant pass.
+        record.callback_bindings_provisioned = record.desired == "enabled"
+    observation = await reconcile_image_api(deployments_client, plan, record.desired, record.resources)
     if observation.phase == "removed":
         await entities_client.delete_by_id(PluginInstallation, record.id, expected_db_version=record.db_version)
         return None
-    unchanged = record.resources == observation.resources and record.phase == observation.phase
+    unchanged = (
+        record.resources == observation.resources
+        and record.phase == observation.phase
+        and record.callback_bindings_provisioned == provisioned
+    )
     record.resources = observation.resources
     if observation.phase == "ready" and verify_ready is not None:
         await verify_ready(record)

@@ -308,7 +308,8 @@ def install_plugin(
                 break
             if row.status == "failed":
                 raise click.ClickException(
-                    f"Plugin '{name}' failed to deploy or verify its bundle. Inspect its deployment in system."
+                    f"Plugin '{name}' failed to become ready. Check its callback permissions and workspaces, "
+                    "Deployment in system, and UI bundle hash."
                 )
             if time.monotonic() >= deadline:
                 raise click.ClickException(

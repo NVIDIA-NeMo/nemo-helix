@@ -5,8 +5,10 @@
 
 from dataclasses import dataclass
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from nemo_helix_plugin.auth.workload_delegations import SYSTEM_WORKSPACE
+from nemo_helix_plugin.community_plugins.callback_identity import PLUGIN_WORKLOAD_KIND
 from nemo_helix_plugin.community_plugins.deployable import ComponentMapping, DeploymentManifest, EnvSetting, ImageSource
 from nemo_helix_plugin.community_plugins.token_contract import (
     PLUGIN_AUDIENCE_ENV,
@@ -23,6 +25,7 @@ from nemo_helix_plugin.deployments.types import (
     RequestContainer,
     RequestEnvVar,
     SecretRef,
+    WorkloadIdentitySpec,
 )
 from nhx.common.auth.access_keys import ACCESS_KEY_JWKS_PATH, platform_token_issuer
 from nhx.common.config import get_auth_config, get_platform_config
@@ -35,7 +38,9 @@ class ApiDeploymentPlan:
     deployment: CreateDeploymentRequest
 
 
-def plan_image_api(manifest: DeploymentManifest[EnvSetting]) -> ApiDeploymentPlan:
+def plan_image_api(
+    manifest: DeploymentManifest[EnvSetting], *, installation_id: UUID | None = None
+) -> ApiDeploymentPlan:
     """Do not silently drop unsupported declarations, start tasks, or resolve secrets here."""
     plugin = manifest.plugin
     api = plugin.components.api
@@ -45,8 +50,10 @@ def plan_image_api(manifest: DeploymentManifest[EnvSetting]) -> ApiDeploymentPla
         raise ValueError("Local plugin deployment supports exactly one API replica")
     if plugin.components.controller or plugin.components.tasks:
         raise ValueError("Controller and task installation is not supported yet")
-    if plugin.permissions:
-        raise ValueError("Installation with plugin callback permissions is not supported yet")
+    if plugin.permissions and installation_id is None:
+        raise ValueError("Installation with plugin callback permissions requires authenticated workload exchange")
+    if plugin.permissions and not plugin.callback_workspaces:
+        raise ValueError("Callback permissions require consent to concrete callback_workspaces")
     if plugin.credential and any(isinstance(endpoint, ComponentMapping) for endpoint in plugin.endpoints):
         raise ValueError("Component endpoints use gateway JWTs, not workspace bearer credentials")
     if any(item.name.startswith("NHX_PLUGIN_") for item in (*api.env, *api.secrets)):
@@ -81,6 +88,11 @@ def plan_image_api(manifest: DeploymentManifest[EnvSetting]) -> ApiDeploymentPla
             name=name,
             containers=[container],
             restartPolicy="Always",
+            workloadIdentity=WorkloadIdentitySpec(
+                enabled=True, workloadKind=PLUGIN_WORKLOAD_KIND, workloadId=str(installation_id)
+            )
+            if installation_id is not None
+            else None,
             labels={"nhx.nvidia.com/plugin": plugin.name, "nhx.nvidia.com/plugin-component": "api"},
         ),
         deployment=CreateDeploymentRequest(name=name, deployment_config=name, desired_state="READY"),

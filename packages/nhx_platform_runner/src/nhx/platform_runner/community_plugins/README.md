@@ -24,14 +24,13 @@ running. Start Auth as well, with `auth.token_signing.private_key_file` set;
 see the [gateway JWT contract](GATEWAY.md#gateway--managed-api-authentication).
 No user credential is needed in the local demo. The API returns a registration
 while the CLI waits for readiness.
-Controller, task, build, boot, multi-replica and callback-permission installs
-are not supported yet. Use v1 for external services.
+Controller, task, build, boot and multi-replica installs are not supported yet. Use v1 for external services.
 
-For callback preview, `plugin.callback_workspaces` lists the concrete, non-system
+With authenticated Docker workload exchange and the embedded PDP, `plugin.callback_workspaces` lists the concrete, non-system
 workspaces in which the service identity may receive the requested permissions.
 The list defaults to empty (no callback grants) and is covered by the consent
 digest. It is not a user-access setting or a per-workspace installation switch;
-see [callback authorization](GATEWAY.md#plugin--helix-callbacks-authorization-foundation-install-not-enabled).
+see [callback authorization](GATEWAY.md#plugin--helix-callbacks).
 
 ```yaml
 schema_version: 2
