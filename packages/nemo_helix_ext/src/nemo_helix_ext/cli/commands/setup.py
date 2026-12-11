@@ -39,7 +39,11 @@ from nemo_helix_plugin.entity_naming import NAME_MAX_LENGTH
 from nemo_helix_plugin.inference_gateway.client import InferenceGatewayClient
 from nemo_helix_plugin.inference_gateway.types import JsonBody
 from nemo_helix_plugin.models.client import ModelsClient
-from nemo_helix_plugin.models.types import CreateModelProviderRequest, PatchModelProviderRequest
+from nemo_helix_plugin.models.types import (
+    CreateModelProviderRequest,
+    PatchModelProviderRequest,
+    UpsertModelProviderRequest,
+)
 from nemo_helix_plugin.secrets.client import SecretsClient
 from nemo_helix_plugin.secrets.types import HelixSecretCreateRequest, HelixSecretUpdateRequest
 from nemo_helix_plugin.workspaces.client import WorkspacesClient
@@ -52,6 +56,11 @@ from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
 
+from nemo_helix_ext.cli.commands.setup_provider_connection import (
+    ProviderConnectionAPI,
+    ProviderWritePlan,
+    prepare_provider_write,
+)
 from nemo_helix_ext.cli.commands.skills import registry as skills_registry
 from nemo_helix_ext.cli.commands.skills.agents.custom import CustomPathInstaller
 from nemo_helix_ext.cli.commands.skills.base import Scope, Skill
@@ -653,15 +662,6 @@ def _verify_platform_health(base_url: str, *, certificate_authority: str | None 
     return False
 
 
-def _provider_exists(clients: SetupClients, name: str, workspace: str) -> bool:
-    """Return True if a provider with *name* already exists."""
-    try:
-        clients.models.get_provider(name=name, workspace=workspace)
-        return True
-    except Exception:
-        return False
-
-
 def _secret_exists(clients: SetupClients, name: str, workspace: str) -> bool:
     """Return True if a secret with *name* already exists."""
     try:
@@ -688,14 +688,24 @@ def _create_provider(
     workspace: str,
     auth_header_format: str | None = None,
     default_extra_headers: dict[str, str] | None = None,
+    plan: ProviderWritePlan | None = None,
 ) -> None:
     fields: dict[str, Any] = {"name": name, "host_url": host_url}
     if secret_name:
         fields["api_key_secret_name"] = secret_name
     if auth_header_format:
-        fields["auth_header_format"] = auth_header_format
+        fields["auth_header_format"] = (
+            auth_header_format.replace("<auth_secret>", "{{ auth_secret }}")
+            if plan is not None and plan.api == ProviderConnectionAPI.LEGACY_PUT
+            else auth_header_format
+        )
     if default_extra_headers:
         fields["default_extra_headers"] = default_extra_headers
+    if plan is not None and plan.api != ProviderConnectionAPI.LEGACY_PUT:
+        fields["backend_type"] = "generic_http"
+        fields["backend_config"] = {
+            key: fields.pop(key) for key in ("host_url", "api_key_secret_name", "auth_header_format") if key in fields
+        }
     provider_type = _provider_type_for_connection(name, host_url)
     try:
         clients.models.create_provider(body=CreateModelProviderRequest(**fields), workspace=workspace)
@@ -722,6 +732,7 @@ def _update_provider(
     workspace: str,
     auth_header_format: str | None = None,
     default_extra_headers: dict[str, str] | None = None,
+    plan: ProviderWritePlan | None = None,
 ) -> None:
     # Setup selects the complete authentication mode, including an unauthenticated one.
     # Send null explicitly rather than retain the previous provider's credentials.
@@ -735,12 +746,38 @@ def _update_provider(
         fields["required_extra_headers"] = None
     if default_extra_headers:
         fields["default_extra_headers"] = default_extra_headers
-    fields["backend_config"] = {
-        key: fields.pop(key) for key in ("host_url", "api_key_secret_name", "auth_header_format") if key in fields
-    }
+    api = plan.api if plan is not None else ProviderConnectionAPI.NESTED_PATCH
+    if api == ProviderConnectionAPI.LEGACY_PUT:
+        fields.pop("backend_type")
+        if auth_header_format:
+            fields["auth_header_format"] = auth_header_format.replace("<auth_secret>", "{{ auth_secret }}")
+    else:
+        fields["backend_config"] = {
+            key: fields.pop(key) for key in ("host_url", "api_key_secret_name", "auth_header_format") if key in fields
+        }
     provider_type = _provider_type_for_connection(name, host_url)
     try:
-        clients.models.patch_provider(name=name, body=PatchModelProviderRequest(**fields), workspace=workspace)
+        if api == ProviderConnectionAPI.NESTED_PATCH:
+            clients.models.patch_provider(name=name, body=PatchModelProviderRequest(**fields), workspace=workspace)
+        else:
+            assert plan is not None and plan.existing is not None
+            # A PUT-only server replaces its writable configuration. Carry the
+            # snapshot read before secret mutation, not read-only response fields
+            # or duplicate connection mirrors, into the selected replacement.
+            preserved = plan.existing.model_dump(
+                include=set(plan.put_fields),
+                exclude={"backend_config", "backend_type", "host_url", "api_key_secret_name", "auth_header_format"},
+                exclude_none=True,
+            )
+            # PUT omission clears optional fields too; older published schemas
+            # omit explicit nulls even though the server accepts them.
+            selected = {key: value for key, value in fields.items() if key in plan.put_fields}
+            replacement = {key: value for key, value in (preserved | selected).items() if value is not None}
+            clients.models.upsert_provider(
+                name=name,
+                body=UpsertModelProviderRequest(**replacement),
+                workspace=workspace,
+            )
     except Exception:
         emit.emit_event(
             OnboardingStepEvent(
@@ -2162,6 +2199,13 @@ def _register_provider_interactive(
     default_extra_headers: dict[str, str] | None = None,
 ) -> None:
     """Create or update secret + provider for idempotent re-runs."""
+    plan = prepare_provider_write(
+        clients.models,
+        provider_name,
+        workspace,
+        auth_header_format=auth_header_format,
+        default_extra_headers=default_extra_headers,
+    )
     secret_name: str | None = None
     if api_key:
         secret_name = f"{provider_name}-api-key"
@@ -2172,7 +2216,7 @@ def _register_provider_interactive(
             _create_secret(clients, secret_name, api_key, workspace)
             console.print(f"  {CHECK} Created secret '{secret_name}'")
 
-    if _provider_exists(clients, provider_name, workspace):
+    if plan.existing is not None:
         _update_provider(
             clients,
             name=provider_name,
@@ -2181,6 +2225,7 @@ def _register_provider_interactive(
             workspace=workspace,
             auth_header_format=auth_header_format,
             default_extra_headers=default_extra_headers,
+            plan=plan,
         )
         console.print(f"  {CHECK} Updated provider '{provider_name}' ({display_url(host_url)})")
     else:
@@ -2192,6 +2237,7 @@ def _register_provider_interactive(
             workspace=workspace,
             auth_header_format=auth_header_format,
             default_extra_headers=default_extra_headers,
+            plan=plan,
         )
         console.print(f"  {CHECK} Registered provider '{provider_name}' ({display_url(host_url)})")
 
@@ -2508,6 +2554,13 @@ def _auto_setup(clients: SetupClients, workspace: str, inference_base_url: str |
         if key_result.status == KeyValidationStatus.INCONCLUSIVE:
             console.print(f"  {WARN} {escape(key_result.message)}")
 
+        plan = prepare_provider_write(
+            clients.models,
+            provider_name,
+            workspace,
+            auth_header_format=auth_header_format,
+            default_extra_headers=default_extra_headers,
+        )
         secret_name = f"{provider_name}-api-key"
         if _secret_exists(clients, secret_name, workspace):
             _update_secret(clients, secret_name, api_key, workspace)
@@ -2516,7 +2569,7 @@ def _auto_setup(clients: SetupClients, workspace: str, inference_base_url: str |
             _create_secret(clients, secret_name, api_key, workspace)
             console.print(f"  {CHECK} Created secret '{secret_name}' (from ${key_var})")
 
-        if _provider_exists(clients, provider_name, workspace):
+        if plan.existing is not None:
             _update_provider(
                 clients,
                 name=provider_name,
@@ -2525,6 +2578,7 @@ def _auto_setup(clients: SetupClients, workspace: str, inference_base_url: str |
                 workspace=workspace,
                 auth_header_format=auth_header_format,
                 default_extra_headers=default_extra_headers,
+                plan=plan,
             )
             console.print(f"  {CHECK} Updated provider '{provider_name}' ({display_url(host_url)})")
         else:
@@ -2536,6 +2590,7 @@ def _auto_setup(clients: SetupClients, workspace: str, inference_base_url: str |
                 workspace=workspace,
                 auth_header_format=auth_header_format,
                 default_extra_headers=default_extra_headers,
+                plan=plan,
             )
             console.print(f"  {CHECK} Registered provider '{provider_name}' ({display_url(host_url)})")
 

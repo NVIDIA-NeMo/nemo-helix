@@ -80,6 +80,7 @@ from nemo_helix_ext.cli.commands.setup import (
     _wait_for_sample_deployment,
     setup_command,
 )
+from nemo_helix_ext.cli.commands.setup_provider_connection import ProviderConnectionAPI, ProviderWritePlan
 from nemo_helix_ext.cli.commands.skills import registry as skills_registry
 from nemo_helix_ext.cli.commands.skills.base import Scope, Skill
 from nemo_helix_ext.cli.commands.skills.registry import UnsupportedAgentError
@@ -129,6 +130,20 @@ def setup_clock(monkeypatch):
     monkeypatch.setattr(setup_commands, "monotonic", lambda: elapsed)
     monkeypatch.setattr(setup_commands, "wall_time", lambda: elapsed)
     monkeypatch.setattr(setup_commands, "_pause", pause)
+
+
+@pytest.fixture(autouse=True)
+def provider_write_preflight(monkeypatch):
+    """These unit tests isolate registration; separate wire tests exercise negotiation."""
+
+    def prepare(client, name, workspace, **kwargs):
+        try:
+            existing = client.get_provider(name=name, workspace=workspace).data()
+        except NotFoundError:
+            existing = None
+        return ProviderWritePlan(ProviderConnectionAPI.NESTED_PATCH, existing)
+
+    monkeypatch.setattr(setup_commands, "prepare_provider_write", prepare)
 
 
 @pytest.fixture(autouse=True)
@@ -590,8 +605,8 @@ class TestAutoSetup:
         assert client.models.create_provider.call_args.kwargs["workspace"] == "default"
         body = _create_body(client)
         assert body.name == "openai"
-        assert body.host_url == "https://api.openai.com/v1"
-        assert body.api_key_secret_name == "openai-api-key"
+        assert body.http_config.host_url == "https://api.openai.com/v1"
+        assert body.http_config.api_key_secret_name == "openai-api-key"
 
     def test_openrouter_key_creates_provider(self):
         client = _make_mock_client()
@@ -600,8 +615,8 @@ class TestAutoSetup:
         assert result == "openrouter"
         body = _create_body(client)
         assert body.name == "openrouter"
-        assert body.host_url == "https://openrouter.ai/api/v1"
-        assert body.api_key_secret_name == "openrouter-api-key"
+        assert body.http_config.host_url == "https://openrouter.ai/api/v1"
+        assert body.http_config.api_key_secret_name == "openrouter-api-key"
 
     def test_nvidia_key_is_not_auto_created(self):
         client = _make_mock_client()
@@ -632,7 +647,7 @@ class TestAutoSetup:
         assert result == "my-custom-llm-example-com"
         body = _create_body(client)
         assert body.name == "my-custom-llm-example-com"
-        assert body.host_url == "https://my-custom-llm.example.com/v1"
+        assert body.http_config.host_url == "https://my-custom-llm.example.com/v1"
 
     def test_inference_base_url_override_works_with_nemo_default_key(self):
         client = _make_mock_client()
@@ -645,7 +660,7 @@ class TestAutoSetup:
         assert result == "inference-api-nvidia-com"
         body = _create_body(client)
         assert body.name == "inference-api-nvidia-com"
-        assert body.host_url == "https://inference-api.nvidia.com/v1"
+        assert body.http_config.host_url == "https://inference-api.nvidia.com/v1"
 
     def test_inference_base_url_override_preserves_env_provider_auth_metadata(self):
         client = _make_mock_client()
@@ -657,8 +672,8 @@ class TestAutoSetup:
             )
         assert result == "anthropic-proxy-example-com"
         body = _create_body(client)
-        assert body.host_url == "https://anthropic-proxy.example.com"
-        assert body.auth_header_format == "X-Api-Key: <auth_secret>"
+        assert body.http_config.host_url == "https://anthropic-proxy.example.com"
+        assert body.http_config.auth_header_format == "X-Api-Key: <auth_secret>"
 
     def test_existing_provider_updated_not_recreated(self):
         client = _make_mock_client(provider_exists=True, secret_exists=True)
@@ -692,8 +707,8 @@ class TestAutoSetup:
         assert result == "anthropic"
         body = _create_body(client)
         assert body.name == "anthropic"
-        assert body.api_key_secret_name == "anthropic-api-key"
-        assert body.auth_header_format == "X-Api-Key: <auth_secret>"
+        assert body.http_config.api_key_secret_name == "anthropic-api-key"
+        assert body.http_config.auth_header_format == "X-Api-Key: <auth_secret>"
         assert "required_extra_headers" not in body.model_fields_set
         assert api_key not in str(client.models.create_provider.call_args)
 
