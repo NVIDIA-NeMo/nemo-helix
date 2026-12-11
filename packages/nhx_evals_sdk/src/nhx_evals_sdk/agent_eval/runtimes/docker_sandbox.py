@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from nhx_evals_sdk.agent_eval.progress import map_bounded
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig, AgentEvalTask
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentEvalTrialStatus, AgentOutput, RunnerInfo
 from nhx_evals_sdk.values.evidence import CandidateEvidence, EvidenceDescriptor
@@ -142,13 +143,11 @@ class DockerSandboxAgentRuntime:
         if resolved_config.run_id is None:
             resolved_config = resolved_config.model_copy(update={"run_id": _new_runtime_run_id()})
         sdk = _load_agents_sdk()
-        semaphore = asyncio.Semaphore(resolved_config.parallelism)
 
         async def run_one(index: int, task: AgentEvalTask) -> AgentEvalTrial:
-            async with semaphore:
-                return await self._run_task(index, task, resolved_config, sdk)
+            return await self._run_task(index, task, resolved_config, sdk)
 
-        return await asyncio.gather(*(run_one(index, task) for index, task in enumerate(tasks)))
+        return await map_bounded(run_one, tasks, resolved_config.parallelism)
 
     async def _run_task(
         self,

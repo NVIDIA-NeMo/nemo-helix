@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -57,3 +58,24 @@ async def test_callable_runtime_captures_exception_as_failed_trial_but_rejects_b
 
     with pytest.raises(TypeError, match="TrialDraft, AgentOutput, or str"):
         await CallableAgentTaskRunner(bad_return_fn).run_tasks([_task("bad")])
+
+
+@pytest.mark.asyncio
+async def test_callable_runtime_keeps_only_parallelism_tasks_alive() -> None:
+    baseline = len(asyncio.all_tasks())
+    running = peak_running = peak_tasks = 0
+
+    async def agent_fn(task: AgentEvalTask) -> str:
+        nonlocal running, peak_running, peak_tasks
+        running += 1
+        peak_running = max(peak_running, running)
+        peak_tasks = max(peak_tasks, len(asyncio.all_tasks()) - baseline)
+        await asyncio.sleep(0)
+        running -= 1
+        return task.id
+
+    tasks = [_task(f"t{i}") for i in range(50)]
+    trials = await CallableAgentTaskRunner(agent_fn, parallelism=4).run_tasks(tasks)
+
+    assert [trial.task_id for trial in trials] == [task.id for task in tasks]
+    assert (peak_running, peak_tasks) == (4, 4)

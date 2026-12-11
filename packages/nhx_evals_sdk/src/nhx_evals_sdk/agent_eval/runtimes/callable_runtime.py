@@ -5,11 +5,11 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from nhx_evals_sdk.agent_eval.progress import map_bounded
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig, AgentEvalTask
 from nhx_evals_sdk.agent_eval.trials import (
     AgentEvalTrial,
@@ -79,17 +79,15 @@ class CallableAgentTaskRunner:
     ) -> list[AgentEvalTrial]:
         """Run every task through the callable and return one trial per task, in order."""
         parallelism = self._parallelism if self._parallelism is not None else (config.parallelism if config else 4)
-        semaphore = asyncio.Semaphore(max(1, parallelism))
 
-        async def run_one(task: AgentEvalTask) -> AgentEvalTrial:
-            async with semaphore:
-                try:
-                    result = await self._agent_fn(task)
-                except Exception as exc:  # noqa: BLE001 - surfaced as a FAILED trial, not a crash
-                    return self._failed_trial(task, exc)
-                return self._completed_trial(task, result)
+        async def run_one(_index: int, task: AgentEvalTask) -> AgentEvalTrial:
+            try:
+                result = await self._agent_fn(task)
+            except Exception as exc:  # noqa: BLE001 - surfaced as a FAILED trial, not a crash
+                return self._failed_trial(task, exc)
+            return self._completed_trial(task, result)
 
-        return list(await asyncio.gather(*(run_one(task) for task in tasks)))
+        return await map_bounded(run_one, tasks, parallelism)
 
     def _trial_id(self, task: AgentEvalTask) -> str:
         return f"{task.id}:{self._trial_id_suffix}"
