@@ -5624,7 +5624,7 @@ paths:
       - Evaluations
       summary: Patch Evaluation
       description: "Partially update an evaluation: only fields present in the request\
-        \ are changed.\n\nThe common case is curating an evaluation into another ExperimentGroup\
+        \ are changed.\n\nThe common case is curating an evaluation into another Experiment\
         \ \u2014 PATCH with the merged\n``experiment_ids``. Membership is replaced\
         \ (not appended), so send the full desired set; any new\ngroup must exist\
         \ and the set must be non-empty (an evaluation always belongs to >=1 group).\
@@ -5658,8 +5658,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/EvaluationResponse'
         '400':
-          description: A referenced ExperimentGroup does not exist, or experiment_ids
-            is empty
+          description: A referenced Experiment does not exist, or experiment_ids is
+            empty
         '404':
           description: Evaluation not found
         '409':

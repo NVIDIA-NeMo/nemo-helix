@@ -16,8 +16,8 @@ from typing import Annotated, Self
 from nhx.common.entities.values import DatetimeFilter, Filter, NumberFilter, map_entity_field
 from nhx.intake.entities.experiments import (
     ColumnLayout,
+    Evaluation,
     Experiment,
-    ExperimentGroup,
     ExperimentType,
     NullableExperimentType,
     ParetoConfig,
@@ -249,7 +249,7 @@ class ExperimentResponse(BaseModel):
     )
 
     @classmethod
-    def from_entity(cls, entity: ExperimentGroup) -> ExperimentResponse:
+    def from_entity(cls, entity: Experiment) -> ExperimentResponse:
         return cls(
             id=entity.id,
             name=entity.name,
@@ -377,7 +377,7 @@ class EvaluationResponse(BaseModel):
         return self.experiment_ids[0]
 
     @classmethod
-    def from_entity(cls, entity: Experiment) -> EvaluationResponse:
+    def from_entity(cls, entity: Evaluation) -> EvaluationResponse:
         return cls(
             id=entity.id,
             name=entity.name,
@@ -388,7 +388,7 @@ class EvaluationResponse(BaseModel):
             source_link=entity.source_link,
             metadata=entity.metadata,
             description=entity.description,
-            parent_evaluation_id=entity.parent_experiment_id,
+            parent_evaluation_id=entity.parent_evaluation_id,
             status=entity.status,
             root_cause=entity.root_cause,
             created_at=entity.created_at,
