@@ -130,7 +130,7 @@ def test_job_reconciler_syncs_active_job(
     mock_jobs_client.list_steps.assert_any_call(
         workspace="-",
         name="-",
-        query_params={"filter[status]": "paused,error,cancelled", "sort": "updated_at"},
+        query_params={"filter[status]": "paused,error,cancelled", "sort": "created_at", "page": 1, "page_size": 16},
     )
     assert mock_jobs_client.list_steps.call_count == 3
 
@@ -1039,27 +1039,23 @@ def test_reconciler_loop_stays_healthy_during_a_slow_retention_scan(
     mock_jobs_client,
     test_step_error: HelixJobStepWithContext,
 ):
-    """A retention scan far longer than the liveness window must not flag the loop unhealthy.
-
-    The scan runs on the reconcile thread, so the heartbeat per received step is what keeps the
-    health check from reading the scan as a stall.
-    """
+    """A multi-page retention scan yields between bounded pages and stays healthy."""
     swept = _aged_step(test_step_error, HelixJobStatus.ERROR, datetime.timedelta(days=1))
     swept.status_details = {**(swept.status_details or {}), STORAGE_SWEPT_AT: "2026-01-01T00:00:00+00:00"}
     scan_started, scan_finished = threading.Event(), threading.Event()
     scan_seconds, step_seconds = 1.0, 0.05
 
-    class SlowListing:
-        def items(self):
-            scan_started.set()
-            for _ in range(int(scan_seconds / step_seconds)):
-                time.sleep(step_seconds)
-                yield swept
-            scan_finished.set()
-
     def list_steps(**kwargs):
-        statuses = kwargs["query_params"].get("filter[status]", "")
-        return SlowListing() if HelixJobStatus.PAUSED.value in statuses else paginated_response([])
+        query = kwargs["query_params"]
+        if HelixJobStatus.PAUSED.value not in query.get("filter[status]", ""):
+            return paginated_response([])
+        scan_started.set()
+        time.sleep(step_seconds)
+        response = paginated_response([swept])
+        response.page.return_value.metadata["total_pages"] = int(scan_seconds / step_seconds)
+        if query["page"] == int(scan_seconds / step_seconds):
+            scan_finished.set()
+        return response
 
     mock_jobs_client.list_steps.side_effect = list_steps
     reconciler, _ = _reconciler(backend_registry, mock_nemo_client)
@@ -1072,7 +1068,9 @@ def test_reconciler_loop_stays_healthy_during_a_slow_retention_scan(
     loop.start()
     try:
         assert scan_started.wait(timeout=5)
+        deadline = time.monotonic() + 5
         while not scan_finished.is_set():
+            assert time.monotonic() < deadline
             if not loop.is_healthy:
                 unhealthy.append(loop.unhealthy_reason)
             time.sleep(0.02)

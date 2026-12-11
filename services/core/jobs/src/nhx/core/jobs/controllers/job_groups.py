@@ -3,7 +3,9 @@
 
 """Decide group work from stored observations; apply changes through the Jobs API."""
 
+import asyncio
 import logging
+import time
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from itertools import islice
@@ -42,6 +44,8 @@ logger = logging.getLogger(__name__)
 NO_WRITE_RETRY = RetryPolicy(max_retries=0)
 PAGE_SIZE = 16
 MEMBERS_PER_PASS = 16
+# A cancelled pass gets one bounded chance to report acknowledged member work.
+REPORT_TIMEOUT_SECONDS = 5
 
 
 def member_request(group: HelixJobGroup, member: JobGroupMember, name: str | None = None) -> CreateHelixJobRequest:
@@ -138,46 +142,87 @@ class MemberReports:
 
 
 class JobGroupReconciler:
-    def __init__(self) -> None:
+    def __init__(self, pass_budget_seconds: float = 10) -> None:
+        self.pass_budget_seconds = pass_budget_seconds
         self.page = 1
-        self.member_offsets: dict[str, int] = {}
+        self.next_member_indexes: dict[str, int] = {}
         self.deletion_pages: dict[str, int] = {}
 
     async def step(self, *, stopped: Callable[[], bool], on_progress: Callable[[], None] | None = None) -> None:
         async with get_async_nemo_client(as_service="jobs", internal=True, retry=NO_WRITE_RETRY) as client:
             store = EntityClient(AsyncEntitiesClient.from_client(client))
             jobs_client = AsyncJobsClient.from_client(client)
-            response = await store.list(
-                HelixJobGroup,
-                workspace=ALL_WORKSPACES,
-                filter_obj={
-                    "controller_state.status": {
-                        "$in": [
-                            JobGroupStatus.PENDING,
-                            JobGroupStatus.ACTIVE,
-                            JobGroupStatus.CANCELLING,
-                            JobGroupStatus.DELETION_PENDING,
-                        ]
-                    }
-                },
-                sort="created_at",
-                page=self.page,
-                page_size=PAGE_SIZE,
-                on_decode_error=log_unreadable_job_group,
-            )
+            started = time.monotonic()
+            async with asyncio.timeout(self.pass_budget_seconds):
+                response = await store.list(
+                    HelixJobGroup,
+                    workspace=ALL_WORKSPACES,
+                    filter_obj={
+                        "controller_state.status": {
+                            "$in": [
+                                JobGroupStatus.PENDING,
+                                JobGroupStatus.ACTIVE,
+                                JobGroupStatus.CANCELLING,
+                                JobGroupStatus.DELETION_PENDING,
+                            ]
+                        }
+                    },
+                    sort="created_at",
+                    page=self.page,
+                    page_size=PAGE_SIZE,
+                    on_decode_error=log_unreadable_job_group,
+                )
             self.page = self.page + 1 if self.page < response.pagination.total_pages else 1
-            for group in response.data:
-                if stopped():
-                    return
+            if on_progress is not None:
+                on_progress()
+            tasks = []
+            try:
+                for group in response.data:
+                    if stopped():
+                        break
+                    tasks.append(
+                        asyncio.create_task(self._reconcile_one(group, store, jobs_client, on_progress=on_progress))
+                    )
+                if tasks:
+                    _, pending = await asyncio.wait(
+                        tasks, timeout=max(0, self.pass_budget_seconds - (time.monotonic() - started))
+                    )
+                    if pending:
+                        logger.info("JobGroup pass budget exhausted", extra={"unfinished_groups": len(pending)})
+            finally:
+                # Cancel once: a second cancellation could interrupt the bounded report
+                # flush. Drain before reusing offsets, opening another pass or closing HTTP.
+                for task in tasks:
+                    if not task.done() and not task.cancelling():
+                        task.cancel()
+                draining = asyncio.gather(*tasks, return_exceptions=True)
                 try:
-                    await self.reconcile_group(group, store, jobs_client, on_progress=on_progress)
-                except (EntityConflictError, EntityNotFoundError):
-                    continue
-                except Exception:
-                    logger.exception("Could not reconcile JobGroup", extra={"group": group.id})
-                finally:
-                    if on_progress is not None:
-                        on_progress()
+                    await asyncio.shield(draining)
+                except asyncio.CancelledError:
+                    await draining
+                    raise
+                logger.debug(
+                    "JobGroup pass completed",
+                    extra={"groups": len(tasks), "duration_seconds": time.monotonic() - started},
+                )
+
+    async def _reconcile_one(
+        self,
+        group: HelixJobGroup,
+        store: EntityClient,
+        jobs_client: AsyncJobsClient,
+        *,
+        on_progress: Callable[[], None] | None,
+    ) -> None:
+        try:
+            await self.reconcile_group(group, store, jobs_client, on_progress=on_progress)
+        except (EntityConflictError, EntityNotFoundError):
+            pass
+        except Exception:
+            logger.exception("Could not reconcile JobGroup", extra={"group": group.id})
+        finally:
+            if on_progress is not None:
+                on_progress()
 
     async def reconcile_group(
         self,
@@ -194,6 +239,28 @@ class JobGroupReconciler:
         if state.status.terminal:
             return
         reports = MemberReports(group)
+        try:
+            await self._reconcile_members(group, store, jobs_client, reports, on_progress=on_progress)
+        finally:
+            # Side effects that returned an ID before interruption still get reported.
+            # On timeout/lost response, deterministic names recover them next pass.
+            report = asyncio.create_task(self._report_members(group, jobs_client, reports))
+            try:
+                await asyncio.shield(report)
+            except asyncio.CancelledError:
+                await report
+                raise
+
+    async def _reconcile_members(
+        self,
+        group: HelixJobGroup,
+        store: EntityClient,
+        jobs_client: AsyncJobsClient,
+        reports: MemberReports,
+        *,
+        on_progress: Callable[[], None] | None,
+    ) -> None:
+        state = group.controller_state
         stopping = state.status == JobGroupStatus.CANCELLING
         member_count = len(group.submission.members)
         if stopping:
@@ -201,9 +268,12 @@ class JobGroupReconciler:
                 reports.finish(index, JobGroupMemberOutcome.CANCELLED)
         in_flight = state.members_in_flight(member_count)
         if in_flight:
-            offset = self.member_offsets.get(group.id, 0) % len(in_flight)
-            self.member_offsets[group.id] = (offset + MEMBERS_PER_PASS) % len(in_flight)
+            next_index = self.next_member_indexes.get(group.id, 0)
+            offset = next((position for position, index in enumerate(in_flight) if index >= next_index), 0)
             for index in (in_flight[offset:] + in_flight[:offset])[:MEMBERS_PER_PASS]:
+                # Advance before awaiting: even an interrupted member has had its turn.
+                # Submission indexes stay stable when earlier members leave in-flight.
+                self.next_member_indexes[group.id] = (index + 1) % member_count
                 await self.reconcile_member(group, index, store, jobs_client, reports, stopping=stopping)
                 if on_progress is not None:
                     on_progress()
@@ -213,8 +283,14 @@ class JobGroupReconciler:
             available = state.available_claims(group.submission.max_concurrent_jobs, MEMBERS_PER_PASS)
             for index in islice(state.pending_members(member_count), available):
                 reports.claim(index)
+
+    async def _report_members(self, group: HelixJobGroup, jobs_client: AsyncJobsClient, reports: MemberReports) -> None:
+        async with asyncio.timeout(REPORT_TIMEOUT_SECONDS):
+            await self._send_reports(group, jobs_client, reports)
+
+    async def _send_reports(self, group: HelixJobGroup, jobs_client: AsyncJobsClient, reports: MemberReports) -> None:
         # Even an empty report can settle a group left with all outcomes recorded.
-        settled = state.settle(member_count)
+        settled = group.controller_state.settle(len(group.submission.members))
         if reports.changes or settled:
             result = (
                 await jobs_client.update_job_group_members(
@@ -232,7 +308,7 @@ class JobGroupReconciler:
                         },
                     )
             if JobGroupStatus(result.status).terminal:
-                self.member_offsets.pop(group.id, None)
+                self.next_member_indexes.pop(group.id, None)
 
     async def find_owned_job(self, group: HelixJobGroup, job_id: str, store: EntityClient) -> HelixJob | None:
         try:
@@ -439,7 +515,11 @@ class JobGroupReconciler:
             message = attempt.error_details.get("message") if attempt.error_details else None
             reports.finish(index, JobGroupMemberOutcome(attempt.status.value), str(message) if message else None)
         elif stopping:
-            await jobs_client.cancel_job_attempt(job=job.id, attempt=attempt.id, workspace=group.workspace)
+            # The API saves the cancelling Step before rolling it up to this
+            # current Attempt. The Job reconciler now owns backend termination;
+            # repeating cancel only competes with its status update.
+            if attempt.status != HelixJobStatus.CANCELLING or job.current_attempt_id != attempt.id:
+                await jobs_client.cancel_job_attempt(job=job.id, attempt=attempt.id, workspace=group.workspace)
         elif attempt.status == HelixJobStatus.CREATED:
             await jobs_client.publish_job_attempt(job=job.id, attempt=attempt.id, workspace=group.workspace)
 
@@ -474,4 +554,4 @@ class JobGroupReconciler:
                 group=group.id, workspace=group.workspace, query_params={"finalize": True}
             )
             self.deletion_pages.pop(group.id, None)
-            self.member_offsets.pop(group.id, None)
+            self.next_member_indexes.pop(group.id, None)
