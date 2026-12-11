@@ -22,6 +22,10 @@ on:
     - cron: "0 10 * * *"  # 10:00 UTC (02:00 PST), ahead of the 16:00 America/Los_Angeles RC cut
   workflow_dispatch:
     inputs:
+      preview_alert:
+        description: "Temporary branch-only alert review: one [TEST] Slack alert and isolated issue."
+        type: boolean
+        default: false
       repeat:
         description: Copies to run, each on its own runner and kind cluster.
         required: false
@@ -54,6 +58,7 @@ env:
 jobs:
   plan:
     name: Plan
+    if: ${{ !inputs.preview_alert }}
     runs-on: ubuntu-latest
     outputs:
       source_sha: ${{ steps.plan.outputs.source_sha }}
@@ -407,7 +412,7 @@ jobs:
     name: Report
     needs: [plan, find-images, build-images, kind-taskset-runs-e2e]
     # Its own job: a job whose dependency failed is skipped, so an alert inside the e2e job would miss a failed build.
-    if: always() && (github.event_name == 'schedule' || inputs.classify_for != '')
+    if: always() && !inputs.preview_alert && (github.event_name == 'schedule' || inputs.classify_for != '')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -441,10 +446,54 @@ jobs:
   summary:
     name: Manual run summary
     needs: [plan, find-images, build-images, kind-taskset-runs-e2e]
-    if: always() && github.event_name == 'workflow_dispatch' && inputs.classify_for == ''
+    if: always() && !inputs.preview_alert && github.event_name == 'workflow_dispatch' && inputs.classify_for == ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       actions: read
       contents: read
     steps: *report-steps
+
+  preview-jobs:
+    if: github.event_name == 'workflow_dispatch' && inputs.preview_alert && github.ref == 'refs/heads/aalgo-1541-e2e-alerts/ngoncharenko'
+    name: Kind taskset runs e2e (auth-${{ matrix.auth }}, exchange-${{ matrix.exchange }}, 1)
+    runs-on: ubuntu-latest
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {auth: "off", exchange: "false"}
+          - {auth: "on", exchange: "false"}
+          - {auth: "on", exchange: "true"}
+    steps:
+      - name: Set up the Authentik demo with taskset runs
+        if: matrix.exchange == 'true'
+        run: |
+          echo "::error::[TEST] Simulated Authentik setup failure for alert review. No action required."
+          exit 1
+      - name: Run taskset runs e2e
+        run: echo "[TEST] Simulated passing checks. No cluster started."
+
+  preview-alert:
+    name: "[TEST] Taskset alert review"
+    needs: [preview-jobs]
+    if: >-
+      always() && github.event_name == 'workflow_dispatch' && inputs.preview_alert &&
+      github.ref == 'refs/heads/aalgo-1541-e2e-alerts/ngoncharenko' &&
+      github.run_attempt == '1' && needs.preview-jobs.result == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Publish one test alert and simulate the in-place verdict
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SLACK_ALERTS_WEBHOOK: ${{ secrets.SLACK_ALERTS_WEBHOOK }}
+        run: python3 .github/scripts/preview_taskset_alert.py
