@@ -74,6 +74,7 @@ export const flagDefinitions = {
   commandPaletteEnabled: booleanFlag('VITE_FF_COMMAND_PALETTE_ENABLED', false),
   customizerEnabled: previewFlag('VITE_FF_CUSTOMIZER_ENABLED', true),
   dashboardSandboxEnabled: previewFlag('VITE_FF_DASHBOARD_SANDBOX_ENABLED', true),
+  dataViewLayoutToggleEnabled: booleanFlag('VITE_FF_DATA_VIEW_LAYOUT_TOGGLE_ENABLED', false),
   evalsBenchmarksEnabled: previewFlag('VITE_FF_EVALS_BENCHMARKS_ENABLED', false),
   evalsEnabled: previewFlag('VITE_FF_EVALS_ENABLED', true),
   experiment: previewFlag('VITE_FF_EXPERIMENT', true),
