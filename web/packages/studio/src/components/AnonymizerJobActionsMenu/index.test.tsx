@@ -76,11 +76,6 @@ describe('AnonymizerJobActionsMenu page commands', () => {
 });
 
 describe('AnonymizerJobActionsMenu Run evaluation', () => {
-  const openMenu = async () => {
-    await userEvent.click(screen.getByTestId('quick-actions-menu-trigger'));
-    return within(screen.getByTestId('quick-actions-menu-content'));
-  };
-
   const captureEvaluateRequest = () => {
     const captured: { request?: EvaluateJobRequest } = {};
     server.use(
@@ -94,7 +89,7 @@ describe('AnonymizerJobActionsMenu Run evaluation', () => {
 
   const openEvaluationModal = async (runJob: AnonymizerJob) => {
     renderMenu(<AnonymizerJobActionsMenu job={runJob} includeRunEvaluation pageCommands />);
-    await userEvent.click((await openMenu()).getByRole('menuitem', { name: 'Run evaluation' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Run Evaluation' }));
     await screen.findByRole('dialog');
   };
 
@@ -141,6 +136,60 @@ describe('AnonymizerJobActionsMenu Run evaluation', () => {
     const dialog = within(screen.getByRole('dialog'));
 
     expect(dialog.getByRole('radio', { name: 'Same as the run (nvidia/validator)' })).toBeChecked();
+  });
+
+  it("falls back to the run's entity validator model when the rewrite evaluator is empty", async () => {
+    await openEvaluationModal(
+      job(HelixJobStatus.completed, {
+        model_configs: runModelConfigs,
+        selected_models: { detection: { entity_validator: 'model-1' }, rewrite: { evaluator: '' } },
+      })
+    );
+    const dialog = within(screen.getByRole('dialog'));
+
+    expect(dialog.getByRole('radio', { name: 'Same as the run (nvidia/validator)' })).toBeChecked();
+  });
+
+  it('names every judge model when the run picked its own for some evaluate roles', async () => {
+    await openEvaluationModal(
+      job(HelixJobStatus.completed, {
+        model_configs: runModelConfigs,
+        selected_models: { rewrite: { evaluator: 'model-1' }, evaluate: { rewrite_judge: 'judge' } },
+      })
+    );
+    const dialog = within(screen.getByRole('dialog'));
+
+    expect(
+      dialog.getByRole('radio', { name: 'Same as the run (nvidia/validator, nvidia/evaluator)' })
+    ).toBeChecked();
+  });
+
+  it('stays on the run when the modal is closed before the evaluation starts', async () => {
+    let respond: () => void = () => {};
+    const responded = new Promise<void>((resolve) => {
+      respond = resolve;
+    });
+    let handled: () => void = () => {};
+    const requestHandled = new Promise<void>((resolve) => {
+      handled = resolve;
+    });
+    server.use(
+      http.post(ANONYMIZER_EVALUATE_JOBS_URL, async () => {
+        await responded;
+        handled();
+        return HttpResponse.json(anonymizerEvaluateJob('my-eval', 'my-job'));
+      })
+    );
+    await openEvaluationModal(job(HelixJobStatus.completed));
+    const dialog = within(screen.getByRole('dialog'));
+
+    await userEvent.click(dialog.getByRole('button', { name: 'Run Evaluation' }));
+    await userEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+    respond();
+    await requestHandled;
+
+    expect(await screen.findByText('Evaluation started.')).toBeInTheDocument();
+    expect(screen.queryByTestId(LOCATION_DISPLAY_TEST_ID)).not.toBeInTheDocument();
   });
 
   it("judges with a picked model added to the run's model pool", async () => {
@@ -217,7 +266,7 @@ describe('AnonymizerJobActionsMenu Run evaluation', () => {
     });
   });
 
-  it('does not offer Run evaluation before the run completes', async () => {
+  it('does not offer Run evaluation before the run completes', () => {
     renderMenu(
       <AnonymizerJobActionsMenu
         job={job(HelixJobStatus.active)}
@@ -227,15 +276,13 @@ describe('AnonymizerJobActionsMenu Run evaluation', () => {
     );
 
     expect(enabledIds()).toEqual(['job.cancel']);
-    expect(
-      (await openMenu()).queryByRole('menuitem', { name: 'Run evaluation' })
-    ).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Run Evaluation' })).not.toBeInTheDocument();
   });
 
   it('does not offer Run evaluation outside the details page', () => {
     renderMenu(<AnonymizerJobActionsMenu job={job(HelixJobStatus.completed)} includeViewDetails />);
 
     expect(screen.getByTestId('quick-actions-menu-trigger')).toBeInTheDocument();
-    expect(screen.queryByText('Run evaluation')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Run Evaluation' })).not.toBeInTheDocument();
   });
 });
