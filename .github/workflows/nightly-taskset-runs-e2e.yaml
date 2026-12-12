@@ -44,7 +44,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Actions keeps one pending run per group. A manual summary must not displace a queued classifier.
+  group: ${{ github.workflow }}${{ github.event_name == 'workflow_dispatch' && inputs.classify_for == '' && '-manual' || '' }}-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -209,6 +210,7 @@ jobs:
             workload_token_exchange: true
     env:
       KIND_CLUSTER_NAME: gha-${{ github.run_id }}-${{ github.run_attempt }}-taskset-runs-${{ matrix.auth }}-${{ matrix.workload_token_exchange }}-${{ matrix.copy }}
+      TASKSET_ARTIFACT: kind-taskset-runs-e2e-auth-${{ matrix.auth }}-exchange-${{ matrix.workload_token_exchange }}-${{ matrix.copy }}-attempt-${{ github.run_attempt }}-kubernetes-artifacts
       # The Authentik demo installs into its own namespace.
       KUBE_NAMESPACE: ${{ matrix.workload_token_exchange && 'nemo-authentik' || 'nemo-helix' }}
       # Every successful build matrix leg returns the same registry and tag.
@@ -364,6 +366,9 @@ jobs:
           NHX_E2E_KUBE_NAMESPACE: ${{ env.KUBE_NAMESPACE }}
         run: |
           set -euo pipefail
+          # download-artifact drops the directory name when exactly one artifact matches.
+          mkdir -p "${E2E_SERVICES_LOG_DIR}"
+          touch "${E2E_SERVICES_LOG_DIR}/${TASKSET_ARTIFACT}.row"
           export NHX_BASE_URL="${NHX_E2E_CLUSTER_URL}"
           if [[ "${AUTH}" == on ]]; then
             # A non-admin user: workspace-owner grants are what the Job-identity bugs are about.
@@ -399,7 +404,7 @@ jobs:
         uses: ./.github/actions/finalize-kind-e2e
         with:
           kind-cluster-name: ${{ env.KIND_CLUSTER_NAME }}
-          artifact-name: kind-taskset-runs-e2e-auth-${{ matrix.auth }}-exchange-${{ matrix.workload_token_exchange }}-${{ matrix.copy }}-kubernetes-artifacts
+          artifact-name: ${{ env.TASKSET_ARTIFACT }}
           junit-report: report-kubernetes-taskset-runs-e2e.xml
           services-log-dir: ${{ runner.temp }}/e2e-services-logs
 
@@ -414,7 +419,7 @@ jobs:
       actions: write
       contents: read
       issues: write
-    steps:
+    steps: &report-steps
       - name: Checkout the report helper
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -425,14 +430,26 @@ jobs:
         continue-on-error: true  # a run that failed before the test uploads none
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: kind-taskset-runs-e2e-*-kubernetes-artifacts
+          pattern: kind-taskset-runs-e2e-*-attempt-${{ github.run_attempt }}-kubernetes-artifacts
           path: ${{ runner.temp }}/artifacts
 
       - name: Report
         env:
           GH_TOKEN: ${{ github.token }}
           NEEDS_JSON: ${{ toJson(needs) }}
-          SOURCE_SHA: ${{ needs.plan.outputs.source_sha }}
+          SOURCE_SHA: ${{ needs.plan.outputs.source_sha || github.sha }}
           CLASSIFY_FOR: ${{ inputs.classify_for }}
+          SLACK_ALERTS_WEBHOOK: ${{ github.event_name == 'schedule' && secrets.SLACK_ALERTS_WEBHOOK || '' }}
           ARTIFACTS: ${{ runner.temp }}/artifacts
         run: python3 .github/scripts/nightly_taskset_runs_report.py
+
+  summary:
+    name: Manual run summary
+    needs: [plan, find-images, build-images, kind-taskset-runs-e2e]
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.classify_for == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps: *report-steps
