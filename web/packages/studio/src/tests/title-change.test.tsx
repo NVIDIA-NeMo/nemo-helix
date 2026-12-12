@@ -30,6 +30,7 @@ const pathParams = {
   [RP.dataDesignerJobName]: '',
   [RP.sessionId]: 'session-1',
   [RP.anonymizerJobName]: 'test-anonymizer-job',
+  [RP.anonymizerEvaluateJobName]: 'test-anonymizer-evaluate-job',
   [RP.deploymentName]: '',
   [RP.deploymentPanelView]: '',
   [RP.agentName]: '',

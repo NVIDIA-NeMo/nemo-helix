@@ -16,7 +16,7 @@ import {
   anonymizerParamMetadata,
   ROLE_LABELS,
 } from '@studio/routes/AnonymizerBuilderRoute/constants';
-import type { AnonymizerFormData } from '@studio/routes/AnonymizerBuilderRoute/schema';
+import type { RoleModelsFormData } from '@studio/routes/AnonymizerBuilderRoute/schema';
 import { useCallback, useEffect, useMemo, useState, type FC } from 'react';
 import { useController, useFormContext, useWatch } from 'react-hook-form';
 
@@ -64,7 +64,7 @@ export const RoleModelSelect: FC<RoleModelSelectProps> = ({
   applyModel,
   onCopyToAllRoles,
 }) => {
-  const { control, setValue } = useFormContext<AnonymizerFormData>();
+  const { control, setValue } = useFormContext<RoleModelsFormData>();
   const workspace = useWorkspaceFromPath();
   const { field, fieldState } = useController({ control, name: `roleModels.${role}.modelId` });
   const params = useWatch({ control, name: `roleModels.${role}.params` });
