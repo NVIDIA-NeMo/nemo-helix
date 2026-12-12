@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-/** Mirrors the user-facing rewrite columns in `anonymizer.engine.constants`. */
 export const REWRITE_METRIC_COLUMNS = {
   utilityScore: 'utility_score',
   leakageMass: 'leakage_mass',
@@ -57,7 +56,6 @@ export const formatFlag = (value: boolean | null): string => {
   return value ? 'Yes' : 'No';
 };
 
-/** Sorts unavailable values last in either direction. */
 export const compareRewriteMetric = (
   a: RewriteMetrics,
   b: RewriteMetrics,
@@ -131,7 +129,6 @@ const median = (values: readonly number[]): number | null => {
   return (sorted[middle - 1] + sorted[middle]) / 2;
 };
 
-/** Null when no record reported the flag, so an absent metric never reads as zero. */
 const countTrue = (values: readonly (boolean | null)[]): number | null => {
   const known = present(values);
   if (!known.length) {

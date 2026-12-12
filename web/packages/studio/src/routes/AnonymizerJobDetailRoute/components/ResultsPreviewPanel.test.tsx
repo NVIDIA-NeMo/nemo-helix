@@ -8,8 +8,9 @@ import { useState, type FC } from 'react';
 vi.mock('@studio/routes/AnonymizerJobDetailRoute/useResultPreview', () => ({
   useResultPreview: () => ({
     rows: [
-      { text: 'Hello John', text_replaced: 'Hello [NAME]' },
-      { text: 'Hello Jane', text_replaced: 'Hello [NAME]' },
+      { text: 'Hello John', text_replaced: 'Hello [NAME]', needs_human_review: true },
+      { text: 'Hello Jane', text_replaced: 'Hello [NAME]', needs_human_review: false },
+      { text: 'Hello Jim', text_replaced: 'Hello [NAME]', needs_human_review: true },
     ],
     textColumn: 'text',
     isLoading: false,
@@ -44,12 +45,12 @@ describe('ResultsPreviewPanel', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Details' })[0]);
 
     const modal = within(await screen.findByRole('dialog'));
-    expect(modal.getByText('Record 1 of 2')).toBeInTheDocument();
+    expect(modal.getByText('Record 1 of 3')).toBeInTheDocument();
     expect(modal.getByText('Hello John')).toBeInTheDocument();
 
     fireEvent.click(modal.getByRole('button', { name: 'Next record' }));
 
-    expect(modal.getByText('Record 2 of 2')).toBeInTheDocument();
+    expect(modal.getByText('Record 2 of 3')).toBeInTheDocument();
     expect(modal.getByText('Hello Jane')).toBeInTheDocument();
   });
 
@@ -58,8 +59,47 @@ describe('ResultsPreviewPanel', () => {
       history: '/anonymizer/jobs/job?sort=text',
     });
 
-    const records = screen.getAllByText(/^Hello (John|Jane)$/).map((el) => el.textContent);
-    expect(records).toEqual(['Hello Jane', 'Hello John']);
+    const records = screen.getAllByText(/^Hello (John|Jane|Jim)$/).map((el) => el.textContent);
+    expect(records).toEqual(['Hello Jane', 'Hello Jim', 'Hello John']);
+  });
+
+  it('steps through records in sorted table order', async () => {
+    renderRoute(<ResultsPreviewPanel workspace="default" artifactUrl="default/job#results" />, {
+      history: '/anonymizer/jobs/job?sort=text',
+    });
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Details' })[0]);
+
+    const modal = within(await screen.findByRole('dialog'));
+    expect(modal.getByText('Record 1 of 3')).toBeInTheDocument();
+    expect(modal.getByText('Hello Jane')).toBeInTheDocument();
+
+    fireEvent.click(modal.getByRole('button', { name: 'Next record' }));
+
+    expect(modal.getByText('Record 2 of 3')).toBeInTheDocument();
+    expect(modal.getByText('Hello Jim')).toBeInTheDocument();
+  });
+
+  it('steps through only the filtered records', async () => {
+    render(<ResultsPreviewPanel workspace="default" artifactUrl="default/job#results" isRewrite />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Needs review' }));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Details' })[0]);
+
+    const modal = within(await screen.findByRole('dialog'));
+    expect(modal.getByText('Record 1 of 2')).toBeInTheDocument();
+    expect(modal.getByText('Hello John')).toBeInTheDocument();
+
+    fireEvent.click(modal.getByRole('button', { name: 'Next record' }));
+
+    expect(modal.getByText('Record 2 of 2')).toBeInTheDocument();
+    expect(modal.getByText('Hello Jim')).toBeInTheDocument();
+  });
+
+  it('says the filters only cover the preview records', () => {
+    render(<ResultsPreviewPanel workspace="default" artifactUrl="default/job#results" isRewrite />);
+
+    expect(screen.getByText(/The filters search only these records/)).toBeInTheDocument();
   });
 
   it('closes the record preview when the artifact changes', async () => {
