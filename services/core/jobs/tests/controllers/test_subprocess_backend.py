@@ -92,7 +92,7 @@ def test_schedule_starts_process_and_stages_environment(
     mock_jobs_client.update_attempt_step_task.assert_called()
 
 
-@pytest.mark.parametrize("name", ["NHX_PRINCIPAL", "NEMO_JOB_SECRETS"])
+@pytest.mark.parametrize("name", ["NHX_PRINCIPAL", "NEMO_JOB_SECRETS", "NEMO_JOB_UID", "NEMO_JOB_ATTEMPT_ID"])
 def test_prepare_runtime_rejects_step_env_for_platform_injected_names(
     mock_nemo_client, tmp_path, mock_platform_config, test_step_pending, name
 ):
@@ -1366,29 +1366,6 @@ def test_schedule_registers_the_delegated_token_for_rotation(
     assert metadata.task_auth_env == {"NHX_PRINCIPAL": '{"id": "creator"}'}
     assert metadata.task_auth_service_attributes == {"evals": {"build": "b-1"}}
     assert (metadata.task_auth_job_id, metadata.task_auth_attempt_id) == (step.job_id, str(step.attempt_id))
-
-
-def test_schedule_signs_the_steps_job_not_one_its_environment_names(
-    mock_nemo_client, mock_jobs_client, tmp_path, mock_platform_config, test_step_pending
-):
-    backend = _subprocess_backend(mock_nemo_client, tmp_path, mock_platform_config)
-    step = _step_with_command(test_step_pending, ["/bin/sh", "-c", "exit 0"])
-    step.step_spec.environment = [
-        HelixJobEnvironmentVariable(name="NEMO_JOB_UID", value="id-other"),
-        HelixJobEnvironmentVariable(name="NEMO_JOB_ATTEMPT_ID", value="att-other"),
-    ]
-
-    _schedule_with_delegated_token(backend, step)
-
-    metadata = backend._process_registry.get(
-        SubprocessProcessKey(step.workspace, step.job, str(step.attempt_id), step.name)
-    )
-    assert metadata is not None
-    metadata.process.wait(timeout=5)
-    assert (metadata.task_auth_job_id, metadata.task_auth_attempt_id) == (
-        "platform-job-test-uid",
-        "test-job-attempt-id",
-    )
 
 
 def test_schedule_names_no_job_for_a_step_without_a_job_id(

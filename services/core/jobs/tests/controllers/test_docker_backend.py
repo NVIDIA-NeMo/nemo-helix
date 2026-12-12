@@ -1260,6 +1260,8 @@ def test_docker_job_rejects_reserved_step_auth_env_vars(docker_job, test_job_ste
     [
         ("NHX_PRINCIPAL", None, "NHX_PRINCIPAL"),
         ("NEMO_JOB_SECRETS", None, "NEMO_JOB_SECRETS"),
+        ("NEMO_JOB_UID", None, "NEMO_JOB_UID"),
+        ("NEMO_JOB_ATTEMPT_ID", None, "NEMO_JOB_ATTEMPT_ID"),
         ('NHX_PRINCIPAL={"id":"service:jobs","x":"', None, "must not contain"),
         ("X=default/a,NHX_PRINCIPAL", HelixJobSecretEnvironmentVariableRef(name="b"), "must match"),
     ],

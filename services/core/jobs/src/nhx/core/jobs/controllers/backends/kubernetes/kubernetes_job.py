@@ -41,6 +41,7 @@ from nhx.core.jobs.controllers.backends.base import (
     require_staleness_timeout_seconds,
     staleness_error_message,
     step_ttl_seconds_active,
+    validate_step_environment,
 )
 from nhx.core.jobs.controllers.backends.exceptions import SchedulingDeferred
 from nhx.core.jobs.controllers.backends.kubernetes.common import (
@@ -234,6 +235,11 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
                 "Kubernetes job not found for step, creating a new Kubernetes job",
                 extra={"job_name": job_name, "namespace": self.namespace},
             )
+
+        # Refuse a bad step before creating anything: if it failed later, no Job would exist
+        # to adopt and clean up its ConfigMap and NetworkPolicy.
+        environment = step.step_spec.environment if step.step_spec else None
+        validate_step_environment(environment or [], source="Job step environment keys")
 
         # Create a configmap storing the job's step config
         configmap_name = create_configmap(

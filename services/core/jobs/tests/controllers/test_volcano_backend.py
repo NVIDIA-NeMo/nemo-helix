@@ -2403,3 +2403,24 @@ def test_volcano_task_pods_carry_the_jobs_uid(
     body = volcano_job._custom_v1.create_namespaced_custom_object.call_args.kwargs["body"]  # ty: ignore[unresolved-attribute]
     labels = [task["template"]["metadata"]["labels"] for task in body["spec"]["tasks"]]
     assert labels and all(task_labels[JOB_UID_LABEL] == "platform-job-test-uid" for task_labels in labels)
+
+
+def test_schedule_refuses_a_reserved_step_env_name_before_creating_any_resource(
+    volcano_job: VolcanoJobBackend,
+    distributed_gpu_execution_provider: DistributedGPUExecutionProvider,
+    test_step_pending: HelixJobStepWithContext,
+):
+    volcano_job._execution_profile_config.step_network_policies_enabled = True
+    volcano_job._core_v1 = MagicMock()
+    volcano_job._networking_v1 = MagicMock()
+    volcano_job._custom_v1 = MagicMock()
+    step = _step_with_network(test_step_pending)
+    assert step.step_spec is not None
+    step.step_spec.environment = [HelixJobEnvironmentVariable(name="NEMO_JOB_UID", value="id-other")]
+
+    with pytest.raises(ValueError, match="NEMO_JOB_UID"):
+        volcano_job.schedule(distributed_gpu_execution_provider, step)
+
+    volcano_job._core_v1.create_namespaced_config_map.assert_not_called()
+    volcano_job._networking_v1.create_namespaced_network_policy.assert_not_called()
+    volcano_job._custom_v1.create_namespaced_custom_object.assert_not_called()
