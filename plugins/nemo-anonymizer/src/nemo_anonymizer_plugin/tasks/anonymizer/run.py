@@ -9,10 +9,13 @@ import json
 import logging
 import os
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
+import pyarrow as pa
 from anonymizer.engine.constants import COL_REPLACEMENT_APPLICATION
 from anonymizer.interface.anonymizer import Anonymizer
+from anonymizer.interface.results import AnonymizerResult
 from data_designer.config.models import ModelProvider as DDModelProvider
 from data_designer_nemo.model_provider import (
     get_nhx_provider,
@@ -29,6 +32,7 @@ from nemo_anonymizer_plugin.app.gliner_detector import (
 from nemo_anonymizer_plugin.app.input import prepare_anonymizer_input
 from nemo_anonymizer_plugin.app.task_config import AnonymizerStepConfig
 from nemo_anonymizer_plugin.app.upstream_logging import preserve_root_logging
+from nemo_anonymizer_plugin.sdk.job_results import JSON_COLUMNS_METADATA_KEY
 from nemo_helix_plugin.client.adapter import client_from_platform
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.client_provider import get_task_nemo_client
@@ -90,7 +94,7 @@ def _run_with_step_config(
     request = step_config.request
     if not step_config.model_configs_yaml:
         raise RuntimeError("Remote anonymizer task requires resolved model_configs.")
-    dd_providers = _resolve_provider_endpoints(service_sdk, step_config, workspace)
+    dd_providers = resolve_provider_endpoints(service_sdk, step_config.dd_model_providers, workspace)
     prepared_input = prepare_anonymizer_input(
         request.data,
         sdk=service_sdk,
@@ -128,14 +132,37 @@ def _run_with_step_config(
             stop_gliner_runtime()
 
     artifacts_dir = storage_path / "artifacts"
+    write_result_artifacts(
+        result,
+        artifacts_dir,
+        original_text_column=_get_original_text_column(result.trace_dataframe, request.data.text_column),
+    )
+    ctx.results.save(ARTIFACTS_RESULT_NAME, artifacts_dir)
+
+    logger.info(
+        "Anonymizer task complete (records=%d, failures=%d)",
+        len(result.dataframe),
+        len(result.failed_records or []),
+    )
+    return 0
+
+
+def write_result_artifacts(
+    result: AnonymizerResult,
+    artifacts_dir: Path,
+    *,
+    original_text_column: str,
+) -> None:
     artifacts_dir.mkdir(parents=True, exist_ok=True)
-    result.dataframe.to_parquet(artifacts_dir / "dataset.parquet", index=False)
-    _encode_skipped_span_label_counts(result.trace_dataframe).to_parquet(artifacts_dir / "trace.parquet", index=False)
+    dataset, dataset_json_columns = _encode_fieldless_structs(result.dataframe)
+    dataset.to_parquet(artifacts_dir / "dataset.parquet", index=False)
+    trace, trace_json_columns = _encode_fieldless_structs(_encode_skipped_span_label_counts(result.trace_dataframe))
+    trace.to_parquet(artifacts_dir / "trace.parquet", index=False)
+    metadata: dict[str, object] = {"original_text_column": original_text_column}
+    if dataset_json_columns or trace_json_columns:
+        metadata[JSON_COLUMNS_METADATA_KEY] = {"dataset": dataset_json_columns, "trace": trace_json_columns}
     with open(artifacts_dir / "metadata.json", "w", encoding="utf-8") as f:
-        json.dump(
-            {"original_text_column": _get_original_text_column(result.trace_dataframe, request.data.text_column)},
-            f,
-        )
+        json.dump(metadata, f)
     if result.failed_records:
         with open(artifacts_dir / "failed_records.json", "w", encoding="utf-8") as f:
             json.dump(
@@ -151,19 +178,10 @@ def _run_with_step_config(
                 indent=2,
             )
 
-    ctx.results.save(ARTIFACTS_RESULT_NAME, artifacts_dir)
 
-    logger.info(
-        "Anonymizer task complete (records=%d, failures=%d)",
-        len(result.dataframe),
-        len(result.failed_records or []),
-    )
-    return 0
-
-
-def _resolve_provider_endpoints(
+def resolve_provider_endpoints(
     sdk: NemoClient,
-    step_config: AnonymizerStepConfig,
+    dd_model_providers: list[dict[str, Any]],
     workspace: str,
 ) -> list[DDModelProvider] | None:
     """Re-resolve provider endpoints in the task environment.
@@ -171,11 +189,11 @@ def _resolve_provider_endpoints(
     The ``ModelProvider.endpoint`` URL captured at API time may resolve to a
     different in-cluster URL inside the task pod (matches what DD does).
     """
-    if not step_config.dd_model_providers:
+    if not dd_model_providers:
         return None
     models = client_from_platform(sdk, ModelsClient)
     refreshed: list[DDModelProvider] = []
-    for raw in step_config.dd_model_providers:
+    for raw in dd_model_providers:
         provider = DDModelProvider.model_validate(raw)
         provider_workspace, provider_name = parse_provider_reference(provider.name, workspace)
         nhx_provider = get_nhx_provider(sdk, provider_workspace, provider_name)
@@ -235,6 +253,49 @@ def _encode_skipped_span_label_counts(trace_dataframe: pd.DataFrame) -> pd.DataF
     encoded = trace_dataframe.copy(deep=False)
     encoded[COL_REPLACEMENT_APPLICATION] = trace_dataframe[COL_REPLACEMENT_APPLICATION].map(_encode)
     return encoded
+
+
+def _encode_fieldless_structs(frame: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
+    """JSON-encode object columns whose inferred Arrow type has a struct with no fields, which Parquet rejects."""
+    encoded = frame
+    encoded_columns: list[str] = []
+    for column in frame.columns:
+        if not _holds_nested_values(frame[column]):
+            continue
+        try:
+            arrow_type = pa.array(frame[column], from_pandas=True).type
+        except (pa.ArrowInvalid, pa.ArrowTypeError):
+            continue
+        if _has_fieldless_struct(arrow_type):
+            if encoded is frame:
+                encoded = frame.copy(deep=False)
+            encoded[column] = frame[column].map(_json_or_null)
+            encoded_columns.append(str(column))
+    return encoded, encoded_columns
+
+
+def _holds_nested_values(series: pd.Series) -> bool:
+    if series.dtype != object:
+        return False
+    first_valid = series.first_valid_index()
+    return first_valid is not None and isinstance(series[first_valid], dict | list)
+
+
+def _json_or_null(value: object) -> str | None:
+    if pd.api.types.is_scalar(value) and pd.isna(value):
+        return None
+    return json.dumps(value, default=str)
+
+
+def _has_fieldless_struct(arrow_type: pa.DataType) -> bool:
+    if pa.types.is_struct(arrow_type):
+        fields = [arrow_type.field(i) for i in range(arrow_type.num_fields)]
+        return not fields or any(_has_fieldless_struct(field.type) for field in fields)
+    if pa.types.is_list(arrow_type) or pa.types.is_large_list(arrow_type) or pa.types.is_fixed_size_list(arrow_type):
+        return _has_fieldless_struct(arrow_type.value_type)
+    if pa.types.is_map(arrow_type):
+        return _has_fieldless_struct(arrow_type.key_type) or _has_fieldless_struct(arrow_type.item_type)
+    return False
 
 
 def _get_original_text_column(trace_dataframe: object, fallback: str) -> str:

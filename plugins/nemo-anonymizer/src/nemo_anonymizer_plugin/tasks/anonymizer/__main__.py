@@ -6,6 +6,8 @@ import signal
 import sys
 from types import FrameType
 
+from nemo_anonymizer_plugin.app.task_config import EVALUATE_TASK_COMMAND
+from nemo_anonymizer_plugin.tasks.anonymizer.evaluate import evaluate
 from nemo_anonymizer_plugin.tasks.anonymizer.run import run
 
 logger = logging.getLogger(__name__)
@@ -20,6 +22,15 @@ def _shutdown_handler(signum: int, frame: FrameType | None) -> None:
     sys.exit(128 + signum)
 
 
+def main(argv: list[str]) -> int:
+    if argv == []:
+        return run()
+    if argv == [EVALUATE_TASK_COMMAND]:
+        return evaluate()
+    logger.error("Unknown anonymizer task arguments: %s", argv)
+    return 2
+
+
 if __name__ == "__main__":
     _configure_shutdown_handling()
-    sys.exit(run())
+    sys.exit(main(sys.argv[1:]))

@@ -16,6 +16,10 @@ from pydantic import ValidationError
 from starlette import status
 from starlette.responses import JSONResponse
 
+#: Evaluate jobs get their own ``source`` so neither job collection lists, and fails to render, the other's specs.
+EVALUATE_JOB_SOURCE = "nemo-anonymizer-plugin.evaluate"
+EVALUATE_JOB_DISCRIMINATOR = "evaluate"
+
 
 class AnonymizerService(NemoService):
     """Anonymizer service for NeMo Helix."""
@@ -33,6 +37,7 @@ class AnonymizerService(NemoService):
     def get_routers(self) -> list[RouterSpec]:
         from nemo_anonymizer_plugin.app import entity_labels
         from nemo_anonymizer_plugin.functions.preview import PreviewFunction
+        from nemo_anonymizer_plugin.jobs.evaluate import EvaluateJob
         from nemo_anonymizer_plugin.jobs.run import RunJob
         from nemo_helix_plugin.authz import AuthzScope
         from nemo_helix_plugin.functions.routes import add_function_routes
@@ -51,10 +56,21 @@ class AnonymizerService(NemoService):
                 description="Streaming preview of an Anonymizer config.",
             ),
             RouterSpec(
-                add_job_routes(RunJob, authz=scope),
+                add_job_routes(RunJob, authz=scope, excluded_job_discriminator=EVALUATE_JOB_DISCRIMINATOR),
                 prefix="/v2/workspaces/{workspace}",
                 tag="Anonymizer",
                 description="Job endpoints",
+            ),
+            RouterSpec(
+                add_job_routes(
+                    EvaluateJob,
+                    service_name=EVALUATE_JOB_SOURCE,
+                    authz=scope,
+                    job_discriminator=EVALUATE_JOB_DISCRIMINATOR,
+                ),
+                prefix="/v2/workspaces/{workspace}",
+                tag="Anonymizer",
+                description="Evaluate a completed Anonymizer run with LLM-as-judge metrics.",
             ),
             RouterSpec(
                 entity_labels.router,

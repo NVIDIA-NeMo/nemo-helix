@@ -8,7 +8,8 @@ from __future__ import annotations
 from typing import Any
 
 import data_designer.config as dd
-from anonymizer.config.anonymizer_config import AnonymizerConfig
+from anonymizer.config.anonymizer_config import AnonymizerConfig, EvaluateConfig
+from anonymizer.config.models import EvaluateModelSelection
 from anonymizer.config.replace_strategies import Annotate, Hash, Redact, ReplaceMethodBase, Substitute
 from nemo_anonymizer_plugin.app.input import AnonymizerInputSpec
 from nemo_anonymizer_plugin.app.model_configs import SelectedModelsOverrides
@@ -75,6 +76,101 @@ class AnonymizerStepConfig(BaseModel):
     # the Inference Gateway URL with the right auth headers. The task will pass
     # these to ``Anonymizer(model_providers=...)``.
     dd_model_providers: list[dict[str, Any]]
+
+
+class EvaluateRequest(BaseModel):
+    """User-facing request to judge a completed ``anonymizer.run`` job's result."""
+
+    model_config = {"json_schema_mode_override": "validation"}
+
+    job: str = Field(
+        min_length=1,
+        description="Name of a completed anonymizer run job in this workspace whose result is evaluated.",
+    )
+    config: EvaluateConfig = Field(default_factory=EvaluateConfig)
+    model_configs: list[dd.ModelConfig] | None = Field(
+        default=None,
+        description=(
+            "Model configs for the judges, added to the run job's model_configs. "
+            "A config here replaces a run config with the same alias."
+        ),
+    )
+    selected_models: SelectedModelsOverrides | None = Field(
+        default=None,
+        description=(
+            "Role->alias overrides, including the evaluate judge roles. Defaults to the run job's. "
+            "Judge roles left unset use the run's rewrite evaluator, or else its entity validator."
+        ),
+    )
+
+
+EVALUATE_TASK_COMMAND = "evaluate"
+
+
+class EvaluateStepConfig(BaseModel):
+    """Internal carrier passed to the task container for ``anonymizer.evaluate``."""
+
+    model_config = {"json_schema_mode_override": "validation"}
+
+    request: EvaluateRequest
+    source_job_id: str = Field(description="ID of the run job that was checked at submit.")
+    source_request: AnonymizerRequest
+    model_configs_yaml: str
+    dd_model_providers: list[dict[str, Any]]
+
+
+def resolve_evaluate_models(
+    request: EvaluateRequest,
+    source_request: AnonymizerRequest,
+) -> tuple[list[dd.ModelConfig] | None, SelectedModelsOverrides | None]:
+    model_configs = _merge_model_configs(source_request.model_configs, request.model_configs)
+    merged = _merge_selected_models(source_request.selected_models, request.selected_models)
+    return model_configs, _with_default_judges(merged)
+
+
+def _merge_model_configs(
+    base: list[dd.ModelConfig] | None,
+    overrides: list[dd.ModelConfig] | None,
+) -> list[dd.ModelConfig] | None:
+    if not base or not overrides:
+        return overrides or base
+    override_aliases = {config.alias for config in overrides}
+    return [*overrides, *(config for config in base if config.alias not in override_aliases)]
+
+
+def _with_default_judges(selected_models: SelectedModelsOverrides | None) -> SelectedModelsOverrides | None:
+    judge = _run_judge_alias(selected_models)
+    if selected_models is None or judge is None:
+        return selected_models
+    judges = selected_models.evaluate or {}
+    missing = {role: judge for role in EvaluateModelSelection.model_fields if role not in judges}
+    if not missing:
+        return selected_models
+    return selected_models.model_copy(update={"evaluate": {**missing, **judges}})
+
+
+def _run_judge_alias(selected_models: SelectedModelsOverrides | None) -> str | None:
+    if selected_models is None:
+        return None
+    evaluator = (selected_models.rewrite or {}).get("evaluator")
+    if evaluator:
+        return evaluator
+    validator = (selected_models.detection or {}).get("entity_validator")
+    if isinstance(validator, list):
+        return validator[0] if validator else None
+    return validator
+
+
+def _merge_selected_models(
+    base: SelectedModelsOverrides | None,
+    overrides: SelectedModelsOverrides | None,
+) -> SelectedModelsOverrides | None:
+    if base is None or overrides is None:
+        return overrides or base
+    merged = base.model_dump()
+    for section, roles in overrides.model_dump(exclude_none=True).items():
+        merged[section] = {**(merged[section] or {}), **roles}
+    return SelectedModelsOverrides.model_validate(merged)
 
 
 def _serialize_replace_method(replace: ReplaceMethodBase) -> dict:

@@ -30,6 +30,561 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /apis/anonymizer/v2/workspaces/{workspace}/jobs/evaluate:
+    post:
+      tags:
+      - Anonymizer
+      summary: Create Job
+      operationId: create_job_apis_anonymizer_v2_workspaces__workspace__jobs_evaluate_post
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EvaluateJobRequest'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvaluateJob'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    get:
+      tags:
+      - Anonymizer
+      summary: List Jobs
+      operationId: list_jobs_apis_anonymizer_v2_workspaces__workspace__jobs_evaluate_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: sort
+        in: query
+        required: false
+        schema:
+          allOf:
+          - $ref: '#/components/schemas/EvaluateJobsSortField'
+          description: The field to sort by. To sort in decreasing order, use `-`
+            in front of the field name.
+          default: -created_at
+        description: The field to sort by. To sort in decreasing order, use `-` in
+          front of the field name.
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          description: Page number.
+          default: 1
+          title: Page
+        description: Page number.
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          description: Page size.
+          default: 10
+          title: Page Size
+        description: Page size.
+      - in: query
+        name: filter
+        style: deepObject
+        required: false
+        explode: true
+        schema:
+          $ref: '#/components/schemas/EvaluateJobsListFilter'
+        description: Filter jobs on various criteria.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvaluateJobsPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/anonymizer/v2/workspaces/{workspace}/jobs/evaluate/{job}/results/{name}:
+    get:
+      tags:
+      - Anonymizer
+      summary: Get Job Result
+      operationId: get_job_result_apis_anonymizer_v2_workspaces__workspace__jobs_evaluate__job__results__name__get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: job
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Job
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HelixJobResultResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/anonymizer/v2/workspaces/{workspace}/jobs/evaluate/{job}/results/{name}/download:
+    get:
+      tags:
+      - Anonymizer
+      summary: Download Job Result
+      operationId: download_job_result_apis_anonymizer_v2_workspaces__workspace__jobs_evaluate__job__results__name__download_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: job
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Job
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '404':
+          description: Not Found
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/anonymizer/v2/workspaces/{workspace}/jobs/evaluate/{name}:
+    get:
+      tags:
+      - Anonymizer
+      summary: Get Job
+      operationId: get_job_apis_anonymizer_v2_workspaces__workspace__jobs_evaluate__name__get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvaluateJob'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    patch:
+      tags:
+      - Anonymizer
+      summary: Update Job
+      operationId: update_job_apis_anonymizer_v2_workspaces__workspace__jobs_evaluate__name__patch
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EvaluateJobUpdate'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvaluateJob'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - Anonymizer
+      summary: Delete Job
+      operationId: delete_job_apis_anonymizer_v2_workspaces__workspace__jobs_evaluate__name__delete
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '204':
+          description: Successful Response
+        '404':
+          description: Job not Found
+        '409':
+          description: Job is not in a terminal state
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/anonymizer/v2/workspaces/{workspace}/jobs/evaluate/{name}/attempts:
+    get:
+      tags:
+      - Anonymizer
+      summary: List Job Attempts
+      operationId: list_job_attempts_apis_anonymizer_v2_workspaces__workspace__jobs_evaluate__name__attempts_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: sort
+        in: query
+        required: false
+        schema:
+          enum:
+          - seq
+          - -seq
+          type: string
+          default: -seq
+          title: Sort
+      - name: filter
+        in: query
+        required: false
+        schema:
+          title: Filter
+          type: string
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          description: Page number.
+          default: 1
+          title: Page
+        description: Page number.
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          description: Page size.
+          default: 25
+          title: Page Size
+        description: Page size.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvaluateJobAttemptsPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/anonymizer/v2/workspaces/{workspace}/jobs/evaluate/{name}/attempts/{attempt}:
+    get:
+      tags:
+      - Anonymizer
+      summary: Get Job Attempt
+      operationId: get_job_attempt_apis_anonymizer_v2_workspaces__workspace__jobs_evaluate__name__attempts__attempt__get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: attempt
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Attempt
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvaluateJobAttempt'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/anonymizer/v2/workspaces/{workspace}/jobs/evaluate/{name}/cancel:
+    post:
+      tags:
+      - Anonymizer
+      summary: Cancel Job
+      operationId: cancel_job_apis_anonymizer_v2_workspaces__workspace__jobs_evaluate__name__cancel_post
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvaluateJob'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/anonymizer/v2/workspaces/{workspace}/jobs/evaluate/{name}/logs:
+    get:
+      tags:
+      - Anonymizer
+      summary: Get Job Logs
+      operationId: get_job_logs_apis_anonymizer_v2_workspaces__workspace__jobs_evaluate__name__logs_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: limit
+        in: query
+        required: false
+        schema:
+          title: Limit
+          type: integer
+      - name: page_cursor
+        in: query
+        required: false
+        schema:
+          title: Page Cursor
+          type: string
+      - name: tail
+        in: query
+        required: false
+        schema:
+          title: Tail
+          type: integer
+          maximum: 10000
+          exclusiveMinimum: 0
+      - name: attempt_id
+        in: query
+        required: false
+        schema:
+          title: Attempt Id
+          type: string
+      - name: step_id
+        in: query
+        required: false
+        schema:
+          title: Step Id
+          type: string
+      - name: task_id
+        in: query
+        required: false
+        schema:
+          title: Task Id
+          type: string
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HelixJobLogPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/anonymizer/v2/workspaces/{workspace}/jobs/evaluate/{name}/results:
+    get:
+      tags:
+      - Anonymizer
+      summary: List Job Results
+      operationId: list_job_results_apis_anonymizer_v2_workspaces__workspace__jobs_evaluate__name__results_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: attempt_id
+        in: query
+        required: false
+        schema:
+          title: Attempt Id
+          type: string
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HelixJobListResultResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/anonymizer/v2/workspaces/{workspace}/jobs/evaluate/{name}/status:
+    get:
+      tags:
+      - Anonymizer
+      summary: Get Job Status
+      operationId: get_job_status_apis_anonymizer_v2_workspaces__workspace__jobs_evaluate__name__status_get
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HelixJobStatusResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /apis/anonymizer/v2/workspaces/{workspace}/jobs/run:
     post:
       tags:
@@ -975,6 +1530,339 @@ components:
         \ a structured failure rather than letting the\nunderlying exception propagate\
         \ (which would close the connection\nabruptly). Pair with raising the underlying\
         \ exception for\nserver-side observability."
+    EvaluateConfig:
+      properties:
+        compute_detection_validity:
+          type: boolean
+          title: Compute Detection Validity
+          default: false
+      type: object
+      title: EvaluateConfig
+      description: "Optional knobs for :meth:`Anonymizer.evaluate`.\n\nReserved for\
+        \ genuinely evaluation-specific configuration \u2014 metric selection,\nper-judge\
+        \ model/prompt overrides, scoring thresholds, etc. The anonymization\nmode\
+        \ is **not** here: it travels on the ``AnonymizerResult`` /\n``PreviewResult``\
+        \ produced by ``run()`` / ``preview()`` and is read directly\nby ``evaluate()``,\
+        \ so users don't restate it and can't mis-state it.\n\nToday this is an empty\
+        \ placeholder; fields will be added as evaluation\nknobs are introduced."
+    EvaluateJob:
+      properties:
+        id:
+          title: Id
+          type: string
+        attempt_id:
+          title: Attempt Id
+          type: string
+        name:
+          type: string
+          title: Name
+        description:
+          title: Description
+          type: string
+        project:
+          title: Project
+          type: string
+        workspace:
+          title: Workspace
+          type: string
+        created_at:
+          title: Created At
+          type: string
+          format: date-time
+        updated_at:
+          title: Updated At
+          type: string
+          format: date-time
+        spec:
+          $ref: '#/components/schemas/EvaluateStepConfig'
+        status:
+          $ref: '#/components/schemas/HelixJobStatus'
+        status_details:
+          title: Status Details
+          additionalProperties: true
+          type: object
+        error_details:
+          title: Error Details
+          additionalProperties: true
+          type: object
+        ownership:
+          title: Ownership
+          additionalProperties: true
+          type: object
+        custom_fields:
+          title: Custom Fields
+          additionalProperties: true
+          type: object
+        control:
+          $ref: '#/components/schemas/JobControl'
+      type: object
+      required:
+      - name
+      - spec
+      title: EvaluateJob
+    EvaluateJobAttempt:
+      properties:
+        id:
+          type: string
+          title: Id
+        name:
+          type: string
+          title: Name
+        job:
+          type: string
+          title: Job
+        workspace:
+          type: string
+          title: Workspace
+        seq:
+          type: integer
+          title: Seq
+        spec:
+          $ref: '#/components/schemas/EvaluateStepConfig'
+        status:
+          $ref: '#/components/schemas/HelixJobStatus'
+        status_details:
+          additionalProperties: true
+          type: object
+          title: Status Details
+        error_details:
+          title: Error Details
+          additionalProperties: true
+          type: object
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        updated_at:
+          type: string
+          format: date-time
+          title: Updated At
+        is_current:
+          type: boolean
+          title: Is Current
+      type: object
+      required:
+      - id
+      - name
+      - job
+      - workspace
+      - seq
+      - spec
+      - status
+      - created_at
+      - updated_at
+      - is_current
+      title: EvaluateJobAttempt
+    EvaluateJobAttemptsPage:
+      properties:
+        data:
+          items:
+            $ref: '#/components/schemas/EvaluateJobAttempt'
+          type: array
+          title: Data
+        pagination:
+          oneOf:
+          - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
+          description: Pagination information.
+        sort:
+          oneOf:
+          - type: string
+          - type: 'null'
+          title: Sort
+          description: The field on which the results are sorted.
+        filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Filter
+          description: Filtering information.
+      type: object
+      required:
+      - data
+      title: EvaluateJobAttemptsPage
+    EvaluateJobRequest:
+      properties:
+        name:
+          title: Name
+          type: string
+          maxLength: 63
+          pattern: ^[a-z](?!.*--)[a-z0-9\-@.+_]{1,62}(?<!-)$
+          description: Job name. Name must start with a lowercase letter, be 2-63
+            characters, and use lowercase letters, digits, hyphens, and dots (no consecutive
+            hyphens, cannot end with a hyphen). Auto-generated when omitted.
+        description:
+          title: Description
+          type: string
+        project:
+          title: Project
+          type: string
+        spec:
+          $ref: '#/components/schemas/EvaluateRequest'
+        profile:
+          title: Profile
+          type: string
+        options:
+          title: Options
+          additionalProperties: true
+          type: object
+        ownership:
+          title: Ownership
+          additionalProperties: true
+          type: object
+        custom_fields:
+          title: Custom Fields
+          additionalProperties: true
+          type: object
+        output_location:
+          title: Output Location
+          type: string
+      type: object
+      required:
+      - spec
+      title: EvaluateJobRequest
+    EvaluateJobUpdate:
+      properties:
+        description:
+          title: Description
+          nullable: true
+          type: string
+        spec:
+          $ref: '#/components/schemas/EvaluateRequest'
+      additionalProperties: false
+      type: object
+      title: EvaluateJobUpdate
+    EvaluateJobsListFilter:
+      additionalProperties: false
+      properties:
+        created_at:
+          allOf:
+          - $ref: '#/components/schemas/DatetimeFilter'
+          description: Jobs created at 'gte' datetime or 'lte' datetime.
+        name:
+          anyOf:
+          - $ref: '#/components/schemas/StringFilter'
+          - type: string
+          description: Name of the job.
+          title: Name
+        workspace:
+          description: Workspace of the job.
+          title: Workspace
+          type: string
+        project:
+          description: Project containing the job.
+          title: Project
+          type: string
+        status:
+          allOf:
+          - $ref: '#/components/schemas/HelixJobStatus'
+          description: The current status.
+        spec:
+          description: Filter on a path within the job's spec, e.g. `spec.target.format`.
+          title: Spec
+          additionalProperties: true
+          type: object
+        updated_at:
+          allOf:
+          - $ref: '#/components/schemas/DatetimeFilter'
+          description: Jobs updated at 'gte' datetime or 'lte' datetime.
+      title: EvaluateJobsListFilter
+      type: object
+    EvaluateJobsPage:
+      properties:
+        data:
+          items:
+            $ref: '#/components/schemas/EvaluateJob'
+          type: array
+          title: Data
+        pagination:
+          oneOf:
+          - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
+          description: Pagination information.
+        sort:
+          oneOf:
+          - type: string
+          - type: 'null'
+          title: Sort
+          description: The field on which the results are sorted.
+        filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Filter
+          description: Filtering information.
+      type: object
+      required:
+      - data
+      title: EvaluateJobsPage
+    EvaluateJobsSortField:
+      type: string
+      enum:
+      - created_at
+      - -created_at
+      - updated_at
+      - -updated_at
+      title: EvaluateJobsSortField
+    EvaluateRequest:
+      properties:
+        job:
+          type: string
+          minLength: 1
+          title: Job
+          description: Name of a completed anonymizer run job in this workspace whose
+            result is evaluated.
+        config:
+          $ref: '#/components/schemas/EvaluateConfig'
+        model_configs:
+          title: Model Configs
+          description: Model configs for the judges, added to the run job's model_configs.
+            A config here replaces a run config with the same alias.
+          items:
+            $ref: '#/components/schemas/ModelConfig'
+          type: array
+        selected_models:
+          allOf:
+          - $ref: '#/components/schemas/SelectedModelsOverrides'
+          description: Role->alias overrides, including the evaluate judge roles.
+            Defaults to the run job's. Judge roles left unset use the run's rewrite
+            evaluator, or else its entity validator.
+      type: object
+      required:
+      - job
+      title: EvaluateRequest
+      description: User-facing request to judge a completed ``anonymizer.run`` job's
+        result.
+    EvaluateStepConfig:
+      properties:
+        request:
+          $ref: '#/components/schemas/EvaluateRequest'
+        source_job_id:
+          type: string
+          title: Source Job Id
+          description: ID of the run job that was checked at submit.
+        source_request:
+          $ref: '#/components/schemas/AnonymizerRequest'
+        model_configs_yaml:
+          type: string
+          title: Model Configs Yaml
+        dd_model_providers:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Dd Model Providers
+      type: object
+      required:
+      - request
+      - source_job_id
+      - source_request
+      - model_configs_yaml
+      - dd_model_providers
+      title: EvaluateStepConfig
+      description: Internal carrier passed to the task container for ``anonymizer.evaluate``.
     FailedRecordsFrame:
       properties:
         kind:
@@ -1983,9 +2871,15 @@ components:
           additionalProperties:
             type: string
           type: object
+        evaluate:
+          title: Evaluate
+          additionalProperties:
+            type: string
+          type: object
       type: object
       title: SelectedModelsOverrides
-      description: 'Partial role -> alias overrides for the three workflows.
+      description: 'Partial role -> alias overrides for the detection, replace, rewrite
+        and evaluate workflows.
 
 
         Each section is optional and is merged onto the bundled YAML defaults at
