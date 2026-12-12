@@ -66,10 +66,9 @@ export const DEFAULT_MODEL = getEnvVar('VITE_DEFAULT_MODEL') ?? '';
 
 // Vars used by OpenTelemetry
 export const TELEMETRY_ENABLED = getEnvVar('VITE_TELEMETRY_ENABLED')?.toLowerCase() === 'true';
-const normalizedBaseUrl = trimTrailingSlashes(BASE_URL);
-export const OTEL_PROXY_URL = `${normalizedBaseUrl}/telemetry`;
+export const OTEL_PROXY_URL = `${PLATFORM_BASE_URL}/apis/studio/v2/telemetry`;
 // Names the Studio build the server is serving (services/studio/src/nhx/studio/static_files.py).
-export const STUDIO_VERSION_URL = `${normalizedBaseUrl}/version.json`;
+export const STUDIO_VERSION_URL = `${trimTrailingSlashes(BASE_URL)}/version.json`;
 export const OTEL_SERVICE_NAME = getEnvVar('VITE_OTEL_SERVICE_NAME');
 
 export const isLocalDevelopmentEnv = getEnvVar('VITE_IS_LOC_ENV')?.toLowerCase() === 'true';

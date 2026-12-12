@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { withHelixBrowserAuthRequest } from '@nemo/sdk/src/utils/platformRequest';
 import { type LogRecord, logs } from '@opentelemetry/api-logs';
 import { getWebAutoInstrumentations } from '@opentelemetry/auto-instrumentations-web';
 import { ZoneContextManager } from '@opentelemetry/context-zone';
@@ -28,6 +29,13 @@ import {
 } from '@studio/constants/environment';
 import { TraceQueueSpanProcessor } from '@studio/telemetry/TraceQueueSpanProcessor';
 
+// Resolve credentials at export time, including after sign-in or token renewal.
+const exporterConfig = (signal: 'logs' | 'traces') => ({
+  url: `${OTEL_PROXY_URL}/v1/${signal}`,
+  headers: async () =>
+    Object.fromEntries(new Headers((await withHelixBrowserAuthRequest()).headers)),
+});
+
 /**
  * Log Exporter used for local development that simply logs a record's message to the
  * console. By default, an OpenTelemetry log is an object with additional metadata
@@ -54,7 +62,7 @@ export const registerLoggerProvider = (): LoggerProvider => {
   const processors = isLocalDevelopmentEnv
     ? [new SimpleLogRecordProcessor(new SimpleConsoleLogExporter())]
     : TELEMETRY_ENABLED
-      ? [new BatchLogRecordProcessor(new OTLPLogExporter({ url: `${OTEL_PROXY_URL}/v1/logs` }))]
+      ? [new BatchLogRecordProcessor(new OTLPLogExporter(exporterConfig('logs')))]
       : [];
 
   const loggerProvider = new LoggerProvider({
@@ -81,7 +89,7 @@ export const registerTelemetryProvider = (): {
 
   // For deployed environments, also export traces to our proxy endpoint
   if (!isLocalDevelopmentEnv && TELEMETRY_ENABLED) {
-    const traceExporter = new OTLPTraceExporter({ url: `${OTEL_PROXY_URL}/v1/traces` });
+    const traceExporter = new OTLPTraceExporter(exporterConfig('traces'));
     spanProcessors.push(new BatchSpanProcessor(traceExporter));
   }
 

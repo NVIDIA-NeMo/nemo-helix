@@ -21,3 +21,13 @@ def test_studio_assistant_routes_are_ruled_for_authenticated_principals() -> Non
     assert messages.permissions == []
     assert messages.scopes == ["studio:write", "platform:write"]
     assert not messages.deny
+
+
+def test_telemetry_ingestion_requires_an_authenticated_principal() -> None:
+    contribution, problems, _warnings = _derive_service_contribution(StudioService())
+
+    assert not problems
+    ingest = contribution.endpoints["/apis/studio/v2/telemetry/v1/{signal}"]["post"]
+    assert ingest.callers == ["principal"]
+    assert ingest.scopes == ["studio:write", "platform:write"]
+    assert not ingest.deny

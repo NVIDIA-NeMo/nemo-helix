@@ -136,6 +136,18 @@ api:
 After the rollout, verify that the SDK resource has the new pod's UID and that the logs show
 the expected namespace and pod name.
 
+## Studio browser telemetry
+
+When `studio.telemetry_enabled` is enabled, Studio sends browser telemetry to
+`/apis/studio/v2/telemetry/v1/{signal}`. In auth-enabled deployments, the endpoint
+requires a signed-in caller; the public `/studio/telemetry` and `/telemetry` paths
+no longer forward data. Upgrade the Studio frontend and backend together.
+
+Behind a reverse proxy, set `platform.advertised_base_url` to the externally
+visible URL, or add the browser origin to `studio.otel.allowed_origins` if Studio
+is hosted separately. With cookie-based sign-in, serve the telemetry API on the
+same origin as Studio so the browser exporter includes the session cookie.
+
 ## GenAI workload telemetry
 
 To collect spans, metrics, and events for AI operations, instrument your workload
