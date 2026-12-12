@@ -7,23 +7,15 @@ import { render, screen } from '@studio/tests/util/render';
 const parquet = vi.hoisted(() => ({
   rows: [] as Record<string, unknown>[],
   error: null as Error | null,
-  downloadFile: vi.fn(),
-  readObjects: vi.fn(),
-}));
-
-vi.mock('@nemo/sdk/generated/platform/files', () => ({
-  filesDownloadFile: (...args: unknown[]) => {
-    parquet.downloadFile(...args);
-    if (parquet.error) {
-      return Promise.reject(parquet.error);
-    }
-    return Promise.resolve(new Blob());
-  },
+  readRemote: vi.fn(),
 }));
 
 vi.mock('@nemo/common/src/utils/parseRecords', () => ({
-  readParquetObjects: (...args: unknown[]) => {
-    parquet.readObjects(...args);
+  readRemoteParquetObjects: (...args: unknown[]) => {
+    parquet.readRemote(...args);
+    if (parquet.error) {
+      return Promise.reject(parquet.error);
+    }
     return Promise.resolve(parquet.rows);
   },
 }));
@@ -35,8 +27,7 @@ describe('RewriteMetricsPanel', () => {
   beforeEach(() => {
     parquet.rows = [];
     parquet.error = null;
-    parquet.downloadFile.mockClear();
-    parquet.readObjects.mockClear();
+    parquet.readRemote.mockClear();
   });
 
   it('summarizes every record of the result dataset', async () => {
@@ -49,12 +40,6 @@ describe('RewriteMetricsPanel', () => {
     render(<RewriteMetricsPanel workspace="default" artifactUrl="default/job#results/artifacts" />);
 
     expect(await screen.findByText('Records')).toBeInTheDocument();
-    expect(parquet.downloadFile).toHaveBeenCalledWith(
-      'default',
-      'job',
-      'results/artifacts/dataset.parquet',
-      expect.anything()
-    );
     expect(tileValue('Records')).toContain('3');
     expect(tileValue('Needs review')).toContain('2');
     expect(tileValue('High leak')).toContain('1');
@@ -63,21 +48,24 @@ describe('RewriteMetricsPanel', () => {
     expect(tileValue('Avg leakage mass')).toContain('2.00');
   });
 
-  it('decodes only the metric columns', async () => {
+  it('reads only the metric columns of the result dataset', async () => {
     parquet.rows = [{ utility_score: 0.5 }];
 
     render(<RewriteMetricsPanel workspace="default" artifactUrl="default/job#results/artifacts" />);
 
     await screen.findByText('Records');
-    expect(parquet.readObjects).toHaveBeenCalledWith(expect.anything(), {
-      columns: [
-        'utility_score',
-        'leakage_mass',
-        'weighted_leakage_rate',
-        'any_high_leaked',
-        'needs_human_review',
-      ],
-    });
+    expect(parquet.readRemote).toHaveBeenCalledWith(
+      expect.stringMatching(/\/filesets\/job\/-\/results%2Fartifacts%2Fdataset\.parquet$/),
+      expect.objectContaining({
+        columns: [
+          'utility_score',
+          'leakage_mass',
+          'weighted_leakage_rate',
+          'any_high_leaked',
+          'needs_human_review',
+        ],
+      })
+    );
   });
 
   it('shows Unavailable rather than zero when the metrics are missing', async () => {

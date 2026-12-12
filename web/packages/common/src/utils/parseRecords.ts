@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { parquetMetadata, parquetReadObjects } from 'hyparquet';
+import { asyncBufferFromUrl, parquetMetadata, parquetReadObjects } from 'hyparquet';
 
 /** The non-blank lines of a JSONL body, trimmed. Handles `\r\n` line endings. */
 export const jsonlLines = (text: string): string[] =>
@@ -57,13 +57,24 @@ const toBuffer = (source: ParquetSource): Promise<ArrayBuffer> | ArrayBuffer =>
 /** Decodes Parquet rows `[rowStart, rowEnd)` into plain objects. INT64 columns stay BigInt. */
 export const readParquetObjects = async (
   source: ParquetSource,
-  {
-    rowStart,
-    rowEnd,
-    columns,
-  }: { rowStart?: number; rowEnd?: number; columns?: string[] } = {}
+  { rowStart, rowEnd }: { rowStart?: number; rowEnd?: number } = {}
 ): Promise<Record<string, unknown>[]> =>
-  parquetReadObjects({ file: await toBuffer(source), rowStart, rowEnd, columns });
+  parquetReadObjects({ file: await toBuffer(source), rowStart, rowEnd });
+
+interface ReadRemoteParquetOptions {
+  readonly columns: string[];
+  readonly fetch: typeof globalThis.fetch;
+  readonly signal?: AbortSignal;
+}
+
+/** Fetches only the footer and the requested columns' byte ranges, or the whole file if the server ignores `Range`. */
+export const readRemoteParquetObjects = async (
+  url: string,
+  { columns, fetch, signal }: ReadRemoteParquetOptions
+): Promise<Record<string, unknown>[]> => {
+  const file = await asyncBufferFromUrl({ url, fetch, requestInit: { signal } });
+  return parquetReadObjects({ file, columns });
+};
 
 /** Reads the row count from the Parquet footer without decoding any rows. */
 export const parquetRowCount = async (source: ParquetSource): Promise<number> =>
