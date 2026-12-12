@@ -15,13 +15,19 @@
 #   through the exchange, so it has no exchange-off row.
 # Steps for the platform chart run when workload_token_exchange is false, the Authentik ones when it is true.
 
-name: Nightly taskset runs e2e
+name: "[TEST] Taskset cancellation fault"
 
 on:
-  schedule:
-    - cron: "0 10 * * *"  # 10:00 UTC (02:00 PST), ahead of the 16:00 America/Los_Angeles RC cut
   workflow_dispatch:
     inputs:
+      inject_cancel_fault:
+        description: "Run the isolated Auth ON / Exchange ON cancellation preview."
+        type: boolean
+        default: false
+      test_issue:
+        description: "Only for the second run: the first run's test issue."
+        type: string
+        default: ""
       repeat:
         description: Copies to run, each on its own runner and kind cluster.
         required: false
@@ -54,6 +60,10 @@ env:
 jobs:
   plan:
     name: Plan
+    if: >-
+      inputs.inject_cancel_fault && github.ref == 'refs/heads/taskset-cancel-preview/ngoncharenko' &&
+      github.run_attempt == '1' && inputs.source_sha == '' && inputs.repeat == 1 &&
+      ((inputs.test_issue == '' && inputs.classify_for == '') || (inputs.test_issue != '' && inputs.classify_for != ''))
     runs-on: ubuntu-latest
     outputs:
       source_sha: ${{ steps.plan.outputs.source_sha }}
@@ -147,7 +157,8 @@ jobs:
         shell: bash
         env:
           GHCR_TOKEN: ${{ github.token }}
-          SOURCE_SHA: ${{ needs.plan.outputs.source_sha }}
+          # Reuse the passing baseline's service images. Only the workflow and test reporting differ.
+          SOURCE_SHA: "2848334797467f037c9bef60da296b4d2672b4d2"
         run: |
           set -euo pipefail
           registry="ghcr.io/${GITHUB_REPOSITORY,,}"
@@ -352,6 +363,17 @@ jobs:
             --from-file "${RUNNER_TEMP}/builder-registry-password"
           uv run --frozen nemo secrets create builder-signing-key --workspace system --from-file "${key}"
 
+      - name: "[TEST] Give the surviving cancellation task a wrong solution"
+        if: matrix.auth == 'on' && matrix.workload_token_exchange
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Either slow task can be the survivor. Keep the delay and verifier intact.
+          for solution in e2e/data/taskset_runs_cancel_dataset/slow-{1,2}/solution/solve.sh; do
+            sed -i 's/Hello, universe!/Injected wrong answer!/' "$solution"
+            grep -Fq 'Injected wrong answer!' "$solution"
+          done
+
       - name: Run taskset runs e2e
         shell: bash
         env:
@@ -404,17 +426,16 @@ jobs:
           services-log-dir: ${{ runner.temp }}/e2e-services-logs
 
   report:
-    name: Report
+    name: "[TEST] Review the real cancellation failure"
     needs: [plan, find-images, build-images, kind-taskset-runs-e2e]
-    # Its own job: a job whose dependency failed is skipped, so an alert inside the e2e job would miss a failed build.
-    if: always() && (github.event_name == 'schedule' || inputs.classify_for != '')
+    if: always() && needs.plan.result == 'success' && needs.kind-taskset-runs-e2e.result == 'failure'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      actions: write
+      actions: read
       contents: read
       issues: write
-    steps: &report-steps
+    steps:
       - name: Checkout the report helper
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -434,17 +455,7 @@ jobs:
           NEEDS_JSON: ${{ toJson(needs) }}
           SOURCE_SHA: ${{ needs.plan.outputs.source_sha || github.sha }}
           CLASSIFY_FOR: ${{ inputs.classify_for }}
-          SLACK_ALERTS_WEBHOOK: ${{ github.event_name == 'schedule' && secrets.SLACK_ALERTS_WEBHOOK || '' }}
+          TEST_ISSUE: ${{ inputs.test_issue }}
+          SLACK_ALERTS_WEBHOOK: ${{ inputs.classify_for == '' && secrets.SLACK_ALERTS_WEBHOOK || '' }}
           ARTIFACTS: ${{ runner.temp }}/artifacts
-        run: python3 .github/scripts/nightly_taskset_runs_report.py
-
-  summary:
-    name: Manual run summary
-    needs: [plan, find-images, build-images, kind-taskset-runs-e2e]
-    if: always() && github.event_name == 'workflow_dispatch' && inputs.classify_for == ''
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      actions: read
-      contents: read
-    steps: *report-steps
+        run: python3 .github/scripts/preview_taskset_cancel.py
