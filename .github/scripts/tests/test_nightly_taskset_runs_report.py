@@ -346,6 +346,21 @@ def test_rejected_dispatch_retries_only_the_dispatch(existing: int | None) -> No
     assert github.last_body() == {"ref": "main", "inputs": {"classify_for": "100", "source_sha": SHA}}
 
 
+def test_rejected_slack_send_survives_a_transient_marker_restore_failure() -> None:
+    github = FakeGitHub()
+
+    def reject(webhook: str, text: str) -> None:
+        github.fail_next[f"{BASE}/7"] = RuntimeError("temporary PATCH failure")
+        raise report_module.Rejected("HTTP 429")
+
+    with pytest.raises(report_module.Rejected, match="429"):
+        report_module.main(environment(RED_TEST), github, reject)
+    assert report_module.SLACK_READY in github.issues[7]["body"]
+    for attempt in ("2", "3"):
+        report_module.main(environment(RED_TEST, GITHUB_RUN_ATTEMPT=attempt), github, github.slack)
+    assert len(github.alerts) == 1 and github.writes().count(("POST", DISPATCH)) == 1
+
+
 def test_failed_stage_label_does_not_block_dispatch_and_is_repaired_from_the_original() -> None:
     github = FakeGitHub()
     github.fail_next[f"{BASE}/7/labels"] = RuntimeError("label failed")
@@ -430,6 +445,32 @@ def test_fallback_sha_cannot_classify_a_run(tmp_path: Path, result: str, planned
     assert report_module.main(env, github, github.slack) == 0
     assert github.writes() == before and report_module.PENDING in github.issues[7]["body"]
     assert "Not classified" in summary.read_text() and "Regression" not in summary.read_text()
+
+
+@pytest.mark.parametrize(
+    "prerequisites",
+    [
+        {**RED_BUILD, "find-images": NOT_FOUND},
+        {"find-images": {"result": "failure"}, "build-images": {"result": "skipped"}},
+        {**REUSED_GREEN, "kind-taskset-runs-e2e": {"result": "cancelled"}},
+    ],
+)
+def test_blocked_classifier_leaves_verdict_open_for_a_valid_rerun(
+    prerequisites: dict[str, Any], tmp_path: Path
+) -> None:
+    github = FakeGitHub()
+    publish(github, RED_TEST)
+    before = github.writes()
+    summary = tmp_path / "summary"
+    args = {"GITHUB_EVENT_NAME": "workflow_dispatch", "CLASSIFY_FOR": "100", "GITHUB_RUN_ID": "200"}
+    needs = {"plan": PLAN, "kind-taskset-runs-e2e": {"result": "skipped"}, **prerequisites}
+    report_module.main(environment(needs, GITHUB_STEP_SUMMARY=str(summary), **args), github, github.slack)
+    assert github.writes() == before and report_module.PENDING in github.issues[7]["body"]
+    assert "Not classified" in summary.read_text() and "Regression" not in summary.read_text()
+    report_module.main(
+        environment({**REUSED_GREEN, "plan": PLAN}, GITHUB_RUN_ATTEMPT="2", **args), github, github.slack
+    )
+    assert "Classification: Flaky" in github.issues[7]["body"] and "flaky" in github.labels(7)
 
 
 def artifact_name(key: str, attempt: int = 1) -> str:

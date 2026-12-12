@@ -193,11 +193,18 @@ If reporting fails, fix the cause and retry the original report job. It retries
 missing configuration or a rejected request without repeating a successful
 Slack alert or classification dispatch. After a timeout or interruption,
 check Slack and Actions first: the reporter does not replay uncertain sends.
-If no classifier started, dispatch the workflow on `main` with `classify_for`
-set to the scheduled run ID and `source_sha` to its full SHA. Retry the
-classifier to restore a missing verdict label without changing the verdict.
-Let pending classifiers finish before deploying or rolling back a change to
-the report format.
+
+- If GitHub could not restore a retry marker, **confirm non-delivery** from
+  the logs and destination first. Edit the original bot report (issue body
+  or comment) for that run ID. Restore only the missing `<!-- taskset-ready:slack -->`
+  or `<!-- taskset-ready:dispatch -->` next to its hidden stage marker.
+  Retry the scheduled Report job. Never restore a marker for an uncertain send.
+- If no classifier started, you can instead dispatch the workflow on `main`
+  with `classify_for` set to the scheduled run ID and `source_sha` to its full SHA.
+  Retry a classifier blocked by image prerequisites after fixing them. Retrying
+  also restores a missing verdict label without changing the stored verdict.
+- Let scheduled runs **and** their classifiers finish before deploying or
+  rolling back a change to the report format.
 
 ## GitHub Apps
 

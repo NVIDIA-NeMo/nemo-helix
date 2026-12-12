@@ -125,14 +125,20 @@ class Run:
         return f"{self.server_url}/{self.repo}/commit/{self.source_sha}"
 
     @property
-    def validated_sha(self) -> bool:
-        """The workflow SHA fallback can describe a failed Plan but cannot authorize a verdict."""
+    def classification_blocker(self) -> str:
+        """A workflow SHA fallback or a failed prerequisite cannot prove a regression."""
         plan = self.needs.get("plan", {})
-        return (
-            plan.get("result") == "success"
-            and bool(self.source_sha)
-            and plan.get("outputs", {}).get("source_sha") == self.source_sha
-        )
+        if (
+            plan.get("result") != "success"
+            or not self.source_sha
+            or plan.get("outputs", {}).get("source_sha") != self.source_sha
+        ):
+            return "Plan did not validate the commit"
+        if not images_ready(self.needs) or self.needs.get("find-images", {}).get("result", "success") != "success":
+            return "image prerequisites failed"
+        if self.needs.get("kind-taskset-runs-e2e", {}).get("result") not in ("success", "failure"):
+            return "the taskset jobs did not finish"
+        return ""
 
 
 #: The image build jobs; runs from before the split have one, ``build-images``.
@@ -422,8 +428,8 @@ def summarize(run: Run, rows: Mapping[str, Row], *, scheduled: bool) -> Summary:
     ]
     if run.classify_for:
         verdict = "Flaky" if green else "Regression"
-        if not run.validated_sha:
-            verdict = "Not classified — Plan did not validate the commit"
+        if blocker := run.classification_blocker:
+            verdict = f"Not classified — {blocker}"
         sections.append(f"**Classification:** {verdict} · [Original run]({run.url(run.classify_for)})")
     elif scheduled and not green:
         sections.append(PENDING)
@@ -462,8 +468,8 @@ def marker(run: Run) -> str:
     return f"<!-- taskset-e2e:{run.classify_for or run.run_id} -->"
 
 
-SLACK_READY = "<!-- taskset-ready:slack -->\n"
-DISPATCH_READY = "<!-- taskset-ready:dispatch -->\n"
+SLACK_READY = "<!-- taskset-ready:slack -->"
+DISPATCH_READY = "<!-- taskset-ready:dispatch -->"
 
 
 @dataclass
@@ -491,11 +497,17 @@ class Report:
         if ready not in self.body:
             return
         before = self.body
-        self.edit(github, before.replace(ready, "", 1))
+        self.edit(github, before.replace(ready, ""))
         try:
             send()
         except Rejected:
-            self.edit(github, before)
+            # A later dispatch edit must also preserve the rejected Slack send's marker.
+            self.body = before
+            try:
+                self.edit(github, before)
+            except RuntimeError:
+                print(f"::warning::Retrying restoration of {ready} on {self.link}")
+                self.edit(github, before)
             raise
 
 
@@ -518,8 +530,8 @@ def find_report(github: GitHub, run: Run, issues: Sequence[Mapping[str, Any]]) -
 
 
 def classify(github: GitHub, run: Run, summary: Summary, target: Report | None) -> str:
-    if not run.validated_sha:
-        print("::warning::Plan did not validate the commit; leaving the report unchanged")
+    if blocker := run.classification_blocker:
+        print(f"::warning::Not classified: {blocker}; leaving the report unchanged")
         return "unmatched"
     if not target:
         print("::warning::No matching nightly report; leaving issues unchanged")
@@ -644,7 +656,7 @@ def publish(github: GitHub, run: Run, summary: Summary, notify: Callable[[str], 
         github("PATCH", f"{base}/{issue}", {"state": "closed"})
         return "closed"
 
-    metadata = f"{marker(run)}\n<!-- taskset-stage:{summary.stage} -->\n{SLACK_READY}{DISPATCH_READY}"
+    metadata = f"{marker(run)}\n<!-- taskset-stage:{summary.stage} -->\n{SLACK_READY}{DISPATCH_READY}\n"
     target = comment(FAILING, metadata + summary.markdown)
     deliver_failure(github, run, summary, target, notify)
     return "reported"
