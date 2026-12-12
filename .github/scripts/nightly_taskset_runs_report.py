@@ -464,10 +464,10 @@ def classify(github: GitHub, run: Run, summary: Summary, target: tuple[int, str,
 
 
 def slack_message(run: Run, summary: Summary, issue_url: str) -> str:
-    title = "Nightly Evals taskset run E2E failed"
+    title = "Nightly E2E Evals taskset run failed"
     if summary.total:
         title += f" — {len(summary.failures)} of {summary.total} jobs"
-    lines = [f"*{title}*", f"{html.escape(run.repo)} · <{run.commit_url}|{run.source_sha[:7]}>"]
+    lines = [f":rotating_light: *{title}*", f"{html.escape(run.repo)} · <{run.commit_url}|{run.source_sha[:7]}>"]
     for name, link in summary.failures:
         label = name.replace("Set up the Authentik demo with taskset runs", "Authentik with taskset runs")
         lines.append(f"Failed job: <{link}|{html.escape(label)}>")

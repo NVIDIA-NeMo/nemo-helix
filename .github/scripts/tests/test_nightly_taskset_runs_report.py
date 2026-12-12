@@ -558,7 +558,7 @@ def test_slack_alert_for_authentik_setup_uses_short_name_and_preserves_links() -
     rows = {OFF: report_module.Row(), ON: report_module.Row(), EXCHANGE: report_module.Row(job=job)}
     summary = report_module.summarize(run, rows, scheduled=True)
     assert report_module.slack_message(run, summary, "https://example.org/issue").splitlines() == [
-        "*Nightly Evals taskset run E2E failed — 1 of 3 jobs*",
+        ":rotating_light: *Nightly E2E Evals taskset run failed — 1 of 3 jobs*",
         f"{REPO} · <{run.commit_url}|{SHA[:7]}>",
         "Failed job: <https://example.org/job/7#step:2:1|Auth ON · Token exchange ON — Authentik with taskset runs [setup]>",
         f"<{run.url(run.run_id)}|View run> · <https://example.org/issue|Test matrix and rerun verdict>",
@@ -568,7 +568,10 @@ def test_slack_alert_for_authentik_setup_uses_short_name_and_preserves_links() -
 def test_slack_failure_never_leaks_the_secret_or_blocks_classification(monkeypatch: pytest.MonkeyPatch) -> None:
     def timeout(request: Any, timeout: int) -> None:
         assert timeout == 30 and request.get_method() == "POST"
-        assert "Nightly Evals taskset run E2E failed" in json.loads(request.data)["text"]
+        assert (
+            json.loads(request.data)["text"].splitlines()[0]
+            == ":rotating_light: *Nightly E2E Evals taskset run failed*"
+        )
         raise TimeoutError(request.full_url)
 
     monkeypatch.setattr(report_module.urllib.request, "urlopen", timeout)
