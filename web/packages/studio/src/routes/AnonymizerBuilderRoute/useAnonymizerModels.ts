@@ -9,7 +9,7 @@ import {
 } from '@studio/components/NewDataDesignerJobForm/utils';
 import { DEFAULT_LARGE_PAGE_SIZE } from '@studio/constants/constants';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
-import type { AnonymizerFormData } from '@studio/routes/AnonymizerBuilderRoute/schema';
+import type { RoleModelsFormData } from '@studio/routes/AnonymizerBuilderRoute/schema';
 import { useCallback, useMemo } from 'react';
 import { useFormContext } from 'react-hook-form';
 
@@ -47,7 +47,7 @@ export const resolveServedModel = (
 
 /** Workspace models plus the setter that writes a role's pick into the form. */
 export const useAnonymizerModels = (): AnonymizerModels => {
-  const { setValue } = useFormContext<AnonymizerFormData>();
+  const { setValue } = useFormContext<RoleModelsFormData>();
   const workspace = useWorkspaceFromPath();
 
   const { data: providersPage, isLoading } = useModelsListProviders(

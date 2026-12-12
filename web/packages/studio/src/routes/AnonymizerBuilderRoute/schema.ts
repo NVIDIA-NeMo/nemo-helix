@@ -63,6 +63,12 @@ export const roleModelSchema = z.object({
   maxOutputTokens: z.number().optional(),
 });
 
+export type RoleModel = z.infer<typeof roleModelSchema>;
+
+export interface RoleModelsFormData {
+  roleModels: Record<string, RoleModel>;
+}
+
 export const anonymizerFormSchema = z
   .object({
     name: z.string().optional(),
@@ -270,6 +276,22 @@ const buildRoleParams = (
   };
 };
 
+export const buildRoleModelConfig = (
+  role: string,
+  roleModel: RoleModel | undefined,
+  includeDefaultTimeout = true
+): Omit<ModelConfig, 'alias'> => ({
+  model: roleModel?.model.trim() ?? '',
+  provider: roleModel?.provider.trim() ?? '',
+  inference_parameters: buildRoleParams(
+    role,
+    roleModel?.params,
+    roleModel?.reasoning,
+    roleModel?.maxOutputTokens,
+    includeDefaultTimeout
+  ) as ModelConfig['inference_parameters'],
+});
+
 export const buildAnonymizerJobRequest = (
   form: AnonymizerFormData,
   defaultEntityLabels: string[] = [],
@@ -297,27 +319,17 @@ export const buildAnonymizerJobRequest = (
     if (role === DETECTOR_ROLE && builtinDetector) {
       continue;
     }
-    const roleModel = form.roleModels[role];
-    const model = roleModel?.model.trim() ?? '';
-    const provider = roleModel?.provider.trim() ?? '';
-    const params = buildRoleParams(
+    const modelConfig = buildRoleModelConfig(
       role,
-      roleModel?.params,
-      roleModel?.reasoning,
-      roleModel?.maxOutputTokens,
+      form.roleModels[role],
       includeDefaultModelTimeout
     );
-    const key = `${provider}::${model}::${JSON.stringify(params)}`;
+    const key = `${modelConfig.provider}::${modelConfig.model}::${JSON.stringify(modelConfig.inference_parameters)}`;
     let alias = aliasByModel.get(key);
     if (!alias) {
       alias = `model-${aliasByModel.size + 1}`;
       aliasByModel.set(key, alias);
-      modelConfigs.push({
-        alias,
-        model,
-        provider,
-        inference_parameters: params as ModelConfig['inference_parameters'],
-      });
+      modelConfigs.push({ alias, ...modelConfig });
     }
     aliasForRole[role] = alias;
   }

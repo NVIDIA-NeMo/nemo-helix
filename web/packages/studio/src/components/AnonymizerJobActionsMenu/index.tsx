@@ -16,7 +16,9 @@ import {
   useAnonymizerDeleteRunJob,
 } from '@nemo/sdk/generated/anonymizer/anonymizer';
 import type { RunJob as AnonymizerJob } from '@nemo/sdk/generated/anonymizer/schema';
+import { HelixJobStatus } from '@nemo/sdk/generated/anonymizer/schema/HelixJobStatus';
 import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
+import { RunAnonymizerEvaluationModal } from '@studio/components/RunAnonymizerEvaluationModal';
 import { getDeleteJobsDescription } from '@studio/constants/platformJobs';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { getAnonymizerJobRoute } from '@studio/routes/utils';
@@ -27,14 +29,16 @@ import { useNavigate } from 'react-router';
 interface AnonymizerJobActionsMenuProps {
   job: AnonymizerJob;
   includeViewDetails?: boolean;
+  includeRunEvaluation?: boolean;
   onDeleted?: () => void;
-  /** Also offer Cancel in the command palette. Set on the details page only. */
+  /** Also offer Cancel and Run evaluation in the command palette. Set on the details page only. */
   pageCommands?: boolean;
 }
 
 export const AnonymizerJobActionsMenu: FC<AnonymizerJobActionsMenuProps> = ({
   job,
   includeViewDetails = false,
+  includeRunEvaluation = false,
   onDeleted,
   pageCommands = false,
 }) => {
@@ -43,6 +47,7 @@ export const AnonymizerJobActionsMenu: FC<AnonymizerJobActionsMenuProps> = ({
   const queryClient = useQueryClient();
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [showCancelModal, setShowCancelModal] = useState(false);
+  const [showEvaluateModal, setShowEvaluateModal] = useState(false);
   const announceCancellation = useAnnounceCancellation();
 
   const cancelJobMutation = useAnonymizerCancelRunJob({
@@ -91,6 +96,7 @@ export const AnonymizerJobActionsMenu: FC<AnonymizerJobActionsMenuProps> = ({
 
   const isCancellable = job.status != null && CJobCancellableStatuses.includes(job.status);
   const isDeletable = job.status != null && CJobDeletableStatuses.includes(job.status);
+  const canRunEvaluation = includeRunEvaluation && job.status === HelixJobStatus.completed;
 
   usePageCommands([
     {
@@ -99,6 +105,13 @@ export const AnonymizerJobActionsMenu: FC<AnonymizerJobActionsMenuProps> = ({
       keywords: ['stop', 'abort'],
       enabled: pageCommands && isCancellable,
       perform: () => setShowCancelModal(true),
+    },
+    {
+      id: 'job.evaluate',
+      title: 'Run evaluation',
+      keywords: ['judge', 'evaluate'],
+      enabled: pageCommands && canRunEvaluation,
+      perform: () => setShowEvaluateModal(true),
     },
   ]);
 
@@ -114,6 +127,9 @@ export const AnonymizerJobActionsMenu: FC<AnonymizerJobActionsMenuProps> = ({
             },
           },
         ]
+      : []),
+    ...(canRunEvaluation
+      ? [{ label: 'Run evaluation', onSelect: () => setShowEvaluateModal(true) }]
       : []),
   ];
 
@@ -136,6 +152,13 @@ export const AnonymizerJobActionsMenu: FC<AnonymizerJobActionsMenuProps> = ({
           onClose={() => setShowCancelModal(false)}
         />
       )}
+      {showEvaluateModal ? (
+        <RunAnonymizerEvaluationModal
+          workspace={workspace}
+          runJob={job}
+          onClose={() => setShowEvaluateModal(false)}
+        />
+      ) : null}
       {showDeleteModal && (
         <DeleteConfirmationModal
           open

@@ -32,6 +32,13 @@ const AnonymizerJobDetailRoute =
       default: m.AnonymizerJobDetailRoute as FC,
     }))
   );
+const AnonymizerEvaluateJobDetailRoute =
+  ANONYMIZER_ENABLED &&
+  lazy(() =>
+    import('@studio/routes/AnonymizerEvaluateJobDetailRoute').then((m) => ({
+      default: m.AnonymizerEvaluateJobDetailRoute as FC,
+    }))
+  );
 
 export const anonymizerRoutes: RouteObject[] = gateAnonymizerRoutes([
   {
@@ -47,6 +54,11 @@ export const anonymizerRoutes: RouteObject[] = gateAnonymizerRoutes([
   {
     path: ROUTES.workspace.anonymizerJob,
     element: AnonymizerJobDetailRoute ? <AnonymizerJobDetailRoute /> : null,
+    errorElement: <RouteErrorPanel title="Anonymizer" />,
+  },
+  {
+    path: ROUTES.workspace.anonymizerEvaluateJob,
+    element: AnonymizerEvaluateJobDetailRoute ? <AnonymizerEvaluateJobDetailRoute /> : null,
     errorElement: <RouteErrorPanel title="Anonymizer" />,
   },
 ]);

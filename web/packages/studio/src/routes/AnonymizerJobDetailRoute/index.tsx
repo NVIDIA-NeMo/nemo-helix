@@ -5,16 +5,19 @@ import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { LogViewer } from '@nemo/common/src/components/LogViewer';
 import { logStatusForJob } from '@nemo/common/src/utils/logs';
 import {
+  anonymizerDownloadRunJobResult,
   useAnonymizerGetRunJob,
   useAnonymizerGetRunJobLogs,
   useAnonymizerListRunJobResults,
 } from '@nemo/sdk/generated/anonymizer/anonymizer';
+import { HelixJobStatus } from '@nemo/sdk/generated/anonymizer/schema/HelixJobStatus';
 import { Banner, Grid, PageHeader, Panel, Stack } from '@nvidia/foundations-react-core';
 import { AnonymizerJobActionsMenu } from '@studio/components/AnonymizerJobActionsMenu';
 import { ANONYMIZER_ENABLED } from '@studio/constants/environment';
 import { ROUTE_PARAMS } from '@studio/constants/routes';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
+import { EvaluationsPanel } from '@studio/routes/AnonymizerJobDetailRoute/components/EvaluationsPanel';
 import { FailedRecordsPanel } from '@studio/routes/AnonymizerJobDetailRoute/components/FailedRecordsPanel';
 import { JobSummaryPanel } from '@studio/routes/AnonymizerJobDetailRoute/components/JobSummaryPanel';
 import { ResultsPanel } from '@studio/routes/AnonymizerJobDetailRoute/components/ResultsPanel';
@@ -80,6 +83,7 @@ export const AnonymizerJobDetailRoute: FC | null = ANONYMIZER_ENABLED
                 job ? (
                   <AnonymizerJobActionsMenu
                     job={job}
+                    includeRunEvaluation
                     pageCommands
                     onDeleted={() => navigate(getWorkspaceAnonymizerRoute(workspace))}
                   />
@@ -102,8 +106,12 @@ export const AnonymizerJobDetailRoute: FC | null = ANONYMIZER_ENABLED
                     isLoading={isLoadingResults}
                     isTerminal={isTerminal}
                     loadError={!!resultsError}
+                    downloadResult={anonymizerDownloadRunJobResult}
                   />
                 </Grid>
+                {job?.status === HelixJobStatus.completed ? (
+                  <EvaluationsPanel workspace={workspace} runJobName={anonymizerJobName} />
+                ) : null}
                 {isTerminal && artifactUrl ? (
                   <>
                     <ResultsPreviewPanel workspace={workspace} artifactUrl={artifactUrl} />
