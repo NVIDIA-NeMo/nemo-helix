@@ -5,17 +5,25 @@ import { Flex, Stack, Text } from '@nvidia/foundations-react-core';
 import { HighlightedText } from '@studio/components/AnonymizerRecordView/HighlightedText';
 import { RecordSection } from '@studio/components/AnonymizerRecordView/RecordSection';
 import { ReplacementMapTable } from '@studio/components/AnonymizerRecordView/ReplacementMapTable';
+import type { RewriteMetrics } from '@studio/components/AnonymizerRecordView/rewriteMetrics';
+import { RewriteMetricsRow } from '@studio/components/AnonymizerRecordView/RewriteMetricsRow';
 import type { AnonymizerRecord } from '@studio/components/AnonymizerRecordView/types';
 import { memo, type FC } from 'react';
 
 interface AnonymizerRecordViewProps {
   readonly record: AnonymizerRecord;
   readonly outputHeading: string;
+  readonly rewriteMetrics?: RewriteMetrics;
 }
 
 export const AnonymizerRecordView: FC<AnonymizerRecordViewProps> = memo(
-  ({ record, outputHeading }) => (
+  ({ record, outputHeading, rewriteMetrics }) => (
     <Stack gap="density-2xl">
+      {rewriteMetrics ? (
+        <RecordSection heading="Rewrite Metrics">
+          <RewriteMetricsRow metrics={rewriteMetrics} />
+        </RecordSection>
+      ) : null}
       <Flex align="start" gap="density-2xl">
         <RecordSection className="flex-1 min-w-0" heading="Original">
           <HighlightedText

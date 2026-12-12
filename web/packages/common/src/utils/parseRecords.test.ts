@@ -7,6 +7,7 @@ import {
   parseJsonl,
   parseJsonOrJsonl,
   readParquetObjects,
+  readRemoteParquetObjects,
 } from '@nemo/common/src/utils/parseRecords';
 
 /** `{ n: 'row-0' } … { n: 'row-9' }`, written by hyparquet-writer. */
@@ -65,5 +66,57 @@ describe('parquet', () => {
       { n: 'row-2' },
       { n: 'row-3' },
     ]);
+  });
+});
+
+describe('readRemoteParquetObjects', () => {
+  const serveParquet = (supportsRange: boolean) => {
+    const ranges: string[] = [];
+    const fetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const bytes = new Uint8Array(await tenRows().arrayBuffer());
+      if (init?.method === 'HEAD') {
+        return new Response(null, { headers: { 'Content-Length': String(bytes.length) } });
+      }
+      const range = new Headers(init?.headers).get('Range') ?? '';
+      ranges.push(range);
+      if (!supportsRange) {
+        return new Response(bytes, { status: 200 });
+      }
+      const [start, end] = range.replace('bytes=', '').split('-').map(Number);
+      return new Response(bytes.slice(start, end + 1), { status: 206 });
+    });
+    return { fetch, ranges };
+  };
+
+  it('reads the requested columns through range requests', async () => {
+    const { fetch, ranges } = serveParquet(true);
+
+    const rows = await readRemoteParquetObjects('/file.parquet', { columns: ['n'], fetch });
+
+    expect(rows).toHaveLength(10);
+    expect(rows[0]).toEqual({ n: 'row-0' });
+    expect(ranges.length).toBeGreaterThan(0);
+    expect(ranges.every((range) => range.startsWith('bytes='))).toBe(true);
+  });
+
+  it('falls back to the whole file when the server ignores Range', async () => {
+    const { fetch } = serveParquet(false);
+
+    const rows = await readRemoteParquetObjects('/file.parquet', { columns: ['n'], fetch });
+
+    expect(rows[9]).toEqual({ n: 'row-9' });
+  });
+
+  it('passes the abort signal to every request', async () => {
+    const { fetch } = serveParquet(true);
+    const controller = new AbortController();
+
+    await readRemoteParquetObjects('/file.parquet', {
+      columns: ['n'],
+      fetch,
+      signal: controller.signal,
+    });
+
+    expect(fetch.mock.calls.every(([, init]) => init?.signal === controller.signal)).toBe(true);
   });
 });
