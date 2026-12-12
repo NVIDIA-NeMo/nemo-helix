@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { readParquetObjects } from '@nemo/common/src/utils/parseRecords';
-import { filesDownloadFile } from '@nemo/sdk/generated/platform/files';
+import { readRemoteParquetObjects } from '@nemo/common/src/utils/parseRecords';
+import { getFilesDownloadFileQueryKey } from '@nemo/sdk/generated/platform/files';
+import { platformFetch } from '@nemo/sdk/src/utils/platformRequest';
 import { getDatasetFileContentQueryKey } from '@studio/api/datasets/invalidateDatasetCaches';
 import {
   readRewriteMetrics,
@@ -27,8 +28,16 @@ const fetchRewriteMetricsSummary = async (
   path: string,
   signal: AbortSignal
 ): Promise<RewriteMetricsSummary> => {
-  const blob = await filesDownloadFile(workspace, fileset, path, signal);
-  const rows = await readParquetObjects(blob, { columns: METRIC_COLUMN_NAMES });
+  const [url] = getFilesDownloadFileQueryKey(
+    encodeURIComponent(workspace),
+    encodeURIComponent(fileset),
+    encodeURIComponent(path)
+  );
+  const rows = await readRemoteParquetObjects(url, {
+    columns: METRIC_COLUMN_NAMES,
+    fetch: platformFetch,
+    signal,
+  });
   return summarizeRewriteMetrics(rows.map(readRewriteMetrics));
 };
 
