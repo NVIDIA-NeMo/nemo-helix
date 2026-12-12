@@ -4,3 +4,4 @@ line 3
 line 4
 line 5
 bottom edit
+edit from main worktree
