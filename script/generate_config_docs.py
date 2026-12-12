@@ -319,7 +319,9 @@ def _model_dump_for_yaml(model_class: type) -> dict[str, Any]:
     disagree with the documented default.
     """
     try:
-        instance = model_class.model_construct()
+        # model_construct still calls default factories, including Studio's NEMO_DEFAULT_MODEL lookup.
+        overrides = {"default_model": ""} if model_class is StudioConfig else {}
+        instance = model_class.model_construct(**overrides)
         # mode='json' converts Enum to value, Path to str, so YAML has no Python tags
         return instance.model_dump(mode="json", exclude_none=False, exclude_unset=False)
     except Exception:
