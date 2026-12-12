@@ -10,11 +10,16 @@ Tests are parametrized to run with both JSON and protobuf formats
 since real OTLP clients (like Go services) send protobuf over HTTP.
 """
 
+import json
 from dataclasses import dataclass
 
 import httpx
 import pytest
-from nemo_helix_plugin.files.types import FilesetOutput
+from nemo_helix_plugin.client.client import NemoClient
+from nemo_helix_plugin.client.errors import PermissionDeniedError
+from nemo_helix_plugin.files.client import FilesClient
+from nemo_helix_plugin.files.types import CreateFilesetRequest, FilesetOutput, OtlpLogQueryRequest
+from nhx.core.files.testing.utils import test_fileset_name
 from opentelemetry.proto.collector.logs.v1 import logs_service_pb2
 
 
@@ -691,3 +696,28 @@ def test_query_logs_log_message_allows_apostrophe(
     result = query_response.json()
     assert result["total"] == 1
     assert result["data"][0]["message"] == "I'm testing apostrophes"
+
+
+def test_upload_logs_to_service_source_fileset_needs_a_service_principal(
+    client_user_and_service: tuple[NemoClient, NemoClient],
+):
+    """As a file PUT: a fileset a service owns takes log uploads from services only."""
+    client_user, client_service = client_user_and_service
+    workspace = client_service.workspace or "default"
+    name = test_fileset_name()
+    service_files = FilesClient.from_client(client_service)
+    service_files.create_fileset(
+        workspace=workspace,
+        body=CreateFilesetRequest(name=name, custom_fields={"service_source": "customizer"}),
+    )
+    request = _create_json_request("job-1", "attempt-1", "step-1", "task-1", ["from the job"], 1704110400000000000)
+    content = json.dumps(request.content).encode()
+
+    with pytest.raises(PermissionDeniedError, match="Only service principals can upload"):
+        FilesClient.from_client(client_user).upload_otlp_logs(workspace=workspace, name=name, content=content)
+    service_files.upload_otlp_logs(workspace=workspace, name=name, content=content)
+
+    page = service_files.query_otlp_logs(
+        workspace=workspace, name=name, body=OtlpLogQueryRequest(filters={"job": "job-1"})
+    ).data()
+    assert [log.message for log in page.data] == ["from the job"]

@@ -35,6 +35,7 @@ from opentelemetry.proto.collector.logs.v1 import logs_service_pb2
 from pydantic import BaseModel, Field
 from starlette.status import (
     HTTP_200_OK,
+    HTTP_403_FORBIDDEN,
     HTTP_409_CONFLICT,
 )
 
@@ -183,6 +184,12 @@ async def upload_otlp_logs(
         workspace,
     )
     fileset = await get_fileset(workspace, name, entity_store)
+    # Same as a file PUT: a service-owned fileset takes writes from services only.
+    if fileset.custom_fields.get("service_source") and not auth_client.principal.id.startswith("service:"):
+        raise HTTPException(
+            status_code=HTTP_403_FORBIDDEN,
+            detail="Access denied: Only service principals can upload to this fileset.",
+        )
     require_writable_storage(fileset.storage)
     secrets = await resolve_storage_secrets_for_user(fileset.storage, workspace, client, auth_client)
     storage = storage_impl_factory(fileset.storage, secrets)

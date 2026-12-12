@@ -1136,15 +1136,19 @@ authz:
         scopes:
         - files:write
         - platform:write
+    # A delegated workload (an exchanged Job token) appends logs with its subject's fileset
+    # access, as a file PUT on the same fileset does; only a direct caller needs JobRunner.
+    # No scopes: a direct workload OIDC token carries only identity scopes (openid email groups),
+    # and direct OIDC access must hold one of a route's scopes when the route names any.
     /apis/files/v2/workspaces/{workspace}/filesets/{name}/otlp/v1/logs:
       post:
         direct:
           actor_perms:
           - jobs.logs.create
         delegated:
-          actor_perms:
-          - jobs.logs.create
-          subject_perms: []
+          actor_perms: []
+          subject_perms:
+          - filesets.update
         scopes: []
     /apis/files/v2/workspaces/{workspace}/filesets/{name}/otlp/v1/logs/query:
       post:

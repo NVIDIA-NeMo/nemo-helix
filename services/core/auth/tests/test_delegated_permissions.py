@@ -347,40 +347,71 @@ async def test_pdp_failure_never_retries_with_actor_authority(status: int) -> No
         assert len(calls) == 1
 
 
-def test_runtime_log_upload_uses_actor_grant_without_user_log_permission(
+LOG_UPLOAD_PATH = "/apis/files/v2/workspaces/private/filesets/job-fileset-test/otlp/v1/logs"
+
+
+@pytest.mark.parametrize(
+    ("change", "allowed"),
+    [
+        ({}, True),
+        # The actor's JobRunner grant no longer stands in for the subject's fileset access.
+        ({"on_behalf_of_principal_id": "viewer"}, False),
+        ({"path": LOG_UPLOAD_PATH.replace("/private/", "/elsewhere/")}, False),
+    ],
+)
+def test_delegated_log_upload_uses_subject_fileset_update(
+    policy: OPAPolicy, policy_data: dict[str, Any], change: dict[str, Any], allowed: bool
+) -> None:
+    policy_data["authz"]["principals"]["runner"] = {
+        "workspaces": {"private": ["JobRunner"], "elsewhere": ["JobRunner"]}
+    }
+    policy_data["authz"]["principals"]["submitter"] = {"workspaces": {"private": ["Editor"]}}
+    policy.set_data(policy_data)
+    body = {
+        "principal_id": "runner",
+        "on_behalf_of_principal_id": "submitter",
+        "method": "POST",
+        "path": LOG_UPLOAD_PATH,
+        "verified_workload_delegation": True,
+        "nhx_workload_job": "task-0",
+        "nhx_workload_workspace": "private",
+    }
+    result = policy.evaluate(body | change, entrypoint=0)
+    assert result[0]["result"]["allowed"] is allowed
+
+
+def test_delegated_non_job_caller_can_append_logs_with_subject_fileset_update(
     policy: OPAPolicy, policy_data: dict[str, Any]
 ) -> None:
-    policy_data["authz"]["principals"]["runner"] = {"workspaces": {"private": ["JobRunner"]}}
+    # Log attribution: the route checks the subject's fileset access, not which Job the caller runs.
+    # Any delegated caller whose subject can update the fileset (a Deployment, or another Job) can
+    # append lines under any `job` resource attribute. Log rows are parquet files in that fileset,
+    # partitioned by job and attempt, so a file PUT could already add them.
+    policy_data["authz"]["principals"]["submitter"] = {"workspaces": {"private": ["Editor"]}}
     policy.set_data(policy_data)
-    for path, methods in policy_data["authz"]["endpoints"].items():
-        for method, declaration in methods.items():
-            if declaration.get("direct", {}).get("actor_perms") == ["jobs.logs.create"]:
-                request_path = path.replace("{workspace}", "private").replace("{name}", "logs")
-                result = policy.evaluate(
-                    {
-                        "principal_id": "runner",
-                        "on_behalf_of_principal_id": "viewer",
-                        "method": method.upper(),
-                        "path": request_path,
-                    },
-                    entrypoint=0,
-                )
-                assert result[0]["result"]["allowed"] is True
-                return
-    pytest.fail("The shipped policy must declare the runtime log-upload operation")
+    result = policy.evaluate(
+        {
+            "principal_id": "deployment-actor",
+            "on_behalf_of_principal_id": "submitter",
+            "method": "POST",
+            "path": LOG_UPLOAD_PATH,
+        },
+        entrypoint=0,
+    )
+    assert result[0]["result"]["allowed"] is True
 
 
-@pytest.mark.parametrize("grant", ["actor", "subject", "other-workspace", "none"])
-def test_docker_job_logs_require_explicit_actor_workspace_grant(
+@pytest.mark.parametrize("grant", ["actor", "subject", "subject-other-workspace", "none"])
+def test_docker_job_logs_use_the_submitters_workspace_fileset_access(
     policy: OPAPolicy, policy_data: dict[str, Any], grant: str
 ) -> None:
     group = "nhx:docker:jobs:private"
     if grant == "actor":
         policy_data["authz"]["principals"][group] = {"workspaces": {"private": ["JobRunner"]}}
     elif grant == "subject":
-        policy_data["authz"]["principals"]["submitter"] = {"workspaces": {"private": ["JobRunner"]}}
-    elif grant == "other-workspace":
-        policy_data["authz"]["principals"][group] = {"workspaces": {"elsewhere": ["JobRunner"]}}
+        policy_data["authz"]["principals"]["submitter"] = {"workspaces": {"private": ["Editor"]}}
+    elif grant == "subject-other-workspace":
+        policy_data["authz"]["principals"]["submitter"] = {"workspaces": {"elsewhere": ["Editor"]}}
     policy.set_data(policy_data)
     result = policy.evaluate(
         {
@@ -388,11 +419,25 @@ def test_docker_job_logs_require_explicit_actor_workspace_grant(
             "actor_groups": [group],
             "on_behalf_of_principal_id": "submitter",
             "method": "POST",
-            "path": "/apis/files/v2/workspaces/private/filesets/job-fileset-test/otlp/v1/logs",
+            "path": LOG_UPLOAD_PATH,
         },
         entrypoint=0,
     )
-    assert result[0]["result"]["allowed"] is (grant == "actor")
+    assert result[0]["result"]["allowed"] is (grant == "subject")
+
+
+@pytest.mark.parametrize(
+    ("principal", "allowed"),
+    [("runner", True), ("service:jobs", True), ("submitter", False)],
+)
+def test_direct_log_upload_still_needs_jobs_logs_create(
+    policy: OPAPolicy, policy_data: dict[str, Any], principal: str, allowed: bool
+) -> None:
+    policy_data["authz"]["principals"]["runner"] = {"workspaces": {"private": ["JobRunner"]}}
+    policy_data["authz"]["principals"]["submitter"] = {"workspaces": {"private": ["Editor"]}}
+    policy.set_data(policy_data)
+    result = policy.evaluate({"principal_id": principal, "method": "POST", "path": LOG_UPLOAD_PATH}, entrypoint=0)
+    assert result[0]["result"]["allowed"] is allowed
 
 
 def test_missing_actor_requirement_is_rejected_before_evaluation(
