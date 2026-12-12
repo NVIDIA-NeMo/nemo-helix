@@ -184,9 +184,20 @@ E2E runs do not send Slack alerts.
 `Nightly taskset runs e2e` groups submissions by auth and token exchange in
 the Actions summary. On a scheduled failure, it posts once to the same alerts
 webhook and links to the matrix on the tracking issue. The same-commit rerun
-edits that report with `flaky` or `regression`; retrying the original workflow
-does not send another alert. Slow green runs warn on the issue only. A normal
-green nightly closes it. Ordinary manual runs only write the Actions summary.
+edits that report with `flaky` or `regression` only after Plan validates the
+commit. Slow green runs warn on the issue only. A normal green nightly closes
+it. Ordinary manual runs only write the Actions summary. Each attempt uses
+its own artifacts; a job that did not rerun has no new scenario evidence.
+
+If reporting fails, fix the cause and retry the original report job. It retries
+missing configuration or a rejected request without repeating a successful
+Slack alert or classification dispatch. After a timeout or interruption,
+check Slack and Actions first: the reporter does not replay uncertain sends.
+If no classifier started, dispatch the workflow on `main` with `classify_for`
+set to the scheduled run ID and `source_sha` to its full SHA. Retry the
+classifier to restore a missing verdict label without changing the verdict.
+Let pending classifiers finish before deploying or rolling back a change to
+the report format.
 
 ## GitHub Apps
 

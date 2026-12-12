@@ -62,6 +62,14 @@ class GitHub(Protocol):
     def __call__(self, method: str, path: str, body: Mapping[str, Any] | None = None) -> Any: ...
 
 
+class Rejected(RuntimeError):
+    """The request was not accepted. Unlike a timeout, this is safe to retry."""
+
+
+def http_failure(status: int, message: str) -> RuntimeError:
+    return Rejected(message) if 400 <= status < 500 and status != 408 else RuntimeError(message)
+
+
 def gh_api(
     method: str,
     path: str,
@@ -77,7 +85,10 @@ def gh_api(
         check=False,
     )
     if out.returncode != 0:  # CalledProcessError would hide gh's stderr, which holds the API's reason
-        raise RuntimeError(f"gh api {method} {path} exited {out.returncode}: {out.stderr.strip()}")
+        message = f"gh api {method} {path} exited {out.returncode}: {out.stderr.strip()}"
+        if match := re.search(r"\(HTTP (\d{3})\)$", out.stderr.strip()):
+            raise http_failure(int(match[1]), message)
+        raise RuntimeError(message)
     return json.loads(out.stdout) if out.stdout.strip() else None
 
 
@@ -451,29 +462,69 @@ def marker(run: Run) -> str:
     return f"<!-- taskset-e2e:{run.classify_for or run.run_id} -->"
 
 
-def find_report(github: GitHub, run: Run, issues: Sequence[Mapping[str, Any]]) -> tuple[int, str, str] | None:
+SLACK_READY = "<!-- taskset-ready:slack -->\n"
+DISPATCH_READY = "<!-- taskset-ready:dispatch -->\n"
+
+
+@dataclass
+class Report:
+    """An issue body or comment, with the labels of its parent issue."""
+
+    number: int
+    path: str
+    body: str
+    link: str
+    labels: set[str] = field(default_factory=set)
+
+    def edit(self, github: GitHub, body: str) -> None:
+        github("PATCH", self.path, {"body": body})
+        self.body = body
+
+    def ensure_label(self, github: GitHub, repo: str, label: str) -> None:
+        if label not in self.labels:
+            github("POST", f"repos/{repo}/issues/{self.number}/labels", {"labels": [label]})
+            self.labels.add(label)
+
+    def send_once(self, github: GitHub, ready: str, send: Callable[[], None]) -> None:
+        # The workflow serializes runs by ref. Remove permission to send *before* the request:
+        # a crash or an ambiguous response must not cause another alert or classification run.
+        if ready not in self.body:
+            return
+        before = self.body
+        self.edit(github, before.replace(ready, "", 1))
+        try:
+            send()
+        except Rejected:
+            self.edit(github, before)
+            raise
+
+
+def find_report(github: GitHub, run: Run, issues: Sequence[Mapping[str, Any]]) -> Report | None:
     """The first red owns the issue body. Later nights own individual comments, even after closure."""
     base = f"repos/{run.repo}/issues"
     for issue in issues:
         number = issue["number"]
         path = f"{base}/{number}"
+        labels = {label["name"] for label in issue.get("labels", [])}
         if issue.get("user", {}).get("login") == "github-actions[bot]" and marker(run) in (issue.get("body") or ""):
-            return number, path, issue["body"]
+            return Report(number, path, issue["body"], issue["html_url"], labels)
         if issue.get("comments"):
             for comment in pages(github, f"{path}/comments"):
                 if comment["user"]["login"] == "github-actions[bot]" and marker(run) in (comment.get("body") or ""):
-                    return number, f"{base}/comments/{comment['id']}", comment["body"]
+                    return Report(
+                        number, f"{base}/comments/{comment['id']}", comment["body"], comment["html_url"], labels
+                    )
     return None
 
 
-def classify(github: GitHub, run: Run, summary: Summary, target: tuple[int, str, str] | None) -> str:
+def classify(github: GitHub, run: Run, summary: Summary, target: Report | None) -> str:
     if not run.validated_sha:
         print("::warning::Plan did not validate the commit; leaving the report unchanged")
         return "unmatched"
     if not target:
         print("::warning::No matching nightly report; leaving issues unchanged")
         return "unmatched"
-    number, path, body = target
+    body = target.body
     original = github("GET", f"repos/{run.repo}/actions/runs/{run.classify_for}")
     if (
         original.get("event") != "schedule"
@@ -484,6 +535,9 @@ def classify(github: GitHub, run: Run, summary: Summary, target: tuple[int, str,
         print("::warning::Classification does not match the scheduled workflow and tested SHA")
         return "unmatched"
     if PENDING not in body:
+        # A previous attempt may have saved the verdict but failed to apply its label.
+        if stored := re.search(r"^\*\*Classification: (Flaky|Regression)\*\* — \[same-commit rerun\]", body, re.M):
+            target.ensure_label(github, run.repo, stored[1].lower())
         return "duplicate"
     verdict = "regression" if summary.stage else "flaky"
     line = f"**Classification: {verdict.capitalize()}** — [same-commit rerun]({run.url(run.run_id)})"
@@ -492,8 +546,8 @@ def classify(github: GitHub, run: Run, summary: Summary, target: tuple[int, str,
         line += f" failed at [{html.escape(name)}]({logs})."
     else:
         line += " passed."
-    github("PATCH", path, {"body": body.replace(PENDING, line, 1)})
-    github("POST", f"repos/{run.repo}/issues/{number}/labels", {"labels": [verdict]})
+    target.edit(github, body.replace(PENDING, line, 1))
+    target.ensure_label(github, run.repo, verdict)
     return "classified"
 
 
@@ -511,18 +565,48 @@ def slack_message(run: Run, summary: Summary, issue_url: str) -> str:
 
 def post_slack(webhook: str, text: str) -> None:
     if not webhook:
-        raise RuntimeError("SLACK_ALERTS_WEBHOOK is required for scheduled failures")
+        raise Rejected("SLACK_ALERTS_WEBHOOK is required for scheduled failures")
     try:
         request = urllib.request.Request(
             webhook, data=json.dumps({"text": text}).encode(), headers={"Content-Type": "application/json"}
         )
         with urllib.request.urlopen(request, timeout=30) as response:
             if not 200 <= response.status < 300:
-                raise RuntimeError(f"Slack webhook returned HTTP {response.status}")
+                raise http_failure(response.status, f"Slack webhook returned HTTP {response.status}")
     except urllib.error.HTTPError as exc:
-        raise RuntimeError(f"Slack webhook returned HTTP {exc.code}") from None
+        raise http_failure(exc.code, f"Slack webhook returned HTTP {exc.code}") from None
     except (OSError, ValueError) as exc:
         raise RuntimeError(f"Slack delivery failed ({type(exc).__name__})") from None
+
+
+def deliver_failure(github: GitHub, run: Run, summary: Summary, target: Report, notify: Callable[[str], None]) -> None:
+    """Resume only unfinished work on the original report, even when the retry itself is green."""
+    stage = re.search(r"<!-- taskset-stage:([a-z-]+) -->", target.body)
+    if not stage or run.commit_url not in target.body:
+        return  # Never replay a legacy report or one for a different commit.
+
+    def alert() -> None:
+        # A new attempt can have different jobs. Don't link its logs as evidence of the original failure.
+        original = summary
+        if summary.stage != stage[1] or any(link not in target.body for _, link in summary.failures):
+            original = Summary("", stage[1], [(stage[1], run.url(run.run_id))], [], 0)
+        notify(slack_message(run, original, target.link))
+
+    def dispatch() -> None:
+        github(
+            "POST",
+            f"repos/{run.repo}/actions/workflows/{WORKFLOW}/dispatches",
+            {"ref": run.dispatch_ref, "inputs": {"classify_for": run.run_id, "source_sha": run.source_sha}},
+        )
+
+    try:
+        target.send_once(github, SLACK_READY, alert)
+    finally:
+        try:
+            target.ensure_label(github, run.repo, f"stage:{stage[1]}")
+        finally:
+            if PENDING in target.body:
+                target.send_once(github, DISPATCH_READY, dispatch)
 
 
 def publish(github: GitHub, run: Run, summary: Summary, notify: Callable[[str], None]) -> str:
@@ -535,6 +619,7 @@ def publish(github: GitHub, run: Run, summary: Summary, notify: Callable[[str], 
         if run.classify_for:
             return classify(github, run, summary, target)
         if target:
+            deliver_failure(github, run, summary, target, notify)
             return "duplicate"
     issues = [item for item in issues if item["state"] == "open"]
     issue = issues[0]["number"] if issues else None
@@ -542,12 +627,12 @@ def publish(github: GitHub, run: Run, summary: Summary, notify: Callable[[str], 
         others = ", ".join(f"#{other['number']}" for other in issues[1:])
         print(f"::warning::{len(issues)} open issues are labelled {LABEL}; reporting on #{issue}, not {others}")
 
-    def comment(title: str, body: str) -> tuple[int, str]:
+    def comment(title: str, body: str) -> Report:
         if issue is not None:
             result = github("POST", f"{base}/{issue}/comments", {"body": body})
-            return issue, result["html_url"]
+            return Report(issue, f"{base}/comments/{result['id']}", body, result["html_url"])
         result = github("POST", base, {"title": title, "body": body, "labels": [LABEL]})
-        return result["number"], result["html_url"]
+        return Report(result["number"], f"{base}/{result['number']}", body, result["html_url"])
 
     if not summary.stage:
         if summary.slow:
@@ -559,17 +644,9 @@ def publish(github: GitHub, run: Run, summary: Summary, notify: Callable[[str], 
         github("PATCH", f"{base}/{issue}", {"state": "closed"})
         return "closed"
 
-    number, link = comment(FAILING, f"{marker(run)}\n{summary.markdown}")
-    try:
-        notify(slack_message(run, summary, link))
-    finally:
-        # Delivery errors must not prevent classification, or expose the webhook in a retry.
-        github("POST", f"{base}/{number}/labels", {"labels": [f"stage:{summary.stage}"]})
-        github(
-            "POST",
-            f"repos/{run.repo}/actions/workflows/{WORKFLOW}/dispatches",
-            {"ref": run.dispatch_ref, "inputs": {"classify_for": run.run_id, "source_sha": run.source_sha}},
-        )
+    metadata = f"{marker(run)}\n<!-- taskset-stage:{summary.stage} -->\n{SLACK_READY}{DISPATCH_READY}"
+    target = comment(FAILING, metadata + summary.markdown)
+    deliver_failure(github, run, summary, target, notify)
     return "reported"
 
 

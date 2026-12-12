@@ -92,6 +92,7 @@ class FakeGitHub:
             "head_sha": SHA,
         }
         self.alerts: list[str] = []
+        self.fail_next: dict[str, Exception] = {}
         self.jobs = jobs  # this run's jobs, as the Actions API lists them
         self.calls: list[tuple[str, str, Mapping[str, Any] | None]] = []
 
@@ -99,6 +100,8 @@ class FakeGitHub:
         self.alerts.append(text)
 
     def __call__(self, method: str, path: str, body: Mapping[str, Any] | None = None) -> Any:
+        if method != "GET" and path in self.fail_next:
+            raise self.fail_next.pop(path)
         self.calls.append((method, path, body))
         if method == "GET" and "/actions/runs/" in path:
             return {"jobs": list(self.jobs)} if "/jobs?" in path else self.original
@@ -116,6 +119,7 @@ class FakeGitHub:
                 "html_url": "https://example.org/issues/7",
                 "comments": 0,
                 **body,
+                "labels": [{"name": name} for name in body["labels"]],
             }
             self.issues[7] = item
             return item
@@ -124,6 +128,9 @@ class FakeGitHub:
             item = {"id": len(self.comments), "user": BOT, "html_url": "https://example.org/comment", **body}
             self.comments.append(item)
             return item
+        if path.endswith("/labels"):
+            issue = self.issues[int(path.split("/")[-2])]
+            issue["labels"] = [*issue.get("labels", []), *({"name": name} for name in body["labels"])]
         if method == "PATCH":
             number = int(path.split("/")[-1])
             target = self.comments[number] if "/comments/" in path else self.issues[number]
@@ -134,11 +141,14 @@ class FakeGitHub:
         """The body of the ``n``-th call that isn't a read."""
         return [body for method, _, body in self.calls if method != "GET"][n]
 
+    def labels(self, number: int) -> set[str]:
+        return {label["name"] for label in self.issues[number].get("labels", [])}
+
     def writes(self) -> list[tuple[str, str]]:
         return [(method, path) for method, path, _ in self.calls if method != "GET"]
 
     def last_body(self) -> Mapping[str, Any]:
-        body = self.calls[-1][2]
+        body = self.written(-1)
         assert body is not None
         return body
 
@@ -259,15 +269,17 @@ def test_a_red_scheduled_run_opens_the_issue_with_the_stage_and_dispatches_one_c
 
     assert outcome == "reported"
     assert github.writes() == [
-        ("POST", f"repos/{REPO}/issues"),
-        ("POST", f"repos/{REPO}/issues/7/labels"),
-        ("POST", f"repos/{REPO}/actions/workflows/nightly-taskset-runs-e2e.yaml/dispatches"),
+        ("POST", BASE),
+        ("PATCH", f"{BASE}/7"),
+        ("POST", f"{BASE}/7/labels"),
+        ("PATCH", f"{BASE}/7"),
+        ("POST", DISPATCH),
     ]
     opened = github.written(0)
     assert opened is not None
     assert "**Stage:** `dispatch`" in opened["body"] and "`run-1`" in opened["body"]
     assert len(github.alerts) == 1 and "https://example.org/issues/7" in github.alerts[0]
-    assert github.written(1) == {"labels": ["stage:dispatch"]}
+    assert "stage:dispatch" in github.labels(7)
     assert github.last_body() == {"ref": "main", "inputs": {"classify_for": "100", "source_sha": SHA}}
 
 
@@ -277,9 +289,11 @@ def test_a_red_run_without_evidence_still_reports_the_build_stage() -> None:
     assert publish(github, RED_BUILD) == "reported"
     assert "build-images" in github.alerts[0]
     assert github.writes() == [
-        ("POST", f"repos/{REPO}/issues/3/comments"),
-        ("POST", f"repos/{REPO}/issues/3/labels"),
-        ("POST", f"repos/{REPO}/actions/workflows/nightly-taskset-runs-e2e.yaml/dispatches"),
+        ("POST", f"{BASE}/3/comments"),
+        ("PATCH", f"{BASE}/comments/0"),
+        ("POST", f"{BASE}/3/labels"),
+        ("PATCH", f"{BASE}/comments/0"),
+        ("POST", DISPATCH),
     ]
 
 
@@ -314,6 +328,62 @@ def test_two_attempts_and_classification_edit_one_report(
     github.issues[existing or 7]["state"] = "closed"
     assert report_module.main(retry, github, github.slack) == 1
     assert report_module.main(classify, github, github.slack) == 0
+    assert github.writes() == before and len(github.alerts) == 1
+
+
+@pytest.mark.parametrize("existing", [None, 3])
+def test_rejected_dispatch_retries_only_the_dispatch(existing: int | None) -> None:
+    github = FakeGitHub(open_issue=existing)
+    github.fail_next[DISPATCH] = report_module.Rejected("HTTP 422")
+    with pytest.raises(RuntimeError, match="HTTP 422"):
+        publish(github, RED_TEST)
+    retry = environment(GREEN, GITHUB_RUN_ATTEMPT="2")
+    for _ in range(2):
+        assert report_module.main(retry, github, github.slack) == 0
+    assert len(github.alerts) == 1 and github.writes().count(("POST", DISPATCH)) == 1
+    assert len(github.issues) == 1 and len(github.comments) == int(existing is not None)
+    assert github.issues[existing or 7]["state"] == "open"
+    assert github.last_body() == {"ref": "main", "inputs": {"classify_for": "100", "source_sha": SHA}}
+
+
+def test_failed_stage_label_does_not_block_dispatch_and_is_repaired_from_the_original() -> None:
+    github = FakeGitHub()
+    github.fail_next[f"{BASE}/7/labels"] = RuntimeError("label failed")
+    with pytest.raises(RuntimeError, match="label failed"):
+        publish(github, RED_BUILD)
+    assert ("POST", DISPATCH) in github.writes()
+    before = len(github.writes())
+    assert report_module.main(environment(RED_TEST, GITHUB_RUN_ATTEMPT="2"), github, github.slack) == 1
+    assert github.writes()[before:] == [("POST", f"{BASE}/7/labels")]
+    assert "stage:build-images" in github.labels(7) and len(github.alerts) == 1
+
+
+@pytest.mark.parametrize("existing", [None, 3])
+def test_verdict_label_retry_uses_stored_result_even_if_later_rerun_disagrees(existing: int | None) -> None:
+    github = FakeGitHub(open_issue=existing)
+    publish(github, RED_TEST)
+    labels = f"{BASE}/{existing or 7}/labels"
+    github.fail_next[labels] = RuntimeError("label failed")
+    args = {"GITHUB_EVENT_NAME": "workflow_dispatch", "CLASSIFY_FOR": "100", "GITHUB_RUN_ID": "200"}
+    with pytest.raises(RuntimeError, match="label failed"):
+        report_module.main(environment(GREEN, **args), github, github.slack)
+    target = github.comments[-1] if existing else github.issues[7]
+    original = target["body"]
+    before = len(github.writes())
+    for _ in range(2):
+        report_module.main(environment(RED_TEST, GITHUB_RUN_ATTEMPT="2", **args), github, github.slack)
+    assert target["body"] == original and "Classification: Flaky" in original
+    assert github.writes()[before:] == [("POST", labels)]
+    assert github.last_body() == {"labels": ["flaky"]}
+
+
+def test_ambiguous_dispatch_is_not_repeated() -> None:
+    github = FakeGitHub()
+    github.fail_next[DISPATCH] = RuntimeError("lost connection")
+    with pytest.raises(RuntimeError, match="lost connection"):
+        publish(github, RED_TEST)
+    before = github.writes()
+    report_module.main(environment(RED_TEST, GITHUB_RUN_ATTEMPT="2"), github, github.slack)
     assert github.writes() == before and len(github.alerts) == 1
 
 
@@ -550,7 +620,7 @@ def test_an_unsuccessful_row_without_an_artifact_is_listed_from_the_runs_jobs(co
     opened = github.written(0)
     assert opened is not None
     assert "[setup]" in opened["body"] and "Repetition 2" in opened["body"]
-    assert github.written(1) == {"labels": ["stage:setup"]}
+    assert "stage:setup" in github.labels(7)
 
 
 def test_read_artifacts_keeps_row_xml_separate_and_preserves_rows_without_junit(tmp_path: Path) -> None:
@@ -609,7 +679,7 @@ def test_a_green_run_lists_no_failed_rows() -> None:
 def test_main_without_artifacts_reports_the_setup_stage() -> None:
     github = FakeGitHub()
     assert report_module.main(environment(RED_TEST), github, github.slack) == 1
-    assert github.written(1) == {"labels": ["stage:setup"]}
+    assert "stage:setup" in github.labels(7)
 
 
 @pytest.mark.parametrize("event", ["workflow_dispatch", "schedule"])
@@ -642,7 +712,7 @@ def test_setup_failure_renders_matrix_but_only_scheduled_runs_publish(tmp_path: 
         assert text.strip() in github.issues[7]["body"]
         assert "1 of 3 jobs" in github.alerts[0] and "&lt;test&gt; &amp; cluster" in github.alerts[0]
         assert f"/commit/{SHA}" in github.alerts[0] and "runs/100" in github.alerts[0]
-        assert github.written(1) == {"labels": ["stage:setup"]}
+        assert "stage:setup" in github.labels(7)
 
 
 def test_slack_alert_for_authentik_setup_uses_short_name_and_preserves_links() -> None:
@@ -675,6 +745,43 @@ def test_slack_failure_never_leaks_the_secret_or_blocks_classification(monkeypat
             report_module.main(environment(RED_TEST, SLACK_ALERTS_WEBHOOK=secret), github)
         assert "private-token" not in str(exc.value)
         assert github.writes()[-1] == ("POST", DISPATCH)
+        report_module.main(environment(RED_TEST, GITHUB_RUN_ATTEMPT="2"), github, github.slack)
+        assert len(github.alerts) == int(not secret)  # Missing configuration is retryable; a timeout is ambiguous.
+        assert github.writes().count(("POST", DISPATCH)) == 1
+
+
+@pytest.mark.parametrize(("code", "retryable"), [(None, True), (403, True), (429, True), (408, False), (503, False)])
+def test_only_confirmed_slack_rejections_can_be_retried(
+    monkeypatch: pytest.MonkeyPatch, code: int | None, retryable: bool
+) -> None:
+    def reject(request: Any, timeout: int) -> None:
+        assert code is not None
+        raise report_module.urllib.error.HTTPError(request.full_url, code, "rejected", {}, None)
+
+    monkeypatch.setattr(report_module.urllib.request, "urlopen", reject)
+    github = FakeGitHub(open_issue=3)
+    webhook = "https://example.invalid/private-token" if code else ""
+    with pytest.raises(RuntimeError) as exc:
+        report_module.main(environment(RED_BUILD, SLACK_ALERTS_WEBHOOK=webhook), github)
+    assert "private-token" not in str(exc.value) + github.comments[0]["body"]
+    for _ in range(2):
+        report_module.main(environment(GREEN, GITHUB_RUN_ATTEMPT="2"), github, github.slack)
+    assert len(github.alerts) == int(retryable)
+    if retryable:
+        assert "build-images" in github.alerts[0] and "https://example.org/comment" in github.alerts[0]
+    assert len(github.comments) == 1 and github.writes().count(("POST", DISPATCH)) == 1
+
+
+@pytest.mark.parametrize(
+    ("error", "retryable"), [("gh: rejected (HTTP 422)", True), ("gh: timeout (HTTP 504)", False), ("EOF", False)]
+)
+def test_gh_api_distinguishes_dispatch_rejection_from_unknown_delivery(error: str, retryable: bool) -> None:
+    def failing_run(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args[0], 1, "", error)
+
+    with pytest.raises(RuntimeError) as exc:
+        report_module.gh_api("POST", DISPATCH, run=failing_run)
+    assert isinstance(exc.value, report_module.Rejected) == retryable
 
 
 def test_gh_api_failure_names_the_api_error() -> None:
