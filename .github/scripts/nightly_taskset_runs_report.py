@@ -40,7 +40,9 @@ SKIPPED = re.compile(r'\bskipped="[1-9][0-9]*"')
 #: The e2e matrix job's name (``kind-taskset-runs-e2e`` in the workflow); its row matches the artifact name.
 E2E_JOB = re.compile(r"^Kind taskset runs e2e \((auth-(?:on|off)), (exchange-(?:true|false)), (\d+)\)$")
 FAILED_CONCLUSIONS = frozenset({"failure", "cancelled", "timed_out"})
-ROW_ARTIFACT = re.compile(r"^kind-taskset-runs-e2e-(auth-(?:on|off)-exchange-(?:true|false)-\d+)-kubernetes-artifacts$")
+ROW_ARTIFACT = re.compile(
+    r"kind-taskset-runs-e2e-(auth-(?:on|off)-exchange-(?:true|false)-\d+)-attempt-(\d+)-kubernetes-artifacts"
+)
 SCENARIOS = {
     "test_1": (
         "Build & execute taskset",
@@ -180,11 +182,19 @@ class Row:
         return f"{url}#step:{number}:1" if number and url != fallback else url
 
 
-def read_artifacts(root: Path) -> dict[str, Row]:
+def read_artifacts(root: Path, attempt: int = 1) -> dict[str, Row]:
+    if not root.is_dir():
+        return {}
+    artifacts = {p.name: p for p in root.iterdir() if p.is_dir() and ROW_ARTIFACT.fullmatch(p.name)}
+    if not artifacts:
+        # A single match is extracted directly into root, even for a pattern download.
+        markers = list(root.rglob("kind-taskset-runs-e2e-*.row"))
+        if len(markers) == 1 and markers[0].is_file():
+            artifacts[markers[0].stem] = root
     rows = {}
-    for artifact in root.iterdir() if root.is_dir() else ():
-        match = ROW_ARTIFACT.fullmatch(artifact.name)
-        if not match or not artifact.is_dir():
+    for name, artifact in artifacts.items():
+        match = ROW_ARTIFACT.fullmatch(name)
+        if not match or match[2] != str(attempt):
             continue
         row = rows[match[1]] = Row()
         for path in sorted(artifact.rglob("*")):
@@ -558,7 +568,7 @@ def main(
         dispatch_ref=env.get("DISPATCH_REF") or "main",
         attempt=int(env.get("GITHUB_RUN_ATTEMPT", "1")),
     )
-    rows = read_artifacts(Path(env["ARTIFACTS"])) if env.get("ARTIFACTS") else {}
+    rows = read_artifacts(Path(env["ARTIFACTS"]), run.attempt) if env.get("ARTIFACTS") else {}
     summary = summarize(run, matrix(github, run, rows), scheduled=scheduled)
     if path := env.get("GITHUB_STEP_SUMMARY"):
         with Path(path).open("a", encoding="utf-8") as output:

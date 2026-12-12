@@ -343,8 +343,12 @@ def test_unmatched_classification_never_writes(reason: str) -> None:
     assert github.writes() == before and len(github.alerts) == 1
 
 
+def artifact_name(key: str, attempt: int = 1) -> str:
+    return f"kind-taskset-runs-e2e-{key}-attempt-{attempt}-kubernetes-artifacts"
+
+
 def test_main_reads_the_artifacts_and_fails_a_red_report(tmp_path: Path) -> None:
-    nested = tmp_path / f"kind-taskset-runs-e2e-{OFF}-kubernetes-artifacts"
+    nested = tmp_path / artifact_name(OFF)
     nested.mkdir()
     (nested / f"taskset-runs-e2e-{'0' * 32}.json").write_text(json.dumps({"test_1": {"run_id": "run-1"}}))
     (nested / XML).write_text(JUNIT_DISPATCH)
@@ -355,6 +359,43 @@ def test_main_reads_the_artifacts_and_fails_a_red_report(tmp_path: Path) -> None
     opened = github.written(0)
     assert opened is not None
     assert "**Stage:** `dispatch`" in opened["body"] and "`run-1`" in opened["body"]
+
+
+def test_flat_download_requires_exactly_one_matching_row_marker(tmp_path: Path) -> None:
+    logs = tmp_path / "runner" / "e2e-services-logs"
+    logs.mkdir(parents=True)
+    (logs / f"taskset-runs-e2e-{'a' * 32}.json").write_text(json.dumps(EVIDENCE))
+    (tmp_path / XML).write_text(JUNIT_GREEN)
+    assert not report_module.read_artifacts(tmp_path)
+    (logs / f"{artifact_name(EXCHANGE)}.row").touch()
+    rows = report_module.read_artifacts(tmp_path)
+    assert list(rows) == [EXCHANGE]
+    assert rows[EXCHANGE].junit == JUNIT_GREEN and rows[EXCHANGE].evidence == EVIDENCE
+    assert not report_module.read_artifacts(tmp_path, attempt=2)
+    (logs / f"{artifact_name(OFF)}.row").touch()
+    assert not report_module.read_artifacts(tmp_path)
+
+
+def test_retry_cannot_pair_old_results_with_a_new_setup_failure(tmp_path: Path) -> None:
+    for key, attempt in [(ON, 2), (EXCHANGE, 1)]:
+        folder = tmp_path / artifact_name(key, attempt)
+        folder.mkdir()
+        (folder / XML).write_text(JUNIT_GREEN)
+        (folder / f"taskset-runs-e2e-{'a' * 32}.json").write_text(json.dumps(EVIDENCE))
+    github = FakeGitHub(jobs=({"name": "Kind taskset runs e2e (auth-on, exchange-true, 1)", "conclusion": "failure"},))
+    summary = tmp_path / "summary"
+    env = environment(
+        RED_TEST,
+        GITHUB_EVENT_NAME="workflow_dispatch",
+        GITHUB_RUN_ATTEMPT="2",
+        ARTIFACTS=str(tmp_path),
+        GITHUB_STEP_SUMMARY=str(summary),
+    )
+    assert report_module.main(env, github, github.slack) == 0
+    text = summary.read_text()
+    assert text.count("✅ Passed") == 4 and text.count("Not run") == 4
+    assert text.count("run-active") == 1 and "[setup]" in text
+    assert not github.writes() and not github.alerts
 
 
 JUNIT_IMAGE_BUILD = '<testcase><failure message="AssertionError: [image-build] task-image-build-x-1: HTTP 403"/>'
@@ -417,7 +458,7 @@ def test_a_red_run_lists_every_failed_row_so_one_red_row_cant_hide_another(tmp_p
         ("auth-off-exchange-false-1", JUNIT_DISPATCH),
         ("auth-on-exchange-false-1", JUNIT_GREEN),
     ]:
-        nested = tmp_path / f"kind-taskset-runs-e2e-{row}-kubernetes-artifacts"
+        nested = tmp_path / artifact_name(row)
         nested.mkdir()
         (nested / XML).write_text(junit)
     github = FakeGitHub()
@@ -460,12 +501,12 @@ def test_an_unsuccessful_row_without_an_artifact_is_listed_from_the_runs_jobs(co
 
 
 def test_read_artifacts_keeps_row_xml_separate_and_preserves_rows_without_junit(tmp_path: Path) -> None:
-    row = tmp_path / "kind-taskset-runs-e2e-auth-on-exchange-true-2-kubernetes-artifacts"
+    row = tmp_path / artifact_name("auth-on-exchange-true-2")
     nested = row / "logs"
     nested.mkdir(parents=True)
     (row / "unrelated.xml").write_text(JUNIT_GREEN)
     (nested / XML).write_text(JUNIT_IMAGE_BUILD)
-    missing_junit = tmp_path / "kind-taskset-runs-e2e-auth-off-exchange-false-1-kubernetes-artifacts"
+    missing_junit = tmp_path / artifact_name(OFF)
     missing_junit.mkdir()
     (missing_junit / "setup.log").write_text("cluster setup failed")
     (tmp_path / "unrelated.xml").write_text(JUNIT_DISPATCH)
@@ -532,7 +573,7 @@ def test_setup_failure_renders_matrix_but_only_scheduled_runs_publish(tmp_path: 
         )
     )
     for row in [OFF, ON]:
-        folder = tmp_path / f"kind-taskset-runs-e2e-{row}-kubernetes-artifacts"
+        folder = tmp_path / artifact_name(row)
         folder.mkdir()
         (folder / XML).write_text(JUNIT_GREEN)
         (folder / f"taskset-runs-e2e-{'1' * 32}.json").write_text(json.dumps(EVIDENCE))
