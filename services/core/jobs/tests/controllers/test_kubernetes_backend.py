@@ -4208,6 +4208,24 @@ def test_schedule_fails_closed_when_network_policy_cannot_be_created(
     kubernetes_job._batch_v1.create_namespaced_job.assert_not_called()
 
 
+def test_schedule_refuses_a_reserved_step_env_name_before_creating_any_resource(
+    kubernetes_job, cpu_execution_provider, test_step_pending
+):
+    kubernetes_job._execution_profile_config.step_network_policies_enabled = True
+    kubernetes_job._core_v1 = MagicMock()
+    kubernetes_job._networking_v1 = MagicMock()
+    step = _step_with_network(test_step_pending)
+    assert step.step_spec is not None
+    step.step_spec.environment = [HelixJobEnvironmentVariable(name="NEMO_JOB_UID", value="id-other")]
+
+    with pytest.raises(ValueError, match="NEMO_JOB_UID"):
+        kubernetes_job.schedule(cpu_execution_provider, step)
+
+    kubernetes_job._core_v1.create_namespaced_config_map.assert_not_called()
+    kubernetes_job._networking_v1.create_namespaced_network_policy.assert_not_called()
+    kubernetes_job._batch_v1.create_namespaced_job.assert_not_called()
+
+
 def test_create_step_network_policy_recreates_a_leftover_policy(test_step_pending):
     networking_v1 = MagicMock()
     networking_v1.create_namespaced_network_policy.side_effect = [ApiException(status=409), None]
