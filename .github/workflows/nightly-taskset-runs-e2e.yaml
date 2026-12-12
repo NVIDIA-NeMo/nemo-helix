@@ -20,6 +20,10 @@ name: "[TEST] Taskset cancellation fault"
 on:
   workflow_dispatch:
     inputs:
+      replay_to_testing:
+        description: "Replay the existing cancellation alert in the Slack testing channel only."
+        type: boolean
+        default: false
       inject_cancel_fault:
         description: "Run the isolated Auth ON / Exchange ON cancellation preview."
         type: boolean
@@ -58,10 +62,38 @@ env:
   TOOLCHAIN: system
 
 jobs:
+  replay:
+    name: "[TEST] Replay the failed scenario to the bot testing channel"
+    if: >-
+      inputs.replay_to_testing && !inputs.inject_cancel_fault && github.run_attempt == '1' &&
+      github.ref == 'refs/heads/taskset-cancel-preview/ngoncharenko'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          github-token: ${{ github.token }}
+          run-id: "48906078019"
+          pattern: kind-taskset-runs-e2e-*-kubernetes-artifacts
+          path: ${{ runner.temp }}/artifacts
+      - name: Send one test alert with the original log and issue links
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPLAY: "true"
+          SLACK_TESTING_WEBHOOK: ${{ secrets.SLACK_TESTING_WEBHOOK }}
+          ARTIFACTS: ${{ runner.temp }}/artifacts
+        run: python3 .github/scripts/preview_taskset_cancel.py
+
   plan:
     name: Plan
     if: >-
-      inputs.inject_cancel_fault && github.ref == 'refs/heads/taskset-cancel-preview/ngoncharenko' &&
+      inputs.inject_cancel_fault && !inputs.replay_to_testing && github.ref == 'refs/heads/taskset-cancel-preview/ngoncharenko' &&
       github.run_attempt == '1' && inputs.source_sha == '' && inputs.repeat == 1 &&
       ((inputs.test_issue == '' && inputs.classify_for == '') || (inputs.test_issue != '' && inputs.classify_for != ''))
     runs-on: ubuntu-latest
@@ -456,6 +488,6 @@ jobs:
           SOURCE_SHA: ${{ needs.plan.outputs.source_sha || github.sha }}
           CLASSIFY_FOR: ${{ inputs.classify_for }}
           TEST_ISSUE: ${{ inputs.test_issue }}
-          SLACK_ALERTS_WEBHOOK: ${{ inputs.classify_for == '' && secrets.SLACK_ALERTS_WEBHOOK || '' }}
+          SLACK_TESTING_WEBHOOK: ${{ inputs.classify_for == '' && secrets.SLACK_TESTING_WEBHOOK || '' }}
           ARTIFACTS: ${{ runner.temp }}/artifacts
         run: python3 .github/scripts/preview_taskset_cancel.py

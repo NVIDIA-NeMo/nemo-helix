@@ -18,23 +18,41 @@ NOTE = "**[TEST] Intentional wrong answer on Auth ON · Token exchange ON. No ac
 
 def main() -> None:
     env = os.environ
+    replay = env.get("REPLAY") == "true"
     if (
         env["GITHUB_REF_NAME"] != BRANCH
         or env["GITHUB_RUN_ATTEMPT"] != "1"
         or env["GITHUB_EVENT_NAME"] != "workflow_dispatch"
-        or env["SOURCE_SHA"] != env["GITHUB_SHA"]
+        or (not replay and env["SOURCE_SHA"] != env["GITHUB_SHA"])
     ):
         raise RuntimeError("Not the isolated manual preview")
-    run = report.Run(
-        repo=env["GITHUB_REPOSITORY"],
-        server_url=env["GITHUB_SERVER_URL"],
-        run_id=env["GITHUB_RUN_ID"],
-        source_sha=env["SOURCE_SHA"],
-        needs=json.loads(env["NEEDS_JSON"]),
-        classify_for=env["CLASSIFY_FOR"],
-    )
+    if replay:
+        # Reconstruct the completed preview's job dependencies; load all scenario results from its artifacts.
+        original = report.gh_api("GET", f"repos/{env['GITHUB_REPOSITORY']}/actions/runs/48906078019")
+        if original["head_branch"] != BRANCH or original["conclusion"] != "failure" or original["run_attempt"] != 1:
+            raise RuntimeError("Unexpected source run")
+        run = report.Run(
+            repo=env["GITHUB_REPOSITORY"],
+            server_url=env["GITHUB_SERVER_URL"],
+            run_id=str(original["id"]),
+            source_sha=original["head_sha"],
+            needs={
+                "find-images": {"result": "success", "outputs": {"found": "true"}},
+                "build-images": {"result": "skipped"},
+                "kind-taskset-runs-e2e": {"result": original["conclusion"]},
+            },
+        )
+    else:
+        run = report.Run(
+            repo=env["GITHUB_REPOSITORY"],
+            server_url=env["GITHUB_SERVER_URL"],
+            run_id=env["GITHUB_RUN_ID"],
+            source_sha=env["SOURCE_SHA"],
+            needs=json.loads(env["NEEDS_JSON"]),
+            classify_for=env["CLASSIFY_FOR"],
+        )
     rows = report.matrix(report.gh_api, run, report.read_artifacts(Path(env["ARTIFACTS"])))
-    summary = report.summarize(run, rows, scheduled=not run.classify_for)
+    summary = report.summarize(run, rows, scheduled=not replay and not run.classify_for)
     markdown = f"{NOTE}\n\n{summary.markdown}"
     Path(env["GITHUB_STEP_SUMMARY"]).write_text(markdown + "\n", encoding="utf-8")
     # Do not notify the channel about an unrelated failure or incomplete evidence.
@@ -50,12 +68,19 @@ def main() -> None:
         raise RuntimeError("Missing the intended cancellation assertion")
     base = f"repos/{run.repo}/issues"
     if not run.classify_for:
-        if env["TEST_ISSUE"] or not env["SLACK_ALERTS_WEBHOOK"]:
-            raise RuntimeError("Invalid first-run configuration")
-        issue = report.gh_api("POST", base, {"title": TITLE + run.run_id, "body": markdown})
-        print(issue["html_url"])
-        message = report.slack_message(run, summary, issue["html_url"])
-        report.post_slack(env["SLACK_ALERTS_WEBHOOK"], f"*[TEST] Injected failure — no action required*\n{message}")
+        if not env.get("SLACK_TESTING_WEBHOOK"):
+            raise RuntimeError("SLACK_TESTING_WEBHOOK is required for previews")
+        if replay:
+            if not summary.failures[0][1].endswith("/job/150409392869#step:14:1"):
+                raise RuntimeError("Missing the original failed step")
+            link = f"{run.server_url}/{run.repo}/issues/4876"
+        else:
+            if env["TEST_ISSUE"]:
+                raise RuntimeError("Invalid first-run configuration")
+            link = report.gh_api("POST", base, {"title": TITLE + run.run_id, "body": markdown})["html_url"]
+        print(link)
+        message = report.slack_message(run, summary, link)
+        report.post_slack(env["SLACK_TESTING_WEBHOOK"], f"*[TEST] Injected failure — no action required*\n{message}")
         return
 
     if not run.classify_for.isdecimal() or not env["TEST_ISSUE"].isdecimal():
