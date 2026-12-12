@@ -277,6 +277,12 @@ const createCollapsedDetailsPart = (label: string) =>
     },
   }) as const;
 
+const stepChunk = (step: Record<string, unknown>) =>
+  ({
+    ...createCompletionChunk(''),
+    choices: [{ index: 0, delta: { nemo_step: step }, finish_reason: null }],
+  }) as unknown as ChatCompletionChunk;
+
 describe('AssistantChat', { timeout: interactionTimeoutMs }, () => {
   beforeEach(() => {
     mocks.createChatCompletion.mockReset();
@@ -501,6 +507,90 @@ describe('AssistantChat', { timeout: interactionTimeoutMs }, () => {
     expect(within(group).getByTestId('assistant-work-group-label')).toHaveTextContent(
       'Ran 1 tool call'
     );
+  });
+
+  it('renders agent steps live as plain rows, with a subagent’s steps in its own group', async () => {
+    const sub = { agent: 'researcher', agent_id: 'run-1' };
+    mocks.createChatCompletion.mockResolvedValueOnce(
+      createStream(
+        stepChunk({
+          id: 'm1',
+          kind: 'model',
+          name: 'nemotron',
+          status: 'succeeded',
+          duration_ms: 900,
+        }),
+        stepChunk({ id: 't1', kind: 'tool', name: 'task', status: 'running' }),
+        stepChunk({
+          id: 'm2',
+          kind: 'model',
+          name: 'nemotron',
+          status: 'succeeded',
+          ...sub,
+        }),
+        stepChunk({
+          id: 't2',
+          kind: 'tool',
+          name: 'lookup',
+          status: 'failed',
+          error_type: 'ToolException',
+          ...sub,
+        }),
+        stepChunk({
+          id: 't1',
+          kind: 'tool',
+          name: 'task',
+          status: 'succeeded',
+          duration_ms: 42_000,
+        }),
+        createCompletionChunk('Found it.'),
+        createFinishChunk('stop')
+      )
+    );
+
+    renderAssistantChat(<AssistantChat model="test-model" workspace="default" />);
+
+    await userEvent.type(screen.getByRole('textbox', { name: /Task prompt/i }), 'Research');
+    await userEvent.click(screen.getByRole('button', { name: /Submit/i }));
+
+    expect(await screen.findByText('Found it.')).toBeInTheDocument();
+    const group = screen.getByTestId('assistant-work-group');
+    expect(within(group).getByTestId('assistant-work-group-label')).toHaveTextContent(
+      'Ran 2 tool calls'
+    );
+    const steps = within(group).getAllByTestId('assistant-work-agent-step');
+    expect(steps[0]).toHaveTextContent('Model nemotron thought · 900ms');
+    for (const step of steps) {
+      expect(within(step).getByTestId('nv-collapsible-trigger')).toHaveAttribute(
+        'aria-disabled',
+        'true'
+      );
+    }
+    const subagent = within(group).getByTestId('assistant-work-subagent');
+    expect(within(subagent).getAllByTestId('nv-collapsible-trigger')[0]).toHaveTextContent(
+      'researcher · Ran 1 tool call'
+    );
+    expect(within(subagent).getByTestId('assistant-work-step-failed')).toHaveTextContent(
+      'Failed (ToolException)'
+    );
+  });
+
+  it('warns when an agent finishes after steps without an answer', async () => {
+    mocks.createChatCompletion.mockResolvedValueOnce(
+      createStream(
+        stepChunk({ id: 't1', kind: 'tool', name: 'search', status: 'succeeded' }),
+        createFinishChunk('stop')
+      )
+    );
+
+    renderAssistantChat(<AssistantChat model="test-model" workspace="default" />);
+
+    await userEvent.type(screen.getByRole('textbox', { name: /Task prompt/i }), 'Search');
+    await userEvent.click(screen.getByRole('button', { name: /Submit/i }));
+
+    expect(
+      await screen.findByText('The model finished without returning a response.')
+    ).toBeInTheDocument();
   });
 
   it('keeps the work group open while the reply runs, then collapses it', async () => {

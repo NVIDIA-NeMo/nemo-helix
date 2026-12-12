@@ -6,11 +6,16 @@ import { ChatErrorBanner } from '@nemo/common/src/components/AssistantChat/ChatE
 import { StoppedEarlyBanner } from '@nemo/common/src/components/AssistantChat/StoppedEarlyBanner';
 import type { MessageRenderProps } from '@nemo/common/src/components/AssistantChat/types';
 import { useIsFailedReplyExplanationPart } from '@nemo/common/src/components/AssistantChat/useMessageError';
+import { AgentStepRow } from '@nemo/common/src/components/AssistantChat/work/AgentStepRow';
+import { SubagentGroup } from '@nemo/common/src/components/AssistantChat/work/SubagentGroup';
 import { ThoughtStep } from '@nemo/common/src/components/AssistantChat/work/ThoughtStep';
 import { ToolCallStep } from '@nemo/common/src/components/AssistantChat/work/ToolCallStep';
 import { WorkGroup } from '@nemo/common/src/components/AssistantChat/work/WorkGroup';
 import {
+  getStepArtifact,
+  getSubagentGroupName,
   groupWorkParts,
+  isSubagentGroupKey,
   WORK_GROUP_KEY,
 } from '@nemo/common/src/components/AssistantChat/work/workParts';
 import { MessageContent } from '@nemo/common/src/components/Chat/MessageContent';
@@ -72,6 +77,13 @@ export const AssistantChatMessageContent = ({
     <>
       <MessagePrimitive.GroupedParts groupBy={groupWorkParts}>
         {({ part, children }) => {
+          if ('indices' in part && isSubagentGroupKey(part.type)) {
+            return (
+              <SubagentGroup agent={getSubagentGroupName(part.type)} indices={part.indices}>
+                {children}
+              </SubagentGroup>
+            );
+          }
           switch (part.type) {
             case WORK_GROUP_KEY:
               return (
@@ -103,7 +115,23 @@ export const AssistantChatMessageContent = ({
               );
             case 'reasoning':
               return <ThoughtStep text={part.text} />;
-            case 'tool-call':
+            case 'tool-call': {
+              const { durationMs, errorType, httpStatus, stepKind } = getStepArtifact(
+                part.artifact
+              );
+              if (stepKind) {
+                return (
+                  <AgentStepRow
+                    durationMs={durationMs}
+                    errorType={errorType}
+                    httpStatus={httpStatus}
+                    failed={part.isError}
+                    kind={stepKind}
+                    name={part.toolName}
+                    running={part.status.type === 'running'}
+                  />
+                );
+              }
               if (ToolCallPart) {
                 return <ToolCallPart {...part} />;
               }
@@ -117,6 +145,7 @@ export const AssistantChatMessageContent = ({
                   toolName={part.toolName}
                 />
               );
+            }
             default:
               return null;
           }

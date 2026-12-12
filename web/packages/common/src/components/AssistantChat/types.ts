@@ -182,3 +182,22 @@ export interface AssistantMessageCompletion {
    */
   responseModel?: string;
 }
+
+export interface AgentStep {
+  readonly id: string;
+  readonly kind: 'model' | 'tool';
+  readonly name: string;
+  readonly status: 'running' | 'succeeded' | 'failed';
+  readonly agent?: string;
+  readonly agent_id?: string;
+  readonly duration_ms?: number;
+  readonly error_type?: string;
+  readonly http_status?: number;
+}
+
+export interface AgentStepArtifact {
+  readonly stepKind?: AgentStep['kind'];
+  readonly durationMs?: number;
+  readonly errorType?: string;
+  readonly httpStatus?: number;
+}
