@@ -268,9 +268,12 @@ export const anonymizerParamMetadata = (maxOutputTokens?: number) => ({
   },
 });
 
+export const ENTITY_VALIDATOR_ROLE = 'entity_validator';
+export const REWRITE_EVALUATOR_ROLE = 'evaluator';
+
 export const DETECTION_ROLES = [
   'entity_detector',
-  'entity_validator',
+  ENTITY_VALIDATOR_ROLE,
   'entity_augmenter',
   'latent_detector',
 ];
@@ -282,8 +285,17 @@ export const REWRITE_ROLES = [
   'qa_generator',
   'rewriter',
   'repairer',
-  'evaluator',
+  REWRITE_EVALUATOR_ROLE,
 ];
+export const EVALUATE_ROLES = [
+  'entity_coverage_judge',
+  'detection_validity_judge',
+  'replace_type_fidelity_judge',
+  'replace_relational_consistency_judge',
+  'replace_attribute_fidelity_judge',
+  'rewrite_judge',
+];
+export const JUDGE_ROLE = 'judge';
 
 export const ROLE_LABELS: Record<string, string> = {
   entity_detector: 'Entity Detector',
@@ -298,6 +310,7 @@ export const ROLE_LABELS: Record<string, string> = {
   rewriter: 'Rewriter',
   repairer: 'Repairer',
   evaluator: 'Evaluator',
+  [JUDGE_ROLE]: 'Judge Model',
 };
 
 export const DETECTOR_ROLE = 'entity_detector';

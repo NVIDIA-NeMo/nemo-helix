@@ -692,6 +692,16 @@ export const getAnonymizerJobRoute = (workspace: string, anonymizerJobName: stri
   return generatePath(ROUTES.workspace.anonymizerJob, { workspace, anonymizerJobName });
 };
 
+export const getAnonymizerEvaluateJobRoute = (
+  workspace: string,
+  anonymizerEvaluateJobName: string
+) => {
+  return generatePath(ROUTES.workspace.anonymizerEvaluateJob, {
+    workspace,
+    anonymizerEvaluateJobName,
+  });
+};
+
 export const getModelChatRoute = (model: NamedEntityRef) => {
   const { modelNamespace, modelName } = getModelRouteParamsFromEntityRef(model);
   return generatePath(ROUTES.models.modelChat, { modelNamespace, modelName });

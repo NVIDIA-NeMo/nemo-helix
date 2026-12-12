@@ -31,6 +31,7 @@ export const ROUTE_PARAMS = {
   dataDesignerJobName: 'dataDesignerJobName',
   sessionId: 'sessionId',
   anonymizerJobName: 'anonymizerJobName',
+  anonymizerEvaluateJobName: 'anonymizerEvaluateJobName',
   deploymentConfigName: 'deploymentConfigName',
   deploymentName: 'deploymentName',
   /** Side panel mode under deployments (e.g. `details`). */
@@ -160,6 +161,7 @@ export const ROUTES = {
     anonymizer: `/workspaces/:${P.workspace}/anonymizer`,
     anonymizerNew: `/workspaces/:${P.workspace}/anonymizer/new`,
     anonymizerJob: `/workspaces/:${P.workspace}/anonymizer/:${P.anonymizerJobName}`,
+    anonymizerEvaluateJob: `/workspaces/:${P.workspace}/anonymizer/evaluations/:${P.anonymizerEvaluateJobName}`,
     secrets: `/workspaces/:${P.workspace}/secrets`,
     guardrails: `/workspaces/:${P.workspace}/guardrails`,
     optimizerInsight: `/workspaces/:${P.workspace}/optimizer/:${P.insightId}`,
