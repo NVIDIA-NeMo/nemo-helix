@@ -18,7 +18,7 @@ import pandas as pd
 import pytest
 import yaml
 from anonymizer.config.anonymizer_config import AnonymizerConfig, EvaluateConfig, Rewrite
-from anonymizer.config.models import EvaluateModelSelection
+from anonymizer.config.models import EvaluateModelSelection, RewriteModelSelection
 from anonymizer.config.replace_strategies import Redact, Substitute
 from anonymizer.engine.constants import (
     COL_DETECTION_VALID,
@@ -168,6 +168,57 @@ async def test_evaluate_to_spec_layers_evaluate_overrides_on_run_selections(
     assert rendered["evaluate"] == run_selections.evaluate
 
 
+_SHARED_ROLES = SelectedModelsOverrides(
+    detection={"entity_validator": "worker", "entity_augmenter": "worker", "latent_detector": "worker"},
+    replace={"replacement_generator": "worker"},
+)
+
+
+@pytest.mark.parametrize(
+    ("config", "run_selections", "judge"),
+    [
+        pytest.param(
+            AnonymizerConfig(rewrite=Rewrite()),
+            _SHARED_ROLES.model_copy(
+                update={
+                    "rewrite": dict.fromkeys(RewriteModelSelection.model_fields, "worker") | {"evaluator": "grader"}
+                }
+            ),
+            "grader",
+            id="rewrite-evaluator",
+        ),
+        pytest.param(
+            AnonymizerConfig(replace=Redact()),
+            _SHARED_ROLES.model_copy(
+                update={"detection": {**(_SHARED_ROLES.detection or {}), "entity_validator": ["grader", "worker"]}}
+            ),
+            "grader",
+            id="entity-validator-pool",
+        ),
+    ],
+)
+async def test_evaluate_to_spec_defaults_unset_judges_to_run_models(
+    monkeypatch: pytest.MonkeyPatch,
+    provider_registry: AsyncMock,
+    config: AnonymizerConfig,
+    run_selections: SelectedModelsOverrides,
+    judge: str,
+) -> None:
+    run_request = _run_request(config, selected_models=run_selections)
+    run_request.model_configs = [
+        dd.ModelConfig(alias=alias, model="test/model", provider="provider") for alias in ("worker", "grader")
+    ]
+    _patch_jobs_client(monkeypatch, _returning(_run_job(run_request)))
+    request = EvaluateRequest(
+        job="anon-run-1", selected_models=SelectedModelsOverrides(evaluate={"rewrite_judge": "worker"})
+    )
+
+    step_config = await _to_spec(request)
+
+    judges = yaml.safe_load(step_config.model_configs_yaml)["selected_models"]["evaluate"]
+    assert judges == dict.fromkeys(EvaluateModelSelection.model_fields, judge) | {"rewrite_judge": "worker"}
+
+
 @pytest.mark.parametrize(
     ("config", "evaluate_config", "missing_role"),
     [
@@ -188,7 +239,7 @@ async def test_evaluate_to_spec_rejects_judge_roles_missing_from_model_pool(
     evaluate_config: EvaluateConfig,
     missing_role: str,
 ) -> None:
-    roles = {role: "judge" for role in EvaluateModelSelection.model_fields if role != missing_role}
+    roles = {role: "judge" for role in EvaluateModelSelection.model_fields} | {missing_role: "absent"}
     run_request = _run_request(config, selected_models=_selections(evaluate=roles))
     _patch_jobs_client(monkeypatch, _returning(_run_job(run_request)))
 

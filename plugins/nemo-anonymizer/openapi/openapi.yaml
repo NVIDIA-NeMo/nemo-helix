@@ -1826,7 +1826,8 @@ components:
           allOf:
           - $ref: '#/components/schemas/SelectedModelsOverrides'
           description: Role->alias overrides, including the evaluate judge roles.
-            Defaults to the run job's.
+            Defaults to the run job's. Judge roles left unset use the run's rewrite
+            evaluator, or else its entity validator.
       type: object
       required:
       - job

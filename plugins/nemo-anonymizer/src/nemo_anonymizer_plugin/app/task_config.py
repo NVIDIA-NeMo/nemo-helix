@@ -9,6 +9,7 @@ from typing import Any
 
 import data_designer.config as dd
 from anonymizer.config.anonymizer_config import AnonymizerConfig, EvaluateConfig
+from anonymizer.config.models import EvaluateModelSelection
 from anonymizer.config.replace_strategies import Annotate, Hash, Redact, ReplaceMethodBase, Substitute
 from nemo_anonymizer_plugin.app.input import AnonymizerInputSpec
 from nemo_anonymizer_plugin.app.model_configs import SelectedModelsOverrides
@@ -93,7 +94,10 @@ class EvaluateRequest(BaseModel):
     )
     selected_models: SelectedModelsOverrides | None = Field(
         default=None,
-        description="Role->alias overrides, including the evaluate judge roles. Defaults to the run job's.",
+        description=(
+            "Role->alias overrides, including the evaluate judge roles. Defaults to the run job's. "
+            "Judge roles left unset use the run's rewrite evaluator, or else its entity validator."
+        ),
     )
 
 
@@ -113,7 +117,31 @@ def resolve_evaluate_models(
     source_request: AnonymizerRequest,
 ) -> tuple[list[dd.ModelConfig] | None, SelectedModelsOverrides | None]:
     model_configs = request.model_configs or source_request.model_configs
-    return model_configs, _merge_selected_models(source_request.selected_models, request.selected_models)
+    merged = _merge_selected_models(source_request.selected_models, request.selected_models)
+    return model_configs, _with_default_judges(merged)
+
+
+def _with_default_judges(selected_models: SelectedModelsOverrides | None) -> SelectedModelsOverrides | None:
+    judge = _run_judge_alias(selected_models)
+    if selected_models is None or judge is None:
+        return selected_models
+    judges = selected_models.evaluate or {}
+    missing = {role: judge for role in EvaluateModelSelection.model_fields if role not in judges}
+    if not missing:
+        return selected_models
+    return selected_models.model_copy(update={"evaluate": {**missing, **judges}})
+
+
+def _run_judge_alias(selected_models: SelectedModelsOverrides | None) -> str | None:
+    if selected_models is None:
+        return None
+    evaluator = (selected_models.rewrite or {}).get("evaluator")
+    if evaluator:
+        return evaluator
+    validator = (selected_models.detection or {}).get("entity_validator")
+    if isinstance(validator, list):
+        return validator[0] if validator else None
+    return validator
 
 
 def _merge_selected_models(
