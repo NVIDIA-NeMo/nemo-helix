@@ -35,12 +35,15 @@ FAILING = "Nightly taskset runs e2e is failing"
 SLOWING = "Nightly taskset runs e2e is slowing down"
 EVIDENCE_NAME = re.compile(r"taskset-runs-e2e-[0-9a-f]{32}\.json$")
 STAGE_IN_FAILURE = re.compile(r'<failure[^>]*message="[^"]*?\[([a-z][a-z-]{0,31})\]')
+TEARDOWN_ERROR = re.compile(r'<error\b[^>]*message="failed on teardown\b')
 #: A JUnit suite with skips: the workflow fails a row on any, since a skipped step is a check that didn't run.
 SKIPPED = re.compile(r'\bskipped="[1-9][0-9]*"')
 #: The e2e matrix job's name (``kind-taskset-runs-e2e`` in the workflow); its row matches the artifact name.
 E2E_JOB = re.compile(r"^Kind taskset runs e2e \((auth-(?:on|off)), (exchange-(?:true|false)), (\d+)\)$")
 FAILED_CONCLUSIONS = frozenset({"failure", "cancelled", "timed_out"})
-ROW_ARTIFACT = re.compile(r"^kind-taskset-runs-e2e-(auth-(?:on|off)-exchange-(?:true|false)-\d+)-kubernetes-artifacts$")
+ROW_ARTIFACT = re.compile(
+    r"kind-taskset-runs-e2e-(auth-(?:on|off)-exchange-(?:true|false)-\d+)-attempt-(\d+)-kubernetes-artifacts"
+)
 SCENARIOS = {
     "test_1": (
         "Build & execute taskset",
@@ -59,6 +62,14 @@ class GitHub(Protocol):
     def __call__(self, method: str, path: str, body: Mapping[str, Any] | None = None) -> Any: ...
 
 
+class Rejected(RuntimeError):
+    """The request was not accepted. Unlike a timeout, this is safe to retry."""
+
+
+def http_failure(status: int, message: str) -> RuntimeError:
+    return Rejected(message) if 400 <= status < 500 and status != 408 else RuntimeError(message)
+
+
 def gh_api(
     method: str,
     path: str,
@@ -74,7 +85,10 @@ def gh_api(
         check=False,
     )
     if out.returncode != 0:  # CalledProcessError would hide gh's stderr, which holds the API's reason
-        raise RuntimeError(f"gh api {method} {path} exited {out.returncode}: {out.stderr.strip()}")
+        message = f"gh api {method} {path} exited {out.returncode}: {out.stderr.strip()}"
+        if match := re.search(r"\(HTTP (\d{3})\)$", out.stderr.strip()):
+            raise http_failure(int(match[1]), message)
+        raise RuntimeError(message)
     return json.loads(out.stdout) if out.stdout.strip() else None
 
 
@@ -109,6 +123,16 @@ class Run:
     @property
     def commit_url(self) -> str:
         return f"{self.server_url}/{self.repo}/commit/{self.source_sha}"
+
+    @property
+    def validated_sha(self) -> bool:
+        """The workflow SHA fallback can describe a failed Plan but cannot authorize a verdict."""
+        plan = self.needs.get("plan", {})
+        return (
+            plan.get("result") == "success"
+            and bool(self.source_sha)
+            and plan.get("outputs", {}).get("source_sha") == self.source_sha
+        )
 
 
 #: The image build jobs; runs from before the split have one, ``build-images``.
@@ -164,6 +188,8 @@ class Row:
     def stage(self) -> str:
         if match := STAGE_IN_FAILURE.search(self.junit):
             return match.group(1)
+        if TEARDOWN_ERROR.search(self.junit) and "<failure" not in self.junit:
+            return "teardown"
         if "<failure" in self.junit or "<error" in self.junit:
             return "test"
         if SKIPPED.search(self.junit) or "<skipped" in self.junit:
@@ -180,11 +206,19 @@ class Row:
         return f"{url}#step:{number}:1" if number and url != fallback else url
 
 
-def read_artifacts(root: Path) -> dict[str, Row]:
+def read_artifacts(root: Path, attempt: int = 1) -> dict[str, Row]:
+    if not root.is_dir():
+        return {}
+    artifacts = {p.name: p for p in root.iterdir() if p.is_dir() and ROW_ARTIFACT.fullmatch(p.name)}
+    if not artifacts:
+        # A single match is extracted directly into root, even for a pattern download.
+        markers = list(root.rglob("kind-taskset-runs-e2e-*.row"))
+        if len(markers) == 1 and markers[0].is_file():
+            artifacts[markers[0].stem] = root
     rows = {}
-    for artifact in root.iterdir() if root.is_dir() else ():
-        match = ROW_ARTIFACT.fullmatch(artifact.name)
-        if not match or not artifact.is_dir():
+    for name, artifact in artifacts.items():
+        match = ROW_ARTIFACT.fullmatch(name)
+        if not match or match[2] != str(attempt):
             continue
         row = rows[match[1]] = Row()
         for path in sorted(artifact.rglob("*")):
@@ -236,11 +270,15 @@ def scenario_results(row: Row, blocked: bool) -> dict[str, str]:
             keys = ("hold", "e1")
         else:
             continue
-        if case.find("error") is not None:
-            continue  # fixture or teardown error: no per-submission verdict
         if case.find("failure") is None and case.find("skipped") is None:
+            error = case.find("error")
+            if error is not None and not error.get("message", "").startswith("failed on teardown"):
+                continue
             for key in keys:
-                if results[key] == "Unknown" and evidence.get(key, {}).get("run_id"):
+                # pytest puts a teardown error on the successful testcase. A run ID alone isn't proof.
+                step = evidence.get(key, {})
+                completed = step.get("builds_unchanged" if key == "test_2" else "checks_passed") is True
+                if results[key] == "Unknown" and step.get("run_id") and (error is None or completed):
                     results[key] = "Passed"
             continue
         failure = "Failed" if case.find("failure") is not None else "Skipped"
@@ -283,6 +321,7 @@ def diagnostic(junit: str, key: str) -> tuple[str, str]:
         for case in ET.fromstring(junit).iter("testcase")
         if case.get("name") == case_name
         for node in case.findall("failure")
+        if not re.fullmatch(r"contains \d+ failed subtests?", node.get("message", ""))
     ]
     message = (messages[-1] if key == "test_2" else messages[0]) if messages else ""
     stage = re.search(r"\[([a-z][a-z-]{0,31})\]", message)
@@ -330,7 +369,9 @@ def render_row(run: Run, title: str, row: Row, blocked: bool) -> str:
         else:
             result = "✅ Passed" if status == "Passed" else f"⚪ {status}"
         lines.append(f"| {name} | {description} | {result} | {identifier} |")
-    if row.stage and not details:
+    if TEARDOWN_ERROR.search(row.junit):
+        details.extend(["", f"❌ **Teardown failure:** [View logs]({logs})"])
+    elif row.stage and not details:
         step = row.failed_step.get("name") or row.job.get("conclusion") or "See job logs"
         details.extend(["", f"❌ **{row.stage.capitalize()} failure:** {html.escape(step)} · [View logs]({logs})"])
     return "\n".join(lines + details)
@@ -380,9 +421,10 @@ def summarize(run: Run, rows: Mapping[str, Row], *, scheduled: bool) -> Summary:
         f"[Workflow run]({url}/attempts/{run.attempt}) · [Commit {run.source_sha[:7]}]({run.commit_url})",
     ]
     if run.classify_for:
-        sections.append(
-            f"**Classification:** {'Flaky' if green else 'Regression'} · [Original run]({run.url(run.classify_for)})"
-        )
+        verdict = "Flaky" if green else "Regression"
+        if not run.validated_sha:
+            verdict = "Not classified — Plan did not validate the commit"
+        sections.append(f"**Classification:** {verdict} · [Original run]({run.url(run.classify_for)})")
     elif scheduled and not green:
         sections.append(PENDING)
     slow = slow_steps([row.evidence for row in rows.values()]) if green else []
@@ -420,26 +462,69 @@ def marker(run: Run) -> str:
     return f"<!-- taskset-e2e:{run.classify_for or run.run_id} -->"
 
 
-def find_report(github: GitHub, run: Run, issues: Sequence[Mapping[str, Any]]) -> tuple[int, str, str] | None:
+SLACK_READY = "<!-- taskset-ready:slack -->\n"
+DISPATCH_READY = "<!-- taskset-ready:dispatch -->\n"
+
+
+@dataclass
+class Report:
+    """An issue body or comment, with the labels of its parent issue."""
+
+    number: int
+    path: str
+    body: str
+    link: str
+    labels: set[str] = field(default_factory=set)
+
+    def edit(self, github: GitHub, body: str) -> None:
+        github("PATCH", self.path, {"body": body})
+        self.body = body
+
+    def ensure_label(self, github: GitHub, repo: str, label: str) -> None:
+        if label not in self.labels:
+            github("POST", f"repos/{repo}/issues/{self.number}/labels", {"labels": [label]})
+            self.labels.add(label)
+
+    def send_once(self, github: GitHub, ready: str, send: Callable[[], None]) -> None:
+        # The workflow serializes runs by ref. Remove permission to send *before* the request:
+        # a crash or an ambiguous response must not cause another alert or classification run.
+        if ready not in self.body:
+            return
+        before = self.body
+        self.edit(github, before.replace(ready, "", 1))
+        try:
+            send()
+        except Rejected:
+            self.edit(github, before)
+            raise
+
+
+def find_report(github: GitHub, run: Run, issues: Sequence[Mapping[str, Any]]) -> Report | None:
     """The first red owns the issue body. Later nights own individual comments, even after closure."""
     base = f"repos/{run.repo}/issues"
     for issue in issues:
         number = issue["number"]
         path = f"{base}/{number}"
+        labels = {label["name"] for label in issue.get("labels", [])}
         if issue.get("user", {}).get("login") == "github-actions[bot]" and marker(run) in (issue.get("body") or ""):
-            return number, path, issue["body"]
+            return Report(number, path, issue["body"], issue["html_url"], labels)
         if issue.get("comments"):
             for comment in pages(github, f"{path}/comments"):
                 if comment["user"]["login"] == "github-actions[bot]" and marker(run) in (comment.get("body") or ""):
-                    return number, f"{base}/comments/{comment['id']}", comment["body"]
+                    return Report(
+                        number, f"{base}/comments/{comment['id']}", comment["body"], comment["html_url"], labels
+                    )
     return None
 
 
-def classify(github: GitHub, run: Run, summary: Summary, target: tuple[int, str, str] | None) -> str:
+def classify(github: GitHub, run: Run, summary: Summary, target: Report | None) -> str:
+    if not run.validated_sha:
+        print("::warning::Plan did not validate the commit; leaving the report unchanged")
+        return "unmatched"
     if not target:
         print("::warning::No matching nightly report; leaving issues unchanged")
         return "unmatched"
-    number, path, body = target
+    body = target.body
     original = github("GET", f"repos/{run.repo}/actions/runs/{run.classify_for}")
     if (
         original.get("event") != "schedule"
@@ -450,6 +535,9 @@ def classify(github: GitHub, run: Run, summary: Summary, target: tuple[int, str,
         print("::warning::Classification does not match the scheduled workflow and tested SHA")
         return "unmatched"
     if PENDING not in body:
+        # A previous attempt may have saved the verdict but failed to apply its label.
+        if stored := re.search(r"^\*\*Classification: (Flaky|Regression)\*\* — \[same-commit rerun\]", body, re.M):
+            target.ensure_label(github, run.repo, stored[1].lower())
         return "duplicate"
     verdict = "regression" if summary.stage else "flaky"
     line = f"**Classification: {verdict.capitalize()}** — [same-commit rerun]({run.url(run.run_id)})"
@@ -458,8 +546,8 @@ def classify(github: GitHub, run: Run, summary: Summary, target: tuple[int, str,
         line += f" failed at [{html.escape(name)}]({logs})."
     else:
         line += " passed."
-    github("PATCH", path, {"body": body.replace(PENDING, line, 1)})
-    github("POST", f"repos/{run.repo}/issues/{number}/labels", {"labels": [verdict]})
+    target.edit(github, body.replace(PENDING, line, 1))
+    target.ensure_label(github, run.repo, verdict)
     return "classified"
 
 
@@ -477,18 +565,48 @@ def slack_message(run: Run, summary: Summary, issue_url: str) -> str:
 
 def post_slack(webhook: str, text: str) -> None:
     if not webhook:
-        raise RuntimeError("SLACK_ALERTS_WEBHOOK is required for scheduled failures")
+        raise Rejected("SLACK_ALERTS_WEBHOOK is required for scheduled failures")
     try:
         request = urllib.request.Request(
             webhook, data=json.dumps({"text": text}).encode(), headers={"Content-Type": "application/json"}
         )
         with urllib.request.urlopen(request, timeout=30) as response:
             if not 200 <= response.status < 300:
-                raise RuntimeError(f"Slack webhook returned HTTP {response.status}")
+                raise http_failure(response.status, f"Slack webhook returned HTTP {response.status}")
     except urllib.error.HTTPError as exc:
-        raise RuntimeError(f"Slack webhook returned HTTP {exc.code}") from None
+        raise http_failure(exc.code, f"Slack webhook returned HTTP {exc.code}") from None
     except (OSError, ValueError) as exc:
         raise RuntimeError(f"Slack delivery failed ({type(exc).__name__})") from None
+
+
+def deliver_failure(github: GitHub, run: Run, summary: Summary, target: Report, notify: Callable[[str], None]) -> None:
+    """Resume only unfinished work on the original report, even when the retry itself is green."""
+    stage = re.search(r"<!-- taskset-stage:([a-z-]+) -->", target.body)
+    if not stage or run.commit_url not in target.body:
+        return  # Never replay a legacy report or one for a different commit.
+
+    def alert() -> None:
+        # A new attempt can have different jobs. Don't link its logs as evidence of the original failure.
+        original = summary
+        if summary.stage != stage[1] or any(link not in target.body for _, link in summary.failures):
+            original = Summary("", stage[1], [(stage[1], run.url(run.run_id))], [], 0)
+        notify(slack_message(run, original, target.link))
+
+    def dispatch() -> None:
+        github(
+            "POST",
+            f"repos/{run.repo}/actions/workflows/{WORKFLOW}/dispatches",
+            {"ref": run.dispatch_ref, "inputs": {"classify_for": run.run_id, "source_sha": run.source_sha}},
+        )
+
+    try:
+        target.send_once(github, SLACK_READY, alert)
+    finally:
+        try:
+            target.ensure_label(github, run.repo, f"stage:{stage[1]}")
+        finally:
+            if PENDING in target.body:
+                target.send_once(github, DISPATCH_READY, dispatch)
 
 
 def publish(github: GitHub, run: Run, summary: Summary, notify: Callable[[str], None]) -> str:
@@ -501,6 +619,7 @@ def publish(github: GitHub, run: Run, summary: Summary, notify: Callable[[str], 
         if run.classify_for:
             return classify(github, run, summary, target)
         if target:
+            deliver_failure(github, run, summary, target, notify)
             return "duplicate"
     issues = [item for item in issues if item["state"] == "open"]
     issue = issues[0]["number"] if issues else None
@@ -508,12 +627,12 @@ def publish(github: GitHub, run: Run, summary: Summary, notify: Callable[[str], 
         others = ", ".join(f"#{other['number']}" for other in issues[1:])
         print(f"::warning::{len(issues)} open issues are labelled {LABEL}; reporting on #{issue}, not {others}")
 
-    def comment(title: str, body: str) -> tuple[int, str]:
+    def comment(title: str, body: str) -> Report:
         if issue is not None:
             result = github("POST", f"{base}/{issue}/comments", {"body": body})
-            return issue, result["html_url"]
+            return Report(issue, f"{base}/comments/{result['id']}", body, result["html_url"])
         result = github("POST", base, {"title": title, "body": body, "labels": [LABEL]})
-        return result["number"], result["html_url"]
+        return Report(result["number"], f"{base}/{result['number']}", body, result["html_url"])
 
     if not summary.stage:
         if summary.slow:
@@ -525,17 +644,9 @@ def publish(github: GitHub, run: Run, summary: Summary, notify: Callable[[str], 
         github("PATCH", f"{base}/{issue}", {"state": "closed"})
         return "closed"
 
-    number, link = comment(FAILING, f"{marker(run)}\n{summary.markdown}")
-    try:
-        notify(slack_message(run, summary, link))
-    finally:
-        # Delivery errors must not prevent classification, or expose the webhook in a retry.
-        github("POST", f"{base}/{number}/labels", {"labels": [f"stage:{summary.stage}"]})
-        github(
-            "POST",
-            f"repos/{run.repo}/actions/workflows/{WORKFLOW}/dispatches",
-            {"ref": run.dispatch_ref, "inputs": {"classify_for": run.run_id, "source_sha": run.source_sha}},
-        )
+    metadata = f"{marker(run)}\n<!-- taskset-stage:{summary.stage} -->\n{SLACK_READY}{DISPATCH_READY}"
+    target = comment(FAILING, metadata + summary.markdown)
+    deliver_failure(github, run, summary, target, notify)
     return "reported"
 
 
@@ -558,7 +669,7 @@ def main(
         dispatch_ref=env.get("DISPATCH_REF") or "main",
         attempt=int(env.get("GITHUB_RUN_ATTEMPT", "1")),
     )
-    rows = read_artifacts(Path(env["ARTIFACTS"])) if env.get("ARTIFACTS") else {}
+    rows = read_artifacts(Path(env["ARTIFACTS"]), run.attempt) if env.get("ARTIFACTS") else {}
     summary = summarize(run, matrix(github, run, rows), scheduled=scheduled)
     if path := env.get("GITHUB_STEP_SUMMARY"):
         with Path(path).open("a", encoding="utf-8") as output:

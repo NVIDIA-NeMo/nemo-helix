@@ -51,7 +51,14 @@ def main() -> None:
             needs=json.loads(env["NEEDS_JSON"]),
             classify_for=env["CLASSIFY_FOR"],
         )
-    rows = report.matrix(report.gh_api, run, report.read_artifacts(Path(env["ARTIFACTS"])))
+    # This one-attempt preview uploaded the old names. Keep compatibility local to the test runner.
+    root = Path(env["ARTIFACTS"])
+    for folder in root.glob("kind-taskset-runs-e2e-*-kubernetes-artifacts"):
+        if "-attempt-" not in folder.name:
+            folder.rename(
+                folder.with_name(folder.name.replace("-kubernetes-artifacts", "-attempt-1-kubernetes-artifacts"))
+            )
+    rows = report.matrix(report.gh_api, run, report.read_artifacts(root))
     summary = report.summarize(run, rows, scheduled=not replay and not run.classify_for)
     markdown = f"{NOTE}\n\n{summary.markdown}"
     Path(env["GITHUB_STEP_SUMMARY"]).write_text(markdown + "\n", encoding="utf-8")
@@ -74,6 +81,48 @@ def main() -> None:
             if not summary.failures[0][1].endswith("/job/150409392869#step:14:1"):
                 raise RuntimeError("Missing the original failed step")
             link = f"{run.server_url}/{run.repo}/issues/4876"
+            # Run the production publisher twice, simulating one confirmed rejection. No GitHub writes.
+            issue_copy: dict[str, Any] = {}
+            dispatched = []
+
+            def fake_github(method: str, path: str, body: Mapping[str, Any] | None = None) -> Any:
+                if method == "GET" and path.startswith(base + "?"):
+                    return [issue_copy] if issue_copy else []
+                if method == "POST" and path == base and not issue_copy and body:
+                    issue_copy.update(
+                        number=4876,
+                        html_url=link,
+                        user={"login": "github-actions[bot]"},
+                        state="open",
+                        labels=[],
+                        body=body["body"],
+                    )
+                    return issue_copy
+                if method == "PATCH" and path == f"{base}/4876" and body:
+                    issue_copy.update(body)
+                    return None
+                if method == "POST" and path == f"{base}/4876/labels" and body:
+                    issue_copy["labels"].append({"name": body["labels"][0]})
+                    return None
+                if method == "POST" and path.endswith("/dispatches"):
+                    dispatched.append(body)
+                    return None
+                raise RuntimeError("Unexpected preview operation")
+
+            scheduled = report.summarize(run, rows, scheduled=True)
+            try:
+                report.publish(fake_github, run, scheduled, lambda text: report.post_slack("", text))
+            except report.Rejected:
+                pass
+            recovered: list[str] = []
+            for _ in range(2):
+                report.publish(fake_github, run, scheduled, recovered.append)
+            if len(dispatched) != 1 or recovered != [report.slack_message(run, summary, link)]:
+                raise RuntimeError("Recovery did not produce exactly one alert and one simulated dispatch")
+            report.post_slack(
+                env["SLACK_TESTING_WEBHOOK"], f"*[TEST] Retry recovery — no action required*\n{recovered[0]}"
+            )
+            return
         else:
             if env["TEST_ISSUE"]:
                 raise RuntimeError("Invalid first-run configuration")
@@ -115,7 +164,8 @@ def main() -> None:
             return None  # never add production labels
         raise RuntimeError("Unexpected test write")
 
-    if report.classify(preview_api, run, summary, (number, issue_path, issue["body"])) != "classified":
+    target = report.Report(number, issue_path, issue["body"], issue["html_url"])
+    if report.classify(preview_api, run, summary, target) != "classified":
         raise RuntimeError("Classification did not update the preview")
     print(issue["html_url"])
 
