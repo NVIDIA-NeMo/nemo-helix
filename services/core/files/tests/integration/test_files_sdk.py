@@ -1127,8 +1127,7 @@ class TestFilesetImmutabilityForNonServicePrincipals:
         file_list = FilesResource(client_service).list(fileset=name, workspace=workspace)
         assert len(file_list.data) == 1
         assert file_list.data[0].path == "data.txt"
-        # Non-service principal must not be able to upload (fileset is immutable for them).
-        with pytest.raises(PermissionDeniedError):
+        with pytest.raises(PermissionDeniedError, match="Only service principals can upload"):
             FilesClient.from_client(client_user).upload_file(
                 content=b"from user",
                 path="user.txt",

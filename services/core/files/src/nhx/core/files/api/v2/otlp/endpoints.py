@@ -188,7 +188,7 @@ async def upload_otlp_logs(
     if fileset.custom_fields.get("service_source") and not auth_client.principal.id.startswith("service:"):
         raise HTTPException(
             status_code=HTTP_403_FORBIDDEN,
-            detail="Access denied: This fileset's files are immutable",
+            detail="Access denied: Only service principals can upload to this fileset.",
         )
     require_writable_storage(fileset.storage)
     secrets = await resolve_storage_secrets_for_user(fileset.storage, workspace, client, auth_client)

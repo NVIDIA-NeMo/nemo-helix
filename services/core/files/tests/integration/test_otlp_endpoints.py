@@ -713,7 +713,7 @@ def test_upload_logs_to_service_source_fileset_needs_a_service_principal(
     request = _create_json_request("job-1", "attempt-1", "step-1", "task-1", ["from the job"], 1704110400000000000)
     content = json.dumps(request.content).encode()
 
-    with pytest.raises(PermissionDeniedError, match="immutable"):
+    with pytest.raises(PermissionDeniedError, match="Only service principals can upload"):
         FilesClient.from_client(client_user).upload_otlp_logs(workspace=workspace, name=name, content=content)
     service_files.upload_otlp_logs(workspace=workspace, name=name, content=content)
 

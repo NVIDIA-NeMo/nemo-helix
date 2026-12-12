@@ -956,12 +956,12 @@ async def upload_file(
     """Upload file content to a fileset. Read-only storage returns HTTP 409."""
     logger.info(f"PUT /filesets/{name}/-/{path} - workspace={workspace}")
     fileset = await get_fileset(workspace, name, entity_store)
-    # Preserve the immutable-fileset authorization error before capability checks.
+    # Check upload permissions before checking whether storage is writable.
     service_source = fileset.custom_fields.get("service_source")
     if service_source and not auth_client.principal.id.startswith("service:"):
         raise HTTPException(
             status_code=HTTP_403_FORBIDDEN,
-            detail="Access denied: This fileset's files are immutable",
+            detail="Access denied: Only service principals can upload to this fileset.",
         )
     require_writable_storage(fileset.storage)
     secrets = await resolve_storage_secrets_for_user(fileset.storage, workspace, client, auth_client)
