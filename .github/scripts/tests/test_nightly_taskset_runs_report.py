@@ -45,8 +45,9 @@ BUILD_JOBS = {
     "build-task-images": {"result": "success"},
     "build-tooling-images": {"result": "success"},
 }
-GREEN = {**BUILD_JOBS, "kind-taskset-runs-e2e": {"result": "success"}}
-RED_TEST = {**BUILD_JOBS, "kind-taskset-runs-e2e": {"result": "failure"}}
+PLAN = {"result": "success", "outputs": {"source_sha": SHA}}
+GREEN = {**BUILD_JOBS, "plan": PLAN, "kind-taskset-runs-e2e": {"result": "success"}}
+RED_TEST = {**BUILD_JOBS, "plan": PLAN, "kind-taskset-runs-e2e": {"result": "failure"}}
 RED_BUILD = {
     **BUILD_JOBS,
     "build-tooling-images": {"result": "failure"},
@@ -333,14 +334,32 @@ def test_unmatched_classification_never_writes(reason: str) -> None:
     if reason == "wrong event":
         github.original["event"] = "workflow_dispatch"
     before = github.writes()
+    sha = "b" * 40 if reason == "wrong sha" else SHA
     env = environment(
-        GREEN,
+        {**GREEN, "plan": {"result": "success", "outputs": {"source_sha": sha}}},
         CLASSIFY_FOR="99" if reason == "unknown" else "100",
         GITHUB_EVENT_NAME="workflow_dispatch",
-        SOURCE_SHA="b" * 40 if reason == "wrong sha" else SHA,
+        SOURCE_SHA=sha,
     )
     assert report_module.main(env, github, github.slack) == 0
     assert github.writes() == before and len(github.alerts) == 1
+
+
+@pytest.mark.parametrize(
+    ("result", "planned_sha"), [("failure", ""), ("failure", SHA), ("success", ""), ("success", "b" * 40)]
+)
+def test_fallback_sha_cannot_classify_a_run(tmp_path: Path, result: str, planned_sha: str) -> None:
+    github = FakeGitHub()
+    publish(github, RED_TEST)
+    before = github.writes()
+    summary = tmp_path / "summary"
+    needs = {**RED_TEST, "plan": {"result": result, "outputs": {"source_sha": planned_sha}}}
+    env = environment(
+        needs, GITHUB_EVENT_NAME="workflow_dispatch", CLASSIFY_FOR="100", GITHUB_STEP_SUMMARY=str(summary)
+    )
+    assert report_module.main(env, github, github.slack) == 0
+    assert github.writes() == before and report_module.PENDING in github.issues[7]["body"]
+    assert "Not classified" in summary.read_text() and "Regression" not in summary.read_text()
 
 
 def artifact_name(key: str, attempt: int = 1) -> str:
@@ -431,6 +450,40 @@ def test_subtest_failure_does_not_mark_the_other_submission_failed() -> None:
         results = report_module.scenario_results(row, False)
         assert results["test_1"] == ("Passed" if first else "Failed")
         assert results["test_2"] == ("Passed" if second else "Failed")
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_resubmit_uses_last_actual_assertion_not_subtest_summary(count: int) -> None:
+    first = '<failure message="[identity] wrong principal"/>' if count == 2 else ""
+    junit = (
+        f'<testcase name="test_taskset_run_on_kubernetes">{first}'
+        '<failure message="[dispatch] run run-reuse still running after 300 s"/>'
+        f'<failure message="contains {count} failed subtest{"s" if count > 1 else ""}"/></testcase>'
+    )
+    assert report_module.diagnostic(junit, "test_2") == (
+        "dispatch",
+        "[dispatch] run run-reuse still running after 300 s",
+    )
+    if first:
+        assert report_module.diagnostic(junit, "test_1") == ("identity", "")
+
+
+def test_teardown_keeps_only_explicitly_completed_checks() -> None:
+    junit = JUNIT_GREEN.replace('"/>', '"><error message="failed on teardown with private detail"/></testcase>')
+    evidence = {**EVIDENCE, "test_1": {"run_id": "run-build", "checks_passed": True}}
+    row = report_module.Row(evidence, junit)
+    assert report_module.scenario_results(row, False) == {
+        "test_1": "Passed",
+        "test_2": "Passed",
+        "e1": "Passed",
+        "hold": "Unknown",
+    }
+    evidence["hold"] = {"run_id": "run-active", "checks_passed": True}
+    summary = report_module.summarize(make_run(RED_TEST), {ON: row}, scheduled=True)
+    assert summary.stage == "teardown" and "Teardown failure" in summary.markdown
+    assert summary.markdown.count("✅ Passed") == 4 and "private detail" not in summary.markdown
+    setup = report_module.Row(evidence, junit.replace("teardown", "setup"))
+    assert set(report_module.scenario_results(setup, False).values()) == {"Unknown"}
 
 
 def test_unavailable_evidence_does_not_invent_passes_or_publish_raw_cli_errors() -> None:

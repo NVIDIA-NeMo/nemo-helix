@@ -35,6 +35,7 @@ FAILING = "Nightly taskset runs e2e is failing"
 SLOWING = "Nightly taskset runs e2e is slowing down"
 EVIDENCE_NAME = re.compile(r"taskset-runs-e2e-[0-9a-f]{32}\.json$")
 STAGE_IN_FAILURE = re.compile(r'<failure[^>]*message="[^"]*?\[([a-z][a-z-]{0,31})\]')
+TEARDOWN_ERROR = re.compile(r'<error\b[^>]*message="failed on teardown\b')
 #: A JUnit suite with skips: the workflow fails a row on any, since a skipped step is a check that didn't run.
 SKIPPED = re.compile(r'\bskipped="[1-9][0-9]*"')
 #: The e2e matrix job's name (``kind-taskset-runs-e2e`` in the workflow); its row matches the artifact name.
@@ -112,6 +113,16 @@ class Run:
     def commit_url(self) -> str:
         return f"{self.server_url}/{self.repo}/commit/{self.source_sha}"
 
+    @property
+    def validated_sha(self) -> bool:
+        """The workflow SHA fallback can describe a failed Plan but cannot authorize a verdict."""
+        plan = self.needs.get("plan", {})
+        return (
+            plan.get("result") == "success"
+            and bool(self.source_sha)
+            and plan.get("outputs", {}).get("source_sha") == self.source_sha
+        )
+
 
 #: The image build jobs; runs from before the split have one, ``build-images``.
 IMAGE_JOBS = ("build-api-images", "build-task-images", "build-tooling-images")
@@ -166,6 +177,8 @@ class Row:
     def stage(self) -> str:
         if match := STAGE_IN_FAILURE.search(self.junit):
             return match.group(1)
+        if TEARDOWN_ERROR.search(self.junit) and "<failure" not in self.junit:
+            return "teardown"
         if "<failure" in self.junit or "<error" in self.junit:
             return "test"
         if SKIPPED.search(self.junit) or "<skipped" in self.junit:
@@ -246,11 +259,15 @@ def scenario_results(row: Row, blocked: bool) -> dict[str, str]:
             keys = ("hold", "e1")
         else:
             continue
-        if case.find("error") is not None:
-            continue  # fixture or teardown error: no per-submission verdict
         if case.find("failure") is None and case.find("skipped") is None:
+            error = case.find("error")
+            if error is not None and not error.get("message", "").startswith("failed on teardown"):
+                continue
             for key in keys:
-                if results[key] == "Unknown" and evidence.get(key, {}).get("run_id"):
+                # pytest puts a teardown error on the successful testcase. A run ID alone isn't proof.
+                step = evidence.get(key, {})
+                completed = step.get("builds_unchanged" if key == "test_2" else "checks_passed") is True
+                if results[key] == "Unknown" and step.get("run_id") and (error is None or completed):
                     results[key] = "Passed"
             continue
         failure = "Failed" if case.find("failure") is not None else "Skipped"
@@ -293,6 +310,7 @@ def diagnostic(junit: str, key: str) -> tuple[str, str]:
         for case in ET.fromstring(junit).iter("testcase")
         if case.get("name") == case_name
         for node in case.findall("failure")
+        if not re.fullmatch(r"contains \d+ failed subtests?", node.get("message", ""))
     ]
     message = (messages[-1] if key == "test_2" else messages[0]) if messages else ""
     stage = re.search(r"\[([a-z][a-z-]{0,31})\]", message)
@@ -340,7 +358,9 @@ def render_row(run: Run, title: str, row: Row, blocked: bool) -> str:
         else:
             result = "✅ Passed" if status == "Passed" else f"⚪ {status}"
         lines.append(f"| {name} | {description} | {result} | {identifier} |")
-    if row.stage and not details:
+    if TEARDOWN_ERROR.search(row.junit):
+        details.extend(["", f"❌ **Teardown failure:** [View logs]({logs})"])
+    elif row.stage and not details:
         step = row.failed_step.get("name") or row.job.get("conclusion") or "See job logs"
         details.extend(["", f"❌ **{row.stage.capitalize()} failure:** {html.escape(step)} · [View logs]({logs})"])
     return "\n".join(lines + details)
@@ -390,9 +410,10 @@ def summarize(run: Run, rows: Mapping[str, Row], *, scheduled: bool) -> Summary:
         f"[Workflow run]({url}/attempts/{run.attempt}) · [Commit {run.source_sha[:7]}]({run.commit_url})",
     ]
     if run.classify_for:
-        sections.append(
-            f"**Classification:** {'Flaky' if green else 'Regression'} · [Original run]({run.url(run.classify_for)})"
-        )
+        verdict = "Flaky" if green else "Regression"
+        if not run.validated_sha:
+            verdict = "Not classified — Plan did not validate the commit"
+        sections.append(f"**Classification:** {verdict} · [Original run]({run.url(run.classify_for)})")
     elif scheduled and not green:
         sections.append(PENDING)
     slow = slow_steps([row.evidence for row in rows.values()]) if green else []
@@ -446,6 +467,9 @@ def find_report(github: GitHub, run: Run, issues: Sequence[Mapping[str, Any]]) -
 
 
 def classify(github: GitHub, run: Run, summary: Summary, target: tuple[int, str, str] | None) -> str:
+    if not run.validated_sha:
+        print("::warning::Plan did not validate the commit; leaving the report unchanged")
+        return "unmatched"
     if not target:
         print("::warning::No matching nightly report; leaving issues unchanged")
         return "unmatched"

@@ -323,3 +323,4 @@ def test_taskset_run_cancel_paths(driver: RunDriver) -> None:
     driver.wait("hold", hold, cap=SLOW_SECONDS + 300)
     results = driver.results(hold, stage="cancel")
     check_foreign_job_cancel(results, hold_jobs[0])
+    driver.evidence.record("hold", checks_passed=True)
