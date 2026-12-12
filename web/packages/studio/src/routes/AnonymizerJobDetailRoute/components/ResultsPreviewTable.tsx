@@ -24,7 +24,15 @@ import {
   RESULT_PREVIEW_ROWS,
   resolveTextColumn,
 } from '@studio/routes/AnonymizerJobDetailRoute/util';
-import { memo, useCallback, useMemo, useState, type ComponentProps, type FC } from 'react';
+import {
+  memo,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type FC,
+} from 'react';
 
 interface ResultsPreviewTableProps {
   readonly rows: readonly DataFileRow[];
@@ -109,10 +117,17 @@ export const ResultsPreviewTable: FC<ResultsPreviewTableProps> = memo(
       return [...filteredRows].sort((a, b) => comparePreviewRows(a, b, sort.id, sort.desc));
     }, [filteredRows, sortingState]);
 
-    const visibleSources = useMemo(() => sortedRows.map((row) => row.source), [sortedRows]);
+    const sortedRowsRef = useRef(sortedRows);
+    sortedRowsRef.current = sortedRows;
     const selectRow = useCallback(
-      (row: PreviewRow) => onRowClick(visibleSources, sortedRows.indexOf(row)),
-      [onRowClick, visibleSources, sortedRows]
+      (row: PreviewRow) => {
+        const visibleRows = sortedRowsRef.current;
+        onRowClick(
+          visibleRows.map((visible) => visible.source),
+          visibleRows.indexOf(row)
+        );
+      },
+      [onRowClick]
     );
 
     const pageRows = useMemo(

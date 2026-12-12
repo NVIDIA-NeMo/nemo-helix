@@ -57,9 +57,13 @@ const toBuffer = (source: ParquetSource): Promise<ArrayBuffer> | ArrayBuffer =>
 /** Decodes Parquet rows `[rowStart, rowEnd)` into plain objects. INT64 columns stay BigInt. */
 export const readParquetObjects = async (
   source: ParquetSource,
-  { rowStart, rowEnd }: { rowStart?: number; rowEnd?: number } = {}
+  {
+    rowStart,
+    rowEnd,
+    columns,
+  }: { rowStart?: number; rowEnd?: number; columns?: string[] } = {}
 ): Promise<Record<string, unknown>[]> =>
-  parquetReadObjects({ file: await toBuffer(source), rowStart, rowEnd });
+  parquetReadObjects({ file: await toBuffer(source), rowStart, rowEnd, columns });
 
 /** Reads the row count from the Parquet footer without decoding any rows. */
 export const parquetRowCount = async (source: ParquetSource): Promise<number> =>

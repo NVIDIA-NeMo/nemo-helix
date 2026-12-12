@@ -1,15 +1,17 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useDatasetFileContent } from '@studio/api/datasets/useDatasetFileContent';
+import { readParquetObjects } from '@nemo/common/src/utils/parseRecords';
+import { filesDownloadFile } from '@nemo/sdk/generated/platform/files';
+import { getDatasetFileContentQueryKey } from '@studio/api/datasets/invalidateDatasetCaches';
 import {
   readRewriteMetrics,
+  REWRITE_METRIC_COLUMNS,
   summarizeRewriteMetrics,
   type RewriteMetricsSummary,
 } from '@studio/components/AnonymizerRecordView/rewriteMetrics';
-import { parseDataFile } from '@studio/components/FileRowEditor/parse';
 import { parseArtifactUrl } from '@studio/routes/AnonymizerJobDetailRoute/util';
-import { useMemo } from 'react';
+import { useQuery } from '@tanstack/react-query';
 
 export interface RewriteMetricsSummaryResult {
   readonly summary: RewriteMetricsSummary | undefined;
@@ -17,31 +19,33 @@ export interface RewriteMetricsSummaryResult {
   readonly error: Error | null;
 }
 
-/** Reads every record of `dataset.parquet`; the trace preview only decodes the first page. */
+const METRIC_COLUMN_NAMES: string[] = Object.values(REWRITE_METRIC_COLUMNS);
+
+const fetchRewriteMetricsSummary = async (
+  workspace: string,
+  fileset: string,
+  path: string,
+  signal: AbortSignal
+): Promise<RewriteMetricsSummary> => {
+  const blob = await filesDownloadFile(workspace, fileset, path, signal);
+  const rows = await readParquetObjects(blob, { columns: METRIC_COLUMN_NAMES });
+  return summarizeRewriteMetrics(rows.map(readRewriteMetrics));
+};
+
 export const useRewriteMetricsSummary = (
   workspace: string,
   artifactUrl: string | undefined
 ): RewriteMetricsSummaryResult => {
   const location = parseArtifactUrl(artifactUrl);
+  const fileset = location?.fileset ?? '';
+  const path = `${location?.basePath}/dataset.parquet`;
 
-  const { data, isLoading, error } = useDatasetFileContent({
-    workspace,
-    name: location?.fileset ?? '',
-    path: `${location?.basePath}/dataset.parquet`,
-    enabled: !!location,
+  const { data, isLoading, error } = useQuery({
+    queryKey: [...getDatasetFileContentQueryKey(workspace, fileset, path), 'rewrite-metrics'],
+    queryFn: ({ signal }) => fetchRewriteMetricsSummary(workspace, fileset, path, signal),
+    enabled: Boolean(location),
+    staleTime: Infinity,
   });
 
-  const parsed = useMemo<{ summary?: RewriteMetricsSummary; parseError: Error | null }>(() => {
-    if (data === undefined) {
-      return { parseError: null };
-    }
-    try {
-      const rows = parseDataFile(data, 'jsonl');
-      return { summary: summarizeRewriteMetrics(rows.map(readRewriteMetrics)), parseError: null };
-    } catch (err) {
-      return { parseError: err instanceof Error ? err : new Error(String(err)) };
-    }
-  }, [data]);
-
-  return { summary: parsed.summary, isLoading, error: error ?? parsed.parseError };
+  return { summary: data, isLoading, error };
 };
