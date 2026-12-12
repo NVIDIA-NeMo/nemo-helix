@@ -12,6 +12,8 @@ from unittest.mock import patch
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from nhx.common.auth.dependencies import get_auth_client
+from nhx.common.config import HelixConfig
 from nhx.studio.config import StudioConfig
 from nhx.studio.env_mappings import ENV_MAPPINGS
 from nhx.studio.plugins import PluginManifestResponse
@@ -61,8 +63,7 @@ class TestStudioService:
         """Test that the service exposes the local assistant API router."""
         service = StudioService()
         routers = service.get_routers()
-        assert len(routers) == 1
-        assert routers[0].tag == "NeMo Assistant"
+        assert {router.tag for router in routers} == {"NeMo Assistant", "Studio telemetry"}
 
     def test_module_name(self):
         """Test that the service has the correct module name."""
@@ -82,11 +83,19 @@ class TestTelemetryProxy:
         app = FastAPI()
         telemetry_client = fake_client or FakeTelemetryClient()
         monkeypatch.setattr("nhx.studio.service.shared_async_http_client", lambda: telemetry_client)
-        StudioService().with_config(config).configure_app(app)
+        service = StudioService().with_config(config)
+        monkeypatch.setattr(
+            StudioService, "platform_config", HelixConfig(advertised_base_url="https://studio.example/helix")
+        )
+        service_app = service.create_app()
+        # These handler tests isolate forwarding; integration tests exercise platform auth.
+        service_app.dependency_overrides[get_auth_client] = lambda: None
+        app.mount("/apis/studio", service_app)
+        service.configure_app(app)
         return TestClient(app), telemetry_client
 
-    def test_post_strips_studio_telemetry_prefix_and_proxies_request(self, monkeypatch: pytest.MonkeyPatch):
-        """Test that /studio/telemetry/* proxies to the collector without the route prefix."""
+    def test_post_proxies_request(self, monkeypatch: pytest.MonkeyPatch):
+        """Test that the Studio API proxies the signal without the API prefix."""
         origin = "http://studio.test"
         client, telemetry_client = self._client(
             StudioConfig(
@@ -97,13 +106,12 @@ class TestTelemetryProxy:
         )
 
         response = client.post(
-            "/studio/telemetry/v1/traces?timeout=1",
+            "/apis/studio/v2/telemetry/v1/traces?timeout=1",
             content=b"payload",
             headers={"origin": origin, "content-type": "application/x-protobuf"},
         )
 
         assert response.status_code == 200
-        assert response.headers["access-control-allow-origin"] == origin
         assert len(telemetry_client.calls) == 1
         call = telemetry_client.calls[0]
         assert call["method"] == "POST"
@@ -126,7 +134,7 @@ class TestTelemetryProxy:
         )
 
         response = client.post(
-            "/studio/telemetry/v1/logs",
+            "/apis/studio/v2/telemetry/v1/logs",
             content=b"payload",
             headers={
                 "origin": origin,
@@ -152,8 +160,8 @@ class TestTelemetryProxy:
             "X-Forwarded-For": "testclient",
         }
 
-    def test_post_strips_root_telemetry_prefix_and_proxies_request(self, monkeypatch: pytest.MonkeyPatch):
-        """Test that /telemetry/* keeps parity with the old nginx route."""
+    @pytest.mark.parametrize("prefix", ["/telemetry", "/studio/telemetry"])
+    def test_legacy_routes_do_not_proxy(self, monkeypatch: pytest.MonkeyPatch, prefix: str):
         origin = "http://studio.test"
         client, telemetry_client = self._client(
             StudioConfig(
@@ -163,30 +171,9 @@ class TestTelemetryProxy:
             monkeypatch,
         )
 
-        response = client.post("/telemetry/v1/logs", headers={"origin": origin})
+        response = client.post(f"{prefix}/v1/logs", headers={"origin": origin})
 
-        assert response.status_code == 200
-        assert telemetry_client.calls[0]["url"] == "http://collector:4318/v1/logs"
-
-    def test_options_returns_preflight_response_without_proxying(self, monkeypatch: pytest.MonkeyPatch):
-        """Test that CORS preflight requests are handled locally."""
-        origin = "http://studio.test"
-        client, telemetry_client = self._client(
-            StudioConfig(
-                telemetry_enabled=True,
-                otel={"collector_url": "http://collector:4318", "allowed_origins": [origin]},
-            ),
-            monkeypatch,
-        )
-
-        response = client.options("/studio/telemetry/v1/traces", headers={"origin": origin})
-
-        assert response.status_code == 204
-        assert response.headers["access-control-allow-headers"] == (
-            "Accept,Accept-Language,Content-Encoding,Content-Language,Content-Type"
-        )
-        assert response.headers["access-control-allow-methods"] == "POST, OPTIONS"
-        assert response.headers["access-control-max-age"] == "1728000"
+        assert response.status_code in (404, 405)
         assert telemetry_client.calls == []
 
     def test_disabled_telemetry_returns_404(self, monkeypatch: pytest.MonkeyPatch):
@@ -196,7 +183,7 @@ class TestTelemetryProxy:
             monkeypatch,
         )
 
-        response = client.post("/studio/telemetry/v1/traces", headers={"origin": "http://testserver"})
+        response = client.post("/apis/studio/v2/telemetry/v1/traces", headers={"origin": "https://studio.example"})
 
         assert response.status_code == 404
         assert telemetry_client.calls == []
@@ -211,13 +198,16 @@ class TestTelemetryProxy:
             monkeypatch,
         )
 
-        response = client.post("/studio/telemetry/v1/traces", headers={"origin": "http://not-allowed.test"})
+        response = client.post(
+            "/apis/studio/v2/telemetry/v1/traces",
+            headers={"origin": "https://testserver", "x-forwarded-proto": "https"},
+        )
 
         assert response.status_code == 403
         assert telemetry_client.calls == []
 
     def test_same_origin_request_is_allowed(self, monkeypatch: pytest.MonkeyPatch):
-        """Test that same-origin Studio deployments work without hard-coded host config."""
+        """Use the advertised origin even when the internal request host differs."""
         client, telemetry_client = self._client(
             StudioConfig(
                 telemetry_enabled=True,
@@ -226,7 +216,7 @@ class TestTelemetryProxy:
             monkeypatch,
         )
 
-        response = client.post("/studio/telemetry/v1/traces", headers={"origin": "http://testserver"})
+        response = client.post("/apis/studio/v2/telemetry/v1/traces", headers={"origin": "https://studio.example"})
 
         assert response.status_code == 200
         assert telemetry_client.calls[0]["url"] == "http://collector:4318/v1/traces"

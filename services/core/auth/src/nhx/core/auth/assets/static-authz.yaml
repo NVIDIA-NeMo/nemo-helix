@@ -472,6 +472,12 @@ authz:
 
   # Explicit direct/delegated endpoint requirements. Missing branches deny that call type.
   endpoints:
+    # Browser telemetry is a direct, authenticated Studio write (no workspace resource).
+    /apis/studio/v2/telemetry/v1/{signal}:
+      post:
+        direct:
+          actor_perms: []
+        scopes: ["studio:write", "platform:write"]
     /apis/auth/discovery:
       get:
         direct:
