@@ -5,12 +5,14 @@
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import logging
 import tarfile
 from pathlib import Path
 
 import pandas as pd
+from anonymizer.engine.ndd.adapter import FailedRecord
 from anonymizer.interface.anonymizer import Anonymizer
 from anonymizer.interface.results import AnonymizerResult
 from data_designer_nemo.token_usage import capture_data_designer_token_usage
@@ -37,8 +39,6 @@ from nemo_helix_plugin.jobs.client import JobsClient
 from nemo_helix_plugin.jobs.constants import NEMO_JOB_STEP_CONFIG_FILE_PATH_ENVVAR
 
 logger = logging.getLogger(__name__)
-
-EVALUATE_TASK_COMMAND = "evaluate"
 
 
 def evaluate(client: NemoClient | None = None) -> int:
@@ -81,9 +81,11 @@ def _evaluate_with_step_config(
         service_client,
         workspace=ctx.workspace,
         job=step_config.request.job,
+        job_id=step_config.source_job_id,
         output_path=ctx.storage.ephemeral / "source",
     )
-    source_result = _load_run_result(source_artifacts_dir, step_config.source_request)
+    source = AnonymizerJobResults(source_artifacts_dir)
+    source_result = _load_run_result(source, step_config.source_request)
 
     model_configs_yaml, model_providers = with_unserved_gliner_detector(
         model_configs_yaml=step_config.model_configs_yaml,
@@ -99,6 +101,10 @@ def _evaluate_with_step_config(
     logger.info("Evaluating anonymizer run %r", step_config.request.job)
     with capture_data_designer_token_usage(ctx.usage):
         evaluated = anonymizer.evaluate(source_result, config=step_config.request.config)
+    evaluated = dataclasses.replace(
+        evaluated,
+        failed_records=[*_load_run_failed_records(source), *evaluated.failed_records],
+    )
 
     artifacts_dir = storage_path / "artifacts"
     write_result_artifacts(evaluated, artifacts_dir, original_text_column=source_result.resolved_text_column)
@@ -112,16 +118,20 @@ def _evaluate_with_step_config(
     return 0
 
 
-def _download_run_artifacts(client: NemoClient, *, workspace: str, job: str, output_path: Path) -> Path:
+def _download_run_artifacts(client: NemoClient, *, workspace: str, job: str, job_id: str, output_path: Path) -> Path:
     jobs = client_from_platform(client, JobsClient)
+    current_id = jobs.get_job(workspace=workspace, name=job).data().id
+    if current_id != job_id:
+        raise AnonymizerInternalError(
+            f"Anonymizer run job {job!r} was replaced after this evaluation was submitted; submit a new evaluation."
+        )
     archive = jobs.download_job_result(workspace=workspace, job=job, name=ARTIFACTS_RESULT_NAME).read()
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:*") as tar:
         safe_extract_tar(tar, output_path, error_cls=AnonymizerInternalError)
     return output_path / ARTIFACTS_RESULT_NAME
 
 
-def _load_run_result(artifacts_dir: Path, source_request: AnonymizerRequest) -> AnonymizerResult:
-    saved = AnonymizerJobResults(artifacts_dir)
+def _load_run_result(saved: AnonymizerJobResults, source_request: AnonymizerRequest) -> AnonymizerResult:
     trace = saved.load_trace()
     config = source_request.config
     return AnonymizerResult(
@@ -137,9 +147,17 @@ def _load_run_result(artifacts_dir: Path, source_request: AnonymizerRequest) -> 
     )
 
 
+def _load_run_failed_records(saved: AnonymizerJobResults) -> list[FailedRecord]:
+    return [
+        FailedRecord(record_id=str(record["record_id"]), step=str(record["step"]), reason=str(record["reason"]))
+        for record in saved.load_failed_records()
+    ]
+
+
 def _with_python_values(frame: pd.DataFrame) -> pd.DataFrame:
     # Match the library's in-memory frames: None/dict/list cells, not pd.NA or pyarrow scalars.
-    return pd.DataFrame(frame.to_dict("records"), columns=frame.columns)
+    records = pd.DataFrame(frame.to_dict("records"), columns=frame.columns).astype(object)
+    return records.where(records.notna(), None)
 
 
 def _load_step_config() -> EvaluateStepConfig:

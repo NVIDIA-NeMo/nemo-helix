@@ -16,13 +16,13 @@ from nemo_anonymizer_plugin.app.errors import AnonymizerInvalidConfigError
 from nemo_anonymizer_plugin.app.gliner_detector import with_unserved_gliner_detector
 from nemo_anonymizer_plugin.app.model_configs import SelectedModelsOverrides, build_model_configs_yaml
 from nemo_anonymizer_plugin.app.task_config import (
+    EVALUATE_TASK_COMMAND,
     AnonymizerStepConfig,
     EvaluateRequest,
     EvaluateStepConfig,
     resolve_evaluate_models,
 )
 from nemo_anonymizer_plugin.jobs.run import make_task_env_vars
-from nemo_anonymizer_plugin.tasks.anonymizer.evaluate import EVALUATE_TASK_COMMAND, evaluate_step_config
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
 from nemo_helix_plugin.client.errors import NotFoundError
 from nemo_helix_plugin.job import NemoJob
@@ -63,7 +63,8 @@ class EvaluateJob(NemoJob):
         anon_ctx = create_anonymizer_context(async_sdk, workspace)
 
         try:
-            source_request = (await _load_run_step_config(async_sdk, workspace, input_spec.job)).request
+            source_job_id, source_step_config = await _load_run_step_config(async_sdk, workspace, input_spec.job)
+            source_request = source_step_config.request
             requested_model_configs, selected_models = resolve_evaluate_models(input_spec, source_request)
             model_configs = require_model_configs_for_execution(requested_model_configs)
             yaml_body = build_model_configs_yaml(model_configs=model_configs, selected_models=selected_models)
@@ -79,6 +80,7 @@ class EvaluateJob(NemoJob):
 
         return EvaluateStepConfig(
             request=input_spec,
+            source_job_id=source_job_id,
             source_request=source_request,
             model_configs_yaml=yaml_body,
             dd_model_providers=[p.model_dump(mode="json") for p in dd_providers or []],
@@ -122,13 +124,18 @@ class EvaluateJob(NemoJob):
         ctx: JobContext,
         sdk: NemoClient,
     ) -> dict:
+        # Imported on use: the task module loads pandas and the Anonymizer runtime.
+        from nemo_anonymizer_plugin.tasks.anonymizer.evaluate import evaluate_step_config
+
         step_config = EvaluateStepConfig.model_validate(config)
         return {"exit_code": evaluate_step_config(step_config, ctx=ctx, client=sdk)}
 
 
-async def _load_run_step_config(async_sdk: AsyncNemoClient, workspace: str, job: str) -> AnonymizerStepConfig:
+async def _load_run_step_config(
+    async_client: AsyncNemoClient, workspace: str, job: str
+) -> tuple[str, AnonymizerStepConfig]:
     try:
-        source = (await AsyncJobsClient.from_client(async_sdk).get_job(workspace=workspace, name=job)).data()
+        source = (await AsyncJobsClient.from_client(async_client).get_job(workspace=workspace, name=job)).data()
     except NotFoundError as e:
         raise AnonymizerInvalidConfigError(f"Anonymizer run job {job!r} not found in workspace {workspace!r}.") from e
     if source.status != HelixJobStatus.COMPLETED:
@@ -136,7 +143,7 @@ async def _load_run_step_config(async_sdk: AsyncNemoClient, workspace: str, job:
             f"Anonymizer run job {job!r} is {source.status.value!r}; only completed runs can be evaluated."
         )
     try:
-        return AnonymizerStepConfig.model_validate(source.spec)
+        return source.id, AnonymizerStepConfig.model_validate(source.spec)
     except ValidationError as e:
         raise AnonymizerInvalidConfigError(f"Job {job!r} is not an anonymizer run job.") from e
 

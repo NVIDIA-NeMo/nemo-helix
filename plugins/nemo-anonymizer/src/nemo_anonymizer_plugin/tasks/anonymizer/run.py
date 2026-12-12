@@ -32,6 +32,7 @@ from nemo_anonymizer_plugin.app.gliner_detector import (
 from nemo_anonymizer_plugin.app.input import prepare_anonymizer_input
 from nemo_anonymizer_plugin.app.task_config import AnonymizerStepConfig
 from nemo_anonymizer_plugin.app.upstream_logging import preserve_root_logging
+from nemo_anonymizer_plugin.sdk.job_results import JSON_COLUMNS_METADATA_KEY
 from nemo_helix_plugin.client.adapter import client_from_platform
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.client_provider import get_task_nemo_client
@@ -153,11 +154,15 @@ def write_result_artifacts(
     original_text_column: str,
 ) -> None:
     artifacts_dir.mkdir(parents=True, exist_ok=True)
-    _encode_fieldless_structs(result.dataframe).to_parquet(artifacts_dir / "dataset.parquet", index=False)
-    trace = _encode_fieldless_structs(_encode_skipped_span_label_counts(result.trace_dataframe))
+    dataset, dataset_json_columns = _encode_fieldless_structs(result.dataframe)
+    dataset.to_parquet(artifacts_dir / "dataset.parquet", index=False)
+    trace, trace_json_columns = _encode_fieldless_structs(_encode_skipped_span_label_counts(result.trace_dataframe))
     trace.to_parquet(artifacts_dir / "trace.parquet", index=False)
+    metadata: dict[str, object] = {"original_text_column": original_text_column}
+    if dataset_json_columns or trace_json_columns:
+        metadata[JSON_COLUMNS_METADATA_KEY] = {"dataset": dataset_json_columns, "trace": trace_json_columns}
     with open(artifacts_dir / "metadata.json", "w", encoding="utf-8") as f:
-        json.dump({"original_text_column": original_text_column}, f)
+        json.dump(metadata, f)
     if result.failed_records:
         with open(artifacts_dir / "failed_records.json", "w", encoding="utf-8") as f:
             json.dump(
@@ -250,11 +255,12 @@ def _encode_skipped_span_label_counts(trace_dataframe: pd.DataFrame) -> pd.DataF
     return encoded
 
 
-def _encode_fieldless_structs(frame: pd.DataFrame) -> pd.DataFrame:
+def _encode_fieldless_structs(frame: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
     """JSON-encode object columns whose inferred Arrow type has a struct with no fields, which Parquet rejects."""
     encoded = frame
+    encoded_columns: list[str] = []
     for column in frame.columns:
-        if frame[column].dtype != object:
+        if not _holds_nested_values(frame[column]):
             continue
         try:
             arrow_type = pa.array(frame[column], from_pandas=True).type
@@ -263,8 +269,22 @@ def _encode_fieldless_structs(frame: pd.DataFrame) -> pd.DataFrame:
         if _has_fieldless_struct(arrow_type):
             if encoded is frame:
                 encoded = frame.copy(deep=False)
-            encoded[column] = frame[column].map(lambda value: None if value is None else json.dumps(value, default=str))
-    return encoded
+            encoded[column] = frame[column].map(_json_or_null)
+            encoded_columns.append(str(column))
+    return encoded, encoded_columns
+
+
+def _holds_nested_values(series: pd.Series) -> bool:
+    if series.dtype != object:
+        return False
+    first_valid = series.first_valid_index()
+    return first_valid is not None and isinstance(series[first_valid], dict | list)
+
+
+def _json_or_null(value: object) -> str | None:
+    if pd.api.types.is_scalar(value) and pd.isna(value):
+        return None
+    return json.dumps(value, default=str)
 
 
 def _has_fieldless_struct(arrow_type: pa.DataType) -> bool:

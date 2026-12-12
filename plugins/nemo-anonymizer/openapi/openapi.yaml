@@ -1818,7 +1818,8 @@ components:
           $ref: '#/components/schemas/EvaluateConfig'
         model_configs:
           title: Model Configs
-          description: Model pool for the judges. Defaults to the run job's model_configs.
+          description: Model configs for the judges, added to the run job's model_configs.
+            A config here replaces a run config with the same alias.
           items:
             $ref: '#/components/schemas/ModelConfig'
           type: array
@@ -1838,6 +1839,10 @@ components:
       properties:
         request:
           $ref: '#/components/schemas/EvaluateRequest'
+        source_job_id:
+          type: string
+          title: Source Job Id
+          description: ID of the run job that was checked at submit.
         source_request:
           $ref: '#/components/schemas/AnonymizerRequest'
         model_configs_yaml:
@@ -1852,6 +1857,7 @@ components:
       type: object
       required:
       - request
+      - source_job_id
       - source_request
       - model_configs_yaml
       - dd_model_providers

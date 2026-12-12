@@ -90,7 +90,10 @@ class EvaluateRequest(BaseModel):
     config: EvaluateConfig = Field(default_factory=EvaluateConfig)
     model_configs: list[dd.ModelConfig] | None = Field(
         default=None,
-        description="Model pool for the judges. Defaults to the run job's model_configs.",
+        description=(
+            "Model configs for the judges, added to the run job's model_configs. "
+            "A config here replaces a run config with the same alias."
+        ),
     )
     selected_models: SelectedModelsOverrides | None = Field(
         default=None,
@@ -101,12 +104,16 @@ class EvaluateRequest(BaseModel):
     )
 
 
+EVALUATE_TASK_COMMAND = "evaluate"
+
+
 class EvaluateStepConfig(BaseModel):
     """Internal carrier passed to the task container for ``anonymizer.evaluate``."""
 
     model_config = {"json_schema_mode_override": "validation"}
 
     request: EvaluateRequest
+    source_job_id: str = Field(description="ID of the run job that was checked at submit.")
     source_request: AnonymizerRequest
     model_configs_yaml: str
     dd_model_providers: list[dict[str, Any]]
@@ -116,9 +123,19 @@ def resolve_evaluate_models(
     request: EvaluateRequest,
     source_request: AnonymizerRequest,
 ) -> tuple[list[dd.ModelConfig] | None, SelectedModelsOverrides | None]:
-    model_configs = request.model_configs or source_request.model_configs
+    model_configs = _merge_model_configs(source_request.model_configs, request.model_configs)
     merged = _merge_selected_models(source_request.selected_models, request.selected_models)
     return model_configs, _with_default_judges(merged)
+
+
+def _merge_model_configs(
+    base: list[dd.ModelConfig] | None,
+    overrides: list[dd.ModelConfig] | None,
+) -> list[dd.ModelConfig] | None:
+    if not base or not overrides:
+        return overrides or base
+    override_aliases = {config.alias for config in overrides}
+    return [*overrides, *(config for config in base if config.alias not in override_aliases)]
 
 
 def _with_default_judges(selected_models: SelectedModelsOverrides | None) -> SelectedModelsOverrides | None:

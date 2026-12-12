@@ -54,6 +54,7 @@ from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
 from nemo_helix_plugin.jobs.providers import CPUExecutionProvider
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
 
+_RUN_JOB_ID = "job-run-1"
 _MODEL_CONFIGS_YAML = "model_configs:\n- alias: judge\n  model: test/model\n  provider: provider\n"
 
 
@@ -82,7 +83,7 @@ def _run_request(
 
 def _run_job(request: AnonymizerRequest, *, status: HelixJobStatus = HelixJobStatus.COMPLETED) -> SimpleNamespace:
     step_config = AnonymizerStepConfig(request=request, model_configs_yaml=_MODEL_CONFIGS_YAML, dd_model_providers=[])
-    return SimpleNamespace(status=status, spec=step_config.model_dump(mode="json"))
+    return SimpleNamespace(id=_RUN_JOB_ID, status=status, spec=step_config.model_dump(mode="json"))
 
 
 def _patch_jobs_client(monkeypatch: pytest.MonkeyPatch, get_job: AsyncMock) -> None:
@@ -122,6 +123,7 @@ async def test_evaluate_to_spec_inherits_models_and_config_from_run_job(
     step_config = await _to_spec(EvaluateRequest(job="anon-run-1"))
 
     get_job.assert_awaited_once_with(workspace="team-a", name="anon-run-1")
+    assert step_config.source_job_id == _RUN_JOB_ID
     assert isinstance(step_config.source_request.config.replace, Substitute)
     assert step_config.source_request.data.text_column == "bio"
     rendered = yaml.safe_load(step_config.model_configs_yaml)
@@ -129,22 +131,41 @@ async def test_evaluate_to_spec_inherits_models_and_config_from_run_job(
     provider_registry.assert_awaited_once()
 
 
-async def test_evaluate_to_spec_prefers_request_models_over_run_job(
+async def test_evaluate_to_spec_adds_request_models_to_run_job_pool(
+    monkeypatch: pytest.MonkeyPatch,
+    provider_registry: AsyncMock,
+) -> None:
+    _patch_jobs_client(monkeypatch, _returning(_run_job(_run_request(AnonymizerConfig(replace=Substitute())))))
+    request = EvaluateRequest(
+        job="anon-run-1",
+        model_configs=[dd.ModelConfig(alias="other", model="test/other", provider="provider")],
+        selected_models=SelectedModelsOverrides(
+            evaluate=dict.fromkeys(EvaluateModelSelection.model_fields, "other"),
+        ),
+    )
+
+    step_config = await _to_spec(request)
+
+    rendered = yaml.safe_load(step_config.model_configs_yaml)
+    assert [mc["alias"] for mc in rendered["model_configs"]] == ["other", "judge"]
+    assert rendered["selected_models"]["detection"]["entity_validator"] == "judge"
+    assert rendered["selected_models"]["evaluate"]["entity_coverage_judge"] == "other"
+
+
+async def test_evaluate_to_spec_request_model_replaces_run_model_with_same_alias(
     monkeypatch: pytest.MonkeyPatch,
     provider_registry: AsyncMock,
 ) -> None:
     _patch_jobs_client(monkeypatch, _returning(_run_job(_run_request(AnonymizerConfig(replace=Redact())))))
     request = EvaluateRequest(
         job="anon-run-1",
-        model_configs=[dd.ModelConfig(alias="other", model="test/other", provider="provider")],
-        selected_models=_selections("other"),
+        model_configs=[dd.ModelConfig(alias="judge", model="test/bigger", provider="provider")],
     )
 
     step_config = await _to_spec(request)
 
     rendered = yaml.safe_load(step_config.model_configs_yaml)
-    assert [mc["alias"] for mc in rendered["model_configs"]] == ["other"]
-    assert rendered["selected_models"]["evaluate"]["entity_coverage_judge"] == "other"
+    assert [(mc["alias"], mc["model"]) for mc in rendered["model_configs"]] == [("judge", "test/bigger")]
 
 
 async def test_evaluate_to_spec_layers_evaluate_overrides_on_run_selections(
@@ -264,7 +285,9 @@ async def test_evaluate_to_spec_rejects_missing_run_job(monkeypatch: pytest.Monk
 
 
 async def test_evaluate_to_spec_rejects_job_that_is_not_an_anonymizer_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    evaluate_job = SimpleNamespace(status=HelixJobStatus.COMPLETED, spec={"request": {"job": "anon-run-0"}})
+    evaluate_job = SimpleNamespace(
+        id="job-eval-0", status=HelixJobStatus.COMPLETED, spec={"request": {"job": "anon-run-0"}}
+    )
     _patch_jobs_client(monkeypatch, _returning(evaluate_job))
 
     with pytest.raises(HelixJobCompilationError, match="is not an anonymizer run job"):
@@ -274,6 +297,7 @@ async def test_evaluate_to_spec_rejects_job_that_is_not_an_anonymizer_run(monkey
 async def test_evaluate_compile_runs_evaluate_task_command() -> None:
     step_config = EvaluateStepConfig(
         request=EvaluateRequest(job="anon-run-1"),
+        source_job_id=_RUN_JOB_ID,
         source_request=_run_request(AnonymizerConfig(replace=Redact())),
         model_configs_yaml=_MODEL_CONFIGS_YAML,
         dd_model_providers=[],
@@ -299,6 +323,8 @@ def test_task_main_dispatches_evaluate_command(monkeypatch: pytest.MonkeyPatch) 
 
     assert task_main.main(["evaluate"]) == 7
     assert task_main.main([]) == 3
+    assert task_main.main(["evaluate", "--debug"]) == 2
+    assert task_main.main(["evaulate"]) == 2
 
 
 def test_write_result_artifacts_encodes_judge_columns_with_no_struct_fields(tmp_path: Path) -> None:
@@ -310,31 +336,37 @@ def test_write_result_artifacts_encodes_judge_columns_with_no_struct_fields(tmp_
             COL_ENTITY_COVERAGE: [0.5, None],
         }
     )
+    judged.loc[1, COL_JUDGE_EVALUATION] = float("nan")
     result = AnonymizerResult(dataframe=judged, trace_dataframe=judged, resolved_text_column="bio", failed_records=[])
 
     write_result_artifacts(result, tmp_path, original_text_column="bio")
 
-    dataset = pd.read_parquet(tmp_path / "dataset.parquet")
-    assert dataset[COL_JUDGE_EVALUATION].tolist() == ["{}", "{}"]
-    assert dataset[COL_MISSED_ENTITIES].tolist() == ["[{}]", "[]"]
+    assert pd.read_parquet(tmp_path / "dataset.parquet")[COL_JUDGE_EVALUATION].tolist() == ["{}", None]
+    saved = AnonymizerJobResults(tmp_path)
+    dataset = saved.load_dataset()
+    assert dataset[COL_JUDGE_EVALUATION].tolist() == [{}, None]
+    assert dataset[COL_MISSED_ENTITIES].tolist() == [[{}], []]
+    assert dataset["bio"].tolist() == ["Alice", "Bob"]
     assert dataset[COL_ENTITY_COVERAGE].tolist()[0] == 0.5
-    assert pd.read_parquet(tmp_path / "trace.parquet")[COL_JUDGE_EVALUATION].tolist() == ["{}", "{}"]
+    assert saved.load_trace()[COL_JUDGE_EVALUATION].tolist() == [{}, None]
 
 
 def _saved_run_archive(tmp_path: Path) -> bytes:
     run_dir = tmp_path / "run-job"
     write_result_artifacts(
         AnonymizerResult(
-            dataframe=pd.DataFrame({"bio": ["Alice lives in Paris"], "bio_replaced": ["Maria lives in Rome"]}),
+            dataframe=pd.DataFrame(
+                {"bio": ["Alice lives in Paris", "Bob"], "bio_replaced": ["Maria lives in Rome", None]}
+            ),
             trace_dataframe=pd.DataFrame(
                 {
-                    "bio": ["Alice lives in Paris"],
-                    "bio_replaced": ["Maria lives in Rome"],
-                    "final_entities": [[{"value": "Alice", "label": "first_name"}]],
+                    "bio": ["Alice lives in Paris", "Bob"],
+                    "bio_replaced": ["Maria lives in Rome", None],
+                    "final_entities": [[{"value": "Alice", "label": "first_name"}], None],
                 }
             ),
             resolved_text_column="bio",
-            failed_records=[],
+            failed_records=[FailedRecord(record_id="0", step="detection", reason="parse error")],
         ),
         run_dir / "artifacts",
         original_text_column="bio",
@@ -369,9 +401,12 @@ def _evaluate_saved_run(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     source_request: AnonymizerRequest,
+    *,
+    current_run_job_id: str = _RUN_JOB_ID,
 ) -> dict[str, object]:
     captured: dict[str, object] = {}
     jobs_client = Mock()
+    jobs_client.get_job.return_value.data.return_value.id = current_run_job_id
     jobs_client.download_job_result.return_value.read.return_value = _saved_run_archive(tmp_path)
     captured["jobs_client"] = jobs_client
 
@@ -390,6 +425,7 @@ def _evaluate_saved_run(
     ctx = JobContext(workspace="team-a", storage=storage, results=LocalJobResults(root=tmp_path / "results"))
     step_config = EvaluateStepConfig(
         request=EvaluateRequest(job="anon-run-1", config=EvaluateConfig(compute_detection_validity=True)),
+        source_job_id=_RUN_JOB_ID,
         source_request=source_request,
         model_configs_yaml=_MODEL_CONFIGS_YAML,
         dd_model_providers=[],
@@ -428,6 +464,8 @@ def test_evaluate_step_config_judges_saved_run_and_persists_null_scores(
     assert source.resolved_text_column == "bio"
     assert source.data_summary == "Short biographies"
     assert source.trace_dataframe["final_entities"].iloc[0] == [{"value": "Alice", "label": "first_name"}]
+    assert source.trace_dataframe["final_entities"].iloc[1] is None
+    assert source.dataframe["bio_replaced"].iloc[1] is None
 
     saved = AnonymizerJobResults(tmp_path / "results" / "artifacts")
     dataset = saved.load_dataset()
@@ -436,8 +474,27 @@ def test_evaluate_step_config_judges_saved_run_and_persists_null_scores(
     assert dataset[COL_TYPE_FIDELITY_VALID].iloc[0] is False
     for column in (COL_ENTITY_COVERAGE, COL_DETECTION_VALID, COL_TYPE_FIDELITY_VALID, COL_JUDGE_EVALUATION):
         assert pd.isna(dataset[column].iloc[1]), column
-    assert saved.load_failed_records() == [{"record_id": "1", "step": "entity_coverage_judge", "reason": "timeout"}]
+    assert saved.load_failed_records() == [
+        {"record_id": "0", "step": "detection", "reason": "parse error"},
+        {"record_id": "1", "step": "entity_coverage_judge", "reason": "timeout"},
+    ]
     assert saved.load_trace().attrs["original_text_column"] == "bio"
+
+
+def test_evaluate_step_config_refuses_run_job_replaced_after_submit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured = _evaluate_saved_run(
+        tmp_path,
+        monkeypatch,
+        _run_request(AnonymizerConfig(replace=Substitute())),
+        current_run_job_id="job-run-2",
+    )
+
+    assert captured["exit_code"] == 1
+    cast(Mock, captured["jobs_client"]).download_job_result.assert_not_called()
+    assert "output" not in captured
 
 
 def test_evaluate_step_config_keeps_caller_supplied_entity_detector(
