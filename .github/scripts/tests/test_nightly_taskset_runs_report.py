@@ -300,7 +300,7 @@ def test_a_red_run_without_evidence_still_reports_the_build_stage() -> None:
 @pytest.mark.parametrize("existing", [None, 3])
 @pytest.mark.parametrize(("needs", "verdict"), [(GREEN, "flaky"), (RED_TEST, "regression")])
 def test_two_attempts_and_classification_edit_one_report(
-    existing: int | None, needs: dict[str, Any], verdict: str
+    existing: int | None, needs: dict[str, Any], verdict: str, tmp_path: Path
 ) -> None:
     github = FakeGitHub(open_issue=existing)
     if existing:
@@ -312,7 +312,12 @@ def test_two_attempts_and_classification_edit_one_report(
     assert report_module.PENDING in original
     retry = environment(RED_TEST, GITHUB_RUN_ATTEMPT="2")
     assert report_module.main(retry, github, github.slack) == 1
-    classify = environment(needs, GITHUB_EVENT_NAME="workflow_dispatch", CLASSIFY_FOR="100", GITHUB_RUN_ID="200")
+    folder = tmp_path / artifact_name(OFF)
+    folder.mkdir()
+    (folder / XML).write_text(JUNIT_DISPATCH if verdict == "regression" else JUNIT_GREEN)
+    classify = environment(
+        needs, GITHUB_EVENT_NAME="workflow_dispatch", CLASSIFY_FOR="100", GITHUB_RUN_ID="200", ARTIFACTS=str(tmp_path)
+    )
     assert report_module.main(classify, github, github.slack) == 0
     assert github.last_body() == {"labels": [verdict]}
     assert verdict.capitalize() in target["body"] and "runs/200" in target["body"]
@@ -475,6 +480,83 @@ def test_blocked_classifier_leaves_verdict_open_for_a_valid_rerun(
 
 def artifact_name(key: str, attempt: int = 1) -> str:
     return f"kind-taskset-runs-e2e-{key}-attempt-{attempt}-kubernetes-artifacts"
+
+
+@pytest.mark.parametrize(
+    ("step", "junit"),
+    [
+        ("Set up kind", ""),
+        ("Pre-pull the platform and build step images", ""),
+        ("Run taskset runs e2e", ""),
+        ("Run taskset runs e2e", '<testcase name="test_taskset_run_on_kubernetes"><failure>'),
+        (
+            "Run taskset runs e2e",
+            '<testcase name="test_taskset_run_on_kubernetes"><error message="failed on setup"/></testcase>',
+        ),
+        ("Run taskset runs e2e", '<testcase name="test_taskset_run_cancel_paths"><skipped/></testcase>'),
+        ("Run taskset runs e2e", '<testcase name="unrelated"><failure/></testcase>'),
+        ("Finalize", JUNIT_GREEN),
+    ],
+)
+def test_failed_job_without_a_failed_taskset_test_does_not_lock_in_regression(
+    tmp_path: Path, step: str, junit: str
+) -> None:
+    github = FakeGitHub(
+        jobs=(
+            {
+                "name": "Kind taskset runs e2e (auth-on, exchange-true, 1)",
+                "conclusion": "failure",
+                "steps": [{"name": step, "conclusion": "failure"}],
+            },
+        )
+    )
+    publish(github, RED_TEST)
+    before = github.writes()
+    for key, xml in [(OFF, JUNIT_GREEN), (EXCHANGE, junit)]:
+        folder = tmp_path / artifact_name(key)
+        folder.mkdir()
+        if xml:
+            (folder / XML).write_text(xml)
+    summary = tmp_path / "summary"
+    args = {"GITHUB_EVENT_NAME": "workflow_dispatch", "CLASSIFY_FOR": "100", "GITHUB_RUN_ID": "200"}
+    env = environment(RED_TEST, ARTIFACTS=str(tmp_path), GITHUB_STEP_SUMMARY=str(summary), **args)
+    assert report_module.main(env, github, github.slack) == 0
+    assert "Not classified" in summary.read_text() and "Regression" not in summary.read_text()
+    assert github.writes() == before and report_module.PENDING in github.issues[7]["body"]
+    github.jobs = ()
+    report_module.main(environment(GREEN, GITHUB_RUN_ATTEMPT="2", **args), github, github.slack)
+    assert "Classification: Flaky" in github.issues[7]["body"] and github.labels(7) >= {"flaky"}
+    assert len(github.alerts) == 1 and github.writes().count(("POST", DISPATCH)) == 1
+
+
+def test_mixed_failures_link_the_regression_to_the_failed_test_not_setup(tmp_path: Path) -> None:
+    github = FakeGitHub(
+        jobs=(
+            {"name": "Kind taskset runs e2e (auth-off, exchange-false, 1)", "conclusion": "failure"},
+            {
+                "name": "Kind taskset runs e2e (auth-on, exchange-true, 1)",
+                "conclusion": "failure",
+                "html_url": "https://example.org/job/8",
+                "steps": [{"name": "Run taskset runs e2e", "number": 14, "conclusion": "failure"}],
+            },
+        )
+    )
+    publish(github, RED_TEST)
+    folder = tmp_path / artifact_name(EXCHANGE)
+    folder.mkdir()
+    (folder / XML).write_text(
+        '<testcase name="test_taskset_run_cancel_paths"><failure message="[cancel] failed"/></testcase>'
+    )
+    env = environment(
+        RED_TEST,
+        ARTIFACTS=str(tmp_path),
+        GITHUB_EVENT_NAME="workflow_dispatch",
+        CLASSIFY_FOR="100",
+        GITHUB_RUN_ID="200",
+    )
+    report_module.main(env, github, github.slack)
+    verdict = next(line for line in github.issues[7]["body"].splitlines() if "Classification:" in line)
+    assert "Regression" in verdict and "[cancel]" in verdict and "https://example.org/job/8#step:14:1" in verdict
 
 
 def test_main_reads_the_artifacts_and_fails_a_red_report(tmp_path: Path) -> None:

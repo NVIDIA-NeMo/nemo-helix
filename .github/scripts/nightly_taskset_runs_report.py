@@ -191,6 +191,13 @@ class Row:
         return next((s for s in self.job.get("steps", []) if s.get("conclusion") in FAILED_CONCLUSIONS), {})
 
     @property
+    def has_test_failure(self) -> bool:
+        # A failed step can precede pytest. A fixture error or skip isn't a failed taskset check either.
+        return self.job.get("conclusion") in (None, "failure") and any(
+            case.find("failure") is not None for _, case in taskset_cases(self.junit)
+        )
+
+    @property
     def stage(self) -> str:
         if match := STAGE_IN_FAILURE.search(self.junit):
             return match.group(1)
@@ -258,24 +265,27 @@ def matrix(github: GitHub, run: Run, rows: dict[str, Row]) -> dict[str, Row]:
     return rows
 
 
+def taskset_cases(junit: str) -> Iterator[tuple[tuple[str, str], ET.Element]]:
+    """Only these pytest cases exercise taskset runs. Ignore collection errors and incomplete XML."""
+    try:
+        suite = ET.fromstring(junit)
+    except ET.ParseError:
+        return
+    for case in suite.iter("testcase"):
+        name = case.get("name", "")
+        if name == "test_taskset_run_on_kubernetes":
+            yield ("test_1", "test_2"), case
+        elif name == "test_taskset_run_cancel_paths":
+            yield ("hold", "e1"), case
+
+
 def scenario_results(row: Row, blocked: bool) -> dict[str, str]:
     """A terminal run phase alone doesn't prove the test's assertions passed."""
     if blocked or row.job.get("conclusion") == "skipped" or (row.stage == "setup" and not row.evidence):
         return dict.fromkeys(SCENARIOS, "Not run")
     results = dict.fromkeys(SCENARIOS, "Unknown")
-    try:
-        suite = ET.fromstring(row.junit)
-    except ET.ParseError:
-        return results
     evidence = row.evidence
-    for case in suite.iter("testcase"):
-        name = case.get("name", "")
-        if name == "test_taskset_run_on_kubernetes":
-            keys = ("test_1", "test_2")
-        elif name == "test_taskset_run_cancel_paths":
-            keys = ("hold", "e1")
-        else:
-            continue
+    for keys, case in taskset_cases(row.junit):
         if case.find("failure") is None and case.find("skipped") is None:
             error = case.find("error")
             if error is not None and not error.get("message", "").startswith("failed on teardown"):
@@ -321,11 +331,10 @@ def row_title(key: str, repeated: bool) -> str:
 
 def diagnostic(junit: str, key: str) -> tuple[str, str]:
     """Expose only known assertion shapes, never arbitrary CLI stderr or exception text from artifacts."""
-    case_name = "test_taskset_run_cancel_paths" if key in ("hold", "e1") else "test_taskset_run_on_kubernetes"
     messages = [
         node.get("message", "")
-        for case in ET.fromstring(junit).iter("testcase")
-        if case.get("name") == case_name
+        for keys, case in taskset_cases(junit)
+        if key in keys
         for node in case.findall("failure")
         if not re.fullmatch(r"contains \d+ failed subtests?", node.get("message", ""))
     ]
@@ -411,9 +420,11 @@ class Summary:
     failures: list[tuple[str, str]]
     slow: list[str]
     total: int
+    failed_test: tuple[str, str] | None = None
 
 
 PENDING = "**Classification:** Pending — rerunning the same commit."
+NO_TEST_FAILURE = "no failed taskset test in this attempt's JUnit results"
 
 
 def summarize(run: Run, rows: Mapping[str, Row], *, scheduled: bool) -> Summary:
@@ -426,31 +437,38 @@ def summarize(run: Run, rows: Mapping[str, Row], *, scheduled: bool) -> Summary:
         f"## {heading} — {'Passed' if green else 'Failed'}",
         f"[Workflow run]({url}/attempts/{run.attempt}) · [Commit {run.source_sha[:7]}]({run.commit_url})",
     ]
+    repeated = any(not key.endswith("-1") for key in rows)
+    failures = []
+    failed_test = None
+    for key, row in sorted(rows.items()):
+        if not green and not blocked and row.stage:
+            if not failures:
+                stage = row.stage
+            detail = row.failed_step.get("name") or row.stage
+            failure = (f"{row_title(key, repeated)} — {detail} [{row.stage}]", row.logs(url))
+            failures.append(failure)
+            # Setup can fail in one configuration while a real assertion fails in another.
+            if run.classify_for and failed_test is None and row.has_test_failure:
+                failed_test = failure
     if run.classify_for:
         verdict = "Flaky" if green else "Regression"
         if blocker := run.classification_blocker:
             verdict = f"Not classified — {blocker}"
+        elif not green and not failed_test:
+            verdict = f"Not classified — {NO_TEST_FAILURE}"
         sections.append(f"**Classification:** {verdict} · [Original run]({run.url(run.classify_for)})")
     elif scheduled and not green:
         sections.append(PENDING)
     slow = slow_steps([row.evidence for row in rows.values()]) if green else []
     if slow:
         sections.append(f"Steps over {SLOW_SHARE:.0%} of their caps:\n" + "\n".join(f"- {item}" for item in slow))
-    repeated = any(not key.endswith("-1") for key in rows)
-    failures = []
-    for key, row in sorted(rows.items()):
-        if not green and not blocked and row.stage:
-            if not failures:
-                stage = row.stage
-            detail = row.failed_step.get("name") or row.stage
-            failures.append((f"{row_title(key, repeated)} — {detail} [{row.stage}]", row.logs(url)))
     total = len(rows) if failures else 0  # no count for prerequisites or an unidentified failure
     if not green:
         if not failures:
             failures.append((stage, url))
         sections.append("**Failure:** " + " · ".join(f"[{html.escape(name)}]({link})" for name, link in failures))
     sections.extend(render_row(run, row_title(key, repeated), row, blocked) for key, row in sorted(rows.items()))
-    return Summary("\n\n".join(sections), stage, failures, slow, total)
+    return Summary("\n\n".join(sections), stage, failures, slow, total, failed_test)
 
 
 def pages(github: GitHub, path: str) -> Iterator[dict[str, Any]]:
@@ -492,7 +510,7 @@ class Report:
             self.labels.add(label)
 
     def send_once(self, github: GitHub, ready: str, send: Callable[[], None]) -> None:
-        # The workflow serializes runs by ref. Remove permission to send *before* the request:
+        # The workflow serializes publishers and classifiers by ref. Remove permission to send *before* the request:
         # a crash or an ambiguous response must not cause another alert or classification run.
         if ready not in self.body:
             return
@@ -551,10 +569,13 @@ def classify(github: GitHub, run: Run, summary: Summary, target: Report | None) 
         if stored := re.search(r"^\*\*Classification: (Flaky|Regression)\*\* — \[same-commit rerun\]", body, re.M):
             target.ensure_label(github, run.repo, stored[1].lower())
         return "duplicate"
+    if summary.stage and not summary.failed_test:
+        print(f"::warning::Not classified: {NO_TEST_FAILURE}; leaving the report pending")
+        return "unmatched"
     verdict = "regression" if summary.stage else "flaky"
     line = f"**Classification: {verdict.capitalize()}** — [same-commit rerun]({run.url(run.run_id)})"
-    if summary.failures:
-        name, logs = summary.failures[0]
+    if summary.failed_test:
+        name, logs = summary.failed_test
         line += f" failed at [{html.escape(name)}]({logs})."
     else:
         line += " passed."

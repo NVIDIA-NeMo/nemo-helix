@@ -184,10 +184,13 @@ E2E runs do not send Slack alerts.
 `Nightly taskset runs e2e` groups submissions by auth and token exchange in
 the Actions summary. On a scheduled failure, it posts once to the same alerts
 webhook and links to the matrix on the tracking issue. The same-commit rerun
-edits that report with `flaky` or `regression` only after Plan validates the
-commit. Slow green runs warn on the issue only. A normal green nightly closes
-it. Ordinary manual runs only write the Actions summary. Each attempt uses
-its own artifacts; a job that did not rerun has no new scenario evidence.
+edits that report only after Plan validates the commit. A passing rerun marks
+it `flaky`. A failed rerun marks it `regression` only if JUnit shows a failed
+taskset test in that attempt. A setup failure alone leaves the verdict pending.
+Slow green runs warn on the issue only. A normal green nightly closes it.
+Ordinary manual runs use a separate queue and only write the Actions summary.
+Each attempt uses its own artifacts; a job that did not rerun has no new
+scenario evidence.
 
 If reporting fails, fix the cause and retry the original report job. It retries
 missing configuration or a rejected request without repeating a successful
@@ -201,8 +204,9 @@ check Slack and Actions first: the reporter does not replay uncertain sends.
   Retry the scheduled Report job. Never restore a marker for an uncertain send.
 - If no classifier started, you can instead dispatch the workflow on `main`
   with `classify_for` set to the scheduled run ID and `source_sha` to its full SHA.
-  Retry a classifier blocked by image prerequisites after fixing them. Retrying
-  also restores a missing verdict label without changing the stored verdict.
+  If image prerequisites or cluster setup failed, fix the cause and retry the
+  classifier. Retrying also restores a missing verdict label without changing
+  the stored verdict.
 - Let scheduled runs **and** their classifiers finish before deploying or
   rolling back a change to the report format.
 

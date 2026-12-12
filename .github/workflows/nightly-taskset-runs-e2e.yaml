@@ -44,7 +44,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Actions keeps one pending run per group. A manual summary must not displace a queued classifier.
+  group: ${{ github.workflow }}${{ github.event_name == 'workflow_dispatch' && inputs.classify_for == '' && '-manual' || '' }}-${{ github.ref }}
   cancel-in-progress: false
 
 env:
