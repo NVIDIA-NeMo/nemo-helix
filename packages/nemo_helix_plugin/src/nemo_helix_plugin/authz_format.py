@@ -109,7 +109,7 @@ def validate_static_authz_data(data: dict[str, Any]) -> None:
     """Validate permission, scope, and caller-kind string formats in loaded static authz data.
 
     Call after parsing ``static-authz.yaml``. Validates ``roles[*].permissions``,
-    explicit ``endpoints[*][*].{direct,delegated,scopes,callers}``. Raises the same exceptions as the granular
+    explicit endpoint contracts and restricted-service role and method grants. Raises the same exceptions as the granular
     validators above (and ``ValueError`` for an unknown caller kind) — catching a hand-edited
     bad value at load/build time rather than letting it fail silently in policy checks.
     """
@@ -129,6 +129,15 @@ def validate_static_authz_data(data: dict[str, Any]) -> None:
                     context=f"roles[{role_name!r}].permissions",
                 )
 
+    restricted_roles = authz.get("restricted_service_roles", {})
+    if not isinstance(restricted_roles, dict):
+        raise ValueError("restricted_service_roles must map service principals to roles")
+    for principal, role in restricted_roles.items():
+        if not isinstance(principal, str) or not principal.startswith("service:") or principal == "service:":
+            raise ValueError(f"Invalid restricted service principal: {principal!r}")
+        if not isinstance(role, str) or not isinstance(roles, dict) or role not in roles:
+            raise ValueError(f"Unknown role {role!r} for restricted service {principal!r}")
+
     endpoints = authz.get("endpoints")
     if "endpoints" in authz and not isinstance(endpoints, dict):
         raise ValueError("endpoints must map paths to explicit HTTP method contracts")
@@ -137,8 +146,23 @@ def validate_static_authz_data(data: dict[str, Any]) -> None:
             if not isinstance(methods, dict):
                 raise ValueError(f"endpoints[{path!r}] must map HTTP methods to explicit contracts")
             for method_name, op in methods.items():
+                method_context = f"endpoints[{path!r}].{method_name}"
                 if not isinstance(op, dict):
-                    raise ValueError(f"endpoints[{path!r}].{method_name} must be an explicit contract")
+                    raise ValueError(f"{method_context} must be an explicit contract")
+                allowed_services = op.get("allowed_restricted_services", [])
+                if not isinstance(allowed_services, list) or not all(
+                    isinstance(principal, str) and principal in restricted_roles for principal in allowed_services
+                ):
+                    raise ValueError(
+                        f"{method_context}.allowed_restricted_services "
+                        "must list principals declared in restricted_service_roles"
+                    )
+                restricted_only = op.get("restricted_services_only", False)
+                if not isinstance(restricted_only, bool) or (restricted_only and not allowed_services):
+                    raise ValueError(
+                        f"{method_context}.restricted_services_only "
+                        "must be a boolean and requires allowed_restricted_services when true"
+                    )
                 if "on_behalf_of" in op:
                     raise ValueError("Use explicit direct/delegated authorization branches instead of on_behalf_of")
                 explicit = "direct" in op or "delegated" in op
@@ -147,12 +171,12 @@ def validate_static_authz_data(data: dict[str, Any]) -> None:
                         "Endpoint permissions shorthand is unsupported; declare explicit direct/delegated branches"
                     )
                 if not explicit and op.get("deny") is not True:
-                    raise ValueError(f"endpoints[{path!r}].{method_name} requires an explicit direct/delegated branch")
+                    raise ValueError(f"{method_context} requires an explicit direct/delegated branch")
                 for branch_name in ("direct", "delegated"):
                     if branch_name not in op:
                         continue
                     branch = op[branch_name]
-                    context = f"endpoints[{path!r}].{method_name}.{branch_name}"
+                    context = f"{method_context}.{branch_name}"
                     allowed_keys = {"actor_perms"} if branch_name == "direct" else {"actor_perms", "subject_perms"}
                     if not isinstance(branch, dict) or "actor_perms" not in branch or not set(branch) <= allowed_keys:
                         raise ValueError(f"{context} requires actor_perms and permits only {sorted(allowed_keys)}")
@@ -164,7 +188,7 @@ def validate_static_authz_data(data: dict[str, Any]) -> None:
                 if isinstance(sc_list, list):
                     validate_nhx_scope_strings_for_config(
                         [s for s in sc_list if isinstance(s, str)],
-                        context=f"endpoints[{path!r}].{method_name}.scopes",
+                        context=f"{method_context}.scopes",
                     )
                 callers_list = op.get("callers")
                 if isinstance(callers_list, list):
@@ -175,5 +199,5 @@ def validate_static_authz_data(data: dict[str, Any]) -> None:
 
                     validate_caller_strings(
                         [c for c in callers_list if isinstance(c, str)],
-                        context=f"endpoints[{path!r}].{method_name}.callers",
+                        context=f"{method_context}.callers",
                     )

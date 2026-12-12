@@ -52,7 +52,7 @@ form = {
     "client_secret": env["AUTHENTIK_SETUP_CLIENT_SECRET"],
     "username": env["TOKEN_USER"],
     "password": password,
-    "scope": "openid email groups",
+    "scope": "openid email groups platform:read platform:write",
 }
 request = urllib.request.Request(env["TOKEN_URL"], data=urllib.parse.urlencode(form).encode())
 try:

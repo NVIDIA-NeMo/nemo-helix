@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from nhx.common.entities.client import EntityClient, EntityNotFoundError
-from nhx.intake.entities.experiments import Experiment as Evaluation
+from nhx.intake.entities.experiments import Evaluation
 from nhx.intake.experiments.read_service import (
     EvaluationNotFoundError,
     EvaluationReadLimitExceededError,

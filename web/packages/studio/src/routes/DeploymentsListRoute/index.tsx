@@ -14,6 +14,8 @@ import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfirmationModal';
 import type { ModelDeployment } from '@nemo/sdk/generated/platform/schema';
 import { Button, Flex, PageHeader, Stack } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
+import { CREATE_SHORTCUT } from '@studio/components/CommandPalette/shortcuts';
 import { DeploymentsDataView } from '@studio/components/dataViews/DeploymentsDataView';
 import { DocumentationButton } from '@studio/components/DocumentationButton';
 import { LINK_DOCS_DEPLOYMENTS } from '@studio/constants/links';
@@ -89,6 +91,16 @@ export const DeploymentsListRoute: FC = () => {
       },
     ],
   });
+
+  usePageCommands([
+    {
+      id: 'create',
+      title: 'Create deployment',
+      keywords: ['new', 'deploy', 'add', 'nim'],
+      shortcut: CREATE_SHORTCUT,
+      perform: goToCreate,
+    },
+  ]);
 
   const docsButton = <DocumentationButton href={LINK_DOCS_DEPLOYMENTS} />;
   const createDeploymentButton = (

@@ -732,6 +732,7 @@ class ListExperimentsQueryParams(TypedDict, total=False):
     page_size: int
     sort: str
     filter: ExperimentFilterParam | str
+    include_evaluation_count: bool
 
 
 class EvaluationFilterParam(TypedDict, total=False):

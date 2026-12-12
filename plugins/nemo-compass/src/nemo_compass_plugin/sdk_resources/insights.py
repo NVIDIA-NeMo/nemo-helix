@@ -147,8 +147,11 @@ def _list_params(
     sort: str,
     agent: str | None,
     status: InsightStatus | str | None,
+    include_experiment_count: bool = True,
 ) -> ListInsightsQueryParams:
     params: ListInsightsQueryParams = {"page": page, "page_size": page_size, "sort": sort}
+    if not include_experiment_count:
+        params["include_experiment_count"] = False
     if agent is not None:
         params["agent"] = agent
     if status is not None:
@@ -202,6 +205,7 @@ class _InsightResource:
         sort: str = "-created_at",
         agent: str | None = None,
         status: InsightStatus | str | None = None,
+        include_experiment_count: bool = True,
     ) -> InsightPage:
         with httpx_status_errors():
             response = self._client.list_insights(
@@ -212,6 +216,7 @@ class _InsightResource:
                     sort=sort,
                     agent=agent,
                     status=status,
+                    include_experiment_count=include_experiment_count,
                 ),
             )
             response.page()
@@ -307,6 +312,7 @@ class _AsyncInsightResource:
         sort: str = "-created_at",
         agent: str | None = None,
         status: InsightStatus | str | None = None,
+        include_experiment_count: bool = True,
     ) -> InsightPage:
         with httpx_status_errors():
             response = await self._client.list_insights(
@@ -317,6 +323,7 @@ class _AsyncInsightResource:
                     sort=sort,
                     agent=agent,
                     status=status,
+                    include_experiment_count=include_experiment_count,
                 ),
             )
             response.page()

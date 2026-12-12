@@ -12,6 +12,8 @@
 
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { Button, PageHeader, Stack } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
+import { CREATE_SHORTCUT } from '@studio/components/CommandPalette/shortcuts';
 import { SecretsDataView } from '@studio/components/dataViews/SecretsDataView';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
@@ -24,6 +26,16 @@ export const SecretsListRoute: FC = () => {
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
 
   useBreadcrumbs({ items: [{ href: getSecretsRoute(workspace), slotLabel: 'Secrets' }] });
+
+  usePageCommands([
+    {
+      id: 'create',
+      title: 'Create secret',
+      keywords: ['new', 'add', 'api key', 'credential'],
+      shortcut: CREATE_SHORTCUT,
+      perform: () => setIsCreateModalOpen(true),
+    },
+  ]);
 
   return (
     <AccessibleTitle title="Secrets">

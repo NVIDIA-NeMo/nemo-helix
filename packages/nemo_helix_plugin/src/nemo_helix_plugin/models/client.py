@@ -190,6 +190,7 @@ class _ModelsMethods:
     list_models = method(endpoints.list_models)
     get_model = method(endpoints.get_model)
     update_model = method(endpoints.update_model)
+    update_model_metadata = method(endpoints.update_model_metadata)
     delete_model = method(endpoints.delete_model)
 
     # Nested adapters (base model in the path)
@@ -462,7 +463,8 @@ class ModelsClient(_ModelsMethods, _ModelsUrlMixin, NemoClient):
 
         For ``"DELETED"``, waits for the resource to be fully garbage collected
         (404), not merely for the status to read DELETED. Returns False on
-        timeout or a terminal ERROR state.
+        timeout, or on a terminal ERROR state unless waiting for DELETED: a
+        deployment that failed can still be deleted.
         """
         start = time.time()
         last_status = ""
@@ -487,10 +489,11 @@ class ModelsClient(_ModelsMethods, _ModelsUrlMixin, NemoClient):
             if current_status == desired_status and desired_status != "DELETED":
                 print(f"Deployment reached {desired_status} status!\n")
                 return True
-            if current_status == "ERROR":
+            # A failed deployment still reads ERROR until its deletion starts, so ERROR ends only other waits.
+            if current_status == "ERROR" and desired_status != "DELETED":
                 print(f"Deployment entered ERROR state: {status_message}\n")
                 return False
-            time.sleep(poll_interval)
+            time.sleep(min(poll_interval, max(0.0, timeout - (time.time() - start))))
 
         detail = f"Last status: {last_status}"
         if last_message:
@@ -712,10 +715,11 @@ class AsyncModelsClient(_ModelsMethods, _ModelsUrlMixin, AsyncNemoClient):
             if current_status == desired_status and desired_status != "DELETED":
                 print(f"Deployment reached {desired_status} status!\n")
                 return True
-            if current_status == "ERROR":
+            # A failed deployment still reads ERROR until its deletion starts, so ERROR ends only other waits.
+            if current_status == "ERROR" and desired_status != "DELETED":
                 print(f"Deployment entered ERROR state: {status_message}\n")
                 return False
-            await asyncio.sleep(poll_interval)
+            await asyncio.sleep(min(poll_interval, max(0.0, timeout - (time.time() - start))))
 
         detail = f"Last status: {last_status}"
         if last_message:

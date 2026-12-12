@@ -5,6 +5,7 @@ import { formatAbsoluteTimestamp } from '@nemo/common/src/components/RelativeTim
 import { getEntityReference } from '@nemo/common/src/namedEntity';
 import type { HelixJobResponse } from '@nemo/sdk/generated/platform/schema';
 import { HelixJobStatus } from '@nemo/sdk/generated/platform/schema/HelixJobStatus';
+import { usePageCommands, type PageAction } from '@studio/components/CommandPalette/pageCommands';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { ROUTE_PARAMS } from '@studio/constants/routes';
 import {
@@ -20,9 +21,18 @@ import { XL_SELECTOR_TIMEOUT } from '@studio/tests/util/constants';
 import { mockUseNavigate, mockUseParams } from '@studio/tests/util/mockUseParams';
 import { TestProviders } from '@studio/tests/util/TestProviders';
 import { getBaseModel } from '@studio/util/customizations';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
+
+vi.mock('@studio/components/CommandPalette/pageCommands', () => ({ usePageCommands: vi.fn() }));
+
+// The header actions register their own commands, so pick the page's latest tab registration.
+const tabActions = (): readonly PageAction[] =>
+  [...vi.mocked(usePageCommands).mock.calls]
+    .reverse()
+    .map(([actions]) => actions)
+    .find((actions) => actions.some((a) => a.id.startsWith('tab.'))) ?? [];
 
 describe('CustomizationJobDetailsRoute', () => {
   beforeEach(() => {
@@ -298,5 +308,36 @@ describe('CustomizationJobDetailsRoute', () => {
 
     await screen.findAllByText(customizationJob1.id!, {}, { timeout: XL_SELECTOR_TIMEOUT });
     expect(screen.queryByTestId('customization-transfer-banner')).not.toBeInTheDocument();
+  });
+
+  it('offers the other tabs in the palette and switches through the page', async () => {
+    render(
+      <TestProviders>
+        <CustomizationJobDetailsRoute />
+      </TestProviders>
+    );
+
+    await waitFor(
+      () =>
+        expect(
+          tabActions()
+            .filter((a) => a.enabled !== false)
+            .map((a) => a.id)
+        ).toEqual(['tab.logs', 'tab.chat']),
+      { timeout: XL_SELECTOR_TIMEOUT }
+    );
+
+    act(() =>
+      tabActions()
+        .find((a) => a.id === 'tab.logs')!
+        .perform()
+    );
+
+    expect(screen.getByRole('tab', { name: /Logs/ })).toHaveAttribute('aria-selected', 'true');
+    expect(
+      tabActions()
+        .filter((a) => a.enabled !== false)
+        .map((a) => a.id)
+    ).toEqual(['tab.overview', 'tab.chat']);
   });
 });

@@ -50,13 +50,11 @@ jobs:
     - provider: cpu
       profile: gpu
       backend: docker
-      config:
-        launcher_tool_path: ./services/core/jobs/jobs-launcher/jobs-launcher
+      config: {}
     - provider: gpu
       profile: gpu
       backend: docker
-      config:
-        launcher_tool_path: ./services/core/jobs/jobs-launcher/jobs-launcher
+      config: {}
   executor_defaults:
     docker:
       # Add additional volume for E2E tests

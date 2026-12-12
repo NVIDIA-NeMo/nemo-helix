@@ -3,6 +3,8 @@
 
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { Button, Flex, PageHeader, Stack } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
+import { CREATE_SHORTCUT } from '@studio/components/CommandPalette/shortcuts';
 import { FeatureFlagBadge } from '@studio/components/FeatureFlagBadge';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
@@ -20,6 +22,16 @@ export const TasksetListRoute: FC = () => {
   // A request made in another workspace must not apply here (e.g. after browser Back).
   const request = actionRequest?.taskset.workspace === workspace ? actionRequest : undefined;
   useBreadcrumbs({ items: [{ href: getTasksetsRoute(workspace), slotLabel: 'Tasksets' }] });
+
+  usePageCommands([
+    {
+      id: 'create',
+      title: 'Create taskset',
+      keywords: ['new', 'create', 'add', 'tasks'],
+      shortcut: CREATE_SHORTCUT,
+      perform: () => setIsCreateOpen(true),
+    },
+  ]);
 
   return (
     <AccessibleTitle title="Tasksets">

@@ -5624,7 +5624,7 @@ paths:
       - Evaluations
       summary: Patch Evaluation
       description: "Partially update an evaluation: only fields present in the request\
-        \ are changed.\n\nThe common case is curating an evaluation into another ExperimentGroup\
+        \ are changed.\n\nThe common case is curating an evaluation into another Experiment\
         \ \u2014 PATCH with the merged\n``experiment_ids``. Membership is replaced\
         \ (not appended), so send the full desired set; any new\ngroup must exist\
         \ and the set must be non-empty (an evaluation always belongs to >=1 group).\
@@ -5658,8 +5658,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/EvaluationResponse'
         '400':
-          description: A referenced ExperimentGroup does not exist, or experiment_ids
-            is empty
+          description: A referenced Experiment does not exist, or experiment_ids is
+            empty
         '404':
           description: Evaluation not found
         '409':
@@ -6179,6 +6179,21 @@ paths:
           default: -created_at
           title: Sort
         description: Sort field; prefix with '-' for descending.
+      - name: include_evaluation_count
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Whether to compute each experiment's `evaluation_count`. Counting
+            reads every live evaluation in the returned experiments, so pass false
+            when only the experiments (or the pagination totals) are needed. When
+            false, `evaluation_count` is reported as 0.
+          default: true
+          title: Include Evaluation Count
+        description: Whether to compute each experiment's `evaluation_count`. Counting
+          reads every live evaluation in the returned experiments, so pass false when
+          only the experiments (or the pagination totals) are needed. When false,
+          `evaluation_count` is reported as 0.
       - name: page
         in: query
         required: false
@@ -14855,8 +14870,15 @@ components:
         launcher_tool_path:
           type: string
           title: Launcher Tool Path
-          description: Path to the jobs launcher tool
+          description: Path of the jobs-launcher binary in launcher_image. The Docker
+            backend first looks for it at this path on the platform's own filesystem.
           default: /tools/jobs-launcher
+        launcher_image:
+          title: Launcher Image
+          description: Container image that contains the jobs-launcher binary at launcher_tool_path.
+            When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag),
+            which ships it.
+          type: string
         default_task_image:
           title: Default Task Image
           description: Default container image for job task pods. Used when a job
@@ -16413,6 +16435,8 @@ components:
           type: integer
           title: Evaluation Count
           description: Number of live (non-soft-deleted) evaluations in this experiment.
+            Reported as 0 when the list request passes `include_evaluation_count=false`,
+            which skips the count.
           default: 0
       type: object
       required:
@@ -19678,8 +19702,15 @@ components:
         launcher_tool_path:
           type: string
           title: Launcher Tool Path
-          description: Path to the jobs launcher tool
+          description: Path of the jobs-launcher binary in launcher_image. The Docker
+            backend first looks for it at this path on the platform's own filesystem.
           default: /tools/jobs-launcher
+        launcher_image:
+          title: Launcher Image
+          description: Container image that contains the jobs-launcher binary at launcher_tool_path.
+            When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag),
+            which ships it.
+          type: string
         default_task_image:
           title: Default Task Image
           description: Default container image for job task pods. Used when a job
@@ -19848,8 +19879,15 @@ components:
         launcher_tool_path:
           type: string
           title: Launcher Tool Path
-          description: Path to the jobs launcher tool
+          description: Path of the jobs-launcher binary in launcher_image. The Docker
+            backend first looks for it at this path on the platform's own filesystem.
           default: /tools/jobs-launcher
+        launcher_image:
+          title: Launcher Image
+          description: Container image that contains the jobs-launcher binary at launcher_tool_path.
+            When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag),
+            which ships it.
+          type: string
         default_task_image:
           title: Default Task Image
           description: Default container image for job task pods. Used when a job
@@ -19956,11 +19994,6 @@ components:
             schedulers such as KAI Scheduler. Empty string omits schedulerName so
             the cluster default scheduler is used.
           default: ''
-        launcher_image:
-          type: string
-          title: Launcher Image
-          description: Container image that contains the jobs-launcher binary.
-          default: nvcr.io/nvidia/nemo-microservices/jobs-launcher:latest
         workload_identity:
           allOf:
           - $ref: '#/components/schemas/KubernetesWorkloadIdentityConfig'
@@ -22564,8 +22597,15 @@ components:
         launcher_tool_path:
           type: string
           title: Launcher Tool Path
-          description: Path to the jobs launcher tool
+          description: Path of the jobs-launcher binary in launcher_image. The Docker
+            backend first looks for it at this path on the platform's own filesystem.
           default: /tools/jobs-launcher
+        launcher_image:
+          title: Launcher Image
+          description: Container image that contains the jobs-launcher binary at launcher_tool_path.
+            When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag),
+            which ships it.
+          type: string
         default_task_image:
           title: Default Task Image
           description: Default container image for job task pods. Used when a job
@@ -24710,8 +24750,15 @@ components:
         launcher_tool_path:
           type: string
           title: Launcher Tool Path
-          description: Path to the jobs launcher tool
+          description: Path of the jobs-launcher binary in launcher_image. The Docker
+            backend first looks for it at this path on the platform's own filesystem.
           default: /tools/jobs-launcher
+        launcher_image:
+          title: Launcher Image
+          description: Container image that contains the jobs-launcher binary at launcher_tool_path.
+            When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag),
+            which ships it.
+          type: string
         default_task_image:
           title: Default Task Image
           description: Default container image for job task pods. Used when a job
@@ -26157,8 +26204,15 @@ components:
         launcher_tool_path:
           type: string
           title: Launcher Tool Path
-          description: Path to the jobs launcher tool
+          description: Path of the jobs-launcher binary in launcher_image. The Docker
+            backend first looks for it at this path on the platform's own filesystem.
           default: /tools/jobs-launcher
+        launcher_image:
+          title: Launcher Image
+          description: Container image that contains the jobs-launcher binary at launcher_tool_path.
+            When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag),
+            which ships it.
+          type: string
         default_task_image:
           title: Default Task Image
           description: Default container image for job task pods. Used when a job
@@ -26262,11 +26316,6 @@ components:
           title: Scheduler Name
           description: The scheduler name to use for the Volcano job.
           default: volcano
-        launcher_image:
-          type: string
-          title: Launcher Image
-          description: Container image that contains the jobs-launcher binary.
-          default: nvcr.io/nvidia/nemo-microservices/jobs-launcher:latest
         workload_identity:
           allOf:
           - $ref: '#/components/schemas/KubernetesWorkloadIdentityConfig'

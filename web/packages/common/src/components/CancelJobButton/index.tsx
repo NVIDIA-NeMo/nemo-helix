@@ -25,6 +25,9 @@ interface CancelJobButtonProps {
    *  jobs query keys, so a list backed by a different endpoint (e.g. the
    *  evaluator's) keeps showing the cancelled row as active without it. */
   onCancelled?: () => void;
+  /** Control the confirmation from outside, e.g. so the command palette can open it. */
+  confirmOpen?: boolean;
+  onConfirmOpenChange?: (open: boolean) => void;
 }
 
 export const CancelJobButton: FC<CancelJobButtonProps> = ({
@@ -33,8 +36,12 @@ export const CancelJobButton: FC<CancelJobButtonProps> = ({
   jobStatus,
   compact,
   onCancelled,
+  confirmOpen,
+  onConfirmOpenChange,
 }) => {
-  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isModalOpenState, setIsModalOpenState] = useState(false);
+  const isModalOpen = confirmOpen ?? isModalOpenState;
+  const setIsModalOpen = onConfirmOpenChange ?? setIsModalOpenState;
   const announceCancellation = useAnnounceCancellation();
   const queryClient = useQueryClient();
 

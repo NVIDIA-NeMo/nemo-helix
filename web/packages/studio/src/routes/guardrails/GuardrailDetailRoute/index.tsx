@@ -6,6 +6,7 @@
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { useGuardrailsGetGuardrailConfig } from '@nemo/sdk/generated/platform/guardrails';
 import { Flex, PageHeader, Stack, Tabs, Text } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { Loading } from '@studio/components/Layouts/Loading';
 import { SuspenseOutlet } from '@studio/components/Layouts/SuspenseOutlet';
 import { ROUTE_PARAMS, ROUTES } from '@studio/constants/routes';
@@ -22,13 +23,14 @@ import {
 } from '@studio/routes/utils';
 import { useRequiredPathParams } from '@studio/util/hooks/useRequiredPathParams';
 import type { FC } from 'react';
-import { Link, matchPath, useLocation } from 'react-router';
+import { Link, matchPath, useLocation, useNavigate } from 'react-router';
 
 export const GuardrailDetailRoute: FC = () => {
   const workspace = useWorkspaceFromPath();
   const { guardrailConfigName } = useRequiredPathParams([ROUTE_PARAMS.guardrailConfigName]);
 
   const location = useLocation();
+  const navigate = useNavigate();
   const match = matchPath(
     { path: `${ROUTES.workspace.guardrailDetail}/:selectedTab`, end: false },
     location.pathname
@@ -52,6 +54,35 @@ export const GuardrailDetailRoute: FC = () => {
   } = useGuardrailsGetGuardrailConfig(workspace, guardrailConfigName, {
     query: { enabled: queryEnabled },
   });
+
+  const tabs = [
+    {
+      value: 'config',
+      children: 'Configuration',
+      href: getGuardrailConfigRoute(workspace, guardrailConfigName),
+    },
+    {
+      value: 'checks',
+      children: 'Test and Validate',
+      href: getGuardrailChecksRoute(workspace, guardrailConfigName),
+    },
+    {
+      value: 'virtual-models',
+      children: 'Virtual Models',
+      href: getGuardrailVirtualModelsRoute(workspace, guardrailConfigName),
+    },
+  ];
+
+  // The tabs only render once the config has loaded.
+  usePageCommands(
+    tabs.map((tab) => ({
+      id: `tab.${tab.value}`,
+      title: `Go to ${tab.children} tab`,
+      keywords: [guardrailConfigName, 'tab'],
+      enabled: !!config && tab.value !== selectedTab,
+      perform: () => navigate(tab.href),
+    }))
+  );
 
   if (isPending) {
     return <Loading description="Loading guardrail config..." />;
@@ -90,23 +121,7 @@ export const GuardrailDetailRoute: FC = () => {
             // Tabs used purely for navigation (renderLink); override KUI's default overflow:hidden.
             className="overflow-visible"
             value={selectedTab}
-            items={[
-              {
-                value: 'config',
-                children: 'Configuration',
-                href: getGuardrailConfigRoute(workspace, guardrailConfigName),
-              },
-              {
-                value: 'checks',
-                children: 'Test and Validate',
-                href: getGuardrailChecksRoute(workspace, guardrailConfigName),
-              },
-              {
-                value: 'virtual-models',
-                children: 'Virtual Models',
-                href: getGuardrailVirtualModelsRoute(workspace, guardrailConfigName),
-              },
-            ]}
+            items={tabs}
             renderLink={(item) => <Link to={item.href!}>{item.children}</Link>}
           />
 

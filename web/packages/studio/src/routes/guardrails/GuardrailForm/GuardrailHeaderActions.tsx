@@ -3,6 +3,7 @@
 
 import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { Button, Flex } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import type { GuardrailFormValues } from '@studio/routes/guardrails/GuardrailForm/formModel';
 import { useGuardrailForm } from '@studio/routes/guardrails/GuardrailForm/useGuardrailForm';
 import type { FC } from 'react';
@@ -18,6 +19,24 @@ export const GuardrailHeaderActions: FC = () => {
     formState: { isDirty },
   } = useFormContext<GuardrailFormValues>();
   const { save, isSaving, resetToServer } = useGuardrailForm();
+
+  // Same gates as the buttons: only offered while there are unsaved edits.
+  usePageCommands([
+    {
+      id: 'guardrail.save',
+      title: 'Save guardrail',
+      keywords: ['apply', 'update'],
+      enabled: isDirty && !isSaving,
+      perform: () => save(),
+    },
+    {
+      id: 'guardrail.reset',
+      title: 'Reset guardrail changes',
+      keywords: ['discard', 'revert', 'undo'],
+      enabled: isDirty && !isSaving,
+      perform: resetToServer,
+    },
+  ]);
 
   return (
     <Flex

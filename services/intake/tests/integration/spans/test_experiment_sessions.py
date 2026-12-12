@@ -17,7 +17,7 @@ EXPERIMENTS = "/apis/intake/v2/workspaces/default/experiments"
 
 
 def _ensure_group(client: TestClient, name: str = "sessions-test-group") -> str:
-    """Create or fetch an ExperimentGroup; returns its id."""
+    """Create or fetch an Experiment; returns its id."""
     response = client.post(EXPERIMENTS, json={"name": name})
     if response.status_code == 409:
         response = client.get(f"{EXPERIMENTS}/{name}")

@@ -12,11 +12,12 @@ import pytest
 from nemo_helix_plugin.files.metadata import FilesetMetadata
 from nemo_helix_plugin.files.storage_config import HuggingfaceStorageConfig, LocalStorageConfig, NGCStorageConfig
 from nemo_helix_plugin.files.types import FilesetFileOutput, FilesetOutput, ListFilesetFilesResponse
+from nemo_helix_plugin.models.types import UpdateModelMetadataRequest
 from nhx.common.api.common import Page, PaginationData
 from nhx.common.api.filter import ComparisonOperation, FilterOperator, LogicalOperation
 from nhx.common.api.parsed_filter import ParsedFilter
 from nhx.common.entities import ALL_WORKSPACES
-from nhx.common.entities.client import EntityClient, EntityNotFoundError
+from nhx.common.entities.client import EntityClient, EntityConflictError, EntityNotFoundError
 from nhx.core.models.api.service.model_entity_service import (
     ModelEntityService,
     _model_to_model_entity,
@@ -565,6 +566,70 @@ async def test_update_model_entity_sets_metadata(model_entity_service, mock_enti
     assert sample_model.metadata == metadata
     assert result is not None
     assert result.metadata == metadata
+
+
+@pytest.mark.asyncio
+async def test_update_model_metadata_rejects_stale_database_version(
+    model_entity_service, mock_entity_client, sample_model
+) -> None:
+    mock_entity_client.get_by_id.return_value = sample_model
+    request = UpdateModelMetadataRequest(
+        metadata=ModelMetadata(display_name="Stale metadata"),
+        expected_db_version=sample_model.db_version + 1,
+    )
+
+    with pytest.raises(EntityConflictError, match="Model changed since it was read"):
+        await model_entity_service.update_model_metadata(sample_model.workspace, sample_model.id, request)
+
+    mock_entity_client.update.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_update_model_metadata_does_not_resolve_a_replacement_by_name(
+    model_entity_service, mock_entity_client, sample_model
+) -> None:
+    mock_entity_client.get.return_value = sample_model
+    mock_entity_client.get_by_id.side_effect = EntityNotFoundError("Original model was deleted")
+    request = UpdateModelMetadataRequest(
+        metadata=ModelMetadata(display_name="Stale metadata"),
+        expected_db_version=sample_model.db_version,
+    )
+
+    with pytest.raises(EntityNotFoundError):
+        await model_entity_service.update_model_metadata(sample_model.workspace, "deleted-model-id", request)
+
+    mock_entity_client.get_by_id.assert_awaited_once_with(Model, "deleted-model-id")
+    mock_entity_client.get.assert_not_awaited()
+    mock_entity_client.update.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_update_model_metadata_rejects_a_model_from_another_workspace(
+    model_entity_service, mock_entity_client, sample_model
+) -> None:
+    mock_entity_client.get_by_id.return_value = sample_model
+    request = UpdateModelMetadataRequest(metadata=ModelMetadata(), expected_db_version=sample_model.db_version)
+
+    with pytest.raises(EntityNotFoundError):
+        await model_entity_service.update_model_metadata("another-workspace", sample_model.id, request)
+
+    mock_entity_client.update.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_update_model_metadata_uses_the_current_model_id_and_version(
+    model_entity_service, mock_entity_client, sample_model
+) -> None:
+    mock_entity_client.get_by_id.return_value = sample_model
+    metadata = ModelMetadata(display_name="Current metadata")
+    request = UpdateModelMetadataRequest(metadata=metadata, expected_db_version=sample_model.db_version)
+
+    await model_entity_service.update_model_metadata(sample_model.workspace, sample_model.id, request)
+
+    mock_entity_client.get_by_id.assert_awaited_once_with(Model, sample_model.id)
+    mock_entity_client.update.assert_awaited_once_with(sample_model)
+    assert sample_model.metadata == metadata
+    assert sample_model.db_version == request.expected_db_version
 
 
 @pytest.mark.asyncio

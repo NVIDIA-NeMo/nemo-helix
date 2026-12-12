@@ -2626,6 +2626,12 @@ def test_schedule_with_storage_integration(kubernetes_job, cpu_execution_provide
     assert "mkdir -p" in " ".join(fix_permissions_container.command or [])
     assert "chmod -R 777" in " ".join(fix_permissions_container.command or [])
 
+    # No launcher_image is configured, so the launcher comes from the platform API image, as the chart sets it.
+    from nemo_helix_plugin.jobs.image import get_qualified_image
+
+    launcher_injector = next(c for c in init_containers if c.name == "launcher-injector")
+    assert launcher_injector.image == get_qualified_image("nhx-api")
+
     # Check the job container has a termination message policy set
     assert main_container.termination_message_policy == "FallbackToLogsOnError"
 

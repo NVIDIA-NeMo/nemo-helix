@@ -4,8 +4,11 @@
 import asyncio
 import logging
 import threading
+from datetime import datetime
 
 import httpx
+from nemo_helix_plugin.client.client import AsyncNemoClient
+from nemo_helix_plugin.client.types import PreparedRequest
 from nhx.common.client_factory import get_async_nemo_client
 from nhx.common.config import get_platform_config
 from nhx.common.controller import (
@@ -16,14 +19,41 @@ from nhx.common.controller import (
     TimedLoopWaiter,
     TrackLastExecutionTime,
 )
+from nhx.common.controller.registry import MODEL_METADATA_CONTROLLER_NAME
 from nhx.common.service.api.health import wait_for_service_ready
+from nhx.core.models.config import MetadataControllerConfig
 from nhx.core.models.config import config as models_config
-from nhx.core.models.metadata.controller import ModelMetadataController, build_http_client, load_plugin_sources
+from nhx.core.models.metadata.controller import (
+    LookupResult,
+    MetadataLookupModel,
+    MetadataLookupResponse,
+    ModelMetadataController,
+    build_http_client,
+)
 
 logger = logging.getLogger(__name__)
 
-CONTROLLER_NAME = "model-metadata"
 _REQUIRED_SERVICES = ("models", "inference-gateway")
+
+
+class _RemoteMetadataController(ModelMetadataController):
+    def __init__(self, config: MetadataControllerConfig, client: AsyncNemoClient, http: httpx.AsyncClient) -> None:
+        super().__init__(config, client, http, plugin_sources=[])
+        self._client = client
+
+    async def look_up(self, model: MetadataLookupModel, refreshed_at: datetime) -> LookupResult:
+        response = await self._client.send(
+            PreparedRequest(
+                path_template="/apis/models/v2/workspaces/{workspace}/models/{model_id}/metadata/lookup",
+                path_params={"workspace": model.workspace, "model_id": model.id},
+                method="POST",
+                content=None,
+                content_type=None,
+                response_type=MetadataLookupResponse,
+            )
+        )
+        result = response.data()
+        return LookupResult(result.metadata, "Provider metadata lookup failed" if result.provider_failed else None)
 
 
 class _MetadataLoopStep(HeartbeatMixin, Controller):
@@ -53,13 +83,12 @@ def run(parent_stop_signal: threading.Event | None = None) -> None:
             return
 
     http = build_http_client(config)
-    controller = ModelMetadataController(
+    controller = _RemoteMetadataController(
         config=config,
-        client=get_async_nemo_client(as_service=CONTROLLER_NAME, internal=True),
+        client=get_async_nemo_client(as_service=MODEL_METADATA_CONTROLLER_NAME, internal=True),
         http=http,
-        plugin_sources=load_plugin_sources(),
     )
-    logger.info("Model metadata controller started with sources: %s", controller.source_names)
+    logger.info("Model metadata controller started")
     step = _MetadataLoopStep(controller, http)
     loop = Loop(
         TimedLoopWaiter(config.interval_seconds, stop_signal=stop_signal),
@@ -67,7 +96,7 @@ def run(parent_stop_signal: threading.Event | None = None) -> None:
         shutdown_func=step.shutdown,
         stop_signal=stop_signal,
     )
-    ControllerManager.get_instance().register(CONTROLLER_NAME, loop)
+    ControllerManager.get_instance().register(MODEL_METADATA_CONTROLLER_NAME, loop)
     loop.start()
     try:
         while not stop_signal.is_set():

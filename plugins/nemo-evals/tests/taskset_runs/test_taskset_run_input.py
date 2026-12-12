@@ -512,7 +512,7 @@ def test_status_rejects_unmapped_future_domain_fields():
 @pytest.mark.parametrize("phase", list(MemberPhase))
 @pytest.mark.parametrize("with_details", [False, True])
 def test_to_task_preserves_stored_fields_without_internal_metadata(phase, with_details):
-    """Task DTOs rename task_job and expose only the seven stored public fields."""
+    """Task DTOs rename task_job and expose only the stored public fields."""
     from nemo_evals.api.taskset_run_schemas import to_task
 
     member = TasksetRunMemberEntity(
@@ -571,6 +571,7 @@ def test_to_task_preserves_stored_fields_without_internal_metadata(phase, with_d
         }
         if with_details
         else None,
+        "bundle_ref": "default/run-selected-task-10#results" if with_details else None,
     }
 
 

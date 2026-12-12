@@ -3,6 +3,7 @@
 
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { PageHeader, Stack, Tabs } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { SuspenseOutlet } from '@studio/components/Layouts/SuspenseOutlet';
 import { ROUTE_PARAMS, ROUTES } from '@studio/constants/routes';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
@@ -14,7 +15,7 @@ import {
 } from '@studio/routes/utils';
 import { useRequiredPathParams } from '@studio/util/hooks/useRequiredPathParams';
 import type { FC } from 'react';
-import { Link, matchPath, useLocation } from 'react-router';
+import { Link, matchPath, useLocation, useNavigate } from 'react-router';
 
 /**
  * Detail page for a single virtual model. Replaces the former details side panel: the name lives
@@ -26,6 +27,7 @@ export const VirtualModelDetailRoute: FC = () => {
   const { virtualModelName } = useRequiredPathParams([ROUTE_PARAMS.virtualModelName]);
 
   const location = useLocation();
+  const navigate = useNavigate();
   const match = matchPath(
     { path: `${ROUTES.workspace.virtualModelDetail}/:selectedTab`, end: false },
     location.pathname
@@ -40,6 +42,29 @@ export const VirtualModelDetailRoute: FC = () => {
       { slotLabel: virtualModelName },
     ],
   });
+
+  const tabs = [
+    {
+      value: 'details',
+      children: 'Details',
+      href: getVirtualModelDetailsRoute(workspace, virtualModelName),
+    },
+    {
+      value: 'chat',
+      children: 'Chat',
+      href: getVirtualModelChatRoute(workspace, virtualModelName),
+    },
+  ];
+
+  usePageCommands(
+    tabs.map((tab) => ({
+      id: `tab.${tab.value}`,
+      title: `Go to ${tab.children} tab`,
+      keywords: [virtualModelName, 'tab'],
+      enabled: tab.value !== selectedTab,
+      perform: () => navigate(tab.href),
+    }))
+  );
 
   return (
     <AccessibleTitle title={`Virtual model ${virtualModelName}`}>
@@ -56,18 +81,7 @@ export const VirtualModelDetailRoute: FC = () => {
           // Tabs used purely for navigation (renderLink); override KUI's default overflow:hidden.
           className="overflow-visible"
           value={selectedTab}
-          items={[
-            {
-              value: 'details',
-              children: 'Details',
-              href: getVirtualModelDetailsRoute(workspace, virtualModelName),
-            },
-            {
-              value: 'chat',
-              children: 'Chat',
-              href: getVirtualModelChatRoute(workspace, virtualModelName),
-            },
-          ]}
+          items={tabs}
           renderLink={(item) => <Link to={item.href!}>{item.children}</Link>}
         />
 

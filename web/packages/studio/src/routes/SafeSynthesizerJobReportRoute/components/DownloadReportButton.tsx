@@ -5,6 +5,7 @@ import { triggerDownload } from '@nemo/common/src/utils/file';
 import { Download } from '@nemo/icons/icons';
 import { useSafeSynthesizerDownloadJobResultEvaluationReport } from '@nemo/sdk/generated/safe-synthesizer/safe-synthesizer';
 import { Button } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import type { FC } from 'react';
 
 interface DownloadReportButtonProps {
@@ -23,6 +24,22 @@ export const DownloadReportButton: FC<DownloadReportButtonProps> = ({
     jobName,
     { query: { enabled } }
   );
+  const download = () => {
+    if (report) {
+      triggerDownload(report, `${jobName}-report.html`);
+    }
+  };
+
+  usePageCommands([
+    {
+      id: 'report.download',
+      title: 'Download report',
+      keywords: ['export', 'html', 'save'],
+      enabled: !!report,
+      perform: download,
+    },
+  ]);
+
   if (isLoading) {
     return (
       <Button color="brand" disabled loading>
@@ -35,7 +52,7 @@ export const DownloadReportButton: FC<DownloadReportButtonProps> = ({
     return null;
   }
   return (
-    <Button color="brand" onClick={() => triggerDownload(report, `${jobName}-report.html`)}>
+    <Button color="brand" onClick={download}>
       <Download />
       Download Report
     </Button>

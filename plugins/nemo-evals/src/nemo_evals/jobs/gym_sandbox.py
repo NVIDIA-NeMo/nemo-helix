@@ -118,13 +118,20 @@ def gym_global_config(target: GymRunnerTarget) -> dict[str, Any]:
     fewer conversions, and no quoting grammar to get wrong.
     """
     model_config = _asset_config_path("responses_api_models", target.model_type)
-    resources_server_config = _asset_config_path("resources_servers", target.resources_server)
-    config_paths = [model_config, resources_server_config]
+    config_paths = [model_config]
+    resource_selection = {}
+    if target.resources_server is not None:
+        resources_server_config = _asset_config_path("resources_servers", target.resources_server)
+        config_paths.append(resources_server_config)
+        resource_selection = {
+            "resources_server_instance": target.resources_server,
+            "resources_server_config": resources_server_config,
+        }
     if target.agent_config is not None:
         config_paths.insert(0, target.agent_config)
     config: dict[str, Any] = {"config_paths": config_paths}
 
-    if target.bind_resources_server:
+    if target.resources_server is not None and target.bind_resources_server:
         # The CLI's `+{agent}.responses_api_agents.{agent}.resources_server.name={server}`, as data.
         # Keyed on the *instance*, with or without an environment FileSet: `SessionBackedGymRunner`
         # stamps rows with `agent_ref_name or agent` either way, so keying this on `agent` instead
@@ -148,8 +155,7 @@ def gym_global_config(target: GymRunnerTarget) -> dict[str, Any]:
         config[ENVIRONMENT_COMPONENT_SELECTION_CONFIG_KEY] = {
             "agent_instance": target.agent_ref_name or target.agent,
             "agent_config": target.agent_config,
-            "resources_server_instance": target.resources_server,
-            "resources_server_config": resources_server_config,
+            **resource_selection,
             "model_config": model_config,
         }
     return config

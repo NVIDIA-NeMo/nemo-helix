@@ -147,6 +147,9 @@ class SubprocessProcessMetadata:
     task_auth_token_file: Path | None = None
     # The step's grant at start; every refresh signs this snapshot, never a later auth context.
     task_auth_service_attributes: ServiceAttributes = field(default_factory=dict)
+    # The step's Job and attempt at start; every refresh signs these, never values from the env.
+    task_auth_job_id: str | None = None
+    task_auth_attempt_id: str | None = None
     task_auth_refreshed_at: float = field(default_factory=time.monotonic)
 
 
@@ -293,6 +296,8 @@ class SubprocessJobBackend(JobBackend[SubprocessExecutionProvider, SubprocessJob
             task_auth_env={name: value for name, value in env.items() if name == NHX_PRINCIPAL_ENVVAR},
             task_auth_token_file=Path(env[ACCESS_TOKEN_FILE_ENVVAR]) if ACCESS_TOKEN_FILE_ENVVAR in env else None,
             task_auth_service_attributes=service_attributes,
+            task_auth_job_id=step.job_id,
+            task_auth_attempt_id=str(step.attempt_id),
         )
         self._process_registry.set(key, metadata)
 
@@ -441,6 +446,8 @@ class SubprocessJobBackend(JobBackend[SubprocessExecutionProvider, SubprocessJob
                 metadata.task_auth_token_file,
                 metadata.task_auth_service_attributes,
                 task_id=metadata.task_id,
+                job_id=metadata.task_auth_job_id,
+                attempt_id=metadata.task_auth_attempt_id,
             )
         except Exception:
             # Keep the stale token: the old one stays valid until it expires and the next tick retries.
@@ -651,7 +658,15 @@ class SubprocessJobBackend(JobBackend[SubprocessExecutionProvider, SubprocessJob
 
         # The token file goes last: nothing after it can fail and leave it behind on a step that never registers.
         inject_secret_env_vars(env)
-        inject_subprocess_task_auth(env, config_dir / _TASK_ACCESS_TOKEN_FILE_NAME, service_attributes, task_id=task_id)
+        # The Job and attempt come from the step: its environment, applied above, can set NEMO_JOB_UID.
+        inject_subprocess_task_auth(
+            env,
+            config_dir / _TASK_ACCESS_TOKEN_FILE_NAME,
+            service_attributes,
+            task_id=task_id,
+            job_id=step.job_id,
+            attempt_id=str(step.attempt_id),
+        )
         return env, task_id, work_dir, log_path, persistent_dir
 
     @staticmethod

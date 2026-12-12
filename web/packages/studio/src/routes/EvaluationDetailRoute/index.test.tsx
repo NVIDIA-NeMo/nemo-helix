@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { downloadPayload } from '@nemo/common/src/utils/download';
 import { getCompassGetInsightQueryKey } from '@nemo/sdk/generated/compass/compass-insights';
 import { getGetEvaluationQueryKey } from '@nemo/sdk/generated/platform/evaluations';
 import {
@@ -8,17 +9,31 @@ import {
   getListEvaluationSessionsQueryKey,
 } from '@nemo/sdk/generated/platform/experiments';
 import type { EvaluationResponse, ExperimentResponse } from '@nemo/sdk/generated/platform/schema';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { ROUTES } from '@studio/constants/routes';
 import { mockApiUrl } from '@studio/mocks/mockApiUrl';
 import { server } from '@studio/mocks/node';
 import { EvaluationDetailRoute } from '@studio/routes/EvaluationDetailRoute';
 import { getEvaluationDetailRoute } from '@studio/routes/utils';
 import { renderRoute, screen } from '@studio/tests/util/render';
+import { act, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 
 vi.hoisted(() => {
   vi.stubEnv('VITE_FF_OPTIMIZER_ENABLED', 'true');
 });
+
+vi.mock('@studio/components/CommandPalette/pageCommands', () => ({ usePageCommands: vi.fn() }));
+vi.mock('@nemo/common/src/utils/download', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@nemo/common/src/utils/download')>()),
+  downloadPayload: vi.fn(() => true),
+}));
+
+const pageActions = () => vi.mocked(usePageCommands).mock.lastCall?.[0] ?? [];
+const enabledCommandIds = () =>
+  pageActions()
+    .filter((action) => action.enabled !== false)
+    .map((action) => action.id);
 
 const WORKSPACE = 'test-workspace';
 const GROUP_NAME = 'test-group';
@@ -222,5 +237,36 @@ describe('EvaluationDetailRoute experiments', () => {
     expect(await screen.findByText('Evaluation description')).toBeInTheDocument();
     expect(screen.queryByText('Experiment')).not.toBeInTheDocument();
     expect(screen.queryByText('Experiments')).not.toBeInTheDocument();
+  });
+
+  it('offers the header downloads in the command palette once there are test cases', async () => {
+    await renderWith({ experiment_ids: ['group-id'], run_count: 2 });
+
+    await waitFor(() =>
+      expect(enabledCommandIds()).toEqual([
+        'evaluation.download-json',
+        'evaluation.download-jsonl',
+        'evaluation.download-csv',
+      ])
+    );
+    act(() =>
+      pageActions()
+        .find((action) => action.id === 'evaluation.download-csv')!
+        .perform()
+    );
+    await waitFor(() =>
+      expect(downloadPayload).toHaveBeenCalledWith(
+        expect.objectContaining({ csv: expect.any(Array) }),
+        `${EVALUATION_NAME}-results`,
+        'csv'
+      )
+    );
+  });
+
+  it('offers no downloads while the evaluation has no test cases', async () => {
+    await renderWith({ experiment_ids: ['group-id'] });
+
+    expect(await screen.findByText('Evaluation description')).toBeInTheDocument();
+    expect(enabledCommandIds()).toEqual([]);
   });
 });

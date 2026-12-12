@@ -15,6 +15,7 @@ import data.common.get_route_principals
 import data.common.ordinary_permissions_satisfied
 import data.common.req_callers
 import data.common.req_deny
+import data.common.req_method_lower
 import data.common.req_permissions
 import data.common.request_caller_kind
 import data.common.route_permissions_satisfied
@@ -43,6 +44,27 @@ allow := result if {
 	result := {"allowed": true, "headers": {"X-NHX-Authorized": "true"}}
 } else := result if {
 	result := {"allowed": false, "headers": {"X-NHX-Authorized": "false"}}
+}
+
+# A restricted service needs an explicit grant on the matched method.
+# An unmatched route or method cannot fall through to another allow rule.
+deny_request if {
+	principal := extract_principal_id
+	data.authz.restricted_service_roles[principal]
+	not restricted_service_route_allowed(principal)
+}
+
+# Some internal methods admit only the named restricted services, even for callers with wildcard roles.
+deny_request if {
+	data.authz.endpoints[endpoint_scan][req_method_lower].restricted_services_only == true
+	not restricted_service_route_allowed(extract_principal_id)
+}
+
+restricted_service_route_allowed(principal) if {
+	request_caller_kind == "service_principal"
+	allowed := data.authz.endpoints[endpoint_scan][req_method_lower].allowed_restricted_services
+	is_array(allowed)
+	principal in allowed
 }
 
 # ALLOW REQUEST RULES

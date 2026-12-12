@@ -275,6 +275,8 @@ class JobExecutionProfileConfig(_execution_profiles.JobExecutionProfileConfig):
 
 
 _DEFAULT_TASK_IMAGE_NAME = "nhx-tasks"
+# The platform API image ships the jobs-launcher at the default launcher_tool_path.
+_DEFAULT_LAUNCHER_IMAGE_NAME = "nhx-api"
 JOB_RUNTIME_SERVICE_NAMES = ("auth", "jobs", "files", "models", "secrets")
 
 
@@ -289,6 +291,14 @@ def resolve_task_image(container_image: str | None, default_task_image: str | No
     from nemo_helix_plugin.jobs.image import get_qualified_image
 
     return container_image or default_task_image or get_qualified_image(_DEFAULT_TASK_IMAGE_NAME)
+
+
+def resolve_launcher_image(launcher_image: str | None) -> str:
+    """The image to take the jobs-launcher from: the execution profile's ``launcher_image``, else the platform API
+    image derived from platform.image_registry / image_tag."""
+    from nemo_helix_plugin.jobs.image import get_qualified_image
+
+    return launcher_image or get_qualified_image(_DEFAULT_LAUNCHER_IMAGE_NAME)
 
 
 def resolve_gpu_job_shm_size(

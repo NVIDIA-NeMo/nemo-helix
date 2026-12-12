@@ -293,9 +293,69 @@ describe('buildAnonymizerJobRequest', () => {
       top_p: 0.95,
     });
   });
+
+  it('sends a role reasoning setting in extra_body, the only place Data Designer forwards it', () => {
+    const models = roleModels('nvidia/nemotron-3-nano-30b-a3b', 'default/nvidia');
+    models[REPLACE_ROLE] = { ...models[REPLACE_ROLE], reasoning: { effort: 'low' } };
+    const req = buildAnonymizerJobRequest(form({ strategy: 'substitute', roleModels: models }));
+    const replaceAlias = req.spec.selected_models?.replace?.[REPLACE_ROLE];
+    const validatorAlias = req.spec.selected_models?.detection?.['entity_validator'];
+    const configFor = (alias: unknown) =>
+      req.spec.model_configs?.find((config) => config.alias === alias);
+
+    expect(configFor(replaceAlias)?.inference_parameters?.extra_body).toEqual({
+      reasoning: { effort: 'low' },
+    });
+    expect(configFor(validatorAlias)?.inference_parameters).not.toHaveProperty('extra_body');
+  });
+
+  it('lowers the default max tokens to the model output limit', () => {
+    const models = roleModels('nvidia/nemotron-3-nano-30b-a3b', 'default/nvidia');
+    models[REPLACE_ROLE] = { ...models[REPLACE_ROLE], maxOutputTokens: 4096 };
+    const req = buildAnonymizerJobRequest(form({ strategy: 'substitute', roleModels: models }));
+    const replaceAlias = req.spec.selected_models?.replace?.[REPLACE_ROLE];
+    const replace = req.spec.model_configs?.find((config) => config.alias === replaceAlias);
+    expect(replace?.inference_parameters).toMatchObject({ max_tokens: 4096 });
+  });
+
+  it('caps a chosen max tokens at the model output limit', () => {
+    const models = roleModels('nvidia/nemotron-3-nano-30b-a3b', 'default/nvidia');
+    models[REPLACE_ROLE] = {
+      ...models[REPLACE_ROLE],
+      params: { max_tokens: 60000 },
+      maxOutputTokens: 32000,
+    };
+    const req = buildAnonymizerJobRequest(form({ strategy: 'substitute', roleModels: models }));
+    const replaceAlias = req.spec.selected_models?.replace?.[REPLACE_ROLE];
+    const replace = req.spec.model_configs?.find((config) => config.alias === replaceAlias);
+    expect(replace?.inference_parameters).toMatchObject({ max_tokens: 32000 });
+  });
+
+  it('drops a reasoning setting from the GLiNER detector', () => {
+    const models = roleModels('nvidia/nemotron-3-nano-30b-a3b', 'default/nvidia');
+    models[DETECTOR_ROLE] = {
+      modelId: 'gliner',
+      model: 'nvidia/gliner-pii',
+      provider: 'default/nvidia',
+      reasoning: { enabled: false },
+    };
+    const req = buildAnonymizerJobRequest(form({ strategy: 'substitute', roleModels: models }));
+    const detectorAlias = req.spec.selected_models?.detection?.[DETECTOR_ROLE];
+    const detector = req.spec.model_configs?.find((config) => config.alias === detectorAlias);
+    expect(detector?.inference_parameters).toEqual({ timeout: 500 });
+  });
 });
 
 describe('buildAnonymizerPreviewRequest', () => {
+  it('sends a role reasoning setting in the preview request too', () => {
+    const models = roleModels('nvidia/nemotron-3-nano-30b-a3b', 'default/nvidia');
+    models[REPLACE_ROLE] = { ...models[REPLACE_ROLE], reasoning: { enabled: false } };
+    const req = buildAnonymizerPreviewRequest(form({ strategy: 'substitute', roleModels: models }));
+    const replaceAlias = req.selected_models?.replace?.[REPLACE_ROLE];
+    const replace = req.model_configs?.find((config) => config.alias === replaceAlias);
+    expect(replace?.inference_parameters?.extra_body).toEqual({ reasoning: { enabled: false } });
+  });
+
   it('leaves the default model timeout to the preview service', () => {
     const req = buildAnonymizerPreviewRequest(form({ strategy: 'rewrite' }));
     const timeouts = req.model_configs?.map((config) => config.inference_parameters?.timeout);
@@ -369,5 +429,17 @@ describe('anonymizerFormSchema', () => {
     expect(
       result.error?.issues.some((i) => i.path.join('.') === `roleModels.${DETECTOR_ROLE}.modelId`)
     ).toBe(true);
+  });
+
+  it('flags only the model picker for a role that has settings but no model', () => {
+    const models = roleModels('nvidia/nemotron-3-nano-30b-a3b', 'default/nvidia');
+    models[REPLACE_ROLE] = {
+      maxOutputTokens: undefined,
+    } as AnonymizerFormData['roleModels'][string];
+    const result = parse({ roleModels: models });
+    expect(result.success).toBe(false);
+    expect(result.error?.issues.map((i) => i.path.join('.'))).toEqual([
+      `roleModels.${REPLACE_ROLE}.modelId`,
+    ]);
   });
 });

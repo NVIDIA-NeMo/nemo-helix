@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { FilesetPurpose, type FilesetOutput } from '@nemo/sdk/generated/platform/schema';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { ROUTE_PARAMS } from '@studio/constants/routes';
 import { workspace1 } from '@studio/mocks/entity-store/projects';
@@ -10,12 +11,13 @@ import { DatasetListRoute } from '@studio/routes/DatasetListRoute';
 import { LG_SELECTOR_TIMEOUT } from '@studio/tests/util/constants';
 import { mockUseNavigate, mockUseParams } from '@studio/tests/util/mockUseParams';
 import { TestProviders } from '@studio/tests/util/TestProviders';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
 
 vi.mock('@studio/providers/auth/useAuthProfile', () => ({ useAuthProfile: () => undefined }));
+vi.mock('@studio/components/CommandPalette/pageCommands', () => ({ usePageCommands: vi.fn() }));
 
 const dataset: FilesetOutput = {
   id: 'qa-data-id',
@@ -94,5 +96,24 @@ describe('DatasetListRoute', () => {
       await screen.findByText('qa-data', undefined, { timeout: LG_SELECTOR_TIMEOUT })
     );
     expect(navigate).toHaveBeenCalledWith(`/workspaces/${workspace1.workspace}/datasets/qa-data`);
+  });
+
+  it('offers Create dataset in the palette, opening the same panel as the button', async () => {
+    render(
+      <TestProviders>
+        <MemoryRouter>
+          <DatasetListRoute />
+        </MemoryRouter>
+      </TestProviders>
+    );
+    await screen.findByText('qa-data', undefined, { timeout: LG_SELECTOR_TIMEOUT });
+
+    const actions = vi.mocked(usePageCommands).mock.lastCall?.[0] ?? [];
+    expect(actions.filter((a) => a.enabled !== false).map((a) => a.id)).toEqual(['create']);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    act(() => actions.find((a) => a.id === 'create')!.perform());
+
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
   });
 });

@@ -3,18 +3,23 @@
 
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
+import { getURNFromNamedEntityRef } from '@nemo/common/src/namedEntity';
 import { formatFinetuningType } from '@nemo/common/src/utils/formatters';
 import { toInferenceModelName } from '@nemo/common/src/utils/models';
 import { getJobRefetchInterval } from '@nemo/common/src/utils/query';
 import { Badge, Stack, TabsContent } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { CustomizationOverview } from '@studio/components/CustomizationOverview';
 import { DeploymentStatusBadge } from '@studio/components/dataViews/CustomModelsDataView/DeploymentStatusBadge';
 import { EvaluationResultsDataView } from '@studio/components/dataViews/EvaluationResultsDataView';
 import { DetailPageLayout, type DetailPageTab } from '@studio/components/Layouts/DetailPageLayout';
 import { Loading } from '@studio/components/Layouts/Loading';
 import { DEFAULT_NAMESPACE } from '@studio/constants/constants';
+import { CUSTOMIZER_ENABLED } from '@studio/constants/environment';
 import { ROUTE_PARAMS } from '@studio/constants/routes';
+import { LIVE_STATUSES } from '@studio/hooks/useBaseModelDeploymentReadiness';
 import { useCustomizationJob } from '@studio/hooks/useCustomizationJob';
+import { canFineTuneModel } from '@studio/hooks/useModelCustomizationEligibility';
 import { useModelLineage } from '@studio/hooks/useModelLineage';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
@@ -29,8 +34,12 @@ import { useModelTabRoute } from '@studio/routes/ModelDetailRoute/useModelTabRou
 import {
   getCustomizationJobListRoute,
   getEvaluationNewRoute,
+  getFilesetRoute,
   getModelDetailRoute,
+  getNewCustomizationFormRoute,
   getWorkspaceBaseModelsRoute,
+  getWorkspaceCustomizationJobDetailsRoute,
+  getWorkspaceNewDeploymentRoute,
 } from '@studio/routes/utils';
 import { useRequiredPathParams } from '@studio/util/hooks/useRequiredPathParams';
 import type { FC } from 'react';
@@ -95,6 +104,85 @@ export const ModelDetailRoute: FC<ModelDetailRouteProps> = ({ parent = 'fine-tun
   const runEvaluationRoute = getEvaluationNewRoute(workspace, {
     model: adapterName ? `${workspace}/${modelName}::${adapterName}` : `${workspace}/${modelName}`,
   });
+
+  // The header shows these one tab at a time; from the palette they work from any tab.
+  const loadedModel =
+    lineage.isLoading || lineage.isError || lineage.isAdapterMissing ? undefined : model;
+  const { baseDeployment } = lineage;
+  const canDeploy =
+    baseDeployment.kind === 'not-deployed' ||
+    (baseDeployment.kind === 'not-serving' &&
+      !(baseDeployment.deployment.status && LIVE_STATUSES.has(baseDeployment.deployment.status)));
+  usePageCommands([
+    {
+      id: 'model.deploy',
+      title:
+        baseDeployment.kind === 'not-serving'
+          ? 'Redeploy model'
+          : adapterName
+            ? 'Deploy base model'
+            : 'Deploy model',
+      keywords: ['deployment', 'serve', 'nim'],
+      enabled: !!loadedModel && canDeploy,
+      perform: () => {
+        if (loadedModel) {
+          navigate(
+            getWorkspaceNewDeploymentRoute(loadedModel.workspace, {
+              model: `${loadedModel.workspace}/${loadedModel.name}`,
+            })
+          );
+        }
+      },
+    },
+    {
+      id: 'model.customize',
+      title: 'Customize model',
+      keywords: ['fine-tune', 'train', 'customization'],
+      enabled:
+        !!loadedModel &&
+        parent === 'catalog' &&
+        CUSTOMIZER_ENABLED &&
+        canFineTuneModel(loadedModel),
+      perform: () => {
+        if (loadedModel) {
+          navigate(
+            getNewCustomizationFormRoute(workspace, {
+              model: getURNFromNamedEntityRef(loadedModel),
+            })
+          );
+        }
+      },
+    },
+    {
+      id: 'model.run-evaluation',
+      title: 'Run evaluation',
+      keywords: ['evaluate', 'eval', 'benchmark'],
+      enabled: !!loadedModel,
+      perform: () => navigate(runEvaluationRoute),
+    },
+    {
+      id: 'model.open-fileset',
+      title: 'Open fileset',
+      keywords: ['files', 'weights'],
+      enabled: !!loadedModel && !!fileset,
+      perform: () => {
+        if (fileset) {
+          navigate(getFilesetRoute(fileset.workspace, `${fileset.workspace}/${fileset.name}`));
+        }
+      },
+    },
+    {
+      id: 'model.open-job',
+      title: 'Open job',
+      keywords: ['training', 'customization', 'fine-tuning'],
+      enabled: !!loadedModel && !!job.jobName,
+      perform: () => {
+        if (job.jobName) {
+          navigate(getWorkspaceCustomizationJobDetailsRoute(job.workspace, job.jobName));
+        }
+      },
+    },
+  ]);
 
   if (lineage.isLoading) {
     return <Loading description="Loading model..." />;

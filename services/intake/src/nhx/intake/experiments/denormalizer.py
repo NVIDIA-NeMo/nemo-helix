@@ -24,7 +24,7 @@ import logging
 
 from nhx.common.entities.client import EntityClient, EntityConflictError, EntityNotFoundError
 from nhx.intake.background_worker import BackgroundWorker
-from nhx.intake.entities.experiments import Experiment
+from nhx.intake.entities.experiments import Evaluation
 from nhx.intake.repository.evaluation_rollup import EvaluationRollup, EvaluationRollupRepository
 
 logger = logging.getLogger(__name__)
@@ -112,10 +112,10 @@ class EvaluationDenormalizer(BackgroundWorker):
 
     async def _refresh_workspace(self, workspace: str, evaluation_names: list[str]) -> None:
         # Each rollup is bounded by its entity's created_at, so a missing entity must not trigger one.
-        live_evaluations: list[Experiment] = []
+        live_evaluations: list[Evaluation] = []
         for evaluation_name in evaluation_names:
             try:
-                evaluation = await self._entity_client.get(Experiment, name=evaluation_name, workspace=workspace)
+                evaluation = await self._entity_client.get(Evaluation, name=evaluation_name, workspace=workspace)
             except EntityNotFoundError:
                 continue
             if evaluation.is_deleted:
@@ -134,13 +134,13 @@ class EvaluationDenormalizer(BackgroundWorker):
                 continue
             await self._write_names(evaluation, rollup)
 
-    async def _write_names(self, evaluation: Experiment, rollup: EvaluationRollup) -> None:
+    async def _write_names(self, evaluation: Evaluation, rollup: EvaluationRollup) -> None:
         # Unchanged facets skip the write, so re-ingest bursts don't churn the entity store.
         if _facets_match(evaluation, rollup):
             return
         # update() matches by name and db_version, which a recreated namesake shares; re-read and check the id.
         try:
-            current = await self._entity_client.get(Experiment, name=evaluation.name, workspace=evaluation.workspace)
+            current = await self._entity_client.get(Evaluation, name=evaluation.name, workspace=evaluation.workspace)
         except EntityNotFoundError:
             return
         if current.id != evaluation.id:
@@ -159,7 +159,7 @@ class EvaluationDenormalizer(BackgroundWorker):
             self.mark_dirty(workspace=current.workspace, evaluation_name=current.name)
 
 
-def _facets_match(evaluation: Experiment, rollup: EvaluationRollup) -> bool:
+def _facets_match(evaluation: Evaluation, rollup: EvaluationRollup) -> bool:
     return (
         evaluation.agent_names == rollup.agent_names
         and evaluation.agent_versions == rollup.agent_versions

@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+format: wheels-v1
+metadata:
+  name: e2e-self-scoring
+config_paths:
+  - responses_api_agents/self_scoring/configs/self_scoring.yaml
