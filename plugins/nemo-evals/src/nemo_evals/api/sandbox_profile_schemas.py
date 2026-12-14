@@ -33,9 +33,10 @@ class HarborSandboxProfile(BaseModel):
     )
     can_use: bool = Field(
         description=(
-            "Whether the caller may submit a run with this profile in this workspace, as submit decides it: "
+            "Whether the caller passes this profile's access check in this workspace, the check submit runs: "
             "always true for a profile that isn't restricted, and for a restricted one true only when the caller "
-            "holds the permission. With authentication off no restricted profile can be used."
+            "holds the permission. It answers for the profile only: submitting a run also needs the permission "
+            "to create taskset runs. With authentication off no restricted profile can be used."
         )
     )
     egress_allow: list[str] = Field(

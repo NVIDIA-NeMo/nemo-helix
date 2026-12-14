@@ -9,7 +9,7 @@ commands with `uv run`.
 - A CLI context for the deployment; `WS` names a workspace the user can write to.
 - The deployment has OpenSandbox and Builder enabled (`sandboxClusterCapable`, `builder.enabled`). If submit
   says Kubernetes runs aren't configured, stop and tell the user to ask their cluster admin.
-- Sandbox profile: omit `--sandbox-profile` for the deployment's default. `nemo evals runs sandbox-profiles list`
+- Sandbox profile: omit `--sandbox-profile` for the deployment's default. `nemo evals runs sandbox-profiles list --workspace "$WS"`
   shows each profile's name, configured network rules and resource ceilings, GPUs included (MAX GPUS `0`
   refuses GPU tasks); a task's own network policy can
   narrow those rules further. NETWORK is the rule for `public` tasks only: `no-network` and `allowlist`

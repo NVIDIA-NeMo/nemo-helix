@@ -70,7 +70,7 @@ With platform auth on, a model-calling agent also needs [Scoped Access Keys](/do
   harbor-web         no       open                    strict        nemo-helix-api.nemo-helix.svc.cluster.local, *.wikipedia.org   -         -           131072 MB    0
   ```
 
-  - **ACCESS:** whether you may submit with the profile in this workspace.
+  - **ACCESS:** whether you pass the profile's access check in this workspace. Submitting a run also needs a role that can create runs there, such as Editor.
     - `open`: anyone who can submit runs may use it.
     - `restricted (granted)`: the operator limits who uses it, and you were granted it here.
     - `restricted (no access)`: a submit with it returns `403 restricted_sandbox_profile`. See [Use a restricted sandbox profile](#use-a-restricted-sandbox-profile).

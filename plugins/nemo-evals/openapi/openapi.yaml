@@ -1254,10 +1254,13 @@ paths:
         A profile with `restricted` needs a permission to submit with, which a workspace
         admin grants;
 
-        `can_use` says whether the caller may submit with the profile in this workspace,
-        by the same check
+        `can_use` says whether the caller passes that profile check in this workspace,
+        the same check submit
 
-        submit runs. With authentication off no restricted profile can be used.
+        runs. It covers the profile only: submitting a run needs its own permission
+        as well. With
+
+        authentication off no restricted profile can be used.
 
 
         Each profile shows its rules, not what one task gets: a task''s own network
@@ -6721,10 +6724,12 @@ components:
         can_use:
           type: boolean
           title: Can Use
-          description: 'Whether the caller may submit a run with this profile in this
-            workspace, as submit decides it: always true for a profile that isn''t
-            restricted, and for a restricted one true only when the caller holds the
-            permission. With authentication off no restricted profile can be used.'
+          description: 'Whether the caller passes this profile''s access check in
+            this workspace, the check submit runs: always true for a profile that
+            isn''t restricted, and for a restricted one true only when the caller
+            holds the permission. It answers for the profile only: submitting a run
+            also needs the permission to create taskset runs. With authentication
+            off no restricted profile can be used.'
         egress_allow:
           items:
             type: string

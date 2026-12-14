@@ -4,7 +4,7 @@
 """Who may submit a run with a sandbox profile the operator marked ``restricted``.
 
 One permission covers every restricted profile. Submit and the profile listing ask the same
-``RestrictedProfileAccess``, so the listing's ``can_use`` agrees with what submit decides.
+``RestrictedProfileAccess``, so the listing's ``can_use`` agrees with what submit decides about the profile.
 """
 
 from dataclasses import dataclass
@@ -27,7 +27,7 @@ ADMIN_GUIDE_SECTION = "Restricted sandbox profiles"
 class RestrictedSandboxPerms(PermissionSet, namespace="evaluator.sandbox-profiles"):
     """The permission to use a restricted sandbox profile.
 
-    The ID ends in ``.admin`` on purpose: the plugin role merge grants every other suffix to Editor, and
+    The ID ends in ``.admin`` because the plugin role merge grants every other suffix to Editor, and
     ``.admin`` to no role. The service grants it to Admin and to ``RESTRICTED_SANDBOX_ROLE`` explicitly.
     """
 
@@ -37,18 +37,7 @@ class RestrictedSandboxPerms(PermissionSet, namespace="evaluator.sandbox-profile
 class RestrictedSandboxProfileError(PermissionError):
     """The caller may not submit with a restricted sandbox profile. Submit reports it as a 403."""
 
-    def __init__(self, profile: str, workspace: str, *, auth_enabled: bool) -> None:
-        if auth_enabled:
-            reason = (
-                f"{profile!r} needs {RestrictedSandboxPerms.RESTRICTED.id} in workspace {workspace!r}. Ask a "
-                f"workspace admin to grant role {RESTRICTED_SANDBOX_ROLE}"
-            )
-        else:
-            reason = (
-                f"{profile!r} is a restricted sandbox profile, and authentication is off in this deployment, "
-                f"so no caller can be granted {RestrictedSandboxPerms.RESTRICTED.id}. Use a profile that isn't "
-                "restricted, or ask the operator"
-            )
+    def __init__(self, profile: str, workspace: str, reason: str) -> None:
         super().__init__(f'{RESTRICTED_SANDBOX_ERROR_CODE}: {reason} (see "{ADMIN_GUIDE_SECTION}").')
         self.profile = profile
         self.workspace = workspace
@@ -70,15 +59,38 @@ class RestrictedProfileAccess:
         """Whether a permission check can hold: False with authentication off or no auth client."""
         return self.auth_client is not None and self.auth_client.auth_enabled
 
-    async def can_use(self, workspace: str) -> bool:
+    async def granted(self, workspace: str) -> bool:
         """Whether the caller holds the restricted-profile permission in ``workspace``.
 
-        Fails closed: with authentication off the platform's permission check allows everything, so it
-        is never asked and the answer is no.
+        False when no permission check can hold, and neither case is an error. A deployment may run with
+        authentication off, where the platform's permission check allows every caller, so its answer says
+        nothing about a grant. A service built outside a request has no auth client at all.
         """
         if self.auth_client is None or not self.auth_client.auth_enabled:
             return False
         return await self.auth_client.has_permissions(workspace, [RestrictedSandboxPerms.RESTRICTED.id])
+
+    async def require(self, profile: str, workspace: str) -> None:
+        """Refuse the restricted ``profile`` unless the caller was granted it in ``workspace``.
+
+        Raises:
+            RestrictedSandboxProfileError: The caller holds no grant, or no grant can exist because
+                authentication is off. The message says which, and what the caller can do about it.
+        """
+        if await self.granted(workspace):
+            return
+        if self.auth_enabled:
+            reason = (
+                f"{profile!r} needs {RestrictedSandboxPerms.RESTRICTED.id} in workspace {workspace!r}. Ask a "
+                f"workspace admin to grant role {RESTRICTED_SANDBOX_ROLE}"
+            )
+        else:
+            reason = (
+                f"{profile!r} is a restricted sandbox profile, and authentication is off in this deployment, "
+                f"so no caller can be granted {RestrictedSandboxPerms.RESTRICTED.id}. Use a profile that isn't "
+                "restricted, or ask the operator"
+            )
+        raise RestrictedSandboxProfileError(profile, workspace, reason)
 
 
 def get_restricted_profile_access(request: Request) -> RestrictedProfileAccess:

@@ -311,7 +311,7 @@ async def test_can_use_agrees_with_what_submit_decides(granted, sandbox_platform
     listed = access_by_name(await get_profiles(config, access=access))
     for name in config.sandbox_profiles:
         policy = resolve_sandbox_policy(config, sandbox_platform, SandboxSelection(profile=name))
-        submit_allows = not policy.restricted or await access.can_use("default")
+        submit_allows = not policy.restricted or await access.granted("default")
         assert listed[name] == (policy.restricted, submit_allows)
 
 

@@ -17,7 +17,7 @@ from nemo_evals.agent_layers.models import AgentLayer
 from nemo_evals.agent_layers.run_agents import agent_layer_request, setup_network_is_public
 from nemo_evals.agent_layers.service import AgentLayerService, AgentNotLayerableError, agent_layer_key
 from nemo_evals.api.fields import TasksetRef, parse_subentity_ref
-from nemo_evals.api.sandbox_profile_access import RestrictedProfileAccess, RestrictedSandboxProfileError
+from nemo_evals.api.sandbox_profile_access import RestrictedProfileAccess
 from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
 from nemo_evals.api.taskset_run_schemas import (
     TasksetRunDryRunResponse,
@@ -669,10 +669,8 @@ class TasksetRunService:
             policy = resolve_sandbox_policy(harbor, self._platform, req.execution.sandbox)
         except SandboxPolicyError as exc:
             raise TasksetRunResolutionError(str(exc)) from exc
-        if policy.restricted and not await self._restricted_profiles.can_use(workspace):
-            raise RestrictedSandboxProfileError(
-                policy.profile, workspace, auth_enabled=self._restricted_profiles.auth_enabled
-            )
+        if policy.restricted:
+            await self._restricted_profiles.require(policy.profile, workspace)
         profile = req.execution.dispatcher_profile or harbor.dispatcher_profiles[0]
         if profile not in harbor.dispatcher_profiles:
             allowed = ", ".join(harbor.dispatcher_profiles)
