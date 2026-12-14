@@ -1700,7 +1700,7 @@ class TestEvaluateMetricOnline:
         blocked: asyncio.Task | None = None
         calls: list[str] = []
 
-        async def send(request: httpx.Request, **kwargs) -> httpx.Response:
+        async def send(request: httpx.Request) -> httpx.Response:
             nonlocal blocked
             body = json.loads(request.content)
             role = "judge" if body["model"] == "judge" else "target"
@@ -1729,7 +1729,10 @@ class TestEvaluateMetricOnline:
                 },
             )
 
-        mocker.patch.object(httpx.AsyncClient, "send", side_effect=send)
+        def client_with_transport(**kwargs: Any) -> AsyncOpenAI:
+            return AsyncOpenAI(**kwargs, http_client=httpx.AsyncClient(transport=httpx.MockTransport(send)))
+
+        mocker.patch.object(inference, "AsyncOpenAI", new=client_with_transport)
         metric = RuntimeLLMJudgeMetric(
             model=Model(url="https://judge.test/v1/chat/completions", name="judge"),
             scores=[RangeScore(name="score", minimum=0, maximum=1, parser=RegexScoreParser(pattern="([01])"))],
