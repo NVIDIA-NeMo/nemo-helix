@@ -472,7 +472,7 @@ Returns a YAML map with keys: mountEnabled, workloadMountEnabled, generateSecret
 {{- define "nemo-helix.tokenSigningState" -}}
 {{- $config := include "nemo-helix.mergedConfig" . | fromYaml -}}
 {{- $auth := default (dict) $config.auth -}}
-{{- $authEnabled := eq (dig "enabled" false $auth) true -}}
+{{- $authEnabled := eq (dig "enabled" false $auth | toString | lower) "true" -}}
 {{- $mountEnabled := false -}}
 {{- $workloadMountEnabled := false -}}
 {{- $generateSecret := false -}}
@@ -484,8 +484,8 @@ Returns a YAML map with keys: mountEnabled, workloadMountEnabled, generateSecret
 {{- $accessKeys := default (dict) (get $auth "access_keys") -}}
 {{- $tokenSigningConfig := default (dict) (get $auth "token_signing") -}}
 {{- $workloadEnabled := not (empty $workload) -}}
-{{- $accessKeysEnabled := eq (dig "enabled" false $accessKeys) true -}}
-{{- $userTokenSigningEnabled := or (not (empty $confidentialClient)) (eq (dig "server_side_sessions" false $publicClient) true) (eq (dig "token_exchange" false $publicClient) true) -}}
+{{- $accessKeysEnabled := eq (dig "enabled" false $accessKeys | toString | lower) "true" -}}
+{{- $userTokenSigningEnabled := or (not (empty $confidentialClient)) (eq (dig "server_side_sessions" false $publicClient | toString | lower) "true") (eq (dig "token_exchange" false $publicClient | toString | lower) "true") -}}
 {{- $envPlatformKey := or (include "nemo-helix.envHasKey" (dict "env" .Values.env "name" "NHX_AUTH_TOKEN_SIGNING__PRIVATE_KEY_FILE")) (include "nemo-helix.envHasKey" (dict "env" .Values.api.env "name" "NHX_AUTH_TOKEN_SIGNING__PRIVATE_KEY_FILE")) -}}
 {{- $envWorkloadKey := or (include "nemo-helix.envHasKey" (dict "env" .Values.env "name" "NHX_AUTH_OIDC__WORKLOAD__TOKEN_PRIVATE_KEY_FILE")) (include "nemo-helix.envHasKey" (dict "env" .Values.api.env "name" "NHX_AUTH_OIDC__WORKLOAD__TOKEN_PRIVATE_KEY_FILE")) -}}
 {{- $configuredPlatformKeyFile := or (default "" (get $tokenSigningConfig "private_key_file") | toString | trim) $envPlatformKey -}}
@@ -493,7 +493,7 @@ Returns a YAML map with keys: mountEnabled, workloadMountEnabled, generateSecret
 {{- $existingSecretName := include "nemo-helix.tokenSigningExistingSecretName" . -}}
 {{- $tokenSigningValues := default (dict) (get (default (dict) .Values.secrets) "tokenSigning") -}}
 {{- $generatedValues := default (dict) (get $tokenSigningValues "generated") -}}
-{{- $generateEnabled := ne (dig "enabled" true $generatedValues) false -}}
+{{- $generateEnabled := ne (dig "enabled" true $generatedValues | toString | lower) "false" -}}
 {{- $workloadNeedsSharedKey := and $workloadEnabled (not $configuredWorkloadKeyFile) (not $configuredPlatformKeyFile) -}}
 {{- $platformFeatureNeedsSharedKey := and (or $accessKeysEnabled $userTokenSigningEnabled) (not $configuredPlatformKeyFile) -}}
 {{- $needsAnyActiveWorkloadPod := or .Values.api.enabled .Values.core.enabled -}}

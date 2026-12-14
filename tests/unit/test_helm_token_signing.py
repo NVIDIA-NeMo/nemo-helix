@@ -466,3 +466,37 @@ def test_offline_upgrade_without_existing_secret_fails_safely(tmp_path: Path) ->
     )
     assert result.returncode != 0
     assert "not found on upgrade" in result.stderr
+
+
+def test_set_string_boolean_flags_do_not_fail_template_rendering(tmp_path: Path) -> None:
+    documents = _render_values(
+        tmp_path,
+        {
+            "platformConfig": {
+                "auth": {
+                    "enabled": True,
+                }
+            }
+        },
+        "--set-string",
+        "platformConfig.auth.access_keys.enabled=true",
+        "--set-string",
+        "platformConfig.auth.oidc.public_client.server_side_sessions=false",
+    )
+
+    assert len(_token_signing_secrets(documents)) == 1
+    assert _platform_config(documents)["auth"]["token_signing"]["private_key_file"] == (
+        "/etc/nhx/token-signing/private-key.pem"
+    )
+
+
+def test_set_string_generated_enabled_false_disables_generation(tmp_path: Path) -> None:
+    documents = _render_values(
+        tmp_path,
+        _workload_values(),
+        "--set-string",
+        "secrets.tokenSigning.generated.enabled=false",
+    )
+
+    assert _token_signing_secrets(documents) == []
+    assert "private_key_file" not in _platform_config(documents)["auth"].get("token_signing", {})
