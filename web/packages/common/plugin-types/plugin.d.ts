@@ -10737,6 +10737,8 @@ declare const useFilesetSearchCore: ({ workspace, listFilesets, purpose, descrip
 //#region src/components/LoadingButton/index.d.ts
 /**
  * Button for displaying a spinner to convey an in-progress button state
+ *
+ * @deprecated Use KUI `Button` directly with the `loading` prop instead. `LoadingButton` only forwards to `Button` with `color="brand"`.
  */
 export declare const LoadingButton: FC<ComponentProps<typeof Button>>;
 //#endregion

@@ -6,6 +6,8 @@ import type { ComponentProps, FC } from 'react';
 
 /**
  * Button for displaying a spinner to convey an in-progress button state
+ *
+ * @deprecated Use KUI `Button` directly with the `loading` prop instead. `LoadingButton` only forwards to `Button` with `color="brand"`.
  */
 export const LoadingButton: FC<ComponentProps<typeof Button>> = (props) => (
   <Button color="brand" {...props} />
