@@ -10,6 +10,7 @@ import future.keywords.in
 import data.authz.extract_method
 import data.authz.extract_path
 import data.authz.scope_check_passed
+import data.common.direct_system_permissions_satisfied
 import data.common.endpoint_scan
 import data.common.get_route_principals
 import data.common.ordinary_permissions_satisfied
@@ -243,8 +244,7 @@ wildcard_list_permitted if {
 # Direct callers need the route's permissions in "system": the seeded wildcard Viewer covers the
 # list routes, and service principals without bindings there default to ServiceSystem.
 wildcard_list_permitted if {
-	extract_on_behalf_of_principal_id == ""
-	route_permissions_satisfied("system")
+	direct_system_permissions_satisfied
 }
 
 # Allow if endpoint explicitly has no required permissions

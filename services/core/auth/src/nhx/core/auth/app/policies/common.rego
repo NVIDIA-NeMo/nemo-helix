@@ -365,6 +365,20 @@ get_route_principals := get_actor_principals if {
 	count(selected_route_contract.actor_perms) > 0
 } else := get_subject_principals
 
+# Direct caller's route permissions in "system", ignoring verified groups named like service
+# principals so they cannot pick up the implicit ServiceSystem role. Explicit group bindings
+# still apply.
+direct_system_permissions_satisfied if {
+	extract_on_behalf_of_principal_id == ""
+	service_shaped_groups := {group |
+		some group in actor_group_principals
+		valid_service_principal(group)
+		group != extract_principal_id
+	}
+	principals := get_actor_principals - service_shaped_groups
+	identity_permissions_satisfied(principals, "system", selected_route_contract.actor_perms, true)
+}
+
 # This capability is consumed only by the canonical Secret-value route. Generic
 # permission queries and global caller classification retain their existing rules.
 verified_delegated_secret_request if {

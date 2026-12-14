@@ -220,10 +220,12 @@ binding on `system` grants the core list permissions to every authenticated user
 Seeding recreates the binding if it is deleted, but keeps it if an operator revokes
 it; with it revoked, direct callers without those permissions in `system` receive
 `403` on cross-workspace lists. Service principals without explicit bindings in
-`system` default to `ServiceSystem`. Delegated requests keep the existing
-admission behavior: they are admitted when the route's delegated actor permissions
-(empty on the core list routes) are met, whatever the represented user holds in
-`system`. Collection handlers are
+`system` default to `ServiceSystem`; verified groups never do, even with a
+service-shaped name. Delegated requests keep the existing admission behavior: they
+are admitted when the route's delegated actor permissions are met, whatever the
+represented user holds in `system`. User-facing lists such as Models and Projects
+declare no delegated actor permissions, but internal lists such as Entity Store
+still require the actor's `entities.read`. Collection handlers are
 responsible for filtering rows and totals by the represented user's accessible
 workspaces. The route authorization decision does not verify that filtering.
 Mutations retain their permission checks; a service's grants cannot supply the
