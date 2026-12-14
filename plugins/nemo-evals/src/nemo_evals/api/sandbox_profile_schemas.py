@@ -180,8 +180,8 @@ class TaskSandbox(BaseModel):
             "The hosts requested for the sandbox, with everything else denied: the profile's egress_allow for "
             "a public task, the task's own hosts plus the profile's agent_channel for an allowlist task, and "
             "the agent_channel alone for a no-network task. Empty means no host. Not listed: the cluster's DNS "
-            "resolver addresses, which a sandbox with any allowed host may also reach; a sandbox with none is "
-            "denied everything, the resolvers included. Whether a sandbox is checked to allow "
+            "resolver addresses, which a sandbox may also reach in every case but one: a no-network task under "
+            "a profile with no agent_channel is denied everything, the resolvers included. Whether a sandbox is checked to allow "
             "exactly what was requested is egress_verification: only strict fails a trial whose sandbox allows more."
         )
     )

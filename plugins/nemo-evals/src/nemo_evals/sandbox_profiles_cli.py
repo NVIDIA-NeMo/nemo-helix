@@ -321,10 +321,10 @@ def add_sandbox_profiles_commands(runs: typer.Typer, client_factory: Callable[[]
         A task with - under REFUSED passes these network checks only: it can still fail to run for
         other reasons, such as its image build.
 
-        Host names only: each sandbox also denies private address ranges. A sandbox with any
-        allowed host may also reach the cluster's DNS resolver addresses, which aren't listed;
-        one whose ALLOWED HOSTS is none reaches nothing. The JSON and YAML outputs list every
-        task, sandbox and refusal separately.
+        Host names only: each sandbox also denies private address ranges, and may reach the
+        cluster's DNS resolver addresses, which aren't listed. The one exception is a no-network
+        task under a profile with no agent channel: its sandbox is denied everything. The JSON
+        and YAML outputs list every task, sandbox and refusal separately.
         """
         state = cli_state(ctx)
         resolved_output_format = resolve_output_format(ctx, output_format)

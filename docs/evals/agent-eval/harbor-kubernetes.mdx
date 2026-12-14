@@ -146,7 +146,7 @@ TASKS  TASK                          SANDBOX   MODE        ALLOWED HOSTS        
 - The lines above the table name the taskset revision, the hosts opened only while an agent installs itself, and the tasks that would fail.
   - If the egress check is `off`, they also say the rules are unenforced.
   - If it is `default_action`, they say a sandbox that allows more hosts than listed is only logged, so the list is what was requested, not a verified complete one.
-- The preview uses the deployment's current configuration. It lists host names only: each sandbox also denies private address ranges. A sandbox with any allowed host may also reach the cluster's DNS resolver addresses, which aren't listed. A sandbox whose ALLOWED HOSTS is `none` reaches nothing.
+- The preview uses the deployment's current configuration. It lists host names only: each sandbox also denies private address ranges. A sandbox may also reach the cluster's DNS resolver addresses, which aren't listed. The one exception is a `no-network` task under a profile with no agent channel: its sandbox is denied everything.
 - `--output-format json` lists every task, sandbox and refusal separately. In Python, use `Evaluator.taskset_runs.sandbox_profiles.network("harbor-web", taskset="default/sort-suite")`.
 - You need read access to the taskset and every task in it. Without it the preview is refused before any task is read.
 
