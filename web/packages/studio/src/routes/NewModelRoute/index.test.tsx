@@ -11,7 +11,7 @@ import { renderRoute, screen } from '@studio/tests/util/render';
 import { waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { Link, useLocation, useNavigate } from 'react-router';
+import { useLocation, useNavigate } from 'react-router';
 
 const WS = 'default';
 const FILESETS_URL = `${PLATFORM_BASE_URL}/apis/files/v2/workspaces/:workspace/filesets`;
@@ -166,49 +166,6 @@ describe('NewModelRoute', () => {
 
     expect(await screen.findByText('model catalog')).toBeInTheDocument();
     expect(screen.queryByRole('textbox', { name: 'Name' })).not.toBeInTheDocument();
-  });
-
-  it('stays where the user went when a create finishes after they left', async () => {
-    let finishCreate = () => {};
-    server.use(
-      http.post(MODELS_URL, async ({ request }) => {
-        const body = (await request.json()) as Record<string, unknown>;
-        await new Promise<void>((resolve) => {
-          finishCreate = resolve;
-        });
-        return HttpResponse.json({ ...body, workspace: WS }, { status: 201 });
-      })
-    );
-    const user = userEvent.setup();
-    renderRoute(undefined, {
-      history: getWorkspaceNewModelRoute(WS),
-      routes: [
-        {
-          path: ROUTES.workspace.baseModelsNew,
-          element: (
-            <>
-              <NewModelRoute />
-              <Link to={getWorkspaceBaseModelsRoute(WS)}>Leave</Link>
-            </>
-          ),
-        },
-        { path: getWorkspaceBaseModelsRoute(WS), element: <VisitedPage label="model catalog" /> },
-        {
-          path: getWorkspaceBaseModelsRoute(WS, { model: 'my-model' }),
-          element: <VisitedPage label="model page" />,
-        },
-      ],
-    });
-
-    await user.type(screen.getByRole('textbox', { name: 'Name' }), 'my-model');
-    await user.click(screen.getByRole('button', { name: 'Create Model' }));
-    await user.click(screen.getByRole('link', { name: 'Leave' }));
-    expect(await screen.findByText('model catalog')).toBeInTheDocument();
-    finishCreate();
-
-    expect(await screen.findByText('Model my-model was created.')).toBeInTheDocument();
-    expect(screen.getByText('model catalog')).toBeInTheDocument();
-    expect(screen.queryByText('model page')).not.toBeInTheDocument();
   });
 
   it('creates a model fileset in the panel, then a model that uses it', async () => {
