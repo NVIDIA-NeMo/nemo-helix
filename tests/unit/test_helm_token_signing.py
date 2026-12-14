@@ -437,12 +437,19 @@ def test_upgrade_enabling_workload_auth_first_time_generates_key(tmp_path: Path)
     assert pem.startswith("-----BEGIN RSA PRIVATE KEY-----")
 
 
-def test_upgrade_fails_when_previously_managed_secret_was_deleted(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "prior_key_file",
+    [
+        "/etc/nhx/token-signing/private-key.pem",
+        "/etc/nhx/previous-mount-path/private-key.pem",
+    ],
+)
+def test_upgrade_fails_when_previously_managed_secret_was_deleted(tmp_path: Path, prior_key_file: str) -> None:
     prior_config = yaml.safe_dump(
         {
             "auth": {
                 "enabled": True,
-                "token_signing": {"private_key_file": "/etc/nhx/token-signing/private-key.pem"},
+                "token_signing": {"private_key_file": prior_key_file},
             }
         }
     )
@@ -497,6 +504,39 @@ def test_set_string_generated_enabled_false_disables_generation(tmp_path: Path) 
         "--set-string",
         "secrets.tokenSigning.generated.enabled=false",
     )
+
+    assert _token_signing_secrets(documents) == []
+    assert "private_key_file" not in _platform_config(documents)["auth"].get("token_signing", {})
+
+
+def test_empty_list_env_entry_does_not_suppress_generated_secret(tmp_path: Path) -> None:
+    values = _workload_values(
+        api={
+            "env": [
+                {"name": "NHX_AUTH_TOKEN_SIGNING__PRIVATE_KEY_FILE", "value": ""},
+            ]
+        }
+    )
+    documents = _render_values(tmp_path, values)
+
+    assert len(_token_signing_secrets(documents)) == 1
+    assert _platform_config(documents)["auth"]["token_signing"]["private_key_file"] == (
+        "/etc/nhx/token-signing/private-key.pem"
+    )
+
+
+def test_list_env_entry_with_value_from_suppresses_generated_secret(tmp_path: Path) -> None:
+    values = _workload_values(
+        api={
+            "env": [
+                {
+                    "name": "NHX_AUTH_TOKEN_SIGNING__PRIVATE_KEY_FILE",
+                    "valueFrom": {"configMapKeyRef": {"name": "custom", "key": "path"}},
+                }
+            ]
+        }
+    )
+    documents = _render_values(tmp_path, values)
 
     assert _token_signing_secrets(documents) == []
     assert "private_key_file" not in _platform_config(documents)["auth"].get("token_signing", {})

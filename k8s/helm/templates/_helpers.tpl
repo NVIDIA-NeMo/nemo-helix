@@ -394,15 +394,20 @@ Return "true" if an env map or list (.env) defines .name with a non-empty entry.
 {{- $name := .name -}}
 {{- if and .env (kindIs "map" .env) -}}
 {{- if hasKey .env $name -}}
-{{- if not (empty (index .env $name)) -}}
+{{- $val := index .env $name -}}
+{{- if or (and (kindIs "map" $val) (not (empty $val))) (and (not (kindIs "map" $val)) (not (empty ($val | toString | trim)))) -}}
 true
 {{- end -}}
 {{- end -}}
 {{- else if and .env (kindIs "slice" .env) -}}
 {{- $found := false -}}
 {{- range .env -}}
-{{- if and (kindIs "map" .) (eq (get . "name") $name) -}}
+{{- if and (kindIs "map" .) (eq (get . "name" | toString) $name) -}}
+{{- $hasValue := not (empty (default "" (get . "value") | toString | trim)) -}}
+{{- $hasValueFrom := not (empty (get . "valueFrom")) -}}
+{{- if or $hasValue $hasValueFrom -}}
 {{- $found = true -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- if $found -}}
