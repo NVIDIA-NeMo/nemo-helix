@@ -369,12 +369,16 @@ jobs:
           cpu:
           # Memory specification (e.g., '128Mi', '1Gi', '512M').
           memory:
+          # Container disk (e.g., '10Gi'): the container's writable layer, its logs and disk-backed emptyDir volumes. Applied on Kubernetes and Volcano; Docker, OpenShell and subprocess executors ignore it.
+          ephemeral-storage:
         # Maximum resources the container can use.
         limits:
           # CPU specification (e.g., '250m', '1', '2.5').
           cpu:
           # Memory specification (e.g., '128Mi', '1Gi', '512M').
           memory:
+          # Container disk (e.g., '10Gi'): the container's writable layer, its logs and disk-backed emptyDir volumes. Applied on Kubernetes and Volcano; Docker, OpenShell and subprocess executors ignore it.
+          ephemeral-storage:
         # Number of nodes to use. | default: 1
         num_nodes: 1
         # Step requesting number of GPUs.
@@ -455,12 +459,16 @@ jobs:
           cpu:
           # Memory specification (e.g., '128Mi', '1Gi', '512M').
           memory:
+          # Container disk (e.g., '10Gi'): the container's writable layer, its logs and disk-backed emptyDir volumes. Applied on Kubernetes and Volcano; Docker, OpenShell and subprocess executors ignore it.
+          ephemeral-storage:
         # Maximum resources the container can use.
         limits:
           # CPU specification (e.g., '250m', '1', '2.5').
           cpu:
           # Memory specification (e.g., '128Mi', '1Gi', '512M').
           memory:
+          # Container disk (e.g., '10Gi'): the container's writable layer, its logs and disk-backed emptyDir volumes. Applied on Kubernetes and Volcano; Docker, OpenShell and subprocess executors ignore it.
+          ephemeral-storage:
         # Number of nodes to use. | default: 1
         num_nodes: 1
         # Step requesting number of GPUs.

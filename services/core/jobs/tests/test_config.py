@@ -40,6 +40,7 @@ from nhx.core.jobs.controllers.backends.kubernetes import (
     VolcanoJobExecutionProfile,
     VolcanoJobExecutionProfileConfig,
 )
+from nhx.core.jobs.controllers.backends.kubernetes.common import build_resource_requirements
 from nhx.core.jobs.controllers.backends.registry import BACKEND_LOADERS, BackendKey, BackendRegistry
 from nhx.core.jobs.controllers.backends.subprocess import (
     SubprocessJobExecutionProfile,
@@ -1130,3 +1131,53 @@ def test_jobs_reconciler_defaults_keep_serial_sync_and_bounded_concurrency_knob(
     assert JobsServiceConfig(max_concurrent_step_syncs=16).max_concurrent_step_syncs == 16
     with pytest.raises(ValidationError):
         JobsServiceConfig(max_concurrent_step_syncs=17)
+
+
+def test_a_configured_profile_keeps_its_ephemeral_storage_through_the_default_merge():
+    """Disk set the way Helm values spell it must reach the pod, not be dropped as an unknown key.
+
+    A job that fills its container's disk past what the node has is evicted; without a request the
+    scheduler can't place it where the disk is.
+    """
+    global_settings = {
+        "jobs": {
+            "executors": [
+                {
+                    "provider": "cpu",
+                    "profile": "default",
+                    "backend": "kubernetes_job",
+                    "config": {
+                        "resources": {
+                            "requests": {"cpu": "2", "memory": "4Gi", "ephemeral-storage": "10Gi"},
+                            "limits": {"cpu": "8", "memory": "8Gi", "ephemeral-storage": "16Gi"},
+                        }
+                    },
+                }
+            ],
+            "executor_defaults": {"kubernetes_job": {"namespace": "jobs"}},
+        }
+    }
+    jobs = Configuration.global_settings_to_service_config(global_settings, JobsServiceConfig)
+    defaults = get_default_executor_profiles_for_runtime(Runtime.KUBERNETES, jobs.executor_defaults)
+    merged = next(
+        item
+        for item in merge_executor_profiles(jobs.executors, defaults)
+        if item.provider == "cpu" and item.profile == "default"
+    )
+
+    assert isinstance(merged, KubernetesJobExecutionProfile)
+    assert merged.config.namespace == "jobs", "the partial profile still inherits the chart defaults"
+    requirements = build_resource_requirements(merged.config.resources, num_gpus=None)
+    assert requirements.requests == {"cpu": "2", "memory": "4Gi", "ephemeral-storage": "10Gi"}
+    assert requirements.limits == {"cpu": "8", "memory": "8Gi", "ephemeral-storage": "16Gi"}
+
+
+def test_ephemeral_storage_uses_the_kubernetes_name_on_the_wire():
+    """Configs and API bodies spell it `ephemeral-storage`, as Kubernetes does; Python code uses the attribute."""
+    resources = ComputeResources.model_validate({"requests": {"ephemeral-storage": "10Gi"}})
+
+    assert resources.requests.ephemeral_storage == "10Gi"
+    assert resources.model_dump(mode="json", by_alias=True, exclude_none=True)["requests"] == {
+        "ephemeral-storage": "10Gi"
+    }
+    assert ComputeResources(limits={"ephemeral_storage": "16Gi"}).limits.ephemeral_storage == "16Gi"

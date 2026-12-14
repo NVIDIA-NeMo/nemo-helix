@@ -19,7 +19,7 @@ import re
 from typing import Annotated, Literal, Self, Union
 
 from nemo_helix_plugin.jobs._mapping_access import JobSpecModel
-from pydantic import Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 
 # SHM: megabyte/gigabyte scale only — Mi, Gi (binary) or M, G (decimal SI).
 # Ki / Ti / Pi / Ei and other suffixes are not accepted for /dev/shm.
@@ -46,8 +46,16 @@ class ContainerSpec(JobSpecModel):
 class ComputeResourceSpec(JobSpecModel):
     """Resource specification."""
 
+    model_config = ConfigDict(validate_assignment=True, populate_by_name=True, serialize_by_alias=True)
+
     cpu: str | None = Field(default=None, description="CPU specification (e.g., '250m', '1', '2.5').")
     memory: str | None = Field(default=None, description="Memory specification (e.g., '128Mi', '1Gi', '512M').")
+    ephemeral_storage: str | None = Field(
+        default=None,
+        alias="ephemeral-storage",
+        description="Container disk (e.g., '10Gi'): the container's writable layer, its logs and disk-backed "
+        "emptyDir volumes. Applied on Kubernetes and Volcano; Docker, OpenShell and subprocess executors ignore it.",
+    )
 
 
 class ComputeResources(JobSpecModel):

@@ -13641,6 +13641,12 @@ components:
           title: Memory
           description: Memory specification (e.g., '128Mi', '1Gi', '512M').
           type: string
+        ephemeral-storage:
+          title: Ephemeral-Storage
+          description: 'Container disk (e.g., ''10Gi''): the container''s writable
+            layer, its logs and disk-backed emptyDir volumes. Applied on Kubernetes
+            and Volcano; Docker, OpenShell and subprocess executors ignore it.'
+          type: string
       type: object
       title: ComputeResourceSpec
       description: Resource specification.
