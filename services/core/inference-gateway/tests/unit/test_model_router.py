@@ -11,8 +11,13 @@ from urllib.parse import urlparse
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from multidict import CIMultiDict, CIMultiDictProxy
-from nemo_helix_plugin.inference_middleware import ImmediateResponse, InferenceRequest, NemoInferenceMiddleware
-from nemo_helix_plugin.inference_middleware_models import VirtualModel
+from nemo_helix_plugin.inference_middleware import (
+    BackendFormat,
+    ImmediateResponse,
+    InferenceRequest,
+    NemoInferenceMiddleware,
+)
+from nemo_helix_plugin.inference_middleware_models import MiddlewareCall, VirtualModel
 from nemo_helix_plugin.models.types import ModelProvider, ServedModelMapping
 from nhx.core.inference_gateway.api.dependencies import (
     global_middleware_registry,
@@ -783,6 +788,47 @@ def test_model_entity_proxy_embeddings_json_with_charset_uses_json_pipeline(
     assert response.json()["model"] == "e2e-test/meta_llama-3.2-1b-instruct"
     sent = json.loads(mock_proxy_client.request.call_args.kwargs["data"])
     assert sent == {"input": ["hello"], "input_type": "query", "model": "meta/llama-3.2-1b-instruct"}
+
+
+def test_model_entity_proxy_non_json_body_refused_when_vm_declares_unresolved_middleware(
+    app: FastAPI, client: TestClient, mock_proxy_client
+):
+    vm = _make_vm("e2e-test", "guarded", "e2e-test/meta_llama-3.2-1b-instruct")
+    vm.request_middleware = [MiddlewareCall(name="nemo-guardrails", config_type="guardrail_config", config={})]
+    vm_cache = VirtualModelCache()
+    vm_cache.rebuild([vm])
+    app.dependency_overrides[global_virtual_model_cache] = lambda: vm_cache
+
+    response = client.post("/v2/workspaces/e2e-test/model/guarded/-/v1/audio/synthesize", data={"text": "Hello"})
+
+    assert response.status_code == 415
+    mock_proxy_client.request.assert_not_called()
+
+
+def test_model_entity_proxy_non_json_body_refused_when_provider_requires_body_params(
+    client: TestClient, mock_proxy_client, model_cache: ModelCache
+):
+    entity_info = model_cache.get_from_model_entity("e2e-test", "meta_llama-3.2-1b-instruct")
+    assert entity_info is not None
+    entity_info.model_providers[0][1].model_provider.required_extra_body = {"nvext": {"priority": 1}}
+
+    response = client.post(_TTS_URL, data={"text": "Hello"})
+
+    assert response.status_code == 415
+    mock_proxy_client.request.assert_not_called()
+
+
+def test_model_entity_proxy_non_json_body_refused_for_systemone_backend(
+    client: TestClient, mock_proxy_client, model_cache: ModelCache
+):
+    entity_info = model_cache.get_from_model_entity("e2e-test", "meta_llama-3.2-1b-instruct")
+    assert entity_info is not None
+    entity_info.backend_format = BackendFormat.SYSTEMONE
+
+    response = client.post(_TTS_URL, data={"text": "Hello"})
+
+    assert response.status_code == 415
+    mock_proxy_client.request.assert_not_called()
 
 
 def test_model_entity_proxy_drops_client_transfer_encoding(client: TestClient, mock_proxy_client):

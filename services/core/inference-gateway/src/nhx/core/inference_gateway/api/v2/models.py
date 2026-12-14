@@ -119,6 +119,7 @@ async def model_entity_proxy(
     logger.info(f"Model entity proxy request: {workspace}/{name}/-/{trailing_uri}")
 
     if request.method in ("POST", "PUT", "PATCH") and not is_json_media_type(request.headers.get("content-type")):
+        await request.body()
         virtual_model = resolve_vm_for_model(virtual_model_cache, workspace, name)
         if virtual_model is None or virtual_model.name is None:
             raise_virtual_model_not_found(workspace, name)

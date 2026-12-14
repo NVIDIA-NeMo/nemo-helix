@@ -9,7 +9,7 @@ import re
 import uuid
 from collections.abc import AsyncIterable, Coroutine
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, AsyncIterator, Union
+from typing import TYPE_CHECKING, Any, AsyncIterator, NoReturn, Union
 from urllib.parse import urlsplit, urlunsplit
 
 import aiohttp
@@ -1132,6 +1132,13 @@ def _seed_model(virtual_model: VirtualModel, body_model: Any) -> Any:
     return format_adapter_composite(default, adapter_workspace, adapter_name)
 
 
+def _refuse_raw_body(reason: str) -> NoReturn:
+    raise HTTPException(
+        status_code=http_status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+        detail=f"{reason}, which requires a JSON request body.",
+    )
+
+
 async def virtual_model_raw_proxy(
     *,
     request: Request,
@@ -1147,8 +1154,10 @@ async def virtual_model_raw_proxy(
     """Proxy a non-JSON body (multipart, binary) through a VirtualModel byte-for-byte.
 
     The model is resolved from the VM (``default_model_entity``, or *requested_model* for a
-    LoRA composite URL name) since the body cannot carry one. Inference middleware operates
-    on JSON, so a VM with any middleware configured is refused with 415 rather than bypassed.
+    LoRA composite URL name) since the body cannot carry one. Anything that needs to read or
+    rewrite the body (inference middleware, a provider's ``required_extra_body``, a System One
+    backend) is refused with 415 rather than bypassed. The caller must have read the body
+    before resolving *virtual_model*, so the checks see the configuration current at dispatch.
     The upstream response is streamed back unchanged, including its ``Content-Type``.
     """
     refuse_router_keys(request.headers, model_cache.router_keys())
@@ -1174,17 +1183,12 @@ async def virtual_model_raw_proxy(
             detail=f"Middleware configuration unavailable for VirtualModel '{workspace}/{vm_name}'.",
         )
     if (
-        registry.request_middleware_calls.get(key)
+        any(virtual_model.middleware_calls())
+        or registry.request_middleware_calls.get(key)
         or registry.response_middleware_calls.get(key)
         or registry.post_response_middleware_calls.get(key)
     ):
-        raise HTTPException(
-            status_code=http_status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
-            detail=(
-                f"VirtualModel '{workspace}/{vm_name}' has inference middleware configured, "
-                "which requires a JSON request body."
-            ),
-        )
+        _refuse_raw_body(f"VirtualModel '{workspace}/{vm_name}' has inference middleware configured")
 
     model = _seed_model(virtual_model, requested_model)
     if not isinstance(model, str):
@@ -1204,6 +1208,10 @@ async def virtual_model_raw_proxy(
     provider = provider_info.model_provider
     if provider.api_key_secret_name and not provider_info.secret_value:
         raise_unresolved_provider_secret(provider.workspace, provider.name)
+    if _is_systemone_path(trailing_uri) or resolve_backend_format(entity, virtual_model) is BackendFormat.SYSTEMONE:
+        _refuse_raw_body(f"Model '{model_ref.workspace}/{model_ref.name}' is served by a System One backend")
+    if provider.required_extra_body:
+        _refuse_raw_body(f"Model provider '{provider.workspace}/{provider.name}' sets required body parameters")
 
     await wait_for_adapter_warmup()
     if is_mock_provider(provider.name):
