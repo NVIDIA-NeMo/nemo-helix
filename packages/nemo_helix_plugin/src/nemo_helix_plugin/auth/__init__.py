@@ -125,10 +125,8 @@ class RuntimeAuthClient(Protocol):
         ``None`` for any other credential, when ``service`` set none or the value isn't a mapping, and for
         the reserved ``auth`` and ``jobs`` namespaces.
 
-        Trust boundary: a grant shows that ``service:<service>`` created the Job with the definition it runs,
-        because no Job workload holds a service identity that could rewrite a Job's stored auth context and a
-        definition update drops the grant. The token's subject is whoever started the attempt: the principal
-        the service created the Job for, or one who has since rerun it or updated it without changing the spec.
+        Trust boundary: a grant shows that ``service:<service>`` created the Job for the token's subject,
+        because no Job workload holds a service identity that could rewrite a Job's stored auth context.
         A grant also doesn't prove immediate revocation, one attempt at a time, or the subject's current
         access, so a route that admits one needs its own write rules.
         """
