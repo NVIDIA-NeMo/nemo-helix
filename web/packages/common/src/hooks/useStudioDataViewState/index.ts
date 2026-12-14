@@ -49,10 +49,7 @@ export interface UseStudioDataViewStateOptions extends Omit<
   /** Maps a filter column id to the API key it's emitted under (id used as-is when absent). Also
    * accepts a function `(id) => key | undefined` for dynamic ids, e.g. `latency_ms`→`latency_ms.mean`. */
   filterFieldMap?: Record<string, string> | ((id: string) => string | undefined);
-  /**
-   * Default tab. When set, the active tab is kept in the URL `tab` param (omitted while it equals
-   * this default). When omitted, the tab stays in DataView's own state.
-   */
+  /** Default tab. When set, the active tab lives in the URL `tab` param. */
   defaultTab?: string;
 }
 
@@ -110,9 +107,9 @@ export interface StudioDataViewState<FilterType = Record<string, unknown>>
    * Call this when search/filter criteria change to ensure users see results from the beginning.
    */
   resetPagination: () => void;
-  /** Search bar value for API queries. The DataView inputs already debounce, so this equals `searchBar.state`. */
+  /** Equals `searchBar.state`; kept for existing callers. */
   debouncedSearchBar: string;
-  /** Column filters for API queries. The DataView inputs already debounce, so this equals `columnFiltering.state`. */
+  /** Equals `columnFiltering.state`; kept for existing callers. */
   debouncedColumnFilters: DataView.TanstackTable.ColumnFiltersState;
   /**
    * Convention-mapped API filter object built from columnFilters and searchBar.
@@ -141,29 +138,11 @@ const putParam = (params: URLSearchParams, key: string, value: string | null, df
   value === null || value === dflt ? params.delete(key) : params.set(key, value);
 
 /**
- * Opinionated React hook that derives DataView table state (pagination, sorting, search and column
- * filters) from the URL search params. The URL is the single source of truth: `state` is read from
- * it and every `set` writes to it, so the table survives reloads, can be shared or bookmarked, and
- * follows browser back/forward with no Effects mirroring one side into the other.
+ * Derives DataView table state (pagination, sorting, search, column filters, tab) from the URL
+ * search params. Setters write the URL; there are no Effects mirroring DataView state.
  *
- * Slices the URL does not own (column order, pinning, visibility, expansion, ...) stay in
- * {@link DataView.useDataViewState}.
- *
- * @param {UseStudioDataViewStateOptions} [options] - Accepts the options of DataView's
- *   useDataViewState except `pagination` and `sorting`, plus `defaultPage`, `defaultPageSize`,
- *   `defaultSort`, `multiSort` and `filterFieldMap`.
- *
- * @returns {StudioDataViewState} - DataView state backed by the URL, plus helper functions.
- *
- * @remarks
- * - Page numbers in the URL are 1-based, while DataView expects 0-based pageIndex.
- * - Sort in URL uses string format: "field" for ascending, "-field" for descending.
- * - defaultSort uses DataView's object format: { id: 'field', desc: boolean }.
- * - Changing sort, search or filters resets to the first page in the SAME URL write, so one user
- *   action produces one URL update and one request. react-router's functional `setSearchParams`
- *   reads render-time params, so two writes in one tick would drop the first: write once per handler.
- * - `searchBar.set` and `columnFiltering.set` write immediately. The DataView inputs
- *   (`DebouncedTextInput`) already debounce keystrokes before calling them.
+ * Sort, search and filter changes reset the page in the same write. react-router's functional
+ * `setSearchParams` reads render-time params, so a handler must write once, not twice in a tick.
  */
 export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
   options?: UseStudioDataViewStateOptions
@@ -178,7 +157,7 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
     ...dataViewOptions
   } = options ?? {};
 
-  // Slices the URL does not own. The four URL-owned slices of this state are never read.
+  // Only the slices the URL doesn't own are read from here.
   const base = DataView.useDataViewState({
     columnPinning: DEFAULT_COLUMN_PINNING,
     ...dataViewOptions,
@@ -188,7 +167,6 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
   const defaultSortEntries = defaultSort ?? EMPTY_SORT;
   const defaultSortString = encodeSorting(defaultSortEntries, multiSort);
 
-  // --- Derive state from the URL -------------------------------------------------------------
   const pageIndex = parsePositive(searchParams.get(P.page), defaultPage) - 1;
   const pageSize = parsePositive(searchParams.get(P.pageSize), defaultPageSize);
   const sortParam = searchParams.get(P.sort);
@@ -204,9 +182,6 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
   }, [sortParam, defaultSortEntries, multiSort]);
   const columnFiltersState = useMemo(() => decodeColumnFiltersParam(filtersParam), [filtersParam]);
 
-  // --- Write to the URL ----------------------------------------------------------------------
-  // `mutate` receives the previous params, so each setter derives its next value from them (this
-  // is what lets TanStack's `prev => next` updaters work).
   const write = useCallback(
     (mutate: (next: URLSearchParams) => void) =>
       setSearchParams(
@@ -224,8 +199,7 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
       putParam(params, P.page, String(index + 1), String(defaultPage)),
     [defaultPage]
   );
-  // Clear selection only when something is selected, so a search/filter change that has nothing to
-  // clear doesn't trigger an extra render of every DataView child.
+  // No-op when nothing is selected, to avoid re-rendering every DataView child.
   const { state: rowSelection, set: setRowSelection } = base.rowSelection;
   const hasSelection = Object.keys(rowSelection).length > 0;
   const clearSelection = useCallback(() => {
@@ -298,13 +272,11 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
     [syncsTab, defaultTab, write, setPage, setBaseTab, clearSelection]
   );
 
-  /** Resets pagination to page 1 and clears row selection. */
   const resetPagination = useCallback(() => {
     goToFirstPage();
     clearSelection();
   }, [goToFirstPage, clearSelection]);
 
-  /** Clears search and filters and returns to page 1 in ONE URL write. */
   const resetFilters = useCallback(() => {
     write((params) => {
       params.delete(P.search);
@@ -314,7 +286,6 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
     clearSelection();
   }, [write, setPage, clearSelection]);
 
-  // --- Compose the DataView state shape (slices keep stable identity between URL changes) -----
   const pagination = useMemo(
     () => ({
       state: paginationState,
@@ -357,10 +328,7 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
     [syncsTab, urlTab, base.tab.state, setTab]
   );
 
-  // Convention-mapped API filter object.
-  // The narrowing from TanStack's untyped `ColumnFiltersState` ({id: string, value: unknown}[])
-  // to `Partial<FilterType>` happens here in one place, so call sites get a typed
-  // `apiFilter.filter` and don't need their own `as` casts.
+  // The one place TanStack's untyped filter state is narrowed to `Partial<FilterType>`.
   const apiFilter = useMemo<ApiFilter<FilterType>>(() => {
     const result: ApiFilter<FilterType> = {};
 
@@ -403,7 +371,6 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
     columnFiltering,
     tab,
     resetPagination,
-    // Already debounced by the DataView inputs; kept so consumers don't change.
     debouncedSearchBar: search,
     debouncedColumnFilters: columnFiltersState,
     apiFilter,

@@ -1,14 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-/**
- * Runs the REAL StudioDataView (no DataView mocks) against a fake paginated API with the
- * `useStudioDataViewState`. Answers:
- *   1. Do DataView children keep working when state comes from the URL?
- *   2. Does an action unmount/remount DataView (toolbar probe) or its cells beyond what changed?
- *   3. How many requests does one action cause (a double fetch is a visible reload)?
- *   4. Does the table flash an extra 'loading' status?
- */
 import type * as DataView from '@nemo/common/src/components/DataView/internal';
 import { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState/index';
