@@ -3,12 +3,13 @@
 
 import type { FilesetOutput } from '@nemo/sdk/generated/platform/schema';
 import { FilesetPurpose } from '@nemo/sdk/generated/platform/schema/FilesetPurpose';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { ROUTES } from '@studio/constants/routes';
 import { DatasetDetailRoute } from '@studio/routes/DatasetDetailRoute';
 import { FilesetDetailRoute } from '@studio/routes/FilesetDetailRoute';
 import { FilesetDetailTabContent } from '@studio/routes/FilesetDetailRoute/FilesetDetailTabContent';
 import { TestProviders } from '@studio/tests/util/TestProviders';
-import { render as rtlRender, act, screen } from '@testing-library/react';
+import { render as rtlRender, act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 
@@ -39,6 +40,14 @@ vi.mock('@nemo/sdk/generated/platform/files', async (importOriginal) => ({
   }),
 }));
 
+vi.mock('@studio/components/CommandPalette/pageCommands', () => ({ usePageCommands: vi.fn() }));
+
+const pageActions = () => vi.mocked(usePageCommands).mock.lastCall?.[0] ?? [];
+const enabledIds = () =>
+  pageActions()
+    .filter((a) => a.enabled !== false)
+    .map((a) => a.id);
+
 // Stub the file preview and the dataset schema editor — both have their own
 // specs and need handlers this route-level spec shouldn't care about.
 vi.mock('@studio/components/FilesetFilePreviewPanel/FilesetFilePreviewContent', () => ({
@@ -59,10 +68,6 @@ vi.mock('@studio/providers/workers/useWorkers', () => ({
 
 vi.mock('@studio/hooks/useWorkspaceFromPath', () => ({
   useWorkspaceFromPath: () => 'default',
-}));
-
-vi.mock('@studio/util/hooks/useRequiredPathParams', () => ({
-  useRequiredPathParams: () => ({ filesetName: 'test-fileset' }),
 }));
 
 const detailUrl = (tab?: string) =>
@@ -205,5 +210,81 @@ describe('FilesetDetailRoute', () => {
       await screen.findByRole('heading', { name: `Delete ${noun} 'test-fileset'?` })
     ).toBeInTheDocument();
     expect(screen.getByText(new RegExp(`^The ${noun} and its files`))).toBeInTheDocument();
+  });
+
+  describe('palette commands', () => {
+    it('offers Edit and the other tab, and switches tabs through the route', async () => {
+      const router = openAtUrl(detailUrl('card'));
+      await screen.findByTestId('fileset-card');
+
+      expect(enabledIds()).toEqual(['fileset.edit', 'tab.files']);
+      expect(pageActions().find((a) => a.id === 'tab.card')?.title).toBe('Go to Dataset Card tab');
+
+      await act(async () =>
+        pageActions()
+          .find((a) => a.id === 'tab.files')!
+          .perform()
+      );
+
+      expect(router.state.location.pathname).toBe(detailUrl('files'));
+      expect(await screen.findByTestId('fileset-files-tab')).toBeInTheDocument();
+      expect(enabledIds()).toEqual(['fileset.edit', 'tab.card']);
+      await flushFilesTab();
+    });
+
+    it('opens the same edit modal as the actions menu', async () => {
+      openAtUrl(detailUrl('card'));
+      await screen.findByTestId('fileset-card');
+
+      act(() =>
+        pageActions()
+          .find((a) => a.id === 'fileset.edit')!
+          .perform()
+      );
+
+      expect(await screen.findByRole('dialog')).toHaveTextContent('Edit Dataset');
+    });
+
+    it("doesn't reopen the edit modal for the next fileset when the URL changes", async () => {
+      const router = openAtUrl(detailUrl('card'));
+      await screen.findByTestId('fileset-card');
+      act(() =>
+        pageActions()
+          .find((a) => a.id === 'fileset.edit')!
+          .perform()
+      );
+      expect(await screen.findByRole('dialog')).toBeInTheDocument();
+
+      // e.g. Back to another fileset while the modal is still open.
+      mockFileset = { ...makeFileset(FilesetPurpose.dataset), name: 'other-fileset' };
+      await act(() => router.navigate('/workspaces/default/filesets/other-fileset/card'));
+
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect(await screen.findByTestId('fileset-card')).toBeInTheDocument();
+    });
+
+    it('keeps the edit modal open when switching tabs', async () => {
+      const router = openAtUrl(detailUrl('card'));
+      await screen.findByTestId('fileset-card');
+      act(() =>
+        pageActions()
+          .find((a) => a.id === 'fileset.edit')!
+          .perform()
+      );
+      expect(await screen.findByRole('dialog')).toBeInTheDocument();
+
+      await act(() => router.navigate(detailUrl('files')));
+
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      await flushFilesTab();
+    });
+
+    it('names the edit command after the dataset section', async () => {
+      openDatasetAtUrl('/workspaces/default/datasets/test-fileset/card');
+      await screen.findByTestId('fileset-card');
+
+      expect(enabledIds()).toEqual(['dataset.edit', 'tab.files']);
+      expect(pageActions().find((a) => a.id === 'dataset.edit')?.title).toBe('Edit dataset');
+    });
   });
 });

@@ -250,17 +250,23 @@ export const DEFAULT_MODEL_TIMEOUT_SECONDS = 500;
 export const PREVIEW_STALL_WARNING_SECONDS = 120;
 
 export const DEFAULT_MODEL_MAX_TOKENS = 16384;
-export const MAX_MODEL_MAX_TOKENS = 32768;
+export const MAX_MODEL_MAX_TOKENS = 65536;
 
 /** Mirrors the LLM entries in the Anonymizer library's default `models.yaml`. */
 export const DEFAULT_MODEL_TEMPERATURE = 0.3;
 export const DEFAULT_MODEL_TOP_P = 0.95;
 
-export const ANONYMIZER_PARAM_METADATA = {
+export const defaultMaxTokens = (maxOutputTokens?: number): number =>
+  Math.min(DEFAULT_MODEL_MAX_TOKENS, maxOutputTokens ?? DEFAULT_MODEL_MAX_TOKENS);
+
+export const anonymizerParamMetadata = (maxOutputTokens?: number) => ({
   temperature: { default: DEFAULT_MODEL_TEMPERATURE },
   top_p: { default: DEFAULT_MODEL_TOP_P },
-  max_tokens: { default: DEFAULT_MODEL_MAX_TOKENS, max: MAX_MODEL_MAX_TOKENS },
-} as const;
+  max_tokens: {
+    default: defaultMaxTokens(maxOutputTokens),
+    max: maxOutputTokens ?? MAX_MODEL_MAX_TOKENS,
+  },
+});
 
 export const DETECTION_ROLES = [
   'entity_detector',

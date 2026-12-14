@@ -10,7 +10,7 @@ from datetime import datetime
 
 from nhx.common.api.filter import FilterOperation
 from nhx.common.entities.client import EntityClient, EntityNotFoundError
-from nhx.intake.entities.experiments import Experiment as Evaluation
+from nhx.intake.entities.experiments import Evaluation
 from nhx.intake.experiments.compare import (
     PairedComparison,
     compare_evaluation_sessions,

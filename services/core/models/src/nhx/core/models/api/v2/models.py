@@ -25,13 +25,19 @@ from nemo_helix_plugin.jobs.client import AsyncJobsClient
 from nemo_helix_plugin.jobs.image import get_qualified_image
 from nemo_helix_plugin.jobs.spec import HelixJobSpec as HelixJobSpecModel
 from nemo_helix_plugin.jobs.types import CreateHelixJobRequest
+from nemo_helix_plugin.models.types import UpdateModelMetadataRequest
 from nhx.common.api.common import ErrorResponse, Page
 from nhx.common.api.parsed_filter import ParsedFilter, make_filter_dep
 from nhx.common.api.utils import generate_openapi_extra_params
 from nhx.common.auth import AuthClient, Principal, get_auth_client
 from nhx.common.client_factory import get_async_nemo_client
 from nhx.common.entities.client import EntityConflictError, EntityNotFoundError, EntityValidationError
-from nhx.core.models.api.dependencies import get_adapter_entity_service, get_files_client, get_model_entity_service
+from nhx.core.models.api.dependencies import (
+    get_adapter_entity_service,
+    get_files_client,
+    get_metadata_resolver,
+    get_model_entity_service,
+)
 from nhx.core.models.api.permissions import check_fileset_access
 from nhx.core.models.api.service.adapter_entity_service import AdapterEntityService
 from nhx.core.models.api.service.model_entity_service import (
@@ -39,12 +45,17 @@ from nhx.core.models.api.service.model_entity_service import (
     InvalidFilterError,
     ModelEntityService,
     _has_tool_call_plugin,
+    _model_to_model_entity,
     fileset_has_tool_call_plugin,
     is_trusted_repo_id,
     validate_tool_call_plugin_allowed,
 )
 from nhx.core.models.config import config as models_config
 from nhx.core.models.entities import Model
+from nhx.core.models.metadata.controller import (
+    MetadataLookupResponse,
+    ModelMetadataController,
+)
 from nhx.core.models.schemas import (
     Adapter,
     CreateModelAdapterRequest,
@@ -389,6 +400,22 @@ async def start_update_model_spec_job(model_entity: ModelEntity):
         await client.close()
 
 
+@router.post(
+    "/v2/workspaces/{workspace}/models/{model_id}/metadata/lookup",
+    include_in_schema=False,
+)
+async def lookup_model_metadata(
+    workspace: str,
+    model_id: str,
+    service: ModelEntityService = Depends(get_model_entity_service),
+    resolver: ModelMetadataController = Depends(get_metadata_resolver),
+) -> MetadataLookupResponse:
+    """Fetch metadata through the Models service without returning provider credentials."""
+    model = await service.get_model_by_id(workspace, model_id)
+    result = await resolver.lookup_registered_model(_model_to_model_entity(model, verbose=False))
+    return MetadataLookupResponse(metadata=result.metadata, provider_failed=result.failure is not None)
+
+
 @router.patch(
     "/v2/workspaces/{workspace}/models/{name}",
     responses={
@@ -488,6 +515,41 @@ async def update_model(
         await start_update_model_spec_job(updated_model)
 
     return updated_model
+
+
+@router.get(
+    "/v2/workspaces/{workspace}/models/{model_id}/metadata",
+    include_in_schema=False,
+    response_model_include={
+        "id": True,
+        "workspace": True,
+        "name": True,
+        "db_version": True,
+        "model_providers": True,
+        "metadata": True,
+        "api_endpoint": {"model_id"},
+    },
+)
+async def get_model_metadata_snapshot(
+    workspace: str,
+    model_id: str,
+    service: ModelEntityService = Depends(get_model_entity_service),
+) -> Model:
+    return await service.get_model_by_id(workspace, model_id)
+
+
+@router.patch(
+    "/v2/workspaces/{workspace}/models/{model_id}/metadata",
+    status_code=status.HTTP_204_NO_CONTENT,
+    include_in_schema=False,
+)
+async def update_model_metadata(
+    workspace: str,
+    model_id: str,
+    request: UpdateModelMetadataRequest,
+    service: ModelEntityService = Depends(get_model_entity_service),
+) -> None:
+    await service.update_model_metadata(workspace, model_id, request)
 
 
 @router.delete(

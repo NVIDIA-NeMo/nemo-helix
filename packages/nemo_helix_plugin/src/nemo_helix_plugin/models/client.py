@@ -190,6 +190,7 @@ class _ModelsMethods:
     list_models = method(endpoints.list_models)
     get_model = method(endpoints.get_model)
     update_model = method(endpoints.update_model)
+    update_model_metadata = method(endpoints.update_model_metadata)
     delete_model = method(endpoints.delete_model)
 
     # Nested adapters (base model in the path)

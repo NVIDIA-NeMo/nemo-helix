@@ -1252,6 +1252,13 @@ class CreateAdapterRequest(CreateModelAdapterRequest):
         return v
 
 
+class UpdateModelMetadataRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_db_version: int = Field(ge=0)
+    metadata: ModelMetadata
+
+
 class UpdateModelEntityRequest(BaseModel):
     """Request model for updating Model Entity metadata."""
 

@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from urllib.parse import quote
 
 from fastapi import Depends
+from nemo_evals.api.sandbox_profile_access import RestrictedProfileAccess, get_restricted_profile_access
 from nemo_evals.api.service.metric_service import MetricService
 from nemo_evals.api.service.result_service import ResultService
 from nemo_evals.api.service.task_service import TaskService
@@ -40,12 +41,14 @@ _EVALS_SERVICE = "evals"
 async def get_taskset_run_service(
     caller: str = Depends(get_effective_principal_id),
     authorize: RequestAuthorizer = Depends(get_request_authorizer),
+    restricted_profiles: RestrictedProfileAccess = Depends(get_restricted_profile_access),
 ) -> AsyncGenerator[TasksetRunService, None]:
     """Bind run acceptance to one caller-delegated platform client per request.
 
     Args:
         caller: Effective principal ID, normalized when empty in development mode.
         authorize: Request-scoped caller source-read authorizer.
+        restricted_profiles: Whether the caller may submit with a restricted sandbox profile.
 
     Yields:
         A service using raw acceptance clients and the existing entity resolver.
@@ -68,6 +71,7 @@ async def get_taskset_run_service(
             authorize,
             get_config(),
             auth_context=principal,
+            restricted_profiles=restricted_profiles,
         )
 
 
