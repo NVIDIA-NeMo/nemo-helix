@@ -1,11 +1,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""What a task Job's sandboxes get, whichever sandbox service runs them.
+"""Setup every trial's sandbox gets, whichever sandbox service runs it.
 
-The OpenSandbox environment and the sandbox backend environment each wrap a different nhx-sandbox environment, so
-they share these instead of a base class: sizing a sandbox as submit checked it, capping the threads programs start,
-and trusting the gateway's CA.
+A taskset run's trials run in one of two Harbor environments: the OpenSandbox one or the sandbox backend one. Each
+extends a different nhx-sandbox environment, so instead of a shared base class they share the helpers here:
+
+- sizing a sandbox the way submit checked it;
+- capping how many threads programs start;
+- making commands trust the inference gateway's CA.
 """
 
 from __future__ import annotations
@@ -50,7 +53,7 @@ chmod 755 "${CA_BUNDLE%/*}"
 chmod 644 "$GATEWAY_CA" "$CA_BUNDLE" "$REQUESTS_CA_BUNDLE_OUT" "$CURL_CA_BUNDLE_OUT" "$NODE_EXTRA_CA_CERTS_OUT"
 printf %s "$system"
 """
-#: Where the bundles the script writes go, for its environment.
+#: The script's environment: where it finds the gateway CA and where it writes each bundle.
 TRUST_GATEWAY_CA_ENV = {
     "GATEWAY_CA": GATEWAY_CA,
     "CA_BUNDLE": CA_BUNDLE,
@@ -58,13 +61,14 @@ TRUST_GATEWAY_CA_ENV = {
     "CURL_CA_BUNDLE_OUT": CURL_CA_BUNDLE,
     "NODE_EXTRA_CA_CERTS_OUT": NODE_EXTRA_CA_CERTS,
 }
-#: What every later command gets once the gateway CA is trusted.
+#: The environment every later command gets once the gateway CA is trusted, so each TLS library finds its bundle.
 TRUSTED_CA_ENV = {
     "SSL_CERT_FILE": CA_BUNDLE,
     "REQUESTS_CA_BUNDLE": REQUESTS_CA_BUNDLE,
     "CURL_CA_BUNDLE": CURL_CA_BUNDLE,
     "NODE_EXTRA_CA_CERTS": NODE_EXTRA_CA_CERTS,
 }
+#: Logged when the image has no CA bundle of its own, so the sandbox can only reach the gateway over HTTPS.
 NO_SYSTEM_CA_BUNDLE = (
     "%s's sandbox image has no CA bundle, so it trusts only the gateway CA. Install ca-certificates in the image so "
     "it can reach other HTTPS hosts."
@@ -76,19 +80,22 @@ def size_trial_sandbox(
     agent_resource_overrides: dict[str, int] | None,
     sandbox_resource_defaults: dict[str, int] | None,
 ) -> None:
-    """Size the sandbox in Harbor's environment ``kwargs`` as submit checked it, in place.
+    """Size the sandbox in Harbor's environment ``kwargs`` the way submit checked it, in place.
 
-    The request's overrides size the agent sandbox only, then task.toml, then the defaults. A copy: the task's own
-    config must keep task.toml's values, since an inherited separate verifier's config is a copy of it, made after
-    this one.
+    Each resource comes from the first of: the run's overrides (agent sandbox only), ``task.toml``, then the
+    profile's defaults. The sized config is a copy, because a separate verifier that inherits the task's config
+    copies it later and must still see ``task.toml``'s own values.
     """
     if not agent_resource_overrides and not sandbox_resource_defaults:
         return
+
     role = sandbox_role(kwargs["session_id"], kwargs["trial_paths"].trial_dir.name)
     overrides = (agent_resource_overrides or {}) if role == "agent" else {}
     kwargs["task_env_config"], defaulted = effective_resources(
         kwargs["task_env_config"], overrides=overrides, defaults=sandbox_resource_defaults or {}
     )
+
+    # A task that leans on the profile's defaults may be undersized, so say which values it got.
     if defaulted:
         config = kwargs["task_env_config"]
         logger.warning(
@@ -101,11 +108,11 @@ def size_trial_sandbox(
 
 
 def limit_cpu_threads(persistent_env: dict[str, str], cpus: float | int | None) -> None:
-    """Start one OpenMP thread per CPU the sandbox may use, unless the task sets its own count.
+    """Have programs start one thread per CPU the sandbox may use, unless the task sets its own count.
 
-    A container's CPU time is capped but not the CPU count programs see, which is the whole machine's: PyTorch,
-    NumPy's BLAS and ``nproc`` then start a thread per machine CPU and are throttled to a crawl. OpenMP's thread count
-    is the one setting all of them read.
+    A container's CPU time is capped, but programs still see every CPU of the machine under it. PyTorch, NumPy's
+    BLAS and ``nproc`` then start a thread per machine CPU and get throttled to a crawl. ``OMP_NUM_THREADS`` is the
+    one setting all of them read.
     """
     if cpus is not None:
         persistent_env.setdefault("OMP_NUM_THREADS", str(cpus))
