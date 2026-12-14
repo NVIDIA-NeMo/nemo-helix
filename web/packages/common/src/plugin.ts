@@ -54,7 +54,10 @@ export {
   StudioDataView,
   StudioDataViewToolbar,
 } from '@nemo/common/src/components/DataView/StudioDataView';
-export type { StudioDataViewToolbarProps } from '@nemo/common/src/components/DataView/StudioDataView';
+export type {
+  StudioDataViewTab,
+  StudioDataViewToolbarProps,
+} from '@nemo/common/src/components/DataView/StudioDataView';
 export {
   ROW_ACTIONS_COLUMN_SIZE,
   ROW_SELECTION_COLUMN_SIZE,
