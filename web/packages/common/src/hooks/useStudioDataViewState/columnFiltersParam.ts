@@ -13,6 +13,7 @@ export const DATA_VIEW_SEARCH_PARAMS = {
   sort: 'sort',
   search: 's',
   filters: FILTERS_SEARCH_PARAM,
+  tab: 'tab',
 } as const;
 
 /** The `filters` param value for a set of column filters, as the hook writes it. */

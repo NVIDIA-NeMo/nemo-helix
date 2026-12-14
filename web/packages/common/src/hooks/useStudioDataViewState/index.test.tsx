@@ -3,17 +3,20 @@
 
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState/index';
 import { renderHook, act } from '@testing-library/react';
-import { MemoryRouter, useSearchParams } from 'react-router';
+import { MemoryRouter, useSearchParams, type SetURLSearchParams } from 'react-router';
 
 // Track mock state for DataView
 const mockPaginationSet = vi.fn();
 const mockSortingSet = vi.fn();
 const mockSearchBarSet = vi.fn();
 const mockColumnFilteringSet = vi.fn();
+const mockRowSelectionSet = vi.fn();
+const mockTabSet = vi.fn();
 let mockPaginationState = { pageIndex: 0, pageSize: 50 };
 let mockSortingState: Array<{ id: string; desc: boolean }> = [];
 let mockSearchBarState = '';
 let mockColumnFilteringState: Array<{ id: string; value: unknown }> = [];
+let mockTabState: string | undefined;
 // Track whether mock has been initialized (to avoid re-initializing on rerender)
 let mockInitialized = false;
 let lastDataViewOptions: Record<string, unknown> | undefined;
@@ -37,6 +40,7 @@ vi.mock('@nemo/common/src/components/DataView/internal', () => ({
       if (options?.columnFilters) {
         mockColumnFilteringState = options.columnFilters;
       }
+      mockTabState = options?.tab;
     }
     return {
       pagination: {
@@ -53,7 +57,7 @@ vi.mock('@nemo/common/src/components/DataView/internal', () => ({
       },
       rowSelection: {
         state: {},
-        set: vi.fn(),
+        set: mockRowSelectionSet,
       },
       searchBar: {
         state: mockSearchBarState,
@@ -62,6 +66,10 @@ vi.mock('@nemo/common/src/components/DataView/internal', () => ({
       columnFiltering: {
         state: mockColumnFilteringState,
         set: mockColumnFilteringSet,
+      },
+      tab: {
+        state: mockTabState,
+        set: mockTabSet,
       },
     };
   }),
@@ -74,6 +82,7 @@ vi.mock('use-debounce', () => ({
 
 // Helper to capture the search params state in tests
 let currentSearchParams: URLSearchParams;
+let setCurrentSearchParams: SetURLSearchParams;
 
 // Create a wrapper component that captures search params
 const createWrapper =
@@ -86,18 +95,21 @@ const createWrapper =
 
 // Component to capture current search params
 const SearchParamsCapture = ({ children }: { children: React.ReactNode }) => {
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   currentSearchParams = searchParams;
+  setCurrentSearchParams = setSearchParams;
   return <>{children}</>;
 };
 
 describe('useStudioDataViewState', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockPaginationSet.mockReset();
     mockPaginationState = { pageIndex: 0, pageSize: 50 };
     mockSortingState = [];
     mockSearchBarState = '';
     mockColumnFilteringState = [];
+    mockTabState = undefined;
     mockInitialized = false;
     lastDataViewOptions = undefined;
   });
@@ -1024,6 +1036,118 @@ describe('useStudioDataViewState', () => {
 
       expect(currentSearchParams.get('s')).toBeNull();
       expect(currentSearchParams.get('filters')).toBeNull();
+    });
+  });
+
+  describe('tab URL sync', () => {
+    it('ignores the tab param without a defaultTab', () => {
+      const wrapper = createWrapper(['/?tab=traces']);
+
+      const { rerender } = renderHook(() => useStudioDataViewState(), { wrapper });
+
+      expect(lastDataViewOptions).toEqual(expect.objectContaining({ tab: undefined }));
+
+      act(() => {
+        mockTabState = 'accepted';
+      });
+
+      rerender();
+
+      expect(currentSearchParams.toString()).toBe('tab=traces');
+      expect(mockTabSet).not.toHaveBeenCalled();
+    });
+
+    it('uses the defaultTab when the URL has no tab param', () => {
+      const wrapper = createWrapper(['/']);
+
+      renderHook(() => useStudioDataViewState({ defaultTab: 'all' }), { wrapper });
+
+      expect(lastDataViewOptions).toEqual(expect.objectContaining({ tab: 'all' }));
+    });
+
+    it('reads the tab from the URL', () => {
+      const wrapper = createWrapper(['/?tab=accepted']);
+
+      renderHook(() => useStudioDataViewState({ defaultTab: 'all' }), { wrapper });
+
+      expect(lastDataViewOptions).toEqual(expect.objectContaining({ tab: 'accepted' }));
+    });
+
+    it('writes the tab to the URL and leaves the default tab out', () => {
+      const wrapper = createWrapper(['/']);
+
+      const { rerender } = renderHook(() => useStudioDataViewState({ defaultTab: 'all' }), {
+        wrapper,
+      });
+
+      act(() => {
+        mockTabState = 'accepted';
+      });
+
+      rerender();
+
+      expect(currentSearchParams.get('tab')).toBe('accepted');
+
+      act(() => {
+        mockTabState = 'all';
+      });
+
+      rerender();
+
+      expect(currentSearchParams.get('tab')).toBeNull();
+    });
+
+    it('keeps the tab and the page reset when both change in one render', () => {
+      const wrapper = createWrapper(['/?page=3']);
+
+      const { rerender } = renderHook(() => useStudioDataViewState({ defaultTab: 'all' }), {
+        wrapper,
+      });
+
+      act(() => {
+        mockTabState = 'accepted';
+        mockPaginationState = { ...mockPaginationState, pageIndex: 0 };
+      });
+
+      rerender();
+
+      expect(currentSearchParams.get('tab')).toBe('accepted');
+      expect(currentSearchParams.get('page')).toBeNull();
+    });
+
+    it('goes back to page 1 and clears selection when only the tab changes', () => {
+      mockPaginationSet.mockImplementation((update) => {
+        mockPaginationState = typeof update === 'function' ? update(mockPaginationState) : update;
+      });
+      const wrapper = createWrapper(['/?page=3']);
+
+      const { rerender } = renderHook(() => useStudioDataViewState({ defaultTab: 'all' }), {
+        wrapper,
+      });
+
+      act(() => {
+        mockTabState = 'accepted';
+      });
+
+      rerender();
+
+      expect(mockPaginationState.pageIndex).toBe(0);
+      expect(mockRowSelectionSet).toHaveBeenCalledWith({});
+      expect(currentSearchParams.get('tab')).toBe('accepted');
+      expect(currentSearchParams.get('page')).toBeNull();
+    });
+
+    it('follows the URL and clears selection when it changes outside the DataView', () => {
+      const wrapper = createWrapper(['/']);
+
+      renderHook(() => useStudioDataViewState({ defaultTab: 'all' }), { wrapper });
+
+      act(() => {
+        setCurrentSearchParams({ tab: 'rejected' });
+      });
+
+      expect(mockTabSet).toHaveBeenCalledWith('rejected');
+      expect(mockRowSelectionSet).toHaveBeenCalledWith({});
     });
   });
 
