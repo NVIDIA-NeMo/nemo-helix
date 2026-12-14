@@ -4,7 +4,17 @@
 import type { Shortcut } from '@studio/components/CommandPalette/shortcuts';
 import type { ReactNode } from 'react';
 
-/** Sections commands register into, in display order. The palette adds resource search after. */
+/** Ids of commands a page registers. Pages reuse the same ids, e.g. every list's `page.create`. */
+export const PAGE_COMMAND_PREFIX = 'page.';
+/** Ids of the "Switch to" commands, one per recent workspace that still exists. */
+export const WORKSPACE_COMMAND_PREFIX = 'workspace.';
+/** Ids of the palette's own Recent rows; reserved, so no registered command may start with it. */
+export const RECENT_COMMAND_PREFIX = 'recent.';
+
+/**
+ * Sections commands register into, in display order. The palette adds two of its own
+ * around these: Recent (only before you type) and Resources (search results).
+ */
 export const COMMAND_SECTIONS = [
   'Current page',
   'Navigation',
@@ -26,6 +36,8 @@ export interface StudioCommand {
   readonly global?: boolean;
   /** Shown in the shortcuts sheet but not the palette. */
   readonly hidden?: boolean;
+  /** The Studio path the command navigates to, so Recent can reopen it after the command is gone. */
+  readonly path?: string;
   readonly perform: () => void;
 }
 

@@ -5,10 +5,12 @@ import { agentsListAgents } from '@nemo/sdk/generated/agents/agents';
 import { modelsListModels } from '@nemo/sdk/generated/platform/models';
 import { CommandPaletteRoot } from '@studio/components/CommandPalette';
 import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
+import type { RecentEntry } from '@studio/components/CommandPalette/recents';
 import { getAgentDetailRoute } from '@studio/routes/utils';
 import { LOCATION_DISPLAY_TEST_ID } from '@studio/tests/util/constants';
 import { LocationDisplay } from '@studio/tests/util/LocationDisplay';
 import { fireEvent, renderRoute, screen, waitFor, within } from '@studio/tests/util/render';
+import { COMMAND_PALETTE_RECENTS_KEY_PREFIX } from '@studio/util/localStorage';
 import type { FC } from 'react';
 
 vi.mock('@nemo/sdk/generated/agents/agents', async (importOriginal) => ({
@@ -63,6 +65,11 @@ const closePalette = async () => {
 };
 
 const location = () => screen.getByTestId(LOCATION_DISPLAY_TEST_ID).textContent;
+
+const RECENTS_KEY = `${COMMAND_PALETTE_RECENTS_KEY_PREFIX}:${WORKSPACE}`;
+const saveRecents = (entries: RecentEntry[]) =>
+  window.localStorage.setItem(RECENTS_KEY, JSON.stringify(entries));
+const savedRecents = (): unknown => JSON.parse(window.localStorage.getItem(RECENTS_KEY) ?? '[]');
 
 describe('CommandPalette', () => {
   beforeEach(() => {
@@ -214,6 +221,68 @@ describe('CommandPalette', () => {
     fireEvent.keyDown(input, { key: 'Backspace' });
     await waitFor(() => expect(input).toHaveValue('/agents'));
     expect(await screen.findByRole('group', { name: 'Search resources' })).toBeVisible();
+    await closePalette();
+  });
+
+  it('shows what was picked under Recent before anything is typed', async () => {
+    vi.spyOn(window, 'open').mockReturnValue(null);
+    renderPalette();
+    await openPalette();
+    fireEvent.click(await screen.findByRole('option', { name: /Open documentation/ }));
+    await waitFor(() => expect(screen.queryByRole('combobox')).not.toBeInTheDocument());
+
+    const input = await openPalette();
+    const recent = await screen.findByRole('group', { name: 'Recent' });
+    expect(within(recent).getByRole('option', { name: /Open documentation/ })).toBeVisible();
+
+    fireEvent.change(input, { target: { value: 'docs' } });
+    await waitFor(() =>
+      expect(screen.queryByRole('group', { name: 'Recent' })).not.toBeInTheDocument()
+    );
+    await closePalette();
+  });
+
+  it("leaves page actions out of Recent, since another page may reuse the action's id", async () => {
+    saveRecents([{ id: 'page.thing', title: 'Rebuild the other thing' }]);
+    renderPalette();
+    await openPalette();
+    fireEvent.click(await screen.findByRole('option', { name: /Rebuild the thing/ }));
+    await waitFor(() => expect(screen.queryByRole('combobox')).not.toBeInTheDocument());
+
+    await openPalette();
+    await screen.findByRole('group', { name: 'Current page' });
+    expect(screen.queryByRole('group', { name: 'Recent' })).not.toBeInTheDocument();
+    expect(savedRecents()).toEqual([{ id: 'page.thing', title: 'Rebuild the other thing' }]);
+    await closePalette();
+  });
+
+  it("hides Recent and records nothing while the workspace's nav is hidden", async () => {
+    vi.spyOn(window, 'open').mockReturnValue(null);
+    saveRecents([{ id: 'nav.jobs', title: 'Jobs', path: `/workspaces/${WORKSPACE}/jobs` }]);
+    renderPalette({ workspaceNav: false });
+    await openPalette();
+    fireEvent.click(await screen.findByRole('option', { name: /Open documentation/ }));
+    await waitFor(() => expect(screen.queryByRole('combobox')).not.toBeInTheDocument());
+
+    await openPalette();
+    await screen.findByRole('option', { name: /Open documentation/ });
+    expect(screen.queryByRole('group', { name: 'Recent' })).not.toBeInTheDocument();
+    expect(savedRecents()).toHaveLength(1);
+    await closePalette();
+  });
+
+  it("drops a saved workspace switch once that workspace's command is gone", async () => {
+    saveRecents([
+      { id: 'workspace.gone', title: 'Switch to gone', path: '/workspaces/gone' },
+      { id: 'nav.jobs', title: 'Jobs', path: `/workspaces/${WORKSPACE}/jobs` },
+    ]);
+    renderPalette();
+    await openPalette();
+    const recent = await screen.findByRole('group', { name: 'Recent' });
+    expect(within(recent).getByRole('option', { name: /Jobs/ })).toBeVisible();
+    expect(
+      within(recent).queryByRole('option', { name: /Switch to gone/ })
+    ).not.toBeInTheDocument();
     await closePalette();
   });
 });
