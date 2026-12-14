@@ -39,6 +39,17 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 
 {{- define "nemo-helix.tokenSigningKeyFile" -}}/etc/nhx/workload-token/private-key.pem{{- end -}}
 
+{{- define "nemo-helix.tokenSigningSecretName" -}}
+{{- $key := .Values.secrets.tokenSigningKey -}}
+{{- if and $key.generate $key.existingSecret.name -}}
+{{- fail "set only one of secrets.tokenSigningKey.generate and secrets.tokenSigningKey.existingSecret.name" -}}
+{{- else if and $key.generate .Values.api.enabled -}}
+{{- printf "%s-auth-key" .Release.Name -}}
+{{- else -}}
+{{- $key.existingSecret.name -}}
+{{- end -}}
+{{- end -}}
+
 {{/*
 Calculate the config from structured and unrendered base platform, with overrides.
 
@@ -67,11 +78,11 @@ That covers its Jobs execution profiles (nemo-helix.chartExecutors) and its Open
 {{- $_ := set $config "deployments" $deployments -}}
 {{- end -}}
 {{- $auth := default (dict) $config.auth -}}
-{{- if .Values.secrets.tokenSigningKey.existingSecret.name -}}
+{{- if include "nemo-helix.tokenSigningSecretName" . -}}
 {{- $signing := default (dict) $auth.token_signing -}}
 {{- $file := include "nemo-helix.tokenSigningKeyFile" . -}}
 {{- if and $signing.private_key_file (ne $signing.private_key_file $file) -}}
-{{- fail "platformConfig.auth.token_signing.private_key_file conflicts with secrets.tokenSigningKey.existingSecret; remove the custom path or supply your own volume mount instead" -}}
+{{- fail "platformConfig.auth.token_signing.private_key_file conflicts with the chart-managed token signing key mount; remove the custom path or supply your own volume mount instead" -}}
 {{- end -}}
 {{- $_ := set $signing "private_key_file" $file -}}
 {{- $_ := set $auth "token_signing" $signing -}}

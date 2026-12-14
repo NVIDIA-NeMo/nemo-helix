@@ -4,6 +4,7 @@ SPDX-License-Identifier: Apache-2.0
 */}}
 
 {{- if .Values.api.enabled }}
+{{- $signingSecret := include "nemo-helix.tokenSigningSecretName" . }}
 {{- $imagePullSecrets := include "nemo-common.imagepullsecrets" . }}
 {{- $platformConfig := include "nemo-helix.calculatedConfig" . | fromYaml }}
 apiVersion: apps/v1
@@ -219,7 +220,7 @@ spec:
             - name: files-storage
               mountPath: {{ include "nhx-core.localStoragePath" . }}
             {{- end }}
-            {{- if .Values.secrets.tokenSigningKey.existingSecret.name }}
+            {{- if $signingSecret }}
             - name: token-signing-key
               mountPath: {{ dir (include "nemo-helix.tokenSigningKeyFile" .) | quote }}
               readOnly: true
@@ -240,16 +241,14 @@ spec:
           persistentVolumeClaim:
             claimName: {{ include "nhx-core.persistentVolumeClaim" . }}
         {{- end }}
-        {{- with .Values.secrets.tokenSigningKey.existingSecret }}
-        {{- if .name }}
+        {{- if $signingSecret }}
         - name: token-signing-key
           secret:
-            secretName: {{ .name | quote }}
+            secretName: {{ $signingSecret | quote }}
             defaultMode: 0440
             items:
-              - key: {{ required "secrets.tokenSigningKey.existingSecret.key is required" .key | quote }}
-                path: {{ base (include "nemo-helix.tokenSigningKeyFile" $) | quote }}
-        {{- end }}
+              - key: {{ required "secrets.tokenSigningKey.existingSecret.key is required" (ternary "private-key.pem" .Values.secrets.tokenSigningKey.existingSecret.key .Values.secrets.tokenSigningKey.generate) | quote }}
+                path: {{ base (include "nemo-helix.tokenSigningKeyFile" .) | quote }}
         {{- end }}
         {{- with .Values.api.extraVolumes }}
         {{- toYaml . | nindent 8 }}

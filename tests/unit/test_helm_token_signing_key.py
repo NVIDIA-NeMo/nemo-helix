@@ -73,6 +73,7 @@ def test_signing_key_file_matches_api_mount(managed_mount: bool) -> None:
     [
         ("platformConfig.auth.token_signing.private_key_file=/other/key", "private_key_file conflicts"),
         ("secrets.tokenSigningKey.existingSecret.key=", "existingSecret.key is required"),
+        ("secrets.tokenSigningKey.generate=true", "set only one"),
     ],
 )
 def test_invalid_signing_key_reference_fails_render(setting: str, error: str) -> None:

@@ -22,6 +22,8 @@ envFromSecret: ""
 # -- Secret configuration.
 secrets:
   tokenSigningKey:
+    # -- Have Helm provision a persistent, per-release RSA signing key on first install. Upgrades only verify the key. Mutually exclusive with existingSecret.name.
+    generate: false
     existingSecret:
       # -- Name of an existing Secret containing the platform token signing key. When set, the chart mounts only this key on the API container and configures auth.token_signing.private_key_file.
       name: ""
