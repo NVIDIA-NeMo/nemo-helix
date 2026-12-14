@@ -72,7 +72,7 @@ export {
   type FilesetFilePickerCoreProps as FilesetFilePickerProps,
 } from '@nemo/common/src/components/FilesetPicker/FilesetFilePickerCore';
 // Pass `host.sdk.platform.filesListFilesetFiles` and `createFilePreviewDownload(host)`, which
-// downloads only the start of large files.
+// downloads only the start of large files. Pass `filesUploadFile` for local filesets to offer uploads.
 export {
   FilesetFileSummaryCore as FilesetFileSummary,
   type FilesetFileSummaryCoreProps as FilesetFileSummaryProps,
@@ -84,6 +84,7 @@ export {
 export type {
   AssignFilesetFiles,
   FilesetFileSection,
+  FilesetFileSectionUpload,
   FilesetFileSelection,
   FilesetFileValue,
   FilesetPickerNoun,

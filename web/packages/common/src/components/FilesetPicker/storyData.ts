@@ -133,15 +133,22 @@ export const retrieveFilesetHandler = (filesets: FilesetOutput[]) =>
       : HttpResponse.json({ detail: 'Not found' }, { status: 404 });
   });
 
-export const uploadFileHandler = (filesByFileset: Record<string, FilesetFileOutput[]>) =>
+export const uploadFileHandler = (
+  filesByFileset: Record<string, FilesetFileOutput[]>,
+  contentByPath?: Record<string, string>
+) =>
   http.put(
     '*/apis/files/v2/workspaces/:workspace/filesets/:name/-/*',
     async ({ request, params }) => {
       const name = String(params.name);
       const path = decodeURIComponent(new URL(request.url).pathname.split('/-/')[1] ?? '');
+      const body = await request.blob();
+      if (contentByPath) {
+        contentByPath[path] = await body.text();
+      }
       const uploaded: FilesetFileOutput = {
         path,
-        size: (await request.blob()).size,
+        size: body.size,
         file_ref: path,
         file_url: path,
       };
