@@ -10,8 +10,8 @@ from collections.abc import Mapping
 from html import escape
 from pathlib import Path
 from typing import ClassVar, Literal
-from urllib.parse import urlsplit
 
+import httpx
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, status
 from fastapi.responses import FileResponse, HTMLResponse
 from nemo_helix_plugin.authz import CallerKind, Permission, path_rule
@@ -225,11 +225,12 @@ class StudioService(Service[StudioConfig]):
     def _advertised_origin(self) -> str | None:
         """Trust only configured origins, including behind a reverse proxy."""
         try:
-            url = urlsplit(self.platform_config.effective_advertised_base_url)
-        except ValueError:
+            url = httpx.URL(self.platform_config.effective_advertised_base_url)
+        except (ValueError, httpx.InvalidURL):
             # A Unix socket has no browser origin. Only explicit allowlist entries apply.
             return None
-        return f"{url.scheme}://{url.netloc}"
+        # HTTPX serializes the host and non-default port as browsers do for Origin.
+        return f"{url.scheme}://{url.netloc.decode('ascii')}"
 
     @staticmethod
     def _build_telemetry_target_url(collector_url: str, telemetry_path: str, query: str) -> str:

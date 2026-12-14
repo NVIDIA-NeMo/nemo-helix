@@ -79,14 +79,14 @@ class TestTelemetryProxy:
         config: StudioConfig,
         monkeypatch: pytest.MonkeyPatch,
         fake_client: FakeTelemetryClient | None = None,
+        *,
+        advertised_url: str = "https://studio.example/helix",
     ) -> tuple[TestClient, FakeTelemetryClient]:
         app = FastAPI()
         telemetry_client = fake_client or FakeTelemetryClient()
         monkeypatch.setattr("nhx.studio.service.shared_async_http_client", lambda: telemetry_client)
         service = StudioService().with_config(config)
-        monkeypatch.setattr(
-            StudioService, "platform_config", HelixConfig(advertised_base_url="https://studio.example/helix")
-        )
+        monkeypatch.setattr(StudioService, "platform_config", HelixConfig(advertised_base_url=advertised_url))
         service_app = service.create_app()
         # These handler tests isolate forwarding; integration tests exercise platform auth.
         service_app.dependency_overrides[get_auth_client] = lambda: None
@@ -206,7 +206,15 @@ class TestTelemetryProxy:
         assert response.status_code == 403
         assert telemetry_client.calls == []
 
-    def test_same_origin_request_is_allowed(self, monkeypatch: pytest.MonkeyPatch):
+    @pytest.mark.parametrize(
+        ("advertised_url", "origin"),
+        [
+            ("https://studio.example:443/helix", "https://studio.example"),
+            ("http://studio.example:80", "http://studio.example"),
+            ("https://studio.example:8443", "https://studio.example:8443"),
+        ],
+    )
+    def test_same_origin_request_is_allowed(self, monkeypatch: pytest.MonkeyPatch, advertised_url: str, origin: str):
         """Use the advertised origin even when the internal request host differs."""
         client, telemetry_client = self._client(
             StudioConfig(
@@ -214,9 +222,10 @@ class TestTelemetryProxy:
                 otel={"collector_url": "http://collector:4318", "allowed_origins": []},
             ),
             monkeypatch,
+            advertised_url=advertised_url,
         )
 
-        response = client.post("/apis/studio/v2/telemetry/v1/traces", headers={"origin": "https://studio.example"})
+        response = client.post("/apis/studio/v2/telemetry/v1/traces", headers={"origin": origin})
 
         assert response.status_code == 200
         assert telemetry_client.calls[0]["url"] == "http://collector:4318/v1/traces"
