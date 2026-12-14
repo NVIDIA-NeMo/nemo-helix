@@ -47,7 +47,7 @@ import {
 } from '@studio/routes/NewModelRoute/schema';
 import { getWorkspaceBaseModelsRoute } from '@studio/routes/utils';
 import { useQueryClient } from '@tanstack/react-query';
-import { type FC, useState } from 'react';
+import { type FC, useEffect, useRef, useState } from 'react';
 import { useController, useForm } from 'react-hook-form';
 import { useNavigate, useSearchParams } from 'react-router';
 
@@ -68,6 +68,13 @@ export const NewModelRoute: FC = () => {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [filesetPanelOpen, setFilesetPanelOpen] = useState(false);
   const [openAccordionSection, setOpenAccordionSection] = useState<string>();
+  const pageMountedRef = useRef(true);
+  useEffect(
+    () => () => {
+      pageMountedRef.current = false;
+    },
+    []
+  );
 
   useBreadcrumbs({
     items: [
@@ -129,6 +136,9 @@ export const NewModelRoute: FC = () => {
     void queryClient.invalidateQueries({ queryKey: getBaseModelsQueryKeyPrefix(workspace) });
     void queryClient.invalidateQueries({ queryKey: getModelsListModelsQueryKey(workspace) });
     toast.success(`Model ${values.name} was created.`);
+    if (!pageMountedRef.current) {
+      return;
+    }
     navigate(
       getWorkspaceBaseModelsRoute(workspace, {
         model: values.name,
