@@ -101,6 +101,7 @@ def _post(
     stores_spec: bool = False,
     compiler: Any = _compile,
     output_location: str | None = None,
+    transformer: Any = None,
 ) -> _Submission:
     """Post one create request. ``denied`` refuses every operation, or only those whose path contains it."""
     submission = _Submission()
@@ -126,6 +127,8 @@ def _post(
         service_name="widgets-source",
         job_type="Widget",
         job_input=_Spec,
+        job_output=_Spec if transformer is not None else None,
+        input_to_output=transformer,
         platform_job_config_compiler=compiler,
         route_options=[JobRouteOption.CORE, JobRouteOption.DRY_RUN],
         store_spec=store_spec if stores_spec else None,
@@ -280,6 +283,33 @@ def test_a_caller_whose_token_may_not_create_jobs_is_refused_before_anything_is_
     submission.jobs.create_job.assert_not_awaited()
     assert submission.service_clients == []
     assert submission.discarded == 0
+
+
+def test_a_refused_token_stops_the_create_before_the_writes_it_deferred() -> None:
+    # A deferred write, such as a files snapshot, has no undo once the create is refused.
+    written: list[str] = []
+
+    async def transform(spec: _Spec, *args: object, defer: Any) -> _Spec:
+        del args
+
+        async def write(canonical: _Spec) -> _Spec:
+            written.append(canonical.label)
+            return canonical
+
+        defer(write)
+        return spec
+
+    refused = _post(_grant, caller=_caller(), transformer=transform, denied="/filesets")
+
+    assert refused.response.status_code == 403
+    assert written == []
+
+    allowed = _post(_grant, caller=_caller(), transformer=transform)
+
+    assert written == ["x"]
+    # The spec compiled after the write asks for nothing new, so no operation is checked twice.
+    assert allowed.authorized == [_CREATE_JOBS, _CREATE_FILESETS]
+    assert allowed.sender is allowed.service_client
 
 
 def test_a_dry_run_asks_for_no_attributes() -> None:

@@ -38,7 +38,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from nemo_helix_plugin.api.filter import ComparisonOperation, FilterOperation, FilterOperator, LogicalOperation
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.api.parsed_filter import ParsedFilter, make_filter_dep
-from nemo_helix_plugin.auth import RuntimePrincipal, current_auth_context, platform_auth_enabled
+from nemo_helix_plugin.auth import AuthContext, RuntimePrincipal, current_auth_context, platform_auth_enabled
 from nemo_helix_plugin.auth.access_keys.types import validate_service_attributes
 from nemo_helix_plugin.authz import GENERATED_ROUTE_CALLERS, AuthzScope, path_rule
 from nemo_helix_plugin.client.client import AsyncNemoClient
@@ -959,33 +959,40 @@ def _caller_checked_operations(
     return list(dict.fromkeys(operations))
 
 
-async def _principal_to_create_for(
-    workspace: str,
+def _caller_to_create_for() -> AuthContext | None:
+    """The caller a job that sets ``service_attributes`` is created for; ``None`` when the caller creates it.
+
+    With auth off, or with no request principal, the caller creates the job: Jobs ignores the attributes then.
+    """
+    return current_auth_context() if platform_auth_enabled() else None
+
+
+async def _authorize_job_operations(
     authorize: RequestAuthorizer | None,
     platform_spec: HelixJobSpec,
+    workspace: str,
     output_location: str | None,
-) -> RuntimePrincipal | None:
-    """The caller's principal, for a job the plugin's service creates for them; ``None`` when the caller creates it.
+    allowed: set[tuple[str, str]],
+) -> None:
+    """Check with the caller's token what the Jobs service does while creating the job; ``allowed`` is not asked twice.
 
     The Jobs service accepts ``service_attributes`` only from a platform service acting for a principal, so a job
     that sets them is created by ``service:<acting_service>`` for the caller's full principal. Jobs, and the
     Secrets and Files reads and writes it makes while creating the job, then check the caller's permissions but not
-    the scopes of the caller's token. So every one of those operations is checked here first, with the request's
-    authorizer: a token that may not read a secret can't have a job read it instead. With auth off, or with no
-    request principal, the caller creates the job: Jobs ignores the attributes then.
+    the scopes of the caller's token. So every one of those operations is checked here, with the request's
+    authorizer: a token that may not read a secret can't have a job read it instead.
     """
-    caller = current_auth_context() if platform_auth_enabled() else None
-    if caller is None:
-        return None
-    if authorize is not None:
-        try:
-            operations = _caller_checked_operations(platform_spec, workspace, output_location)
-        except ValueError as exc:
-            # A secret or fileset reference that names nothing: the Jobs service would refuse it too.
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
-        for method, path in operations:
-            await authorize(method, path)
-    return caller.to_principal()
+    if authorize is None:
+        return
+    try:
+        operations = _caller_checked_operations(platform_spec, workspace, output_location)
+    except ValueError as exc:
+        # A secret or fileset reference that names nothing: the Jobs service would refuse it too.
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    for operation in operations:
+        if operation not in allowed:
+            await authorize(*operation)
+            allowed.add(operation)
 
 
 @asynccontextmanager
@@ -1647,6 +1654,13 @@ def job_route_factory(
                     status_details={"checks": [check.model_dump() for check in checks]},
                 )
 
+            # A job type that sets ``service_attributes`` has its job created by the plugin's service, so what the
+            # caller's token may do is checked here: before the deferred writes, which a later refusal can't undo.
+            caller = _caller_to_create_for() if service_attributes is not None and acting_service is not None else None
+            allowed: set[tuple[str, str]] = set()
+            if caller is not None:
+                await _authorize_job_operations(authorize, platform_spec, workspace, request.output_location, allowed)
+
             # Writes the transformer deferred run only now: after every check and compile have passed.
             if deferred:
                 job_spec = await _run_deferred_writes(deferred, job_spec, service_name)
@@ -1667,18 +1681,19 @@ def job_route_factory(
             # JSON-encode on the wire (invalid utf-8 on the pickle marker). ``mode="json"`` runs each
             # nested model's own JSON serializer, so bytes base64-encode and round-trip on read.
             #
-            # A job type's ``service_attributes`` are resolved, and what the caller's token may do checked, before
-            # the spec is stored: a refusal here leaves nothing to undo.
+            # A job type's ``service_attributes`` are resolved before the spec is stored: a refusal here leaves
+            # nothing the store wrote to undo. The compiled spec is checked again, for what a deferred write added.
             attributes: JobServiceAttributes | None = None
             create_for: RuntimePrincipal | None = None
             if service_attributes is not None and acting_service is not None:
                 attributes = await _job_service_attributes(
                     service_attributes, job_spec, workspace, job_name, service_name
                 )
-                if attributes is not None:
-                    create_for = await _principal_to_create_for(
-                        workspace, authorize, platform_spec, request.output_location
+                if attributes is not None and caller is not None:
+                    await _authorize_job_operations(
+                        authorize, platform_spec, workspace, request.output_location, allowed
                     )
+                    create_for = caller.to_principal()
 
             stored: StoredJobSpec | None = None
             if store_spec is not None:
