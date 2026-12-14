@@ -36,10 +36,24 @@ class AnalysisConfigStatus(StrEnum):
     ERROR = "error"
 
 
+NullableResolutionText = Annotated[str | None, WithJsonSchema({"type": ["string", "null"]})]
+
+
+class InsightFields(EvidenceCompatibility):
+    resolved_by_evaluation: NullableResolutionText = Field(
+        default=None,
+        description="Workspace-local Intake evaluation name. Explicitly set it to record the current evaluation's identity.",
+    )
+    resolution_note: NullableResolutionText = Field(default=None, description="Optional explanation of the resolution.")
+
+
 # Keep entity_type identifiers stable so existing insights, runs, and schedules remain readable.
-class Insight(NemoEntity, EvidenceCompatibility, entity_type="insights_insight"):
+class Insight(NemoEntity, InsightFields, entity_type="insights_insight"):
     """A persistent problem, theme, or category of issues in the agent under test."""
 
+    resolved_by_evaluation_id: NullableResolutionText = Field(
+        default=None, description="Store-assigned ID of the resolving evaluation at the time it was attached."
+    )
     compass_id: NullableCompassId = Field(
         default=None,
         min_length=1,

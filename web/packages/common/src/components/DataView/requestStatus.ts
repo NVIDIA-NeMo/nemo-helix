@@ -5,6 +5,8 @@ import type { QueryStatus } from '@nemo/common/src/components/DataView/internal/
 
 /** DataView request status: an error wins over an in-flight fetch. */
 export const requestStatus = (error: unknown, isFetching: boolean): QueryStatus | undefined => {
-  if (error) return 'error';
+  if (error) {
+    return 'error';
+  }
   return isFetching ? 'loading' : undefined;
 };

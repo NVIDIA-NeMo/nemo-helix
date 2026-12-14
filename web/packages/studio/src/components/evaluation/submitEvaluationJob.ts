@@ -18,9 +18,8 @@ export const MODE_EXPERIMENT = 'experiment';
  *  `description` is the only tag the fileset API can filter on. */
 export const MODEL_EVAL_CONFIG_DESCRIPTION = 'Model Evaluation Config';
 
-/** The fileset that stores an experiment's eval config and data artifacts. */
-export const filesetNameForExperiment = (experimentName: string): string =>
-  `${experimentName}-data`;
+export const filesetNameForEvaluation = (evaluationName: string): string =>
+  `${evaluationName}-data`;
 
 /** Default parallelism for a submitted eval (Studio default; the config value is a hint). */
 export const DEFAULT_MAX_CONCURRENT_TASKS = 1;
@@ -145,9 +144,9 @@ export interface SubmitSelections {
  *  stamped so the job can be matched to its agent: the dataset target has no ``kind`` to match
  *  on, and the backend only derives the name at publish time without persisting it. It must stay
  *  the bare name — Intake's ``agent_name`` filter matches it exactly. */
-const publicationSpec = (evaluationId: string | undefined, agent: string) =>
-  evaluationId
-    ? { publication: { intake: { evaluation_id: evaluationId, agent_name: bareName(agent) } } }
+const publicationSpec = (evaluationName: string | undefined, agent: string) =>
+  evaluationName
+    ? { publication: { intake: { evaluation_name: evaluationName, agent_name: bareName(agent) } } }
     : {};
 
 /** ``{ name }`` for the job, stemmed from the experiment it belongs to and falling back to the
@@ -293,9 +292,13 @@ export const serializeEvalConfig = (spec: EvalSpec, format: EvalConfigFormat): s
  *  fileset already exists, so the mismatch is caught here instead. llm-judge only: other metric
  *  types derive their outputs by different rules. */
 const assertJudgeOutputsMatchScores = (metric: InlineMetricBundle, where: string): void => {
-  if (metric.metric_type !== 'llm-judge') return;
+  if (metric.metric_type !== 'llm-judge') {
+    return;
+  }
   const scores = metric.payload.metric.scores;
-  if (!Array.isArray(scores) || !Array.isArray(metric.outputs)) return;
+  if (!Array.isArray(scores) || !Array.isArray(metric.outputs)) {
+    return;
+  }
 
   const scoreNames = scores
     .map((score) => (score as { name?: unknown })?.name)

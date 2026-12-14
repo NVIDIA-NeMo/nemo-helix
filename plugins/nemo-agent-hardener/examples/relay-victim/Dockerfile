@@ -11,11 +11,8 @@
 # It is a normal Fabric image plus three things the war-game needs, each marked below.
 FROM python:3.12-slim
 
-# iproute2 and a `sandbox` user: the OpenShell sandbox needs both.  [war-game]
-RUN apt-get update \
- && apt-get install -y --no-install-recommends iproute2 \
- && rm -rf /var/lib/apt/lists/* \
- && groupadd --system sandbox \
+# A `sandbox` user: the OpenShell sandbox runs the agent as it.  [war-game]
+RUN groupadd --system sandbox \
  && useradd --system --gid sandbox --create-home --home-dir /home/sandbox --shell /bin/bash sandbox
 
 WORKDIR /workspace

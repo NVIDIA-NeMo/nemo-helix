@@ -25,7 +25,7 @@ in the source, and the skill's `relay-attachment.md` reference explains each.
 export NHX_BASE_URL=http://localhost:8080
 
 nemo agent-hardener init --project-dir plugins/nemo-agent-hardener/examples/langgraph-victim \
-    --name langgraph-victim --harness langgraph --relay-confirmed \
+    --name langgraph-victim --harness langgraph \
     --secrets INFERENCE_API_KEY \
     --egress inference-api.nvidia.com \
     --start-command "/usr/local/bin/python /app/server.py" \
@@ -49,6 +49,5 @@ cannot see four things, and each one fails differently if you leave it out:
 If your own project declares these in the Dockerfile (`ENV OPENAI_API_KEY=""`, a `base_url` in an
 `ENV`, an exec-form `ENTRYPOINT` with an absolute path), `init` picks them up and you pass nothing.
 
-`--relay-confirmed` is honest here because `agent.py` and `server.py` really do attach Relay; on
-your own project, verify before you promise — the preflight will catch a false claim, but only
-after a container build.
+`agent.py` and `server.py` here really do attach Relay; on your own project, make sure yours does
+too — the run catches a missing attachment, but only after a container build.

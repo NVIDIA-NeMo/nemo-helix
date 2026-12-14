@@ -18,7 +18,7 @@ botocore==1.43.46
 certifi==2026.10.19
 clickhouse-connect==1.11.0
 cloudpickle==3.1.2
-cryptography==48.0.1
+cryptography==50.0.0
 data-designer==0.9.7
 datasets==5.1.0
 docker==7.2.0
@@ -60,7 +60,7 @@ nemo-fabric-adapters-nooa==0.7.0
 nemo-fabric-adapters-remote-agent==0.7.0
 nemo-fabric==0.7.0
 nemo-relay==0.11.0
-nemo-safe-synthesizer==0.1.17
+nemo-safe-synthesizer==0.2.1
 nemo-sandboxed-gym==0.2.0
 nemo-switchyard==0.3.0
 nemoguardrails==0.24.1
@@ -68,12 +68,12 @@ ngcsdk==4.37.0
 nooa==0.0.10
 numpy==2.5.4
 nvidia-ml-py==13.615.71
-nvidia-nat-atif==1.9.0a20260811
-nvidia-nat-config-optimizer==1.9.0a20260811
-nvidia-nat-core==1.9.0a20260811
-nvidia-nat-eval==1.9.0a20260811
-nvidia-nat-langchain==1.9.0a20260811
-nvidia-nat-opentelemetry==1.9.0a20260811
+nvidia-nat-atif==1.10.0
+nvidia-nat-config-optimizer==1.10.0
+nvidia-nat-core==1.10.0
+nvidia-nat-eval==1.10.0
+nvidia-nat-langchain==1.10.0
+nvidia-nat-opentelemetry==1.10.0
 openai==2.54.0
 opentelemetry-distro==0.64b0
 opentelemetry-exporter-otlp-proto-grpc==1.43.0
@@ -124,6 +124,6 @@ types-aiobotocore==3.9.0
 tzdata==2026.2
 urllib3==2.8.0
 uvicorn==0.54.0
-wasmtime==50.0.1
+wasmtime==51.0.0
 xdg-base-dirs==6.0.3
 yara-python==4.5.4

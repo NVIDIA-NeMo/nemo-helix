@@ -83,7 +83,9 @@ const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ?
  */
 const cap = (label: string, errors: string[], underSuccess = false): ImportTraceResult[] => {
   const [first, ...rest] = errors;
-  if (first === undefined) return [];
+  if (first === undefined) {
+    return [];
+  }
   const shown = rest.slice(0, MAX_ERROR_ROWS - 1).map((message) => ({
     label,
     status: 'error' as const,
@@ -119,9 +121,46 @@ const spanAgentName = (span: DirectSpanInput): string | undefined => {
   const attributes = span.attributes ?? {};
   for (const key of AGENT_NAME_KEYS) {
     const value = attributes[key];
-    if (typeof value === 'string' && value.length > 0) return value;
+    if (typeof value === 'string' && value.length > 0) {
+      return value;
+    }
   }
   return undefined;
+};
+
+const rawSpansOf = (document: unknown) => {
+  const wrapper = isPlainObject(document) && Array.isArray(document.spans) ? document : undefined;
+  if (wrapper) {
+    return { wrapper, rawSpans: wrapper.spans as unknown[] };
+  }
+  if (Array.isArray(document)) {
+    return { wrapper, rawSpans: document };
+  }
+  return { wrapper, rawSpans: isPlainObject(document) ? [document] : [] };
+};
+
+export const namedAgentsOf = ({ label, detection }: SelectedTraceFile): string[] => {
+  const document = 'document' in detection ? detection.document : undefined;
+  const names = new Set<string>();
+  if (detection.format === 'atif') {
+    for (const { trajectory } of parseAtifValue(label, document).traces) {
+      const name = trajectory.agent?.name;
+      if (name?.trim()) {
+        names.add(name);
+      }
+    }
+  }
+  if (detection.format === 'spans') {
+    for (const entry of rawSpansOf(document).rawSpans) {
+      const name = isPlainObject(entry)
+        ? spanAgentName(entry as unknown as DirectSpanInput)
+        : undefined;
+      if (name?.trim()) {
+        names.add(name);
+      }
+    }
+  }
+  return [...names];
 };
 
 const ingestAtifFile = async (
@@ -144,9 +183,13 @@ const ingestAtifFile = async (
     try {
       await ingestAtif(workspace, data);
       imported += 1;
-      if (agent && reattributedFrom(trajectory, agent)) reattributed += 1;
+      if (agent && reattributedFrom(trajectory, agent)) {
+        reattributed += 1;
+      }
       const name = data.agent?.name;
-      if (name) agents.push(name);
+      if (name) {
+        agents.push(name);
+      }
     } catch (error) {
       errors.push(`${item}: ${messageOf(error)}`);
     }
@@ -169,15 +212,9 @@ const ingestSpansFile = async (
   { label, detection }: SelectedTraceFile,
   { workspace, agent, source }: IngestOptions
 ): Promise<IngestOutcome> => {
-  const document = 'document' in detection ? detection.document : undefined;
-  const wrapper = isPlainObject(document) && Array.isArray(document.spans) ? document : undefined;
-  const rawSpans: unknown[] = wrapper
-    ? (wrapper.spans as unknown[])
-    : Array.isArray(document)
-      ? document
-      : isPlainObject(document)
-        ? [document]
-        : [];
+  const { wrapper, rawSpans } = rawSpansOf(
+    'document' in detection ? detection.document : undefined
+  );
   const batchSource =
     (typeof wrapper?.source === 'string' && wrapper.source) || source || DEFAULT_SPANS_SOURCE;
 
@@ -212,7 +249,9 @@ const ingestSpansFile = async (
       imported += batch.length;
       for (const span of batch) {
         const name = spanAgentName(span);
-        if (name) agents.add(name);
+        if (name) {
+          agents.add(name);
+        }
       }
     } catch (error) {
       errors.push(

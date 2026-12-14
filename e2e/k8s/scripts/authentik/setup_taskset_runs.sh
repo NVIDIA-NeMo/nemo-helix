@@ -11,9 +11,10 @@
 #   2. with NHX_E2E_LOAD_IMAGES=1, load the step, builder and kaniko images from the local Docker into kind
 #   3. OpenSandbox, with sandboxes pulling task images from the builder's registry
 #   4. helm upgrade --reuse-values -f e2e/k8s/values/authentik-taskset-runs.yaml: evals, builder, controllers
+#   4b. the gateway's CA Secret in the build namespace, for the build steps' builder.stepConfig mount
 #   5. the node pulls from the in-cluster builder registry
 #   6. the gateway on https://127.0.0.1:18082, kept up
-#   7. nemo-setup becomes the platform admin and creates the builder's secrets in `system`; tokens last 3 h
+#   7. nemo-setup creates the builder's secrets in `system` using the overlay's admin binding; tokens last 3 h
 #
 # Inputs:
 #   NHX_E2E_IMAGE_REGISTRY, NHX_E2E_IMAGE_TAG   the platform images (nhx-api, -tasks, -builder-tasks, -kaniko)
@@ -85,6 +86,28 @@ log "helm upgrade with e2e/k8s/values/authentik-taskset-runs.yaml"
 helm -n "${NAMESPACE}" upgrade "${RELEASE}" contrib/auth/authentik/helm --reuse-values \
     -f e2e/k8s/values/authentik-taskset-runs.yaml \
     --set-file nemo-helix.builder.devRegistry.password="${password_file}" >/dev/null
+
+# 4b. The build steps trust the gateway's self-signed CA: step 4's values mount it (builder.stepConfig) from a copy of
+# the CA Secret in the build namespace, which this step makes. Then wait for the rollout the values started.
+log "copying the gateway CA into the build namespace"
+config="$(kubectl -n "${NAMESPACE}" get configmap nemo-helix-config -o jsonpath='{.data.config\.yaml}')"
+builds_namespace="$(uv run --frozen python -c '
+import sys, yaml
+profiles = [e for e in yaml.safe_load(sys.stdin)["jobs"]["executors"] if str(e.get("profile", "")).startswith("build-")]
+print(profiles[0]["config"]["namespace"] if profiles else "")
+' <<<"${config}")"
+[[ -n "${builds_namespace}" ]] || die "no build-* profiles in the platform config; is the builder enabled?"
+kubectl -n "${NAMESPACE}" get secret nemo-helix-envoy-tls -o json | python3 -c '
+import json, sys
+secret = json.load(sys.stdin)
+print(json.dumps({
+    "apiVersion": "v1",
+    "kind": "Secret",
+    "metadata": {"name": "nemo-helix-envoy-tls"},
+    "data": {key: secret["data"][key] for key in ("ca.crt", "ca-bundle.crt")},
+}))
+' | kubectl -n "${builds_namespace}" apply --server-side --force-conflicts --field-manager=authentik-e2e -f - >/dev/null
+# Server-side: client-side apply keeps a copy in an annotation, and the bundle's public roots overflow its 256 KiB.
 kubectl -n "${NAMESPACE}" rollout status deploy/nemo-helix-api --timeout=10m
 kubectl -n "${NAMESPACE}" rollout status deploy/nemo-helix-core-controller --timeout=5m
 
@@ -98,8 +121,7 @@ for service in evals builder; do
     [[ "${status}" == *"\"${service}\""* ]] || die "${service} is not running: ${status}"
 done
 
-# 7. The platform admin (no demo user has auth.admin_email) and the builder's push secrets in `system`.
-authentik_admin set-email nemo-setup "${PLATFORM_ADMIN_EMAIL}"
+# 7. Create the builder's push secrets as the admin seeded by the taskset overlay.
 # One token outlasts both tests (up to 84 min within their budgets), not Authentik's 1 h default. Set here, after both
 # blueprint applies (run.sh's and the helm upgrade's), not in the shared demo blueprint, whose reapply keeps it.
 authentik_admin token-validity nemo-helix hours=3

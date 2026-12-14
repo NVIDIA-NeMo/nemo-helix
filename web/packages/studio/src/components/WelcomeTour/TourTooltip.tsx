@@ -29,7 +29,9 @@ export const TourTooltip: FC<TourTooltipProps> = ({ onClose }) => {
     setCoords(computePosition(targetRect, rect, step.position ?? 'bottom'));
   }, [targetRect, step, currentStep]);
 
-  if (!step || !targetRect) return null;
+  if (!step || !targetRect) {
+    return null;
+  }
 
   return (
     <div

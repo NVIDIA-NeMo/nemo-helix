@@ -95,6 +95,15 @@ def test_oidc_brokered_public_client_requires_server_session_key() -> None:
         OIDCConfig(public_client=OIDCPublicClientConfig(client_id="public", server_side_sessions=True))
 
 
+@pytest.mark.parametrize("token_endpoint", ["http://idp.example/token", "//idp.example/token", "https:///token"])
+def test_only_brokered_public_clients_require_https_token_endpoint(token_endpoint: str) -> None:
+    direct_client = OIDCPublicClientConfig(client_id="public", token_endpoint=token_endpoint)
+    assert direct_client.token_endpoint == token_endpoint
+
+    with pytest.raises(ValidationError, match="Brokered public OIDC token_endpoint must be an HTTPS URL"):
+        OIDCPublicClientConfig(client_id="public", server_side_sessions=True, token_endpoint=token_endpoint)
+
+
 def test_oidc_confidential_client_requires_server_session_key() -> None:
     confidential = OIDCConfidentialClientConfig(
         client_id="confidential",
@@ -118,6 +127,17 @@ def test_oidc_confidential_client_rejects_legacy_session_key_location() -> None:
         )
 
 
+@pytest.mark.parametrize("token_endpoint", ["http://idp.example/token", "//idp.example/token", "https:///token"])
+def test_oidc_confidential_client_requires_https_token_endpoint(token_endpoint: str) -> None:
+    with pytest.raises(ValidationError, match="Confidential OIDC token_endpoint must be an HTTPS URL"):
+        OIDCConfidentialClientConfig(
+            client_id="confidential",
+            client_secret_env_var="NHX_OIDC_CLIENT_SECRET",
+            login_redirect_uri="https://gateway.example/apis/auth/v2/login/callback",
+            token_endpoint=token_endpoint,
+        )
+
+
 def test_oidc_server_sessions_do_not_enable_public_broker_by_presence() -> None:
     config = OIDCConfig(
         public_client=OIDCPublicClientConfig(client_id="public"),
@@ -138,7 +158,7 @@ def test_oidc_workload_profile_presence_enables_workload_configuration() -> None
 
 @pytest.mark.parametrize("enabled", [True, False])
 def test_oidc_workload_accepts_deprecated_token_review_toggle(enabled: bool) -> None:
-    with pytest.warns(FutureWarning, match="false no longer disables TokenReview"):
+    with pytest.warns(FutureWarning, match="deprecated and ignored"):
         config = OIDCWorkloadConfig.model_validate(
             {"client_id": "nemo-workload", "kubernetes_token_review_enabled": enabled}
         )
@@ -182,7 +202,7 @@ def test_oidc_workload_still_rejects_unknown_settings() -> None:
         ("client_authentication", "public_client or confidential_client"),
         ("session_encryption_key_env_var", "server_sessions.encryption_key_env_var"),
         ("workload_client_id", "workload.client_id"),
-        ("workload_kubernetes_token_review_enabled", "workload (Kubernetes TokenReview is automatic)"),
+        ("workload_kubernetes_token_review_enabled", "workload"),
     ],
 )
 def test_oidc_removed_flat_fields_have_exact_migration_error(removed_field: str, replacement: str) -> None:
@@ -267,3 +287,16 @@ def test_oidc_profiles_load_from_nested_environment(monkeypatch: pytest.MonkeyPa
     assert config.oidc.server_sessions.encryption_key_env_var == "SESSION_KEY"
     assert config.oidc.workload is not None
     assert config.oidc.workload.client_id == "workload-from-env"
+
+
+@pytest.mark.parametrize("settings", [{}, {"token_exchange": False}, {"token_exchange": True}])
+def test_oidc_external_exchange_is_public_client_opt_in(settings: dict[str, bool]) -> None:
+    config = OIDCConfig.model_validate(
+        {
+            "enabled": True,
+            "issuer": "https://idp.example.com",
+            "audience": "helix-api",
+            "public_client": {"client_id": "public", **settings},
+        }
+    )
+    assert config.token_exchange_client_id == ("public" if settings.get("token_exchange") else None)

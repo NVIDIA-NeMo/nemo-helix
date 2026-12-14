@@ -205,6 +205,43 @@ describe('platformFetch', () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
+  it('uses server-session credentials for a confidential-only deployment with no public client id', async () => {
+    // The issuer is served for any OIDC deployment; the public client id is empty without one.
+    vi.stubEnv('VITE_AUTH_AUTHORITY', 'https://auth.example.test');
+    vi.stubEnv('VITE_AUTH_CLIENT_ID', '');
+    vi.stubEnv('VITE_PLATFORM_BASE_URL', 'https://platform.example.test/');
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          auth_enabled: true,
+          oidc: {
+            clients: [
+              {
+                name: 'confidential',
+                client_id: 'studio-confidential',
+                default: true,
+                client_authentication: 'client_secret_basic',
+              },
+            ],
+          },
+        })
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { platformFetch } = await importFreshRequestModule();
+
+    await platformFetch('/apis/example', { headers: { Authorization: 'Bearer stale-token' } });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0]?.[0]).toContain('/apis/auth/discovery');
+    const request = fetchMock.mock.calls[1]?.[1] as RequestInit | undefined;
+    const headers = new Headers(request?.headers);
+    expect(request?.credentials).toBe('include');
+    expect(headers.get('X-Source')).toBe('NeMo Studio');
+    expect(headers.has('Authorization')).toBe(false);
+  });
+
   it('skips discovery and sends unauthenticated platform requests when no client id is configured', async () => {
     vi.stubEnv('VITE_PLATFORM_BASE_URL', 'https://platform.example.test/');
     const fetchMock = vi.fn().mockResolvedValueOnce(new Response(null, { status: 204 }));

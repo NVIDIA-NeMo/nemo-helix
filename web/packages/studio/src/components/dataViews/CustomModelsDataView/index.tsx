@@ -9,6 +9,7 @@ import {
   StudioDataView,
 } from '@nemo/common/src/components/DataView/StudioDataView';
 import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfirmationModal';
+import { DisabledReasonTooltip } from '@nemo/common/src/components/DisabledReasonTooltip';
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
 import {
@@ -33,7 +34,7 @@ import type {
   ModelEntitySortField,
   ModelsListModelsParams,
 } from '@nemo/sdk/generated/platform/schema';
-import { Anchor, Button, Text, Tooltip } from '@nvidia/foundations-react-core';
+import { Anchor, Button, Text } from '@nvidia/foundations-react-core';
 import { queryClient } from '@studio/api/queryClient';
 import {
   DEFAULT_CUSTOM_MODELS_FILTER,
@@ -48,12 +49,10 @@ import { FinetuningTypeFilterField } from '@studio/components/dataViews/CustomMo
 import { KindTag } from '@studio/components/dataViews/CustomModelsDataView/KindTag';
 import { BaseModelSearchFilterField } from '@studio/components/FilterFields';
 import type { ModelPanelTab } from '@studio/components/sidePanels/ModelPanels/ModelPanel';
-import { INTAKE_ENABLED } from '@studio/constants/environment';
 import { DELETE_ADAPTER_DESCRIPTION, DELETE_MODEL_DESCRIPTION } from '@studio/constants/models';
 import { useCustomizationJobsForModels } from '@studio/hooks/useCustomizationJobsForModels';
 import { useModelDeploymentStatuses } from '@studio/hooks/useModelDeploymentStatuses';
 import {
-  getIntakeTracesRoute,
   getNewCustomizationJobRoute,
   getWorkspaceCustomizationJobDetailsRoute,
 } from '@studio/routes/utils';
@@ -447,16 +446,6 @@ export const CustomModelsDataView: FC<CustomModelsDataViewProps> = ({
                       },
                       ...jobEntries,
                       ...deployEntries,
-                      ...(INTAKE_ENABLED
-                        ? [
-                            {
-                              label: 'View Intake',
-                              onSelect: () => {
-                                navigate(getIntakeTracesRoute(workspace));
-                              },
-                            },
-                          ]
-                        : []),
                     ],
                     deleteAction: {
                       onSelect: () => setDeleteTarget({ kind: 'model', name: row.name }),
@@ -488,11 +477,11 @@ export const CustomModelsDataView: FC<CustomModelsDataViewProps> = ({
         searchField="name"
         makeColumns={makeColumns}
         renderBulkActions={() => (
-          <Tooltip slotContent="Delete functionality is not yet available">
-            <Button kind="tertiary" disabled aria-label="Delete selected models">
+          <DisabledReasonTooltip reason="Delete functionality is not yet available">
+            <Button kind="tertiary" disabled="focusable" aria-label="Delete selected models">
               <Trash /> Delete
             </Button>
-          </Tooltip>
+          </DisabledReasonTooltip>
         )}
         onRowClick={(row: ModelTableRow) => {
           if (row._parentModel) {

@@ -22,7 +22,7 @@ export interface FilesetValidationChecksProps {
   results: readonly FilesetCheckResult[];
 }
 
-type GroupId = 'failed' | 'passed' | 'not-checked';
+type GroupId = 'failed' | 'passed' | 'needs-mapping' | 'not-checked';
 
 interface Appearance {
   icon: typeof CheckCircle;
@@ -55,6 +55,13 @@ const ROW_APPEARANCE: Record<FilesetCheckState, RowAppearance> = {
     statusText: 'Optional, not met',
     textClass: 'text-primary',
   },
+  // A required column with no source column mapped yet. Informational, since mapping resolves it.
+  'needs-mapping': {
+    icon: InfoCircle,
+    iconClass: 'text-feedback-info',
+    statusText: 'Needs mapping',
+    textClass: 'text-primary',
+  },
   'not-checked': {
     icon: SubtractCircle,
     iconClass: 'text-disabled',
@@ -66,19 +73,34 @@ const ROW_APPEARANCE: Record<FilesetCheckState, RowAppearance> = {
 interface Group extends Appearance {
   id: GroupId;
   label: string;
+  /** Used instead of `label` when the count is not 1, for labels whose verb agrees with the count. */
+  pluralLabel?: string;
 }
 
 /** The order the design shows the groups in. */
 const GROUPS: readonly Group[] = [
   { id: 'passed', label: 'passed', icon: CheckCircle, iconClass: 'text-feedback-success' },
   { id: 'failed', label: 'failed', icon: IconError, iconClass: 'text-feedback-danger' },
+  {
+    id: 'needs-mapping',
+    label: 'needs mapping',
+    pluralLabel: 'need mapping',
+    icon: InfoCircle,
+    iconClass: 'text-feedback-info',
+  },
   { id: 'not-checked', label: 'not checked yet', icon: SubtractCircle, iconClass: 'text-disabled' },
 ];
+
+/** The groups that need the user to act, so they open on their own when a run settles. */
+const ACTIONABLE_GROUPS: readonly GroupId[] = ['failed', 'needs-mapping'];
 
 /** An unmet optional check is informational, so it is listed with the passed checks. */
 const getGroupId = (state: FilesetCheckState): GroupId => {
   if (state === 'failed') {
     return 'failed';
+  }
+  if (state === 'needs-mapping') {
+    return 'needs-mapping';
   }
   return state === 'not-checked' ? 'not-checked' : 'passed';
 };
@@ -105,25 +127,46 @@ const CheckRow: FC<{ result: FilesetCheckResult }> = ({ result: { check, state }
   );
 };
 
-const countLabel = (count: number, label: string): string =>
-  `${count} check${count === 1 ? '' : 's'} ${label}`;
+/** The verb agrees with the count: "1 check needs mapping", "2 checks need mapping". */
+const countLabel = (count: number, { label, pluralLabel }: Group): string =>
+  `${count} check${count === 1 ? '' : 's'} ${count === 1 ? label : (pluralLabel ?? label)}`;
+
+const isActionable = (state: FilesetCheckState): boolean =>
+  ACTIONABLE_GROUPS.includes(getGroupId(state));
 
 /**
  * The list of validation checks for a picked fileset. Renders what `useFilesetValidation` reports.
  */
 export const FilesetValidationChecks: FC<FilesetValidationChecksProps> = ({ status, results }) => {
-  // The list starts collapsed. When the status or the set of failed checks changes, the failed group
-  // opens if there are failures, so new failures are never hidden. Otherwise the user's choice stays.
-  const failedKey = [
+  // The list starts collapsed. When the status or the set of checks that need action (failed, needs
+  // mapping) changes, those groups open, so new problems are never hidden. Otherwise the user's
+  // choice stays.
+  const actionKey = [
     status,
-    ...results.filter((result) => result.state === 'failed').map((result) => result.check.id),
+    ...results
+      .filter((result) => isActionable(result.state))
+      .map((result) => `${result.state}:${result.check.id}`),
   ].join('|');
-  const [seenFailedKey, setSeenFailedKey] = useState(failedKey);
-  const [failedOpen, setFailedOpen] = useState(false);
-  if (seenFailedKey !== failedKey) {
-    setSeenFailedKey(failedKey);
-    setFailedOpen(results.some((result) => result.state === 'failed'));
+  const [seenActionKey, setSeenActionKey] = useState(actionKey);
+  const [openGroups, setOpenGroups] = useState<ReadonlySet<GroupId>>(new Set());
+  if (seenActionKey !== actionKey) {
+    setSeenActionKey(actionKey);
+    setOpenGroups(
+      new Set(
+        results.filter((result) => isActionable(result.state)).map((r) => getGroupId(r.state))
+      )
+    );
   }
+  const setGroupOpen = (id: GroupId, open: boolean) =>
+    setOpenGroups((current) => {
+      const next = new Set(current);
+      if (open) {
+        next.add(id);
+      } else {
+        next.delete(id);
+      }
+      return next;
+    });
 
   if (results.length === 0) {
     return null;
@@ -138,7 +181,7 @@ export const FilesetValidationChecks: FC<FilesetValidationChecksProps> = ({ stat
     status === 'checking'
       ? 'Checking…'
       : status === 'settled'
-        ? `Checks finished: ${groups.map(({ label, rows }) => countLabel(rows.length, label)).join(', ')}.`
+        ? `Checks finished: ${groups.map((group) => countLabel(group.rows.length, group)).join(', ')}.`
         : '';
 
   return (
@@ -162,31 +205,39 @@ export const FilesetValidationChecks: FC<FilesetValidationChecksProps> = ({ stat
       {status === 'checking' ? null : (
         <TreeNavRoot aria-label="Validation checks">
           <TreeNavList>
-            {groups.map(({ id, label, icon: Icon, iconClass, rows }) => (
-              <TreeNavBranch
-                key={id}
-                {...(id === 'failed' ? { open: failedOpen, onOpenChange: setFailedOpen } : {})}
-              >
-                <TreeNavBranchTrigger
-                  className="hover:!bg-transparent"
-                  slotIcon={
-                    <Icon
-                      size="16px"
-                      variant={id === 'failed' ? 'line' : 'fill'}
-                      className={iconClass}
-                      aria-hidden="true"
-                    />
-                  }
+            {groups.map((group) => {
+              const { id, icon: Icon, iconClass, rows } = group;
+              return (
+                <TreeNavBranch
+                  key={id}
+                  {...(ACTIONABLE_GROUPS.includes(id)
+                    ? {
+                        open: openGroups.has(id),
+                        onOpenChange: (open: boolean) => setGroupOpen(id, open),
+                      }
+                    : {})}
                 >
-                  {countLabel(rows.length, label)}
-                </TreeNavBranchTrigger>
-                <TreeNavList className="ml-4 border-l border-base">
-                  {rows.map((result) => (
-                    <CheckRow key={result.check.id} result={result} />
-                  ))}
-                </TreeNavList>
-              </TreeNavBranch>
-            ))}
+                  <TreeNavBranchTrigger
+                    className="hover:!bg-transparent"
+                    slotIcon={
+                      <Icon
+                        size="16px"
+                        variant={id === 'failed' ? 'line' : 'fill'}
+                        className={iconClass}
+                        aria-hidden="true"
+                      />
+                    }
+                  >
+                    {countLabel(rows.length, group)}
+                  </TreeNavBranchTrigger>
+                  <TreeNavList className="ml-4 border-l border-base">
+                    {rows.map((result) => (
+                      <CheckRow key={result.check.id} result={result} />
+                    ))}
+                  </TreeNavList>
+                </TreeNavBranch>
+              );
+            })}
           </TreeNavList>
         </TreeNavRoot>
       )}

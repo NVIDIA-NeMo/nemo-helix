@@ -10,10 +10,11 @@ filter models live in :mod:`nemo_agents_plugin.schema`.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Self
+from uuid import UUID
 
 from nemo_agents_plugin.session_protocol import session_id_to_uuid
 from nemo_helix_plugin.agents.ethos import ETHOS_FILENAME as ETHOS_FILENAME
@@ -60,10 +61,16 @@ from nemo_helix_plugin.agents.types import (
     EnvironmentSpecInline as EnvironmentSpecInline,
 )
 from nemo_helix_plugin.agents.types import (
+    FilesetSkillSource as FilesetSkillSource,
+)
+from nemo_helix_plugin.agents.types import (
     McpFulfillment as McpFulfillment,
 )
 from nemo_helix_plugin.agents.types import (
     ModelProviderOverride as ModelProviderOverride,
+)
+from nemo_helix_plugin.agents.types import (
+    SkillInline as SkillInline,
 )
 from nemo_helix_plugin.auth import AuthContext
 from nemo_helix_plugin.entity import NemoEntity
@@ -100,13 +107,14 @@ class SessionStatus(StrEnum):
 
 # Runtime backend for an AgentDeployment. ``subprocess`` (the default) runs the
 # agent as a local ``nat serve`` process reachable on a loopback ``endpoint``.
-# ``docker``/``k8s``/``openshell`` run the agent as a durable container deployment
+# ``docker``/``k8s``/``openshell``/``opensandbox`` run the agent as a durable container deployment
 # via the deployments plugin; their routable address is projected onto ``endpoints``.
 # Modes that compile to the nemo-deployments plugin (not local subprocess).
-CONTAINER_DEPLOYMENT_MODES: frozenset[str] = frozenset({"docker", "k8s", "openshell"})
+CONTAINER_DEPLOYMENT_MODES: frozenset[str] = frozenset({"docker", "k8s", "openshell", "opensandbox"})
 
-# Container modes whose substrate runs the image ENTRYPOINT/CMD. The OpenShell
-# sandbox supervisor ignores the entrypoint, so openshell needs an explicit command.
+# Container modes whose substrate runs the image ENTRYPOINT/CMD. The OpenShell sandbox
+# supervisor ignores the entrypoint and OpenSandbox requires an explicit one, so both
+# need an explicit command.
 IMAGE_ENTRYPOINT_DEPLOYMENT_MODES: frozenset[str] = frozenset({"docker", "k8s"})
 
 
@@ -234,6 +242,16 @@ class AgentEnvironment(NemoEntity, AgentEnvironmentInline, entity_type="agent_en
     """
 
 
+class Skill(NemoEntity, SkillInline, entity_type="agent_skill"):
+    """A named agent skill: a pointer to where the skill's files live.
+
+    Entity type: ``agent_skill``
+    The entity holds no skill content. Its name is the folder an agent finds the skill under, and its
+    ``source`` says where the files are: a run that names the skill copies them from there when it is
+    submitted.
+    """
+
+
 class AgentInline(BaseModel):
     """Inline Agent - an agent definition without entity identity.
 
@@ -291,6 +309,25 @@ class Agent(NemoEntity, AgentInline, entity_type="agent"):
     plugin_managed_agent: PluginManagedAgentSpec | None = Field(
         default=None, description=PLUGIN_MANAGED_AGENT_DESCRIPTION
     )
+
+
+REDEPLOY_LOCK_TTL_SECONDS = 60
+
+
+class AgentRedeployLock(NemoEntity, entity_type="agent_redeploy_lock"):
+    """One active redeploy per workspace and agent name, independent of the agent's lifetime."""
+
+    lock_id: UUID
+    expires_at: datetime | None = None
+
+    def expired(self, now: datetime) -> bool:
+        deadline = self.expires_at
+        if deadline is None and self.created_at is not None:
+            # Older lock records only have the store's creation timestamp.
+            deadline = self.created_at + timedelta(seconds=REDEPLOY_LOCK_TTL_SECONDS)
+        if deadline is not None and deadline.tzinfo is None:
+            deadline = deadline.replace(tzinfo=UTC)
+        return deadline is None or deadline <= now
 
 
 class AgentDeployment(NemoEntity, entity_type="agent_deployment"):
@@ -376,7 +413,7 @@ class AgentDeployment(NemoEntity, entity_type="agent_deployment"):
         default="subprocess",
         description=(
             "Runtime backend for this deployment. 'subprocess' (default) reads the loopback "
-            "'endpoint'; 'docker'/'k8s'/'openshell' read the projected 'endpoints'."
+            "'endpoint'; 'docker'/'k8s'/'openshell'/'opensandbox' read the projected 'endpoints'."
         ),
     )
     # Dual addressing: subprocess uses loopback ``endpoint``; docker/k8s project

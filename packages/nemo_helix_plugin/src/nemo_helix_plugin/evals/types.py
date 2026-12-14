@@ -74,8 +74,15 @@ class AgentEvalJob(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     name: str = ""
+    description: str | None = None
+    project: str | None = None
+    workspace: str | None = None
     status: str | None = None
+    status_details: dict[str, JsonValue] | None = None
+    error_details: dict[str, JsonValue] | None = None
     spec: dict[str, Any] | None = None
+    ownership: dict[str, JsonValue] | None = None
+    custom_fields: dict[str, JsonValue] | None = None
     id: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
@@ -355,6 +362,30 @@ class TaskImageBuild(BaseModel):
 TaskImageBuildPage = Page[TaskImageBuild]
 
 
+class TaskImageBuildSummary(BaseModel):
+    """The attempt number, status and error of one container image build, without its per-image details."""
+
+    model_config = ConfigDict(extra="allow")
+
+    id: str = Field(pattern=r"^[1-9][0-9]*$")
+    status: str
+    error: str | None = None
+
+
+class TasksetMemberImageBuild(BaseModel):
+    """The newest container image build of one taskset member, for the deployment's default platform."""
+
+    model_config = ConfigDict(extra="allow")
+
+    task: str = Field(pattern=r"^[\w\-\.]+/[\w\-\.]+$")
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    build: TaskImageBuildSummary | None = None
+    unavailable: str | None = Field(default=None, description="`forbidden` or `missing` when `build` can't be read.")
+
+
+TasksetMemberImageBuildPage = Page[TasksetMemberImageBuild]
+
+
 class CreateTaskImageBuildRequest(BaseModel):
     """Request body for building a task revision's container images."""
 
@@ -383,7 +414,14 @@ class SubmitAgentEvalJobRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    name: str | None = None
+    description: str | None = None
+    project: str | None = None
     spec: dict[str, Any]
+    profile: str | None = None
+    options: dict[str, JsonValue] | None = None
+    ownership: dict[str, JsonValue] | None = None
+    custom_fields: dict[str, JsonValue] | None = None
     output_location: str | None = None
 
     _validate_output_location = field_validator("output_location")(validate_output_location)
@@ -567,6 +605,11 @@ class ListRevisionsQueryParams(TypedDict, total=False):
 
 
 class ListTaskImageBuildsQueryParams(TypedDict, total=False):
+    page: NotRequired[int]
+    page_size: NotRequired[int]
+
+
+class ListTasksetImageBuildsQueryParams(TypedDict, total=False):
     page: NotRequired[int]
     page_size: NotRequired[int]
 

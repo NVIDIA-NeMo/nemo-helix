@@ -17,6 +17,7 @@ from nemo_evals.agent_layers.models import AgentLayer
 from nemo_evals.agent_layers.run_agents import agent_layer_request, setup_network_is_public
 from nemo_evals.agent_layers.service import AgentLayerService, AgentNotLayerableError, agent_layer_key
 from nemo_evals.api.fields import TasksetRef, parse_subentity_ref
+from nemo_evals.api.sandbox_profile_access import RestrictedProfileAccess
 from nemo_evals.api.task_definitions.harbor import ResolvedHarborTaskDefinition
 from nemo_evals.api.taskset_run_schemas import (
     TasksetRunDryRunResponse,
@@ -53,7 +54,7 @@ from nemo_evals.jobs.agent_evaluate import AgentEvalJob
 from nemo_evals.jobs.agent_spec import (
     AgentEvalSpec,
     ResolvedTask,
-    registered_agent_files_receipt,
+    agent_files_receipt,
     registered_agent_source,
     target_agent_identity,
 )
@@ -62,10 +63,9 @@ from nemo_evals.jobs.harbor_task_spec import PreparedHarborEnvironment
 from nemo_evals.revisions import RevisionNotFoundError, get_revision
 from nemo_evals.source_authorization import remember_allowed
 from nemo_evals.task_identity import UnsupportedTaskKindError
-from nemo_evals.taskset_runs.entities import MemberPhase, TasksetRunEntity
+from nemo_evals.taskset_runs.entities import MemberPhase
 from nemo_evals.taskset_runs.identifiers import derive_run_id
 from nemo_evals.taskset_runs.plan_storage import delete_fileset_ref
-from nemo_evals.taskset_runs.progress import build_progress
 from nemo_evals.taskset_runs.run_evaluation import (
     EvaluationDatasetMismatchError,
     ForeignEvaluationError,
@@ -98,13 +98,6 @@ logger = logging.getLogger(__name__)
 
 MAX_CONCURRENT_IMAGE_PREPARATIONS = 10
 """Image checks or preparations one submit runs at once (each reads a task archive or an image build)."""
-
-MAX_CONCURRENT_PROGRESS_READS = 10
-"""How many runs the run list counts progress for at the same time.
-
-Counting a run's progress reads all of its tasks from the Entity Store, so this limits how many of those reads
-one list request makes at once.
-"""
 
 
 @dataclass(frozen=True)
@@ -250,6 +243,7 @@ class TasksetRunService:
         task_jobs: TaskJobs | None = None,
         evaluations: RunEvaluations | None = None,
         auth_context: AuthContext | None = None,
+        restricted_profiles: RestrictedProfileAccess | None = None,
     ) -> None:
         """Bind request-scoped storage, identity and budget dependencies.
 
@@ -266,6 +260,8 @@ class TasksetRunService:
             evaluations: Intake operations for a run's Evaluation; defaults to Intake as the caller.
             auth_context: The caller's full principal, stored on each new run for the run controller to
                 create on the caller's behalf; None with auth off.
+            restricted_profiles: Whether the caller may use a sandbox profile marked restricted; the default
+                refuses every restricted profile.
         """
         self._store = store
         self._entities = entity_client
@@ -278,23 +274,22 @@ class TasksetRunService:
         self._task_jobs = task_jobs or JobsServiceTaskJobs(AsyncJobsClient.from_client(async_client))
         self._evaluations = evaluations or IntakeRunEvaluations(AsyncIntakeClient.from_client(async_client))
         self._auth_context = auth_context
+        self._restricted_profiles = restricted_profiles or RestrictedProfileAccess()
 
     async def get(self, workspace: str, run_id: str) -> TasksetRunStatus | None:
-        """Read one stored run with its progress counted from its members, without loading plans or reading Jobs.
+        """Read one stored run with the progress snapshot the controller stored on it: one record read, and no
+        member, plan or Jobs reads.
 
         Args:
             workspace: Workspace that scopes the record lookup.
             run_id: Public run name in that workspace.
 
         Returns:
-            Stored public status with ``progress`` (None while the run has no members), or None only
+            Stored public status with ``progress`` (None while the run has no snapshot), or None only
             when the record is absent. Storage and projection failures propagate for the route to report as errors.
         """
         run = await self._store.find(workspace, run_id)
-        if run is None:
-            return None
-        members = await self._store.list_all_members(run)
-        return to_status(run).model_copy(update={"progress": build_progress(members) if members else None})
+        return to_status(run, progress=True) if run is not None else None
 
     async def list_runs(
         self,
@@ -316,7 +311,8 @@ class TasksetRunService:
             mine: Restrict to the effective caller's runs when True.
             page: One-based page number.
             page_size: Maximum records on the requested page.
-            progress: Include each run's progress, counted from its tasks the same way as getting a single run.
+            progress: Include each run's stored progress snapshot, as getting a single run does. The page is
+                still one run-list read: no members are read.
 
         Returns:
             Newest-first status page preserving the store's pagination and sort.
@@ -330,19 +326,8 @@ class TasksetRunService:
             page_size=page_size,
         )
 
-        statuses = [to_status(run) for run in result.data]
-        if progress:
-            reads = asyncio.Semaphore(MAX_CONCURRENT_PROGRESS_READS)
-
-            async def with_progress(run: TasksetRunEntity, status: TasksetRunStatus) -> TasksetRunStatus:
-                async with reads:
-                    members = await self._store.list_all_members(run)
-                return status.model_copy(update={"progress": build_progress(members) if members else None})
-
-            statuses = await _all(with_progress(run, status) for run, status in zip(result.data, statuses, strict=True))
-
         return Page(
-            data=statuses,
+            data=[to_status(run, progress=progress) for run in result.data],
             pagination=result.pagination,
             sort=result.sort,
             filter=result.filter,
@@ -518,6 +503,7 @@ class TasksetRunService:
         Raises:
             TimeoutAboveMaximumError: The current operator maximum is exceeded.
             HTTPException: The caller cannot read a source.
+            RestrictedSandboxProfileError: The sandbox profile is restricted and the caller wasn't granted it.
             TasksetRunResolutionError: A source is missing or incompatible.
             RunRequestConflict: The key already belongs to another logical request.
             RunEvaluationError: The run's Intake Evaluation couldn't be created; nothing was accepted.
@@ -561,7 +547,7 @@ class TasksetRunService:
         # How the Jobs run (images, TTL, egress, deadlines) stays frozen in the accepted plan. Run status stays
         # readable via GET.
         timeout = check_timeout(req.timeout_seconds, self._config.runs)
-        harbor, policy, dispatcher_profile = await self._check_execution(req)
+        harbor, policy, dispatcher_profile = await self._check_execution(req, workspace)
         await self._authorize(req, workspace)
         if req.publication is not None:
             await self._authorize_publication(workspace)
@@ -577,7 +563,7 @@ class TasksetRunService:
             notices.append(f"submitting returns run {replay.name}, which this idempotency_key already accepted")
 
         pinned, spec = await self._resolve(req, workspace, dry_run=dry_run)
-        snapshot = registered_agent_files_receipt(spec.target)
+        snapshot = agent_files_receipt(spec.target)
         acceptance_started = False
         try:
             try:
@@ -603,6 +589,7 @@ class TasksetRunService:
             plan = TasksetRunPlan(
                 run_id=run_id,
                 workspace=workspace,
+                submitted_by=caller,
                 taskset_ref=pinned.root,
                 spec=spec,
                 max_concurrent_task_jobs=req.execution.max_concurrent_task_jobs,
@@ -661,16 +648,19 @@ class TasksetRunService:
         return get_qualified_image("nhx-tasks", tag=self._platform.image_tag, registry=self._platform.image_registry)
 
     async def _check_execution(
-        self, req: TasksetRunInput
+        self, req: TasksetRunInput, workspace: str
     ) -> tuple[HarborTaskJobsConfig, ResolvedHarborSandboxPolicy, str]:
         """Check the deployment can run the request's execution settings; freeze its sandbox and dispatcher profiles.
 
-        The sandbox profile is frozen with the request's resource overrides. An omitted dispatcher profile
-        is the operator's first ``dispatcher_profiles`` entry.
+        The sandbox profile is frozen with the request's resource overrides. A profile the operator marked
+        restricted needs the caller's permission in ``workspace``, whether the request named it or it is the
+        default. An omitted dispatcher profile is the operator's first ``dispatcher_profiles`` entry.
 
         Raises:
             TasksetRunResolutionError: Runs are off, the profile or dispatcher profile can't be used, or a
                 resource override exceeds the profile's ceilings.
+            RestrictedSandboxProfileError: The profile is restricted and the caller may not use it; always,
+                with authentication off.
         """
         harbor = self._config.runs.harbor
         if harbor is None:
@@ -679,6 +669,8 @@ class TasksetRunService:
             policy = resolve_sandbox_policy(harbor, self._platform, req.execution.sandbox)
         except SandboxPolicyError as exc:
             raise TasksetRunResolutionError(str(exc)) from exc
+        if policy.restricted:
+            await self._restricted_profiles.require(policy.profile, workspace)
         profile = req.execution.dispatcher_profile or harbor.dispatcher_profiles[0]
         if profile not in harbor.dispatcher_profiles:
             allowed = ", ".join(harbor.dispatcher_profiles)

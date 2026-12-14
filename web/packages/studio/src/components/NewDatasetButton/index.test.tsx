@@ -93,6 +93,26 @@ describe('NewDatasetButton', () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
+  it('opens and closes with only onOpenChange passed, and reports each change', async () => {
+    const user = userEvent.setup();
+    const onOpenChange = vi.fn();
+    render(
+      <MockToastProvider>
+        <NewDatasetButton onOpenChange={onOpenChange} />
+      </MockToastProvider>
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Create Dataset' }));
+    expect(await screen.findByRole('tab', { name: 'HuggingFace' })).toBeInTheDocument();
+    expect(onOpenChange).toHaveBeenLastCalledWith(true);
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('tab', { name: 'HuggingFace' })).not.toBeInTheDocument()
+    );
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
+  });
+
   it('navigates to the dataset detail Card tab after creating an external dataset', async () => {
     const user = userEvent.setup();
     renderButton();
@@ -119,7 +139,7 @@ describe('NewDatasetButton', () => {
 
     await user.click(screen.getByRole('button', { name: 'Create Dataset' }));
     await user.click(await screen.findByRole('tab', { name: 'Upload' }));
-    fireEvent.change(screen.getByTestId('create-dataset-files-input'), {
+    fireEvent.change(screen.getByTestId('create-fileset-files-input'), {
       target: { files: [new File(['x'], 'train-data.jsonl')] },
     });
     await waitFor(() =>
@@ -163,7 +183,7 @@ describe('NewDatasetButton', () => {
 
     await user.click(screen.getByRole('button', { name: 'Create Dataset' }));
     await user.click(await screen.findByRole('tab', { name: 'Upload' }));
-    fireEvent.change(screen.getByTestId('create-dataset-files-input'), {
+    fireEvent.change(screen.getByTestId('create-fileset-files-input'), {
       target: { files: [new File(['x'], 'train-data.jsonl')] },
     });
     await waitFor(() =>

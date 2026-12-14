@@ -3,7 +3,7 @@
 
 """Integration tests for deployment reconciliation.
 
-Requires the DockerDeploymentBackend to be registered in BACKEND_CLASSES.
+Requires the DockerDeploymentBackend to be registered in BACKEND_LOADERS.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from docker_availability import skip_without_docker
 from integration_helpers import force_remove_container
 from nemo_deployments_plugin.backends.docker.backend import DockerDeploymentBackend
 from nemo_deployments_plugin.backends.labels import container_name, docker_volume_name
-from nemo_deployments_plugin.backends.registry import BACKEND_CLASSES, ExecutorRegistry
+from nemo_deployments_plugin.backends.registry import BACKEND_LOADERS, ExecutorRegistry
 from nemo_deployments_plugin.config import ControllerConfig
 from nemo_deployments_plugin.entities import (
     Container,
@@ -34,7 +34,7 @@ import docker
 
 pytestmark = [
     pytest.mark.skipif(
-        "docker" not in BACKEND_CLASSES,
+        "docker" not in BACKEND_LOADERS,
         reason="Requires DockerDeploymentBackend",
     ),
     skip_without_docker,

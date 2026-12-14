@@ -9,7 +9,6 @@ import {
   getDataDesignerJobListRoute,
   getEvaluationResultsRoute,
   getGuardrailsRoute,
-  getIntakeTracesRoute,
   getModelCompareRoute,
   getNewDataDesignerJobRoute,
   getNewFilesetRoute,
@@ -224,9 +223,10 @@ const STUDIO_UI_DESTINATIONS: readonly StudioUiDestination[] = [
   },
   {
     id: 'traces',
-    title: 'Open Traces',
-    description: 'Studio has a UI for inspecting intake traces and recording feedback.',
-    getHref: getIntakeTracesRoute,
+    title: 'Open Agent Traces',
+    description:
+      "Studio shows each agent's traces, with feedback, on the agent's Traces tab. Pick an agent from the list.",
+    getHref: getAgentsListRoute,
     requiredFeatureFlags: ['intakeEnabled'],
     patterns: [
       /\bintake (annotation|annotations|traces?|trace review)\b/i,
@@ -262,11 +262,17 @@ export const getStudioUiNavigationSuggestion = (
   workspace: string
 ): StudioUiNavigationSuggestion | undefined => {
   const trimmedPrompt = prompt.trim();
-  if (!trimmedPrompt) return undefined;
+  if (!trimmedPrompt) {
+    return undefined;
+  }
 
   for (const destination of STUDIO_UI_DESTINATIONS) {
-    if (!isDestinationEnabled(destination)) continue;
-    if (!destination.patterns.some((pattern) => pattern.test(trimmedPrompt))) continue;
+    if (!isDestinationEnabled(destination)) {
+      continue;
+    }
+    if (!destination.patterns.some((pattern) => pattern.test(trimmedPrompt))) {
+      continue;
+    }
 
     return {
       id: destination.id,

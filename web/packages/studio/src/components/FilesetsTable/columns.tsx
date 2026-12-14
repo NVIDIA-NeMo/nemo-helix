@@ -85,17 +85,18 @@ export function makeFilesetsTableColumns({
 
             options: [
               { value: '', label: 'All' },
-              { value: StorageConfigType.local, label: 'Local' },
-              { value: StorageConfigType.ngc, label: 'NGC' },
-              { value: StorageConfigType.huggingface, label: 'Hugging Face' },
-              { value: StorageConfigType.s3, label: 'S3' },
-              { value: StorageConfigType.github, label: 'GitHub' },
+              ...Object.values(StorageConfigType).map((type) => ({
+                value: type,
+                label: formatStorageBackendLabel(type) ?? type,
+              })),
             ],
           },
         },
         cell({ row }) {
           const backend = getStorageBackend(row.original?.storage);
-          if (!backend) return null;
+          if (!backend) {
+            return null;
+          }
           const label = formatStorageBackendLabel(backend);
           const Icon = getStorageBackendIcon(backend);
           return (
@@ -126,7 +127,9 @@ export function makeFilesetsTableColumns({
         },
         cell({ row }) {
           const purpose = row.original?.purpose;
-          if (!purpose) return null;
+          if (!purpose) {
+            return null;
+          }
           const color = PURPOSE_TAG_COLORS[purpose];
           return (
             <Tag

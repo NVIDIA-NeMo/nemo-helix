@@ -51,6 +51,7 @@ export interface UseStudioDataViewStateOptions extends Omit<
   /** Maps a filter column id to the API key it's emitted under (id used as-is when absent). Also
    * accepts a function `(id) => key | undefined` for dynamic ids, e.g. `latency_ms`→`latency_ms.mean`. */
   filterFieldMap?: Record<string, string> | ((id: string) => string | undefined);
+  defaultTab?: string;
 }
 
 interface SortEntry {
@@ -72,7 +73,9 @@ const encodeSorting = (sortingState: SortEntry[], multiSort: boolean): string | 
 
 /** Parse the URL `sort` value into ordered sort entries. Single-sort reads only the first field. */
 const decodeSorting = (sortParam: string | null, multiSort: boolean): SortEntry[] => {
-  if (!sortParam) return [];
+  if (!sortParam) {
+    return [];
+  }
   // Always split on comma so a stray multi-field URL is parsed field-by-field; in single-sort mode
   // keep only the first field rather than treating the whole comma string as one (malformed) id.
   const tokens = sortParam
@@ -153,14 +156,22 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
     defaultSort,
     multiSort = false,
     filterFieldMap,
+    defaultTab,
     ...dataViewOptions
   } = options ?? {};
 
   const [searchParams, setSearchParams] = useSearchParams();
+  const unappliedSearchParamsRef = useRef<URLSearchParams | null>(null);
+
+  useEffect(() => {
+    unappliedSearchParamsRef.current = null;
+  }, [searchParams]);
 
   // Parse pagination from URL
   const parsePageParam = (value: string | null, defaultValue: number): number => {
-    if (!value) return defaultValue;
+    if (!value) {
+      return defaultValue;
+    }
     const parsed = parseInt(value, 10);
     return isNaN(parsed) || parsed < 1 ? defaultValue : parsed;
   };
@@ -192,16 +203,18 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
       sort,
       search,
       filters,
+      tab,
     }: {
       page?: number;
       pageSize?: number;
       sort?: string | null;
       search?: string;
       filters?: string | null;
+      tab?: string | null;
     }) => {
       setSearchParams(
         (prev) => {
-          const next = new URLSearchParams(prev);
+          const next = new URLSearchParams(unappliedSearchParamsRef.current ?? prev);
 
           // Handle page
           if (page !== undefined) {
@@ -248,12 +261,21 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
             }
           }
 
+          if (tab !== undefined) {
+            if (tab === null || tab === defaultTab) {
+              next.delete(DATA_VIEW_SEARCH_PARAMS.tab);
+            } else {
+              next.set(DATA_VIEW_SEARCH_PARAMS.tab, tab);
+            }
+          }
+
+          unappliedSearchParamsRef.current = next;
           return next;
         },
         { replace: true }
       );
     },
-    [setSearchParams, defaultPage, defaultPageSize, defaultSortString]
+    [setSearchParams, defaultPage, defaultPageSize, defaultSortString, defaultTab]
   );
 
   // Parse search and filters from URL
@@ -263,6 +285,10 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
     () => decodeColumnFiltersParam(urlFiltersParam),
     [urlFiltersParam]
   );
+  const syncsTab = defaultTab !== undefined;
+  const urlTab = syncsTab
+    ? (searchParams.get(DATA_VIEW_SEARCH_PARAMS.tab) ?? defaultTab)
+    : undefined;
 
   // Initialize DataView with pagination, sorting, search, and filters from URL.
   // Default column pinning is set first so consumers can override via options.
@@ -276,6 +302,7 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
     sorting: urlSorting,
     searchBar: urlSearch,
     columnFilters: urlColumnFilters,
+    tab: syncsTab ? urlTab : dataViewOptions.tab,
   });
 
   // Track previous DataView state to detect internal changes
@@ -440,7 +467,9 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
       if (pendingSearchRef.current === urlSearch) {
         pendingSearchRef.current = undefined;
       }
-      if (pendingSearchRef.current !== undefined) return;
+      if (pendingSearchRef.current !== undefined) {
+        return;
+      }
 
       if (urlSearch !== currentSearch) {
         prevSearchBarRef.current = urlSearch;
@@ -469,7 +498,9 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
       if (pendingFiltersRef.current === currentUrlFiltersJson) {
         pendingFiltersRef.current = undefined;
       }
-      if (pendingFiltersRef.current !== undefined) return;
+      if (pendingFiltersRef.current !== undefined) {
+        return;
+      }
 
       const urlDiffersFromDataView =
         JSON.stringify(currentFilters) !== JSON.stringify(urlColumnFilters);
@@ -480,6 +511,61 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
       }
     }
   }, [dataViewState.columnFiltering, urlColumnFilters, urlFiltersParam, updateUrlParams]);
+
+  const prevTabRef = useRef(dataViewState.tab.state);
+  const pendingTabRef = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    const currentTab = dataViewState.tab.state;
+    const dataViewChanged = currentTab !== prevTabRef.current;
+
+    if (!syncsTab) {
+      if (dataViewChanged) {
+        prevTabRef.current = currentTab;
+        dataViewState.rowSelection.set({});
+      }
+      return;
+    }
+
+    if (dataViewChanged) {
+      prevTabRef.current = currentTab;
+      pendingTabRef.current = currentTab;
+      dataViewState.rowSelection.set({});
+
+      const { pageIndex, pageSize } = dataViewState.pagination.state;
+      if (pageIndex !== 0) {
+        prevPaginationRef.current = { pageIndex: 0, pageSize };
+        pendingPageRef.current = 1;
+        updateUrlParams({ tab: currentTab ?? null, page: 1 });
+        dataViewState.pagination.set((prev: { pageIndex: number; pageSize: number }) => ({
+          ...prev,
+          pageIndex: 0,
+        }));
+      } else {
+        updateUrlParams({ tab: currentTab ?? null });
+      }
+    } else {
+      if (pendingTabRef.current === urlTab) {
+        pendingTabRef.current = undefined;
+      }
+      if (pendingTabRef.current !== undefined) {
+        return;
+      }
+
+      if (urlTab !== currentTab) {
+        prevTabRef.current = urlTab;
+        dataViewState.tab.set(urlTab);
+        dataViewState.rowSelection.set({});
+      }
+    }
+  }, [
+    syncsTab,
+    dataViewState.tab,
+    dataViewState.pagination,
+    dataViewState.rowSelection,
+    urlTab,
+    updateUrlParams,
+  ]);
 
   // Convention-mapped API filter object.
   // The narrowing from TanStack's untyped `ColumnFiltersState` ({id: string, value: unknown}[])
@@ -496,13 +582,16 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
       result.filter = Object.fromEntries(
         debouncedColumnFilters
           .filter((f) => {
-            if (f.value === undefined || f.value === '') return false;
+            if (f.value === undefined || f.value === '') {
+              return false;
+            }
             if (
               typeof f.value === 'object' &&
               f.value !== null &&
               Object.keys(f.value).length === 0
-            )
+            ) {
               return false;
+            }
             return true;
           })
           .map((f) => {

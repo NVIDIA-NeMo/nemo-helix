@@ -184,12 +184,13 @@ describe('FilesetValidationChecks', () => {
     expect(screen.getByText('Validation checks')).toBeInTheDocument();
   });
 
-  it('orders the groups passed, failed, then not checked yet', () => {
+  it('orders the groups passed, failed, needs mapping, then not checked yet', () => {
     render(
       <FilesetValidationChecks
         status="settled"
         results={[
           result('later', 'not-checked'),
+          result('map', 'needs-mapping'),
           result('bad', 'failed'),
           result('good', 'passed'),
         ]}
@@ -199,6 +200,7 @@ describe('FilesetValidationChecks', () => {
     expect(screen.getAllByText(/^\d+ checks? /).map((trigger) => trigger.textContent)).toEqual([
       '1 check passed',
       '1 check failed',
+      '1 check needs mapping',
       '1 check not checked yet',
     ]);
   });
@@ -245,5 +247,99 @@ describe('FilesetValidationChecks', () => {
     expect(screen.getByTestId('fileset-check-good')).toHaveTextContent('Passed:');
     expect(screen.getByTestId('fileset-check-nice')).toHaveTextContent('Optional, not met:');
     expect(screen.getByTestId('fileset-check-later')).toHaveTextContent('Not checked yet:');
+  });
+
+  describe('needs mapping', () => {
+    it('groups them apart from failed, singular and plural', () => {
+      const { rerender } = render(
+        <FilesetValidationChecks
+          status="settled"
+          results={[result('a', 'needs-mapping'), result('b', 'needs-mapping')]}
+        />
+      );
+      expect(screen.getByText('2 checks need mapping')).toBeInTheDocument();
+      expect(screen.queryByText(/checks? failed/)).not.toBeInTheDocument();
+
+      rerender(
+        <FilesetValidationChecks
+          status="settled"
+          results={[result('a', 'needs-mapping'), result('bad', 'failed')]}
+        />
+      );
+      expect(screen.getByText('1 check needs mapping')).toBeInTheDocument();
+      expect(screen.getByText('1 check failed')).toBeInTheDocument();
+    });
+
+    it('opens next to failed when a run settles, leaving passed closed', () => {
+      const { rerender } = render(
+        <FilesetValidationChecks status="checking" results={[result('map', 'not-checked')]} />
+      );
+      rerender(
+        <FilesetValidationChecks
+          status="settled"
+          results={[
+            result('bad', 'failed'),
+            result('map', 'needs-mapping'),
+            result('good', 'passed'),
+          ]}
+        />
+      );
+
+      expect(screen.getByText('bad remedy')).toBeVisible();
+      expect(screen.getByText('map rule')).toBeVisible();
+      expect(screen.getByText('good rule')).not.toBeVisible();
+    });
+
+    it('opens when a run settles with only passed checks alongside it', () => {
+      const { rerender } = render(
+        <FilesetValidationChecks status="checking" results={[result('map', 'not-checked')]} />
+      );
+      rerender(
+        <FilesetValidationChecks
+          status="settled"
+          results={[result('map', 'needs-mapping'), result('good', 'passed')]}
+        />
+      );
+
+      expect(screen.getByText('map rule')).toBeVisible();
+      expect(screen.getByText('good rule')).not.toBeVisible();
+    });
+
+    it('stays closed after the user closes it, until the checks needing mapping change', async () => {
+      const { rerender } = render(
+        <FilesetValidationChecks status="checking" results={[result('a', 'not-checked')]} />
+      );
+      rerender(
+        <FilesetValidationChecks status="settled" results={[result('a', 'needs-mapping')]} />
+      );
+      await userEvent.click(screen.getByText('1 check needs mapping'));
+      expect(screen.getByText('a rule')).not.toBeVisible();
+
+      rerender(
+        <FilesetValidationChecks
+          status="settled"
+          results={[result('a', 'needs-mapping'), result('b', 'needs-mapping')]}
+        />
+      );
+      expect(screen.getByText('a rule')).toBeVisible();
+      expect(screen.getByText('b rule')).toBeVisible();
+    });
+
+    it('shows the rule, names the state in text and uses the filled info icon', () => {
+      render(
+        <FilesetValidationChecks status="settled" results={[result('map', 'needs-mapping')]} />
+      );
+
+      expect(screen.getByText('map rule')).toBeVisible();
+      expect(screen.queryByText('map remedy')).not.toBeInTheDocument();
+      const row = screen.getByTestId('fileset-check-map');
+      expect(row).toHaveTextContent('Needs mapping:');
+      expect(
+        row
+          // eslint-disable-next-line testing-library/no-node-access -- the icon has no role or text; its sprite href names the variant
+          .querySelector('use')
+          ?.getAttribute('href')
+      ).toMatch(/-fill-info-circle$/);
+    });
   });
 });

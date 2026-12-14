@@ -8,18 +8,23 @@ import {
 } from '@nemo/sdk/generated/platform/evaluations';
 import { getGetExperimentQueryKey } from '@nemo/sdk/generated/platform/experiments';
 import type { ExperimentResponse } from '@nemo/sdk/generated/platform/schema';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { ROUTES } from '@studio/constants/routes';
 import { mockApiUrl } from '@studio/mocks/mockApiUrl';
 import { server } from '@studio/mocks/node';
 import { ExperimentDetailRoute } from '@studio/routes/ExperimentDetailRoute';
 import { renderRoute, screen } from '@studio/tests/util/render';
-import { waitFor, within } from '@testing-library/react';
+import { act, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 
 vi.hoisted(() => {
   vi.stubEnv('VITE_FF_OPTIMIZER_ENABLED', 'false');
 });
+
+vi.mock('@studio/components/CommandPalette/pageCommands', () => ({ usePageCommands: vi.fn() }));
+
+const pageActions = () => vi.mocked(usePageCommands).mock.lastCall?.[0] ?? [];
 
 const WORKSPACE = 'test-workspace';
 const GROUP_NAME = 'test-group';
@@ -153,6 +158,37 @@ describe('ExperimentDetailRoute', () => {
     );
   });
 
+  it('offers editing and the view toggles in the command palette', async () => {
+    window.localStorage.clear();
+    mockGroup();
+    await screen.findByRole('button', { name: 'Scorecard' });
+
+    expect(
+      pageActions()
+        .filter((action) => action.enabled !== false)
+        .map((action) => [action.id, action.title])
+    ).toEqual([
+      ['experiment.edit', 'Edit experiment'],
+      ['experiment.toggle-trend', 'Show evaluations over time'],
+      ['experiment.toggle-pareto', 'Show Pareto view'],
+      ['experiment.toggle-scorecard', 'Show scorecard'],
+    ]);
+
+    act(() =>
+      pageActions()
+        .find((action) => action.id === 'experiment.toggle-scorecard')!
+        .perform()
+    );
+    expect(await screen.findByRole('button', { name: 'Hide scorecard' })).toBeInTheDocument();
+
+    act(() =>
+      pageActions()
+        .find((action) => action.id === 'experiment.edit')!
+        .perform()
+    );
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+  });
+
   describe('over-time chart visibility', () => {
     const trendToggle = () => screen.getByRole('button', { name: /over time/i });
 
@@ -218,6 +254,22 @@ describe('ExperimentDetailRoute', () => {
       expect(await screen.findByText('Editable group description')).toBeInTheDocument();
       expect(trendToggle()).toHaveAttribute('aria-pressed', 'true');
     });
+  });
+
+  it('links each evaluation name to its evaluation detail view', async () => {
+    mockGroup({ evaluation_count: 1 }, [
+      {
+        id: 'first',
+        name: 'first',
+        workspace: WORKSPACE,
+        experiment_ids: [group.id],
+        dataset_name: 'dataset',
+        created_at: '2026-10-11T02:00:00Z',
+      },
+    ]);
+
+    const link = await screen.findByRole('link', { name: 'first' }, { timeout: 10_000 });
+    expect(link).toHaveAttribute('href', `/workspaces/${WORKSPACE}/experiment/${GROUP_NAME}/first`);
   });
 
   it('opens the comparison charts in a modal when evaluations are compared', async () => {

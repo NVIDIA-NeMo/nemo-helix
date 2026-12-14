@@ -4,6 +4,9 @@
 # Static authorization data - roles, permissions, and endpoint definitions
 # This is bundled with the policy and served by Entity Store
 authz:
+  entity_mutation_owners:
+    platform_job_group: "service:jobs"
+
   # Permission registry — single source of truth for all permissions
   # Each permission has has_endpoint: true by default. Set to false for permissions
   # checked in policy/code that are not mapped to any API endpoint.
@@ -163,6 +166,21 @@ authz:
         read:
           description: "Read intake traces"
     jobs:
+      members:
+        create:
+          description: "Create group-owned member Jobs"
+        update:
+          description: "Report JobGroup member state changes"
+      admissions:
+        reserve:
+          description: "Reserve JobGroup admission for an Attempt"
+      attempts:
+        prepare:
+          description: "Prepare group-owned Job Attempts"
+        publish:
+          description: "Publish group-owned Job Attempts"
+        cancel:
+          description: "Cancel group-owned Job Attempts"
       cancel:
         description: "Cancel jobs"
       create:
@@ -178,6 +196,17 @@ authz:
         description: "Read jobs"
       update:
         description: "Update jobs"
+      user-concurrency-limits:
+        create:
+          description: "Create per-user job concurrency limit overrides"
+        delete:
+          description: "Delete per-user job concurrency limit overrides"
+        list:
+          description: "List per-user job concurrency limit overrides"
+        read:
+          description: "Read per-user job concurrency limit overrides"
+        update:
+          description: "Update per-user job concurrency limit overrides"
     models:
       adapters:
         read:
@@ -403,6 +432,16 @@ authz:
       - workspaces.members.delete
       - models.trust-remote-code.set
       - models.tool-call-plugin.set
+    JobsController:
+      description: "Internal Jobs controller operations"
+      service_only: true
+      permissions:
+      - jobs.members.create
+      - jobs.members.update
+      - jobs.admissions.reserve
+      - jobs.attempts.prepare
+      - jobs.attempts.publish
+      - jobs.attempts.cancel
     ServiceEntityStore:
       description: "Internal service access to operational entities in the bound workspace"
       service_only: true
@@ -423,6 +462,11 @@ authz:
       - secrets.rotate
       - models.trust-remote-code.set
       - models.tool-call-plugin.set
+      - jobs.user-concurrency-limits.create
+      - jobs.user-concurrency-limits.delete
+      - jobs.user-concurrency-limits.list
+      - jobs.user-concurrency-limits.read
+      - jobs.user-concurrency-limits.update
     DelegatedService:
       description: "Actor-only capability for authentication-verified delegated Secret access"
       service_only: true
@@ -432,6 +476,16 @@ authz:
       description: "Runtime permissions for job workload containers"
       permissions:
       - jobs.logs.create
+    TaskImageBuildRunner:
+      description: "Scoped entity access for Kubernetes task-image-build workers"
+      permissions: []
+    ModelMetadataController:
+      description: "List models and providers and refresh model metadata"
+      permissions:
+      - models.list
+      - models.read
+      - models.update
+      - inference.providers.list
     ServiceSystem:
       description: >-
         Internal Helix service principal (principal IDs matching service:*). Used when no
@@ -439,6 +493,10 @@ authz:
         Wildcard permission grants every API permission for known endpoints.
       permissions:
       - "*"
+
+  # These service principals have a fixed role and need an explicit grant on each method.
+  restricted_service_roles:
+    service:model-metadata: ModelMetadataController
 
   # Explicit direct/delegated endpoint requirements. Missing branches deny that call type.
   endpoints:
@@ -1950,6 +2008,182 @@ authz:
         scopes:
         - jobs:read
         - platform:read
+    /apis/jobs/v2/user-concurrency-limits:
+      get:
+        direct:
+          actor_perms:
+          - jobs.user-concurrency-limits.list
+        delegated:
+          actor_perms: []
+          subject_perms:
+          - jobs.user-concurrency-limits.list
+        scopes:
+        - jobs:read
+        - platform:read
+      post:
+        direct:
+          actor_perms:
+          - jobs.user-concurrency-limits.create
+        delegated:
+          actor_perms: []
+          subject_perms:
+          - jobs.user-concurrency-limits.create
+        scopes:
+        - jobs:write
+        - platform:write
+    /apis/jobs/v2/user-concurrency-limits/{user_id}:
+      delete:
+        direct:
+          actor_perms:
+          - jobs.user-concurrency-limits.delete
+        delegated:
+          actor_perms: []
+          subject_perms:
+          - jobs.user-concurrency-limits.delete
+        scopes:
+        - jobs:write
+        - platform:write
+      get:
+        direct:
+          actor_perms:
+          - jobs.user-concurrency-limits.read
+        delegated:
+          actor_perms: []
+          subject_perms:
+          - jobs.user-concurrency-limits.read
+        scopes:
+        - jobs:read
+        - platform:read
+      put:
+        direct:
+          actor_perms:
+          - jobs.user-concurrency-limits.update
+        delegated:
+          actor_perms: []
+          subject_perms:
+          - jobs.user-concurrency-limits.update
+        scopes:
+        - jobs:write
+        - platform:write
+    /apis/jobs/v2/workspaces/{workspace}/job-groups:
+      get:
+        direct:
+          actor_perms:
+          - jobs.list
+        delegated:
+          actor_perms: []
+          subject_perms:
+          - jobs.list
+        scopes:
+        - jobs:read
+        - platform:read
+      post:
+        direct:
+          actor_perms:
+          - jobs.create
+        delegated:
+          actor_perms: []
+          subject_perms:
+          - jobs.create
+        scopes:
+        - jobs:write
+        - platform:write
+    /apis/jobs/v2/workspaces/{workspace}/job-groups/{identifier}:
+      delete:
+        direct:
+          actor_perms:
+          - jobs.delete
+        delegated:
+          actor_perms: []
+          subject_perms:
+          - jobs.delete
+        scopes:
+        - jobs:write
+        - platform:write
+      get:
+        direct:
+          actor_perms:
+          - jobs.read
+        delegated:
+          actor_perms: []
+          subject_perms:
+          - jobs.read
+        scopes:
+        - jobs:read
+        - platform:read
+      patch:
+        direct:
+          actor_perms:
+          - jobs.update
+        delegated:
+          actor_perms: []
+          subject_perms:
+          - jobs.update
+        scopes:
+        - jobs:write
+        - platform:write
+    /apis/jobs/v2/workspaces/{workspace}/job-groups/{identifier}/cancel:
+      post:
+        direct:
+          actor_perms:
+          - jobs.cancel
+        delegated:
+          actor_perms: []
+          subject_perms:
+          - jobs.cancel
+        scopes:
+        - jobs:write
+        - platform:write
+    /apis/jobs/v2/workspaces/{workspace}/job-groups/{identifier}/members:
+      patch:
+        callers: [service_principal]
+        direct:
+          actor_perms: [jobs.members.update]
+        delegated:
+          actor_perms: [jobs.members.update]
+          subject_perms: []
+        scopes: [jobs:write, platform:write]
+      get:
+        direct:
+          actor_perms:
+          - jobs.read
+        delegated:
+          actor_perms: []
+          subject_perms:
+          - jobs.read
+        scopes:
+        - jobs:read
+        - platform:read
+    /apis/jobs/v2/workspaces/{workspace}/job-groups/{identifier}/members/{index}/job:
+      put:
+        callers: [service_principal]
+        direct:
+          actor_perms: [jobs.members.create]
+        delegated:
+          actor_perms: [jobs.members.create]
+          subject_perms: [jobs.create]
+        scopes: [jobs:write, platform:write]
+    /apis/jobs/v2/workspaces/{workspace}/job-groups/{identifier}/admissions/{attempt}:
+      put:
+        callers: [service_principal]
+        direct:
+          actor_perms: [jobs.admissions.reserve]
+        delegated:
+          actor_perms: [jobs.admissions.reserve]
+          subject_perms: []
+        scopes: [jobs:write, platform:write]
+    /apis/jobs/v2/workspaces/{workspace}/job-groups/{identifier}/retry:
+      post:
+        direct:
+          actor_perms:
+          - jobs.update
+        delegated:
+          actor_perms: []
+          subject_perms:
+          - jobs.update
+        scopes:
+        - jobs:write
+        - platform:write
     /apis/jobs/v2/workspaces/{workspace}/jobs:
       get:
         direct:
@@ -1997,7 +2231,33 @@ authz:
         scopes:
         - jobs:read
         - platform:read
+    /apis/jobs/v2/workspaces/{workspace}/jobs/{job}/attempts/{attempt}/publish:
+      post:
+        callers: [service_principal]
+        direct:
+          actor_perms: [jobs.attempts.publish]
+        delegated:
+          actor_perms: [jobs.attempts.publish]
+          subject_perms: []
+        scopes: [jobs:write, platform:write]
+    /apis/jobs/v2/workspaces/{workspace}/jobs/{job}/attempts/{attempt}/cancel:
+      post:
+        callers: [service_principal]
+        direct:
+          actor_perms: [jobs.attempts.cancel]
+        delegated:
+          actor_perms: [jobs.attempts.cancel]
+          subject_perms: []
+        scopes: [jobs:write, platform:write]
     /apis/jobs/v2/workspaces/{workspace}/jobs/{job}/attempts/{attempt}:
+      put:
+        callers: [service_principal]
+        direct:
+          actor_perms: [jobs.attempts.prepare]
+        delegated:
+          actor_perms: [jobs.attempts.prepare]
+          subject_perms: []
+        scopes: [jobs:write, platform:write]
       get:
         direct:
           actor_perms:
@@ -2572,6 +2832,7 @@ authz:
         - platform:read
     /apis/models/v2/workspaces/{workspace}/models:
       get:
+        allowed_restricted_services: [service:model-metadata]
         direct:
           actor_perms:
           - models.list
@@ -2625,6 +2886,29 @@ authz:
           actor_perms: []
           subject_perms:
           - models.adapters.update
+        scopes:
+        - models:write
+        - platform:write
+    /apis/models/v2/workspaces/{workspace}/models/{model_id}/metadata:
+      get:
+        x-not-in-openapi: true
+        restricted_services_only: true
+        allowed_restricted_services: [service:model-metadata]
+        callers: [service_principal]
+        direct:
+          actor_perms:
+          - models.read
+        scopes:
+        - models:read
+        - platform:read
+      patch:
+        x-not-in-openapi: true
+        restricted_services_only: true
+        allowed_restricted_services: [service:model-metadata]
+        callers: [service_principal]
+        direct:
+          actor_perms:
+          - models.update
         scopes:
         - models:write
         - platform:write
@@ -2719,8 +3003,21 @@ authz:
         scopes:
         - models:write
         - platform:write
+    /apis/models/v2/workspaces/{workspace}/models/{model_id}/metadata/lookup:
+      post:
+        x-not-in-openapi: true
+        restricted_services_only: true
+        allowed_restricted_services: [service:model-metadata]
+        callers: [service_principal]
+        direct:
+          actor_perms:
+          - models.update
+        scopes:
+        - models:write
+        - platform:write
     /apis/models/v2/workspaces/{workspace}/providers:
       get:
+        allowed_restricted_services: [service:model-metadata]
         direct:
           actor_perms:
           - inference.providers.list

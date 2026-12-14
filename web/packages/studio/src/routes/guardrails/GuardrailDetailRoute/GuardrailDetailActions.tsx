@@ -5,6 +5,7 @@ import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfi
 import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
 import { useGuardrailsDeleteConfig } from '@nemo/sdk/generated/platform/guardrails';
 import type { GuardrailConfig } from '@nemo/sdk/generated/platform/schema';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { getDeleteGuardrailConfigsDescription } from '@studio/constants/guardrails';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { CreateGuardrailModal } from '@studio/routes/guardrails/CreateGuardrailModal';
@@ -26,13 +27,24 @@ export const GuardrailDetailActions: FC<GuardrailDetailActionsProps> = ({ config
 
   const { mutateAsync: deleteConfig } = useGuardrailsDeleteConfig();
 
+  usePageCommands([
+    {
+      id: 'guardrail.duplicate',
+      title: 'Duplicate guardrail',
+      keywords: ['copy', 'clone'],
+      perform: () => setShowDuplicateModal(true),
+    },
+  ]);
+
   // Errors propagate deliberately: the service refuses to delete a config a VirtualModel
   // still applies, and its 409 names them ("...is applied by default/my-vm. Detach it from
   // those virtual models before deleting it."). ConfirmationModal toasts a thrown error's
   // message, so letting it through says which routes are blocking; returning false would
   // instead show a fixed "please try again", which is wrong — retrying cannot succeed.
   const handleDelete = useCallback(async (): Promise<boolean> => {
-    if (!config.name) return false;
+    if (!config.name) {
+      return false;
+    }
     await deleteConfig({ workspace, name: config.name });
     await queryClient.invalidateQueries({
       queryKey: [`/apis/guardrails/v2/workspaces/${workspace}/configs`],

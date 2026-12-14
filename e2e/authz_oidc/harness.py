@@ -15,6 +15,10 @@ ADMIN_EMAIL = "admin@harness.test"
 WS_A = "authz-e2e-wsa"
 WS_B = "authz-e2e-wsb"
 
+# Direct OIDC access must carry a granted API scope (scopes.rego `require_api_scope`), so tokens minted without
+# explicit scopes get the scopes a normal user login is granted.
+DEFAULT_API_SCOPES = ["platform:read", "platform:write"]
+
 # sub / email for every identity in the matrix (bindings provisioned in conftest).
 IDENTITIES: dict[str, dict] = {
     "admin": {"sub": "usr-admin", "email": ADMIN_EMAIL},
@@ -37,7 +41,9 @@ class Platform:
 
     def token(self, identity: str, *, scopes: list[str] | None = None, **overrides) -> str:
         info = IDENTITIES[identity]
-        spec = MintSpec(sub=info["sub"], email=info["email"], scopes=scopes or [], **overrides)
+        spec = MintSpec(
+            sub=info["sub"], email=info["email"], scopes=DEFAULT_API_SCOPES if scopes is None else scopes, **overrides
+        )
         return self.issuer.mint(spec)
 
     def request(

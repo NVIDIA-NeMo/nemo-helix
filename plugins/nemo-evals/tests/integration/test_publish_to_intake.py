@@ -316,7 +316,7 @@ async def test_publish_to_intake_round_trip(intake: AsyncIntakeClient) -> None:
     report = await publish_to_intake(
         _result(),
         client=intake,
-        experiment_id=EXPERIMENT_NAME,
+        evaluation_name=EXPERIMENT_NAME,
         workspace=WORKSPACE,
         agent_name="intake-it-agent",
         model_name="intake-it-model",
@@ -412,7 +412,7 @@ async def test_publish_records_nan_and_failed_scores_as_failed_rows(intake: Asyn
     report = await publish_to_intake(
         _nan_result(),
         client=intake,
-        experiment_id=NAN_EXPERIMENT_NAME,
+        evaluation_name=NAN_EXPERIMENT_NAME,
         workspace=WORKSPACE,
         agent_name="intake-it-agent",
     )
@@ -469,7 +469,7 @@ async def test_republishing_the_same_result_is_idempotent(intake: AsyncIntakeCli
         return await publish_to_intake(
             _idempotency_result(),
             client=intake,
-            experiment_id=IDEMPOTENCY_EXPERIMENT_NAME,
+            evaluation_name=IDEMPOTENCY_EXPERIMENT_NAME,
             workspace=WORKSPACE,
             agent_name="intake-it-agent",
         )
@@ -500,7 +500,11 @@ def _row_result() -> EvaluationResult:
                 item={"question": "capital of France?", "qid": "q-1"},
                 sample={"output_text": "Paris", "response": {}},
                 metrics={"exact_match": [MetricOutput(name="score", value=1.0)]},
-                requests=[],
+                requests=[
+                    {"request": {"messages": [{"role": "user", "content": "capital of France?"}]}, "response": {}}
+                ],
+                generation_request_count=1,
+                runtime_sec=1.0,
             )
         ],
         aggregate_scores=AggregatedMetricResult(scores=[]),
@@ -523,7 +527,7 @@ async def test_row_result_publishes_and_is_idempotent(intake: AsyncIntakeClient)
         return await publish_to_intake(
             adapted,
             client=intake,
-            experiment_id=ROW_EXPERIMENT_NAME,
+            evaluation_name=ROW_EXPERIMENT_NAME,
             workspace=WORKSPACE,
             agent_name="intake-it-row-agent",
         )
@@ -541,6 +545,7 @@ async def test_row_result_publishes_and_is_idempotent(intake: AsyncIntakeClient)
     assert len(traces) == 1, "re-publish duplicated the row instead of replacing it"
     assert traces[0].evaluation_context is not None
     assert traces[0].evaluation_context.test_case_id == "q-1"
+    assert traces[0].input == "capital of France?"
 
     rows = await intake.spans.evaluator_results.list(second.published_trials[0].span_id, workspace=WORKSPACE)
     assert [row.name for row in rows] == ["exact_match.score"]
@@ -600,7 +605,7 @@ async def test_publishing_a_trial_with_an_otlp_trace_lands_its_spans(intake: Asy
     report = await publish_to_intake(
         _otlp_result(),
         client=intake,
-        experiment_id=OTLP_EXPERIMENT_NAME,
+        evaluation_name=OTLP_EXPERIMENT_NAME,
         workspace=WORKSPACE,
         agent_name="intake-it-agent",
     )
@@ -629,7 +634,7 @@ async def test_republishing_an_otlp_result_replaces_rather_than_duplicates(intak
         return await publish_to_intake(
             _otlp_result(),
             client=intake,
-            experiment_id=OTLP_EXPERIMENT_NAME,
+            evaluation_name=OTLP_EXPERIMENT_NAME,
             workspace=WORKSPACE,
             agent_name="intake-it-agent",
         )

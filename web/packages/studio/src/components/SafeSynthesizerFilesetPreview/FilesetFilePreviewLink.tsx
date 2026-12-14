@@ -62,7 +62,9 @@ export const FilesetFilePreviewLink: FC<FilesetFilePreviewLinkProps> = ({ url, c
   }, []);
 
   const handlePreviewClick = useCallback(async () => {
-    if (!filesetInfo) return;
+    if (!filesetInfo) {
+      return;
+    }
 
     setIsLoading(true);
     setShowPreviewPanel(true);

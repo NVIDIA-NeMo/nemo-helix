@@ -25,7 +25,11 @@ import {
   useBreadcrumbs,
 } from '@studio/providers/breadcrumbs/useBreadcrumbs';
 import { QUERY_PARAMETERS } from '@studio/routes/constants';
-import { getIntakeSessionRoute, getIntakeTracesRoute } from '@studio/routes/utils';
+import {
+  getAgentsListRoute,
+  getIntakeSessionRoute,
+  getIntakeTracesRoute,
+} from '@studio/routes/utils';
 import { getTraceDisplayName, type SessionTrajectory } from '@studio/util/intakeTelemetry';
 import { type FC, type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router';
@@ -86,12 +90,16 @@ export const SessionDetailView: FC<SessionDetailViewProps> = ({
       ? `Trace ${selectedTrajectory ? getTraceDisplayName(selectedTrajectory.trace) : traceId}`
       : sessionTitle;
   const sessionHref = getSessionHref(sessionId);
+  // Traces live on their agent's page, so the way back needs the agent the session's traces carry.
+  const agentName = trajectories.find(({ trace }) => trace.agent_name)?.trace.agent_name;
   const baseBreadcrumbs = useMemo(
     () =>
       routeContext?.kind === 'evaluation'
         ? routeContext.parentBreadcrumbs
-        : [{ slotLabel: 'Trace runs', href: getIntakeTracesRoute(workspace) }],
-    [routeContext, workspace]
+        : agentName
+          ? [{ slotLabel: 'Trace runs', href: getIntakeTracesRoute(workspace, { agentName }) }]
+          : [{ slotLabel: 'Agents', href: getAgentsListRoute(workspace) }],
+    [agentName, routeContext, workspace]
   );
   const traceParentBreadcrumbs = useMemo(
     () => [...baseBreadcrumbs, { slotLabel: sessionTitle, href: sessionHref }],
@@ -100,11 +108,15 @@ export const SessionDetailView: FC<SessionDetailViewProps> = ({
   const { setBreadcrumbs } = useBreadcrumbs();
 
   useEffect(() => {
-    if (!traceId) setBreadcrumbs([...baseBreadcrumbs, { slotLabel: sessionTitle }]);
+    if (!traceId) {
+      setBreadcrumbs([...baseBreadcrumbs, { slotLabel: sessionTitle }]);
+    }
   }, [baseBreadcrumbs, setBreadcrumbs, sessionTitle, traceId]);
 
   useEffect(() => {
-    if (traceId || !linkedSpanId) return;
+    if (traceId || !linkedSpanId) {
+      return;
+    }
     setSearchParams(
       (previous) => {
         const next = new URLSearchParams(previous);
@@ -174,7 +186,9 @@ export const SessionDetailView: FC<SessionDetailViewProps> = ({
     );
   }
 
-  if (!session) return null;
+  if (!session) {
+    return null;
+  }
 
   const traceView = (
     <Stack gap="density-2xl" className="min-w-0">

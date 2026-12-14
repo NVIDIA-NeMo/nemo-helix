@@ -84,7 +84,7 @@ class StudioService(Service[StudioConfig]):
 
     Configuration is managed through StudioConfig, which provides:
     - static_files_path: Path to the built UI assets
-    - env_replacements: Runtime values to inject into the UI bundle (cached)
+    - runtime_config: Runtime settings written into the UI's index.html (cached)
     """
 
     dependencies: ClassVar[list[str]] = ["entities", "auth"]
@@ -279,16 +279,16 @@ class StudioService(Service[StudioConfig]):
 
     def _build_csp_header(self) -> str:
         """CSP extended with the cross-origin endpoints the SPA is configured to reach."""
-        replacements = self._get_config().env_replacements
-        issuer = replacements.get("STUDIO_UI_VITE_AUTH_AUTHORITY", "")
-        platform_base_url = replacements.get("STUDIO_UI_VITE_PLATFORM_BASE_URL", "")
+        runtime_config = self._get_config().runtime_config
+        issuer = runtime_config.get("VITE_AUTH_AUTHORITY", "")
+        platform_base_url = runtime_config.get("VITE_PLATFORM_BASE_URL", "")
         return build_csp(
             connect_src_urls=(
                 issuer,
                 platform_base_url,
-                replacements.get("STUDIO_UI_VITE_DATA_STORE_MICROSERVICE_URL", ""),
-                replacements.get("STUDIO_UI_VITE_NIM_PROXY_MICROSERVICE_URL", ""),
-                replacements.get("STUDIO_UI_VITE_NIM_PROXY_MICROSERVICE_INTERNAL_URL", ""),
+                runtime_config.get("VITE_DATA_STORE_MICROSERVICE_URL", ""),
+                runtime_config.get("VITE_NIM_PROXY_MICROSERVICE_URL", ""),
+                runtime_config.get("VITE_NIM_PROXY_MICROSERVICE_INTERNAL_URL", ""),
             ),
             frame_src_urls=(issuer,),  # oidc-client-ts silent-renew iframe
             script_src_urls=(platform_base_url,),  # dynamic import() of plugin bundles
@@ -307,7 +307,7 @@ class StudioService(Service[StudioConfig]):
                 SPAStaticFiles(
                     directory=str(static_path),
                     html=True,
-                    env_replacements=self._get_config().env_replacements,
+                    runtime_config=self._get_config().browser_runtime_config,
                     csp_header=self._build_csp_header(),
                 ),
                 name="studio-static",
@@ -336,12 +336,12 @@ class StudioService(Service[StudioConfig]):
 <html lang="en">
   <head>
     <meta charset="utf-8">
-    <title>NeMo Studio assets were not found</title>
+    <title>NeMo Helix Studio assets were not found</title>
   </head>
   <body>
     <main>
-      <h1>NeMo Studio assets were not found</h1>
-      <p>The platform is running, but Studio cannot be served because the built web assets were not found.</p>
+      <h1>NeMo Helix Studio assets were not found</h1>
+      <p>NeMo Helix is running, but Studio cannot be served because the built web assets were not found.</p>
       <p>Requested path: <code>{escape(route)}</code></p>
       <p>Expected assets at: <code>{escape(str(static_path))}</code></p>
 {recovery_html}

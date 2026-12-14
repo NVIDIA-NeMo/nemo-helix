@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { isBinaryExtension } from '@nemo/common/src/utils/binaryFile';
 import { KNOWN_TEXT_EXTENSIONS } from '@studio/constants/constants';
-import { isBinaryExtension } from '@studio/util/binaryFile';
 
 function isKnownTextExtension(path: string): boolean {
   const ext = path.split('.').at(-1)?.toLowerCase();
@@ -24,8 +24,14 @@ export function useIsBinaryFile(filePath: string | undefined): {
   isBinary: boolean;
   isLoading: boolean;
 } {
-  if (!filePath) return { isBinary: false, isLoading: false };
-  if (isKnownTextExtension(filePath)) return { isBinary: false, isLoading: false };
-  if (isBinaryExtension(filePath)) return { isBinary: true, isLoading: false };
+  if (!filePath) {
+    return { isBinary: false, isLoading: false };
+  }
+  if (isKnownTextExtension(filePath)) {
+    return { isBinary: false, isLoading: false };
+  }
+  if (isBinaryExtension(filePath)) {
+    return { isBinary: true, isLoading: false };
+  }
   return { isBinary: false, isLoading: false };
 }

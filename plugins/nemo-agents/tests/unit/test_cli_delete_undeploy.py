@@ -132,7 +132,7 @@ class TestDeleteConfirmation:
         mock_delete.assert_called_once_with(
             agent_name="my-agent",
             workspace="default",
-            base_url=ANY,
+            client=ANY,
         )
         assert "deleted" in result.output.lower()
 

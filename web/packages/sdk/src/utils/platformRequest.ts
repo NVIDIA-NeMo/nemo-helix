@@ -11,7 +11,8 @@ import {
   STUDIO_SOURCE_HEADER,
   STUDIO_SOURCE_VALUE,
 } from './oidcBrowserAuthentication';
-import { resolveBrowserBaseUrl } from './url';
+import { readEnv } from '@nemo/runtime-config';
+import { resolveBrowserBaseUrl, trimTrailingSlashes } from './url';
 
 interface OidcUserStorage {
   getItem(key: string): string | null;
@@ -32,11 +33,15 @@ const defaultMalformedStorageWarning = (): void => {
 };
 
 const getBrowserStorage = (storage: OidcUserStorage | undefined): OidcUserStorage | undefined => {
-  if (storage) return storage;
+  if (storage) {
+    return storage;
+  }
   return typeof localStorage === 'undefined' ? undefined : localStorage;
 };
 
-const hasBrowserAuthClientId = (): boolean => Boolean(import.meta.env.VITE_AUTH_CLIENT_ID);
+// Whether this build was served with any OIDC configuration.
+const hasBrowserAuthConfig = (): boolean =>
+  Boolean(readEnv('VITE_AUTH_CLIENT_ID') || readEnv('VITE_AUTH_AUTHORITY'));
 
 const delay = (ms: number): Promise<void> =>
   new Promise((resolve) => {
@@ -46,8 +51,12 @@ const delay = (ms: number): Promise<void> =>
 const getBrowserAuthentication = async (
   authentication: OidcBrowserAuthentication | undefined
 ): Promise<OidcBrowserAuthentication> => {
-  if (authentication) return authentication;
-  if (!hasBrowserAuthClientId()) return { authEnabled: false };
+  if (authentication) {
+    return authentication;
+  }
+  if (!hasBrowserAuthConfig()) {
+    return { authEnabled: false };
+  }
 
   let discoveryError: unknown;
   for (let attempt = 0; attempt <= AUTH_DISCOVERY_RETRY_COUNT; attempt += 1) {
@@ -73,9 +82,9 @@ const getBrowserBearerToken = ({
   onMalformedStorage,
 }: HelixBrowserAuthOptions): string | undefined =>
   getStoredOidcBearerToken({
-    authority: import.meta.env.VITE_AUTH_AUTHORITY,
-    clientId: import.meta.env.VITE_AUTH_CLIENT_ID,
-    configuredSource: import.meta.env.VITE_AUTH_BEARER_TOKEN_SOURCE,
+    authority: readEnv('VITE_AUTH_AUTHORITY'),
+    clientId: readEnv('VITE_AUTH_CLIENT_ID'),
+    configuredSource: readEnv('VITE_AUTH_BEARER_TOKEN_SOURCE'),
     storage: getBrowserStorage(storage),
     onMalformedStorage: onMalformedStorage ?? defaultMalformedStorageWarning,
   });
@@ -95,7 +104,9 @@ export const withHelixBrowserAuthRequest = async (
 
   if (!headers.has('Authorization')) {
     const bearerToken = getBrowserBearerToken(options);
-    if (bearerToken) headers.set('Authorization', `Bearer ${bearerToken}`);
+    if (bearerToken) {
+      headers.set('Authorization', `Bearer ${bearerToken}`);
+    }
   }
 
   return { ...init, headers };
@@ -146,11 +157,15 @@ const hasAxiosHeader = (
   headers: NonNullable<AxiosRequestConfig['headers']>,
   name: string
 ): boolean => {
-  if (isHeaderChecker(headers)) return headers.has(name);
+  if (isHeaderChecker(headers)) {
+    return headers.has(name);
+  }
 
   const normalized = name.toLowerCase();
   return Object.keys(headers).some((headerName) => {
-    if (headerName.toLowerCase() !== normalized) return false;
+    if (headerName.toLowerCase() !== normalized) {
+      return false;
+    }
     const value = (headers as Record<string, unknown>)[headerName];
     return value !== undefined && value !== null;
   });
@@ -179,20 +194,22 @@ export const withHelixBrowserAuthAxios = async <TConfig extends AxiosRequestConf
 
   if (!hasAxiosHeader(headers, 'Authorization')) {
     const bearerToken = getBrowserBearerToken(options);
-    if (bearerToken) setAxiosHeader(headers, 'Authorization', `Bearer ${bearerToken}`);
+    if (bearerToken) {
+      setAxiosHeader(headers, 'Authorization', `Bearer ${bearerToken}`);
+    }
   }
 
   return config;
 };
 
 const getHelixBaseUrl = (): string =>
-  resolveBrowserBaseUrl(import.meta.env.VITE_PLATFORM_BASE_URL).replace(/\/+$/, '');
+  trimTrailingSlashes(resolveBrowserBaseUrl(readEnv('VITE_PLATFORM_BASE_URL')));
 
 const isRequest = (input: RequestInfo | URL): input is Request =>
   typeof Request !== 'undefined' && input instanceof Request;
 
 const isWithinBasePath = (pathname: string, basePathname: string): boolean => {
-  const normalizedBasePath = basePathname.replace(/\/+$/, '');
+  const normalizedBasePath = trimTrailingSlashes(basePathname);
   return (
     normalizedBasePath === '' ||
     pathname === normalizedBasePath ||
@@ -202,7 +219,9 @@ const isWithinBasePath = (pathname: string, basePathname: string): boolean => {
 
 const isHelixUrl = (input: RequestInfo | URL, baseUrl: string): boolean => {
   if (typeof input === 'string') {
-    if (input.startsWith('/')) return true;
+    if (input.startsWith('/')) {
+      return true;
+    }
     try {
       const url = new URL(input);
       const base = new URL(baseUrl);
@@ -226,8 +245,12 @@ const isHelixUrl = (input: RequestInfo | URL, baseUrl: string): boolean => {
 };
 
 const resolveHelixUrl = (input: RequestInfo | URL, baseUrl: string): RequestInfo | URL => {
-  if (typeof input !== 'string') return input;
-  if (!input.startsWith('/')) return input;
+  if (typeof input !== 'string') {
+    return input;
+  }
+  if (!input.startsWith('/')) {
+    return input;
+  }
 
   return `${baseUrl}${input}`;
 };

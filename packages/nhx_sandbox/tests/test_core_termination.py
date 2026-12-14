@@ -215,9 +215,21 @@ def test_a_record_round_trips_through_its_file(tmp_path: Path) -> None:
 
     path = write_termination(tmp_path / "trial", termination)
 
-    assert path.name == "nemo-sandbox-termination-a_b.json"
+    assert path.name.startswith("nemo-sandbox-termination-a_b-")
     assert SandboxTermination.model_validate(json.loads(path.read_text())) == termination
     assert list(path.parent.iterdir()) == [path]
+
+
+def test_ids_that_read_the_same_in_a_filename_get_records_of_their_own(tmp_path: Path) -> None:
+    """An agent's and a verifier's sandbox share the trial directory, so neither may overwrite the other's record."""
+    for sandbox_id in ("a/b", "a_b"):
+        termination = SandboxTermination(
+            backend="fake", sandbox_id=sandbox_id, cause=TerminationCause.UNKNOWN, detail="stopped", observed_at=NOW
+        )
+        write_termination(tmp_path, termination)
+
+    recorded = sorted(json.loads(path.read_text())["sandbox_id"] for path in tmp_path.glob(TERMINATION_GLOB))
+    assert recorded == ["a/b", "a_b"]
 
 
 def test_the_trial_adapter_reads_the_files_this_writes() -> None:

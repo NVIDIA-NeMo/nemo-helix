@@ -132,6 +132,38 @@ def test_trial_to_atif_ingest_handles_missing_output() -> None:
     assert body["steps"] == [{"source": "agent", "step_id": 1, "message": "", "timestamp": STARTED_AT}]
 
 
+def test_input_text_becomes_a_user_step_ahead_of_the_output() -> None:
+    ended_at = STARTED_AT + timedelta(seconds=3)
+    body = trial_to_atif_ingest(
+        _trial(output_text="4"),
+        run_id="run-1",
+        evaluation_name="exp-1",
+        agent_name="a",
+        started_at=STARTED_AT,
+        ended_at=ended_at,
+        input_text="2+2?",
+    )
+
+    user, agent = body["steps"]
+    assert user == {"source": "user", "step_id": 1, "message": "2+2?", "timestamp": STARTED_AT}
+    assert (agent["source"], agent["step_id"], agent["message"]) == ("agent", 2, "4")
+    assert agent["extra"]["invocation"]["end_timestamp"] == ended_at.timestamp()
+
+
+def test_input_text_leaves_a_recorded_trajectory_as_recorded() -> None:
+    steps = [{"step_id": 1, "source": "agent", "message": "a", "timestamp": STARTED_AT.isoformat()}]
+    body = trial_to_atif_ingest(
+        _trial(),
+        run_id="run-1",
+        evaluation_name="exp-1",
+        agent_name="a",
+        started_at=STARTED_AT,
+        steps=RecordedSteps(steps, timed=True),
+        input_text="2+2?",
+    )
+    assert body["steps"] == steps
+
+
 def test_trial_to_atif_ingest_includes_trial_error_in_root_extra() -> None:
     trial = AgentEvalTrial(
         id="trial-timeout",

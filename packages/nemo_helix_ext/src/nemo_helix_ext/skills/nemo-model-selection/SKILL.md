@@ -34,15 +34,9 @@ Platform-managed `agent.yaml`.
 
 ### 1. Load the benchmark cache
 
-```bash
-test -f packages/nemo_helix_ext/src/nemo_helix_ext/skills/nemo-model-selection/references/benchmark_cache.json && echo "cache_present" || echo "cache_missing"
-```
-
-If `cache_missing`, proceed with the static table in this file. Tell the user once that benchmark data is stale and they can refresh it with:
-
-```bash
-python scripts/refresh-benchmark-cache.py
-```
+Read `references/benchmark_cache.json` relative to this `SKILL.md`, not the
+user's working directory. If it is missing, use the static table below and
+say that cached scores are unavailable; do not invent benchmark results.
 
 The cache (schema v6+) carries four things the rest of this skill reads:
 - `models[]` — editorial entries for a curated set of NIMs with `strong_at`, `watch_out_for`, `intent_hints`, `derived_from` lineage, and direct/inferred scores.
@@ -249,7 +243,7 @@ After explaining the recommendation, briefly note *how we know* — framed as "t
 
 Right and wrong examples: `references/evidence-framing.md`.
 
-If the user asks what benchmark was used or wants the raw number, tell them. Do not lead with it.
+If asked for a number, distinguish a leaderboard result for the exact variant from an estimate. For `inferred_from_ancestor`, attribute the measured number to the ancestor; it is only a proxy for the candidate. Name-only hints are not scores.
 
 ## Step 4 — Output
 
@@ -297,7 +291,7 @@ If they are explicitly maintaining a legacy NAT workflow YAML, emit the NAT comp
 
 ## Step 5 — Staleness notice
 
-End with a staleness notice: say the recommendations reflect the last cache refresh, give `python scripts/refresh-benchmark-cache.py` to refresh, and link the raw leaderboards. Exact text: `references/staleness-notice.md`.
+For cached scores, give the refresh date and link the raw leaderboards. See `references/staleness-notice.md` for the source-checkout refresh procedure.
 
 ## Verification
 

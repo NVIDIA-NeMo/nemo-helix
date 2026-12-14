@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { anonymizerPreviewfunctionRoute } from '@nemo/sdk/generated/anonymizer/anonymizer';
 import type {
   Done,
   Error as ErrorFrame,
@@ -10,18 +11,19 @@ import type {
   ModelDownloadFrame,
   PreviewDatasetFrame,
   PreviewRequest,
+  ProgressFrame,
   TraceDatasetFrame,
 } from '@nemo/sdk/generated/anonymizer/schema';
 import { LogFrameLevel } from '@nemo/sdk/generated/anonymizer/schema/LogFrameLevel';
 import { ModelDownloadFrameStatus } from '@nemo/sdk/generated/anonymizer/schema/ModelDownloadFrameStatus';
-import { platformFetch } from '@nemo/sdk/src/utils/platformRequest';
-import { PLATFORM_BASE_URL } from '@studio/constants/environment';
+import { ProgressFrameEvent } from '@nemo/sdk/generated/anonymizer/schema/ProgressFrameEvent';
 import { asRecord } from '@studio/util/guards';
 import { readLineDelimitedStream } from '@studio/util/lineStream';
 
 export type PreviewFrame =
   | LogFrame
   | ModelDownloadFrame
+  | ProgressFrame
   | PreviewDatasetFrame
   | TraceDatasetFrame
   | FailedRecordsFrame
@@ -31,6 +33,12 @@ export type PreviewFrame =
 
 const LOG_LEVELS: readonly string[] = Object.values(LogFrameLevel);
 const DOWNLOAD_STATUSES: readonly string[] = Object.values(ModelDownloadFrameStatus);
+const PROGRESS_EVENTS: readonly string[] = Object.values(ProgressFrameEvent);
+
+const optionalString = (value: unknown): string | undefined =>
+  typeof value === 'string' ? value : undefined;
+
+const countOrZero = (value: unknown): number => (typeof value === 'number' ? value : 0);
 
 const asRecordList = (value: unknown): Record<string, unknown>[] =>
   Array.isArray(value)
@@ -43,7 +51,9 @@ const asRecordList = (value: unknown): Record<string, unknown>[] =>
 /** Frames arrive as NDJSON. Anything unrecognised is dropped rather than surfaced as an error. */
 export const parsePreviewFrame = (line: string): PreviewFrame | undefined => {
   const trimmed = line.trim();
-  if (!trimmed) return undefined;
+  if (!trimmed) {
+    return undefined;
+  }
 
   let decoded: unknown;
   try {
@@ -54,7 +64,9 @@ export const parsePreviewFrame = (line: string): PreviewFrame | undefined => {
 
   const frame = asRecord(decoded);
   const kind = frame?.kind;
-  if (!frame || typeof kind !== 'string') return undefined;
+  if (!frame || typeof kind !== 'string') {
+    return undefined;
+  }
 
   switch (kind) {
     case 'log': {
@@ -69,10 +81,27 @@ export const parsePreviewFrame = (line: string): PreviewFrame | undefined => {
     }
     case 'model_download': {
       const { status, message } = frame;
-      if (!DOWNLOAD_STATUSES.includes(String(status))) return undefined;
+      if (!DOWNLOAD_STATUSES.includes(String(status))) {
+        return undefined;
+      }
       return {
         kind,
         status: status as ModelDownloadFrame['status'],
+        message: typeof message === 'string' ? message : '',
+      };
+    }
+    case 'progress': {
+      const { event, message } = frame;
+      if (!PROGRESS_EVENTS.includes(String(event))) {
+        return undefined;
+      }
+      return {
+        kind,
+        event: event as ProgressFrame['event'],
+        stage: optionalString(frame.stage),
+        model: optionalString(frame.model),
+        elapsed_seconds: countOrZero(frame.elapsed_seconds),
+        model_calls_completed: countOrZero(frame.model_calls_completed),
         message: typeof message === 'string' ? message : '',
       };
     }
@@ -109,17 +138,18 @@ const messageFromErrorBody = (body: string): string | undefined => {
     return body.trim() || undefined;
   }
   const detail = asRecord(decoded)?.detail;
-  if (typeof detail === 'string') return detail;
-  if (!Array.isArray(detail)) return undefined;
+  if (typeof detail === 'string') {
+    return detail;
+  }
+  if (!Array.isArray(detail)) {
+    return undefined;
+  }
   const messages = detail.flatMap((item) => {
     const msg = asRecord(item)?.msg;
     return typeof msg === 'string' ? [msg] : [];
   });
   return messages.length ? messages.join(' ') : undefined;
 };
-
-const previewPath = (workspace: string): string =>
-  `/apis/anonymizer/v2/workspaces/${encodeURIComponent(workspace)}/preview`;
 
 export const streamAnonymizerPreview = async (
   workspace: string,
@@ -128,24 +158,25 @@ export const streamAnonymizerPreview = async (
   signal: AbortSignal,
   onFrame: (frame: PreviewFrame) => void
 ): Promise<void> => {
-  const response = await platformFetch(`${PLATFORM_BASE_URL}${previewPath(workspace)}`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
-    },
-    body: JSON.stringify(request),
-    signal,
-  });
+  const response = await anonymizerPreviewfunctionRoute(
+    workspace,
+    request,
+    accessToken ? { headers: { Authorization: `Bearer ${accessToken}` } } : undefined,
+    signal
+  );
 
   if (!response.ok) {
     const body = await response.text();
     throw new Error(messageFromErrorBody(body) ?? `Preview failed: ${response.status}`);
   }
-  if (!response.body) throw new Error('The preview response was empty.');
+  if (!response.body) {
+    throw new Error('The preview response was empty.');
+  }
 
   await readLineDelimitedStream(response.body, (line) => {
     const frame = parsePreviewFrame(line);
-    if (frame) onFrame(frame);
+    if (frame) {
+      onFrame(frame);
+    }
   });
 };

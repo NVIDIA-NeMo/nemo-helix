@@ -136,8 +136,12 @@ const JOB_METRICS: JobMetric[] = [
 ];
 
 const matchesRange = (n: number, range: NumberRangeFilterValue | undefined): boolean => {
-  if (range?.$gte != null && n < range.$gte) return false;
-  if (range?.$lte != null && n > range.$lte) return false;
+  if (range?.$gte != null && n < range.$gte) {
+    return false;
+  }
+  if (range?.$lte != null && n > range.$lte) {
+    return false;
+  }
   return true;
 };
 
@@ -164,8 +168,12 @@ export const InDataView: StoryObj = {
     const filteredRows = JOB_METRICS.filter((row) =>
       activeFilters.every(({ id, value }) => {
         const range = value as NumberRangeFilterValue | undefined;
-        if (id === 'durationMinutes') return matchesRange(row.durationMinutes, range);
-        if (id === 'costUsd') return matchesRange(row.costUsd, range);
+        if (id === 'durationMinutes') {
+          return matchesRange(row.durationMinutes, range);
+        }
+        if (id === 'costUsd') {
+          return matchesRange(row.costUsd, range);
+        }
         return true;
       })
     );

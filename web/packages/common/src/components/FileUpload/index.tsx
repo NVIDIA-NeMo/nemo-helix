@@ -7,9 +7,8 @@ import {
   hadInvalidFileTypeError,
   hadTooManyFilesError,
 } from '@nemo/common/src/components/FileUpload/util';
-import { InputErrorText } from '@nemo/common/src/components/InputErrorText';
 import { DocumentNew, IconDocument } from '@nemo/icons/icons';
-import { Block, Flex, Label, Stack, Text } from '@nvidia/foundations-react-core';
+import { Block, Flex, FormField, Stack, Text } from '@nvidia/foundations-react-core';
 import {
   type FC,
   type MouseEvent,
@@ -54,6 +53,7 @@ export interface FileUploadProps extends DropzoneOptions {
   onRemoveFile: (file: File) => void;
   renderFileTag?: RenderFileTagFn;
   status?: FileTagStatus;
+  filesClassName?: string;
 }
 
 /**
@@ -72,6 +72,7 @@ export const FileUpload: FC<FileUploadProps> = ({
   onDropAccepted,
   onDropRejected,
   status,
+  filesClassName,
   ...dropOptions
 }) => {
   const [fileErrorText, setFileErrorText] = useState<string>();
@@ -134,15 +135,26 @@ export const FileUpload: FC<FileUploadProps> = ({
   };
 
   const getBorderColor = () => {
-    if (status === 'error') return 'border-feedback-danger';
-    if (status === 'success') return 'border-feedback-success';
+    if (status === 'error') {
+      return 'border-feedback-danger';
+    }
+    if (status === 'success') {
+      return 'border-feedback-success';
+    }
     // 'pending' and 'idle' both use default border
     return 'border-input-border-default';
   };
 
+  const shownError = fileErrorText || errorText;
+
   return (
-    <Stack gap="density-xs">
-      {label && <Label>{label}</Label>}
+    <FormField
+      slotLabel={label}
+      labelable={false}
+      status={shownError ? 'error' : undefined}
+      slotError={shownError}
+      slotHelp={helperText}
+    >
       <Block
         {...dropboxProps}
         className={`
@@ -153,7 +165,7 @@ export const FileUpload: FC<FileUploadProps> = ({
       >
         <input {...getInputProps()} aria-label={label} data-testid="dropzone" />
         {files ? (
-          <Stack gap="density-xs">
+          <Stack gap="density-xs" className={filesClassName}>
             {files.map((file) => renderFileTag(file, disabled, createFileRemoveHandler(file)))}
           </Stack>
         ) : (
@@ -163,10 +175,6 @@ export const FileUpload: FC<FileUploadProps> = ({
           </Flex>
         )}
       </Block>
-      {(fileErrorText || errorText) && (
-        <InputErrorText>{fileErrorText || errorText}</InputErrorText>
-      )}
-      {helperText && <Text fontWeight="light">{helperText}</Text>}
-    </Stack>
+    </FormField>
   );
 };

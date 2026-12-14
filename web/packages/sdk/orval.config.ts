@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import fs from 'fs';
 import { defineConfig, OutputClient, type ConfigExternal } from 'orval';
+import { parse as parseYaml } from 'yaml';
 import {
   DEFAULT_CLIENT,
   DEFAULT_INPUT,
@@ -10,6 +12,7 @@ import {
   serviceConfigs,
 } from './orval/constants';
 import { operationNameOverride } from './orval/operationNameOverride';
+import { streamingOperationIds } from './orval/streamingOperationIds';
 
 const input = process.env.ORVAL_INPUT ?? DEFAULT_INPUT;
 const target = process.env.ORVAL_TARGET ?? DEFAULT_TARGET;
@@ -17,6 +20,10 @@ const schemas = process.env.ORVAL_SCHEMAS ?? DEFAULT_SCHEMAS;
 const client = (process.env.ORVAL_CLIENT as OutputClient) ?? DEFAULT_CLIENT;
 const isZodClient = client === 'zod';
 const servicePath = serviceConfigs[process.env.ORVAL_SERVICE as keyof typeof serviceConfigs]?.path;
+
+const streamingOperations = fs.existsSync(input)
+  ? streamingOperationIds(parseYaml(fs.readFileSync(input, 'utf8')))
+  : [];
 
 const configs = {
   nemoMicroservices: {
@@ -45,6 +52,14 @@ const configs = {
               name: 'customFetch',
             }
           : undefined,
+        operations: !isZodClient
+          ? Object.fromEntries(
+              streamingOperations.map((operationId) => [
+                operationId,
+                { mutator: { path: './src/utils/streamFetch.ts', name: 'streamFetch' } },
+              ])
+            )
+          : undefined,
         operationName: operationNameOverride,
         fetch: {
           // This is necessary to make the react-query hooks have the proper type for `data`. Without this,
@@ -57,9 +72,6 @@ const configs = {
           useSuspenseQuery: true,
         },
       },
-    },
-    hooks: {
-      afterAllFilesWrite: `tsx ./orval/format-generated.ts ${servicePath}`,
     },
   },
 };

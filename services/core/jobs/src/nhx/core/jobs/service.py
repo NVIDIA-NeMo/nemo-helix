@@ -31,10 +31,13 @@ class JobsService(Service[JobsServiceConfig]):
 
     def get_routers(self) -> List[RouterConfig]:
         """Return routers for the jobs service."""
+        from nhx.core.jobs.api.v2.job_groups.endpoints import router as job_groups_router
         from nhx.core.jobs.api.v2.jobs import endpoints
         from nhx.core.jobs.api.v2.jobs.rerun import router as rerun_router
+        from nhx.core.jobs.api.v2.jobs.user_limits import router as user_limits_router
 
         return [
+            RouterConfig(job_groups_router, tag="JobGroups", description="Template-based JobGroup management"),
             RouterConfig(
                 endpoints.router,
                 tag="Jobs",
@@ -44,5 +47,10 @@ class JobsService(Service[JobsServiceConfig]):
                 rerun_router,
                 tag="Jobs",
                 description="Rerun a failed job from surviving storage",
+            ),
+            RouterConfig(
+                user_limits_router,
+                tag="Jobs",
+                description="Per-user concurrency limit overrides",
             ),
         ]

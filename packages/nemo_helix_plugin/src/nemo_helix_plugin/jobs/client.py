@@ -101,6 +101,10 @@ class _JobsMethods:
 
     # Job CRUD + lifecycle
     create_job = method(endpoints.create_job)
+    create_job_group_member = method(endpoints.create_job_group_member)
+    update_job_group_members = method(endpoints.update_job_group_members)
+    admit_job_group_attempt = method(endpoints.admit_job_group_attempt)
+    finalize_job_group_deletion = method(endpoints.finalize_job_group_deletion)
     list_jobs = method(endpoints.list_jobs)
     get_job = method(endpoints.get_job)
     update_job = method(endpoints.update_job)
@@ -117,6 +121,9 @@ class _JobsMethods:
     # Job attempts
     list_job_attempts = method(endpoints.list_job_attempts)
     get_job_attempt = method(endpoints.get_job_attempt)
+    prepare_job_attempt = method(endpoints.prepare_job_attempt)
+    publish_job_attempt = method(endpoints.publish_job_attempt)
+    cancel_job_attempt = method(endpoints.cancel_job_attempt)
     update_job_attempt_status_details = method(endpoints.update_job_attempt_status_details)
 
     # Job logs
@@ -142,6 +149,13 @@ class _JobsMethods:
     list_attempt_step_tasks = method(endpoints.list_attempt_step_tasks)
     update_attempt_step_task = method(endpoints.update_attempt_step_task)
     get_attempt_step_task = method(endpoints.get_attempt_step_task)
+
+    # Per-user concurrency limit overrides
+    create_user_concurrency_limit = method(endpoints.create_user_concurrency_limit)
+    list_user_concurrency_limits = method(endpoints.list_user_concurrency_limits)
+    get_user_concurrency_limit = method(endpoints.get_user_concurrency_limit)
+    update_user_concurrency_limit = method(endpoints.update_user_concurrency_limit)
+    delete_user_concurrency_limit = method(endpoints.delete_user_concurrency_limit)
 
 
 class JobsClient(_JobsMethods, NemoClient):

@@ -3,7 +3,7 @@
 
 import logging
 from collections.abc import Callable
-from typing import Generic, Literal, TypeVar
+from typing import Generic, TypeVar
 
 from kubernetes import client
 from kubernetes.client import BatchV1Api, CoreV1Api, NetworkingV1Api
@@ -35,7 +35,6 @@ from nhx.core.jobs.app.providers import (
     ExecutionProviderT,
     GPUExecutionProvider,
 )
-from nhx.core.jobs.app.schemas import BaseExecutionProfile
 from nhx.core.jobs.controllers.backends.base import (
     JobBackend,
     JobUpdate,
@@ -45,14 +44,14 @@ from nhx.core.jobs.controllers.backends.base import (
 )
 from nhx.core.jobs.controllers.backends.exceptions import SchedulingDeferred
 from nhx.core.jobs.controllers.backends.kubernetes.common import (
+    OWNER_ID_LABEL,
     UNSTARTED_PAUSE_MESSAGE,
-    BaseKubernetesExecutionProfileConfig,
     adopt_step_network_policy,
     aggregate_pod_statuses_for_job_step,
     build_event_field_selector,
     build_metadata,
     classify_task_containers,
-    cleanup_job_persistent_storage,
+    cleanup_workload_persistent_storage,
     common_labels_for_step,
     create_configmap,
     create_pod_template_spec,
@@ -73,6 +72,7 @@ from nhx.core.jobs.controllers.backends.kubernetes.common import (
     update_tasks_with_pause_outcome,
 )
 from nhx.core.jobs.controllers.backends.kubernetes.configmaps import StepConfigMapSweeper, adopt_step_configmap
+from nhx.core.jobs.controllers.backends.kubernetes.profiles import KubernetesJobExecutionProfileConfig
 from nhx.core.jobs.controllers.backends.kubernetes.workload_delegations import (
     KubernetesPodBoundWorkloadDelegationManager,
     KubernetesPodBoundWorkloadDelegationTarget,
@@ -80,35 +80,12 @@ from nhx.core.jobs.controllers.backends.kubernetes.workload_delegations import (
 from nhx.core.jobs.controllers.backends.workload_tokens import (
     create_authenticated_workload_delegation_store,
 )
-from pydantic import Field
 
 logger = logging.getLogger(__name__)
 
 ProviderT = TypeVar("ProviderT", bound=ExecutionProviderT)
 KubernetesEventDetails = dict[str, object]
 KubernetesStatusDetails = dict[str, object]
-
-
-class KubernetesJobExecutionProfileConfig(BaseKubernetesExecutionProfileConfig):
-    """Configuration for Kubernetes execution environment."""
-
-
-class KubernetesJobExecutionProfile(BaseExecutionProfile):
-    """
-    Execution configuration for a Kubernetes Job.
-    This is used to define the executor type, provider, profile, and any additional configuration
-    required for the executor to run the job on Kubernetes
-    """
-
-    backend: Literal["kubernetes_job"] = "kubernetes_job"
-    config: KubernetesJobExecutionProfileConfig = Field(
-        description="Additional configuration for the kubernetes executor",
-    )
-
-    @property
-    def supports_persistent_storage(self) -> bool:
-        """Indicates if the execution profile supports persistent storage."""
-        return self.config.storage is not None and self.config.storage.pvc_name != ""
 
 
 class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileConfig], Generic[ProviderT]):
@@ -304,6 +281,9 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
             metadata=self._execution_profile_config.job_metadata,
         )
         job_metadata.name = job_name
+        job_metadata.labels.pop(OWNER_ID_LABEL, None)
+        if step.job_id is not None:
+            job_metadata.labels[OWNER_ID_LABEL] = step.job_id
 
         # Create job object
         k8s_job = client.V1Job(
@@ -697,7 +677,7 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
             return
         delete_step_network_policy(self._networking_v1, self.namespace, name)
 
-    def reclaim_persistent_storage(self, workspace: str, job: str) -> bool:
+    def reclaim_persistent_storage(self, workspace: str, job: str, *, job_id: str) -> bool:
         storage = self._execution_profile_config.storage
         if storage is None:
             return True
@@ -706,7 +686,8 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
             batch_v1=self._batch_v1,
             pvc_name=storage.pvc_name,
             workspace=workspace,
-            job_id=job,
+            storage_key=job,
+            job_id=job_id,
             permissions_image=storage.volume_permissions_image,
             execution_backend=self.BACKEND_NAME,
             execution_profile=self._profile_name,
@@ -787,12 +768,13 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
                                 "job_id": job_id,
                             },
                         )
-                        cleanup_job_persistent_storage(
+                        cleanup_workload_persistent_storage(
                             namespace=self.namespace,
                             batch_v1=self._batch_v1,
                             pvc_name=self._execution_profile_config.storage.pvc_name,
                             workspace=workspace_id,
-                            job_id=job_id,
+                            storage_key=job_id,
+                            workload_labels=job.metadata.labels,
                             step_name=step_name,
                             permissions_image=self._execution_profile_config.storage.volume_permissions_image,
                             execution_backend=self.BACKEND_NAME,

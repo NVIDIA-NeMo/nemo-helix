@@ -90,8 +90,9 @@ failure. Pass `--no-wait` to return immediately.
 ### Docker
 
 The bundled local configuration defines a `local-docker` executor and makes it the default, so
-`--mode docker` works without extra configuration. Deploy with an
-[agent image](#build-and-publish-agent-images):
+`--mode docker` works without extra configuration. The executor pulls missing images by default
+(`pull_images: true`); set `pull_images: false` on the executor to use only images already in the
+local Docker daemon. Deploy with an [agent image](#build-and-publish-agent-images):
 
 <Tabs>
 
@@ -167,7 +168,7 @@ deployments:
     - name: local-docker               # keep existing executors
       backend: docker
       config:
-        pull_images: false
+        pull_images: true              # default; set to false to use only images already in the local daemon
     - name: k8s-local
       backend: k8s
       config:
@@ -227,7 +228,7 @@ nemo agents deploy --agent research-agent --gateway-read-timeout-seconds 900
 
 The API and Python SDK accept the field in positive whole seconds.
 When unset, the gateway uses `NEMO_AGENTS_GATEWAY_READ_TIMEOUT` (default 300 seconds).
-`nemo agents redeploy` keeps the current setting. `--timeout` controls the CLI's startup wait.
+`nemo agents redeploy` keeps the current setting.
 
 Clients and evaluators can cancel sooner. The gateway does not retry timed-out requests.
 
@@ -380,17 +381,23 @@ read authorization as the deployment and are also included in its `startup_logs`
 
 ## Update a Deployed Agent
 
-Agent configs are immutable, so `redeploy` replaces the agent in one step: it validates the new config,
-undeploys, recreates the agent from the new config, and deploys it again with the previous runtime
-flags:
+`redeploy` validates the new config before replacing the agent. It keeps the previous runtime flags
+and [labels](/documentation/agents/register-agents#label-agents). Use `--label` to replace labels or `--clear-labels` to remove them.
+For Fabric agents, redeploy uses the same [file exclusions as registration](/documentation/agents/register-agents#exclude-local-files).
 
 ```bash
-nemo agents redeploy --agent calculator-agent --agent-config ./calculator-agent/agent.yaml
+nemo agents redeploy --agent calculator-agent --agent-config ./calculator-agent/agent.yaml \
+  --name calculator-agent-deployment
 ```
 
-The agent keeps its [labels](/documentation/agents/register-agents#label-agents) unless you pass `--label`,
-which replaces them, or `--clear-labels`, which removes them. An invalid config leaves everything untouched. If a later step fails, re-run the
-command it prints to finish.
+Omit `--name` to generate a new name. Reusing a name requires read access to the old deployment so the CLI can wait for its deletion.
+`--timeout` applies separately to deletion and startup (300 seconds each by default). `--no-wait` skips
+only the startup wait. If deletion times out, the agent stays registered. Once the deployment is gone, run the printed recovery command.
+
+Acquiring or renewing the redeploy lock requires permission to create and delete agents and to delete deployments.
+While a redeploy holds the lock, competing redeploy, delete, and undeploy requests for that agent return HTTP 409.
+If the CLI crashes, its lock expires after 60 seconds without renewal. For failures after teardown,
+follow the recovery command the CLI prints.
 
 ## Clean Up
 

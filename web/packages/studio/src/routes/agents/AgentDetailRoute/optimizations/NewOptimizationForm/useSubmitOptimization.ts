@@ -44,11 +44,15 @@ export const useSubmitOptimization = ({
 
   return useCallback(
     async (values: OptimizationFormOutput): Promise<void> => {
-      if (!agentName) throw new Error('No agent selected.');
+      if (!agentName) {
+        throw new Error('No agent selected.');
+      }
       const target = optimizationTargets(evals).find(
         (candidate) => candidate.experimentId === values.experimentId
       );
-      if (!target) throw new Error('The selected evaluation is no longer available.');
+      if (!target) {
+        throw new Error('The selected evaluation is no longer available.');
+      }
 
       const [evaluationData, agent] = await Promise.all([
         queryClient.fetchQuery(studyRowsQueryOptions(workspace, target.evaluation)),

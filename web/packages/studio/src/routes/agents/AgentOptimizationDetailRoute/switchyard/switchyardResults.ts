@@ -49,15 +49,21 @@ export const parseSwitchyardIndex = (
   fallbackWorkspace: string
 ): SwitchyardResults => {
   const raw: unknown = JSON.parse(text);
-  if (!isPlainObject(raw)) throw new Error(`${SWITCHYARD_INDEX_FILE} is not a JSON object.`);
+  if (!isPlainObject(raw)) {
+    throw new Error(`${SWITCHYARD_INDEX_FILE} is not a JSON object.`);
+  }
 
   const combinations = Array.isArray(raw.combinations) ? raw.combinations : [];
   const routes = combinations.flatMap<SwitchyardRoute>((entry) => {
-    if (!isPlainObject(entry)) return [];
+    if (!isPlainObject(entry)) {
+      return [];
+    }
     const virtualModel = asNonEmptyString(entry.virtual_model);
     const capable = asNonEmptyString(entry.capable);
     const efficient = asNonEmptyString(entry.efficient);
-    if (!virtualModel || !capable || !efficient) return [];
+    if (!virtualModel || !capable || !efficient) {
+      return [];
+    }
     const agentConfig = asNonEmptyString(entry.agent_config);
     return [
       {
@@ -88,7 +94,9 @@ export const fetchSwitchyardResults = async (
 ): Promise<SwitchyardResults | null> => {
   const located = await locateJobResultFiles(workspace, jobName, [SWITCHYARD_INDEX_FILE], signal);
   const indexPath = located?.paths[SWITCHYARD_INDEX_FILE];
-  if (!located || !indexPath) return null;
+  if (!located || !indexPath) {
+    return null;
+  }
 
   const location = { workspace: located.workspace, fileset: located.fileset };
   const text = await downloadText(location.workspace, location.fileset, indexPath, signal);
@@ -102,9 +110,13 @@ export const fetchRouteAgentConfig = async (
   signal?: AbortSignal
 ): Promise<Record<string, unknown>> => {
   const text = await downloadText(location.workspace, location.fileset, path, signal);
-  if (!text) throw new Error(`The agent config "${path}" is empty.`);
+  if (!text) {
+    throw new Error(`The agent config "${path}" is empty.`);
+  }
   const parsed: unknown = YAML.parse(text);
-  if (!isPlainObject(parsed)) throw new Error(`The agent config "${path}" is not a YAML mapping.`);
+  if (!isPlainObject(parsed)) {
+    throw new Error(`The agent config "${path}" is not a YAML mapping.`);
+  }
   return parsed;
 };
 

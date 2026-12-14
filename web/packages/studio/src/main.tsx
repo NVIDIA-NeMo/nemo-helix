@@ -26,9 +26,13 @@ if (theme === 'dark') {
 /** Resolves when the theme stylesheet has loaded to avoid content layout shift. */
 function waitForThemeStylesheet(): Promise<void> {
   const link = document.getElementById('theme-stylesheet') as HTMLLinkElement | null;
-  if (!link) return Promise.resolve();
+  if (!link) {
+    return Promise.resolve();
+  }
   // link.sheet is set when the stylesheet is loaded (avoids CORS issues with cssRules)
-  if (link.sheet) return Promise.resolve();
+  if (link.sheet) {
+    return Promise.resolve();
+  }
   return new Promise((resolve) => {
     link.addEventListener('load', () => resolve(), { once: true });
     link.addEventListener('error', () => resolve(), { once: true });

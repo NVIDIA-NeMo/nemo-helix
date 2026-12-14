@@ -7,6 +7,7 @@ import { agentsRegisterAgent } from '@nemo/sdk/generated/agents/agents';
 import type { Agent } from '@nemo/sdk/generated/agents/schema/Agent';
 import { filesCreateFileset, filesRetrieveFileset } from '@nemo/sdk/generated/platform/files';
 import type { FilesetOutput } from '@nemo/sdk/generated/platform/schema';
+import { AgentSource, agentSourceLabels } from '@studio/api/agents/agentSource';
 import { claimFileset, rollbackFileset } from '@studio/api/agents/agentSpecFileset';
 import type {
   CreateAgentFromTrialParams,
@@ -23,7 +24,9 @@ const retrieveFileset = async (
   try {
     return await filesRetrieveFileset(workspace, name);
   } catch (error) {
-    if (isNotFoundError(error)) return undefined;
+    if (isNotFoundError(error)) {
+      return undefined;
+    }
     throw error;
   }
 };
@@ -46,8 +49,11 @@ export const createAgentFromTrial = async ({
       description: source.description,
       config,
       config_format: source.config_format,
+      labels: agentSourceLabels(AgentSource.Optimization),
     });
-  if (!sourceFileset) return createAgent();
+  if (!sourceFileset) {
+    return createAgent();
+  }
 
   const sharesStorage = isRepositoryBackend(sourceFileset.storage.type);
   await filesCreateFileset(workspace, {

@@ -14,7 +14,7 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.testclient import TestClient
 from nhx.common.auth.access_key_lifecycle import ACCESS_KEY_LIFECYCLE_CIRCUIT_FAILURE_THRESHOLD
 from nhx.common.auth.client import AuthClient, AuthorizationResult
@@ -28,7 +28,7 @@ from nhx.common.auth.middleware import (
 )
 from nhx.common.auth.models import Principal
 from nhx.common.auth.token_claims import ActorClaims, TokenClaims
-from nhx.common.auth.token_resolver import ResolvedBearerToken
+from nhx.common.auth.token_resolver import ResolvedBearerToken, ResolvedTokenKind
 from nhx.common.config import AuthConfig, Configuration, HelixConfig
 from nhx.common.config.base import (
     OIDCConfig,
@@ -135,6 +135,46 @@ def access_key_lifecycle_middleware(auth_config_oidc_disabled, monkeypatch: pyte
                 yield middleware
 
     return make
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "path", "resolve_target"),
+    [
+        ("POST", "/apis/jobs/v2/workspaces/default/job-groups", False),
+        ("PATCH", "/apis/files/v2/workspaces/default/filesets/example", False),
+        ("GET", "/apis/entities/v2/workspaces/default/entities/platform_job_group/example", False),
+        ("POST", "/apis/entities/v2/workspaces/default/entities/platform_job_group", True),
+        ("PUT", "/apis/entities/v2/workspaces/default/entities/platform_job_group/by-id/example", True),
+        ("DELETE", "/apis/entities/v2/workspaces/default/entities/platform_job_group/example", True),
+    ],
+)
+async def test_pdp_matches_authorization_target_only_for_entity_workspace_writes(
+    auth_config_oidc_disabled: AuthConfig, method: str, path: str, resolve_target: bool
+) -> None:
+    Configuration.set_override(auth_config_oidc_disabled)
+    middleware = AuthorizationMiddleware(FastAPI())
+    auth_client = AsyncMock(spec=AuthClient)
+    auth_client.principal = Principal(id="service:jobs")
+    auth_client.http_client = None
+    auth_client.authorize_request.return_value = AuthorizationResult(allowed=True)
+    target = {"service": "entities", "entity_type": "platform_job_group"}
+    request = Request({"type": "http", "method": method, "path": path})
+
+    with patch("nhx.common.auth.middleware.match_authorization_target", return_value=target) as match:
+        assert await middleware._call_pdp(auth_client, request, None, anonymous_denial_is_401=False) is None
+
+    if resolve_target:
+        match.assert_called_once_with(request)
+    else:
+        match.assert_not_called()
+    auth_client.authorize_request.assert_awaited_once_with(
+        method=method,
+        path=path,
+        scopes=None,
+        http_client=auth_client.http_client,
+        target=target if resolve_target else None,
+    )
 
 
 def create_test_app(auth_config: AuthConfig) -> FastAPI:
@@ -601,7 +641,7 @@ class TestBearerTokenAuth:
             scopes=[],
             raw_claims={"nhx_token_type": "access_key"},
         )
-        resolved = ResolvedBearerToken(claims=valid_claims, token_kind="access_key")
+        resolved = ResolvedBearerToken(claims=valid_claims, token_kind=ResolvedTokenKind.ACCESS_KEY)
 
         with patch("nhx.common.auth.access_keys.is_access_key_token_candidate", return_value=True):
             with patch.object(
@@ -905,7 +945,7 @@ class TestBearerTokenAuth:
             scopes=["models:read"],
             raw_claims={},
         )
-        resolved = ResolvedBearerToken(claims=claims, token_kind="oidc_access_token")
+        resolved = ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.OIDC_ACCESS_TOKEN)
 
         with patch(
             "nhx.common.auth.middleware.resolve_bearer_token",
@@ -929,7 +969,7 @@ class TestBearerTokenAuth:
             scopes=["models:read"],
             raw_claims={},
         )
-        resolved = ResolvedBearerToken(claims=claims, token_kind="oidc_access_token")
+        resolved = ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.OIDC_ACCESS_TOKEN)
 
         with (
             patch(
@@ -1051,7 +1091,7 @@ class TestBearerTokenAuth:
             scopes=["models:read"],
             raw_claims={},
         )
-        resolved = ResolvedBearerToken(claims=claims, token_kind="access_key")
+        resolved = ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.ACCESS_KEY)
 
         with (
             patch(
@@ -1113,7 +1153,7 @@ class TestBearerTokenAuth:
                 groups=["system:serviceaccounts"],
             ),
         )
-        resolved = ResolvedBearerToken(claims=claims, token_kind="workload_access_token")
+        resolved = ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.WORKLOAD_ACCESS_TOKEN)
 
         with patch(
             "nhx.common.auth.middleware.resolve_bearer_token",
@@ -1197,7 +1237,7 @@ class TestBearerTokenAuth:
                 groups=["system:serviceaccounts"],
             ),
         )
-        resolved = ResolvedBearerToken(claims=claims, token_kind="oidc_access_token")
+        resolved = ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.OIDC_ACCESS_TOKEN)
 
         with patch(
             "nhx.common.auth.middleware.resolve_bearer_token",
@@ -1460,7 +1500,7 @@ class TestPrincipalHeadersAuth:
                 scopes=["openid", "email", "groups"],
                 raw_claims={"iss": "https://sso.example.test/application/o/nemo-workload/"},
             ),
-            token_kind="workload_subject_token",
+            token_kind=ResolvedTokenKind.WORKLOAD_SUBJECT_TOKEN,
         )
 
         with (
@@ -1510,7 +1550,7 @@ class TestPrincipalHeadersAuth:
                 scopes=[],
                 raw_claims={"iss": "https://nemo.example.test/apis/auth"},
             ),
-            token_kind="workload_access_token",
+            token_kind=ResolvedTokenKind.WORKLOAD_ACCESS_TOKEN,
         )
 
         with patch(
@@ -1708,7 +1748,7 @@ class TestCompatibilityAuth:
         client = TestClient(app, raise_server_exceptions=False)
         resolved = ResolvedBearerToken(
             claims=TokenClaims(subject="service:models", email=None, groups=[], scopes=[], raw_claims={}),
-            token_kind="workload_access_token",
+            token_kind=ResolvedTokenKind.WORKLOAD_ACCESS_TOKEN,
         )
 
         with (

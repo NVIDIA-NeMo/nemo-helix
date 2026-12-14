@@ -47,7 +47,9 @@ export const TransformPreview: FC<Props> = ({
     [afterRow]
   );
 
-  if (!sourceRow) return null;
+  if (!sourceRow) {
+    return null;
+  }
 
   return (
     <Stack gap="density-sm">

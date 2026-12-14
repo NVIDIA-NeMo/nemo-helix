@@ -77,6 +77,8 @@ export const ROUTES = {
      */
     newCustomizationJobScratch: `/workspaces/:${P.workspace}/fine-tune/new/scratch`,
     baseModels: `/workspaces/:${P.workspace}/base-models`,
+    /** Create Model form; `~new` so it can't collide with a model named `new`. */
+    baseModelsNew: `/workspaces/:${P.workspace}/base-models/~new`,
     /** Model detail page; with model details off, the catalog with that model's panel open */
     baseModelsModel: `/workspaces/:${P.workspace}/base-models/:${P.modelName}/:${P.modelTab}?`,
     evaluation: `/workspaces/:${P.workspace}/evaluation`,
@@ -146,9 +148,6 @@ export const ROUTES = {
     deploymentsNew: `/workspaces/:${P.workspace}/deployments/~new`,
     /** Deployments list with details side panel (deployment name + panel segment, e.g. `details`). */
     deploymentsDeployment: `/workspaces/:${P.workspace}/deployments/:${P.deploymentName}/:${P.deploymentPanelView}`,
-    intake: `/workspaces/:${P.workspace}/intake`,
-    intakeTraces: `/workspaces/:${P.workspace}/intake/traces`,
-    intakeSpans: `/workspaces/:${P.workspace}/intake/spans`,
     intakeSession: `/workspaces/:${P.workspace}/intake/sessions/:${P.sessionId}`,
     safeSynthesizer: `/workspaces/:${P.workspace}/safe-synthesizer`,
     safeSynthesizerNew: `/workspaces/:${P.workspace}/safe-synthesizer/new`,
@@ -165,7 +164,6 @@ export const ROUTES = {
     anonymizerJob: `/workspaces/:${P.workspace}/anonymizer/:${P.anonymizerJobName}`,
     secrets: `/workspaces/:${P.workspace}/secrets`,
     guardrails: `/workspaces/:${P.workspace}/guardrails`,
-    optimizer: `/workspaces/:${P.workspace}/optimizer`,
     optimizerInsight: `/workspaces/:${P.workspace}/optimizer/:${P.insightId}`,
     guardrailDetail: `/workspaces/:${P.workspace}/guardrails/:${P.guardrailConfigName}`,
     guardrailConfig: `/workspaces/:${P.workspace}/guardrails/:${P.guardrailConfigName}/config`,

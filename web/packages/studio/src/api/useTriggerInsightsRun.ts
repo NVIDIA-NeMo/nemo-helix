@@ -26,7 +26,9 @@ export const useTriggerInsightsRun = (
     mutationFn: ({ agent, overrides, options }: TriggerInsightsRunVariables) =>
       triggerInsightsRun(workspace, agent, overrides, options),
     onSuccess: async ({ status }) => {
-      if (status !== 'started') return;
+      if (status !== 'started') {
+        return;
+      }
       await Promise.all([
         queryClient.invalidateQueries({
           queryKey: getAgentsListExecuteJobsQueryKey(workspace),

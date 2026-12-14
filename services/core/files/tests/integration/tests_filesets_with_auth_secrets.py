@@ -19,6 +19,7 @@ from nemo_helix_plugin.workspaces.types import CreateWorkspaceRequest
 from nhx.core.auth.app.bundle import (
     build_authorization_data as _real_build_authorization_data,
 )
+from nhx.core.auth.entities import RoleBindingEntity
 from nhx.core.files.app.backends.huggingface import HuggingfaceStorageImpl
 from nhx.core.files.service import FilesService
 from nhx.core.secrets.service import SecretsService
@@ -33,9 +34,11 @@ from nhx.testing import (
 from pydantic import SecretStr
 
 
-async def _build_authorization_data_without_secrets_read(entities_client=None):
+async def _build_authorization_data_without_secrets_read(
+    entities_client=None, *, role_bindings: list[RoleBindingEntity] | None = None
+):
     """Create a test role with Editor writes but without secrets.read/list."""
-    data = await _real_build_authorization_data(entities_client)
+    data = await _real_build_authorization_data(entities_client, role_bindings=role_bindings)
 
     data["authz"]["roles"]["ViewerNoSecrets"] = {
         "description": "Viewer without secrets permissions (test-only)",

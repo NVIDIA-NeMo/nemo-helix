@@ -42,7 +42,9 @@ export const ModelSelectionSection = () => {
 
   const handleModelChange = (selection: ModelSelection) => {
     modelField.onChange(selection.model);
-    if (backend !== 'automodel') return;
+    if (backend !== 'automodel') {
+      return;
+    }
     const expertParallelSize = expertParallelSizeOnModelChange(
       selection.entity?.spec,
       getValues('automodel.parallelism') ?? {}

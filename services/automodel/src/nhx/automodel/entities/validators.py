@@ -6,6 +6,7 @@
 import re
 from typing import Optional
 
+from nhx.automodel.entities.values import FusedAdamOptions
 from nhx.common.entities.constants import REGEX_WORD_CHARACTER_DOT_DASH
 from nhx.customization_common.schemas.file_io import FILESET_PROTOCOL, FileSetRef
 
@@ -45,3 +46,18 @@ def validate_optional_fileset_uri(uri: Optional[str]) -> Optional[str]:
     if uri is None:
         return None
     return validate_fileset_uri(uri)
+
+
+def require_fused_adam(optimizer: str, fused_adam: Optional[FusedAdamOptions]) -> None:
+    """Reject FusedAdam options on any other optimizer."""
+    if fused_adam is not None and optimizer != "FusedAdam":
+        raise ValueError(f"fused_adam options require optimizer 'FusedAdam', got {optimizer!r}.")
+
+
+def require_bf16_for_param_remainders(precision: Optional[str], fused_adam: Optional[FusedAdamOptions]) -> None:
+    """Reject store_param_remainders on fp16 or fp32 weights, where FusedAdam silently keeps a full fp32 copy.
+
+    An unset precision follows the checkpoint, which is only known later, so it is not checked here.
+    """
+    if fused_adam is not None and fused_adam.store_param_remainders and precision in ("fp16", "fp32"):
+        raise ValueError(f"fused_adam.store_param_remainders requires bf16 weights, but precision is {precision!r}.")

@@ -11,6 +11,7 @@ import hashlib
 from collections.abc import Mapping
 from typing import Any, ClassVar, Dict, Optional, Self
 
+from nemo_helix_plugin.entity import NemoEntity
 from nemo_helix_plugin.jobs.types import JobControl
 from nhx.common.auth import AuthContext
 from nhx.common.entities.client import EntityBase
@@ -35,6 +36,17 @@ def is_final_platform_step(platform_spec: HelixJobSpec, step_spec_name: str | No
     if step_spec_name is None or not platform_spec.steps:
         return False
     return platform_spec.steps[-1].name == step_spec_name
+
+
+class JobStorageTarget(BaseModel):
+    """A backend that holds a job's persistent storage."""
+
+    provider: str = Field(..., description="Execution provider of a step that mounts job storage")
+    profile: str = Field(..., description="Execution profile of a step that mounts job storage")
+
+
+class _StorageDeletionProgress(BaseModel):
+    completed: list[JobStorageTarget] = Field(default_factory=list)
 
 
 class HelixJob(EntityBase):
@@ -71,6 +83,19 @@ class HelixJob(EntityBase):
 
     # Auth context from the request that created this job. Used to propagate auth for task execution.
     _auth_context: Optional[AuthContext] = PrivateAttr(default=None)
+
+    _storage_deletion: _StorageDeletionProgress = PrivateAttr(default_factory=_StorageDeletionProgress)
+
+    def storage_deletion_completed(self, target: JobStorageTarget) -> bool:
+        return target in self._storage_deletion.completed
+
+    def with_completed_storage_deletion(self, target: JobStorageTarget) -> Self:
+        self._storage_deletion.completed.append(target)
+        return self
+
+    def with_group_parent(self, group_id: str) -> Self:
+        self._parent = group_id
+        return self
 
     @computed_field
     @property
@@ -211,13 +236,6 @@ class HelixJobResult(EntityBase):
         )
 
 
-class JobStorageTarget(BaseModel):
-    """A backend that holds a job's persistent storage."""
-
-    provider: str = Field(..., description="Execution provider of a step that mounts job storage")
-    profile: str = Field(..., description="Execution profile of a step that mounts job storage")
-
-
 class HelixJobStorageReclaim(EntityBase):
     """Job storage waiting for the jobs controller to reclaim it, from a deleted job or one stopped too long.
 
@@ -238,3 +256,20 @@ class HelixJobStorageReclaim(EntityBase):
     def name_for_job(job_id: str) -> str:
         """Return a stable record name for a job. Job IDs have upper case, which entity names do not allow."""
         return f"reclaim-{hashlib.sha256(job_id.encode()).hexdigest()[:40]}"
+
+
+class JobsUserConcurrencyLimit(NemoEntity, entity_type="platform_job_user_concurrency_limit"):
+    """Maps a user to a non-default per-user concurrency limit.
+
+    When present, ``max_concurrent_jobs`` is honored over the ``max_active_jobs_per_user`` config
+    default. It lives in the system workspace because user ids are global, and the jobs controller
+    reads all of them in bulk once per scheduling pass rather than fetching one per job.
+    """
+
+    user_id: str = Field(..., min_length=1, description="Identity of the user this limit applies to")
+    max_concurrent_jobs: int = Field(..., ge=1, description="Maximum active jobs this user may have at once")
+
+    @staticmethod
+    def name_for_user(user_id: str) -> str:
+        """Return a stable record name for a user. User ids may have characters entity names do not allow."""
+        return f"user-limit-{hashlib.sha256(user_id.encode()).hexdigest()[:40]}"

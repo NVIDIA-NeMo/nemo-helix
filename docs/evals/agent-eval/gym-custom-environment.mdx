@@ -23,8 +23,7 @@ OpenSandbox Gym host, and returns the rollouts through the normal agent-evaluati
 
 FileSet-backed Gym environments cannot use colocated platform execution. Evaluator rejects the
 submission when
-`sandboxed_gym_default` is disabled or the selected execution profile does not provide compatible
-shared PVC storage.
+the selected execution profile disables sandboxing or lacks compatible shared PVC storage.
 
 </Warning>
 

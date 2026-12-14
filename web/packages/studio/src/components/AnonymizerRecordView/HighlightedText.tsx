@@ -15,7 +15,9 @@ export const HighlightedText: FC<HighlightedTextProps> = memo(({ segments, empty
   segments.length ? (
     <Text className="whitespace-pre-wrap break-words" kind="body/regular/md">
       {segments.map((segment, index) => {
-        if (!segment.label) return <span key={index}>{segment.text}</span>;
+        if (!segment.label) {
+          return <span key={index}>{segment.text}</span>;
+        }
         const color = entityTagColor(segment.label);
         return (
           <span className="inline-flex items-center" key={index}>

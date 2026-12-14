@@ -22,6 +22,7 @@ Cross-Workspace Queries:
 
 import logging
 import textwrap
+from collections.abc import Mapping
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
@@ -30,6 +31,7 @@ from nemo_helix_plugin.entities.types import WORKSPACE_NOT_FOUND_CODE, EntityWri
 from nhx.common.api.common import DeleteResponse, ErrorResponse, Page, PaginationData
 from nhx.common.auth import ALL_WORKSPACES
 from nhx.common.auth.client import AuthClient
+from nhx.common.auth.target import AuthorizationTarget, AuthorizationTargetRoute
 from nhx.common.entities.client import EntityValidationError
 from nhx.core.entities.api.dependencies import (
     AuthClientDep,
@@ -62,7 +64,15 @@ class EntitiesPage(Page[Entity]):
     group_counts: dict[str, int] | None = None
 
 
-router = APIRouter()
+class EntityRoute(AuthorizationTargetRoute):
+    def pdp_target(self, path_params: Mapping[str, object]) -> AuthorizationTarget | None:
+        entity_type = path_params.get("entity_type")
+        if isinstance(entity_type, str):
+            return AuthorizationTarget(service="entities", entity_type=entity_type)
+        return None
+
+
+router = APIRouter(route_class=EntityRoute)
 API_TAG = "Entity Store"
 logger = logging.getLogger(__name__)
 
@@ -446,6 +456,7 @@ async def list_entities(
     summary="Get entity by name",
     responses={
         403: {"description": "Not allowed to read entities in the requested workspace."},
+        409: {"description": "Task image build Job binding is pending."},
         404: {"model": ErrorResponse, "description": "Entity or workspace not found"},
     },
     description=textwrap.dedent("""
@@ -485,6 +496,36 @@ async def get_entity_by_name(
     )
     if entity is None:
         raise HTTPException(status_code=404, detail="Entity not found")
+    resolved = auth_client.resolved_bearer_token
+    if (
+        entity.entity_type == "task_image_build"
+        and auth_client.auth_enabled
+        and resolved is not None
+        and resolved.token_kind == "workload_access_token"
+        and auth_client.principal.id.startswith("system:serviceaccount:")
+        and not await auth_client.check_permissions(
+            entity.workspace,
+            actor=["entities.read"],
+            subject=[] if auth_client.principal.on_behalf_of else None,
+        )
+    ):
+        claims = resolved.claims.raw_claims
+        job_id = claims.get("nhx_workload_job_id")
+        if (
+            not isinstance(job_id, str)
+            or not job_id
+            or claims.get("nhx_workload_job") != entity.data.get("job")
+            or claims.get("nhx_workload_workspace") != entity.workspace
+        ):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Workload does not own this task image build")
+        if entity.data.get("job_id") is None:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                detail={"code": "task_image_build_binding_pending", "message": "Task image build binding pending"},
+                headers={"Retry-After": "1"},
+            )
+        if job_id != entity.data["job_id"]:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Workload does not own this task image build")
     return entity
 
 
@@ -547,6 +588,55 @@ async def _update_entity_target(
 ) -> Entity:
     """Apply the existing update policy to an immutable target."""
     workspace, entity_type, name = target.workspace, target.entity_type, target.name
+    resolved = auth_client.resolved_bearer_token
+    if (
+        entity_type == "task_image_build"
+        and auth_client.auth_enabled
+        and resolved is not None
+        and resolved.token_kind == "workload_access_token"
+        and auth_client.principal.id.startswith("system:serviceaccount:")
+        and not await auth_client.check_permissions(
+            workspace,
+            actor=["entities.update"],
+            subject=[] if auth_client.principal.on_behalf_of else None,
+        )
+    ):
+        # With only the builder grant, a worker may report its own build's
+        # progress, but cannot change its task, revision, project, or owning job.
+        claims = resolved.claims.raw_claims
+        job = claims.get("nhx_workload_job")
+        job_id = claims.get("nhx_workload_job_id")
+        if (
+            not isinstance(job, str)
+            or job != target.data.get("job")
+            or not isinstance(job_id, str)
+            or not job_id
+            or job_id != target.data.get("job_id")
+            or claims.get("nhx_workload_workspace") != workspace
+        ):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Workload does not own this task image build")
+        if entity_data.expected_db_version is not None and entity_data.expected_db_version != target.db_version:
+            raise HTTPException(status.HTTP_409_CONFLICT, f"Entity {target.id!r} was modified by another request.")
+        progress_fields = {"status", "images", "error"}
+        if (
+            any(
+                key not in progress_fields and (key not in target.data or value != target.data[key])
+                for key, value in entity_data.data.items()
+            )
+            or (entity_data.new_name is not None and entity_data.new_name != target.name)
+            or (entity_data.project is not None and entity_data.project != target.project)
+        ):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Workload cannot change protected task image build fields")
+        progress = {key: value for key, value in entity_data.data.items() if key in progress_fields}
+        entity_data = entity_data.model_copy(
+            update={
+                "data": {**target.data, **progress},
+                "new_name": None,
+                "project": target.project,
+                # The ownership check and preserved fields came from this snapshot.
+                "expected_db_version": target.db_version,
+            }
+        )
     await _invalidate_target_bindings(target)
 
     # Validate project exists if specified

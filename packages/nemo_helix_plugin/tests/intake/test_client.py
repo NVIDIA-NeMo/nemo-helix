@@ -8,7 +8,12 @@ import json
 import httpx
 import pytest
 from nemo_helix_plugin.intake.client import AsyncIntakeClient, IntakeClient
-from nemo_helix_plugin.intake.types import AtifCreateRequest, EvaluationPatchRequest, EvaluatorResultCreateRequest
+from nemo_helix_plugin.intake.types import (
+    AtifCreateRequest,
+    EvaluationPatchRequest,
+    EvaluationResponse,
+    EvaluatorResultCreateRequest,
+)
 
 BASE = "http://test:8000"
 
@@ -33,6 +38,7 @@ def _evaluation_json() -> dict[str, object]:
         "name": "eval-1",
         "workspace": "default",
         "experiment_ids": ["experiment-1"],
+        "experiments": [{"id": "experiment-1", "name": "my-experiment"}],
         "dataset_name": "dataset",
         "metadata": {"eval_config_fileset": "fs-1"},
     }
@@ -89,6 +95,15 @@ def test_sync_patch_evaluation_uses_typed_transport() -> None:
     )
 
     assert response.data().name == "eval-1"
+    assert [(e.id, e.name) for e in response.data().experiments] == [("experiment-1", "my-experiment")]
+
+
+def test_evaluation_response_without_experiments_defaults_to_empty() -> None:
+    """A server that predates the `experiments` field still parses; the list is just empty."""
+    payload = _evaluation_json()
+    del payload["experiments"]
+
+    assert EvaluationResponse.model_validate(payload).experiments == []
 
 
 def test_sync_list_evaluations_serializes_filter_and_pages() -> None:

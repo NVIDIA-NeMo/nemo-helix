@@ -33,10 +33,14 @@ class HelixJobSecretEnvironmentVariableRef(JobSpecModel):
 
 
 class HelixJobSecret(JobSpecModel):
-    """Inline secret material submitted with a job spec."""
+    """Legacy secret entry retained for compatibility with stored job specs."""
 
     name: str = Field(description="The name of the secret")
-    value: Optional[str] = Field(default=None, description="The secret value submitted with the job")
+    value: Optional[str] = Field(
+        default=None,
+        description="Legacy inline secret value. Job creation and spec updates reject non-null values. "
+        "Use a named from_secret reference in the step environment.",
+    )
     ref_id: Optional[str] = Field(default=None, description="Reference id for the stored secret value")
 
 

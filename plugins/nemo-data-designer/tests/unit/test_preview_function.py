@@ -13,6 +13,8 @@ import pytest
 from data_designer_nemo.errors import NDDError
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from nemo_data_designer_plugin import _data_designer
+from nemo_data_designer_plugin.functions import _preview_worker
 from nemo_data_designer_plugin.functions import preview as preview_module
 from nemo_data_designer_plugin.functions._types import LogFrame, PreviewSpec
 from nemo_data_designer_plugin.functions.preview import PreviewFunction
@@ -69,9 +71,9 @@ async def test_preview_function_streams_worker_frames_and_done(monkeypatch: pyte
     ) -> None:
         send_frame(LogFrame(level="info", message="generated"))
 
-    monkeypatch.setattr(preview_module, "create_data_designer", _fake_data_designer)
+    monkeypatch.setattr(_data_designer, "create_data_designer", _fake_data_designer)
     monkeypatch.setattr(preview_module, "resolve_runnable_config", _resolve_runnable_config)
-    monkeypatch.setattr(preview_module, "_make_preview_dataset", fake_worker)
+    monkeypatch.setattr(_preview_worker, "make_preview_dataset", fake_worker)
 
     frames = [
         frame
@@ -102,9 +104,9 @@ async def test_preview_function_runs_model_health_check_off_event_loop(monkeypat
     def fake_worker(*_args: object) -> None:
         pass
 
-    monkeypatch.setattr(preview_module, "create_data_designer", fake_create_data_designer)
+    monkeypatch.setattr(_data_designer, "create_data_designer", fake_create_data_designer)
     monkeypatch.setattr(preview_module, "resolve_runnable_config", _resolve_runnable_config)
-    monkeypatch.setattr(preview_module, "_make_preview_dataset", fake_worker)
+    monkeypatch.setattr(_preview_worker, "make_preview_dataset", fake_worker)
 
     frames = [
         frame
@@ -131,8 +133,8 @@ def test_preview_route_streams_ndjson_and_heartbeats(monkeypatch: pytest.MonkeyP
         time.sleep(0.05)
         send_frame(LogFrame(level="info", message="more work has been done"))
 
-    monkeypatch.setattr(preview_module, "_make_preview_dataset", slow_worker)
-    monkeypatch.setattr(preview_module, "create_data_designer", _fake_data_designer)
+    monkeypatch.setattr(_preview_worker, "make_preview_dataset", slow_worker)
+    monkeypatch.setattr(_data_designer, "create_data_designer", _fake_data_designer)
     monkeypatch.setattr(preview_module, "resolve_runnable_config", _resolve_runnable_config)
 
     app = FastAPI()
@@ -156,3 +158,13 @@ def test_preview_route_streams_ndjson_and_heartbeats(monkeypatch: pytest.MonkeyP
     kinds = [frame["kind"] for frame in frames]
     assert "heartbeat" in kinds
     assert kinds[-2:] == ["log", "done"]
+
+
+def test_preview_route_declares_ndjson_frames_in_openapi() -> None:
+    app = FastAPI()
+    app.include_router(add_function_routes(PreviewFunction), prefix="/apis/data-designer/v2/workspaces/{workspace}")
+
+    ok = app.openapi()["paths"]["/apis/data-designer/v2/workspaces/{workspace}/preview"]["post"]["responses"]["200"]
+
+    assert list(ok["content"]) == [NDJSON_MEDIA_TYPE]
+    assert ok["content"][NDJSON_MEDIA_TYPE]["schema"]["discriminator"]["propertyName"] == "kind"

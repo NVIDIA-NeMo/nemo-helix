@@ -245,13 +245,29 @@ _PREFLIGHT_TIMEOUT_S = 20.0
 _OUTPUT_TAIL: collections.deque[str] = collections.deque(maxlen=_OUTPUT_TAIL_LINES)
 
 
+def secret_values(env: collections.abc.Mapping[str, str]) -> tuple[str, ...]:
+    """The values in ``env`` that output masking treats as secrets: those of credential-like names.
+
+    Shared with host providers that must mask the host's output themselves, so both use one rule.
+    """
+    return tuple(
+        sorted(
+            {
+                value
+                for name, value in env.items()
+                if _SECRET_ENV_NAME_RE.search(name) and len(value) >= _MIN_MASKED_SECRET_CHARS
+            }
+        )
+    )
+
+
 def _captured_output_secrets() -> tuple[str, ...]:
     """Values masked out of captured output.
 
     The policy key is read from the config as well as the environment: it is only an ``${oc.env:}``
     reference on a platform job, and a config that inlines it literally is masked by no env name.
     """
-    values = {value for name, value in os.environ.items() if _SECRET_ENV_NAME_RE.search(name)}
+    values = set(secret_values(os.environ))
     try:
         values.add(_resolved_policy_route(_load_global_config_dict())[1])
     except Exception:
@@ -1138,12 +1154,11 @@ def _compose_gym_config_with_environment_package(
     if not isinstance(selection, dict):
         raise RuntimeError("A mounted environment package requires Gym component selection metadata")
 
-    required_string_fields = (
-        "agent_instance",
-        "resources_server_instance",
-        "resources_server_config",
-        "model_config",
-    )
+    required_string_fields = ["agent_instance", "model_config"]
+    # A self-scoring agent has neither field. If a server is selected, its instance and
+    # fallback path must travel together, just as they did before selection became optional.
+    if "resources_server_instance" in selection or "resources_server_config" in selection:
+        required_string_fields.extend(["resources_server_instance", "resources_server_config"])
     for field in required_string_fields:
         if not isinstance(selection.get(field), str) or not selection[field]:
             raise RuntimeError(f"Gym component selection requires a non-empty {field!r}")
@@ -1177,10 +1192,10 @@ def _compose_gym_config_with_environment_package(
 
     # Custom models are not allowed. Always load the image's model YAML.
     config_paths.append(str(selection["model_config"]))
-    resources_server_instance = str(selection["resources_server_instance"])
+    resources_server_instance = selection.get("resources_server_instance")
 
     # Resources servers use the same package-first fallback rule as agents.
-    if resources_server_instance not in components.resources_servers:
+    if resources_server_instance is not None and resources_server_instance not in components.resources_servers:
         config_paths.append(str(selection["resources_server_config"]))
 
     # Preserve package-first ordering while removing a fallback already named by
@@ -1368,7 +1383,13 @@ async def _collect_rollout_results(
     # Published Gym 0.5.0 lacks this API, so keep its existing dispatch path.
     preprocess = getattr(rollout_helper, "preprocess_examples", None)
     if callable(preprocess):
-        examples = preprocess(examples)
+        # Gym numbers rollouts from 0 on every call, and each chunk of a batch is its own call, so keep the
+        # index the caller stamped across the whole batch. ponytail: pairs rows by position, which holds
+        # because this call leaves num_repeats and fan_out at their defaults; strict fails if that changes.
+        examples = [
+            {**row, NG_ROLLOUT_INDEX: example[NG_ROLLOUT_INDEX]} if example.get(NG_ROLLOUT_INDEX) is not None else row
+            for example, row in zip(examples, preprocess(examples), strict=True)
+        ]
     results: list[dict] = []
     remaining = capture_budget
     # Gym's own switch (in Gym 0.7.0): a failed agent `/run` resolves to a failure row rather than raising, which
@@ -1679,6 +1700,17 @@ class _Server(ThreadingHTTPServer):
     that died mid-response left no trace anywhere, on either side of the connection.
     """
 
+    def __init__(self, server_address: tuple[str, int], handler: type[BaseHTTPRequestHandler]) -> None:
+        self.address_family = socket.AF_INET6 if ":" in server_address[0] else socket.AF_INET
+        super().__init__(server_address, handler)
+
+    def server_bind(self) -> None:
+        if self.address_family == socket.AF_INET6:
+            # This file is injected into job sandboxes; keep socket setup
+            # self-contained instead of relying on platform runner imports.
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
     def handle_error(self, request: Any, client_address: Any) -> None:
         print(
             f"gym-host: unhandled error serving {client_address}: {traceback.format_exc()}",
@@ -1758,7 +1790,10 @@ def main() -> None:
 
     port = _env_int("NHX_RUNTIME_HTTP_PORT", _DEFAULT_HTTP_PORT)
     # Threaded so chunked rollouts overlap and /health stays answerable mid-batch.
-    _Server(("0.0.0.0", port), Handler).serve_forever()
+    # The host trusts sandbox ingress. Do not add a native IPv6 ingress path
+    # just because the node supports it; the sandbox operator must opt in.
+    host = os.environ.get("NHX_RUNTIME_HTTP_HOST", "0.0.0.0")
+    _Server((host, port), Handler).serve_forever()
 
 
 if __name__ == "__main__":

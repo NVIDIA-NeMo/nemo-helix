@@ -29,6 +29,7 @@ from nemo_evals.harbor.agent_setup_egress import (
 )
 from nemo_evals.harbor.compose.models import ComposeError
 from nemo_evals.harbor.compose.spec import compose_services_kwarg
+from nemo_evals.harbor.remote.network import agent_setup_hosts, trusted_hosts
 from nemo_evals.harbor.remote.profile import resource_defaults
 from nemo_evals.harbor.trial_progress import TrialProgressReporter
 from nemo_evals.intake.mapping import session_id_for
@@ -59,9 +60,6 @@ from nhx_sandbox.compose_env import externalize_env
 from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
-
-TASK_JOB_SOURCE = "evals.harbor-task"
-"""Jobs ``source`` of every task Job; with the name, spec and platform spec it marks a Job as ours."""
 
 DISPATCH_STEP_NAME = "harbor-task-dispatch"
 DISPATCH_ENTRYPOINT = ["python", "-m"]
@@ -293,6 +291,16 @@ def configure_runtime(
     if deadline.utcoffset() is None:
         deadline = deadline.replace(tzinfo=timezone.utc)
     connection = policy.connection
+    # The profile's operator turned the egress check off: this cluster's sandboxes have no sidecar to ask.
+    unenforced = policy.egress_verification == "off"
+    if unenforced:
+        logger.warning(
+            "Sandbox profile %s has egress_verification off: the sandboxes of run %s task %d are not checked for "
+            "an egress policy, and nothing here stops their code from reaching the network",
+            policy.profile,
+            spec.run_id,
+            spec.task_index,
+        )
     kwargs: dict[str, Any] = {
         "domain": connection.domain,
         "protocol": connection.protocol,
@@ -301,10 +309,9 @@ def configure_runtime(
         "request_timeout_sec": connection.request_timeout_s,
         "sandbox_timeout_sec": policy.max_sandbox_lifetime_s,
         "sandbox_expires_at": deadline.isoformat(),
-        "trusted_allowed_hosts": [*policy.egress_allow, *policy.request_egress_allow],
+        "trusted_allowed_hosts": trusted_hosts(policy),
         AGENT_CHANNEL_HOSTS_KWARG: list(policy.agent_channel),
-        # A trial on its agent layer finds the agent installed: its setup reaches no setup host.
-        "agent_setup_hosts": [] if spec.environment.agent_preinstalled else list(policy.agent_setup_egress),
+        "agent_setup_hosts": agent_setup_hosts(policy, agent_preinstalled=spec.environment.agent_preinstalled),
         "egress_verification": policy.egress_verification,
         "enforce_disk_limit": policy.enforce_disk_limit,
         "max_disk_mb": policy.max_disk_mb,
@@ -325,6 +332,9 @@ def configure_runtime(
     agent = config.agent_import_path or config.agent_name or "oracle"
     if spec.environment.agent_preinstalled:
         logger.info("Agent %s starts from its agent layer: setup runs without the agent setup egress window", agent)
+    elif unenforced:
+        if policy.agent_setup_egress:
+            logger.info("Agent %s runs setup without the agent setup egress window: egress_verification is off", agent)
     elif policy.agent_setup_egress and (config.agent_dir is not None or agent in UNWRAPPED_AGENTS):
         reason = "a loose agent file (agent_dir)" if config.agent_dir is not None else "it installs nothing"
         logger.info("Agent %s runs setup without the agent setup egress window: %s", agent, reason)

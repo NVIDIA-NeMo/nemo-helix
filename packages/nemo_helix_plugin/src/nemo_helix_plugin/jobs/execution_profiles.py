@@ -9,8 +9,8 @@ These are returned by the ``get_execution_profiles`` endpoint.
 
 This module holds the **data shapes** as pure pydantic — no docker or
 kubernetes runtime dependencies.  Server-side behaviour that needs those
-libraries (``KubernetesVolume.to_k8s()`` etc.) lives in the Jobs service,
-which subclasses these models.  Both the server and the typed HTTP client
+libraries (converting volumes to ``kubernetes`` client objects etc.) lives
+in the Jobs service, which subclasses these models.  Both the server and the typed HTTP client
 share these definitions.
 """
 
@@ -33,6 +33,7 @@ from nemo_helix_plugin.jobs.constants import (
     NEMO_JOB_STEP_ENVVAR,
     NEMO_JOB_TASK_ENVVAR,
     NEMO_JOB_WORKSPACE_ENVVAR,
+    NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
     PERSISTENT_JOB_STORAGE_PATH_ENVVAR,
     TASK_CONFIG_ENVVAR,
 )
@@ -70,6 +71,7 @@ RESERVED_JOB_ENVIRONMENT_VARIABLE_NAMES: frozenset[str] = frozenset(
         WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR,
         # Platform launcher logs
         JOB_LOGS_ENDPOINT_ENVVAR,
+        NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
         # OTEL (telemetry)
         "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
         "OTEL_LOGS_EXPORTER",
@@ -101,7 +103,16 @@ class JobExecutionProfileConfig(BaseModel):
     ttl_seconds_active: int = 24 * 60 * 60  # 24 hours
     ttl_seconds_after_finished: int = 60 * 60  # 1 hour
     cleanup_completed_jobs_immediately: bool = True
-    launcher_tool_path: str = Field(default="/tools/jobs-launcher", description="Path to the jobs launcher tool")
+    launcher_tool_path: str = Field(
+        default="/tools/jobs-launcher",
+        description="Path of the jobs-launcher binary in launcher_image. The Docker backend first looks for it at this "
+        "path on the platform's own filesystem.",
+    )
+    launcher_image: str | None = Field(
+        default=None,
+        description="Container image that contains the jobs-launcher binary at launcher_tool_path. When unset, the "
+        "platform API image (platform.image_registry/nhx-api:platform.image_tag), which ships it.",
+    )
     default_task_image: str | None = Field(
         default=None,
         min_length=1,
@@ -251,8 +262,8 @@ class KubernetesConfigMapVolume(BaseModel):
 class KubernetesVolume(BaseModel):
     """Kubernetes Volume definition.
 
-    Data shape only.  The server subclass adds ``to_k8s()`` which requires the
-    ``kubernetes`` client library.
+    Data shape only.  The Jobs service converts it with the ``kubernetes``
+    client library.
     """
 
     name: str = Field(description="Volume Name")
@@ -277,7 +288,7 @@ class KubernetesVolume(BaseModel):
 class KubernetesVolumeMount(BaseModel):
     """Kubernetes Volume Mount definition.
 
-    Data shape only.  The server subclass adds ``to_k8s()``.
+    Data shape only.
     """
 
     name: str = Field(description="Volume Name")
@@ -397,10 +408,6 @@ class BaseKubernetesExecutionProfileConfig(JobExecutionProfileConfig):
         description="The scheduler name to use for the pod spec. When non-empty, this value is applied to the pod's schedulerName field, enabling custom schedulers such as KAI Scheduler. Empty string omits schedulerName so the cluster default scheduler is used.",
     )
 
-    launcher_image: str = Field(
-        default="nvcr.io/nvidia/nemo-microservices/jobs-launcher:latest",
-        description="Container image that contains the jobs-launcher binary.",
-    )
     workload_identity: KubernetesWorkloadIdentityConfig = Field(
         default_factory=KubernetesWorkloadIdentityConfig,
         description="Kubernetes workload identity configuration.",

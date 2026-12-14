@@ -4,7 +4,7 @@
 import datetime
 import logging
 from collections.abc import Callable
-from typing import Any, Literal
+from typing import Any
 
 from kubernetes import client
 from kubernetes.client import BatchV1Api, CoreV1Api, CustomObjectsApi
@@ -37,7 +37,6 @@ from nhx.core.jobs.app.lifecycle import (
     pause_deadline_exceeded,
 )
 from nhx.core.jobs.app.providers import DistributedGPUExecutionProvider
-from nhx.core.jobs.app.schemas import BaseExecutionProfile
 from nhx.core.jobs.controllers.backends.base import (
     JobBackend,
     JobUpdate,
@@ -47,13 +46,13 @@ from nhx.core.jobs.controllers.backends.base import (
 )
 from nhx.core.jobs.controllers.backends.exceptions import SchedulingDeferred
 from nhx.core.jobs.controllers.backends.kubernetes.common import (
+    OWNER_ID_LABEL,
     UNSTARTED_PAUSE_MESSAGE,
-    BaseKubernetesExecutionProfileConfig,
     adopt_step_network_policy,
     build_event_field_selector,
     build_metadata,
     classify_task_containers,
-    cleanup_job_persistent_storage,
+    cleanup_workload_persistent_storage,
     common_labels_for_step,
     create_configmap,
     create_pod_template_spec,
@@ -73,56 +72,17 @@ from nhx.core.jobs.controllers.backends.kubernetes.common import (
     update_tasks_with_pause_outcome,
 )
 from nhx.core.jobs.controllers.backends.kubernetes.configmaps import StepConfigMapSweeper, adopt_step_configmap
+from nhx.core.jobs.controllers.backends.kubernetes.profiles import VolcanoJobExecutionProfileConfig
 from nhx.core.jobs.controllers.backends.kubernetes.workload_delegations import (
     KubernetesPodBoundWorkloadDelegationManager,
     KubernetesPodBoundWorkloadDelegationTarget,
 )
 from nhx.core.jobs.controllers.backends.workload_tokens import create_authenticated_workload_delegation_store
-from pydantic import Field
 
 logger = logging.getLogger(__name__)
 
 # Phases after which Volcano has stopped the Job, so a TTL timeout would only replace its real outcome.
 VOLCANO_FINISHED_PHASES = ("Completed", "Failed", "Terminated")
-
-
-class VolcanoJobExecutionProfileConfig(BaseKubernetesExecutionProfileConfig):
-    """Configuration for Volcano Job Execution Profile"""
-
-    queue: str = Field(
-        default="default",
-        description="The Volcano queue to submit the job to.",
-    )
-    scheduler_name: str = Field(
-        default="volcano",
-        description="The scheduler name to use for the Volcano job.",
-    )
-
-    max_retry: int = Field(default=0, description="maxRetry indicates the maximum number of retries allowed by the job")
-
-    plugins: dict[str, Any] = Field(
-        default_factory=dict,
-        description="plugins indicates the plugins used by Volcano when the job is scheduled. We always add the pytorch plugin if more than one node.",
-    )
-
-    enable_multi_node_networking: bool = Field(
-        default=True,
-        description="Enable multi-node networking injection. Sets annotations to trigger Kyverno policy mutations.",
-    )
-
-
-class VolcanoJobExecutionProfile(BaseExecutionProfile):
-    """Volcano Job Execution Profile"""
-
-    backend: Literal["volcano_job"] = "volcano_job"
-    config: VolcanoJobExecutionProfileConfig = Field(
-        description="Additional configuration for the kubernetes executor",
-    )
-
-    @property
-    def supports_persistent_storage(self) -> bool:
-        """Indicates if the execution profile supports persistent storage."""
-        return self.config.storage is not None and self.config.storage.pvc_name is not None
 
 
 class VolcanoJobBackend(
@@ -308,6 +268,9 @@ class VolcanoJobBackend(
             metadata=self._execution_profile_config.job_metadata,
         )
         job_metadata.name = job_name
+        job_metadata.labels.pop(OWNER_ID_LABEL, None)
+        if step.job_id is not None:
+            job_metadata.labels[OWNER_ID_LABEL] = step.job_id
 
         # Volcano job policies. Unless the profile sets max_retry, a failed or deleted pod ends the
         # job, as a Kubernetes Job with no retries does: TerminateJob stops the other pods and keeps
@@ -591,7 +554,7 @@ class VolcanoJobBackend(
             status_details={"message": "Job is being paused", **digest_details},
         )
 
-    def reclaim_persistent_storage(self, workspace: str, job: str) -> bool:
+    def reclaim_persistent_storage(self, workspace: str, job: str, *, job_id: str) -> bool:
         storage = self._execution_profile_config.storage
         if storage is None:
             return True
@@ -600,7 +563,8 @@ class VolcanoJobBackend(
             batch_v1=self._batch_v1,
             pvc_name=storage.pvc_name,
             workspace=workspace,
-            job_id=job,
+            storage_key=job,
+            job_id=job_id,
             permissions_image=storage.volume_permissions_image,
             execution_backend=self.BACKEND_NAME,
             execution_profile=self._profile_name,
@@ -674,12 +638,13 @@ class VolcanoJobBackend(
                             "Cleaning up persistent storage for successful job",
                             extra={"workspace_id": workspace_id, "job_id": job_id},
                         )
-                        cleanup_job_persistent_storage(
+                        cleanup_workload_persistent_storage(
                             namespace=self.namespace,
                             batch_v1=self._batch_v1,
                             pvc_name=self._execution_profile_config.storage.pvc_name,
                             workspace=workspace_id,
-                            job_id=job_id,
+                            storage_key=job_id,
+                            workload_labels=job["metadata"]["labels"],
                             step_name=step_name,
                             permissions_image=self._execution_profile_config.storage.volume_permissions_image,
                             execution_backend=self.BACKEND_NAME,
@@ -726,12 +691,13 @@ class VolcanoJobBackend(
                                     "Cleaning up persistent storage for successful volcano job",
                                     extra={"workspace_id": workspace_id, "job_id": job_id},
                                 )
-                                cleanup_job_persistent_storage(
+                                cleanup_workload_persistent_storage(
                                     namespace=self.namespace,
                                     batch_v1=self._batch_v1,
                                     pvc_name=self._execution_profile_config.storage.pvc_name,
                                     workspace=workspace_id,
-                                    job_id=job_id,
+                                    storage_key=job_id,
+                                    workload_labels=job["metadata"]["labels"],
                                     step_name=step_name,
                                     permissions_image=self._execution_profile_config.storage.volume_permissions_image,
                                     execution_backend=self.BACKEND_NAME,

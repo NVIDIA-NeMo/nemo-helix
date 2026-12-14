@@ -8,12 +8,13 @@ from __future__ import annotations
 import functools
 import logging
 from collections.abc import AsyncGenerator, AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Annotated, Any, ClassVar, Literal, TypeAlias
 
 import anyio
 import anyio.from_thread
 import anyio.to_thread
+import data_designer.config as dd
 from anyio.lowlevel import current_token
 from fastapi import HTTPException, status
 from nemo_anonymizer_plugin.app.context import (
@@ -21,6 +22,7 @@ from nemo_anonymizer_plugin.app.context import (
     create_anonymizer_context,
     require_model_configs_for_execution,
 )
+from nemo_anonymizer_plugin.app.error_messages import describe_workflow_error
 from nemo_anonymizer_plugin.app.errors import AnonymizerInternalError, AnonymizerInvalidConfigError
 from nemo_anonymizer_plugin.app.gliner_detector import (
     caller_supplied_entity_detector,
@@ -33,6 +35,11 @@ from nemo_anonymizer_plugin.app.model_configs import (
     build_model_configs_yaml,
     validate_selected_models_have_model_configs,
 )
+from nemo_anonymizer_plugin.app.model_preflight import (
+    check_models,
+    describe_model_warnings,
+    describe_unreachable_models,
+)
 from nemo_anonymizer_plugin.app.task_config import PreviewRequest
 from nemo_anonymizer_plugin.config import get_config
 from nemo_helix_plugin.client.client import AsyncNemoClient
@@ -42,6 +49,8 @@ from nemo_helix_plugin.functions.frames import Done, Error, FrameModel, Heartbea
 from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
+
+PREVIEW_MODEL_TIMEOUT_SECONDS = 180
 
 LogLevel = Literal["debug", "info", "warning", "error"]
 
@@ -72,6 +81,21 @@ class ModelDownloadFrame(FrameModel):
     message: str
 
 
+ProgressEvent: TypeAlias = Literal["stage_changed", "model_call_finished", "waiting"]
+
+
+class ProgressFrame(FrameModel):
+    """Sent when the stage changes, when a model call finishes, and while the preview has sent nothing for a while."""
+
+    kind: Literal["progress"] = "progress"
+    event: ProgressEvent
+    stage: str | None = None
+    model: str | None = None
+    elapsed_seconds: int
+    model_calls_completed: int
+    message: str
+
+
 class PreviewDatasetFrame(FrameModel):
     """Final user-visible dataframe produced by the preview run."""
 
@@ -97,6 +121,7 @@ class FailedRecordsFrame(FrameModel):
 PreviewFrame: TypeAlias = Annotated[
     LogFrame
     | ModelDownloadFrame
+    | ProgressFrame
     | PreviewDatasetFrame
     | TraceDatasetFrame
     | FailedRecordsFrame
@@ -125,14 +150,26 @@ class PreviewFunction(NemoFunction[PreviewSpec]):
             model_configs=spec.model_configs,
             selected_models=spec.selected_models,
         )
-        model_configs = require_model_configs_for_execution(spec.model_configs)
+        model_configs = _with_preview_timeout(require_model_configs_for_execution(spec.model_configs))
 
         anon_ctx = create_anonymizer_context(async_sdk, ctx.workspace)
+        anon_ctx.validate_input_reference(spec.data)
         dd_providers = await anon_ctx.make_model_providers(model_configs)
         model_configs_yaml = build_model_configs_yaml(
             model_configs=model_configs,
             selected_models=spec.selected_models,
         )
+
+        if dd_providers:
+            yield LogFrame(level="info", message="Checking that the model providers respond.")
+            model_check = await check_models(model_configs, dd_providers)
+            if model_check.unreachable:
+                failure_message = describe_unreachable_models(model_check.unreachable)
+                yield LogFrame(level="error", message=failure_message)
+                yield Error(message=failure_message, details={"type": "ModelProviderUnreachable"})
+                return
+            if model_check.warnings:
+                yield LogFrame(level="warning", message=describe_model_warnings(model_check.warnings))
 
         use_in_process_detector = not caller_supplied_entity_detector(spec.selected_models)
         if use_in_process_detector:
@@ -159,7 +196,13 @@ class PreviewFunction(NemoFunction[PreviewSpec]):
                     return
                 yield ModelDownloadFrame(status="complete", message="PII detector model ready.")
 
-        async with _prepare_input(anon_ctx, spec.data) as prepared_input:
+        async with AsyncExitStack() as input_stack:
+            try:
+                prepared_input = await input_stack.enter_async_context(_prepare_input(anon_ctx, spec.data))
+            except AnonymizerInvalidConfigError as exc:
+                yield LogFrame(level="error", message=str(exc))
+                yield Error(message=str(exc), details={"type": type(exc).__name__})
+                return
             send_stream, receive_stream = anyio.create_memory_object_stream[BaseModel]()
             token = current_token()
 
@@ -172,10 +215,34 @@ class PreviewFunction(NemoFunction[PreviewSpec]):
                     ) from None
 
             from nemo_anonymizer_plugin.functions._preview_logs import attach_preview_handler, request_callback_cvar
+            from nemo_anonymizer_plugin.functions._preview_progress import (
+                PREPARING_MODELS_STAGE,
+                PROGRESS_POLL_SECONDS,
+                PreviewProgress,
+                attach_model_call_listener,
+                request_model_call_cvar,
+            )
             from nemo_anonymizer_plugin.functions._preview_worker import _make_preview
 
+            progress = PreviewProgress(
+                {config.alias: f"{config.model} ({config.provider})" for config in model_configs},
+            )
+
             attach_preview_handler()
+            attach_model_call_listener()
             callback_token = request_callback_cvar.set(send_from_thread)
+            model_call_token = request_model_call_cvar.set(progress.model_call_finished)
+
+            async def _report_progress() -> None:
+                while True:
+                    await anyio.sleep(PROGRESS_POLL_SECONDS)
+                    frame = progress.next_frame()
+                    if frame is None:
+                        continue
+                    try:
+                        await send_stream.send(frame)
+                    except (anyio.BrokenResourceError, anyio.ClosedResourceError):
+                        return
 
             async def _worker() -> None:
                 try:
@@ -196,9 +263,10 @@ class PreviewFunction(NemoFunction[PreviewSpec]):
                     except (anyio.BrokenResourceError, anyio.ClosedResourceError):
                         pass
                 except Exception as exc:
+                    message = describe_workflow_error(exc)
                     try:
                         await send_stream.send(LogFrame(level="error", message=f"An error occurred: {exc}"))
-                        await send_stream.send(Error(message=str(exc), details={"type": type(exc).__name__}))
+                        await send_stream.send(Error(message=message, details={"type": type(exc).__name__}))
                     except (anyio.BrokenResourceError, anyio.ClosedResourceError):
                         pass
                 finally:
@@ -206,17 +274,42 @@ class PreviewFunction(NemoFunction[PreviewSpec]):
 
             completed_with_error = False
             try:
+                yield progress.enter_stage(PREPARING_MODELS_STAGE)
                 async with anyio.create_task_group() as tg:
                     tg.start_soon(_worker)
+                    tg.start_soon(_report_progress)
                     async with receive_stream:
                         async for frame in receive_stream:
+                            stage_frame = progress.record_sent(frame)
                             if isinstance(frame, Error):
                                 completed_with_error = True
                             yield frame
-                    if not completed_with_error:
-                        yield Done()
+                            if stage_frame is not None:
+                                yield stage_frame
+                    tg.cancel_scope.cancel()
+                final_model_call = progress.unreported_model_call_frame()
+                if final_model_call is not None:
+                    yield final_model_call
+                if not completed_with_error:
+                    yield Done()
             finally:
+                request_model_call_cvar.reset(model_call_token)
                 request_callback_cvar.reset(callback_token)
+
+
+def _with_preview_timeout(model_configs: list[dd.ModelConfig]) -> list[dd.ModelConfig]:
+    return [
+        config
+        if config.inference_parameters.timeout is not None
+        else config.model_copy(
+            update={
+                "inference_parameters": config.inference_parameters.model_copy(
+                    update={"timeout": PREVIEW_MODEL_TIMEOUT_SECONDS}
+                )
+            }
+        )
+        for config in model_configs
+    ]
 
 
 def _validate_and_get_num_records(requested_num_records: int | None) -> int:

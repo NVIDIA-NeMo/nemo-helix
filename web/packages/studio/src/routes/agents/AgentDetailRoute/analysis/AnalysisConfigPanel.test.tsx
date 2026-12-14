@@ -98,7 +98,9 @@ const mockTriggerRun = ({
 }: { isPending?: boolean; result?: InsightsTriggerResult } = {}) => {
   mutateRun.mockImplementation(
     (_variables: unknown, options?: { onSuccess?: (data: InsightsTriggerResult) => void }) => {
-      if (result) options?.onSuccess?.(result);
+      if (result) {
+        options?.onSuccess?.(result);
+      }
     }
   );
   vi.mocked(useTriggerInsightsRun).mockReturnValue({

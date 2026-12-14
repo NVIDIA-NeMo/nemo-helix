@@ -677,7 +677,22 @@ paths:
       - Agent Hardener Manifests
       summary: Create Manifest
       description: '`init`: resolve the named source into a manifest and persist it
-        by ``name``.'
+        by ``name``.
+
+
+        With ``update_existing``, a project upload on a name that already holds a
+        project manifest updates
+
+        that manifest in place (200, not 201): a project has no registered agent to
+        `refresh` from, so
+
+        re-uploading it is how it takes changes. The flag is opt-in so a form that
+        means "create" cannot
+
+        replace someone''s manifest by reusing its name. Any other collision is refused
+        before anything is
+
+        resolved or uploaded, so a refusal leaves no orphaned scaffold behind.'
       operationId: create_manifest_apis_agent_hardener_v2_workspaces__workspace__manifests_post
       parameters:
       - name: workspace
@@ -695,6 +710,12 @@ paths:
       responses:
         '201':
           description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentHardenerManifest'
+        '200':
+          description: Project manifest updated in place (`update_existing`).
           content:
             application/json:
               schema:
@@ -1065,6 +1086,38 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+    post:
+      tags:
+      - Agent Hardener Runs
+      summary: Create Run
+      description: Record a new war-game run.
+      operationId: create_run_apis_agent_hardener_v2_workspaces__workspace__runs_post
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunRecord'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentHardenerRun'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /apis/agent-hardener/v2/workspaces/{workspace}/runs/{name}:
     get:
       tags:
@@ -1098,12 +1151,50 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+    put:
+      tags:
+      - Agent Hardener Runs
+      summary: Update Run
+      description: Replace a run record's fields (e.g. running -> completed).
+      operationId: update_run_apis_agent_hardener_v2_workspaces__workspace__runs__name__put
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunRecord'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentHardenerRun'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
     delete:
       tags:
       - Agent Hardener Runs
       summary: Delete Run
-      description: Delete a war-game run record. The underlying platform job is cancelled/deleted
-        separately.
+      description: Delete a war-game run record and, by cascade, its events. The platform
+        job is cancelled/deleted separately.
       operationId: delete_run_apis_agent_hardener_v2_workspaces__workspace__runs__name__delete
       parameters:
       - name: workspace
@@ -1235,7 +1326,8 @@ paths:
       tags:
       - Agent Hardener Events
       summary: Ingest Event
-      description: Ingest one run event (the run's EventBus POSTs here).
+      description: Ingest one run event (the run's EventBus POSTs here); a resent
+        event is stored once.
       operationId: ingest_event_apis_agent_hardener_v2_workspaces__workspace__runs__name__events_post
       parameters:
       - name: workspace
@@ -1269,13 +1361,7 @@ paths:
       tags:
       - Agent Hardener Events
       summary: Get Events
-      description: 'Return all persisted run events with sequence id greater than
-        *after*.
-
-
-        Falls back to downloading from the run''s ``events_fileset`` when the local
-
-        file is absent (e.g. after a pod restart).'
+      description: Return the run's events with sequence id greater than *after*.
       operationId: get_events_apis_agent_hardener_v2_workspaces__workspace__runs__name__events_get
       parameters:
       - name: workspace
@@ -2752,12 +2838,6 @@ components:
           description: Fileset ref of the garak hitlog this run produced, if any;
             replay a later run from it.
           default: ''
-        events_fileset:
-          type: string
-          title: Events Fileset
-          description: Fileset ref of the run's events.jsonl, uploaded at completion
-            for durable history.
-          default: ''
         source_run:
           type: string
           title: Source Run
@@ -2913,6 +2993,17 @@ components:
           type: object
           title: Payload
           default: {}
+        sink_id:
+          title: Sink Id
+          description: Id of the sending process's sink; with `seq`, makes a resent
+            event idempotent.
+          type: string
+        seq:
+          title: Seq
+          description: The sender's own counter for this event, increasing within
+            one `sink_id`.
+          type: integer
+          minimum: 1.0
       type: object
       required:
       - event
@@ -3440,10 +3531,10 @@ components:
         relay_integration_confirmed:
           type: boolean
           title: Relay Integration Confirmed
-          description: The author confirms NeMo Relay is attached (middleware + plugin.initialize()).
-            Not knowable from the project; without Relay the victim emits no telemetry
-            and cannot be scored.
+          description: Deprecated and ignored. Relay is verified from the run's tool
+            traffic.
           default: false
+          deprecated: true
         port:
           title: Port
           description: Victim port (defaults to 8000).
@@ -3490,6 +3581,16 @@ components:
           - $ref: '#/components/schemas/WarGameModels'
           description: Stored default model selection (attack/analysis/agent groups);
             omit to use agent-hardener's built-in defaults.
+        update_existing:
+          type: boolean
+          title: Update Existing
+          description: 'When a project manifest is already saved under ``name``, read
+            this upload into it instead of failing with 409: what the project states
+            is derived again, and settings not passed here (egress, secrets, env,
+            backends, models, harness, defenders, intensity, rounds, benign suite)
+            are kept. Has no effect on an agent manifest, which takes its agent''s
+            changes through refresh.'
+          default: false
       type: object
       required:
       - name
@@ -3564,6 +3665,21 @@ components:
             context; empty clears it.
           type: string
           pattern: ^\S*$
+        benign_interview:
+          title: Benign Interview
+          description: Replace the interview Q&A rows the cached benign suite was
+            generated from.
+          items:
+            additionalProperties:
+              type: string
+            type: object
+          type: array
+        expected_project_fileset:
+          title: Expected Project Fileset
+          description: Apply the update only while the manifest still points at this
+            project fileset ('' for an agent-source manifest); otherwise 409. Lets
+            a build record its image only if the upload it built is current.
+          type: string
       type: object
       title: ManifestUpdate
       description: "Body for ``PATCH /v2/workspaces/{workspace}/manifests/{name}``\
@@ -3670,6 +3786,72 @@ components:
           type: string
       title: RunFilter
       type: object
+    RunRecord:
+      properties:
+        agent:
+          type: string
+          title: Agent
+          default: ''
+        job_id:
+          type: string
+          title: Job Id
+          default: ''
+        port:
+          type: integer
+          title: Port
+          default: 0
+        manifest:
+          type: string
+          title: Manifest
+          default: ''
+        manifest_id:
+          type: string
+          title: Manifest Id
+          default: ''
+        status:
+          type: string
+          enum:
+          - running
+          - completed
+          - failed
+          title: Status
+          default: failed
+        returncode:
+          type: integer
+          title: Returncode
+          default: -1
+        summary:
+          type: string
+          title: Summary
+          default: ''
+        error_category:
+          type: string
+          title: Error Category
+          default: ''
+        error_message:
+          type: string
+          title: Error Message
+          default: ''
+        error_remediation:
+          type: string
+          title: Error Remediation
+          default: ''
+        hitlog_fileset:
+          type: string
+          title: Hitlog Fileset
+          default: ''
+        source_run:
+          type: string
+          title: Source Run
+          default: ''
+      additionalProperties: false
+      type: object
+      title: RunRecord
+      description: 'Body for creating (``POST /runs``) or replacing (``PUT /runs/{name}``)
+        a run record from the run''s Job.
+
+
+        An update replaces every field, as the Job''s own record of the run is whole.'
     StringFilter:
       additionalProperties: false
       properties:
@@ -3811,18 +3993,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -3922,18 +4109,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -4169,18 +4361,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -4280,18 +4477,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -4311,6 +4513,13 @@ components:
           minLength: 1
           pattern: \S
           title: Manifest Id
+        build:
+          type: boolean
+          title: Build
+          description: Also build the victim image from the staged context with the
+            builder, and record its digest-pinned reference as the manifest's `victim_image`
+            once it is ready.
+          default: false
       type: object
       required:
       - manifest_id
@@ -4433,18 +4642,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data
@@ -4544,18 +4758,23 @@ components:
           type: array
           title: Data
         pagination:
-          allOf:
+          oneOf:
           - $ref: '#/components/schemas/PaginationData'
+          - type: 'null'
           description: Pagination information.
         sort:
+          oneOf:
+          - type: string
+          - type: 'null'
           title: Sort
           description: The field on which the results are sorted.
-          type: string
         filter:
+          oneOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
           title: Filter
           description: Filtering information.
-          additionalProperties: true
-          type: object
       type: object
       required:
       - data

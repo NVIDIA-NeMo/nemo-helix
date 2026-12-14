@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
     access_token: 'opaque-access-token',
     id_token:
       'eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJleHAiOjQxMDI0NDQ4MDAsInN1YiI6InVzZXItMSJ9.signature',
-    expired: false,
+    profile: { sub: 'user-1', exp: 4_102_444_800 },
   },
 }));
 
@@ -63,16 +63,14 @@ describe('useChatCompletion authentication', () => {
     );
   });
 
-  it('does not send an ID token from an unsupported legacy source setting', async () => {
-    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  it('uses the ID token when it is configured', async () => {
     vi.stubEnv('VITE_AUTH_BEARER_TOKEN_SOURCE', 'id_token');
     const { result } = renderHook(() => useChatCompletion(), { wrapper: createWrapper() });
 
     await result.current.mutateAsync(request);
 
-    expect(mocks.create.mock.calls[0]?.[1]?.headers?.Authorization).toBeUndefined();
-    expect(warning).toHaveBeenCalledWith(
-      'Warning: No access token provided. Authentication may be required.'
+    expect(mocks.create.mock.calls[0]?.[1]?.headers?.Authorization).toBe(
+      `Bearer ${mocks.user.id_token}`
     );
   });
 

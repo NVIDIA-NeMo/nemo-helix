@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import os
+from functools import partial
 from typing import Any
 
 from kubernetes import client
@@ -15,22 +16,13 @@ from kubernetes.client.rest import ApiException
 from kubernetes.config import ConfigException, load_incluster_config, load_kube_config
 from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.jobs.client import JobsClient
-from nemo_helix_plugin.jobs.constants import PAUSE_EXIT_CODE
+from nemo_helix_plugin.jobs.constants import NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR, PAUSE_EXIT_CODE
 from nemo_helix_plugin.jobs.constants import job_storage_subpath as build_job_storage_subpath
-from nemo_helix_plugin.jobs.execution_profiles import (
-    BaseKubernetesExecutionProfileConfig as PluginBaseKubernetesExecutionProfileConfig,
-)
 from nemo_helix_plugin.jobs.execution_profiles import (
     ImagePullSecret as ImagePullSecret,
 )
 from nemo_helix_plugin.jobs.execution_profiles import (
-    KubernetesConfigMapVolume as PluginKubernetesConfigMapVolume,
-)
-from nemo_helix_plugin.jobs.execution_profiles import (
     KubernetesEmptyDirVolume as KubernetesEmptyDirVolume,
-)
-from nemo_helix_plugin.jobs.execution_profiles import (
-    KubernetesJobStorageConfig as PluginKubernetesJobStorageConfig,
 )
 from nemo_helix_plugin.jobs.execution_profiles import (
     KubernetesKeyToPath as PluginKubernetesKeyToPath,
@@ -40,15 +32,6 @@ from nemo_helix_plugin.jobs.execution_profiles import (
 )
 from nemo_helix_plugin.jobs.execution_profiles import (
     KubernetesPersistentVolumeClaim as KubernetesPersistentVolumeClaim,
-)
-from nemo_helix_plugin.jobs.execution_profiles import (
-    KubernetesSecretVolume as PluginKubernetesSecretVolume,
-)
-from nemo_helix_plugin.jobs.execution_profiles import (
-    KubernetesVolume as PluginKubernetesVolume,
-)
-from nemo_helix_plugin.jobs.execution_profiles import (
-    KubernetesVolumeMount as PluginKubernetesVolumeMount,
 )
 from nemo_helix_plugin.jobs.spec import StepIngressRule
 from nemo_helix_plugin.jobs.types import HelixJobStepWithContext, HelixJobTaskUpdate
@@ -104,12 +87,23 @@ from nhx.core.jobs.controllers.backends.base import (
     get_workload_identity_token_audience,
     is_workload_identity_token_exchange_enabled,
     resolve_gpu_job_shm_size,
+    resolve_launcher_image,
     resolve_task_image,
     step_ttl_seconds_active,
     validate_step_environment,
 )
 from nhx.core.jobs.controllers.backends.exceptions import FailedToScheduleError, JobStorageError
-from pydantic import BaseModel, ConfigDict, Field
+from nhx.core.jobs.controllers.backends.kubernetes.profiles import (
+    BaseKubernetesExecutionProfileConfig,
+    KubernetesConfigMapVolume,
+    KubernetesSecretVolume,
+    KubernetesVolume,
+    KubernetesVolumeMount,
+)
+from nhx.core.jobs.controllers.backends.kubernetes.profiles import (
+    KubernetesJobStorageConfig as KubernetesJobStorageConfig,
+)
+from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
@@ -133,7 +127,15 @@ class PodStatus(BaseModel):
     phase: str
 
 
+_MIN_KUBERNETES_CONNECTION_POOL_MAXSIZE = 20
 _load_kubernetes_config_once = False
+
+
+def _apply_min_kubernetes_connection_pool_size() -> None:
+    cfg = client.Configuration.get_default_copy()
+    if (cfg.connection_pool_maxsize or 0) < _MIN_KUBERNETES_CONNECTION_POOL_MAXSIZE:
+        cfg.connection_pool_maxsize = _MIN_KUBERNETES_CONNECTION_POOL_MAXSIZE
+        client.Configuration.set_default(cfg)
 
 
 def load_kubernetes_config():
@@ -151,6 +153,7 @@ def load_kubernetes_config():
         # Fall back to kubeconfig file
         load_kube_config()
 
+    _apply_min_kubernetes_connection_pool_size()
     _load_kubernetes_config_once = True
 
 
@@ -1004,112 +1007,53 @@ def load_from_dict(data: dict, klass: str):
     return obj
 
 
-# The Kubernetes volume/config data shapes live in the shared plugin leaf node
-# (imported as ``Plugin*`` below) so the typed HTTP client and the server agree
-# on the wire shape.  The server subclasses add the ``to_k8s()`` behaviour that
-# requires the ``kubernetes`` client library, and re-type the volume fields so
-# ``to_k8s()`` is available on nested volumes.
-
-
 def _key_to_path(item: PluginKubernetesKeyToPath) -> client.V1KeyToPath:
     return client.V1KeyToPath(key=item.key, path=item.path, mode=item.mode)
 
 
-class KubernetesSecretVolume(PluginKubernetesSecretVolume):
-    """Kubernetes Secret volume definition."""
-
-    def to_k8s(self) -> client.V1SecretVolumeSource:
-        """Convert to Kubernetes V1SecretVolumeSource object."""
-        return client.V1SecretVolumeSource(
-            secret_name=self.secret_name,
-            default_mode=self.default_mode,
-            optional=self.optional,
-            items=[_key_to_path(item) for item in self.items] or None,
-        )
-
-
-class KubernetesConfigMapVolume(PluginKubernetesConfigMapVolume):
-    """Kubernetes ConfigMap volume definition."""
-
-    def to_k8s(self) -> client.V1ConfigMapVolumeSource:
-        """Convert to Kubernetes V1ConfigMapVolumeSource object."""
-        return client.V1ConfigMapVolumeSource(
-            name=self.name,
-            default_mode=self.default_mode,
-            optional=self.optional,
-            items=[_key_to_path(item) for item in self.items] or None,
-        )
-
-
-class KubernetesVolume(PluginKubernetesVolume):
-    """Kubernetes Volume definition with secret and config_map support."""
-
-    model_config = ConfigDict(
-        json_schema_extra={
-            "oneOf": [
-                {
-                    "required": ["persistent_volume_claim"],
-                    "properties": {"persistent_volume_claim": {"not": {"type": "null"}}},
-                },
-                {"required": ["empty_dir"], "properties": {"empty_dir": {"not": {"type": "null"}}}},
-                {"required": ["secret"], "properties": {"secret": {"not": {"type": "null"}}}},
-                {"required": ["config_map"], "properties": {"config_map": {"not": {"type": "null"}}}},
-            ]
-        }
-    )
-
-    secret: KubernetesSecretVolume | None = Field(default=None, description="Secret Volume configuration")
-    config_map: KubernetesConfigMapVolume | None = Field(default=None, description="ConfigMap Volume configuration")
-
-    def to_k8s(self) -> client.V1Volume:
-        """Convert to Kubernetes V1Volume object."""
-        volume = client.V1Volume(name=self.name)
-        if self.persistent_volume_claim:
-            volume.persistent_volume_claim = client.V1PersistentVolumeClaimVolumeSource(
-                claim_name=self.persistent_volume_claim.claim_name,
-                read_only=self.persistent_volume_claim.read_only,
-            )
-        if self.empty_dir:
-            volume.empty_dir = client.V1EmptyDirVolumeSource(
-                medium=self.empty_dir.medium,
-                size_limit=self.empty_dir.size_limit,
-            )
-        if self.secret:
-            volume.secret = self.secret.to_k8s()
-        if self.config_map:
-            volume.config_map = self.config_map.to_k8s()
-        return volume
-
-
-class KubernetesVolumeMount(PluginKubernetesVolumeMount):
-    """Kubernetes Volume Mount definition."""
-
-    def to_k8s(self) -> client.V1VolumeMount:
-        """Convert to Kubernetes V1VolumeMount object."""
-        return client.V1VolumeMount(
-            name=self.name,
-            mount_path=self.mount_path,
-            sub_path=self.sub_path,
-            read_only=self.read_only,
-        )
-
-
-class KubernetesJobStorageConfig(PluginKubernetesJobStorageConfig):
-    """Configuration for persistent storage in Kubernetes jobs."""
-
-    # Volume fields re-typed to the server subclasses so nested volumes carry ``to_k8s()``.
-    additional_volumes: list[KubernetesVolume] = Field(default_factory=list, description="Additional volumes to mount")
-    additional_volume_mounts: list[KubernetesVolumeMount] = Field(
-        default_factory=list, description="Additional volume mounts"
+def _secret_volume_to_k8s(secret: KubernetesSecretVolume) -> client.V1SecretVolumeSource:
+    return client.V1SecretVolumeSource(
+        secret_name=secret.secret_name,
+        default_mode=secret.default_mode,
+        optional=secret.optional,
+        items=[_key_to_path(item) for item in secret.items] or None,
     )
 
 
-class BaseKubernetesExecutionProfileConfig(PluginBaseKubernetesExecutionProfileConfig):
-    """Kubernetes execution config whose storage carries ``to_k8s()`` (server-side)."""
+def _config_map_volume_to_k8s(config_map: KubernetesConfigMapVolume) -> client.V1ConfigMapVolumeSource:
+    return client.V1ConfigMapVolumeSource(
+        name=config_map.name,
+        default_mode=config_map.default_mode,
+        optional=config_map.optional,
+        items=[_key_to_path(item) for item in config_map.items] or None,
+    )
 
-    # Storage configurations for the job (re-typed to server subclass with to_k8s())
-    storage: KubernetesJobStorageConfig = Field(
-        default_factory=KubernetesJobStorageConfig, description="Storage configuration for the Kubernetes job pods."
+
+def volume_to_k8s(volume: KubernetesVolume) -> client.V1Volume:
+    k8s_volume = client.V1Volume(name=volume.name)
+    if volume.persistent_volume_claim:
+        k8s_volume.persistent_volume_claim = client.V1PersistentVolumeClaimVolumeSource(
+            claim_name=volume.persistent_volume_claim.claim_name,
+            read_only=volume.persistent_volume_claim.read_only,
+        )
+    if volume.empty_dir:
+        k8s_volume.empty_dir = client.V1EmptyDirVolumeSource(
+            medium=volume.empty_dir.medium,
+            size_limit=volume.empty_dir.size_limit,
+        )
+    if volume.secret:
+        k8s_volume.secret = _secret_volume_to_k8s(volume.secret)
+    if volume.config_map:
+        k8s_volume.config_map = _config_map_volume_to_k8s(volume.config_map)
+    return k8s_volume
+
+
+def volume_mount_to_k8s(mount: KubernetesVolumeMount) -> client.V1VolumeMount:
+    return client.V1VolumeMount(
+        name=mount.name,
+        mount_path=mount.mount_path,
+        sub_path=mount.sub_path,
+        read_only=mount.read_only,
     )
 
 
@@ -1197,7 +1141,7 @@ def cleanup_job_persistent_storage(
     batch_v1: client.BatchV1Api,
     pvc_name: str,
     workspace: str,
-    job_id: str,
+    storage_key: str,
     step_name: str,
     permissions_image: str,
     execution_backend: str,
@@ -1205,50 +1149,97 @@ def cleanup_job_persistent_storage(
     job_metadata: KubernetesObjectMetadata,
     pod_metadata: KubernetesObjectMetadata,
     pod_security_context: dict[str, Any] | None = None,
+    *,
+    job_id: str,
 ) -> None:
-    """
-    Create a Kubernetes Job to clean up persistent storage for a completed job.
+    """Start storage cleanup for a workload with a known Helix Job ID."""
+    _cleanup_job_persistent_storage(
+        namespace=namespace,
+        batch_v1=batch_v1,
+        pvc_name=pvc_name,
+        workspace=workspace,
+        storage_key=storage_key,
+        step_name=step_name,
+        permissions_image=permissions_image,
+        execution_backend=execution_backend,
+        execution_profile=execution_profile,
+        job_metadata=job_metadata,
+        pod_metadata=pod_metadata,
+        pod_security_context=pod_security_context,
+        job_id=job_id,
+    )
 
-    Labels are built from the same execution profile the job was submitted with (including
-    backend name, profile name, and profile-specific job/pod metadata such as Istio sidecar settings).
 
-    Args:
-        namespace: Kubernetes namespace
-        batch_v1: BatchV1Api instance for creating Jobs
-        pvc_name: Name of the PersistentVolumeClaim
-        workspace: Workspace ID
-        job_id: Job ID
-        step_name: Step ID
-        permissions_image: Docker image to use for the cleanup job
-        execution_backend: Backend that ran the job (e.g. kubernetes_job, volcano_job).
-        execution_profile: Execution profile name (e.g. default, a100) that ran the job.
-        job_metadata: Optional metadata (labels/annotations) to merge onto the cleanup Job.
-        pod_metadata: Optional metadata (labels/annotations) to merge onto the cleanup Job's pod template.
-        pod_security_context: Same pod security context as workload jobs (runAsUser/fsGroup, etc.) so cleanup
-            can remove files on NFS and similar storage where the workload user owns the data.
-    """
-    # Workload cleanup and retention share this directory. A second rm races the first.
-    labels = _storage_cleanup_labels(workspace, job_id, step_name, execution_backend, execution_profile)
-    # The Job name depends only on the PVC and directory, so any step or profile may have created it.
-    for label in (JOB_STEP_NAME_LABEL, JOB_EXECUTION_BACKEND_LABEL, JOB_EXECUTION_PROFILE_LABEL):
-        labels.pop(label, None)
-    selector = ",".join(f"{key}={value}" for key, value in labels.items())
-    inflight = batch_v1.list_namespaced_job(namespace=namespace, label_selector=selector).items or []
+def cleanup_workload_persistent_storage(
+    namespace: str,
+    batch_v1: client.BatchV1Api,
+    pvc_name: str,
+    workspace: str,
+    storage_key: str,
+    step_name: str,
+    permissions_image: str,
+    execution_backend: str,
+    execution_profile: str,
+    job_metadata: KubernetesObjectMetadata,
+    pod_metadata: KubernetesObjectMetadata,
+    pod_security_context: dict[str, Any] | None = None,
+    *,
+    workload_labels: dict[str, str],
+) -> None:
+    """Start cleanup for a finished workload, including workloads with legacy labels."""
+    job_id = workload_labels.get(OWNER_ID_LABEL)
+    cleanup = (
+        partial(_cleanup_job_persistent_storage, job_id=None)
+        if job_id is None
+        else partial(cleanup_job_persistent_storage, job_id=job_id)
+    )
+    cleanup(
+        namespace=namespace,
+        batch_v1=batch_v1,
+        pvc_name=pvc_name,
+        workspace=workspace,
+        storage_key=storage_key,
+        step_name=step_name,
+        permissions_image=permissions_image,
+        execution_backend=execution_backend,
+        execution_profile=execution_profile,
+        job_metadata=job_metadata,
+        pod_metadata=pod_metadata,
+        pod_security_context=pod_security_context,
+    )
+
+
+def _cleanup_job_persistent_storage(
+    namespace: str,
+    batch_v1: client.BatchV1Api,
+    pvc_name: str,
+    workspace: str,
+    storage_key: str,
+    step_name: str,
+    permissions_image: str,
+    execution_backend: str,
+    execution_profile: str,
+    job_metadata: KubernetesObjectMetadata,
+    pod_metadata: KubernetesObjectMetadata,
+    pod_security_context: dict[str, Any] | None = None,
+    *,
+    job_id: str | None,
+) -> None:
+    # Workload cleanup and retention share this directory.
     if any(
-        _finished_condition(item) != "Failed"
-        and any(
-            volume.name == JOB_STORAGE_VOLUME_NAME
-            and volume.persistent_volume_claim is not None
-            and volume.persistent_volume_claim.claim_name == pvc_name
-            for volume in item.spec.template.spec.volumes or []
+        _finished_condition(item) is None
+        or (
+            _finished_condition(item) == "Complete"
+            and (item.metadata.labels or {}).get(OWNER_ID_LABEL) in (None, job_id)
         )
-        for item in inflight
+        for item in _storage_cleanup_jobs(batch_v1, namespace, pvc_name, workspace, storage_key)
     ):
         return
     cleanup_job_name, cleanup_job = _storage_cleanup_job(
         namespace=namespace,
         pvc_name=pvc_name,
         workspace=workspace,
+        storage_key=storage_key,
         job_id=job_id,
         step_name=step_name,
         permissions_image=permissions_image,
@@ -1262,7 +1253,7 @@ def cleanup_job_persistent_storage(
         batch_v1.create_namespaced_job(namespace=namespace, body=cleanup_job)
         logger.info(
             "Created persistent storage cleanup job",
-            extra=dict(cleanup_job_name=cleanup_job_name, job=f"{workspace}/{job_id}"),
+            extra=dict(cleanup_job_name=cleanup_job_name, job=f"{workspace}/{storage_key}"),
         )
     except ApiException as e:
         # The name is the directory. The other creator won the race.
@@ -1270,13 +1261,13 @@ def cleanup_job_persistent_storage(
             return
         logger.error(
             "Failed to create persistent storage cleanup job",
-            extra=dict(job=f"{workspace}/{job_id}", error=e),
+            extra=dict(job=f"{workspace}/{storage_key}", error=e),
             exc_info=True,
         )
 
 
 def _storage_cleanup_labels(
-    workspace: str, job_id: str, step_name: str, execution_backend: str, execution_profile: str
+    workspace: str, step_name: str, execution_backend: str, execution_profile: str
 ) -> dict[str, str]:
     # Use same common labels as regular jobs (app, managed-by, backend, profile) plus cleanup-specific labels
     cleanup_common_labels = copy.deepcopy(KUBE_JOB_SELECTOR_LABELS)
@@ -1284,13 +1275,52 @@ def _storage_cleanup_labels(
         {
             JOB_TYPE_LABEL: JOB_TYPE_STORAGE_CLEANUP,
             JOB_WORKSPACE_ID_LABEL: workspace,
-            JOB_ID_LABEL: job_id,
             JOB_STEP_NAME_LABEL: step_name,
             JOB_EXECUTION_BACKEND_LABEL: execution_backend,
             JOB_EXECUTION_PROFILE_LABEL: execution_profile,
         }
     )
     return cleanup_common_labels
+
+
+def _storage_cleanup_jobs(
+    batch_v1: client.BatchV1Api,
+    namespace: str,
+    pvc_name: str,
+    workspace: str,
+    storage_key: str,
+) -> list[client.V1Job]:
+    labels = {
+        **KUBE_JOB_SELECTOR_LABELS,
+        JOB_TYPE_LABEL: JOB_TYPE_STORAGE_CLEANUP,
+        JOB_WORKSPACE_ID_LABEL: workspace,
+    }
+    # Older cleanup Jobs labeled the directory with JOB_ID_LABEL.
+    selector = ",".join(f"{key}={value}" for key, value in {**labels, JOB_ID_LABEL: storage_key}.items())
+    response = batch_v1.list_namespaced_job(namespace=namespace, label_selector=selector)
+    jobs = {job.metadata.name: job for job in response.items or []}
+
+    name = _storage_cleanup_job_name(pvc_name, workspace, storage_key)
+    if name not in jobs:
+        try:
+            job = batch_v1.read_namespaced_job(name=name, namespace=namespace)
+        except ApiException as exc:
+            if exc.status != 404:
+                raise
+        else:
+            if all((job.metadata.labels or {}).get(key) == value for key, value in labels.items()):
+                jobs[name] = job
+
+    return [
+        job
+        for job in jobs.values()
+        if any(
+            volume.name == JOB_STORAGE_VOLUME_NAME
+            and volume.persistent_volume_claim is not None
+            and volume.persistent_volume_claim.claim_name == pvc_name
+            for volume in job.spec.template.spec.volumes or []
+        )
+    ]
 
 
 # Without these the namespace's LimitRange default (often several CPUs and GiB) applies, and many finished jobs'
@@ -1302,13 +1332,13 @@ STORAGE_CLEANUP_RESOURCES = client.V1ResourceRequirements(
 )
 
 
-def _storage_cleanup_job_name(pvc_name: str, workspace: str, job_id: str) -> str:
-    """DNS-1123 name for ``jobs/{workspace}/{job_id}`` on one PVC.
+def _storage_cleanup_job_name(pvc_name: str, workspace: str, storage_key: str) -> str:
+    """DNS-1123 name for ``jobs/{workspace}/{storage_key}`` on one PVC.
 
-    Hash the claim and the full folder. Truncating ``cleanup-{workspace}-{job_id}``
+    Hash the claim and the full folder. Truncating ``cleanup-{workspace}-{storage_key}``
     collides across claims and long names, and a 409 then leaves the second directory.
     """
-    folder = f"{pvc_name}/{build_job_storage_subpath(workspace, job_id)}"
+    folder = f"{pvc_name}/{build_job_storage_subpath(workspace, storage_key)}"
     return f"cleanup-{hashlib.sha256(folder.encode()).hexdigest()[:16]}"
 
 
@@ -1316,7 +1346,8 @@ def _storage_cleanup_job(
     namespace: str,
     pvc_name: str,
     workspace: str,
-    job_id: str,
+    storage_key: str,
+    job_id: str | None,
     step_name: str,
     permissions_image: str,
     execution_backend: str,
@@ -1326,16 +1357,23 @@ def _storage_cleanup_job(
     pod_security_context: dict[str, Any] | None,
 ) -> tuple[str, client.V1Job]:
     """Build the Job that removes a job's storage directory, and return its name and body."""
-    job_storage_subpath = build_job_storage_subpath(workspace, job_id)
+    job_storage_subpath = build_job_storage_subpath(workspace, storage_key)
     # Stable name: a second creator for this directory gets 409 instead of a second rm.
-    cleanup_job_name = _storage_cleanup_job_name(pvc_name, workspace, job_id)
-    cleanup_common_labels = _storage_cleanup_labels(workspace, job_id, step_name, execution_backend, execution_profile)
+    cleanup_job_name = _storage_cleanup_job_name(pvc_name, workspace, storage_key)
+    cleanup_common_labels = _storage_cleanup_labels(workspace, step_name, execution_backend, execution_profile)
+
+    if job_id is not None:
+        cleanup_common_labels[OWNER_ID_LABEL] = job_id
 
     job_meta = build_metadata(cleanup_common_labels, job_metadata)
     job_meta.name = cleanup_job_name  # type: ignore[assignment]
     job_meta.namespace = namespace  # type: ignore[assignment]
 
     pod_meta = build_metadata(cleanup_common_labels, pod_metadata)
+    for metadata in (job_meta, pod_meta):
+        for label in (JOB_ID_LABEL, OWNER_ID_LABEL):
+            metadata.labels.pop(label, None)
+        metadata.labels.update(cleanup_common_labels)
 
     # Create a Job that removes the job's storage directory
     cleanup_job = client.V1Job(
@@ -1360,7 +1398,7 @@ set -ex
 # Remove the job's storage directory
 if [ -d "/vol/{job_storage_subpath}" ]; then
     rm -rf "/vol/{job_storage_subpath}"
-    echo "Removed persistent storage for job {workspace}/{job_id}"
+    echo "Removed persistent storage for job {workspace}/{storage_key}"
 else
     echo "Storage directory not found, may have been already cleaned up"
 fi
@@ -1392,6 +1430,7 @@ fi
 
 # Step name label of the cleanup Jobs that reclaim a stopped or deleted job's storage.
 STORAGE_RECLAIM_STEP_NAME = "retention"
+OWNER_ID_LABEL = "nhx.nvidia.com/owner-id"
 
 
 def reclaim_job_persistent_storage(
@@ -1399,45 +1438,51 @@ def reclaim_job_persistent_storage(
     batch_v1: client.BatchV1Api,
     pvc_name: str,
     workspace: str,
-    job_id: str,
+    storage_key: str,
     permissions_image: str,
     execution_backend: str,
     execution_profile: str,
     job_metadata: KubernetesObjectMetadata,
     pod_metadata: KubernetesObjectMetadata,
     pod_security_context: dict[str, Any] | None = None,
+    *,
+    job_id: str,
 ) -> bool:
     """Remove a job's persistent storage with a cleanup Job. Return True once the storage is gone.
 
-    The first call creates the cleanup Job and later calls poll it, so the caller keeps its
-    reclaim record until the Job succeeds. A finished cleanup Job is deleted, so a later
-    reclaim of a job with the same name runs its own. A failed one also raises, and the next
-    call starts a new one.
+    Consume finished cleanup Jobs so the next storage target can use the quota.
+    The reconciler persists completion before moving on from a successful target.
     """
-    labels = _storage_cleanup_labels(workspace, job_id, STORAGE_RECLAIM_STEP_NAME, execution_backend, execution_profile)
-    # The Job name depends only on the PVC and directory, so any step or profile may have created it.
-    for label in (JOB_STEP_NAME_LABEL, JOB_EXECUTION_BACKEND_LABEL, JOB_EXECUTION_PROFILE_LABEL):
-        labels.pop(label, None)
-    selector = ",".join(f"{key}={value}" for key, value in labels.items())
-    cleanup_jobs = batch_v1.list_namespaced_job(namespace=namespace, label_selector=selector).items
-    # Providers may use the same profile name with different PVCs. A cleanup of one
-    # PVC must not count as completion of another. Inspect the mounted claim rather
-    # than adding a selector label, so existing cleanup Jobs remain discoverable.
-    cleanup_jobs = [
-        cleanup_job
-        for cleanup_job in cleanup_jobs
-        if any(
-            volume.name == JOB_STORAGE_VOLUME_NAME
-            and volume.persistent_volume_claim is not None
-            and volume.persistent_volume_claim.claim_name == pvc_name
-            for volume in cleanup_job.spec.template.spec.volumes or []
-        )
-    ]
+    cleanup_jobs = []
+    for cleanup_job in _storage_cleanup_jobs(batch_v1, namespace, pvc_name, workspace, storage_key):
+        owner = (cleanup_job.metadata.labels or {}).get(OWNER_ID_LABEL)
+        if owner in (None, job_id):
+            cleanup_jobs.append(cleanup_job)
+        elif _finished_condition(cleanup_job) is None:
+            # Cleanup for another owner can target the same directory.
+            return False
+        elif cleanup_job.metadata.name == _storage_cleanup_job_name(pvc_name, workspace, storage_key):
+            # The finished Job still occupies the name this owner needs.
+            if cleanup_job.metadata.deletion_timestamp is None and cleanup_job.metadata.uid:
+                try:
+                    batch_v1.delete_namespaced_job(
+                        name=cleanup_job.metadata.name,
+                        namespace=namespace,
+                        body=client.V1DeleteOptions(
+                            propagation_policy="Foreground",
+                            preconditions=client.V1Preconditions(uid=cleanup_job.metadata.uid),
+                        ),
+                    )
+                except ApiException as exc:
+                    if exc.status not in (404, 409):
+                        raise
+            return False
     if not cleanup_jobs:
         cleanup_job_name, cleanup_job = _storage_cleanup_job(
             namespace=namespace,
             pvc_name=pvc_name,
             workspace=workspace,
+            storage_key=storage_key,
             job_id=job_id,
             step_name=STORAGE_RECLAIM_STEP_NAME,
             permissions_image=permissions_image,
@@ -1447,8 +1492,7 @@ def reclaim_job_persistent_storage(
             pod_metadata=pod_metadata,
             pod_security_context=pod_security_context,
         )
-        # Finished reclaim Jobs are deleted here. A TTL could delete one before it is seen to
-        # succeed, and the next call would start another.
+        # The controller must observe completion before Kubernetes can remove this Job.
         cleanup_job.spec.ttl_seconds_after_finished = None
         try:
             batch_v1.create_namespaced_job(namespace=namespace, body=cleanup_job)
@@ -1458,7 +1502,7 @@ def reclaim_job_persistent_storage(
         else:
             logger.info(
                 "Created storage reclaim job",
-                extra=dict(cleanup_job_name=cleanup_job_name, job=f"{workspace}/{job_id}"),
+                extra=dict(cleanup_job_name=cleanup_job_name, job=f"{workspace}/{storage_key}"),
             )
         return False
 
@@ -1480,7 +1524,7 @@ def reclaim_job_persistent_storage(
         return False
     if "Complete" in outcomes:
         return True
-    raise JobStorageError(f"Storage reclaim job for {workspace}/{job_id} failed")
+    raise JobStorageError(f"Storage reclaim job for {workspace}/{storage_key} failed")
 
 
 def _finished_condition(job: client.V1Job) -> str | None:
@@ -1595,6 +1639,11 @@ def create_pod_template_spec(
                     step.fileset,
                 ),
             ),
+            # Always set the key to override any value baked into a user-provided image.
+            client.V1EnvVar(
+                name=NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
+                value=str(config.task_io_otlp_logs_endpoint) if config.task_io_otlp_logs_endpoint else "",
+            ),
             client.V1EnvVar(name=NEMO_JOB_SECRETS_ENVVAR, value=secret_env_var_str),
         ]
     )
@@ -1663,7 +1712,7 @@ def create_pod_template_spec(
     # compile() and the runtime explicit.
 
     if storage_config.additional_volume_mounts:
-        volume_mounts.extend(mount.to_k8s() for mount in storage_config.additional_volume_mounts)
+        volume_mounts.extend(volume_mount_to_k8s(mount) for mount in storage_config.additional_volume_mounts)
 
     # Prepare volumes
     volumes = [
@@ -1692,7 +1741,7 @@ def create_pod_template_spec(
             )
         )
     if storage_config.additional_volumes:
-        volumes.extend(vol.to_k8s() for vol in storage_config.additional_volumes)
+        volumes.extend(volume_to_k8s(vol) for vol in storage_config.additional_volumes)
 
     if num_gpus is not None and num_gpus > 0:
         step_shm = executor_resources.shm_size if executor_resources is not None else None
@@ -1713,7 +1762,9 @@ def create_pod_template_spec(
         )
 
     # Prepare init containers
-    init_containers = [build_launcher_init_container(config.launcher_image, config.launcher_tool_path)]
+    init_containers = [
+        build_launcher_init_container(resolve_launcher_image(config.launcher_image), config.launcher_tool_path)
+    ]
 
     # If job storage is requested, add the volume, volume mount and the permissions init container for job storage.
     if job_storage_mount != "":

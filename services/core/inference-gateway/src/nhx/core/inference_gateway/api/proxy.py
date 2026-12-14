@@ -7,7 +7,7 @@ import json
 import logging
 import re
 import uuid
-from collections.abc import AsyncIterable
+from collections.abc import AsyncIterable, Coroutine
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, AsyncIterator, Union
 from urllib.parse import urlsplit, urlunsplit
@@ -21,6 +21,7 @@ from multidict import CIMultiDict, CIMultiDictProxy
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.client.errors import NotFoundError as ClientNotFoundError
 from nemo_helix_plugin.inference_middleware import (
+    SYSTEMONE_PATH,
     BackendFormat,
     ImmediateResponse,
     InferenceAccessRequest,
@@ -29,10 +30,10 @@ from nemo_helix_plugin.inference_middleware import (
     InferenceResponse,
 )
 from nemo_helix_plugin.inference_middleware_models import VirtualModel
-from nemo_helix_plugin.inference_middleware_types import SYSTEMONE_PATH
 from nemo_helix_plugin.refs import ENTITY_REF_PATTERN
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
 from nhx.common.entities.utils import format_adapter_composite, parse_adapters_suffix, parse_model_entity_ref
+from nhx.core.inference_gateway.api.adapter_warmup import wait_for_adapter_warmup
 from nhx.core.inference_gateway.api.authz import enforce_model_ref_access
 from nhx.core.inference_gateway.api.backend_format import resolve_backend_format
 from nhx.core.inference_gateway.api.caller_context import context_headers, gateway_seal, refuse_router_keys
@@ -53,6 +54,8 @@ from nhx.core.inference_gateway.api.middleware_registry import (
 )
 from nhx.core.inference_gateway.api.mock_provider import handle_mock_request, is_mock_provider
 from nhx.core.inference_gateway.api.provider_request import render_auth_header
+from nhx.core.inference_gateway.api.reasoning import reasoning_note_headers, translate_reasoning
+from nhx.core.inference_gateway.api.request_metrics_middleware import TYPED_SSE_OBSERVATION, ParsedSSEBody
 from nhx.core.inference_gateway.api.typed_request import build_inference_request
 from pydantic import BaseModel
 
@@ -67,6 +70,16 @@ ResponseResult = Union[dict[str, Any], AsyncIterator[dict[str, Any]]]
 logger = logging.getLogger(__name__)
 
 DEFAULT_CHUNK_SIZE = 4096
+
+_post_response_tasks: set[asyncio.Task[None]] = set()
+
+
+def _start_post_response_task(coro: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
+    task = asyncio.create_task(coro)
+    _post_response_tasks.add(task)
+    task.add_done_callback(_post_response_tasks.discard)
+    return task
+
 
 # A model name safe to blind-substring-replace inside an error body: the entity-ref
 # shape (``[\w.-]`` segments with an optional ``/``), which both the entity store
@@ -110,6 +123,8 @@ PROXY_OPENAPI_EXTRA: dict = {
 
 _NAMED_EVENT_STREAM_PATH = re.compile(r"(?:^|/)(?:messages|responses(?:/[^/]+)?)/?$")
 _SSE_EVENT_NAME = re.compile(r"[A-Za-z0-9_.-]+")
+# Small frames are cheaper to observe as bytes than to attach a parsed payload.
+_MIN_PARSED_SSE_FRAME_BYTES = 8 * 1024
 
 REQUEST_HEADERS_TO_DROP = frozenset(
     {
@@ -1012,6 +1027,7 @@ async def stream_response_result(
     headers: CIMultiDict[str] | dict,
     *,
     named_events: bool,
+    observe_parsed_events: bool = False,
 ) -> StreamingResponse:
     """Convert a response result or envelope back into a :class:`StreamingResponse`.
 
@@ -1022,6 +1038,9 @@ async def stream_response_result(
       ``mode="json"`` before serialization. With *named_events* (Anthropic Messages,
       OpenAI Responses), a chunk whose ``type`` is a plain event name is preceded by
       ``event: <type>``, and no ``[DONE]`` sentinel is sent.
+
+    Enable ``observe_parsed_events`` only when the Gateway owns the decoded
+    dictionaries and each frame has a fresh payload.
 
     Body-framing headers (``content-length``, ``content-encoding``,
     ``transfer-encoding``, ``content-type``) are stripped from *headers* and
@@ -1044,6 +1063,8 @@ async def stream_response_result(
             headers={**safe_headers, "content-type": "application/json"},
         )
     else:
+        observe_parsed_events = observe_parsed_events and 200 <= status_code < 300
+
         # AsyncIterator — re-encode as SSE
         async def _sse_gen():
             async for chunk in response_payload:
@@ -1054,7 +1075,11 @@ async def stream_response_result(
                     if isinstance(event_type, str) and _SSE_EVENT_NAME.fullmatch(event_type)
                     else ""
                 )
-                yield f"{event_line}data: {json.dumps(payload)}\n\n".encode()
+                frame = f"{event_line}data: {json.dumps(payload)}\n\n"
+                if observe_parsed_events and len(frame) >= _MIN_PARSED_SSE_FRAME_BYTES and type(payload) is dict:
+                    yield ParsedSSEBody(frame, payload)
+                else:
+                    yield frame.encode()
             if not named_events:
                 yield b"data: [DONE]\n\n"
 
@@ -1175,6 +1200,7 @@ async def virtual_model_proxy(
     # Inline fileset image references before any middleware runs, so plugins (e.g.
     # guardrails) and the original_request snapshot see the actual image.
     await resolve_fileset_images(json_body, workspace=workspace, request_nemo_client=request_nemo_client)
+    await wait_for_adapter_warmup()
 
     # Build per-request context.  original_request captures the state after model
     # seeding but before any plugin runs; plugins receive a separate InferenceRequest
@@ -1288,6 +1314,14 @@ async def virtual_model_proxy(
             model_name=restored_model_id,
             purpose=f"proxying {proxy_path!r}",
             workspace=workspace,
+        )
+        reasoning_notes = translate_reasoning(
+            json_body,
+            proxy_path,
+            model_cache.metadata_for(resolved_model_entity),
+            restored_model_id,
+            resolved_model_provider_info.model_provider.default_extra_body,
+            resolved_model_provider_info.model_provider.host_url,
         )
 
         if (
@@ -1420,7 +1454,7 @@ async def virtual_model_proxy(
 
         inference_response = InferenceResponse(
             result=proxy_response_result,
-            headers=dict(response_headers),
+            headers=dict(response_headers) | reasoning_note_headers(reasoning_notes),
             response_body_annotations=dict(ctx.response_body_annotations),
         )
 
@@ -1466,6 +1500,13 @@ async def virtual_model_proxy(
             response_status,
             response_with_annotations.headers,
             named_events=_uses_named_sse_events(trailing_uri),
+            # Only the built-in decoder owns fresh JSON dicts. Plugins can
+            # retain or mutate a payload while an ASGI relay is sending it.
+            observe_parsed_events=(
+                upstream_context is not None
+                and not response_middleware_calls
+                and request.get(TYPED_SSE_OBSERVATION) is True
+            ),
         )
     except Exception:
         record_upstream_request(metric_labels, response_status, 500)
@@ -1483,7 +1524,7 @@ async def virtual_model_proxy(
                 ctx.backend_format,
                 response_body_annotations=inference_response.response_body_annotations,
             )
-        post_response_task = asyncio.create_task(
+        post_response_task = _start_post_response_task(
             execute_post_response_middleware(
                 post_response_middleware_calls,
                 registry.plugins,

@@ -44,7 +44,7 @@ from nemo_deployments_plugin.backends.openshell.backend import (
     _service_name,
 )
 from nemo_deployments_plugin.backends.openshell.config import HelixEgressConfig
-from nemo_deployments_plugin.backends.registry import BACKEND_CLASSES
+from nemo_deployments_plugin.backends.registry import load_backend_class
 from nemo_deployments_plugin.constants import MANAGED_BY_LABEL
 from nemo_deployments_plugin.entities import (
     ConfigFile,
@@ -259,7 +259,7 @@ def _delivery_requests(mock_stub: MagicMock) -> list[pb.ExecSandboxRequest]:
 
 
 def test_registry_contains_openshell() -> None:
-    assert BACKEND_CLASSES["openshell"] is OpenShellDeploymentBackend
+    assert load_backend_class("openshell") is OpenShellDeploymentBackend
 
 
 @pytest.mark.parametrize("creator_id", [None, "user:mallory"])
@@ -292,6 +292,19 @@ async def test_provider_proxy_rejects_delegation_not_matching_creator(
     assert result.status == "FAILED"
     assert "captured creator" in result.status_message
     mock_stub.CreateSandbox.assert_not_called()
+
+
+@pytest.mark.parametrize("expected", ["[2001:db8::1]", "2001:DB8::1", "2001:db8::2"])
+def test_platform_proxy_upstream_compares_ipv6_literals(openshell_backend, expected):
+    upstream = "http://[2001:db8::1]:8080"
+    config = _config()
+    config.containers[0].env.append(EnvVar(name="NHX_BASE_URL", value=upstream))
+    openshell_backend._executor_config.platform_egress = HelixEgressConfig(host=expected)
+    if expected.endswith("::2"):
+        with pytest.raises(ValueError, match="must match"):
+            openshell_backend._platform_proxy_upstream(config)
+    else:
+        assert openshell_backend._platform_proxy_upstream(config) == upstream
 
 
 @pytest.mark.parametrize("auth_enabled", [True, False])

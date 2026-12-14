@@ -19,6 +19,8 @@ import {
 } from '@nemo/sdk/generated/platform/guardrails';
 import type { GuardrailConfig } from '@nemo/sdk/generated/platform/schema';
 import { Button, PageHeader, Stack } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
+import { CREATE_SHORTCUT } from '@studio/components/CommandPalette/shortcuts';
 import { GuardrailsDataView } from '@studio/components/dataViews/GuardrailsDataView';
 import { getDeleteGuardrailConfigsDescription } from '@studio/constants/guardrails';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
@@ -44,11 +46,23 @@ export const GuardrailsRoute: FC = () => {
     items: [{ href: getGuardrailsRoute(workspace), slotLabel: 'Guardrails' }],
   });
 
+  usePageCommands([
+    {
+      id: 'create',
+      title: 'Create guardrail',
+      keywords: ['new', 'add', 'config', 'rails'],
+      shortcut: CREATE_SHORTCUT,
+      perform: () => setIsCreateOpen(true),
+    },
+  ]);
+
   // Errors propagate deliberately — see the matching handler in GuardrailDetailActions. The
   // service's 409 for a config still applied by a VirtualModel names the routes blocking the
   // delete, and ConfirmationModal toasts a thrown error's message.
   const handleDelete = useCallback(async (): Promise<boolean> => {
-    if (!configToDelete?.name) return false;
+    if (!configToDelete?.name) {
+      return false;
+    }
     await deleteConfig({ workspace, name: configToDelete.name });
     // Invalidate by URL prefix — matches all pages/sorts for this workspace
     await queryClient.invalidateQueries({
@@ -58,8 +72,12 @@ export const GuardrailsRoute: FC = () => {
   }, [configToDelete, deleteConfig, queryClient, workspace]);
 
   const handleBulkDelete = useCallback(async (): Promise<boolean> => {
-    if (!configsToDelete.length) return false;
-    if (configsToDelete.some((c) => !c.name)) return false;
+    if (!configsToDelete.length) {
+      return false;
+    }
+    if (configsToDelete.some((c) => !c.name)) {
+      return false;
+    }
 
     const results = await Promise.allSettled(
       configsToDelete.map((c) => deleteConfig({ workspace, name: c.name! }))
@@ -90,7 +108,9 @@ export const GuardrailsRoute: FC = () => {
         <GuardrailsDataView
           workspace={workspace}
           onRowClick={(config, event) => {
-            if (!config.name) return;
+            if (!config.name) {
+              return;
+            }
             queryClient.setQueryData(
               getGuardrailsGetGuardrailConfigQueryKey(workspace, config.name),
               config

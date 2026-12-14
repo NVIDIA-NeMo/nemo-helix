@@ -222,6 +222,7 @@ def compile_training_step(
         ),
         optimizer=TrainingStepConfig.OptimizerConfig(
             optimizer_name=training.optimizer,
+            fused_adam=training.fused_adam,
             lr_decay_style=training.lr_decay_style,
             learning_rate=training.learning_rate,
             min_learning_rate=training.min_learning_rate,

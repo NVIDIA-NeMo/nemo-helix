@@ -40,33 +40,88 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{/*
 Calculate the config from structured and unrendered base platform, with overrides.
 
-The chart's own Jobs execution profiles (nemo-helix.chartExecutors) are added after the merge, which replaces lists:
-merged, a user's jobs.executors would drop them. A user's profile with the same provider and profile replaces the chart's.
+The chart's own executors are added after the merge, which replaces lists: merged, a user's list would drop them.
+That covers its Jobs execution profiles (nemo-helix.chartExecutors) and its OpenShell deployment executor
+(nemo-helix.openshell.deploymentExecutors). A user's entry with the same key replaces the chart's.
 */}}
 {{- define "nemo-helix.calculatedConfig" -}}
-{{- $config := mergeOverwrite (include "nemo-helix.unstructuredConfig" . | fromYaml) (include "nemo-helix.builder.platformConfig" . | fromYaml) (deepCopy .Values.platformConfig) -}}
+{{- $platformConfig := default (dict) .Values.platformConfig -}}
+{{- $config := mergeOverwrite (include "nemo-helix.unstructuredConfig" . | fromYaml) (include "nemo-helix.builder.platformConfig" . | fromYaml) (deepCopy $platformConfig) -}}
+{{- if and (kindIs "map" $config.models) (hasKey $config.models "huggingface_model_puller") -}}
+{{- fail "models.huggingface_model_puller was removed. Delete it to use the platform's nhx-api image." -}}
+{{- end -}}
 {{- $chartExecutors := include "nemo-helix.chartExecutors" . | fromYamlArray -}}
 {{- if $chartExecutors }}
 {{- $jobs := default (dict) $config.jobs -}}
-{{- $executors := default (list) $jobs.executors -}}
-{{- $taken := dict -}}
-{{- range $executors }}
-{{- $_ := set $taken (printf "%s/%s" .provider .profile) true -}}
-{{- end }}
-{{- range $chartExecutors }}
-{{- if not (hasKey $taken (printf "%s/%s" .provider .profile)) }}
-{{- $executors = append $executors . -}}
-{{- end }}
-{{- end }}
-{{- $_ := set $jobs "executors" $executors -}}
+{{- $merge := dict "items" (default (list) $jobs.executors) "extra" $chartExecutors "keys" (list "provider" "profile") -}}
+{{- $_ := set $jobs "executors" (include "nemo-helix.appendMissing" $merge | fromYamlArray) -}}
 {{- $_ := set $config "jobs" $jobs -}}
 {{- end -}}
+{{- $deploymentExecutors := include "nemo-helix.openshell.deploymentExecutors" . | fromYamlArray -}}
+{{- if $deploymentExecutors }}
+{{- $deployments := default (dict) $config.deployments -}}
+{{- $merge := dict "items" (default (list) $deployments.executors) "extra" $deploymentExecutors "keys" (list "name") -}}
+{{- $_ := set $deployments "executors" (include "nemo-helix.appendMissing" $merge | fromYamlArray) -}}
+{{- $_ := set $config "deployments" $deployments -}}
+{{- end -}}
 {{- $auth := default (dict) $config.auth -}}
+{{- /* Each role supplied in platformConfig replaces that role's entire base definition. */ -}}
+{{- $roleOverrides := get (default (dict) $platformConfig.auth) "roles" -}}
+{{- if kindIs "map" $roleOverrides -}}
+{{- $roles := default (dict) $auth.roles -}}
+{{- range $name, $definition := $roleOverrides -}}
+{{- $_ := set $roles $name $definition -}}
+{{- end -}}
+{{- $_ := set $auth "roles" $roles -}}
+{{- end -}}
 {{- if empty (get $auth "policy_decision_point_base_url") -}}
 {{- $_ := set $auth "policy_decision_point_base_url" (get $config.platform "base_url") -}}
 {{- $_ := set $config "auth" $auth -}}
 {{- end -}}
 {{ tpl ($config | toYaml) . }}
+{{- end -}}
+
+{{/*
+`items` plus each entry of `extra` whose key, the values of `keys` joined, no item already has. A YAML list.
+*/}}
+{{- define "nemo-helix.appendMissing" -}}
+{{- $items := .items -}}
+{{- $keys := .keys -}}
+{{- $taken := dict -}}
+{{- range $items }}
+{{- $_ := set $taken (include "nemo-helix.itemKey" (dict "item" . "keys" $keys)) true -}}
+{{- end }}
+{{- range .extra }}
+{{- if not (hasKey $taken (include "nemo-helix.itemKey" (dict "item" . "keys" $keys))) }}
+{{- $items = append $items . -}}
+{{- end }}
+{{- end }}
+{{ toYaml $items }}
+{{- end -}}
+
+{{- define "nemo-helix.itemKey" -}}
+{{- $item := .item -}}
+{{- $parts := list -}}
+{{- range .keys }}
+{{- $parts = append $parts (toString (get $item .)) -}}
+{{- end }}
+{{- join "/" $parts -}}
+{{- end -}}
+
+{{/*
+The OpenShell deployment executor, as a YAML list, once `openshell.gatewayEndpoint` names a gateway.
+*/}}
+{{- define "nemo-helix.openshell.deploymentExecutors" -}}
+{{- with (default dict .Values.openshell).gatewayEndpoint }}
+- name: openshell
+  backend: openshell
+  config:
+    gateway_endpoint: {{ . | quote }}
+    platform_egress:
+      host: {{ printf "%s.%s.svc.cluster.local" (include "nhx-api.api-servicename" $) $.Release.Namespace | quote }}
+      port: {{ $.Values.api.service.port }}
+    serve_workdir: /tmp
+{{- end }}
 {{- end -}}
 
 {{/*
@@ -160,7 +215,7 @@ Bind address for in-cluster platform runner pods.
 */}}
 {{- define "nemo-helix.bindHost" -}}
 {{- $config := include "nemo-helix.calculatedConfig" . | fromYaml -}}
-{{- dig "service" "host" "0.0.0.0" $config -}}
+{{- dig "service" "host" "" $config | default (include "nemo-helix.networkBindHost" .) -}}
 {{- end -}}
 
 {{/*
@@ -459,6 +514,9 @@ ClickHouse HTTP URL used by Intake.
 {{- printf "http://%s:%d" (include "nemo-common.clickhouse.fullname" .) (.Values.clickhouse.service.httpPort | int) -}}
 {{- else -}}
 {{- $host := required "externalClickhouse.host is required when clickhouse.enabled=false" .Values.externalClickhouse.host -}}
+{{- if and (contains ":" $host) (not (hasPrefix "[" $host)) -}}
+{{- $host = printf "[%s]" $host -}}
+{{- end -}}
 {{- $scheme := ternary "https" "http" .Values.externalClickhouse.secure -}}
 {{- printf "%s://%s:%d" $scheme $host (.Values.externalClickhouse.port | int) -}}
 {{- end -}}

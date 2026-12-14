@@ -6,7 +6,9 @@ import { getColumnWidth } from '@nemo/common/src/components/DataView/internal/ho
 /** The custom property named by a `calc(var(…) * 1px)` width. */
 const referencedProperty = (width: string): string => {
   const match = /var\((?<name>.*?)\)/.exec(width);
-  if (!match?.groups) throw new Error(`no var() reference in "${width}"`);
+  if (!match?.groups) {
+    throw new Error(`no var() reference in "${width}"`);
+  }
   return match.groups.name;
 };
 

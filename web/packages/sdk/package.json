@@ -39,6 +39,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@nemo/runtime-config": "workspace:*",
     "@tanstack/react-query": "catalog:",
     "axios": "catalog:",
     "oidc-client-ts": "catalog:",

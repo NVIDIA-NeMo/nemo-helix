@@ -10,6 +10,7 @@ Note: These tests require the Studio UI to be built and available.
 All tests self-skip when Studio static files are not mounted.
 """
 
+import json
 import re
 
 from nemo_helix_plugin.client.client import NemoClient
@@ -29,7 +30,7 @@ def test_studio_index_html(client: NemoClient):
     1. The Studio service is mounted and serving static files from static_files_path
     2. The response is HTML with correct content-type
     3. Assets are prefixed with /studio/ (correct Vite base URL)
-    4. No unreplaced STUDIO_UI_ markers remain in the HTML
+    4. The runtime config block is present and parses as JSON
     """
     if not _studio_available(client):
         pytest_skip("Studio UI not available (static files not mounted)")
@@ -52,8 +53,11 @@ def test_studio_index_html(client: NemoClient):
         "Assets are not prefixed with /studio/. Vite wasn't built with --mode fastapi or VITE_BASE_URL wasn't set."
     )
 
-    # No unreplaced STUDIO_UI_ markers
-    assert "STUDIO_UI_" not in html, "Found unreplaced STUDIO_UI_ marker in index.html"
+    # The service writes the deployment's settings into the page
+    match = re.search(r'<script type="application/json" id="studio-runtime-config">(.*?)</script>', html, re.DOTALL)
+    assert match, "index.html has no studio-runtime-config block"
+    runtime_config = json.loads(match.group(1))
+    assert runtime_config.get("VITE_APP_ENV") == "production", f"Unexpected VITE_APP_ENV: {runtime_config}"
 
 
 def test_studio_spa_routing(client: NemoClient):
@@ -88,8 +92,7 @@ def test_studio_js_bundle(client: NemoClient):
 
     This verifies:
     1. JS assets load successfully from /studio/assets/
-    2. No unreplaced STUDIO_UI_ markers in the bundle
-    3. VITE_APP_ENV=production is baked into the build
+    2. No STUDIO_UI_ placeholders in the bundle (settings arrive in index.html instead)
     """
     if not _studio_available(client):
         pytest_skip("Studio UI not available (static files not mounted)")
@@ -108,13 +111,8 @@ def test_studio_js_bundle(client: NemoClient):
         assert js_response.status_code == 200, f"Failed to load JS asset at {js_path}"
         all_js_content += js_response.text
 
-    # No unreplaced STUDIO_UI_ markers
-    assert "STUDIO_UI_" not in all_js_content, "Found unreplaced STUDIO_UI_ marker in JS bundle"
-
-    # Production environment baked in (may be in any chunk, not just the entry)
-    assert "production" in all_js_content.lower(), (
-        "JS bundle doesn't contain 'production' environment. Ensure VITE_APP_ENV=production is set in .env.fastapi"
-    )
+    # Deployment settings must not be baked into the bundle as placeholders
+    assert "STUDIO_UI_" not in all_js_content, "Found a STUDIO_UI_ placeholder in the JS bundle"
 
 
 def test_studio_css_assets(client: NemoClient):

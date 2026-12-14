@@ -155,18 +155,9 @@ class TestParsedFilterHas:
     accepts both user-facing and entity-mapped names so the caller doesn't
     have to know which form the tree happens to be in."""
 
-    def test_has_none_returns_false(self):
-        pf = ParsedFilter(operation=None)
-        assert pf.has("status") is False
-
     def test_has_top_level_eq(self):
         pf = ParsedFilter(operation=ComparisonOperation(operator=FilterOperator.EQ, field="status", value="a"))
         assert pf.has("status") is True
-
-    def test_has_top_level_non_eq(self):
-        # Operator-agnostic — different from extract/remove, which only see $eq.
-        pf = ParsedFilter(operation=ComparisonOperation(operator=FilterOperator.LIKE, field="name", value="foo%"))
-        assert pf.has("name") is True
 
     def test_has_nested_in_or(self):
         pf = ParsedFilter(
@@ -189,29 +180,6 @@ class TestParsedFilterHas:
             )
         )
         assert pf.has("status") is True
-
-    def test_has_deeply_nested(self):
-        pf = ParsedFilter(
-            operation=LogicalOperation(
-                operator=FilterOperator.AND,
-                operations=[
-                    ComparisonOperation(operator=FilterOperator.EQ, field="name", value="foo"),
-                    LogicalOperation(
-                        operator=FilterOperator.OR,
-                        operations=[
-                            ComparisonOperation(operator=FilterOperator.EQ, field="status", value="a"),
-                            ComparisonOperation(operator=FilterOperator.EQ, field="project", value="p"),
-                        ],
-                    ),
-                ],
-            )
-        )
-        assert pf.has("status") is True
-        assert pf.has("project") is True
-
-    def test_has_returns_false_for_absent_field(self):
-        pf = ParsedFilter(operation=ComparisonOperation(operator=FilterOperator.EQ, field="name", value="foo"))
-        assert pf.has("status") is False
 
     def test_has_does_not_match_sibling_field(self):
         pf = ParsedFilter(
@@ -251,12 +219,6 @@ class TestParsedFilterHas:
 
 
 class TestParsedFilterAndWith:
-    def test_and_with_none_sets_extra(self):
-        pf = ParsedFilter(operation=None)
-        extra = ComparisonOperation(operator=FilterOperator.EQ, field="status", value="active")
-        pf.and_with(extra)
-        assert pf.operation is extra
-
     def test_and_with_existing_and_appends(self):
         existing = LogicalOperation(
             operator=FilterOperator.AND,

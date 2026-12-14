@@ -12,7 +12,9 @@ export const formatScore = (value: number | null | undefined): string =>
  *  carries meaning: the score name when it adds one, the type otherwise. */
 export const evaluatorLabel = (key: string): string => {
   const separator = key.lastIndexOf('.');
-  if (separator === -1) return key;
+  if (separator === -1) {
+    return key;
+  }
   const type = key.slice(0, separator);
   const score = key.slice(separator + 1);
   return score === type ? type : score;

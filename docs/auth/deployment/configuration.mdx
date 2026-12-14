@@ -48,6 +48,51 @@ This page covers the auth-specific configuration fields you need to enable and o
 
 For OIDC-specific fields (`auth.oidc`), see [OIDC Setup](/documentation/access-control/authentication/oidc-setup).
 
+## Workspace roles
+
+Use `auth.roles` in the platform configuration to define workspace roles by name. In Helm values, use `platformConfig.auth.roles`.
+
+The chart's `values.yaml` lists the core Viewer, Editor, and Admin definitions in a commented **Generated workspace roles** block. Use [`helm show values`](/documentation/kubernetes-deployment/setup/helm/install) for the chart version you deploy and copy the role entries you want to replace into your own values file under `platformConfig.auth.roles`. Deployments without overrides continue to use the bundled roles.
+
+Each entry replaces the role's core definition. When a role appears in both `baseHelixConfig` and `platformConfig`, Helm uses the entire `platformConfig` role entry. Roles defined only in `baseHelixConfig` still apply. `permissions` is required and may be empty. Use registered permission names, such as `jobs.create`. The optional `includes` list names workspace roles to inherit from. When it is omitted, the role has no inherited grants. For permission names, see [Roles and Permissions](/documentation/access-control/authorization/roles-and-permissions).
+
+By default, an overridden role keeps the direct grants added by installed plugins, including grants added by plugins you install later. Set `preserve_plugin_grants: false` on a role to use its configured direct permissions exactly. This setting applies to the role's own grants. Included roles can still supply inherited plugin permissions.
+
+Existing Editor bindings in every workspace use the configured definition. Roles that inherit from Editor, including the bundled Admin role, also pick up changes to Editor. A user with additional role bindings still receives the grants from those roles.
+
+Omitted roles keep their defaults. You can add a named workspace role and assign it through [workspace membership](/documentation/access-control/authorization/managing-access). Platform and internal roles, including HelixAdmin, are reserved. An invalid permission or inheritance chain prevents Auth from publishing the policy data.
+
+Grant `workspaces.members.create` and `workspaces.members.update` only to workspace administrators. Either permission lets its holder assign roles in that workspace, including `Admin`, even if the holder has a narrower role. Deployment administrators are responsible for reviewing configured roles and their inherited grants before rollout.
+
+If Auth quarantines a plugin, it omits configured grants for permissions discarded with that plugin's contribution. Auth restores those grants when the plugin contributes the permissions again. An unknown permission outside the discarded contribution still prevents policy publication.
+
+Apply the updated Helm values and restart the API deployment that runs Auth. Role overrides take effect without an image rebuild. Check representative allowed and denied requests against the deployed policy before relying on the change. If you use external OPA, verify that each evaluator has activated the new bundle revision.
+
+### Retire or reuse a role name
+
+Once the revised policy is active, a removed custom role no longer grants permissions. Its workspace bindings remain in storage. Reintroducing that name, including through a rollback, makes those bindings effective again. Before retiring or reusing a name, review active bindings in every affected workspace, including assignments to groups or `*`. Remove or replace the bindings that should lose access, and verify the resulting access after rollout. If an explicit binding restricts a service principal’s default access, put the replacement binding in place before removing it. See [Managing Access](/documentation/access-control/authorization/managing-access).
+
+Use a new role name when changing who should receive access. If you reuse a name with different grants, coordinate with workspace administrators and pause changes to assignments for that role before auditing them. Keep those changes paused until the new policy is active on every evaluator. Recheck assignments and access before resuming membership changes.
+
+### Inspect a role before replacing it
+
+For the release defaults, use the [Permissions Reference](/documentation/access-control/authorization/permissions-reference) to see which permissions each bundled role grants and the [role hierarchy](/documentation/access-control/authorization/roles-and-permissions#role-hierarchy) to see which roles it inherits.
+
+For a running deployment, use its Auth policy bundle. It includes role overrides and grants from installed plugins. Download it through the Auth operations endpoint `GET /apis/auth/v2/iam/opa-bundle.tar.gz` using an identity with `iam.bundle.read` in the `system` workspace. To inspect a role such as Admin in the downloaded bundle, run:
+
+```bash
+tar -xOzf opa-bundle.tar.gz data.json | jq '.authz.roles.Admin'
+```
+
+From a matching source checkout, export the deployed Viewer, Editor, and Admin definitions as Helm values:
+
+```bash
+uv run python services/core/auth/scripts/auth-tools.py generate-helm-roles \
+  --bundle /path/to/opa-bundle.tar.gz > workspace-roles.yaml
+```
+
+Copy the definitions you intend to manage into your own values file. The `permissions` list contains direct grants. Follow `includes` for inherited grants and keep the entries whose grants should continue to apply. If an included role was added by your deployment, keep that role's definition in your config as well. Review overrides when upgrading because they replace the core definitions of the same names. To remove a direct plugin grant, remove it from the list and set `preserve_plugin_grants: false`.
+
 ## Authorization Engine: Embedded vs External OPA
 
 The PDP can run in two modes. For technical details, see [Policy Engine](/documentation/access-control/authorization/policy-engine).
@@ -217,6 +262,38 @@ Helix services.
 For Intake reader and writer tokens, see
 [Scoped Intake Tokens](/documentation/access-control/deployment/scoped-intake-tokens).
 
+## OIDC Access Token Exchange
+
+Set `auth.oidc.public_client.token_exchange: true` to let external callers
+exchange a provider token using the configured public client ID. It defaults
+to `false`. Workload identity exchange uses its own client ID and can run
+independently.
+
+Clients read `oidc.token_exchange_client_id` and `oidc.token_exchange_endpoint`
+from `/apis/auth/discovery` and submit an RFC 8693 request. Send the signed
+provider token that matches `public_client.bearer_token_source`.
+
+| Public client mode | `subject_token_type` | Authorization for the issued Helix token |
+| --- | --- | --- |
+| `id_token` | `urn:ietf:params:oauth:token-type:id_token` | Role bindings. Omit the `scope` parameter. |
+| `access_token` | `urn:ietf:params:oauth:token-type:access_token` | Role bindings and a matching Helix API scope. |
+
+In ID-token mode, Helix applies the same issuer and audience rules as for
+direct ID-token authentication. In access-token mode, Helix accepts the
+configured API audience and `additional_audiences`. The access token must
+grant a Helix API scope. Omit `scope` to preserve the provider grant, or
+request a subset that includes a Helix API scope. For example, an access
+token with `platform:read platform:write` can be exchanged with
+`scope=platform:read` to get a read-only Helix token.
+
+The issued Helix token expires within five minutes and never outlives the
+provider token. Configure the shared RSA key at
+`auth.token_signing.private_key_file` on the Auth service. Services that only
+verify tokens can use the public key from Helix JWKS. Disabling exchange
+rejects existing exchanged tokens while the flag stays off. If you need to
+keep them invalid after re-enabling exchange, wait for them to expire or rotate
+the signing key before re-enabling.
+
 ## OIDC Workload Identity Exchange
 
 `auth.oidc.workload` configures SDK workload identity token exchange. The
@@ -244,9 +321,11 @@ auth:
 ```
 
 Create the RSA signing key and mount it on the API before you add
-`auth.oidc.workload`. The Helm chart grants TokenReview to the API ServiceAccount
-when API and authentication are enabled and the workload profile is configured;
-Kubernetes installations without Helm must grant it explicitly. See
+`auth.oidc.workload`. When the API, authentication and workload exchange are
+enabled, the Helm chart grants the API ServiceAccount permission to read
+individual pods in the release namespace and in the build namespace when the
+builder is enabled. If a Kubernetes execution profile runs jobs in another
+namespace, grant the API ServiceAccount pod-read access there. See
 [Deployment Secrets](/documentation/access-control/deployment/deployment-secrets).
 
 Workload token exchange is a platform-wide mode. When
@@ -281,12 +360,13 @@ receive a NeMo Helix opaque workload proof token at
 For Kubernetes-backed job runtimes, the jobs backend can project a Kubernetes
 service account token into each workload pod for token exchange. The projected
 token expiration defaults to `600` seconds and must be at least `600` seconds.
-With `auth.oidc.workload` configured, the auth service automatically validates
-projected service-account tokens with the Kubernetes TokenReview API.
-The API service account must also be authorized to create
-`authentication.k8s.io/v1` `tokenreviews`. See
-[Deployment Secrets](/documentation/access-control/deployment/deployment-secrets)
-for that ClusterRole.
+The auth service checks each projected token against the Kubernetes issuer's
+public keys and verifies that the pod named in the token still exists with that
+UID and service account. The API discovers the Kubernetes issuer and its
+signing keys automatically. If you configure `subject_issuers` and
+`subject_jwks_uri`, Helix uses those settings for a separate external issuer
+alongside Kubernetes.
+
 In platform configuration, set
 `jobs.executors[].config.workload_identity.token_expiration_seconds` on the
 Kubernetes job executor profile. For example, this changes the projected token

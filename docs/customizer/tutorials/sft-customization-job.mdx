@@ -404,7 +404,13 @@ spec = AutomodelJobInput(
     },
     schedule={"epochs": 2},
     batch={"global_batch_size": 64, "micro_batch_size": 8},
-    optimizer={"learning_rate": 1e-5, "weight_decay": 0.0},
+    optimizer={
+        "learning_rate": 1e-5,
+        "weight_decay": 0.0,
+        # fp32 master weights keep updates this small from rounding away in bf16.
+        "optimizer": "FusedAdam",
+        "fused_adam": {"master_weights": True, "store_param_remainders": True},
+    },
     parallelism={
         "num_gpus_per_node": 1,
         "num_nodes": 1,

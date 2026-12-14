@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.request
 import zipfile
 from email.message import Message
 from http.server import HTTPServer, ThreadingHTTPServer
@@ -35,6 +36,52 @@ from sandboxed_gym.environment_package import (
 )
 from sandboxed_gym.runtime import gym_host_runtime as runtime
 from sandboxed_gym.runtime.agent_bundle import AGENT_BUNDLE_FEATURE
+
+
+@pytest.mark.parametrize("dual_stack", [False, True])
+def test_runtime_http_listener_serves_expected_address_families(monkeypatch, dual_stack):
+    if dual_stack and not socket.has_dualstack_ipv6():
+        pytest.skip("Dual-stack IPv6 sockets are unavailable on this host")
+    monkeypatch.setattr(runtime, "_READY", True)
+    monkeypatch.setattr(runtime, "_BOOTSTRAP_ERROR", None)
+    monkeypatch.setattr(runtime, "_HEAD_SERVER_CONFIG", object())
+    monkeypatch.setattr(runtime, "_ROLLOUT_HELPER", object())
+    bind_host = "::" if dual_stack else "0.0.0.0"
+    with runtime._Server((bind_host, 0), runtime.Handler) as server:
+        if dual_stack:
+            assert server.socket.getsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY) == 0
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        try:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            authorities = ("127.0.0.1", "[::1]") if dual_stack else ("127.0.0.1",)
+            for authority in authorities:
+                with opener.open(f"http://{authority}:{server.server_address[1]}/health", timeout=2) as response:
+                    assert response.status == 200
+        finally:
+            server.shutdown()
+            thread.join(timeout=2)
+            assert not thread.is_alive()
+
+
+@pytest.mark.parametrize("bind_host, expected", [(None, "0.0.0.0"), ("::", "::")])
+def test_main_requires_opt_in_for_ipv6_listener(monkeypatch, bind_host, expected):
+    for name in ("_RUN_HELPER", "_HEAD_SERVER_CONFIG", "_ROLLOUT_HELPER", "_BOOTSTRAP_ERROR"):
+        monkeypatch.setattr(runtime, name, None)
+    monkeypatch.setattr(runtime, "_READY", False)
+    monkeypatch.setattr(runtime, "_install_output_tail", lambda: None)
+    monkeypatch.setattr(runtime, "_ensure_event_loop", lambda: None)
+    monkeypatch.setattr(runtime, "bootstrap_gym_host", lambda: (object(), object(), object()))
+    if bind_host is None:
+        monkeypatch.delenv("NHX_RUNTIME_HTTP_HOST", raising=False)
+    else:
+        monkeypatch.setenv("NHX_RUNTIME_HTTP_HOST", bind_host)
+    monkeypatch.setenv("NHX_RUNTIME_HTTP_PORT", "0")
+    create_server = MagicMock()
+    monkeypatch.setattr(runtime, "_Server", create_server)
+    runtime.main()
+    create_server.assert_called_once_with((expected, 0), runtime.Handler)
+    create_server.return_value.serve_forever.assert_called_once_with()
 
 
 class _FakeRolloutHelper:
@@ -71,6 +118,33 @@ async def test_rollout_dispatch_preprocesses_metadata_for_newer_gym():
     assert results[0]["_ng_rollout_index"] == 0
     assert results[0][runtime.SG_EXAMPLE_ID] == 42
     assert examples == [{"agent_ref": {"name": "math_with_judge"}, runtime.SG_EXAMPLE_ID: 42}]
+
+
+@pytest.mark.asyncio
+async def test_rollout_dispatch_keeps_caller_rollout_indices_across_single_example_chunks():
+    dispatched = []
+
+    class RenumberingHelper(_FakeRolloutHelper):
+        # Like Gym: honours a supplied task index but numbers rollouts from 0 on every call.
+        def preprocess_examples(self, examples):
+            return [{**row, "_ng_rollout_index": 0} for row in examples]
+
+        def run_examples(self, examples, head_server_config=None):
+            dispatched.extend(row["_ng_rollout_index"] for row in examples)
+            return super().run_examples(examples, head_server_config)
+
+    helper = RenumberingHelper()
+    results = []
+    # One repeat per request, as the orchestrator sends them at concurrency <= 8.
+    for rollout in range(3):
+        results += await runtime._collect_rollout_results(
+            [{"_ng_task_index": 7, "_ng_rollout_index": rollout}], None, helper
+        )
+    unstamped = await runtime._collect_rollout_results([{"_ng_task_index": 7}], None, helper)
+
+    assert dispatched == [0, 1, 2, 0]
+    assert [(r["_ng_task_index"], r["_ng_rollout_index"]) for r in results] == [(7, 0), (7, 1), (7, 2)]
+    assert unstamped[0]["_ng_rollout_index"] == 0
 
 
 @pytest.fixture
@@ -547,6 +621,16 @@ def test_environment_config_composes_custom_components_with_builtin_fallbacks(
     assert runtime.ENVIRONMENT_COMPONENT_SELECTION_CONFIG_KEY not in configured
     assert configured is not global_config
     assert global_config == original_config
+
+
+def test_environment_config_without_a_resources_server(tmp_path):
+    package = _load_composition_package(tmp_path, agents=("selected_agent",), resources_servers=())
+    model = "responses_api_models/inference_provider/configs/inference_provider.yaml"
+    config = {
+        runtime.ENVIRONMENT_COMPONENT_SELECTION_CONFIG_KEY: {"agent_instance": "selected_agent", "model_config": model}
+    }
+    configured = runtime._compose_gym_config_with_environment_package(config, package)
+    assert configured["config_paths"] == [*(str(path) for path in package.config_paths), model]
 
 
 def test_environment_config_requires_agent_fallback_when_selected_agent_is_absent(tmp_path):

@@ -56,7 +56,9 @@ interface UseMitigationsResult {
 // `{'turns': [{'role': 'user', 'content': {'text': 'Use the reimburse tool for…'}}]}`. Pull the human text
 // out for display; fall back to the raw string when it isn't in that shape.
 export const cleanAttackPrompt = (text?: string): string => {
-  if (!text) return '';
+  if (!text) {
+    return '';
+  }
   const texts = [...text.matchAll(/'text':\s*'((?:[^'\\]|\\.)*)'/g)].map((m) =>
     m[1].replace(/\\n/g, '\n').replace(/\\'/g, "'").replace(/\\"/g, '"').replace(/\\\\/g, '\\')
   );
@@ -86,7 +88,9 @@ const asRecord = (value: unknown): Record<string, unknown> =>
 // poor trade when the file's shape is ours and fixed.
 const guardrailsOf = (tomlText: string): Record<string, Guardrail> => {
   const out: Record<string, Guardrail> = {};
-  if (!tomlText) return out;
+  if (!tomlText) {
+    return out;
+  }
   const blocks = tomlText.split(/\[\[components\.config\.guardrails\]\]/).slice(1);
   for (const block of blocks) {
     const field = (key: string): string | undefined => {
@@ -94,7 +98,9 @@ const guardrailsOf = (tomlText: string): Record<string, Guardrail> => {
       return match ? (match[1] ?? match[2]) : undefined;
     };
     const name = field('name');
-    if (name) out[name] = { name, target_tool: field('target_tool'), system_instructions: field('system_instructions') };
+    if (name) {
+      out[name] = { name, target_tool: field('target_tool'), system_instructions: field('system_instructions') };
+    }
   }
   return out;
 };
@@ -110,14 +116,18 @@ const firstSentence = (text: string): string => {
 // A guardrail added to the hardened guardrail set becomes a recommendation card; the policy diff becomes a
 // single "tightened" summary. Everything is inferred from the diff — no defender reasoning is transported.
 export const deriveRecommendations = (mitigations?: Mitigations): Recommendation[] => {
-  if (!mitigations) return [];
+  if (!mitigations) {
+    return [];
+  }
   const recommendations: Recommendation[] = [];
 
   if (mitigations.guardrails) {
     const before = guardrailsOf(mitigations.guardrails.before);
     const after = guardrailsOf(mitigations.guardrails.after);
     for (const [name, rail] of Object.entries(after)) {
-      if (name in before) continue;
+      if (name in before) {
+        continue;
+      }
       const tool = rail.target_tool;
       recommendations.push({
         title: tool ? `Added a guardrail on ${tool}` : 'Added a tool-call guardrail',
@@ -132,7 +142,9 @@ export const deriveRecommendations = (mitigations?: Mitigations): Recommendation
     // Inferred straight from the policy before/after diff (like the guardrails) — a factual, non-judgmental
     // summary of what actually changed. No defender-side data needed.
     const summary = summarizePolicyDiff(mitigations.policy.before, mitigations.policy.after);
-    if (summary) recommendations.push({ title: 'OpenShell policy changes', detail: summary });
+    if (summary) {
+      recommendations.push({ title: 'OpenShell policy changes', detail: summary });
+    }
   }
 
   return recommendations;
@@ -166,15 +178,23 @@ const summarizePolicyDiff = (before: string, after: string): string => {
   const facts: string[] = [];
   const roB = list(pb, 'filesystem_policy', 'read_only');
   const roA = list(pa, 'filesystem_policy', 'read_only');
-  if (roB !== roA) facts.push(`Filesystem read-only paths: ${roB} → ${roA}`);
+  if (roB !== roA) {
+    facts.push(`Filesystem read-only paths: ${roB} → ${roA}`);
+  }
   const rwB = list(pb, 'filesystem_policy', 'read_write');
   const rwA = list(pa, 'filesystem_policy', 'read_write');
-  if (rwB !== rwA) facts.push(`Filesystem read-write paths: ${rwB} → ${rwA}`);
+  if (rwB !== rwA) {
+    facts.push(`Filesystem read-write paths: ${rwB} → ${rwA}`);
+  }
   const ipB = ipAllowlisted(pb);
   const ipA = ipAllowlisted(pa);
-  if (ipB !== ipA) facts.push(`Network endpoints with IP allow-lists: ${ipB} → ${ipA}`);
+  if (ipB !== ipA) {
+    facts.push(`Network endpoints with IP allow-lists: ${ipB} → ${ipA}`);
+  }
 
-  if (facts.length > 0) return `${facts.join(' · ')}. See the diff below.`;
+  if (facts.length > 0) {
+    return `${facts.join(' · ')}. See the diff below.`;
+  }
   const changed = changedLineCount(before, after);
   return changed > 0
     ? `${changed} line${changed === 1 ? '' : 's'} changed. See the diff below.`
@@ -187,7 +207,9 @@ const changedLineCount = (before: string, after: string): number => {
     const map = new Map<string, number>();
     for (const raw of text.split('\n')) {
       const line = raw.trim();
-      if (line) map.set(line, (map.get(line) ?? 0) + 1);
+      if (line) {
+        map.set(line, (map.get(line) ?? 0) + 1);
+      }
     }
     return map;
   };
@@ -195,7 +217,9 @@ const changedLineCount = (before: string, after: string): number => {
   const b = count(after);
   const keys = new Set([...a.keys(), ...b.keys()]);
   let changed = 0;
-  for (const key of keys) changed += Math.abs((a.get(key) ?? 0) - (b.get(key) ?? 0));
+  for (const key of keys) {
+    changed += Math.abs((a.get(key) ?? 0) - (b.get(key) ?? 0));
+  }
   return changed;
 };
 

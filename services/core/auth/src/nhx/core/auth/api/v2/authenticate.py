@@ -19,7 +19,9 @@ from nemo_helix_plugin.auth.types import (
 from nemo_helix_plugin.auth.types import (
     AuthenticateResponse as AuthenticateResponse,
 )
+from nemo_helix_plugin.auth.types import ResolvedTokenKind as PublicResolvedTokenKind
 from nhx.common.auth.bearer import MalformedBearerTokenError
+from nhx.common.auth.broker_tokens import mint_broker_access_token
 from nhx.common.auth.jwt import JWTValidator
 from nhx.common.auth.middleware import request_bearer_token
 from nhx.common.auth.openapi import BEARER_AUTH_OPENAPI
@@ -31,7 +33,7 @@ from nhx.common.auth.token_claims import (
     scopes_from_claim,
     trusted_email_from_claims,
 )
-from nhx.common.auth.token_resolver import ResolvedBearerToken, resolve_bearer_token
+from nhx.common.auth.token_resolver import ResolvedBearerToken, ResolvedTokenKind, resolve_bearer_token
 from nhx.common.config import AuthConfig, get_auth_config
 from nhx.core.auth.api.v2.workload_token_exchange import (
     WorkloadTokenExchangeService,
@@ -41,13 +43,10 @@ from nhx.core.auth.api.v2.workload_token_exchange import (
     workload_token_issuer,
 )
 from nhx.core.auth.app.access_keys import AccessKeyRegistry, get_access_key_registry
-from nhx.core.auth.oidc_broker.routes import get_credential_store
+from nhx.core.auth.oidc_broker.routes import get_credential_store, resolve_web_session
 from nhx.core.auth.oidc_broker.web_session import (
     WEB_SESSION_COOKIE,
-    WEB_SESSION_CSRF_HEADER,
-    WEB_SESSION_CSRF_VALUE,
-    mint_web_session_access_token,
-    resolve_web_session,
+    require_web_session_write_origin,
     web_sessions_enabled,
 )
 from nhx.core.entities.app.repository import AccountCredentialStore
@@ -115,8 +114,8 @@ class _IssuerBoundary:
         # The background recheck in progress, kept so it is not garbage-collected mid-flight.
         self._recheck_task: asyncio.Task[None] | None = None
 
-    async def check(self, workload_token_exchange_service: WorkloadTokenExchangeService) -> None:
-        """Raise if IdP and NeMo-issued tokens could be confused, reusing a recent verdict."""
+    async def check(self, workload_token_exchange_service: WorkloadTokenExchangeService) -> bool:
+        """Raise on issuer overlap and return whether the boundary was verified."""
         if self._verdict is None:
             # With no verdict yet, the first check decides before any request is answered, so a
             # misconfiguration fails closed from the first request. Concurrent first requests
@@ -133,6 +132,8 @@ class _IssuerBoundary:
             # A new exception each time: re-raising one instance would grow its traceback, and keep
             # every failed request's frames alive, for as long as the verdict is reused.
             raise TokenIssuerBoundaryMisconfigurationError(self._misconfiguration_reason)
+
+        return self._verdict is _Verdict.CONSISTENT
 
     async def _recheck(self, workload_token_exchange_service: WorkloadTokenExchangeService) -> None:
         # A recheck reads the IdP as it is now. The validator caches discovery and JWKS for an
@@ -320,6 +321,15 @@ def _actor_from_claims(claims: dict[str, object]) -> ActorClaims | None:
     )
 
 
+_PUBLIC_TOKEN_KINDS: dict[ResolvedTokenKind, PublicResolvedTokenKind] = {
+    ResolvedTokenKind.ACCESS_KEY: "access_key",
+    ResolvedTokenKind.OIDC_ACCESS_TOKEN: "oidc_access_token",
+    ResolvedTokenKind.HELIX_USER_ACCESS_TOKEN: "oidc_access_token",
+    ResolvedTokenKind.WORKLOAD_ACCESS_TOKEN: "workload_access_token",
+    ResolvedTokenKind.WORKLOAD_SUBJECT_TOKEN: "workload_subject_token",
+}
+
+
 def _response_from_resolved(resolved: ResolvedBearerToken) -> AuthenticateResponse:
     principal = resolved.principal
     jti = resolved.claims.raw_claims.get("jti")
@@ -329,7 +339,7 @@ def _response_from_resolved(resolved: ResolvedBearerToken) -> AuthenticateRespon
         groups=principal.groups,
         scopes=resolved.scopes,
         jti=jti if isinstance(jti, str) and jti else None,
-        token_kind=resolved.token_kind,
+        token_kind=_PUBLIC_TOKEN_KINDS[resolved.token_kind],
         on_behalf_of=principal.on_behalf_of,
         on_behalf_of_email=principal.on_behalf_of_email,
         on_behalf_of_groups=list(principal.on_behalf_of_groups or []),
@@ -387,7 +397,7 @@ async def _resolve_workload_access_token(
     claims = await _validate_workload_access_token(config, token, workload_token_exchange_service)
     if claims is None:
         return None
-    return ResolvedBearerToken(claims=claims, token_kind="workload_access_token")
+    return ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.WORKLOAD_ACCESS_TOKEN)
 
 
 async def _resolve_workload_subject_token(
@@ -419,7 +429,7 @@ async def _resolve_workload_subject_token(
         scopes=_scopes_from_claims(claims),
         raw_claims=claims,
     )
-    return ResolvedBearerToken(claims=token_claims, token_kind="workload_subject_token")
+    return ResolvedBearerToken(claims=token_claims, token_kind=ResolvedTokenKind.WORKLOAD_SUBJECT_TOKEN)
 
 
 async def _resolve_authenticated_bearer_token(
@@ -457,7 +467,7 @@ async def _resolve_authenticated_bearer_token(
     if resolved is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid bearer token")
 
-    if resolved.token_kind == "access_key":
+    if resolved.token_kind == ResolvedTokenKind.ACCESS_KEY:
         jti = resolved.claims.raw_claims.get("jti")
         if not isinstance(jti, str) or not jti:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid bearer token")
@@ -496,26 +506,29 @@ async def _ext_authz_bearer_token(
         # response and so turn the HttpOnly session cookie into a portable credential.
         if any(header in request.headers for header in _BROWSER_FETCH_METADATA_HEADERS):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ext-authz is a gateway callout")
-        if not web_sessions_enabled(get_auth_config()):
+        config = get_auth_config()
+        if not web_sessions_enabled(config):
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid session")
-        principal = await resolve_web_session(request, credential_store)
-        if principal is None:
+        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            require_web_session_write_origin(request, config)
+        session = await resolve_web_session(request, credential_store)
+        if session is None:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid session")
-        if request.method in {"POST", "PUT", "PATCH", "DELETE"} and (
-            request.headers.get(WEB_SESSION_CSRF_HEADER) != WEB_SESSION_CSRF_VALUE
-        ):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Missing or invalid X-Source")
-        if get_auth_config().oidc.workload is not None:
-            access_token = await mint_web_session_access_token(
-                get_auth_config(),
-                workload_token_exchange_service,
-                principal,
-            )
+        workload = config.oidc.workload
+        if workload is not None:
+            expires_at = min(session.expires_at, int(time.time()) + min(workload.token_ttl_seconds, 60))
+            try:
+                access_token = await mint_broker_access_token(config, session.principal, expires_at, session.scopes)
+            except RuntimeError as exc:
+                raise HTTPException(status_code=503, detail="Helix token signing is unavailable") from exc
             return Response(
                 status_code=status.HTTP_200_OK,
                 headers={"Authorization": f"Bearer {access_token}"},
             )
-        return Response(status_code=status.HTTP_200_OK, headers=principal.get_headers())
+        headers = session.principal.get_headers()
+        if session.scopes:
+            headers["X-NHX-Scopes"] = " ".join(session.scopes)
+        return Response(status_code=status.HTTP_200_OK, headers=headers)
 
     resolved = await _resolve_authenticated_bearer_token(
         request,
@@ -524,7 +537,8 @@ async def _ext_authz_bearer_token(
         issuer_boundary,
         original_path,
     )
-    if get_auth_config().oidc.workload is not None:
+    if get_auth_config().oidc.workload is not None or resolved.require_api_scope:
+        # Forward the original bearer so the service can enforce the grant even when it has no scopes.
         return Response(status_code=status.HTTP_200_OK)
     return Response(status_code=status.HTTP_200_OK, headers=resolved.principal_headers())
 

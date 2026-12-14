@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ENTITY_EMPTY_STATES } from '@nemo/common/src/components/EntityEmptyState/registry';
+import { AGENT_SOURCE_LABEL_KEY, AgentSource } from '@studio/api/agents/agentSource';
 import { AgentsTable } from '@studio/components/dataViews/AgentsDataView';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
@@ -51,6 +52,7 @@ describe('CombinedAgentsTable', () => {
       expect(screen.getByRole('columnheader', { name: 'Model' })).toBeInTheDocument();
       expect(screen.getByRole('columnheader', { name: 'Deployments' })).toBeInTheDocument();
       expect(screen.getByRole('columnheader', { name: 'Created' })).toBeInTheDocument();
+      expect(screen.getByRole('columnheader', { name: 'Type' })).toBeInTheDocument();
     });
 
     it('renders the agent model name from config.llms', async () => {
@@ -117,6 +119,61 @@ describe('CombinedAgentsTable', () => {
         })
       ).toBeInTheDocument();
       expect(screen.getByText(ENTITY_EMPTY_STATES.agents.subheading)).toBeInTheDocument();
+    });
+  });
+
+  describe('type column', () => {
+    const agent = (name: string, fields: Record<string, unknown>) => ({
+      name,
+      workspace: WORKSPACE,
+      config: { workflow: { _type: 'react_agent' } },
+      created_at: '2026-04-01T00:00:00Z',
+      ...fields,
+    });
+
+    const mockAgents = (agents: Record<string, unknown>[]) => {
+      server.use(
+        http.get(`${PLATFORM_BASE_URL}/apis/agents/v2/workspaces/:workspace/agents`, () =>
+          HttpResponse.json({
+            data: agents,
+            pagination: {
+              page: 1,
+              page_size: 50,
+              current_page_size: agents.length,
+              total_pages: 1,
+              total_results: agents.length,
+            },
+          })
+        )
+      );
+    };
+
+    const typeCellOf = (name: string): HTMLElement => {
+      const row = screen.getByRole('row', { name: new RegExp(`\\b${name}\\b`) });
+      const headers = screen.getAllByRole('columnheader');
+      const typeIndex = headers.findIndex((header) => header.textContent === 'Type');
+      if (typeIndex === -1) {
+        throw new Error(`No Type cell for ${name}`);
+      }
+      return within(row).getAllByRole('cell')[typeIndex] as HTMLElement;
+    };
+
+    it('shows how each agent was registered, guessing for agents without a source label', async () => {
+      mockAgents([
+        agent('uploaded', { labels: { [AGENT_SOURCE_LABEL_KEY]: AgentSource.Upload } }),
+        agent('from-github', { labels: { [AGENT_SOURCE_LABEL_KEY]: AgentSource.GitHub } }),
+        agent('traced', { config: {} }),
+        agent('compass', { plugin_managed_agent: { type: 'compass.analyst' } }),
+        agent('from-cli', {}),
+      ]);
+      renderTable();
+      await screen.findByText('uploaded');
+
+      expect(typeCellOf('uploaded')).toHaveTextContent('Code upload');
+      expect(typeCellOf('from-github')).toHaveTextContent('GitHub');
+      expect(typeCellOf('traced')).toHaveTextContent('Traces');
+      expect(typeCellOf('compass')).toHaveTextContent('Plugin-managed');
+      expect(typeCellOf('from-cli')).toHaveTextContent('-');
     });
   });
 

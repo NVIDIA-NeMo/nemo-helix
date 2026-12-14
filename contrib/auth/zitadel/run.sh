@@ -41,7 +41,7 @@ K8S_IMAGE_PULL_SECRET="${NHX_ZITADEL_K8S_IMAGE_PULL_SECRET:-}"
 ZITADEL_WORKSPACE="${NHX_ZITADEL_WORKSPACE:-zitadel-demo}"
 K8S_CLUSTER_DOMAIN="${NHX_ZITADEL_K8S_CLUSTER_DOMAIN:-cluster.local}"
 ZITADEL_PROVIDER_IMAGES=(
-    "ghcr.io/zitadel/zitadel:v4.15.3"
+    "ghcr.io/zitadel/zitadel:v4.19.2"
     "docker.io/alpine/k8s:1.32.2"
 )
 
@@ -1505,9 +1505,9 @@ k8s_host_credentials_file_for_cluster() {
     printf "%s/auth-idp-e2e.env" "$(k8s_state_dir_for_cluster "${cluster_name}")"
 }
 
-k8s_workload_token_file_for_cluster() {
+k8s_unmanaged_token_file_for_cluster() {
     local cluster_name="$1"
-    printf "%s/workload-token" "$(k8s_state_dir_for_cluster "${cluster_name}")"
+    printf "%s/unmanaged-k8s-token" "$(k8s_state_dir_for_cluster "${cluster_name}")"
 }
 
 write_k8s_host_credentials() {
@@ -1540,13 +1540,14 @@ with open(source, encoding="utf-8") as file:
 mapping = {
     "ZITADEL_INTERACTIVE_USER_PASSWORD": "interactive_user_password",
     "ZITADEL_PROJECT_ID": "project_id",
+    "ZITADEL_INTROSPECTION_PROJECT_ID": "introspection_project_id",
     "ZITADEL_E2E_SETUP_CLIENT_ID": "setup_client_id",
     "ZITADEL_E2E_SETUP_CLIENT_SECRET": "setup_client_secret",
     "ZITADEL_WORKLOAD_CLIENT_ID": "workload_client_id",
     "ZITADEL_WORKLOAD_CLIENT_SECRET": "workload_client_secret",
     "ZITADEL_LOGIN_CLIENT_PAT": "login_client_pat",
-    "ZITADEL_INTROSPECTION_CLIENT_ID": "nemo_client_id",
-    "ZITADEL_INTROSPECTION_CLIENT_SECRET": "nemo_client_secret",
+    "ZITADEL_INTROSPECTION_CLIENT_ID": "introspection_client_id",
+    "ZITADEL_INTROSPECTION_CLIENT_SECRET": "introspection_client_secret",
 }
 with open(output, "w", encoding="utf-8") as file:
     for env_name, key in mapping.items():
@@ -1560,14 +1561,14 @@ PY
     mv -f "${temporary}" "${output}"
 }
 
-write_k8s_workload_token() {
+write_k8s_unmanaged_token() {
     local cluster_name="$1"
     local context="$2"
     local kubeconfig="$3"
     local output
     local temporary
 
-    output="$(k8s_workload_token_file_for_cluster "${cluster_name}")"
+    output="$(k8s_unmanaged_token_file_for_cluster "${cluster_name}")"
     if [[ "${DRY_RUN}" == "true" ]]; then
         printf "+ kubectl --kubeconfig %q --context %q -n %q create token default --audience nemo-helix-workload --duration 1h > %q\n" \
             "${kubeconfig}" "${context}" "${HELM_NAMESPACE}" "${output}"
@@ -1589,7 +1590,7 @@ write_k8s_deployment_context() {
     local ca_bundle="$5"
 
     write_k8s_host_credentials "${cluster_name}" "${context}" "${kubeconfig}"
-    write_k8s_workload_token "${cluster_name}" "${context}" "${kubeconfig}"
+    write_k8s_unmanaged_token "${cluster_name}" "${context}" "${kubeconfig}"
     run_in_repo uv run --frozen python tests/auth_idp/deployment_context.py \
         --output "$(k8s_deployment_context_file_for_cluster "${cluster_name}")" \
         --provider zitadel \
@@ -1602,7 +1603,7 @@ write_k8s_deployment_context() {
         --provider-manifest "${ZITADEL_ROOT}/manifest.yaml" \
         --namespace "${HELM_NAMESPACE}" \
         --credential-env-file "$(k8s_host_credentials_file_for_cluster "${cluster_name}")" \
-        --workload-token-file "$(k8s_workload_token_file_for_cluster "${cluster_name}")" \
+        --unmanaged-kubernetes-token-file "$(k8s_unmanaged_token_file_for_cluster "${cluster_name}")" \
         --port-forward-pid-file "$(k8s_port_forward_pid_file_for_cluster "${cluster_name}")" \
         --port-forward-log-file "$(k8s_port_forward_log_file_for_cluster "${cluster_name}")" \
         --kubernetes-context "${context}"

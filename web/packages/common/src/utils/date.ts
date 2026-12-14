@@ -8,7 +8,9 @@
  * @returns The difference in seconds between the two dates, or undefined if either date is undefined.
  */
 export const getDifferenceInMilliseconds = (date1?: string, date2?: string) => {
-  if (!date1 || !date2) return undefined;
+  if (!date1 || !date2) {
+    return undefined;
+  }
   const dateValue1 = new Date(date1);
   const dateValue2 = new Date(date2);
   return dateValue2.getTime() - dateValue1.getTime();
@@ -27,7 +29,9 @@ export const getElapsedSeconds = (startMs: number, endMs: number = Date.now()): 
  * utcToLocalDate("2025-11-17T21:53:35.903780Z") // Returns Date object in local time
  */
 export const utcToLocalDate = (utcIsoString?: string): Date | undefined => {
-  if (!utcIsoString) return undefined;
+  if (!utcIsoString) {
+    return undefined;
+  }
 
   // If the string doesn't have a timezone indicator (Z or +/-HH:MM), append 'Z' to treat it as UTC
   const hasTimezone = /Z|[+-]\d{2}:\d{2}$/.test(utcIsoString);
@@ -63,9 +67,15 @@ export const formatDurationMs = (
   ms?: number | null,
   { hideMsAboveMinute = false }: { hideMsAboveMinute?: boolean } = {}
 ): string => {
-  if (ms == null) return EMPTY_DURATION;
-  if (ms <= 0) return '0ms';
-  if (ms < 1) return `${Number(ms.toFixed(2))}ms`;
+  if (ms == null) {
+    return EMPTY_DURATION;
+  }
+  if (ms <= 0) {
+    return '0ms';
+  }
+  if (ms < 1) {
+    return `${Number(ms.toFixed(2))}ms`;
+  }
 
   const total = Math.round(ms);
   const dropMs = hideMsAboveMinute && total >= 60_000;
@@ -87,6 +97,8 @@ export const formatDurationMs = (
  */
 export const formatTimeInSeconds = (seconds?: number) => {
   // Whole seconds only: sub-second (and empty/negative) inputs render nothing here.
-  if (!seconds || seconds < 1) return '';
+  if (!seconds || seconds < 1) {
+    return '';
+  }
   return formatDurationMs(Math.floor(seconds) * 1000);
 };

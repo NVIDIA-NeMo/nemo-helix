@@ -179,7 +179,7 @@ Run each target, then inspect the diff. Don't blindly commit noise.
 ```bash
 make refresh-openapi                 # plugin openapi.yaml files pick up DD/anonymizer schema changes
 make generate-cli-reference-docs     # docs/cli/reference.mdx: CLI flags generated from DD/anonymizer Pydantic schemas
-make update-licenses                 # third_party/licenses.jsonl, requirements-main.txt, osv-licenses*.json (needs osv-scanner from Flox)
+make update-licenses                 # third_party/licenses.jsonl, requirements-main.txt, osv-licenses*.json (needs the locked osv-scanner)
 ```
 
 - `third_party/requirements-main.txt` should show the new DD hashes and any transitive moves from Step 3.

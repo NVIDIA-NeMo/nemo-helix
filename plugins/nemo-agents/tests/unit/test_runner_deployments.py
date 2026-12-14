@@ -414,16 +414,27 @@ def test_k8s_mode_on_a_non_deployable_backend_omits_the_mode_suggestion(monkeypa
     assert "deploy with deployment_mode" not in str(exc_info.value)
 
 
-def test_openshell_platform_egress_url_reads_executor_config(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "host, authority",
+    [
+        ("nhx-api.nemo.svc", "nhx-api.nemo.svc"),
+        ("192.0.2.1", "192.0.2.1"),
+        ("2001:db8::1", "[2001:db8::1]"),
+        ("[2001:db8::1]", "[2001:db8::1]"),
+    ],
+)
+def test_openshell_platform_egress_url_reads_executor_config(
+    monkeypatch: pytest.MonkeyPatch, host: str, authority: str
+) -> None:
     from nemo_deployments_plugin.config import DeploymentsConfig
 
     cfg = _executors(
         ("openshell-k8s", "openshell"),
-        configs={"openshell-k8s": {"platform_egress": {"host": "nhx-api.nemo.svc", "port": 8080}}},
+        configs={"openshell-k8s": {"platform_egress": {"host": host, "port": 8080}}},
     )
     monkeypatch.setattr(DeploymentsConfig, "get", classmethod(lambda cls: cfg))
 
-    assert openshell_platform_egress_url("openshell-k8s") == "http://nhx-api.nemo.svc:8080"
+    assert openshell_platform_egress_url("openshell-k8s") == f"http://{authority}:8080"
 
 
 def test_openshell_platform_egress_url_defaults_to_docker_driver_host(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1994,6 +2005,7 @@ def test_agent_deployment_defaults_are_subprocess() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source_fileset", [None, FilesetRef("sources/agent-source")])
 async def test_create_deployment_fabric_docker_stages_fileset_artifacts(source_fileset: FilesetRef | None) -> None:
+    context = AuthContext(principal_id="user:alice", principal_groups=["team"])
     backend = _backend(default_image="fabric:latest", default_executor="local-docker")
     entities = AsyncMock()
     backend._entity_client = MagicMock(side_effect=lambda: _entity_client_scope(entities))  # type: ignore[method-assign]
@@ -2016,7 +2028,7 @@ async def test_create_deployment_fabric_docker_stages_fileset_artifacts(source_f
         patch(
             "nemo_agents_plugin.runner.deployments_backend.get_async_nemo_client",
             return_value=client,
-        ),
+        ) as client_factory,
         patch("nemo_agents_plugin.runner.deployments_backend.AsyncFilesClient.from_client", return_value=files_client),
         patch(
             "nemo_agents_plugin.runner.deployments_backend.stage_fabric_ethos_config_files",
@@ -2032,8 +2044,10 @@ async def test_create_deployment_fabric_docker_stages_fileset_artifacts(source_f
             deployment_mode="docker",
             agent="fabric-agent",
             source_fileset=source_fileset,
+            auth_context=context,
         )
 
+    client_factory.assert_called_once_with(as_service="agents", internal=True, on_behalf_of=context.to_principal())
     assert info.status == "starting"
     mock_stage.assert_awaited_once()
     stage_args = mock_stage.await_args

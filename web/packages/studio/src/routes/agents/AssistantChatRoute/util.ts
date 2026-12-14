@@ -38,7 +38,9 @@ const getAssistantMessagePart = (
   index: number,
   assistantMessageId: string
 ): ThreadAssistantMessagePart | undefined => {
-  if (part.type === 'text') return { type: 'text', text: part.text };
+  if (part.type === 'text') {
+    return { type: 'text', text: part.text };
+  }
   if (part.type === 'thinking') {
     return part.thinking
       ? createAssistantThinkingPart(
@@ -79,7 +81,9 @@ const combineAssistantRunMessages = (
   let pendingAssistantMessages: ThreadMessageLike[] = [];
 
   const flushPendingAssistantMessages = () => {
-    if (!pendingAssistantMessages.length) return;
+    if (!pendingAssistantMessages.length) {
+      return;
+    }
 
     if (!pendingAssistantMessages.some(hasStudioSummaryMarker)) {
       combinedMessages.push(...pendingAssistantMessages);
@@ -115,7 +119,9 @@ const combineAssistantRunMessages = (
 export const getAssistantHistoryMessages = (
   history: AssistantSessionHistory | undefined
 ): readonly ThreadMessageLike[] => {
-  if (!history) return [];
+  if (!history) {
+    return [];
+  }
 
   const messages = history.items
     .map((item, index): ThreadMessageLike | undefined => {
@@ -132,7 +138,9 @@ export const getAssistantHistoryMessages = (
         .map((part, partIndex) => getAssistantMessagePart(part, partIndex, messageId))
         .filter((part): part is ThreadAssistantMessagePart => part !== undefined);
       const groupedContent = groupConsecutiveAssistantSubtleToolCalls(content);
-      if (!groupedContent.length) return undefined;
+      if (!groupedContent.length) {
+        return undefined;
+      }
 
       return {
         id: messageId,

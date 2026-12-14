@@ -35,8 +35,12 @@ const isDatasetFile = (path: string): boolean => {
 const splitOf = (segments: string[]): CustomizationFileType | null => {
   for (const type of [CustomizationFileType.Training, CustomizationFileType.Validation]) {
     const rule = CUSTOMIZATION_DATASET_DISCOVERY[type];
-    if (segments.length === 1 && rule.filePatterns.some((re) => re.test(segments[0]))) return type;
-    if (segments.length === 2 && rule.dirs.includes(segments[0])) return type;
+    if (segments.length === 1 && rule.filePatterns.some((re) => re.test(segments[0]))) {
+      return type;
+    }
+    if (segments.length === 2 && rule.dirs.includes(segments[0])) {
+      return type;
+    }
   }
   return null;
 };

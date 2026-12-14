@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import defaultdict
+from collections.abc import Mapping, Sequence
 from datetime import timedelta
 from typing import cast
 
@@ -87,7 +88,7 @@ class PublishReport(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    experiment_id: str = Field(description="Experiment the results were published under.")
+    evaluation_name: str = Field(description="Name of the Evaluation the results were published under.")
     workspace: str = Field(description="Workspace the writes targeted.")
     run_id: str = Field(description="Source AgentEvalResult run id.")
     published_trials: list[PublishedTrial] = Field(
@@ -144,7 +145,7 @@ async def publish_to_intake(
     result: AgentEvalResult,
     *,
     client: AsyncIntakeClient,
-    experiment_id: str,
+    evaluation_name: str,
     workspace: str | None = None,
     agent_name: str = "agent",
     agent_version: str = mapping.DEFAULT_AGENT_VERSION,
@@ -152,8 +153,9 @@ async def publish_to_intake(
     max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
     max_otlp_request_bytes: int = DEFAULT_MAX_OTLP_REQUEST_BYTES,
     usage_superseded_by_gateway: bool = False,
+    retained_output_names: Mapping[tuple[str, str], Sequence[str]] | None = None,
 ) -> PublishReport:
-    """Publish a completed ``AgentEvalResult`` to Intake under an existing Experiment.
+    """Publish a completed ``AgentEvalResult`` to Intake under an existing Evaluation.
 
     For each trial: POST its OTLP trace when it has one, else fall back to the ATIF
     trajectory, then POST one evaluator-result per metric output against the trial's
@@ -164,6 +166,10 @@ async def publish_to_intake(
     any proxy's request body limits; it does not change them. A trial with a span too large
     to fit on its own fails before any of its trace is sent, and a trial any of whose
     requests Intake rejects fails before its scores are sent.
+
+    When republishing a saved result without its executable metrics, pass the declared
+    output names in ``retained_output_names``, keyed by (task ID, metric type). This lets
+    Intake report a failed score for each output. Metrics attached to the task take precedence.
 
     Publishing is **not atomic** and Intake has no rollback, so a per-trial failure
     must not abort the others: every trial that can land does, and the failures are
@@ -182,7 +188,7 @@ async def publish_to_intake(
     ``usage_superseded_by_gateway`` marks each published trace as one whose model calls the Inference Gateway
     recorded in the trial's session, so Intake counts the gateway's usage for them instead.
 
-    ``experiment_id`` must reference an evaluation that already exists and is not
+    ``evaluation_name`` must reference an evaluation that already exists and is not
     deleted; it is checked once up front. ATIF ingest enforces this server-side, but
     OTLP ingest does not, so nothing else would stop the primary path from writing
     spans against an evaluation that cannot hold them. Creating the evaluation is a
@@ -217,19 +223,20 @@ async def publish_to_intake(
         )
 
     try:
-        await intake.get_evaluation(name=experiment_id, workspace=resolved_workspace)
+        await intake.get_evaluation(name=evaluation_name, workspace=resolved_workspace)
     except NotFoundError as error:
         raise PublishError(
-            f"Cannot publish run {result.run_id!r}: evaluation {experiment_id!r} does not exist in "
+            f"Cannot publish run {result.run_id!r}: evaluation {evaluation_name!r} does not exist in "
             f"workspace {resolved_workspace!r}, or has been deleted."
         ) from error
 
     tasks_by_id = {task.id: task for task in result.tasks}
-    output_names_by_metric: dict[tuple[str, str], list[str]] = {
-        (task.id, metric_type_name(metric)): [spec.name for spec in metric.output_spec()]
+    output_names_by_metric = dict(retained_output_names or {})
+    output_names_by_metric.update(
+        ((task.id, metric_type_name(metric)), [spec.name for spec in metric.output_spec()])
         for task in result.tasks
         for metric in task.metrics
-    }
+    )
     scores_by_trial: dict[str, list[AgentEvalTaskScore]] = defaultdict(list)
     for score in result.scores:
         scores_by_trial[score.trial_id].append(score)
@@ -242,7 +249,7 @@ async def publish_to_intake(
         otlp = await mapping.otlp_ingest_for_trial(
             trial,
             session_id=session_id,
-            evaluation_name=experiment_id,
+            evaluation_name=evaluation_name,
             measurements=measurements,
             started_at=started_at,
             usage_superseded=usage_superseded_by_gateway,
@@ -282,11 +289,13 @@ async def publish_to_intake(
             started_at + timedelta(seconds=measurements.runtime_sec) if measurements.runtime_sec is not None else None
         )
 
+        instruction = mapping.trial_instruction(trial, tasks_by_id.get(trial.task_id))
+
         def build_body(steps: mapping.RecordedSteps | None) -> AtifCreateParams:
             body = mapping.trial_to_atif_ingest(
                 trial,
                 run_id=result.run_id,
-                evaluation_name=experiment_id,
+                evaluation_name=evaluation_name,
                 agent_name=agent_name,
                 started_at=started_at,
                 agent_version=agent_version,
@@ -295,6 +304,7 @@ async def publish_to_intake(
                 ended_at=ended_at,
                 steps=steps,
                 usage_superseded=usage_superseded_by_gateway,
+                input_text=instruction,
             )
             body["workspace"] = resolved_workspace
             return body
@@ -372,7 +382,7 @@ async def publish_to_intake(
             failures.append((trial.id, outcome))
 
     report = PublishReport(
-        experiment_id=experiment_id,
+        evaluation_name=evaluation_name,
         workspace=resolved_workspace,
         run_id=result.run_id,
         published_trials=published,

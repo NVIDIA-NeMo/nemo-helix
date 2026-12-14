@@ -113,6 +113,46 @@ def harbor_member(head: TaskEntity, revision: TaskRevisionEntity) -> StoredHarbo
     )
 
 
+async def taskset_revision(
+    ref: TasksetRef, *, entity_client: EntityClientProtocol[TasksetEntity], workspace: str = "default"
+) -> TasksetRevisionEntity:
+    """Read the taskset revision a selector names, and no member task.
+
+    Args:
+        ref: Taskset selector to resolve.
+        entity_client: Authenticated client for the taskset and its revision.
+        workspace: Default workspace for an unqualified selector.
+    """
+    workspace, name, fragment = parse_subentity_ref(ref.root, workspace)
+    head = await entity_client.get(TasksetEntity, name=name, workspace=workspace)
+    return await get_revision(
+        cast(EntityClientProtocol[TasksetRevisionEntity], entity_client), TasksetRevisionEntity, head, fragment
+    )
+
+
+async def resolve_harbor_members(
+    refs: Sequence[TaskRef], *, entity_client: EntityClientProtocol[TasksetEntity]
+) -> list[StoredHarborTask]:
+    """Resolve fully qualified member refs into validated Harbor descriptors, in the order given.
+
+    Args:
+        refs: Member refs from ``pinned_members``.
+        entity_client: Authenticated client for member revisions.
+
+    Raises:
+        ValueError: A member isn't a Harbor task, or two share a native task ID.
+    """
+
+    async def resolve(ref: TaskRef) -> StoredHarborTask:
+        """Return a validated Harbor descriptor for the supplied member reference."""
+        head, revision = await task_revision(ref, entity_client)
+        return harbor_member(head, revision)
+
+    members = await map_with_limited_concurrency(resolve, refs)
+    validate_native_task_ids(members)
+    return members
+
+
 async def resolve_harbor_taskset(
     ref: TasksetRef, *, entity_client: EntityClientProtocol[TasksetEntity], workspace: str = "default"
 ) -> list[StoredHarborTask]:
@@ -134,18 +174,5 @@ async def resolve_harbor_taskset(
     Raises:
         ValueError: Membership, task kind, or native task identities are invalid.
     """
-    workspace, name, fragment = parse_subentity_ref(ref.root, workspace)
-    head = await entity_client.get(TasksetEntity, name=name, workspace=workspace)
-    revision = await get_revision(
-        cast(EntityClientProtocol[TasksetRevisionEntity], entity_client), TasksetRevisionEntity, head, fragment
-    )
-    refs = pinned_members(revision)
-
-    async def resolve(ref: TaskRef) -> StoredHarborTask:
-        """Return a validated Harbor descriptor for the supplied member reference."""
-        head, revision = await task_revision(ref, entity_client)
-        return harbor_member(head, revision)
-
-    members = await map_with_limited_concurrency(resolve, refs)
-    validate_native_task_ids(members)
-    return members
+    revision = await taskset_revision(ref, entity_client=entity_client, workspace=workspace)
+    return await resolve_harbor_members(pinned_members(revision), entity_client=entity_client)

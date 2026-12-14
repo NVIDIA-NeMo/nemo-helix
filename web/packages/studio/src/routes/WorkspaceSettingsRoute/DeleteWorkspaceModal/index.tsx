@@ -36,7 +36,9 @@ export const DeleteWorkspaceModal: FC<DeleteWorkspaceModalProps> = ({
       queryClient.setQueriesData<WorkspacesPage>(
         { queryKey: getEntitiesListWorkspacesQueryKey() },
         (oldData) => {
-          if (!oldData) return oldData;
+          if (!oldData) {
+            return oldData;
+          }
           return {
             ...oldData,
             data: oldData.data.filter((w) => w.name !== workspace),

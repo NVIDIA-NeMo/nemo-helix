@@ -28,7 +28,6 @@ const genericTotalResultsHandler = http.get('*', () =>
 
 interface DashboardFlagsArgs {
   agentsEnabled: boolean;
-  optimizerEnabled: boolean;
   evalsEnabled: boolean;
   experimentEnabled: boolean;
   customizerEnabled: boolean;
@@ -44,7 +43,6 @@ interface DashboardFlagsArgs {
  */
 const DashboardFlagsPreview: FC<DashboardFlagsArgs> = ({
   agentsEnabled,
-  optimizerEnabled,
   evalsEnabled,
   experimentEnabled,
   customizerEnabled,
@@ -58,7 +56,6 @@ const DashboardFlagsPreview: FC<DashboardFlagsArgs> = ({
       <StatTileRow
         workspace="acme"
         agentsEnabled={agentsEnabled}
-        optimizerEnabled={optimizerEnabled}
         evalsEnabled={evalsEnabled}
         experimentEnabled={experimentEnabled}
         customizerEnabled={customizerEnabled}
@@ -67,7 +64,6 @@ const DashboardFlagsPreview: FC<DashboardFlagsArgs> = ({
         workspace="acme"
         agentsEnabled={agentsEnabled}
         evalsEnabled={evalsEnabled}
-        optimizerEnabled={optimizerEnabled}
         intakeEnabled={intakeEnabled}
         experimentEnabled={experimentEnabled}
         customizerEnabled={customizerEnabled}
@@ -96,7 +92,6 @@ const meta = {
   ],
   argTypes: {
     agentsEnabled: { control: 'boolean', name: 'agentsEnabled' },
-    optimizerEnabled: { control: 'boolean', name: 'OPTIMIZER_ENABLED' },
     evalsEnabled: { control: 'boolean', name: 'EVALS_ENABLED' },
     experimentEnabled: { control: 'boolean', name: 'EXPERIMENT_ENABLED' },
     customizerEnabled: { control: 'boolean', name: 'CUSTOMIZER_ENABLED' },
@@ -111,7 +106,6 @@ type Story = StoryObj<typeof meta>;
 
 const ALL_ENABLED: DashboardFlagsArgs = {
   agentsEnabled: true,
-  optimizerEnabled: true,
   evalsEnabled: true,
   experimentEnabled: true,
   customizerEnabled: true,
@@ -137,7 +131,6 @@ export const DeploymentsDisabled: Story = {
 export const AgentsOnly: Story = {
   args: {
     agentsEnabled: true,
-    optimizerEnabled: false,
     evalsEnabled: false,
     experimentEnabled: false,
     customizerEnabled: false,
@@ -151,7 +144,6 @@ export const AgentsOnly: Story = {
 export const AllFlagsDisabled: Story = {
   args: {
     agentsEnabled: false,
-    optimizerEnabled: false,
     evalsEnabled: false,
     experimentEnabled: false,
     customizerEnabled: false,

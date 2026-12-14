@@ -120,9 +120,10 @@ export const AnnotationsPanel: FC<AnnotationsPanelProps> = ({
       sort: AnnotationSortField['-created_at'],
       filter: {
         span_id: spanId,
+        session_id: sessionId,
       },
     }),
-    [spanId]
+    [spanId, sessionId]
   );
 
   const {
@@ -152,7 +153,9 @@ export const AnnotationsPanel: FC<AnnotationsPanelProps> = ({
   const noteFieldId = `intake-note-field-${spanId}`;
   const prevFocus = useRef<number | undefined>(undefined);
   useEffect(() => {
-    if (focusNonce === undefined || focusNonce === prevFocus.current) return;
+    if (focusNonce === undefined || focusNonce === prevFocus.current) {
+      return;
+    }
     prevFocus.current = focusNonce;
     // Defer a frame so a just-opened accordion section has laid out first.
     const frame = requestAnimationFrame(() => {

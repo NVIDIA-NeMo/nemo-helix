@@ -33,11 +33,12 @@ import {
 import type { Agent } from '@nemo/sdk/generated/agents/schema/Agent';
 import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema/AgentDeployment';
 import { Button, Text } from '@nvidia/foundations-react-core';
+import { AGENT_SOURCE_LABELS, type AgentSource, agentSource } from '@studio/api/agents/agentSource';
 import { hasAgentConfig, NO_CONFIG_DEPLOY_MESSAGE } from '@studio/api/agents/hasAgentConfig';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { getModelCompareRoute } from '@studio/routes/utils';
 import { keepPreviousData, useQueryClient } from '@tanstack/react-query';
-import { type ComponentProps, type FC, useEffect, useMemo, useState } from 'react';
+import { type ComponentProps, type FC, useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 
 export type { Agent, AgentDeployment };
@@ -53,6 +54,7 @@ export type AgentTableRow = {
   config_format?: string;
   created_at?: string;
   models: string[];
+  source?: AgentSource;
   deploymentsStatus: string;
   deploymentsDeploying: boolean;
 };
@@ -156,6 +158,7 @@ export const AgentsTable: FC<CombinedAgentsTableProps> = ({
         config_format: agent.config_format,
         created_at: agent.created_at,
         models: getAgentModelNames(config),
+        source: agentSource(agent),
         deploymentsStatus,
         deploymentsDeploying,
       };
@@ -229,78 +232,87 @@ export const AgentsTable: FC<CombinedAgentsTableProps> = ({
     return true;
   };
 
-  const makeColumns: ComponentProps<typeof DataViewRoot<AgentTableRow>>['makeColumns'] = (
-    { accessor },
-    { rowActionsColumn, rowSelectionColumn }
-  ) => [
-    rowSelectionColumn({ size: ROW_SELECTION_COLUMN_SIZE }),
-    accessor('name', {
-      header: 'Name',
-      enableSorting: true,
-    }),
-    accessor('description', {
-      header: 'Description',
-      enableSorting: false,
-      cell: ({ row }) => <Text>{row.original.description || '-'}</Text>,
-    }),
-    accessor('models', {
-      header: 'Model',
-      enableSorting: false,
-      cell: ({ row }) => <Text>{row.original.models.join(', ') || '-'}</Text>,
-    }),
-    accessor('deploymentsStatus', {
-      header: 'Deployments',
-      enableSorting: false,
-      cell: ({ row }) =>
-        row.original.deploymentsDeploying ? (
-          <Text>Deploying...</Text>
-        ) : (
-          <Text>{row.original.deploymentsStatus}</Text>
+  const makeColumns = useCallback<
+    ComponentProps<typeof DataViewRoot<AgentTableRow>>['makeColumns']
+  >(
+    ({ accessor }, { rowActionsColumn, rowSelectionColumn }) => [
+      rowSelectionColumn({ size: ROW_SELECTION_COLUMN_SIZE }),
+      accessor('name', {
+        header: 'Name',
+        enableSorting: true,
+      }),
+      accessor('description', {
+        header: 'Description',
+        enableSorting: false,
+        cell: ({ row }) => <Text>{row.original.description || '-'}</Text>,
+      }),
+      accessor('source', {
+        header: 'Type',
+        enableSorting: false,
+        cell: ({ row }) => (
+          <Text>{row.original.source ? AGENT_SOURCE_LABELS[row.original.source] : '-'}</Text>
         ),
-    }),
-    accessor('created_at', {
-      header: 'Created',
-      size: 200,
-      enableSorting: true,
-      cell: ({ row }) =>
-        row.original.created_at ? (
-          <RelativeTime datetime={row.original.created_at} />
-        ) : (
-          <Text>-</Text>
-        ),
-    }),
-    rowActionsColumn({
-      size: ROW_ACTIONS_COLUMN_SIZE,
-      enableResizing: false,
-      cell: ({ row: { original: row } }) => (
-        <QuickActionsMenuRoot
-          actions={[
-            {
-              label: 'Deploy',
-              disabled: !hasAgentConfig(row.config),
-              disabledReason: NO_CONFIG_DEPLOY_MESSAGE,
-              onSelect: () => onCreateDeployment?.(row.name),
-            },
-            ...(canTestModels
-              ? [
-                  {
-                    label: 'Test models',
-                    onSelect: () => {
-                      const target = getModelCompareRoute(workspace);
-                      const model = row.models[0];
-                      const urn = model ? `${row.workspace}/${model}` : null;
-                      navigate(urn ? `${target}?model=${encodeURIComponent(urn)}` : target);
+      }),
+      accessor('models', {
+        header: 'Model',
+        enableSorting: false,
+        cell: ({ row }) => <Text>{row.original.models.join(', ') || '-'}</Text>,
+      }),
+      accessor('deploymentsStatus', {
+        header: 'Deployments',
+        enableSorting: false,
+        cell: ({ row }) =>
+          row.original.deploymentsDeploying ? (
+            <Text>Deploying...</Text>
+          ) : (
+            <Text>{row.original.deploymentsStatus}</Text>
+          ),
+      }),
+      accessor('created_at', {
+        header: 'Created',
+        size: 200,
+        enableSorting: true,
+        cell: ({ row }) =>
+          row.original.created_at ? (
+            <RelativeTime datetime={row.original.created_at} />
+          ) : (
+            <Text>-</Text>
+          ),
+      }),
+      rowActionsColumn({
+        size: ROW_ACTIONS_COLUMN_SIZE,
+        enableResizing: false,
+        cell: ({ row: { original: row } }) => (
+          <QuickActionsMenuRoot
+            actions={[
+              {
+                label: 'Deploy',
+                disabled: !hasAgentConfig(row.config),
+                disabledReason: NO_CONFIG_DEPLOY_MESSAGE,
+                onSelect: () => onCreateDeployment?.(row.name),
+              },
+              ...(canTestModels
+                ? [
+                    {
+                      label: 'Test models',
+                      onSelect: () => {
+                        const target = getModelCompareRoute(workspace);
+                        const model = row.models[0];
+                        const urn = model ? `${row.workspace}/${model}` : null;
+                        navigate(urn ? `${target}?model=${encodeURIComponent(urn)}` : target);
+                      },
                     },
-                  },
-                ]
-              : []),
-            { label: 'Clone', onSelect: () => onCloneAgent?.(row) },
-          ]}
-          deleteAction={{ onSelect: () => setDeleteState({ kind: 'agent', item: row }) }}
-        />
-      ),
-    }),
-  ];
+                  ]
+                : []),
+              { label: 'Clone', onSelect: () => onCloneAgent?.(row) },
+            ]}
+            deleteAction={{ onSelect: () => setDeleteState({ kind: 'agent', item: row }) }}
+          />
+        ),
+      }),
+    ],
+    [canTestModels, navigate, onCloneAgent, onCreateDeployment, workspace]
+  );
 
   return (
     <>

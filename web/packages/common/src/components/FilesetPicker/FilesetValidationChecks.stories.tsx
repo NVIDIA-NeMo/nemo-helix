@@ -180,3 +180,18 @@ export const RunChecks: Story = {
   args: { status: 'idle', results: resultsFor() },
   render: () => <RunChecksDemo />,
 };
+
+/** A required column has no source column mapped, so its check was not run. */
+export const NeedsMapping: Story = {
+  args: {
+    status: 'settled',
+    results: resultsFor('passed', 'needs-mapping', 'needs-mapping', 'not-checked', 'passed'),
+  },
+};
+
+export const FailedAndNeedsMapping: Story = {
+  args: {
+    status: 'settled',
+    results: resultsFor('passed', 'failed', 'needs-mapping', 'not-checked', 'passed'),
+  },
+};

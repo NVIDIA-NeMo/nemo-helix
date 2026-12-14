@@ -13,10 +13,12 @@ Agent Governance is released with _early access_ availability and is subject to 
 
 </Warning>
 
-Start with `nemo agent-hardener doctor`. It is read-only and checks the five host
-prerequisites: the agent-hardener virtual environment, the garak virtual
-environment, the inference credential, the Docker daemon and the OpenShell
-gateway.
+Start with `nemo agent-hardener doctor`. It is read-only and checks the agent-hardener
+virtual environment, the garak virtual environment and the inference credential. It then
+runs `agent-hardener preflight`, the same host check a war-game runs before it starts: the
+OpenShell CLI and gateway versions, the Docker daemon when the gateway runs sandboxes on
+it, and garak. On a deployment that runs war-games in the cluster, it says so and skips
+all of these checks: nothing on this host is used, and each war-game job runs its preflight in the cluster.
 
 ## Setup
 
@@ -128,8 +130,9 @@ at `nemo agents register` time.
 ## Studio
 
 **Agent Hardening is missing from the Studio side nav.**
-The UI ships with the plugin, so a missing entry means Studio did not load its
-bundle. Confirm the plugin is registered and the bundle is served:
+A missing entry means Studio did not load the plugin's bundle. In a source checkout, build it with
+`make build-plugin-web`, then restart the platform: Studio looks for plugin bundles only at
+startup. Confirm the plugin is registered and the bundle is served:
 
 ```bash
 curl -s "${NHX_BASE_URL:-http://localhost:8080}/apis/plugins"

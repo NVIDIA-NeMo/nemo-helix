@@ -13,6 +13,7 @@ export const DATA_VIEW_SEARCH_PARAMS = {
   sort: 'sort',
   search: 's',
   filters: FILTERS_SEARCH_PARAM,
+  tab: 'tab',
 } as const;
 
 /** The `filters` param value for a set of column filters, as the hook writes it. */
@@ -29,7 +30,9 @@ const isColumnFilter = (entry: unknown): entry is TanstackTable.ColumnFilter =>
 export const decodeColumnFiltersParam = (
   value: string | null
 ): TanstackTable.ColumnFiltersState => {
-  if (!value) return [];
+  if (!value) {
+    return [];
+  }
   try {
     const parsed: unknown = JSON.parse(decodeURIComponent(value));
     return Array.isArray(parsed) ? parsed.filter(isColumnFilter) : [];

@@ -211,7 +211,7 @@ class AgentLayerService:
             attempt=layer.attempt,
         )
         try:
-            await self.jobs.create(agent_layer_build_job_request(spec, name=layer.job))
+            await self.jobs.create(agent_layer_build_job_request(spec, name=layer.job, record_id=layer.id))
         except ConflictError:
             existing = await self.jobs.get(layer.job)
             if existing is None or not is_job_for(existing.custom_fields, spec):

@@ -1,0 +1,34 @@
+diff --git a/nemo_rl/models/generation/vllm/patches.py b/nemo_rl/models/generation/vllm/patches.py
+index 00976a5..658585c 100644
+--- a/nemo_rl/models/generation/vllm/patches.py
++++ b/nemo_rl/models/generation/vllm/patches.py
+@@ -835,6 +835,13 @@ def _patch_vllm_radio_native_loader(logger) -> None:
+         )
+ 
+ 
++# Present only in vLLM sources that ship the final vision LayerNorm natively; this
++# port's own output uses a different loader shape and never contains it.
++_VLLM_NATIVE_FINAL_LAYERNORM_MARKER = (
++    'vision_norm_prefix = "vision_projector.vision_final_layernorm."'
++)
++
++
+ def _patch_vllm_radio_final_layernorm(logger) -> None:
+     """Port checkpoint-backed Super Omni final vision LayerNorm to vLLM 0.29.
+ 
+@@ -998,6 +1005,15 @@ def _patch_vllm_radio_final_layernorm(logger) -> None:
+         ),
+     )
+     with _locked_file_patch(file_to_patch) as (content, write_back):
++        if _VLLM_NATIVE_FINAL_LAYERNORM_MARKER in content:
++            # vLLM >= 0.32 constructs, applies and loads this layer itself;
++            # applying the 0.29 port on top would define it twice.
++            logger.info(
++                "vLLM natively supports the final vision LayerNorm in %s; "
++                "skipping the 0.29 port.",
++                file_to_patch,
++            )
++            return
+         if all(new in content for _, new in replacements):
+             return
+         if any(content.count(old) != 1 for old, _ in replacements):

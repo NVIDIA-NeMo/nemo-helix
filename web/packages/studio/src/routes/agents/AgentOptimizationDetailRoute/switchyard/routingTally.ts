@@ -29,7 +29,9 @@ export const servedNamesByEntity = (providers: ModelProvider[]): Map<string, Set
   const names = new Map<string, Set<string>>();
   for (const provider of providers) {
     for (const served of provider.served_models ?? []) {
-      if (!served.model_entity_id || !served.served_model_name) continue;
+      if (!served.model_entity_id || !served.served_model_name) {
+        continue;
+      }
       const set = names.get(served.model_entity_id) ?? new Set<string>();
       set.add(served.served_model_name);
       names.set(served.model_entity_id, set);
@@ -41,7 +43,9 @@ export const servedNamesByEntity = (providers: ModelProvider[]): Map<string, Set
 /** The names a response could report for a model entity: its ref, bare name, and served names. */
 const aliasesFor = (entityRef: string, servedNames: Map<string, Set<string>>): Set<string> => {
   const aliases = new Set<string>([entityRef, entityRef.split('/').pop() ?? entityRef]);
-  for (const served of servedNames.get(entityRef) ?? []) aliases.add(served);
+  for (const served of servedNames.get(entityRef) ?? []) {
+    aliases.add(served);
+  }
   return new Set([...aliases].map((alias) => alias.toLowerCase()));
 };
 
@@ -50,10 +54,16 @@ export const classifyResponseModel = (
   responseModel: string | undefined,
   servedNames: Map<string, Set<string>>
 ): RouteRole => {
-  if (!responseModel) return 'unknown';
+  if (!responseModel) {
+    return 'unknown';
+  }
   const name = responseModel.toLowerCase();
-  if (aliasesFor(route.capable, servedNames).has(name)) return 'capable';
-  if (aliasesFor(route.efficient, servedNames).has(name)) return 'efficient';
+  if (aliasesFor(route.capable, servedNames).has(name)) {
+    return 'capable';
+  }
+  if (aliasesFor(route.efficient, servedNames).has(name)) {
+    return 'efficient';
+  }
   return 'unknown';
 };
 
@@ -71,7 +81,9 @@ export const tallyRoutes = (
   for (const response of responses) {
     const role = classifyResponseModel(route, response.responseModel, servedNames);
     counts[role] += 1;
-    if (role === 'unknown') unknownModels.add(response.responseModel ?? 'No model reported');
+    if (role === 'unknown') {
+      unknownModels.add(response.responseModel ?? 'No model reported');
+    }
   }
   const total = responses.length;
   const share = (count: number) => (total ? count / total : 0);

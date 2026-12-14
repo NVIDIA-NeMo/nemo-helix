@@ -11,6 +11,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from nhx.automodel.entities.values import FusedAdamOptions
 from nhx.automodel.tasks.training.backends.config import (
     _build_base_model,
     _build_integrations,
@@ -19,7 +20,6 @@ from nhx.automodel.tasks.training.backends.config import (
     _configure_moe_backend,
     _configure_retrieval_dataset,
     _configure_sft_dataset,
-    _keep_full_weight_kd_student_in_fp32,
     _resolve_optimizer_target,
     compile_automodel_config,
     estimate_steps_per_epoch,
@@ -430,9 +430,7 @@ class TestConfigureMoeBackend:
         mock_registry.model_arch_name_to_cls = {"NemotronHForCausalLM": MagicMock()}
 
         cfg: dict[str, Any] = {"model": {}}
-        with patch(
-            "transformers.AutoConfig.from_pretrained", side_effect=AssertionError("traits already recorded")
-        ) as load:
+        with patch(f"{CONFIG_MODULE}._read_config_dict", side_effect=AssertionError("traits already recorded")) as load:
             _configure_moe_backend(cfg, self._make_config(num_gpus_per_node=8, expert_parallel_size=8))
         load.assert_not_called()
 
@@ -509,8 +507,8 @@ class TestConfigureMoeBackend:
     def test_dense_custom_model_no_moe_config(self, mock_registry, monkeypatch: pytest.MonkeyPatch) -> None:
         mock_registry.model_arch_name_to_cls = {"LlamaForCausalLM": MagicMock()}
         monkeypatch.setattr(
-            "transformers.AutoConfig.from_pretrained",
-            lambda path, trust_remote_code=False: SimpleNamespace(architectures=["LlamaForCausalLM"]),
+            f"{CONFIG_MODULE}._read_config_dict",
+            lambda path: {"architectures": ["LlamaForCausalLM"]},
         )
 
         cfg: dict[str, Any] = {"model": {}}
@@ -523,8 +521,8 @@ class TestConfigureMoeBackend:
     def test_standard_hf_model_no_custom_config(self, mock_registry, monkeypatch: pytest.MonkeyPatch) -> None:
         mock_registry.model_arch_name_to_cls = {}
         monkeypatch.setattr(
-            "transformers.AutoConfig.from_pretrained",
-            lambda path, trust_remote_code=False: SimpleNamespace(architectures=["LlamaForCausalLM"]),
+            f"{CONFIG_MODULE}._read_config_dict",
+            lambda path: {"architectures": ["LlamaForCausalLM"]},
         )
 
         cfg: dict[str, Any] = {"model": {}}
@@ -537,11 +535,11 @@ class TestConfigureMoeBackend:
     def test_a_checkpoint_id_uses_the_loaded_architecture(self, mock_registry, monkeypatch: pytest.MonkeyPatch) -> None:
         mock_registry.model_arch_name_to_cls = {"MixtralForCausalLM": MagicMock()}
         monkeypatch.setattr(
-            "transformers.AutoConfig.from_pretrained",
-            lambda path, trust_remote_code=False: SimpleNamespace(
-                architectures=["MixtralForCausalLM"],
-                num_local_experts=8,
-            ),
+            f"{CONFIG_MODULE}._read_config_dict",
+            lambda path: {
+                "architectures": ["MixtralForCausalLM"],
+                "num_local_experts": 8,
+            },
         )
 
         cfg: dict[str, Any] = {"model": {}}
@@ -562,11 +560,11 @@ class TestConfigureMoeBackend:
     ) -> None:
         mock_registry.model_arch_name_to_cls = {"NemotronH_Omni": MagicMock()}
         monkeypatch.setattr(
-            "transformers.AutoConfig.from_pretrained",
-            lambda path, trust_remote_code=False: SimpleNamespace(
-                architectures=["NemotronH_Omni"],
-                text_config={"n_routed_experts": 128},
-            ),
+            f"{CONFIG_MODULE}._read_config_dict",
+            lambda path: {
+                "architectures": ["NemotronH_Omni"],
+                "text_config": {"n_routed_experts": 128},
+            },
         )
 
         cfg: dict[str, Any] = {"model": {}}
@@ -580,11 +578,11 @@ class TestConfigureMoeBackend:
     def test_missing_architecture_loads_a_moe_config(self, mock_registry, monkeypatch: pytest.MonkeyPatch) -> None:
         mock_registry.model_arch_name_to_cls = {"NemotronHForCausalLM": MagicMock()}
         monkeypatch.setattr(
-            "transformers.AutoConfig.from_pretrained",
-            lambda path, trust_remote_code=False: SimpleNamespace(
-                architectures=["NemotronHForCausalLM"],
-                num_local_experts=8,
-            ),
+            f"{CONFIG_MODULE}._read_config_dict",
+            lambda path: {
+                "architectures": ["NemotronHForCausalLM"],
+                "num_local_experts": 8,
+            },
         )
 
         cfg: dict[str, Any] = {"model": {}}
@@ -594,27 +592,32 @@ class TestConfigureMoeBackend:
                 self._make_config(architecture=None, num_experts=None, num_gpus_per_node=8, expert_parallel_size=None),
             )
 
+    # NemotronHForCausalLM: dense Nano 4B sets no experts; NemotronHConfig's class default is 8.
+    @pytest.mark.parametrize(
+        ("architecture", "recorded"),
+        [("LlamaForCausalLM", None), ("NemotronHForCausalLM", "NemotronHForCausalLM")],
+    )
     @patch(MODEL_REGISTRY_PATCH)
     def test_missing_architecture_with_a_dense_config_skips_moe(
-        self, mock_registry, monkeypatch: pytest.MonkeyPatch
+        self, mock_registry, architecture: str, recorded: str | None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        mock_registry.model_arch_name_to_cls = {"LlamaForCausalLM": MagicMock()}
+        mock_registry.model_arch_name_to_cls = {architecture: MagicMock()}
         monkeypatch.setattr(
-            "transformers.AutoConfig.from_pretrained",
-            lambda path, trust_remote_code=False: SimpleNamespace(architectures=["LlamaForCausalLM"]),
+            f"{CONFIG_MODULE}._read_config_dict",
+            lambda path: {"architectures": [architecture]},
         )
 
         cfg: dict[str, Any] = {"model": {}}
-        _configure_moe_backend(cfg, self._make_config(architecture=None, num_experts=None, num_gpus_per_node=8))
+        _configure_moe_backend(cfg, self._make_config(architecture=recorded, num_experts=None, num_gpus_per_node=8))
 
         assert "backend" not in cfg["model"]
         assert "parallelizer" not in cfg
 
     def test_missing_architecture_skips_moe_config(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        def _unloadable(path: str, trust_remote_code: bool = False) -> None:
+        def _unloadable(path: str) -> None:
             raise OSError(f"cannot load {path}")
 
-        monkeypatch.setattr("transformers.AutoConfig.from_pretrained", _unloadable)
+        monkeypatch.setattr(f"{CONFIG_MODULE}._read_config_dict", _unloadable)
         cfg: dict[str, Any] = {"model": {}}
         _configure_moe_backend(cfg, self._make_config(architecture=None, num_experts=None))
 
@@ -856,35 +859,47 @@ def test_causal_lm_freeze_config_carries_only_requested_selectors(
     assert compiled.get("freeze_config") == expected
 
 
+@pytest.mark.parametrize("precision", [None, Precision.FP32], ids=["unset", "fp32"])
 @pytest.mark.parametrize(
-    ("training_type", "peft", "precision", "optimizer", "expected"),
-    [
-        (TrainingType.DISTILLATION, False, None, "torch.optim.Adam", "float32"),
-        (TrainingType.PARTIAL_DISTILLATION, False, None, "torch.optim.Adam", "float32"),
-        (TrainingType.DISTILLATION, True, None, "torch.optim.Adam", "auto"),
-        (TrainingType.DISTILLATION, False, Precision.BF16, "torch.optim.Adam", "bfloat16"),
-        (TrainingType.DISTILLATION, False, None, "transformer_engine.pytorch.optimizers.fused_adam.FusedAdam", "auto"),
-        (TrainingType.SFT, False, None, "torch.optim.Adam", "auto"),
-    ],
-    ids=["full-weight-kd", "full-weight-partial-kd", "lora-kd", "explicit-precision", "fused-adam", "sft"],
+    "training_type",
+    [TrainingType.SFT, TrainingType.PARTIAL_SFT, TrainingType.DISTILLATION, TrainingType.PARTIAL_DISTILLATION],
 )
-def test_full_weight_kd_student_keeps_fp32_weights(
-    training_type: TrainingType, peft: bool, precision: Precision | None, optimizer: str, expected: str
+def test_full_weight_student_dtype_follows_precision(
+    tmp_path: Path, training_type: TrainingType, precision: Precision | None
 ) -> None:
-    """torch.optim keeps no fp32 master copy; Automodel r0.6.0's KD recipe stored such a student in fp32."""
-    config = _lora_step_config()
-    config.training.training_type = training_type
+    """Like Automodel, load the weights in the checkpoint's dtype unless precision says otherwise."""
+    config = _lora_step_config(training_type=training_type.value)
+    config.training.finetuning_type = FinetuningType.ALL_WEIGHTS
+    config.training.lora = None
     config.model.precision = precision
-    cfg: dict[str, Any] = {
-        "model": {"torch_dtype": "auto" if precision is None else "bfloat16"},
-        "optimizer": {"_target_": optimizer},
-    }
-    if peft:
-        cfg["peft"] = {}
+    if training_type.is_partial:
+        config.training.freeze_modules = [ModuleSelectorConfig(glob="*")]
+        config.training.unfreeze_modules = [ModuleSelectorConfig(path="model.layers.0.mlp")]
 
-    _keep_full_weight_kd_student_in_fp32(cfg, config)
+    with patch(f"{CONFIG_MODULE}._configure_kd"):
+        compiled = _compile_causal_lm(config, tmp_path)
 
-    assert cfg["model"]["torch_dtype"] == expected
+    assert compiled["model"]["torch_dtype"] == ("float32" if precision else "auto")
+
+
+def test_fused_adam_options_reach_the_optimizer(tmp_path: Path) -> None:
+    config = _lora_step_config()
+    config.optimizer.optimizer_name = "FusedAdam"
+    config.optimizer.fused_adam = FusedAdamOptions(master_weights=True, store_param_remainders=True, adam_w_mode=False)
+
+    optimizer = _compile_causal_lm(config, tmp_path)["optimizer"]
+
+    assert optimizer["_target_"].endswith("FusedAdam")
+    assert optimizer["master_weights"] is True
+    assert optimizer["store_param_remainders"] is True
+    assert optimizer["adam_w_mode"] is False
+    assert optimizer["lr"] == config.optimizer.learning_rate
+
+
+def test_optimizer_without_fused_adam_options_adds_no_extra_arguments(tmp_path: Path) -> None:
+    optimizer = _compile_causal_lm(_lora_step_config(), tmp_path)["optimizer"]
+
+    assert set(optimizer) == {"_target_", "lr", "weight_decay", "betas", "eps"}
 
 
 def test_compile_prepares_training_for_pause_and_resume(tmp_path: Path) -> None:

@@ -23,7 +23,12 @@ from functools import cache
 from typing import cast
 
 import httpx
-from nhx.common.immutable_http_client import DefaultAsyncHttpxClient, DefaultHttpxClient
+from nhx.common.immutable_http_client import (
+    DefaultAsyncHttpxClient,
+    DefaultHttpxClient,
+    ImmutableDefaultAsyncHttpxClient,
+    ImmutableHttpClientMixin,
+)
 
 
 class _SharedAsyncHttpClient(DefaultAsyncHttpxClient):
@@ -36,6 +41,12 @@ class _SharedAsyncHttpClient(DefaultAsyncHttpxClient):
         await super().aclose()
 
 
+class _SharedStatelessAsyncHttpClient(ImmutableHttpClientMixin, _SharedAsyncHttpClient):
+    def __init__(self) -> None:
+        super().__init__()
+        self._freeze_http_client()
+
+
 class _SharedSyncHttpClient(DefaultHttpxClient):
     """Shared sync HTTP client that ignores close() calls."""
 
@@ -46,15 +57,16 @@ class _SharedSyncHttpClient(DefaultHttpxClient):
         super().close()
 
 
-_shared_async_http_clients: dict[asyncio.AbstractEventLoop, _SharedAsyncHttpClient] = {}
+_shared_async_http_clients: dict[tuple[asyncio.AbstractEventLoop, bool], _SharedAsyncHttpClient] = {}
 
 
-def shared_async_http_client() -> httpx.AsyncClient:
+def shared_async_http_client(*, stateless: bool = False) -> httpx.AsyncClient:
     """Get the shared async HTTP client for platform requests.
 
     Returns a cached async HTTP client scoped to the current event loop.
     Use this when creating typed clients that need to share a connection
-    pool and SSL context within a single loop.
+    pool and SSL context within a single loop. Use `stateless=True` for an
+    isolated pool that discards response cookies.
 
     If called when no event loop is currently running, return a fresh async
     client instead of caching one globally. This keeps sync setup code safe
@@ -67,11 +79,12 @@ def shared_async_http_client() -> httpx.AsyncClient:
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
-        return DefaultAsyncHttpxClient()
-    client = _shared_async_http_clients.get(loop)
+        return ImmutableDefaultAsyncHttpxClient() if stateless else DefaultAsyncHttpxClient()
+    key = (loop, stateless)
+    client = _shared_async_http_clients.get(key)
     if client is None or client.is_closed:
-        client = _SharedAsyncHttpClient()
-        _shared_async_http_clients[loop] = client
+        client = _SharedStatelessAsyncHttpClient() if stateless else _SharedAsyncHttpClient()
+        _shared_async_http_clients[key] = client
     return client
 
 
@@ -97,9 +110,10 @@ async def close_shared_http_clients() -> None:
     shared clients used by non-service code (tasks, jobs, legacy callers).
     """
     loop = asyncio.get_running_loop()
-    async_client = _shared_async_http_clients.pop(loop, None)
-    if async_client is not None and not async_client.is_closed:
-        await async_client._real_close()
+    for stateless in (False, True):
+        async_client = _shared_async_http_clients.pop((loop, stateless), None)
+        if async_client is not None and not async_client.is_closed:
+            await async_client._real_close()
 
     sync_client = cast(_SharedSyncHttpClient, shared_sync_http_client())
     sync_client._real_close()

@@ -14,6 +14,7 @@ from nhx.automodel.entities.values import (
     CheckpointFormat,
     CheckpointSelection,
     FinetuningType,
+    FusedAdamOptions,
     Precision,
     TrainingType,
 )
@@ -337,6 +338,7 @@ class TrainingStepConfig(BaseModel):
     class OptimizerConfig(BaseModel):
         optimizer_type: Optional[OptimizerType] = Field(default=None)
         optimizer_name: str = "auto"
+        fused_adam: Optional[FusedAdamOptions] = None
         lr_decay_style: str = "cosine"
         learning_rate: float = 1e-4
         min_learning_rate: Optional[float] = None

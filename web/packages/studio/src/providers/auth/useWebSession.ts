@@ -9,7 +9,12 @@ import {
   type OidcServerSessionClient,
   withOidcServerSessionRequest,
 } from '@nemo/sdk/src/utils/oidcBrowserAuthentication';
-import { AUTH_CLIENT_ID, BASE_URL, PLATFORM_BASE_URL } from '@studio/constants/environment';
+import {
+  AUTH_AUTHORITY,
+  AUTH_CLIENT_ID,
+  BASE_URL,
+  PLATFORM_BASE_URL,
+} from '@studio/constants/environment';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
 import { useAuth } from 'react-oidc-context';
@@ -27,6 +32,7 @@ interface WebSessionState {
   serverSessionClient: OidcServerSessionClient | undefined;
   isServerSession: boolean;
   isAuthenticated: boolean;
+  requiresSignIn: boolean;
   isLoading: boolean;
   isError: boolean;
   authEnabled: boolean;
@@ -34,23 +40,34 @@ interface WebSessionState {
 
 export const AUTH_DISCOVERY_QUERY_KEY = ['auth', 'discovery'] as const;
 export const WEB_SESSION_QUERY_KEY = ['auth', 'web-session'] as const;
-export const AUTH_EXPLICIT_LOGOUT_STORAGE_KEY = 'nemo.studio.auth.explicitLogout';
+export const AUTH_AUTO_LOGIN_SUPPRESSION_STORAGE_KEY = 'nemo.studio.auth.explicitLogout';
+export const SIGN_OUT_REQUESTED = 'sign-out-requested';
+const AUTO_LOGIN_SUPPRESSED = 'true';
 const AUTH_QUERY_RETRY_COUNT = 2;
+const WEB_SESSION_LOGOUT_TIMEOUT_MS = 10_000;
+const UNKNOWN_REFRESH_OUTCOME = 'session_refresh_outcome_unknown';
+const REAUTHENTICATION_REQUIRED = 'reauthentication-required';
 const AUTH_DISABLED: OidcBrowserAuthentication = { authEnabled: false };
 
 const retryAuthDiscovery = (failureCount: number, error: Error): boolean =>
   failureCount < AUTH_QUERY_RETRY_COUNT && isRetryableOidcBrowserAuthenticationError(error);
 
-export const markExplicitLogoutAutoLoginSuppressed = (): void => {
-  window.sessionStorage.setItem(AUTH_EXPLICIT_LOGOUT_STORAGE_KEY, 'true');
+export const readAutoLoginSuppression = () => {
+  const suppression = window.sessionStorage.getItem(AUTH_AUTO_LOGIN_SUPPRESSION_STORAGE_KEY);
+  return suppression === AUTO_LOGIN_SUPPRESSED || suppression === SIGN_OUT_REQUESTED
+    ? suppression
+    : null;
 };
 
-export const clearExplicitLogoutAutoLoginSuppression = (): void => {
-  window.sessionStorage.removeItem(AUTH_EXPLICIT_LOGOUT_STORAGE_KEY);
+export const suppressAutoLogin = (): void => {
+  if (readAutoLoginSuppression() === null) {
+    window.sessionStorage.setItem(AUTH_AUTO_LOGIN_SUPPRESSION_STORAGE_KEY, AUTO_LOGIN_SUPPRESSED);
+  }
 };
 
-export const isExplicitLogoutAutoLoginSuppressed = (): boolean =>
-  window.sessionStorage.getItem(AUTH_EXPLICIT_LOGOUT_STORAGE_KEY) === 'true';
+export const clearAutoLoginSuppression = (): void => {
+  window.sessionStorage.removeItem(AUTH_AUTO_LOGIN_SUPPRESSION_STORAGE_KEY);
+};
 
 const isStringArray = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((item) => typeof item === 'string');
@@ -82,10 +99,21 @@ const parseWebSession = (value: unknown): WebSession => {
 
 const getWebSession = async (
   authentication: OidcBrowserAuthentication
-): Promise<WebSession | null> => {
+): Promise<WebSession | typeof REAUTHENTICATION_REQUIRED | null> => {
   const request = await withOidcServerSessionRequest(undefined, authentication);
   const response = await fetch(`${PLATFORM_BASE_URL}/apis/auth/v2/session`, request);
-  if (response.status === 401) return null;
+  if (response.status === 401) {
+    const error: unknown = await response.json().catch(() => null);
+    if (
+      typeof error === 'object' &&
+      error !== null &&
+      'code' in error &&
+      error.code === UNKNOWN_REFRESH_OUTCOME
+    ) {
+      return REAUTHENTICATION_REQUIRED;
+    }
+    return null;
+  }
   if (!response.ok) {
     throw new Error(`Web session lookup failed with status ${response.status}`);
   }
@@ -93,45 +121,56 @@ const getWebSession = async (
 };
 
 const logoutWebSession = async (authentication: OidcBrowserAuthentication): Promise<void> => {
-  const request = await withOidcServerSessionRequest({ method: 'POST' }, authentication);
+  const request = await withOidcServerSessionRequest(
+    { method: 'POST', signal: AbortSignal.timeout(WEB_SESSION_LOGOUT_TIMEOUT_MS) },
+    authentication
+  );
   const response = await fetch(`${PLATFORM_BASE_URL}/apis/auth/v2/logout`, request);
   if (!response.ok) {
     throw new Error(`Web session logout failed with status ${response.status}`);
   }
 };
 
+// Whether this build was served with any OIDC configuration.
+const isBrowserAuthConfigured = (): boolean => Boolean(AUTH_CLIENT_ID || AUTH_AUTHORITY);
+
 const useBrowserAuthentication = () =>
   useQuery({
     queryKey: AUTH_DISCOVERY_QUERY_KEY,
     queryFn: getOidcBrowserAuthentication,
-    enabled: Boolean(AUTH_CLIENT_ID),
+    enabled: isBrowserAuthConfigured(),
     staleTime: Infinity,
     retry: retryAuthDiscovery,
   });
 
 export const useWebSession = (): WebSessionState => {
   const discoveryQuery = useBrowserAuthentication();
-  const isAuthDisabledByBuildConfig = !AUTH_CLIENT_ID;
+  const isAuthDisabledByBuildConfig = !isBrowserAuthConfigured();
   const authentication = isAuthDisabledByBuildConfig ? AUTH_DISABLED : discoveryQuery.data;
   const serverSessionClient = authentication?.serverSessionClient;
   const isServerSession = serverSessionClient !== undefined;
   const sessionQuery = useQuery({
     queryKey: [...WEB_SESSION_QUERY_KEY, serverSessionClient],
     queryFn: () => {
-      if (!authentication) throw new Error('OIDC discovery was unavailable');
+      if (!authentication) {
+        throw new Error('OIDC discovery was unavailable');
+      }
       return getWebSession(authentication);
     },
     enabled: isServerSession,
     retry: AUTH_QUERY_RETRY_COUNT,
     staleTime: 60_000,
   });
-  const session = isServerSession ? (sessionQuery.data ?? undefined) : undefined;
+  const sessionResult = isServerSession ? sessionQuery.data : undefined;
+  const requiresSignIn = sessionResult === REAUTHENTICATION_REQUIRED;
+  const session = requiresSignIn ? undefined : (sessionResult ?? undefined);
 
   return {
     session,
     serverSessionClient,
     isServerSession,
     isAuthenticated: session !== undefined,
+    requiresSignIn,
     isLoading:
       !isAuthDisabledByBuildConfig &&
       (discoveryQuery.isPending || (isServerSession && sessionQuery.isPending)),
@@ -154,13 +193,14 @@ export const useAuthSignOut = (): (() => Promise<void>) => {
       await auth.signoutRedirect();
       return;
     }
+    window.sessionStorage.setItem(AUTH_AUTO_LOGIN_SUPPRESSION_STORAGE_KEY, SIGN_OUT_REQUESTED);
     try {
       await logoutWebSession(authentication);
     } catch {
       toast.error('Unable to sign out. Please try again.');
       return;
     }
-    markExplicitLogoutAutoLoginSuppressed();
+    window.sessionStorage.setItem(AUTH_AUTO_LOGIN_SUPPRESSION_STORAGE_KEY, AUTO_LOGIN_SUPPRESSED);
     queryClient.removeQueries({ queryKey: WEB_SESSION_QUERY_KEY });
     window.location.assign(BASE_URL || '/');
   }, [auth, authentication, queryClient, toast]);

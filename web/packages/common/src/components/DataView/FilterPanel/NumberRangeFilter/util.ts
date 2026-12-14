@@ -83,8 +83,14 @@ export function isNumberRangeFilter(
  */
 export function formatNumberRange(gte?: number, lte?: number): string {
   const format = (value: number) => value.toLocaleString();
-  if (gte != null && lte != null) return `${format(gte)} – ${format(lte)}`;
-  if (gte != null) return `≥ ${format(gte)}`;
-  if (lte != null) return `≤ ${format(lte)}`;
+  if (gte != null && lte != null) {
+    return `${format(gte)} – ${format(lte)}`;
+  }
+  if (gte != null) {
+    return `≥ ${format(gte)}`;
+  }
+  if (lte != null) {
+    return `≤ ${format(lte)}`;
+  }
   return '';
 }

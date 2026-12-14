@@ -3,7 +3,12 @@
 
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { AccordionPanel } from '@nemo/common/src/components/AccordionPanel';
+import { CancelConfirmationModal } from '@nemo/common/src/components/CancelConfirmationModal';
 import { DownloadMenu } from '@nemo/common/src/components/DownloadMenu';
+import {
+  DOWNLOAD_FORMATS,
+  useDownloadPayload,
+} from '@nemo/common/src/components/DownloadMenu/useDownloadPayload';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
 import { KVPair } from '@nemo/common/src/components/KVPair';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
@@ -21,7 +26,6 @@ import {
   Flex,
   Badge,
   Grid,
-  Modal,
   PageHeader,
   Panel,
   Spinner,
@@ -38,9 +42,11 @@ import {
   joinBundleByTask,
   joinBundleByTrial,
   parseBundleRef,
+  taskCountForJob,
 } from '@studio/api/evaluation/agent-evaluations';
 import { evalRunOutcomeOf } from '@studio/api/evaluation/runOutcome';
-import { evalDurationMs } from '@studio/api/evaluation/utils';
+import { evalDurationMs, intakeEvaluationName } from '@studio/api/evaluation/utils';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { AgentEvalTaskResultsPanel } from '@studio/components/evaluation/AgentEvalTaskResultsPanel';
 import { EvalAggregateScoresTable } from '@studio/components/evaluation/EvalAggregateScoresTable';
 import { EvalMetricCoverageTable } from '@studio/components/evaluation/EvalMetricCoverageTable';
@@ -112,7 +118,6 @@ export const AgentEvaluationDetailRoute: FC = () => {
   const isJobTerminal = isTerminal(job?.status);
   const canCancelJob = !!job?.status && !isJobTerminal;
   const [cancelModalOpen, setCancelModalOpen] = useState(false);
-  const [isCancelling, setIsCancelling] = useState(false);
   const liveSeconds = useLiveSeconds({
     startDate: !isJobTerminal ? utcToLocalDate(job?.created_at) : undefined,
   });
@@ -120,25 +125,19 @@ export const AgentEvaluationDetailRoute: FC = () => {
   // How long the run took, once it finished. The job row itself cannot answer this — it is written
   // at create and on rerun, never on a status change — so the duration comes from the evaluation the
   // run published under. Fetched by name, so it lands as soon as the publish does.
-  const publishedEvaluation = job?.spec.publication?.intake?.evaluation_id;
+  const publishedEvaluation = intakeEvaluationName(job?.spec.publication?.intake);
   const { data: evaluation } = useGetEvaluation(workspace, publishedEvaluation ?? '', {
     query: { enabled: !!workspace && !!publishedEvaluation && isJobTerminal },
   });
   const durationMs = evalDurationMs(evaluation?.metadata);
 
   const handleCancelJob = async () => {
-    if (!jobName) return;
-    setIsCancelling(true);
-    try {
-      await evalsCancelAgentEvaluateJob(workspace, jobName);
-      toast.success('Job cancelled');
-      setCancelModalOpen(false);
-      void queryClient.invalidateQueries({ queryKey: ['agent-eval-job', workspace, jobName] });
-    } catch {
-      toast.error('Failed to cancel job. Please try again.');
-    } finally {
-      setIsCancelling(false);
+    if (!jobName) {
+      return;
     }
+    await evalsCancelAgentEvaluateJob(workspace, jobName);
+    toast.success('Job cancelled');
+    void queryClient.invalidateQueries({ queryKey: ['agent-eval-job', workspace, jobName] });
   };
 
   // Aggregate scores (mean/min/max per metric) from the queryable result record.
@@ -160,6 +159,43 @@ export const AgentEvaluationDetailRoute: FC = () => {
     enabled: !!workspace && isJobTerminal && !!result?.bundle_ref,
     refetchInterval: (query) => (query.state.data == null ? 5_000 : false),
   });
+
+  const allScores = aggregateScoresOf(result ?? null);
+  const taskDetails = joinBundleByTask(bundle ?? null);
+  const downloadFileName = `${jobName}-results`;
+  const downloadDisabled =
+    !isJobTerminal ||
+    isLoadingResult ||
+    // A referenced bundle that has not loaded yet (still polling, or 404 so far) would
+    // otherwise export the aggregate scores in place of the per-trial rows.
+    (!!result?.bundle_ref && !bundle) ||
+    (allScores.length === 0 && taskDetails.length === 0);
+  const { download, isDownloading } = useDownloadPayload();
+
+  usePageCommands([
+    ...DOWNLOAD_FORMATS.map(({ format, label }) => ({
+      id: `evaluation.download-${format}`,
+      title: `Download results as ${label}`,
+      keywords: ['export', 'results', format],
+      enabled: !!job && !downloadDisabled && !isDownloading,
+      perform: () => {
+        if (job) {
+          void download(
+            () => agentEvalExport(job, result, allScores, joinBundleByTrial(bundle ?? null)),
+            downloadFileName,
+            format
+          );
+        }
+      },
+    })),
+    {
+      id: 'evaluation.cancel',
+      title: 'Cancel job',
+      keywords: ['stop', 'abort', 'evaluation'],
+      enabled: canCancelJob,
+      perform: () => setCancelModalOpen(true),
+    },
+  ]);
 
   if (isLoadingJob && !job) {
     return (
@@ -189,10 +225,8 @@ export const AgentEvaluationDetailRoute: FC = () => {
   const responseMessage = evalRunOutcomeOf(job.status_details)?.failed
     ? null
     : (errorMessage ?? statusMessage);
-  const allScores = aggregateScoresOf(result ?? null);
   const nativeScores = allScores.filter((s) => !s.name.startsWith('runner.'));
   const runnerScores = allScores.filter((s) => s.name.startsWith('runner.'));
-  const taskDetails = joinBundleByTask(bundle ?? null);
   const artifactsFileset = result?.bundle_ref
     ? (parseBundleRef(result.bundle_ref)?.fileset ?? null)
     : null;
@@ -212,15 +246,8 @@ export const AgentEvaluationDetailRoute: FC = () => {
           slotDescription="Agent evaluation via nemo-evals. Scores aggregate per metric across the evaluated tasks."
           slotActions={
             <DownloadMenu
-              fileName={`${jobName}-results`}
-              // A referenced bundle that has not loaded yet (still polling, or 404 so far) would
-              // otherwise export the aggregate scores in place of the per-trial rows.
-              disabled={
-                !isJobTerminal ||
-                isLoadingResult ||
-                (!!result?.bundle_ref && !bundle) ||
-                (allScores.length === 0 && taskDetails.length === 0)
-              }
+              fileName={downloadFileName}
+              disabled={downloadDisabled}
               getData={() =>
                 agentEvalExport(job, result, allScores, joinBundleByTrial(bundle ?? null))
               }
@@ -273,7 +300,7 @@ export const AgentEvaluationDetailRoute: FC = () => {
               <KVPair label="Cost" value={formatCost(evaluation?.cost_usd?.sum)} />
               <KVPair
                 label="Tasks"
-                value={String(job.spec.tasks?.length ?? '-')}
+                value={String(taskCountForJob(job) ?? '-')}
                 loading={isLoadingJob}
               />
               {evalConfigName(job) && (
@@ -375,35 +402,16 @@ export const AgentEvaluationDetailRoute: FC = () => {
         </AccordionPanel>
       </Stack>
 
-      <Modal
-        open={cancelModalOpen}
-        onOpenChange={(open) => !isCancelling && setCancelModalOpen(open)}
-        slotHeading={
-          <Flex align="center" gap="density-sm">
-            <CloseCircle />
-            Cancel Evaluation Job
-          </Flex>
-        }
-        slotFooter={
-          <Flex justify="end" gap="density-xs" align="center" className="w-full">
-            <Button
-              onClick={() => setCancelModalOpen(false)}
-              kind="tertiary"
-              color="neutral"
-              disabled={isCancelling}
-            >
-              Go Back
-            </Button>
-            <Button color="danger" onClick={handleCancelJob} disabled={isCancelling}>
-              {isCancelling ? 'Cancelling...' : 'Cancel Job'}
-            </Button>
-          </Flex>
-        }
-      >
-        <Stack gap="density-md">
-          <Text>Cancelling stops this evaluation. Partial results are not retained.</Text>
-        </Stack>
-      </Modal>
+      {cancelModalOpen && (
+        <CancelConfirmationModal
+          open
+          entity="evaluation job"
+          id={jobName}
+          description="Cancelling stops this evaluation. Partial results are not retained."
+          onCancel={handleCancelJob}
+          onClose={() => setCancelModalOpen(false)}
+        />
+      )}
     </AccessibleTitle>
   );
 };

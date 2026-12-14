@@ -155,7 +155,7 @@ describe('QuickstartSamplePanel', () => {
       );
       expect(within(stepAt(1)).getByRole('link', { name: 'View Traces' })).toHaveAttribute(
         'href',
-        getIntakeTracesRoute(WS)
+        getIntakeTracesRoute(WS, { agentName: AGENT_NAME })
       );
       expect(within(stepAt(2)).getByRole('link', { name: 'View results' })).toHaveAttribute(
         'href',

@@ -10,8 +10,8 @@ import json
 import logging
 import os
 import threading
+from concurrent.futures import Future
 from pathlib import Path
-from time import monotonic
 from unittest.mock import patch
 
 import nemo_relay
@@ -208,9 +208,7 @@ def test_stalled_poll_does_not_delay_invocation_or_asyncio_run_shutdown(tmp_path
         threads.append(threading.current_thread())
         entered.set()
         try:
-            # Self-release on regressions so a default-executor shutdown cannot
-            # hang pytest indefinitely. Correct code exits before this expires.
-            release.wait(2)
+            release.wait()
             original_poll(observer)
         finally:
             finished.set()
@@ -218,9 +216,8 @@ def test_stalled_poll_does_not_delay_invocation_or_asyncio_run_shutdown(tmp_path
     async def invoke(request):
         nonlocal calls
         calls += 1
-        async with asyncio.timeout(0.5):
-            while not entered.is_set():
-                await asyncio.sleep(0.001)
+        while not entered.is_set():
+            await asyncio.sleep(0.001)
         if outcome == "failure":
             raise failure
         if outcome == "timeout":
@@ -248,27 +245,38 @@ def test_stalled_poll_does_not_delay_invocation_or_asyncio_run_shutdown(tmp_path
             if outcome == "failure":
                 assert caught.value is failure
 
-    try:
-        with (
-            patch.object(LocalProgressObserver, "poll", stalled_poll),
-            patch(
-                "nemo_agents_plugin.fabric.invocation.run_fabric_agent_once",
-                invoke,
-            ),
-        ):
-            started = monotonic()
+    completed: Future[None] = Future()
+
+    def run_invocation():
+        try:
             asyncio.run(run())
-            assert monotonic() - started < 1
+        except BaseException as error:
+            completed.set_exception(error)
+        else:
+            completed.set_result(None)
+
+    invocation_thread = threading.Thread(target=run_invocation, daemon=True)
+    with (
+        patch.object(LocalProgressObserver, "poll", stalled_poll),
+        patch("nemo_agents_plugin.fabric.invocation.run_fabric_agent_once", invoke),
+    ):
+        try:
+            invocation_thread.start()
+            # A deadlock watchdog, not a performance target: shutdown must finish
+            # while the filesystem poll is still blocked on our release event.
+            completed.result(timeout=10)
             assert entered.is_set() and not finished.is_set()
             assert calls == 1
             assert len(threads) == 1 and threads[0].daemon
             assert "observer shutdown timed out" in caplog.text
             assert "private invocation error" not in caplog.text
-    finally:
-        release.set()
-        for thread in threads:
-            thread.join(timeout=1)
-        assert all(not thread.is_alive() for thread in threads)
+        finally:
+            release.set()
+            invocation_thread.join(timeout=10)
+            for thread in threads:
+                thread.join(timeout=10)
+            assert not invocation_thread.is_alive()
+            assert all(not thread.is_alive() for thread in threads)
     # A resumed worker must not emit lifecycle records after invocation exit.
     assert "Agent telemetry progress" not in caplog.text
 

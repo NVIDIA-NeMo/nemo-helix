@@ -12,6 +12,7 @@ import {
   useAgentsRegisterAgent,
 } from '@nemo/sdk/generated/agents/agents';
 import { useModelsListModels } from '@nemo/sdk/generated/platform/models';
+import { AgentSource, agentSourceLabels } from '@studio/api/agents/agentSource';
 import { DEFAULT_LARGE_PAGE_SIZE } from '@studio/constants/constants';
 import {
   applyModelToConfig,
@@ -63,7 +64,9 @@ export const CloneAgentModal: FC<CloneAgentModalProps> = ({
         toast.success(`Agent "${agent.name}" created`);
         void queryClient.invalidateQueries({ queryKey: getAgentsListAgentsQueryKey(workspace) });
         resetAndClose();
-        if (agent.name) navigate(getAgentDetailRoute(workspace, agent.name));
+        if (agent.name) {
+          navigate(getAgentDetailRoute(workspace, agent.name));
+        }
       },
     },
   });
@@ -88,7 +91,9 @@ export const CloneAgentModal: FC<CloneAgentModalProps> = ({
       resetForm({ name: '', modelName: '' });
       return;
     }
-    if (seededRef.current) return;
+    if (seededRef.current) {
+      return;
+    }
     const optionValues = new Set(modelOptions.map((o) => o.value));
     const currentModel = getPrimaryModelName(sourceAgent?.config);
     const seededModel =
@@ -114,7 +119,9 @@ export const CloneAgentModal: FC<CloneAgentModalProps> = ({
   };
 
   const onSubmit: SubmitHandler<CloneAgentFormData> = async (formData) => {
-    if (!sourceAgent) return;
+    if (!sourceAgent) {
+      return;
+    }
     const trimmed = formData.name.trim();
     const name = trimmed || buildClonedAgentName(sourceAgent.name);
     try {
@@ -125,6 +132,7 @@ export const CloneAgentModal: FC<CloneAgentModalProps> = ({
           description: sourceAgent.description,
           config: applyModelToConfig(sourceAgent.config, formData.modelName),
           config_format: sourceAgent.config_format,
+          labels: agentSourceLabels(AgentSource.Clone),
         },
       });
     } catch {

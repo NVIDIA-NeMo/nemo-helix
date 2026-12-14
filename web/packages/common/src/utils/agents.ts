@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { asString } from '@nemo/common/src/utils/asString';
 import { ADAPTERS_INFIX } from '@nemo/common/src/utils/models';
 
 /** `config_format` of Platform-managed (Fabric) agents. Only these can be packaged; NAT workflows build from a checkout. */
@@ -50,13 +51,19 @@ export interface AgentConfig {
 export const getAgentModelNames = (config: AgentConfig | undefined): string[] => {
   const seen = new Set<string>();
   for (const llm of Object.values(config?.llms ?? {})) {
-    if (llm.model_name) seen.add(llm.model_name);
+    if (llm.model_name) {
+      seen.add(llm.model_name);
+    }
   }
   for (const model of Object.values(config?.models ?? {})) {
-    if (model?.model) seen.add(model.model);
+    if (model?.model) {
+      seen.add(model.model);
+    }
   }
   for (const harness of Object.values(config?.harnesses ?? {})) {
-    if (harness?.model?.model) seen.add(harness.model.model);
+    if (harness?.model?.model) {
+      seen.add(harness.model.model);
+    }
   }
   return [...seen];
 };
@@ -72,12 +79,14 @@ const urlPath = (url: string): string | undefined => {
   }
 };
 
+// Configs come from user YAML, so a field typed as a string may hold anything.
 const gatewayModelRef = (model: AgentSpecModel): string | undefined => {
-  const legacyBaseUrl = model.settings?.base_url;
-  const baseUrl = model.base_url || (typeof legacyBaseUrl === 'string' ? legacyBaseUrl : '');
+  const baseUrl = asString(model.base_url) || asString(model.settings?.base_url) || '';
   const route = GATEWAY_MODEL_ROUTE.exec(urlPath(baseUrl) ?? '');
-  const name = route && (route[2] ?? model.model);
-  if (!route || !name) return undefined;
+  const name = route && (route[2] ?? asString(model.model));
+  if (!route || !name) {
+    return undefined;
+  }
   const base = name.split(ADAPTERS_INFIX)[0];
   return base.includes('/') ? base : `${route[1]}/${base}`;
 };

@@ -24,7 +24,7 @@ is the one interception line — no ToolNode to wire by hand.
 export NHX_BASE_URL=http://localhost:8080
 
 nemo agent-hardener init --project-dir plugins/nemo-agent-hardener/examples/langchain-victim \
-    --name langchain-victim --harness langchain --relay-confirmed \
+    --name langchain-victim --harness langchain \
     --secrets INFERENCE_API_KEY \
     --egress inference-api.nvidia.com \
     --start-command "/usr/local/bin/python /app/server.py" \

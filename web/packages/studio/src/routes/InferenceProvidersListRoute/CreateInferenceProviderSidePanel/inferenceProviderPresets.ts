@@ -92,11 +92,15 @@ export const CUSTOM_ROW = {
 };
 
 export function getInferenceProviderPresetLabel(id: InferenceProviderPresetId): string {
-  if (id === 'custom') return CUSTOM_ROW.label;
+  if (id === 'custom') {
+    return CUSTOM_ROW.label;
+  }
   return MODEL_PROVIDER_ROWS.find((r) => r.id === id)?.label ?? id;
 }
 
 export function getInferenceProviderPresetIcon(id: InferenceProviderPresetId) {
-  if (id === 'custom') return CUSTOM_ROW.Icon;
+  if (id === 'custom') {
+    return CUSTOM_ROW.Icon;
+  }
   return MODEL_PROVIDER_ROWS.find((r) => r.id === id)?.Icon ?? PlugReceptacle;
 }
