@@ -68,7 +68,7 @@ The first six tickets are clear and the last six mix topics or say too little. I
 - All six clear tickets and one mixed ticket kept the decision model's answer, at a confidence of 0.92 to 0.998.
 - Five tickets escalated, at a confidence of 0.62 to 0.89, for an escalation rate of 42%.
 - The LLM judge changed the answer on two of those five.
-- The decision model used about 180 input tokens a row. The LLM judge used about 110 tokens for each row that escalated, not counting its structured-output probes, which run once per run.
+- The decision model used about 180 input tokens a row. The LLM judge used about 110 tokens for each row that escalated, not counting its structured-output probes. Those run once, on the first row that escalates, so a run with no escalations makes none.
 
 Your numbers depend on the models and the threshold. Twelve hand-written tickets show how the cascade behaves; they do not measure how accurate either judge is.
 
