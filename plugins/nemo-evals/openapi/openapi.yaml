@@ -6870,9 +6870,9 @@ components:
           oneOf:
           - type: string
             enum:
-            - strict
-            - default_action
             - 'off'
+            - default_action
+            - strict
           - type: 'null'
           title: Egress Verification
           description: 'How the egress rules are checked on each OpenSandbox sandbox
