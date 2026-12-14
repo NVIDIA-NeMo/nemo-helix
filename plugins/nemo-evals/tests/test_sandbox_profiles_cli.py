@@ -17,9 +17,17 @@ import pytest
 import typer
 import yaml
 from click.testing import Result
-from nemo_evals.api.sandbox_profile_schemas import HarborSandboxProfile
+from nemo_evals.api.sandbox_profile_schemas import HarborSandboxProfile, SandboxNetworkPreview, TaskSandboxNetwork
 from nemo_evals.runs_cli import add_runs_commands
-from nemo_evals.sandbox_profiles_cli import RUNS_OFF, access_cell, gpus_cell, network_cell, table_rows
+from nemo_evals.sandbox_profiles_cli import (
+    RUNS_OFF,
+    access_cell,
+    gpus_cell,
+    network_cell,
+    network_notes,
+    network_rows,
+    table_rows,
+)
 from nemo_helix_plugin.client.client import NemoClient
 from typer.testing import CliRunner
 
@@ -59,16 +67,84 @@ WEB: dict[str, object] = {
 }
 
 
+def _sandbox(
+    mode: str,
+    allowed: list[str],
+    uncovered: list[str] | None = None,
+    *,
+    sandbox: str = "agent",
+    steps: tuple[str, ...] = (),
+) -> dict[str, object]:
+    return {
+        "sandbox": sandbox,
+        "steps": list(steps),
+        "network_mode": mode,
+        "allowed_hosts": allowed,
+        "uncovered_hosts": uncovered or [],
+    }
+
+
+def _uncovered(hosts: str, role: str = "agent") -> dict[str, object]:
+    detail = f"the {role} sandbox asks for hosts the profile doesn't cover: {hosts}"
+    return {"reason": "uncovered_hosts", "step": None, "role": role, "detail": detail}
+
+
+def _change(role: str, detail: str, step: str | None = None) -> dict[str, object]:
+    return {"reason": "unsupported_network_change", "step": step, "role": role, "detail": detail}
+
+
+def _task(
+    name: str, index: int, *sandboxes: dict[str, object], refusals: tuple[dict[str, object], ...] = ()
+) -> dict[str, object]:
+    return {
+        "task": f"default/{name}",
+        "task_index": index,
+        "refused": bool(refusals),
+        "refusals": list(refusals),
+        "sandboxes": list(sandboxes),
+    }
+
+
+PUBLIC_HOSTS = [API_HOST, "*.wikipedia.org"]
+QUIET_AGENT = "the agent phase asks for network no-network, but the agent sandbox it runs in starts with public"
+PREVIEW: dict[str, object] = {
+    "profile": "harbor-web",
+    "taskset": "default/suite#" + "0" * 64,
+    "egress_verification": "strict",
+    "enforced": True,
+    "agent_setup_hosts": ["pypi.org"],
+    "tasks": [
+        _task("open-1", 0, _sandbox("public", PUBLIC_HOSTS)),
+        _task("open-2", 1, _sandbox("public", PUBLIC_HOSTS)),
+        _task("offline", 2, _sandbox("no-network", [API_HOST])),
+        _task(
+            "pypi", 3, _sandbox("allowlist", ["pypi.org", API_HOST], ["pypi.org"]), refusals=(_uncovered("pypi.org"),)
+        ),
+        # The same sandbox as the open tasks, but its agent phase asks for a network change.
+        _task("quiet-agent", 4, _sandbox("public", PUBLIC_HOSTS), refusals=(_change("agent", QUIET_AGENT),)),
+        _task(
+            "checked",
+            5,
+            _sandbox("public", PUBLIC_HOSTS),
+            _sandbox("no-network", [API_HOST], sandbox="verifier", steps=("build", "solve")),
+        ),
+    ],
+}
+
+
 @dataclass
 class _Api:
     profiles: list[dict[str, object]] = field(default_factory=lambda: [STANDARD, WEB])
     status: int = 200
+    preview: dict[str, object] = field(default_factory=lambda: PREVIEW)
     requests: list[httpx.Request] = field(default_factory=list)
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         if self.status != 200:
             return httpx.Response(self.status, json={"detail": "Forbidden"})
+        if request.url.path.endswith("/network"):
+            return httpx.Response(200, json=self.preview)
         return httpx.Response(200, json={"data": self.profiles})
 
 
@@ -101,14 +177,16 @@ def api() -> _Api:
     return _Api()
 
 
-def _invoke(api: _Api, *args: str, output_format: str = "json", no_truncate: bool = False) -> Result:
+def _invoke(
+    api: _Api, *args: str, output_format: str = "json", no_truncate: bool = False, command: str = "list"
+) -> Result:
     """Run ``runs sandbox-profiles list`` with a client over ``api``, injected the way the runs commands take it."""
     app = typer.Typer()
     with httpx.Client(transport=httpx.MockTransport(api)) as http_client:
         client = NemoClient(base_url=BASE_URL, http_client=http_client)
         add_runs_commands(app, lambda: client)
         state = _State(api, output_format, no_truncate)
-        return CliRunner().invoke(app, ["runs", "sandbox-profiles", "list", *args], obj=state)
+        return CliRunner().invoke(app, ["runs", "sandbox-profiles", command, *args], obj=state)
 
 
 def _path(workspace: str) -> str:
@@ -337,3 +415,137 @@ def test_json_is_an_empty_list_when_there_are_no_profiles() -> None:
 def test_an_api_error_exits_3() -> None:
     result = _invoke(_Api(status=403))
     assert result.exit_code == 3
+
+
+# --- network ------------------------------------------------------------------------------------------------
+
+
+def _preview(**overrides: object) -> SandboxNetworkPreview:
+    return SandboxNetworkPreview.model_validate(PREVIEW | overrides)
+
+
+def _row(tasks: str, task: str, sandbox: str, mode: str, allowed: str, uncovered: str = "-", refused: str = "-"):
+    return {
+        "tasks": tasks,
+        "task": task,
+        "sandbox": sandbox,
+        "mode": mode,
+        "allowed": allowed,
+        "uncovered": uncovered,
+        "refused": refused,
+    }
+
+
+def test_network_rows_group_tasks_that_get_the_same_network() -> None:
+    public = f"{API_HOST}, *.wikipedia.org"
+    assert network_rows(_preview().tasks) == [
+        _row("2", "default/open-1 (+1 more)", "agent", "public", public),
+        _row("1", "default/offline", "agent", "no-network", API_HOST),
+        _row("1", "default/pypi", "agent", "allowlist", f"pypi.org, {API_HOST}", "pypi.org", "hosts not covered"),
+        # Not merged with the open tasks, whose sandbox is the same: it would be refused.
+        _row("1", "default/quiet-agent", "agent", "public", public, refused="network change"),
+        # One row per sandbox, the verifier's naming every step that shares its network.
+        _row("1", "default/checked", "agent", "public", public),
+        _row("1", "default/checked", "verifier (build, solve)", "no-network", API_HOST),
+    ]
+
+
+def test_a_sandbox_that_reaches_nothing_says_none() -> None:
+    task = TaskSandboxNetwork.model_validate(_task("closed", 0, _sandbox("no-network", [])))
+    assert [row["allowed"] for row in network_rows([task])] == ["none"]
+
+
+def test_a_task_refused_for_both_reasons_shows_both() -> None:
+    task = TaskSandboxNetwork.model_validate(
+        _task(
+            "both",
+            0,
+            _sandbox("allowlist", ["pypi.org", API_HOST], ["pypi.org"]),
+            refusals=(_uncovered("pypi.org"), _change("verifier", "the verifier phase asks for network public")),
+        )
+    )
+    assert [row["refused"] for row in network_rows([task])] == ["hosts not covered, network change"]
+
+
+def test_network_notes_name_the_setup_hosts_and_the_refused_tasks() -> None:
+    preview = _preview()
+    notes = network_notes(preview, preview.tasks)
+    assert notes[0] == f"Profile harbor-web, taskset {PREVIEW['taskset']}, egress check strict."
+    assert (
+        "Also open only while the agent installs itself (not on an agent layer, or for an agent that installs nothing): pypi.org"
+        in notes
+    )
+    assert any(note.startswith("1 task(s) ask for hosts") and "default/pypi" in note for note in notes)
+    assert not any("unenforced" in note or "default_action" in note for note in notes)
+
+
+def test_network_notes_give_the_reason_for_each_unsupported_network_change() -> None:
+    preview = _preview()
+    notes = network_notes(preview, preview.tasks)
+    start = next(index for index, note in enumerate(notes) if note.startswith("1 task(s) ask a sandbox to change"))
+    assert notes[start + 1] == f"  default/quiet-agent: {QUIET_AGENT}"
+
+
+def test_network_notes_list_every_reason_of_a_task_with_a_network_change() -> None:
+    """Hosts an override asks for aren't in NOT COVERED, so the notes are where they show."""
+    hosts: dict[str, object] = {
+        "reason": "uncovered_hosts",
+        "step": "solve",
+        "role": "agent",
+        "detail": "step solve: the agent phase asks for hosts the profile doesn't cover: pypi.org",
+    }
+    change = _change("agent", "step solve: the agent phase asks for network allowlist (pypi.org)", step="solve")
+    task = _task("override", 0, _sandbox("public", PUBLIC_HOSTS), refusals=(hosts, change))
+    preview = _preview(tasks=[task])
+
+    notes = network_notes(preview, preview.tasks)
+
+    assert f"  default/override: {hosts['detail']}" in notes
+    assert f"  default/override: {change['detail']}" in notes
+    assert [row["refused"] for row in network_rows(preview.tasks)] == ["hosts not covered, network change"]
+
+
+def test_network_notes_warn_when_the_egress_check_is_off() -> None:
+    preview = _preview(egress_verification="off", enforced=False, agent_setup_hosts=[])
+    notes = network_notes(preview, preview.tasks)
+    assert any("unenforced" in note for note in notes)
+    assert not any("installs itself" in note for note in notes)
+
+
+def test_network_notes_say_default_action_does_not_verify_the_hosts_are_complete() -> None:
+    preview = _preview(egress_verification="default_action")
+    notes = network_notes(preview, preview.tasks)
+    assert any("default_action" in note and "only logged" in note for note in notes)
+    assert not any("unenforced" in note for note in notes)
+
+
+def test_network_requests_the_profile_and_taskset(api: _Api) -> None:
+    result = _invoke(api, "harbor-web", "--taskset", "default/suite", "--workspace", "team-a", command="network")
+    assert result.exit_code == 0, result.output
+    (request,) = api.requests
+    assert request.url.path == "/apis/evals/v2/workspaces/team-a/agent-evaluate/sandbox-profiles/harbor-web/network"
+    assert request.url.params["taskset"] == "default/suite"
+    assert json.loads(result.stdout) == PREVIEW
+
+
+def test_network_table_has_the_columns_and_one_row_per_distinct_network(api: _Api) -> None:
+    result = _invoke(
+        api, "harbor-web", "--taskset", "default/suite", "--no-truncate", output_format="table", command="network"
+    )
+    assert result.exit_code == 0, result.output
+    for header in ("TASKS", "TASK", "SANDBOX", "MODE", "ALLOWED HOSTS", "NOT COVERED", "REFUSED"):
+        assert header in result.stdout
+    assert "default/open-1 (+1 more)" in result.stdout
+    assert "default/open-2" not in result.stdout
+
+
+def test_network_task_filters_to_one_task_by_name(api: _Api) -> None:
+    result = _invoke(api, "harbor-web", "--taskset", "default/suite", "--task", "pypi", command="network")
+    assert result.exit_code == 0, result.output
+    assert [task["task"] for task in json.loads(result.stdout)["tasks"]] == ["default/pypi"]
+
+
+def test_network_task_that_is_not_in_the_taskset_is_a_usage_error(api: _Api) -> None:
+    result = _invoke(api, "harbor-web", "--taskset", "default/suite", "--task", "absent", command="network")
+    assert result.exit_code != 0
+    assert "has no task 'absent'" in result.output

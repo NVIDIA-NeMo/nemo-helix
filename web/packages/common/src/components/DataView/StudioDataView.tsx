@@ -40,6 +40,12 @@ const MAX_LOADING_ROWS = 10;
 export const ROW_SELECTION_COLUMN_SIZE = 50;
 export const ROW_ACTIONS_COLUMN_SIZE = 50;
 
+export interface StudioDataViewTab {
+  value: string;
+  label: ReactNode;
+  total?: number;
+}
+
 /**
  * Implements a common DataView component for Studio.
  * Opinionated prop choices for DataView components for consistency across Studio.
@@ -86,6 +92,7 @@ interface Props<DataType> {
    * Useful for controls like a sort dropdown that belong visually in the toolbar.
    */
   toolbarSlotEnd?: ReactNode;
+  tabs?: StudioDataViewTab[];
   /**
    * Ref attached to the scrollable container that wraps custom `children`.
    * Pass this to a virtualizer so it can observe the scroll position.
@@ -117,8 +124,13 @@ export const StudioDataView = <DataType,>({
   searchField,
   toolbarSlotStart,
   toolbarSlotEnd,
+  tabs,
 }: Props<DataType>) => {
   const [showFilters, setShowFilters] = useState(false);
+  const dataViewTabs = useMemo<DataView.DataViewTab[] | undefined>(
+    () => tabs?.map(({ value, label, total }) => ({ value, children: label, count: total })),
+    [tabs]
+  );
   const toggleFilters = useMemo(() => () => setShowFilters((prev) => !prev), []);
   const data = attributes?.DataViewRoot?.data ?? [];
   const totalCount = attributes?.DataViewRoot?.totalCount ?? data.length;
@@ -185,6 +197,9 @@ export const StudioDataView = <DataType,>({
       className={`studio-data-view-root ${attributes?.DataViewRoot?.className ?? ''}`}
     >
       <Stack className="relative flex-1 min-h-0 min-w-0 overflow-y-hidden" gap="density-xl">
+        {dataViewTabs && (
+          <DataView.Tabs tabs={dataViewTabs} value={dataViewState.tab.state} kind="secondary" />
+        )}
         <StudioDataViewToolbar<DataType>
           searchField={searchField}
           showFilters={showFilters}

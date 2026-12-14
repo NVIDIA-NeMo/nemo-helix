@@ -144,9 +144,9 @@ export interface SubmitSelections {
  *  stamped so the job can be matched to its agent: the dataset target has no ``kind`` to match
  *  on, and the backend only derives the name at publish time without persisting it. It must stay
  *  the bare name — Intake's ``agent_name`` filter matches it exactly. */
-const publicationSpec = (evaluationId: string | undefined, agent: string) =>
-  evaluationId
-    ? { publication: { intake: { evaluation_id: evaluationId, agent_name: bareName(agent) } } }
+const publicationSpec = (evaluationName: string | undefined, agent: string) =>
+  evaluationName
+    ? { publication: { intake: { evaluation_name: evaluationName, agent_name: bareName(agent) } } }
     : {};
 
 /** ``{ name }`` for the job, stemmed from the experiment it belongs to and falling back to the

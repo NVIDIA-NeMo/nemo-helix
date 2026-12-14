@@ -18,6 +18,9 @@ commands with `uv run`.
   sandbox lifetime. EGRESS CHECK `off` means the
   rules are sent to the sandbox but never read back, so nothing confirms they are enforced, and `default_action` means a missing rule or an unrequested allowed host is
   logged without failing the trial: tell the user before using such a profile. An empty list means Kubernetes runs aren't configured.
+  `nemo evals runs sandbox-profiles network <profile> --taskset <taskset>` shows what each task of a stored
+  taskset would reach under a profile; a task whose REFUSED cell isn't `-` would fail its trials: it asks for
+  hosts the profile doesn't cover (NOT COVERED), or for a network change after its sandbox starts.
   ACCESS `restricted (no access)` means submit with that profile returns 403 `restricted_sandbox_profile`:
   the user needs the `EvalsRestrictedSandbox` role from a workspace admin. Don't work around it; use an `open` profile or tell the user.
   Admins define profiles:
