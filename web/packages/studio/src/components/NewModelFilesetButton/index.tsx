@@ -11,10 +11,23 @@ import type { FC } from 'react';
 interface Props extends Omit<ButtonProps, 'onClick'> {
   expanded?: boolean;
   withIcon?: boolean;
+  /** Control the panel from outside, e.g. so the command palette can open it. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }
 
-export const NewModelFilesetButton: FC<Props> = ({ ...buttonProps }) => {
-  const [isOpen, setOpen, setClosed] = useBoolean(false);
+export const NewModelFilesetButton: FC<Props> = ({ open, onOpenChange, ...buttonProps }) => {
+  const [isOpenState, setOpenState, setClosedState] = useBoolean(false);
+  const isOpen = open ?? isOpenState;
+  // Local state too, so passing only onOpenChange still opens and closes the panel.
+  const setOpen = () => {
+    setOpenState();
+    onOpenChange?.(true);
+  };
+  const setClosed = () => {
+    setClosedState();
+    onOpenChange?.(false);
+  };
 
   return (
     <>

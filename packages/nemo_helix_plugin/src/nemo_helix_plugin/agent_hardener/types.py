@@ -493,6 +493,37 @@ class ManifestUpdate(BaseModel):
         pattern=r"^\S*$",
         description="Registry image built from this manifest's `agent-hardener stage` context; empty clears it.",
     )
+    benign_interview: list[BenignSuiteRow] | None = Field(
+        default=None, description="Replace the interview Q&A rows the cached benign suite was generated from."
+    )
+    expected_project_fileset: str | None = Field(
+        default=None,
+        description="Apply the update only while the manifest still points at this project fileset ('' for an "
+        "agent-source manifest); otherwise 409. Lets a build record its image only if the upload it built is current.",
+    )
+
+
+class RunRecord(BaseModel):
+    """Body for creating (``POST /runs``) or replacing (``PUT /runs/{name}``) a run record from the run's Job.
+
+    An update replaces every field, as the Job's own record of the run is whole.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    agent: str = ""
+    job_id: str = ""
+    port: int = 0
+    manifest: str = ""
+    manifest_id: str = ""
+    status: RunStatus = "failed"
+    returncode: int = -1
+    summary: str = ""
+    error_category: str = ""
+    error_message: str = ""
+    error_remediation: str = ""
+    hitlog_fileset: str = ""
+    source_run: str = ""
 
 
 CreateManifestRequest = ManifestInit

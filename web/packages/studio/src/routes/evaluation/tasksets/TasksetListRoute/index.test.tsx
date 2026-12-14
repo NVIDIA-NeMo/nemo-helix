@@ -1,14 +1,17 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
 import { server } from '@studio/mocks/node';
 import { TasksetListRoute } from '@studio/routes/evaluation/tasksets/TasksetListRoute';
 import { renderRoute } from '@studio/tests/util/render';
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
+
+vi.mock('@studio/components/CommandPalette/pageCommands', () => ({ usePageCommands: vi.fn() }));
 
 const renderList = (workspace = 'default') =>
   renderRoute(undefined, {
@@ -41,6 +44,15 @@ describe('TasksetListRoute', () => {
   it('opens the create modal from the header', async () => {
     renderList();
     await userEvent.click(await screen.findByRole('button', { name: 'Create Taskset' }));
+    expect(await screen.findByRole('dialog', { name: 'Create Taskset' })).toBeInTheDocument();
+  });
+
+  it('opens the create modal from the command palette', async () => {
+    renderList();
+    await screen.findByRole('button', { name: 'Create Taskset' });
+    const actions = vi.mocked(usePageCommands).mock.lastCall?.[0] ?? [];
+    expect(actions.filter((a) => a.enabled !== false).map((a) => a.id)).toEqual(['create']);
+    act(() => actions.find((a) => a.id === 'create')!.perform());
     expect(await screen.findByRole('dialog', { name: 'Create Taskset' })).toBeInTheDocument();
   });
 

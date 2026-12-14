@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { FilesetOutput } from '@nemo/sdk/generated/platform/schema';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { ROUTE_PARAMS } from '@studio/constants/routes';
 import { workspace1 } from '@studio/mocks/entity-store/projects';
@@ -10,7 +11,7 @@ import { FilesetListRoute } from '@studio/routes/FilesetListRoute';
 import { LG_SELECTOR_TIMEOUT } from '@studio/tests/util/constants';
 import { mockUseParams } from '@studio/tests/util/mockUseParams';
 import { TestProviders } from '@studio/tests/util/TestProviders';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { createMemoryRouter, MemoryRouter, RouterProvider } from 'react-router';
@@ -19,6 +20,8 @@ const mockProfile = vi.hoisted(() => ({ current: undefined as { id: string } | u
 vi.mock('@studio/providers/auth/useAuthProfile', () => ({
   useAuthProfile: () => mockProfile.current,
 }));
+
+vi.mock('@studio/components/CommandPalette/pageCommands', () => ({ usePageCommands: vi.fn() }));
 
 // Mock child components to isolate testing
 vi.mock('@studio/routes/FilesetListRoute/ActionMenu', () => ({
@@ -171,6 +174,23 @@ describe('FilesetListRoute', () => {
       // Datasets are created from the Datasets page.
       expect(screen.getByRole('button', { name: 'Create Model Fileset' })).toBeInTheDocument();
       expect(screen.queryByRole('button', { name: 'Create Dataset' })).not.toBeInTheDocument();
+    });
+  });
+
+  describe('Palette commands', () => {
+    it('offers Create model fileset, opening the same modal as the button', async () => {
+      renderRoute();
+      await screen.findByTestId('nv-page-header-heading', undefined, {
+        timeout: LG_SELECTOR_TIMEOUT,
+      });
+
+      const actions = vi.mocked(usePageCommands).mock.lastCall?.[0] ?? [];
+      expect(actions.filter((a) => a.enabled !== false).map((a) => a.id)).toEqual(['create']);
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+      act(() => actions.find((a) => a.id === 'create')!.perform());
+
+      expect(await screen.findByRole('dialog')).toHaveTextContent('Create Model Fileset');
     });
   });
 

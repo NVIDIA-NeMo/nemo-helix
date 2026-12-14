@@ -11,7 +11,7 @@ from typing import cast
 
 import pytest
 from nhx.common.entities.client import EntityClient, EntityConflictError, EntityNotFoundError
-from nhx.intake.entities.experiments import Experiment
+from nhx.intake.entities.experiments import Evaluation
 from nhx.intake.experiments.denormalizer import EvaluationDenormalizer
 from nhx.intake.repository.evaluation_rollup import EvaluationRollup, EvaluationRollupRepository
 
@@ -49,11 +49,11 @@ class _FakeEntityClient:
         *,
         get_error: Exception | None = None,
         update_error: Exception | None = None,
-        existing: Experiment | None = None,
+        existing: Evaluation | None = None,
         created_at: datetime | None = None,
-        replace_after_first_get: Experiment | Exception | None = None,
+        replace_after_first_get: Evaluation | Exception | None = None,
     ) -> None:
-        self.updated: list[Experiment] = []
+        self.updated: list[Evaluation] = []
         self.get_calls: list[tuple[str, str]] = []
         self._get_error = get_error
         self._update_error = update_error
@@ -61,7 +61,7 @@ class _FakeEntityClient:
         self._created_at = created_at
         self._replace_after_first_get = replace_after_first_get
 
-    async def get(self, entity_type: type[Experiment], *, name: str, workspace: str) -> Experiment:
+    async def get(self, entity_type: type[Evaluation], *, name: str, workspace: str) -> Evaluation:
         self.get_calls.append((name, workspace))
         # Later gets see the entity as replaced (or deleted) during the rollup.
         if self._replace_after_first_get is not None and len(self.get_calls) > 1:
@@ -72,11 +72,11 @@ class _FakeEntityClient:
             raise self._get_error
         if self._existing is not None:
             return self._existing
-        entity = Experiment(name=name, workspace=workspace, experiment_ids=["grp"], dataset_name="ds")
+        entity = Evaluation(name=name, workspace=workspace, experiment_ids=["grp"], dataset_name="ds")
         entity._created_at = self._created_at
         return entity
 
-    async def update(self, entity: Experiment) -> Experiment:
+    async def update(self, entity: Evaluation) -> Evaluation:
         if self._update_error is not None:
             raise self._update_error
         self.updated.append(entity)
@@ -120,7 +120,7 @@ async def test_flush_writes_denormalized_facets() -> None:
 @pytest.mark.asyncio
 async def test_unchanged_facets_skip_write() -> None:
     # The stored entity already carries exactly the rollup's names -> no update, no wasted write.
-    existing = Experiment(
+    existing = Evaluation(
         name="eval-a",
         workspace="default",
         experiment_ids=["grp"],
@@ -164,8 +164,8 @@ async def test_flush_bounds_rollups_by_each_entity_created_at() -> None:
     assert repo.calls == [("default", ["eval-a"], {"eval-a": created_at})]
 
 
-def _deleted_evaluation() -> Experiment:
-    entity = Experiment(name="eval-a", workspace="default", experiment_ids=["grp"], dataset_name="ds")
+def _deleted_evaluation() -> Evaluation:
+    entity = Evaluation(name="eval-a", workspace="default", experiment_ids=["grp"], dataset_name="ds")
     entity.is_deleted = True
     return entity
 
@@ -192,10 +192,10 @@ async def test_missing_or_deleted_evaluation_is_skipped_before_the_rollup(entity
 @pytest.mark.asyncio
 async def test_recreated_namesake_during_rollup_is_requeued_not_written() -> None:
     created_at = datetime(2026, 3, 1, tzinfo=timezone.utc)
-    old = Experiment(name="eval-a", workspace="default", experiment_ids=["grp"], dataset_name="ds")
+    old = Evaluation(name="eval-a", workspace="default", experiment_ids=["grp"], dataset_name="ds")
     old._created_at = created_at
     old._id = "old-entity-id"
-    replacement = Experiment(name="eval-a", workspace="default", experiment_ids=["grp"], dataset_name="ds-new")
+    replacement = Evaluation(name="eval-a", workspace="default", experiment_ids=["grp"], dataset_name="ds-new")
     replacement._id = "new-entity-id"
     repo = _FakeRollupRepo()
     entity_client = _FakeEntityClient(existing=old, replace_after_first_get=replacement)
@@ -211,9 +211,9 @@ async def test_recreated_namesake_during_rollup_is_requeued_not_written() -> Non
 
 @pytest.mark.asyncio
 async def test_facets_are_written_onto_the_entity_read_after_the_rollup() -> None:
-    before = Experiment(name="eval-a", workspace="default", experiment_ids=["grp"], dataset_name="ds")
+    before = Evaluation(name="eval-a", workspace="default", experiment_ids=["grp"], dataset_name="ds")
     before._id = "entity-id"
-    edited = Experiment(
+    edited = Evaluation(
         name="eval-a", workspace="default", experiment_ids=["grp"], dataset_name="ds", description="edited"
     )
     edited._id = "entity-id"

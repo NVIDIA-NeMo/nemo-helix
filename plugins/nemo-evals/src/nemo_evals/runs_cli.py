@@ -1319,10 +1319,10 @@ def _results_table(results: TasksetRunResults, *, workspace_flag: str = "") -> l
     unrecorded = [
         t.task.job or t.task.task
         for t in tasks
-        if t.result is None and t.task is not None and _text(t.task.job_status) == "completed"
+        if t.result is None and t.task is not None and t.task.phase is MemberPhase.SUCCEEDED
     ]
     if unrecorded:
-        lines.append(f"warning: completed without a result record: {', '.join(unrecorded)}")
+        lines.append(f"warning: succeeded without a result record: {', '.join(unrecorded)}")
     if record is not None:  # the run's own record, from the merged bundle
         summary = record.summary
         counts = (

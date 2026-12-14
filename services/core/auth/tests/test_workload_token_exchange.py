@@ -1168,6 +1168,13 @@ def test_opaque_docker_proof_token_mints_delegated_access_token(
         "sub": delegation.name,
         "groups": f"nhx:docker:jobs:{delegation.workload_workspace}",
     }
+    # The proof is bound to its delegation by hash, not to a pod: the token names the Job's ID and attempt, but not
+    # the Job's name or workspace, which other checks trust.
+    assert (claims["nhx_workload_job_id"], claims["nhx_workload_attempt_id"]) == (
+        delegation.job_uid,
+        delegation.attempt_id,
+    )
+    assert not {"nhx_workload_job", "nhx_workload_workspace"} & claims.keys()
 
 
 def test_the_exchange_signs_the_jobs_grant_beside_its_own_delegation_id(
@@ -1218,6 +1225,7 @@ def test_opaque_docker_proof_token_mints_delegated_access_token_for_deployment_r
     assert claims["nhx_service_attributes"] == {"auth": {"delegation_id": delegation.id}}
     assert claims["sub"] == "creator@example.com"
     assert claims["act"] == {"sub": delegation.name}
+    assert not [claim for claim in claims if claim.startswith("nhx_workload_")]  # not a Job
 
 
 def test_a_deployment_token_carries_no_grant_its_record_holds(
@@ -1417,7 +1425,8 @@ def test_kubernetes_reference_row_mints_delegated_access_token(
     assert claims["nhx_service_attributes"] == {"auth": {"delegation_id": delegation.id}}
     assert claims["sub"] == "creator@example.com"
     assert claims["nhx_workload_job"] == delegation.job_id
-    assert claims["nhx_workload_job_uid"] == delegation.job_uid
+    assert claims["nhx_workload_job_id"] == delegation.job_uid
+    assert claims["nhx_workload_attempt_id"] == delegation.attempt_id
     assert claims["nhx_workload_workspace"] == delegation.workload_workspace
     assert claims["nhx_subject_account_id"] == creator.account_id
     resolved = asyncio.run(resolve_workload_access_token(exchange_config, response.json()["access_token"]))
@@ -1467,6 +1476,7 @@ def test_kubernetes_reference_row_mints_delegated_access_token_for_deployment_ro
     }
     assert "nhx_workload_job" not in claims
     assert "nhx_workload_workspace" not in claims
+    assert "nhx_workload_attempt_id" not in claims
 
 
 def test_kubernetes_reference_lookup_retries_missing_row_without_waiting(

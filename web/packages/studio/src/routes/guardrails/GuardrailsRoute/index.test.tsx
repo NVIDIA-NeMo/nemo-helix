@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
 import { resetGuardrailMocks } from '@studio/mocks/handlers/guardrails';
@@ -8,10 +9,12 @@ import { server } from '@studio/mocks/node';
 import { GuardrailsRoute } from '@studio/routes/guardrails/GuardrailsRoute';
 import { getGuardrailDetailRoute, getGuardrailsRoute } from '@studio/routes/utils';
 import { XL_SELECTOR_TIMEOUT } from '@studio/tests/util/constants';
-import { renderRoute, screen, waitFor, within } from '@studio/tests/util/render';
+import { act, renderRoute, screen, waitFor, within } from '@studio/tests/util/render';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { useLocation } from 'react-router';
+
+vi.mock('@studio/components/CommandPalette/pageCommands', () => ({ usePageCommands: vi.fn() }));
 
 const WORKSPACE = 'default';
 
@@ -61,6 +64,18 @@ describe('GuardrailsRoute', () => {
     expect(await screen.findByTestId('detail-location')).toHaveTextContent(
       getGuardrailDetailRoute(WORKSPACE, 'pii-filter')
     );
+  });
+
+  it('offers Create guardrail in the palette, opening the create modal', async () => {
+    renderList();
+    await screen.findByText('pii-filter', undefined, { timeout: XL_SELECTOR_TIMEOUT });
+
+    const actions = vi.mocked(usePageCommands).mock.lastCall?.[0] ?? [];
+    expect(actions.filter((a) => a.enabled !== false).map((a) => a.id)).toEqual(['create']);
+
+    act(() => actions.find((a) => a.id === 'create')!.perform());
+
+    expect(await screen.findByRole('dialog', { name: 'Create Guardrail' })).toBeInTheDocument();
   });
 
   describe('bulk delete', () => {

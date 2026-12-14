@@ -37,8 +37,8 @@ import httpx
 import pytest
 from nemo_evals.config import RunControllerConfig
 from nemo_evals.entities import AgentEvalResultEntity
+from nemo_evals.job_sources import TASK_JOB_SOURCE
 from nemo_evals.jobs.agent_spec import AgentEvalSpec, HarborBuiltinAgentSource, HarborRunnerTarget
-from nemo_evals.jobs.harbor_task_dispatch import TASK_JOB_SOURCE
 from nemo_evals.jobs.harbor_task_spec import PreparedHarborEnvironment, PreparedImage
 from nemo_evals.jobs.taskset_bundle import BUNDLE_JOB_SOURCE
 from nemo_evals.taskset_runs import controller as controller_module

@@ -1,12 +1,13 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
 import { server } from '@studio/mocks/node';
 import { CustomizationJobListRoute } from '@studio/routes/CustomizationJobListRoute';
 import { renderRoute } from '@studio/tests/util/render';
-import { screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 
@@ -17,6 +18,8 @@ vi.mock('@studio/constants/environment', async (importOriginal) => ({
     return flags.modelDetails;
   },
 }));
+
+vi.mock('@studio/components/CommandPalette/pageCommands', () => ({ usePageCommands: vi.fn() }));
 
 const MODELS_URL = `${PLATFORM_BASE_URL}/apis/models/v2/workspaces/:workspace/models`;
 const JOBS_URL = `${PLATFORM_BASE_URL}/apis/jobs/v2/workspaces/:workspace/jobs`;
@@ -64,6 +67,7 @@ const renderRouteUnderTest = () =>
       { path: ROUTES.workspace.customizationJobList, element: <CustomizationJobListRoute /> },
       { path: ROUTES.workspace.modelDetail, element: <div>model page</div> },
       { path: ROUTES.workspace.modelAdapterDetail, element: <div>adapter page</div> },
+      { path: ROUTES.workspace.newCustomizationJob, element: <div>new customization</div> },
     ],
   });
 
@@ -136,5 +140,23 @@ describe('CustomizationJobListRoute with the model details flag', () => {
     await user.click(await screen.findByText(adapter.name));
 
     expect(await screen.findByText('adapter page')).toBeInTheDocument();
+  });
+});
+
+describe('CustomizationJobListRoute palette commands', () => {
+  beforeEach(() => {
+    server.use(http.get(MODELS_URL, () => HttpResponse.json(modelsPage)));
+  });
+
+  it('offers Customize a model, going where the button goes', async () => {
+    renderRouteUnderTest();
+    await screen.findByText(fineTunedBase.name);
+
+    const actions = vi.mocked(usePageCommands).mock.lastCall?.[0] ?? [];
+    expect(actions.filter((a) => a.enabled !== false).map((a) => a.id)).toEqual(['create']);
+
+    await act(async () => actions.find((a) => a.id === 'create')!.perform());
+
+    expect(await screen.findByText('new customization')).toBeInTheDocument();
   });
 });

@@ -4,6 +4,10 @@
 import { CancelConfirmationModal } from '@nemo/common/src/components/CancelConfirmationModal';
 import { CANCEL_JOB_DESCRIPTION } from '@nemo/common/src/components/CancelConfirmationModal/constants';
 import { DownloadMenu } from '@nemo/common/src/components/DownloadMenu';
+import {
+  DOWNLOAD_FORMATS,
+  useDownloadPayload,
+} from '@nemo/common/src/components/DownloadMenu/useDownloadPayload';
 import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
 import { CJobCancellableStatuses } from '@nemo/common/src/constants/query';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
@@ -14,6 +18,7 @@ import { getJobsGetJobQueryKey } from '@nemo/sdk/generated/platform/jobs';
 import type { HelixJobResponse } from '@nemo/sdk/generated/platform/schema';
 import { HelixJobStatus } from '@nemo/sdk/generated/platform/schema/HelixJobStatus';
 import { Flex } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { getCustomizationJobStatusQueryKey } from '@studio/hooks/useCustomizationJobStatus';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { SaveTemplateModal } from '@studio/routes/CustomizationJobDetailsRoute/SaveTemplateModal';
@@ -84,26 +89,62 @@ export const DetailActions: FC<DetailActionsProps> = ({ status, backend, name, j
 
   const statusDetails = job?.status_details;
   const metrics = hasMetrics(statusDetails) ? statusDetails.metrics : undefined;
+  const metricsFileName = `${name}-metrics`;
+  const noMetrics = !Object.values(metrics ?? {}).some((series) => series?.length);
+  const getMetrics = () => customizationMetricsExport({ name, status }, metrics);
+  const { download, isDownloading } = useDownloadPayload();
+
+  const cloneJob = () =>
+    navigate(getNewCustomizationFormRoute(workspace), { state: { cloneFromJob: job } });
+
+  usePageCommands([
+    {
+      id: 'customization.clone',
+      title: 'Clone customization job',
+      keywords: ['copy', 'duplicate', 'rerun', 'fine-tune'],
+      perform: cloneJob,
+    },
+    {
+      id: 'customization.save-template',
+      title: 'Save as template',
+      keywords: ['template', 'reuse', 'preset'],
+      enabled: !!job,
+      perform: () => setSavingTemplate(true),
+    },
+    {
+      id: 'customization.cancel',
+      title: 'Cancel customization job',
+      keywords: ['stop', 'abort', 'job'],
+      enabled: isCancellable && !!backend,
+      perform: () => setShowCancelModal(true),
+    },
+    ...DOWNLOAD_FORMATS.map(({ format, label }) => ({
+      id: `customization.download-${format}`,
+      title: `Download metrics as ${label}`,
+      keywords: ['export', 'metrics', format],
+      enabled: !noMetrics && !isDownloading,
+      perform: () => void download(getMetrics, metricsFileName, format),
+    })),
+  ]);
 
   return (
     <Flex gap="density-sm" align="center">
       <DownloadMenu
         label="Download metrics"
-        fileName={`${name}-metrics`}
-        disabled={!Object.values(metrics ?? {}).some((series) => series?.length)}
+        fileName={metricsFileName}
+        disabled={noMetrics}
         descriptions={{
           json: 'Job details with every metric series',
           jsonl: 'One training step per line',
           csv: 'Training steps as a table, for spreadsheets',
         }}
-        getData={() => customizationMetricsExport({ name, status }, metrics)}
+        getData={getMetrics}
       />
       <QuickActionsMenuRoot
         actions={[
           {
             label: 'Clone',
-            onSelect: () =>
-              navigate(getNewCustomizationFormRoute(workspace), { state: { cloneFromJob: job } }),
+            onSelect: cloneJob,
           },
           // With Clone: both start a new job from this one.
           ...(job

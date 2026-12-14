@@ -8,16 +8,22 @@ Both evaluator jobs persist the *full* result bundle (rows/trials) to the job's 
 **result entity** (aggregated scores + traits to filter on), with ``bundle_ref`` pointing back at the
 fileset bundle. The entity is the evaluator's source of truth.
 
-The task-container job variants use async typed clients for entity-store writes and drive the write
-with ``run_sync``. An in-process run without an async task client simply skips persistence.
+The Job doesn't write the entity itself: under workload token exchange the Entity Store refuses a Job's token
+(``entities.*`` is service-only). It sends the record's content to the Evals job-runtime result route, which writes
+the record as ``service:evals`` for the Job's submitter (:mod:`nemo_evals.result_reports`). The write is driven
+with ``run_sync``; an in-process run without an async task client simply skips it.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
+import time
+from functools import partial
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from filesets import parse_fileset_ref
 from nemo_evals.api.schemas import AgentEvalResultSummary
 from nemo_evals.entities import AgentEvalResultEntity, EvaluateResultEntity
 from nemo_evals.jobs.agent_spec import (
@@ -31,9 +37,9 @@ from nemo_evals.jobs.agent_spec import (
 )
 from nemo_evals.jobs.run_outcome import row_eval_outcome
 from nemo_evals.jobs.utils import run_with_isolated_async_client
+from nemo_evals.result_reports import AgentEvalResultReport, EvaluateResultReport, ResultRuntimeClient
 from nemo_helix_plugin.client.client import AsyncNemoClient
-from nemo_helix_plugin.entities import EntityBase, EntityClient
-from nemo_helix_plugin.entities.client import AsyncEntitiesClient
+from nemo_helix_plugin.client.types import RetryPolicy
 from nemo_helix_plugin.job_context import JobContext
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult, AgentEvalSummary
 from nhx_evals_sdk.values import Agent, AgentBase, Model
@@ -43,14 +49,12 @@ from nhx_evals_sdk.values.results import EvaluationResult
 logger = logging.getLogger(__name__)
 
 
-def _entity_client(async_client: AsyncNemoClient | None) -> EntityClient | None:
-    """The standard async ``EntityClient`` for the job's async task SDK, or ``None`` if absent.
+#: The whole write, retries and backoff included: the Job holds its slot until it exits. Best effort, not a
+#: wall-clock bound: a token refresh runs in a thread that the event loop waits for when it shuts down.
+RECORD_TIMEOUT_SECONDS = 10.0
 
-    ``None`` means no async task client was injected, so persistence is skipped.
-    """
-    if async_client is None:
-        return None
-    return EntityClient(AsyncEntitiesClient.from_client(async_client))
+#: One retry, on an unavailable Evals or a transport error. Never 500 or any 4xx: the route answers a refusal once.
+_RECORD_RETRY = RetryPolicy(max_retries=1, retryable_status_codes=(502, 503, 504))
 
 
 #: Query-parameter keys whose values are redacted before a target URL is persisted/returned.
@@ -109,26 +113,52 @@ def _row_target_fields(target: Model | Agent | None) -> tuple[str | None, str | 
     return None, None, None
 
 
-def _persist(entity: EntityBase, *, async_client: AsyncNemoClient | None) -> None:
+def _persist(
+    entity: AgentEvalResultEntity | EvaluateResultEntity, *, ctx: JobContext, async_client: AsyncNemoClient | None
+) -> None:
+    """Ask Evals to write the Job's record. Best effort: the eval succeeded and its bundle is saved, so a failure
+    is logged and the Job still returns its output. The record is created once; a repeat of the same write is a
+    replay."""
     if async_client is None:
         logger.info("No async task client injected; skipping result-entity persistence.")
         return
-    # Best-effort: the eval has already succeeded and the full bundle is saved, so a transient
-    # entity-store error must not fail the job — the record is re-derivable from the bundle. Log
-    # loudly and move on. (`save` is create-or-update, so a re-run of the same job id is idempotent.)
     try:
-
-        async def _save(client: AsyncNemoClient) -> EntityBase:
-            entity_client = _entity_client(client)
-            assert entity_client is not None
-            return await entity_client.save(entity)
-
-        run_with_isolated_async_client(async_client, _save)
+        run_with_isolated_async_client(async_client, partial(_record_within_deadline, entity, ctx.attempt_id))
     except Exception:
         logger.exception(
             "Failed to persist result entity %r in workspace %r; the result bundle is still saved",
             entity.name,
             entity.workspace,
+        )
+
+
+async def _record_within_deadline(
+    entity: AgentEvalResultEntity | EvaluateResultEntity, attempt_id: str | None, client: AsyncNemoClient
+) -> None:
+    # The client's timeout is per request, inside its retry loop: bound the whole call.
+    started = time.monotonic()
+    try:
+        async with asyncio.timeout(RECORD_TIMEOUT_SECONDS):
+            await _record(entity, attempt_id, client)
+    finally:
+        logger.info("Result record %r: write took %.2f s", entity.name, time.monotonic() - started)
+
+
+async def _record(
+    entity: AgentEvalResultEntity | EvaluateResultEntity, attempt_id: str | None, client: AsyncNemoClient
+) -> None:
+    _, _, path = parse_fileset_ref(entity.bundle_ref, workspace_fallback=entity.workspace)
+    if attempt_id is not None and f"results/{attempt_id}/" not in f"{path}/":
+        # Jobs keeps one result per Job-wide name, so a rerun's save() returned an earlier attempt's result.
+        logger.warning("Result %s is from an earlier attempt of the Job; record not saved", entity.bundle_ref)
+        return
+    runtime = ResultRuntimeClient.from_client(client).with_retry(_RECORD_RETRY)
+    if isinstance(entity, AgentEvalResultEntity):
+        body = AgentEvalResultReport.of(entity)
+        await runtime.record_agent_eval_result(workspace=entity.workspace, job=entity.job_id, body=body)
+    else:
+        await runtime.record_evaluate_result(
+            workspace=entity.workspace, job=entity.job_id, body=EvaluateResultReport.of(entity)
         )
 
 
@@ -152,7 +182,7 @@ def persist_agent_eval_result(
         target=target,
         bundle_ref=bundle_ref,
     )
-    _persist(entity, async_client=async_client)
+    _persist(entity, ctx=ctx, async_client=async_client)
 
 
 def agent_eval_result_entity(
@@ -213,4 +243,4 @@ def persist_evaluate_result(
         dataset_ref=dataset_ref,
         metric_types=metric_types,
     )
-    _persist(entity, async_client=async_client)
+    _persist(entity, ctx=ctx, async_client=async_client)

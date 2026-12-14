@@ -3,7 +3,7 @@
 
 """FastAPI dependencies for the Models API."""
 
-from fastapi import Depends
+from fastapi import Depends, HTTPException
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
@@ -15,6 +15,7 @@ from nhx.core.models.api.service.model_deployment_service import ModelDeployment
 from nhx.core.models.api.service.model_entity_service import ModelEntityService
 from nhx.core.models.api.service.model_provider_service import ModelProviderService
 from nhx.core.models.api.service.prompt_service import PromptService
+from nhx.core.models.metadata.controller import ModelMetadataController
 
 
 def get_files_client(client: AsyncNemoClient = Depends(get_nemo_client)) -> AsyncFilesClient:
@@ -69,3 +70,8 @@ def get_model_deployment_service(
 ) -> ModelDeploymentService:
     """Dependency to get ModelDeploymentService instance."""
     return ModelDeploymentService(entity_client)
+
+
+async def get_metadata_resolver() -> ModelMetadataController:
+    """Get the service-owned metadata resolver through the dependency override."""
+    raise HTTPException(status_code=503, detail="Model metadata resolver is unavailable")

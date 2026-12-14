@@ -307,8 +307,10 @@ jobs:
       ttl_seconds_after_finished: 3600
       # default: True
       cleanup_completed_jobs_immediately: true
-      # Path to the jobs launcher tool | default: '/tools/jobs-launcher'
+      # Path of the jobs-launcher binary in launcher_image. The Docker backend first looks for it at this path on the platform's own filesystem. | default: '/tools/jobs-launcher'
       launcher_tool_path: /tools/jobs-launcher
+      # Container image that contains the jobs-launcher binary at launcher_tool_path. When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag), which ships it.
+      launcher_image:
       # Default container image for job task pods. Used when a job step omits container.image. When unset, falls back to the platform CPU tasks image (platform.image_registry/nhx-tasks:platform.image_tag).
       default_task_image:
       # Optional env vars applied to all jobs (e.g. HOME=/tmp). Keys must not conflict with platform-reserved names. Job steps may override these variables.
@@ -337,8 +339,10 @@ jobs:
       ttl_seconds_after_finished: 3600
       # default: True
       cleanup_completed_jobs_immediately: true
-      # Path to the jobs launcher tool | default: '/tools/jobs-launcher'
+      # Path of the jobs-launcher binary in launcher_image. The Docker backend first looks for it at this path on the platform's own filesystem. | default: '/tools/jobs-launcher'
       launcher_tool_path: /tools/jobs-launcher
+      # Container image that contains the jobs-launcher binary at launcher_tool_path. When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag), which ships it.
+      launcher_image:
       # Default container image for job task pods. Used when a job step omits container.image. When unset, falls back to the platform CPU tasks image (platform.image_registry/nhx-tasks:platform.image_tag).
       default_task_image:
       # Optional env vars applied to all jobs (e.g. HOME=/tmp). Keys must not conflict with platform-reserved names. Job steps may override these variables.
@@ -405,8 +409,6 @@ jobs:
       num_gpus: 1
       # The scheduler name to use for the pod spec. When non-empty, this value is applied to the pod's schedulerName field, enabling custom schedulers such as KAI Scheduler. Empty string omits schedulerName so the cluster default scheduler is used. | default: ''
       scheduler_name: ''
-      # Container image that contains the jobs-launcher binary. | default: 'nvcr.io/nvidia/nemo-microservices/jobs-launcher:latest'
-      launcher_image: nvcr.io/nvidia/nemo-microservices/jobs-launcher:latest
       # Kubernetes workload identity configuration.
       workload_identity:
         # Requested expirationSeconds for the projected service account token used as the workload identity subject token. | default: 600
@@ -423,8 +425,10 @@ jobs:
       ttl_seconds_after_finished: 3600
       # default: True
       cleanup_completed_jobs_immediately: true
-      # Path to the jobs launcher tool | default: '/tools/jobs-launcher'
+      # Path of the jobs-launcher binary in launcher_image. The Docker backend first looks for it at this path on the platform's own filesystem. | default: '/tools/jobs-launcher'
       launcher_tool_path: /tools/jobs-launcher
+      # Container image that contains the jobs-launcher binary at launcher_tool_path. When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag), which ships it.
+      launcher_image:
       # Default container image for job task pods. Used when a job step omits container.image. When unset, falls back to the platform CPU tasks image (platform.image_registry/nhx-tasks:platform.image_tag).
       default_task_image:
       # Optional env vars applied to all jobs (e.g. HOME=/tmp). Keys must not conflict with platform-reserved names. Job steps may override these variables.
@@ -491,8 +495,6 @@ jobs:
       num_gpus: 1
       # The scheduler name to use for the Volcano job. | default: 'volcano'
       scheduler_name: volcano
-      # Container image that contains the jobs-launcher binary. | default: 'nvcr.io/nvidia/nemo-microservices/jobs-launcher:latest'
-      launcher_image: nvcr.io/nvidia/nemo-microservices/jobs-launcher:latest
       # Kubernetes workload identity configuration.
       workload_identity:
         # Requested expirationSeconds for the projected service account token used as the workload identity subject token. | default: 600
@@ -517,8 +519,10 @@ jobs:
       ttl_seconds_after_finished: 3600
       # Keep subprocess working directories by default so runs remain inspectable. | default: False
       cleanup_completed_jobs_immediately: false
-      # Path to the jobs launcher tool | default: '/tools/jobs-launcher'
+      # Path of the jobs-launcher binary in launcher_image. The Docker backend first looks for it at this path on the platform's own filesystem. | default: '/tools/jobs-launcher'
       launcher_tool_path: /tools/jobs-launcher
+      # Container image that contains the jobs-launcher binary at launcher_tool_path. When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag), which ships it.
+      launcher_image:
       # Default container image for job task pods. Used when a job step omits container.image. When unset, falls back to the platform CPU tasks image (platform.image_registry/nhx-tasks:platform.image_tag).
       default_task_image:
       # Optional env vars applied to all jobs (e.g. HOME=/tmp). Keys must not conflict with platform-reserved names. Job steps may override these variables.

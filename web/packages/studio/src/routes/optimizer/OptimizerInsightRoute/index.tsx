@@ -26,6 +26,7 @@ import {
   Tag,
   Text,
 } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { FeatureFlagBadge } from '@studio/components/FeatureFlagBadge';
 import { Loading } from '@studio/components/Layouts/Loading';
 import { LINK_DOCS_STUDIO_EVALUATION } from '@studio/constants/links';
@@ -107,6 +108,32 @@ export const OptimizerInsightRoute: FC = () => {
     ]);
     return () => setBreadcrumbs([]);
   }, [setBreadcrumbs, isLoading, workspace, agentName, title]);
+
+  // Mirrors the header buttons, which only render for a loaded insight; Delete is left out.
+  const shownStatus = insight && !isError ? (insight.status ?? 'open') : undefined;
+  usePageCommands([
+    {
+      id: 'insight.edit-resolution',
+      title: 'Edit resolution',
+      keywords: ['note', 'evaluation'],
+      enabled: shownStatus === 'resolved' && !isUpdating,
+      perform: () => setResolving(insightKey),
+    },
+    {
+      id: 'insight.resolve',
+      title: 'Resolve insight',
+      keywords: ['close', 'done', 'fixed'],
+      enabled: shownStatus === 'open' && !isUpdating,
+      perform: () => handleAction('resolved'),
+    },
+    {
+      id: 'insight.reopen',
+      title: 'Reopen insight',
+      keywords: ['open', 'restore'],
+      enabled: shownStatus !== undefined && shownStatus !== 'open' && !isUpdating,
+      perform: () => handleAction('open'),
+    },
+  ]);
 
   if (isLoading && !insight) {
     return <Loading description="Loading insight..." />;
