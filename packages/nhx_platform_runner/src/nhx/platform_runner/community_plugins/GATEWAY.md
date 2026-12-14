@@ -95,7 +95,7 @@ Use the capability as `Authorization: Bearer …` **only** at the injected HTTPS
 
 A capability is local to the issuing gateway worker. For now use a single local gateway; restart or redemption at another worker fails closed. Async work after the API response, background controller/task credentials, and multi-replica callback routing are not supported by this protocol. Other deployments keep their existing workload authentication.
 
-Use the authenticated Docker platform profile with signed workload exchange (so untrusted workloads cannot assert trusted headers), the embedded PDP and a Docker-reachable HTTPS `platform.advertised_base_url`. Rebuild and reinstall old sidecar-based plugin images. The registry disables old installations, cleans up their bindings on teardown and never provisions new ones.
+Use the authenticated Docker platform profile with signed workload exchange (so untrusted workloads cannot assert trusted headers) and the embedded PDP. By default the plugin uses `platform.advertised_base_url` for JWKS and callbacks. If external ingress DNS is not reachable internally, set an operator-owned `platform.plugin_gateway_origin` such as `https://gateway.helix.svc:8443`. The registry must reach this origin for its signing-key preflight, and the plugin must reach it and trust its TLS certificate. Both URLs target this origin; the JWT issuer, plugin audience and browser login URL do not change. This setting selects a listener; it does not provision TLS or allow a manifest to choose where a platform credential is sent. Rebuild and reinstall old sidecar-based plugin images. The registry disables old installations, cleans up their bindings on teardown and never provisions new ones.
 
 ## YAML manifest (version 1)
 

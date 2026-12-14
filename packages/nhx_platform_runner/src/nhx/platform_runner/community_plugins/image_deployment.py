@@ -83,8 +83,9 @@ def plan_image_api(
         RequestEnvVar(name=item.name, secretRef=SecretRef(workspace=SYSTEM_WORKSPACE, name=item.secret_name))
         for item in api.secrets
     )
-    origin = urlsplit(get_platform_config().effective_advertised_base_url)
-    if origin.hostname in {"localhost", "127.0.0.1", "::1"}:
+    platform = get_platform_config()
+    origin = urlsplit(platform.effective_plugin_gateway_origin)
+    if platform.plugin_gateway_origin is None and origin.hostname in {"localhost", "127.0.0.1", "::1"}:
         authority = "host.docker.internal" + (f":{origin.port}" if origin.port else "")
         origin = origin._replace(netloc=authority)
     env.extend(

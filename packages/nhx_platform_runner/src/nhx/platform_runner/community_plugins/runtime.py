@@ -32,7 +32,7 @@ from nemo_helix_plugin.entities import EntityStoreError
 from nemo_helix_plugin.entities.client import AsyncEntitiesClient
 from nemo_helix_plugin.entity_client import NemoEntitiesClient, NemoEntityConflictError, NemoEntityNotFoundError
 from nemo_helix_plugin.iam.client import AsyncIAMClient
-from nhx.common.auth.access_keys import access_key_jwks_uri, get_platform_signing_key
+from nhx.common.auth.access_keys import ACCESS_KEY_JWKS_PATH, access_key_jwks_uri, get_platform_signing_key
 from nhx.common.client_factory import get_async_nemo_client
 from nhx.common.config import get_auth_config, get_platform_config
 from nhx.platform_runner.community_plugins.build_source import resolve_build
@@ -73,10 +73,11 @@ def check_executor(executor: str | None = None) -> None:
             raise HTTPException(
                 501, "Authenticated plugin deployments require signed workload token exchange and the embedded PDP"
             )
-        origin = urlsplit(get_platform_config().effective_advertised_base_url)
+        origin = urlsplit(get_platform_config().effective_plugin_gateway_origin)
         if origin.scheme != "https" or origin.hostname in {"localhost", "127.0.0.1", "::1"}:
             raise HTTPException(
-                501, "Authenticated plugin deployments require a Docker-reachable HTTPS platform.advertised_base_url"
+                501,
+                "Authenticated plugin deployments require a Docker-reachable HTTPS platform.plugin_gateway_origin or platform.advertised_base_url",
             )
     try:
         from nemo_deployments_plugin.config import DeploymentsConfig
@@ -201,7 +202,9 @@ class CommunityRuntime:
         # Avoid reporting a successful install when the Auth service isn't running,
         # has an empty JWKS, or is serving a different key under the same kid.
         try:
-            document = json.loads(await self.download(access_key_jwks_uri(config), 65536))
+            origin = get_platform_config().plugin_gateway_origin
+            jwks_url = origin + ACCESS_KEY_JWKS_PATH if origin else access_key_jwks_uri(config)
+            document = json.loads(await self.download(jwks_url, 65536))
         except (HTTPException, ValueError) as exc:
             raise HTTPException(
                 503, "Plugin JWKS unavailable; start the Auth service with the platform signing key"

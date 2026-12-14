@@ -22,7 +22,7 @@ from nemo_helix_plugin.deployments.client import AsyncDeploymentsClient
 from nhx.common.auth.client import AuthClient
 from nhx.common.auth.models import Principal
 from nhx.common.auth.token_resolver import resolve_bearer_token
-from nhx.common.config import AuthConfig
+from nhx.common.config import AuthConfig, HelixConfig
 from nhx.common.config.base import TokenSigningConfig
 from nhx.platform_runner.community_plugins import gateway, registration, runtime
 from nhx.platform_runner.community_plugins.image_lifecycle import ComponentObservation
@@ -179,6 +179,9 @@ async def test_install_checks_signer_and_matching_public_jwks_before_persisting(
     config = AuthConfig(enabled=False, token_signing=TokenSigningConfig(private_key_file=str(pem)))
     monkeypatch.setattr(runtime, "get_auth_config", lambda: config)
     monkeypatch.setattr(runtime, "check_executor", lambda: None)
+    monkeypatch.setattr(
+        runtime, "get_platform_config", lambda: HelixConfig(plugin_gateway_origin="https://gateway.svc")
+    )
     download = AsyncMock(return_value=b'{"keys":[]}')
     service = runtime.CommunityRuntime(AssetStore(RegistryStore(tmp_path / "unused")), download)
     with pytest.raises(HTTPException, match="RSA signing key") as missing:
@@ -199,6 +202,7 @@ async def test_install_checks_signer_and_matching_public_jwks_before_persisting(
     signer = await runtime.get_platform_signing_key(config)
     download.return_value = json.dumps({"keys": [signer.public_jwk]}).encode()
     await service._check_plugin_signer()
+    download.assert_awaited_with("https://gateway.svc/apis/auth/jwks", 65536)
 
 
 def test_management_view_does_not_expose_private_registration(installed: PluginInstallation) -> None:

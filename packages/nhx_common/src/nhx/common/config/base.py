@@ -58,6 +58,39 @@ class HelixConfig(_PluginHelixConfig):
     from CommonServiceConfig instead of the base URL.
     """
 
+    plugin_gateway_origin: str | None = Field(
+        default=None,
+        description="Operator-owned HTTPS origin from which managed plugins fetch platform JWKS and redeem callbacks. "
+        "Defaults to the advertised platform URL; does not change the token issuer or browser redirects.",
+    )
+
+    @field_validator("plugin_gateway_origin")
+    @classmethod
+    def validate_plugin_gateway_origin(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        parsed = urlsplit(value)
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path not in {"", "/"}
+            or "?" in value
+            or "#" in value
+            or "\\" in value
+            or any(c.isspace() or ord(c) < 32 for c in value)
+            or parsed.port == 0
+        ):
+            raise ValueError(
+                "platform.plugin_gateway_origin must be an absolute HTTPS origin without credentials, path, query or fragment"
+            )
+        return value.rstrip("/")
+
+    @property
+    def effective_plugin_gateway_origin(self) -> str:
+        return self.plugin_gateway_origin or self.effective_advertised_base_url
+
     def get_service_url(self, api_name: str) -> str:
         if self._is_service_local(api_name):
             common = get_common_service_config()

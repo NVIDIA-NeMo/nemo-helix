@@ -1,11 +1,11 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from nemo_helix_plugin.community_plugins.deployable import DeploymentManifest, EnvSetting
-from nhx.common.config import AuthConfig
+from nhx.common.config import AuthConfig, HelixConfig
 from nhx.common.config.base import TokenSigningConfig
 from nhx.platform_runner.community_plugins import image_deployment
 from nhx.platform_runner.community_plugins.image_deployment import plan_image_api
@@ -24,7 +24,7 @@ def test_compile_image_api_to_deployments_requests(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(
         image_deployment,
         "get_platform_config",
-        lambda: SimpleNamespace(effective_advertised_base_url="http://localhost:9010"),
+        lambda: HelixConfig(base_url="http://localhost:9010"),
     )
     monkeypatch.setattr(
         image_deployment,
@@ -62,6 +62,38 @@ def test_compile_image_api_to_deployments_requests(monkeypatch: pytest.MonkeyPat
     assert body["ports"] == [{"name": "http", "containerPort": 6010, "protocol": "TCP"}]
     assert body["readinessProbe"]["httpGet"] == {"path": "/health", "port": 6010, "scheme": "HTTP"}
     assert body["command"] == body["args"] == []
+
+
+def test_internal_plugin_transport_does_not_change_public_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = HelixConfig(base_url="https://public.example", plugin_gateway_origin="https://gateway.helix.svc:8443/")
+    monkeypatch.setattr(image_deployment, "get_platform_config", lambda: config)
+    monkeypatch.setattr(
+        image_deployment,
+        "get_auth_config",
+        lambda: AuthConfig(token_signing=TokenSigningConfig(issuer="https://public.example/apis/auth")),
+    )
+    plan = plan_image_api(manifest(components={"api": API}), installation_id=uuid4())
+    env = {item.name: item.value for item in plan.config.containers[0].env}
+    assert config.effective_advertised_base_url == "https://public.example"
+    assert env["NHX_PLUGIN_ISSUER"] == "https://public.example/apis/auth"
+    assert env["NHX_PLUGIN_JWKS_URL"] == "https://gateway.helix.svc:8443/apis/auth/jwks"
+    assert env["NHX_PLUGIN_CALLBACK_URL"].startswith("https://gateway.helix.svc:8443/")
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://gateway",
+        "https://user:pw@gateway",
+        "https://gateway/api",
+        "https://gateway?q=1",
+        "https://gateway#fragment",
+        "https://gateway:bad",
+    ],
+)
+def test_internal_plugin_origin_requires_https_authority(origin: str) -> None:
+    with pytest.raises(ValueError):
+        HelixConfig(plugin_gateway_origin=origin)
 
 
 @pytest.mark.parametrize(
