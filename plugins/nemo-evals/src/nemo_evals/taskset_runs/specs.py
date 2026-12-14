@@ -81,6 +81,14 @@ class TasksetRunPlan(BaseModel):
         )
     )
     workspace: str = Field(description="Workspace that owns the run, its plan fileset, and its task Jobs.")
+    submitted_by: str | None = Field(
+        default=None,
+        description=(
+            "Principal ID of the caller whose submit was accepted, so the plan shows who chose its sandbox "
+            "profile (sandbox_policy.restricted says whether that needed a grant). None in plans stored "
+            "before the field existed."
+        ),
+    )
     taskset_ref: str = Field(
         description=(
             "Taskset revision pinned at submit (workspace/name#revision, for example default/sort-suite#3), "

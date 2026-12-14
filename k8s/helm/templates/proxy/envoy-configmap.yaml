@@ -8,25 +8,45 @@ SPDX-License-Identifier: Apache-2.0
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ include "nhx-envoy.servicename" . }}
+  name: {{ include "nhx-envoy.bootstrapName" . }}
+  annotations:
+    helm.sh/resource-policy: keep
   labels:
     {{- include "nhx-envoy.labels" . | nindent 4 }}
 data:
-  envoy.yaml: |
+{{ include "nhx-envoy.bootstrapData" . }}
+{{- end }}
+
+{{- define "nhx-envoy.bootstrapData" -}}
 {{- if .Values.envoyProxy.configOverride }}
+  envoy.yaml: |
 {{ tpl .Values.envoyProxy.configOverride . | nindent 4 }}
 {{- else }}
+{{- $configs := dict "envoy.yaml" (include "nemo-helix.networkBindHost" .) }}
+{{- if include "nemo-helix.preferDualStack" . }}
+{{- $_ := set $configs "envoy-ipv4.yaml" "0.0.0.0" }}
+{{- end }}
+{{- range $name, $bind := $configs }}
+{{- with $ }}
+  {{ $name }}: |
+{{- $v6 := eq $bind "::" }}
     admin:
       address:
         socket_address:
-          address: 0.0.0.0
+          address: {{ ternary $bind (ternary "::1" "127.0.0.1" $v6) .Values.envoyProxy.service.exposeAdminPort | quote }}
+          {{- if and $v6 .Values.envoyProxy.service.exposeAdminPort }}
+          ipv4_compat: true
+          {{- end }}
           port_value: {{ .Values.envoyProxy.adminPort }}
     static_resources:
       listeners:
         - name: listener_0
           address:
             socket_address:
-              address: 0.0.0.0
+              address: {{ $bind | quote }}
+              {{- if $v6 }}
+              ipv4_compat: true
+              {{- end }}
               port_value: {{ .Values.envoyProxy.service.port }}
           filter_chains:
             - filters:
@@ -75,6 +95,7 @@ data:
       clusters:
         - name: backend_cluster
           type: STRICT_DNS
+          dns_lookup_family: {{ ternary "V4_ONLY" (include "nemo-helix.dnsLookupFamily" .) (eq $name "envoy-ipv4.yaml") }}
           lb_policy: ROUND_ROBIN
           connect_timeout: {{ .Values.envoyProxy.timeouts.connect | quote }}
           # Envoy's default upstream HTTP idle timeout is 1h. The chart default
@@ -96,5 +117,7 @@ data:
                         socket_address:
                           address: {{ include "nhx-api.api-servicename" . }}
                           port_value: {{ .Values.api.service.port }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- end }}

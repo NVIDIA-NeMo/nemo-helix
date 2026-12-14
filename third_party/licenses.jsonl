@@ -158,10 +158,12 @@
 {"name": "hf-xet", "license": "APACHE-2.0", "compatible": true}
 {"name": "hpack", "license": "MIT", "compatible": true}
 {"name": "httpcore", "license": "BSD-3-CLAUSE", "compatible": true}
+{"name": "httpcore2", "license": "BSD-3-CLAUSE", "compatible": true}
 {"name": "httptools", "license": "MIT", "compatible": true}
 {"name": "httpx", "license": "BSD-3-CLAUSE", "compatible": true}
 {"name": "httpx-retries", "license": "MIT", "compatible": true}
 {"name": "httpx-sse", "license": "MIT", "compatible": true}
+{"name": "httpx2", "license": "BSD-3-CLAUSE", "compatible": true}
 {"name": "huggingface-hub", "license": "APACHE-2.0", "compatible": true}
 {"name": "hvac", "license": "APACHE-2.0", "compatible": true}
 {"name": "hyperframe", "license": "MIT", "compatible": true}
@@ -430,6 +432,7 @@
 {"name": "transformers", "license": "APACHE-2.0", "compatible": true}
 {"name": "triton", "license": "MIT", "compatible": true}
 {"name": "trl", "license": "APACHE-2.0", "compatible": true}
+{"name": "truststore", "license": "MIT", "compatible": true}
 {"name": "typeguard", "license": "MIT", "compatible": true}
 {"name": "typer", "license": "MIT", "compatible": true}
 {"name": "types-aiobotocore", "license": "MIT", "compatible": true}

@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, st
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from nemo_evals.api.dependencies import get_service_run_store, get_taskset_run_service
+from nemo_evals.api.sandbox_profile_access import RestrictedSandboxProfileError
 from nemo_evals.api.service.taskset_run_service import (
     IntakeUnavailableError,
     RunEvaluationDeniedError,
@@ -86,7 +87,12 @@ _DRY_RUN_DESCRIPTION = (
             "description": "Replay an identical existing run, or, with dry_run=true, what submitting would run.",
         },
         201: {"description": "Accept a new run with frozen taskset and agent inputs."},
-        403: {"description": "Caller lacks permission to access a source or run resource."},
+        403: {
+            "description": (
+                "Caller lacks permission to access a source or run resource, or the sandbox profile is restricted "
+                "and the caller wasn't granted it (`restricted_sandbox_profile`)."
+            )
+        },
         409: {
             "description": (
                 "The idempotency key already belongs to a different request, or the run's Intake Evaluation "
@@ -136,7 +142,8 @@ async def submit_taskset_run(
 
     Raises:
         RequestValidationError: The execution budget exceeds the operator maximum.
-        HTTPException: Source denial (403), conflicting key or Evaluation dataset (409), resolution rejection
+        HTTPException: Source denial (403), a restricted sandbox profile the caller wasn't granted (403,
+            ``restricted_sandbox_profile``, not retried), conflicting key or Evaluation dataset (409), resolution rejection
             (422), an unavailable image build service before acceptance (503, safe to resend), an Intake
             Evaluation that couldn't be created before acceptance (503), an Intake Evaluation refused
             before acceptance (403, not retried), or a sanitized unexpected failure (500).
@@ -173,6 +180,9 @@ async def submit_taskset_run(
         ) from exc
     except TasksetRunResolutionError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RestrictedSandboxProfileError as exc:
+        # Refused before the replay lookup, so nothing was accepted; a retry is refused until the role is granted.
+        raise HTTPException(status_code=403, detail=str(exc), headers={"x-should-retry": "false"}) from exc
     except IntakeUnavailableError as exc:
         # Raised before acceptance: nothing exists yet, so a retry is safe with or without an idempotency_key.
         raise HTTPException(status_code=503, detail=str(exc), headers={"x-should-retry": "true"}) from exc
