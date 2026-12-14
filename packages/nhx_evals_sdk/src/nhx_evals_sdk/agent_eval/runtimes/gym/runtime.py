@@ -243,7 +243,7 @@ class GymAgentTaskRunner:
 
         Running it every time is worth the second it costs. A config mistake otherwise surfaces after
         ``gym env start`` has brought up a Ray cluster and several uvicorn servers, as a readiness
-        timeout up to ``startup_timeout_s`` (240s by default) whose message says nothing about the
+        timeout up to ``startup_timeout_s`` (600s by default) whose message says nothing about the
         actual problem.
         """
         proc = await asyncio.create_subprocess_exec(

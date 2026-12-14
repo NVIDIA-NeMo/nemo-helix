@@ -244,7 +244,7 @@ class GymRuntimeConfig(BaseModel):
         description="Concurrent rollouts for `gym eval run` (the collection-phase knob, tuned to the model "
         "endpoint's limits). Distinct from AgentEvalRunConfig.parallelism, which bounds concurrent scoring.",
     )
-    startup_timeout_s: float = Field(default=240.0, gt=0, description="Max wait for `gym env start` readiness.")
+    startup_timeout_s: float = Field(default=600.0, gt=0, description="Max wait for `gym env start` readiness.")
     collection_timeout_s: float | None = Field(
         default=None,
         gt=0,

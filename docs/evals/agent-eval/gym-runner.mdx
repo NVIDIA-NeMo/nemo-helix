@@ -222,7 +222,7 @@ Raising `parallelism` does not speed up collection, and it is deliberately not m
 `--concurrency`: scoring is SDK-side and cheap, while rollouts run against an endpoint with its own
 rate limits. Tune `concurrency` to that endpoint.
 
-Three timeouts bound the subprocess: `startup_timeout_s` (default 240s) for `gym env start`
+Three timeouts bound the subprocess: `startup_timeout_s` (default 600s) for `gym env start`
 readiness, `collection_timeout_s` (default `None`, unbounded) for the run itself, and
 `shutdown_grace_s` (default 30s) before the Gym process group is escalated from `SIGTERM` to
 `SIGKILL`. A collection timeout scales with dataset size x `num_repeats` / `concurrency`, so set one
@@ -460,6 +460,35 @@ On a sandbox-enabled deployment, the Evaluator step runs in `nhx-tasks` and call
 `nhx-gym-host`. On a deployment using the compatibility path, Evaluator and Gym run together in
 `nhx-gym-tasks`. A target with an `environment` FileSet is rejected on the compatibility path and
 adds `stage-environment` before `agent-evaluate` on a sandbox-enabled deployment.
+
+### Size the colocated Gym job
+
+On the compatibility path the job container runs Ray and every Gym server, and each server installs
+its own dependencies at startup. That startup is the job's peak: measured with `mcqa`, about 8 CPU
+cores, 3.3 GiB of memory and 7 GiB of container disk, against well under one core and 2 GiB for the
+rest of the run. Other CPU jobs need far less, so give Gym its own execution profile rather than
+growing `default`:
+
+```yaml
+platformConfig:
+  jobs:
+    executors:
+      - provider: cpu
+        profile: gym
+        backend: kubernetes_job
+        config:
+          resources:
+            requests: {cpu: "2", memory: 4Gi}
+            limits: {cpu: "8", memory: 8Gi}
+  evals:
+    gym_job_executor_profile: gym
+```
+
+A colocated Gym job submitted without a profile then runs on `gym`. A profile named at submission
+still wins, and a sandboxed job keeps its submitted profile. `gym_job_executor_profile` must not be a
+profile that `sandboxed_gym_profiles` sandboxes. With a CPU limit of 4, `mcqa`'s startup took about
+230 seconds, close to the old 240-second `startup_timeout_s` default. Environments with heavier
+dependencies need more of all three.
 
 ## Run from a FileSet
 
