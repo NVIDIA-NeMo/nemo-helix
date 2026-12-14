@@ -154,29 +154,6 @@ class LLMJudgeMetric(JudgeModelMixin, HooksBase, LLMJudge):
                 specs.append(MetricOutputSpec.continuous_score(score.name, description=score.description))
         return specs
 
-    def _handle_none_output_error(self, response: dict) -> ValueError:
-        error_message = "LLM judge returned no usable textual content for score parsing"
-        message = response.get("choices", [{}])[0].get("message")
-        if isinstance(message, dict):
-            has_reasoning = any(
-                isinstance(value, str) and bool(value.strip())
-                for value in (message.get("reasoning"), message.get("reasoning_content"))
-            )
-            if has_reasoning:
-                error_message = (
-                    f"{error_message}. The response contains reasoning output but no final text content; "
-                    "the `max_tokens` budget may have been used entirely by reasoning. "
-                    "Try increasing inference `max_tokens` "
-                    "or configuring `inference.extra_body.nvext.max_thinking_tokens` for NIM endpoints"
-                )
-        return ValueError(f"{error_message}. Response: {response}.")
-
-    def _validate_output_text(self, output_text: str | None, response: dict) -> str:
-        """Ensure the judge returned textual content that can be parsed."""
-        if isinstance(output_text, str):
-            return output_text
-        raise self._handle_none_output_error(response)
-
     def _handle_invalid_output(self, error: Exception, fallback: MetricResult, message: str) -> MetricResult:
         if self.ignore_request_failure:
             _logger.warning("%s: %s", message, str(error))
@@ -369,10 +346,13 @@ class LLMJudgeMetric(JudgeModelMixin, HooksBase, LLMJudge):
                 )
 
         try:
-            output_text = self._validate_output_text(
-                inference.process_output(response, hooks=self._postprocess_hooks),
-                response,
+            output_text = inference.process_output(
+                response, hooks=[*self._postprocess_hooks, inference.RejectReasoningOnly("judge")]
             )
+            if not isinstance(output_text, str):
+                raise ValueError("LLM judge returned no usable textual content for score parsing.")
+        except inference.TokenBudgetExhaustedError:
+            raise
         except ValueError as error:
             return self._handle_invalid_output(
                 error,

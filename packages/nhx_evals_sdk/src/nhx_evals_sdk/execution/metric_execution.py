@@ -38,6 +38,7 @@ from nhx_evals_sdk.execution.scoring import (
     empty_evaluation_result,
     finalize_evaluation_result,
     nan_metric_result,
+    raise_for_token_budget_error,
     score_row,
 )
 from nhx_evals_sdk.execution.values import EvaluationError, EvaluationPhase
@@ -343,6 +344,7 @@ async def generate_online_sample(
     index: int,
     prompt_template: str | dict[str, Any],
     params: RunConfigOnlineModel | None = None,
+    _allow_reasoning_fallback: bool = False,
     inference_fn: inference.InferenceFn,
     client: AsyncOpenAI | None = None,
     preprocess_hooks: Sequence[inference.PreprocessRequest] | None = None,
@@ -376,6 +378,7 @@ async def generate_online_sample(
     index: int,
     prompt_template: str | dict[str, Any],
     params: RunConfigOnline | RunConfigOnlineModel | None = None,
+    _allow_reasoning_fallback: bool = False,
     inference_fn: inference.InferenceFn | AgentInferenceFn,
     client: AsyncOpenAI | httpx.AsyncClient | None = None,
     preprocess_hooks: Sequence[inference.PreprocessRequest] | None = None,
@@ -434,6 +437,8 @@ async def generate_online_sample(
     else:
         invocation = None
         response_payload = cast(dict[str, Any], response)
+    if isinstance(target, Model) and not _allow_reasoning_fallback:
+        postprocess_hooks = [*(postprocess_hooks or ()), inference.RejectReasoningOnly("target")]
     processed_response, processed_output_text = _process_online_response(
         response_payload,
         index=index,
@@ -716,6 +721,9 @@ class ComputeMetricPipeline:
         runtime_sec: float | None = None,
     ) -> tuple[int, MetricResult | None, RowScore]:
         """Convert inference failures into NaN rows when the job allows ignoring them."""
+        raise_for_token_budget_error(
+            error, index=index, phase=EvaluationPhase.SAMPLE_GENERATION, metric_key=self.metric_key
+        )
         # Prefer row-derived root causes when we can identify them. Generic
         # inference failures fall back to the original exception summary.
         if _has_empty_message_content(row):
@@ -856,15 +864,15 @@ async def run_generated_sample_scoring_pipeline(
         async with asyncio.TaskGroup() as tg:
             for _ in range(worker_count):
                 tg.create_task(_score_pipeline_samples(runtime))
-            try:
-                await run_indexed_tasks(
-                    list(range(len(pipeline.rows))),
-                    partial(_generate_pipeline_item, runtime=runtime),
-                    parallelism=worker_count,
-                )
-            finally:
-                for _ in range(worker_count):
-                    await runtime.sample_queue.put(_QUEUE_END)
+            await run_indexed_tasks(
+                list(range(len(pipeline.rows))),
+                partial(_generate_pipeline_item, runtime=runtime),
+                parallelism=worker_count,
+            )
+            # Only signal normal completion. On failure TaskGroup cancels the
+            # scorers, so a full queue may have no consumer left to drain it.
+            for _ in range(worker_count):
+                await runtime.sample_queue.put(_QUEUE_END)
 
     if any(result is None for result in runtime.results):
         raise RuntimeError("Internal error: missing row evaluation result after online execution")

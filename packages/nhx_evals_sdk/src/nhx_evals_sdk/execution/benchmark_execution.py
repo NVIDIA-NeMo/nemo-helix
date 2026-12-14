@@ -40,6 +40,7 @@ from nhx_evals_sdk.execution.samples import build_metric_input, build_offline_sa
 from nhx_evals_sdk.execution.scoring import (
     corpus_output_spec,
     nan_metric_result,
+    raise_for_token_budget_error,
 )
 from nhx_evals_sdk.execution.values import EvaluationError, EvaluationPhase
 from nhx_evals_sdk.inference import (
@@ -374,6 +375,7 @@ async def _run_producer_workers(
                         # offline postprocess hooks after reconciling service
                         # progress tracking so sample hooks do not double count.
             except Exception as e:
+                raise_for_token_budget_error(e, index=idx, phase=EvaluationPhase.SAMPLE_GENERATION)
                 if not tolerate_failure:
                     raise EvaluationError(
                         index=idx,
@@ -440,6 +442,9 @@ async def _metric_worker(
                 pipeline.output_spec,
             )
         except Exception as e:
+            raise_for_token_budget_error(
+                e, index=event.row_index, phase=EvaluationPhase.METRIC_SCORING, metric_key=pipeline.metric_ref
+            )
             if not tolerate_failure:
                 raise EvaluationError(
                     index=event.row_index,
@@ -567,9 +572,9 @@ async def evaluate_benchmark(
 
     Each dataset row runs inference exactly once regardless of how many metrics
     are configured; each sample is fanned out to every metric worker through a
-    bounded per-metric queue. Row-level failures (inference *or* metric scoring)
-    are mapped to NaN only when ``params`` is an online params object with
-    ``ignore_request_failure=True``; otherwise row failures abort the run.
+    bounded per-metric queue. Online runs with ``ignore_request_failure=True``
+    tolerate ordinary row failures. Reasoning-only model responses always
+    abort the run.
 
     Args:
         metrics: Ordered ``(metric_ref, metric)`` tuples. ``metric_ref`` is the
@@ -656,9 +661,9 @@ async def evaluate_benchmark(
                 # the original row-level failure as its cause.
                 raise benchmark_error from benchmark_error.__cause__
             raise
-
-    if client_close_fn:
-        await client_close_fn()
+        finally:
+            if client_close_fn:
+                await client_close_fn()
 
     row_generation_requests = [list(row.requests) for row in row_scores]
 

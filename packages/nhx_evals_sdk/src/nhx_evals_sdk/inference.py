@@ -5,7 +5,7 @@ import logging
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable
 from contextvars import ContextVar
-from typing import Any, Dict, Optional, Protocol, runtime_checkable
+from typing import Any, Dict, Literal, Optional, Protocol, runtime_checkable
 from urllib.parse import parse_qsl, urlparse, urlunparse
 
 import openai
@@ -69,6 +69,10 @@ def redact_request_for_logging(request_body: dict[str, Any]) -> dict[str, Any]:
 
 class StreamingNotSupportedError(ValueError):
     """The inference server returned a stream, which ``make_inference_request`` can't log or return."""
+
+
+class TokenBudgetExhaustedError(ValueError):
+    """A reasoning model returned reasoning without a final answer."""
 
 
 class ClientInferenceError(RuntimeError):
@@ -148,6 +152,45 @@ class PostprocessResponse(ABC):
     @abstractmethod
     def postprocess(self, response: Dict, id: Optional[str] = None) -> Dict:
         pass
+
+
+class RejectReasoningOnly(PostprocessResponse):
+    """Check the chat choice used for scoring after all response transformations."""
+
+    def __init__(self, role: Literal["target", "judge"]):
+        self.role = role
+
+    def postprocess(self, response: dict, id: str | None = None) -> dict:
+        choices = response.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            return response
+        message = choices[0].get("message")
+        if not isinstance(message, dict):
+            return response
+        content = message.get("content", choices[0].get("text"))
+        if content is not None and (not isinstance(content, str) or content.strip()):
+            return response
+        # A tool call, refusal or audio response can legitimately have no text.
+        if any(message.get(key) for key in ("tool_calls", "function_call", "refusal", "audio")):
+            return response
+        if not any(
+            isinstance(value, str) and value.strip()
+            for value in (message.get("reasoning"), message.get("reasoning_content"))
+        ):
+            return response
+
+        if self.role == "target":
+            model = "The target model"
+            setting = "target generation `config.inference.max_tokens` (`params.inference.max_tokens` in jobs)"
+        else:
+            model = "The LLM judge"
+            setting = "the judge metric's `inference.max_tokens`"
+        raise TokenBudgetExhaustedError(
+            f"{model} returned reasoning output but no final text content. "
+            "Reasoning may have exhausted the completion token budget. "
+            f"Increase {setting}. For NIM endpoints, set `inference.extra_body.nvext.max_thinking_tokens` "
+            "to reserve tokens for the final answer."
+        )
 
 
 class LogHook(PreprocessRequest, PostprocessResponse):

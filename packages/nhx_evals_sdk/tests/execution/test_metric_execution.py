@@ -21,6 +21,7 @@ from nhx_evals_sdk.agent_inference import AgentInvocationResult, AgentInvocation
 from nhx_evals_sdk.datasets.loader import discover_files, normalize_dataset, rows_from_dataset, split_glob_path
 from nhx_evals_sdk.enums import AgentFormat, MetricType, ModelFormat
 from nhx_evals_sdk.execution.backends.local.backend import LocalBackend
+from nhx_evals_sdk.execution.evaluator import Evaluator
 from nhx_evals_sdk.execution.metric_execution import (
     ComputeMetricPipeline,
     _default_online_request_template,
@@ -65,7 +66,7 @@ from nhx_evals_sdk.values.results import (
     EvaluationResult,
     RowScore,
 )
-from nhx_evals_sdk.values.scores import JSONScoreParser, RangeScore
+from nhx_evals_sdk.values.scores import JSONScoreParser, RangeScore, RegexScoreParser
 from openai import AsyncOpenAI
 from pydantic import BaseModel, PrivateAttr
 from pytest_mock import MockerFixture
@@ -780,6 +781,21 @@ class TestBenchmarkPathStructuredOutput:
 
 
 class TestGenerateOnlineSample:
+    @pytest.mark.asyncio
+    async def test_checks_final_response_after_replacement_and_reasoning_hooks(self):
+        hook = Mock(spec=inference.PostprocessResponse)
+        hook.postprocess.return_value = {"choices": [{"message": {"role": "assistant", "content": "thought</think>"}}]}
+        with pytest.raises(inference.TokenBudgetExhaustedError):
+            await generate_online_sample(
+                target=_make_model(),
+                row={"prompt": "hello"},
+                index=0,
+                prompt_template="{{item.prompt}}",
+                inference_fn=AsyncMock(return_value={"choices": [{"message": {"content": "original"}}]}),
+                postprocess_hooks=[hook, inference.TransformReasoningOutput("</think>")],
+            )
+        hook.postprocess.assert_called_once()
+
     @pytest.mark.asyncio
     async def test_returns_empty_sample_when_response_and_output_text_are_empty(self, mocker: MockerFixture):
         inference_fn = mocker.AsyncMock(return_value={})
@@ -1558,6 +1574,126 @@ class TestSecretResolution:
 
 
 class TestEvaluateMetricOnline:
+    @pytest.mark.parametrize("ignore", [False, True])
+    @pytest.mark.asyncio
+    async def test_reasoning_only_target_aborts_before_scoring(self, mocker: MockerFixture, ignore: bool):
+        metric = _make_test_metric()
+        request = mocker.patch.object(
+            inference,
+            "make_inference_request",
+            new_callable=AsyncMock,
+            return_value={"choices": [{"message": {"content": None, "reasoning": "PRIVATE_TARGET"}}]},
+        )
+        with pytest.raises(EvaluationError) as exc_info:
+            await evaluate_metric(
+                metric,
+                rows=[{"prompt": "hello"}],
+                target=_make_model(),
+                params=RunConfigOnlineModel(parallelism=1, ignore_request_failure=ignore),
+            )
+
+        error = exc_info.value
+        assert error.phase is EvaluationPhase.SAMPLE_GENERATION
+        assert error.index == 0
+        assert error.metric_key == "string-check"
+        assert "config.inference.max_tokens" in error.message
+        assert "params.inference.max_tokens" in error.message
+        assert "inference.extra_body.nvext.max_thinking_tokens" in error.message
+        assert "ignore_request_failure" not in error.message
+        assert "PRIVATE_TARGET" not in str(error)
+        assert isinstance(error.__cause__, inference.TokenBudgetExhaustedError)
+        request.assert_awaited_once()
+        metric.compute_scores.assert_not_called()
+        metric.compute_scores.assert_not_awaited()
+
+    @pytest.mark.parametrize("public_run", [False, True])
+    @pytest.mark.parametrize("ignore_run", [False, True])
+    @pytest.mark.parametrize("ignore_judge", [False, True])
+    @pytest.mark.asyncio
+    async def test_reasoning_only_judge_aborts_scoring(
+        self, mocker: MockerFixture, public_run: bool, ignore_run: bool, ignore_judge: bool
+    ):
+        metric = RuntimeLLMJudgeMetric(
+            model=_make_model(),
+            scores=[RangeScore(name="score", minimum=0, maximum=1, parser=RegexScoreParser(pattern="([01])"))],
+            ignore_request_failure=ignore_judge,
+        )
+        judge = AsyncMock(return_value={"choices": [{"message": {"content": "  ", "reasoning_content": "PRIVATE"}}]})
+
+        async def score(*args, **kwargs):
+            # The local backend copies the metric before scoring.
+            return await judge(*args, **kwargs)
+
+        metric.set_inference_fn(score)
+        mocker.patch.object(
+            inference,
+            "make_inference_request",
+            new_callable=AsyncMock,
+            return_value={"choices": [{"message": {"content": "answer"}}]},
+        )
+        params = RunConfigOnlineModel(parallelism=1, ignore_request_failure=ignore_run)
+        rows = [{"prompt": "hello"}]
+        with pytest.raises(EvaluationError) as exc_info:
+            if public_run:
+                mocker.patch(
+                    "nhx_evals_sdk.execution.benchmark_execution.make_inference_request",
+                    new=inference.make_inference_request,
+                )
+                await Evaluator().run(
+                    metrics=[metric],
+                    dataset=rows,
+                    target=_make_model(),
+                    config=params,
+                    prompt_template={"messages": [{"role": "user", "content": "{{item.prompt}}"}]},
+                )
+            else:
+                await evaluate_metric(metric, rows=rows, target=_make_model(), params=params)
+
+        error = exc_info.value
+        assert error.phase is EvaluationPhase.METRIC_SCORING
+        assert error.index == 0
+        assert error.metric_key == "llm-judge"
+        assert "LLM judge" in error.message
+        assert "inference.max_tokens" in error.message
+        assert "inference.extra_body.nvext.max_thinking_tokens" in error.message
+        assert "PRIVATE" not in str(error)
+        assert isinstance(error.__cause__, inference.TokenBudgetExhaustedError)
+        judge.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_budget_error_stops_a_full_sample_queue(self, mocker: MockerFixture):
+        # One scorer is busy on row 0, rows 1 and 2 fill the queue, and row 3 blocks on put.
+        blocked: asyncio.Future[asyncio.Task] = asyncio.get_running_loop().create_future()
+
+        async def generate(model: Model, request: dict, *args, **kwargs):
+            if request["prompt"] == "3":
+                task = asyncio.current_task()
+                assert task is not None
+                blocked.set_result(task)
+            return {"choices": [{"message": {"content": "answer"}}]}
+
+        async def score(input: MetricInput):
+            await blocked
+            raise inference.TokenBudgetExhaustedError("judge exhausted max_tokens")
+
+        metric = _make_test_metric()
+        metric.compute_scores.side_effect = score
+        mocker.patch.object(inference, "make_inference_request", side_effect=generate)
+        deadline = asyncio.timeout(3)
+        with pytest.raises(EvaluationError) as exc_info:
+            async with deadline:
+                await evaluate_metric(
+                    metric,
+                    rows=[{"prompt": str(i)} for i in range(4)],
+                    target=_make_model(),
+                    prompt_template="{{item.prompt}}",
+                    params=RunConfigOnlineModel(parallelism=1, ignore_request_failure=True),
+                )
+        assert not deadline.expired()
+        assert blocked.result().cancelled()
+        assert exc_info.value.phase is EvaluationPhase.METRIC_SCORING
+        assert isinstance(exc_info.value.__cause__, inference.TokenBudgetExhaustedError)
+
     @pytest.mark.asyncio
     async def test_success_combines_generation_and_metric_requests(self, mocker: MockerFixture):
         metric = _make_test_metric()

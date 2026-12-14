@@ -155,6 +155,58 @@ class TestEvaluateBenchmarkOnline:
     """Coverage for online benchmark execution across multiple metrics."""
 
     @pytest.mark.asyncio
+    async def test_wrapped_budget_error_keeps_safe_cause_when_ignored(self, mocker: MockerFixture):
+        budget = inference.TokenBudgetExhaustedError("reasoning exhausted max_tokens")
+        wrapper = RuntimeError("PRIVATE wrapper details")
+        wrapper.__cause__ = budget
+        group = ExceptionGroup("metrics", [ValueError("unrelated"), wrapper])
+        with pytest.raises(EvaluationError) as exc_info:
+            await evaluate_benchmark(
+                metrics=[("nested", _RaisingMetric("nested", group))],
+                rows=[{"prompt": "hello"}],
+                target=_make_model(),
+                inference_fn=mocker.AsyncMock(return_value={"choices": [{"message": {"content": "answer"}}]}),
+                params=RunConfigOnlineModel(ignore_request_failure=True),
+                prompt_template="{{item.prompt}}",
+            )
+        error = exc_info.value
+        assert error.phase is EvaluationPhase.METRIC_SCORING
+        assert error.metric_key == "nested"
+        assert error.__cause__ is budget
+        assert error.message == str(budget)
+        assert "PRIVATE" not in str(error)
+
+    @pytest.mark.parametrize("ignore", [False, True])
+    @pytest.mark.asyncio
+    async def test_reasoning_only_target_never_reaches_metric_queues(self, mocker: MockerFixture, ignore: bool):
+        first = _ScriptedMetric("first", lambda item, sample: 1.0)
+        second = _ScriptedMetric("second", lambda item, sample: 1.0)
+        client = mocker.patch("nhx_evals_sdk.execution.benchmark_execution.new_inference_client").return_value
+        client.close = mocker.AsyncMock()
+        request = mocker.AsyncMock(
+            return_value={"choices": [{"message": {"content": None, "reasoning_content": "PRIVATE"}}]}
+        )
+        with pytest.raises(EvaluationError) as exc_info:
+            await evaluate_benchmark(
+                metrics=[("first", first), ("second", second)],
+                rows=[{"prompt": "hello"}],
+                target=_make_model(),
+                inference_fn=request,
+                params=RunConfigOnlineModel(parallelism=1, ignore_request_failure=ignore),
+                prompt_template={"messages": [{"role": "user", "content": "{{item.prompt}}"}]},
+            )
+
+        error = exc_info.value
+        assert error.phase is EvaluationPhase.SAMPLE_GENERATION
+        assert error.index == 0
+        assert error.metric_key is None
+        assert isinstance(error.__cause__, inference.TokenBudgetExhaustedError)
+        assert "PRIVATE" not in str(error)
+        request.assert_awaited_once()
+        client.close.assert_awaited_once()
+        assert first.calls == second.calls == []
+
+    @pytest.mark.asyncio
     async def test_generates_each_sample_once_across_metrics(
         self, mocker: MockerFixture, online_params: RunConfigOnlineModel
     ) -> None:

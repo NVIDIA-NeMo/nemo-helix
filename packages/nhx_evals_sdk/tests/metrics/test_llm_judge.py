@@ -8,6 +8,7 @@ from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import nhx_evals_sdk.inference as inference
 import pytest
 from jsonschema.exceptions import SchemaError
 from metrics.helpers import compute_scores, output_names
@@ -102,7 +103,7 @@ def _new_range_score(parser: JSONScoreParser | RegexScoreParser | None) -> Range
     return RangeScore(name="truthfulness", minimum=0, maximum=1, parser=parser)
 
 
-def _empty_judge_response() -> dict:
+def _empty_judge_response(*, reasoning_content: str | None = None) -> dict:
     return {
         "id": "chatcmpl-9a4691b4bff51b26",
         "object": "chat.completion",
@@ -120,7 +121,7 @@ def _empty_judge_response() -> dict:
                     "function_call": None,
                     "tool_calls": [],
                     "reasoning": None,
-                    "reasoning_content": "Need clarification.",
+                    "reasoning_content": reasoning_content,
                 },
             }
         ],
@@ -795,22 +796,6 @@ class TestLLMJudgeMetric:
                 _fields_set={"model", "scores", "prompt_template", "structured_output"},
             )
 
-    def test_handle_none_output_error_mentions_reasoning_only_responses(self):
-        metric = LLMJudgeMetric(model=_make_model(), scores=[_make_metric_score()])
-        error = metric._handle_none_output_error(
-            {
-                "choices": [
-                    {
-                        "message": {
-                            "content": None,
-                            "reasoning_content": "Need more tokens",
-                        }
-                    }
-                ]
-            }
-        )
-        assert "reasoning output but no final text content" in str(error)
-
     def test_handle_invalid_output_returns_fallback_when_ignore_request_failure_enabled(self):
         metric = LLMJudgeMetric(model=_make_model(), scores=[_make_metric_score()], ignore_request_failure=True)
         fallback = MetricResult(outputs=[MetricOutput(name="helpfulness", value=float("nan"))])
@@ -821,11 +806,6 @@ class TestLLMJudgeMetric:
         fallback = MetricResult(outputs=[MetricOutput(name="helpfulness", value=float("nan"))])
         with pytest.raises(ValueError, match="boom"):
             metric._handle_invalid_output(ValueError("boom"), fallback, "ignored")
-
-    def test_validate_output_text_raises_for_none_output(self):
-        metric = LLMJudgeMetric(model=_make_model(), scores=[_make_metric_score()])
-        with pytest.raises(ValueError, match="LLM judge returned no usable textual content"):
-            metric._validate_output_text(None, {"choices": [{"message": {"content": None}}]})
 
     def test_render_request_warns_on_overlapping_keys_and_includes_score_dumps(self, mocker: MockerFixture):
         warn = mocker.patch("nhx_evals_sdk.metrics.llm_judge._logger.warning")
@@ -1111,16 +1091,34 @@ class TestLLMJudgeMetric:
         with pytest.raises(ValueError, match="LLM judge returned no usable textual content for score parsing"):
             await compute_scores(metric, {"question": "What is AI?"}, {"output_text": "AI is artificial intelligence"})
 
+    @pytest.mark.parametrize("ignore", [False, True])
     @pytest.mark.asyncio
-    async def test_none_output_raises(self, mocker: MockerFixture):
-        metric = LLMJudgeMetric.model_validate(llm_judge_param_dict())
-        metric.set_inference_fn(mocker.AsyncMock(return_value=_empty_judge_response()))
-
-        with pytest.raises(
-            ValueError,
-            match="inference\\.extra_body\\.nvext\\.max_thinking_tokens",
-        ):
+    async def test_reasoning_only_judge_always_raises(self, mocker: MockerFixture, ignore: bool, caplog):
+        metric = LLMJudgeMetric.model_validate(llm_judge_param_dict({"ignore_request_failure": ignore}))
+        request = mocker.AsyncMock(return_value=_empty_judge_response(reasoning_content="PRIVATE_JUDGE"))
+        metric.set_inference_fn(request)
+        with pytest.raises(ValueError) as exc_info:
             await compute_scores(metric, {"question": "What is AI?"}, {"output_text": "AI is artificial intelligence"})
+        assert "PRIVATE_JUDGE" not in str(exc_info.value)
+        assert "PRIVATE_JUDGE" not in caplog.text
+        assert isinstance(exc_info.value, inference.TokenBudgetExhaustedError)
+        assert "reasoning output but no final text content" in str(exc_info.value)
+        assert "inference.max_tokens" in str(exc_info.value)
+        assert "inference.extra_body.nvext.max_thinking_tokens" in str(exc_info.value)
+        request.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_reasoning_only_after_max_completion_tokens_retry(self, mocker: MockerFixture):
+        metric = LLMJudgeMetric.model_validate(llm_judge_param_dict({"ignore_request_failure": True}))
+        error = ClientInferenceError(
+            mocker.Mock(status_code=400, response=mocker.Mock(text="'max_tokens' is not supported with this model"))
+        )
+        request = mocker.AsyncMock(side_effect=[error, _empty_judge_response(reasoning_content="PRIVATE")])
+        metric.set_inference_fn(request)
+        with pytest.raises(ValueError, match="max_thinking_tokens"):
+            await compute_scores(metric, {"prompt": "hello"}, {"output_text": "world"})
+        assert request.await_count == 2
+        assert "max_completion_tokens" in request.await_args.args[1]
 
 
 class TestGenerateStructuredOutput:

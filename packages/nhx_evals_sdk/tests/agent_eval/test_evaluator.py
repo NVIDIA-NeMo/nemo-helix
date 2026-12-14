@@ -1072,6 +1072,20 @@ async def test_live_model_generation_with_mocked_inference() -> None:
 
 
 @pytest.mark.asyncio
+async def test_live_model_generation_preserves_reasoning_content_fallback() -> None:
+    async def inference_fn(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {"choices": [{"message": {"content": None, "reasoning_content": "reasoned answer"}}]}
+
+    result = await AgentEvaluator(inference_fn=inference_fn).run(
+        tasks=[_task()],
+        target=Model(url="https://model.test/v1/chat/completions", name="target-model"),
+        config=AgentEvalRunConfig(params=RunConfigOnlineModel(ignore_request_failure=True)),
+    )
+    assert result.trials[0].output is not None
+    assert result.trials[0].output.output_text == "reasoned answer"
+
+
+@pytest.mark.asyncio
 async def test_live_model_generation_completions_endpoint_prompts_with_instruction() -> None:
     # A bare /v1/completions endpoint uses the `{"prompt": ...}` request shape; the task instruction
     # is rendered into that wire field (there is no chat `messages` wrapper).

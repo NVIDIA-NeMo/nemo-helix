@@ -128,7 +128,9 @@ async def run_indexed_tasks(
             for task in done:
                 position = in_flight.pop(task)
                 results[position] = task.result()
-        except Exception:
+        except (Exception, asyncio.CancelledError):
+            # The parent can be cancelled by a failing scorer while a worker
+            # is blocked on its queue. These tasks are outside that TaskGroup.
             for task in in_flight:
                 task.cancel()
             if in_flight:

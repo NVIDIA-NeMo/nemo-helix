@@ -13,7 +13,9 @@ from nhx_evals_sdk.inference import (
     ClientInferenceError,
     InjectSystemMessage,
     LogHook,
+    RejectReasoningOnly,
     StreamingNotSupportedError,
+    TokenBudgetExhaustedError,
     TransformReasoningOutput,
     deep_merge,
     make_inference_request,
@@ -418,6 +420,38 @@ def test_transform_reasoning_output_only_end_token():
     response = hook.postprocess(response)
     assert response["choices"][0]["text"] == ""
     assert response["choices"][0]["reasoning_content"] == "</think>"
+
+
+class TestRejectReasoningOnly:
+    @pytest.mark.parametrize("field", ["reasoning", "reasoning_content"])
+    @pytest.mark.parametrize("message", [{}, {"content": None}, {"content": ""}, {"content": " \t\n"}])
+    def test_raises_before_text_extraction(self, field: str, message: dict):
+        response = {"choices": [{"message": {**message, field: "PRIVATE", "tool_calls": []}}]}
+        with pytest.raises(TokenBudgetExhaustedError, match="reasoning output but no final text content") as exc_info:
+            process_output(response, hooks=[RejectReasoningOnly("target")])
+        assert "PRIVATE" not in str(exc_info.value)
+
+    @pytest.mark.parametrize(
+        "choice",
+        [
+            {"message": {"content": "final", "reasoning": "thought"}},
+            {"message": {"content": None, "reasoning": "  ", "reasoning_content": None}},
+            {"message": {"content": None, "reasoning": 42}, "finish_reason": "length"},
+            {"message": {"content": "", "reasoning": "thought", "tool_calls": [{"type": "function"}]}},
+            {"message": {"content": None, "reasoning": "thought", "function_call": {"name": "lookup"}}},
+            {"message": {"content": None, "reasoning": "thought", "refusal": "declined"}},
+            {"message": {"content": None, "reasoning": "thought", "audio": {"id": "audio-id"}}},
+            {"message": {"content": [{"type": "text", "text": "final"}], "reasoning": "thought"}},
+            {"text": "", "reasoning_content": "thought"},
+        ],
+    )
+    def test_preserves_other_outputs(self, choice: dict):
+        response = {"choices": [choice, {"message": {"content": None, "reasoning": "unused"}}]}
+        assert RejectReasoningOnly("judge").postprocess(response) is response
+
+    def test_malformed_response_keeps_existing_error(self):
+        with pytest.raises(ValueError, match="No choices found"):
+            process_output({"choices": []}, hooks=[RejectReasoningOnly("target")])
 
 
 class TestProcessOutputNoneContent:

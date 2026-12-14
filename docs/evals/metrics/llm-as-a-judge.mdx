@@ -625,6 +625,12 @@ The default value for `max_tokens` for judge models is set to `1024`. It is high
 
 ### Reasoning Model Configuration
 
+If a target model or LLM judge returns reasoning without a final answer, the evaluator stops even when `ignore_request_failure=True`. Reasoning may have exhausted the completion token budget.
+
+- For a target generation error, increase `config.inference.max_tokens` in the SDK or `params.inference.max_tokens` in a job.
+- For a scoring error, increase `inference.max_tokens` on the judge metric.
+- On NIM endpoints that support reasoning controls, set `inference.extra_body.nvext.max_thinking_tokens` below the completion budget to leave room for the final answer.
+
 For reasoning-enabled models (like Nemotron), configure reasoning parameters:
 
 ```python
@@ -712,7 +718,7 @@ A failed request or an answer the metric cannot use (a missing answer, an unknow
 
 1. **Judge Model Quality**: Evaluation quality depends on the judge model's ability to follow instructions. Larger models (70B+) typically produce more consistent results.
 
-2. **NaN Scores**: If the judge output cannot be parsed, the score is marked as `NaN`. Common causes:
+2. **NaN Scores**: If the judge returns final text that cannot be parsed, the score is marked as `NaN`. Common causes:
  - Insufficient `max_tokens` (check for `"finish_reason": "length"` in results)
  - Judge model not following output format instructions
  - Use structured outputs or explicit format instructions to reduce NaN rates

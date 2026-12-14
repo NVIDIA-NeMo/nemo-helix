@@ -573,6 +573,8 @@ async def _generate_sample(
             prompt_template=prompt_template,
             params=model_params,
             inference_fn=model_inference_fn,
+            # _trial_from_sample uses reasoning_content when final text is absent.
+            _allow_reasoning_fallback=True,
             client=client if isinstance(client, AsyncOpenAI) else None,
             preprocess_hooks=preprocess_hooks,
             postprocess_hooks=postprocess_hooks,
