@@ -214,25 +214,30 @@ async def iter_fabric_assistant_deltas(stream: FabricRuntimeStream) -> AsyncIter
     emitted_reasoning = False
     agents = _PrimaryAgentScopes()
     steps = _Steps(agents)
-    async for record in stream.records():
-        agents.observe(record)
-        is_llm_step = _is_atof_record(record) and _is_llm_output_scope(record)
-        if (step := steps.observe(record)) is not None:
+    try:
+        async for record in stream.records():
+            agents.observe(record)
+            is_llm_step = _is_atof_record(record) and _is_llm_output_scope(record)
+            if (step := steps.observe(record)) is not None:
+                yield ChatCompletionStreamDelta(nemo_step=step)
+            if not is_llm_step and step is not None:
+                continue
+            if is_llm_step and not agents.is_primary(record):
+                continue
+            delta = extract_assistant_delta(record)
+            if delta is None:
+                continue
+            if is_llm_step:
+                delta = _separate_from_previous_step(delta, after_text=emitted_text, after_reasoning=emitted_reasoning)
+            emitted_text = emitted_text or delta.content is not None
+            emitted_reasoning = emitted_reasoning or delta.reasoning_content is not None
+            yield delta
+        result = await stream.result()
+    except Exception as error:
+        for step in steps.fail_running({"code": type(error).__name__, "message": str(error)}):
             yield ChatCompletionStreamDelta(nemo_step=step)
-        if not is_llm_step and step is not None:
-            continue
-        if is_llm_step and not agents.is_primary(record):
-            continue
-        delta = extract_assistant_delta(record)
-        if delta is None:
-            continue
-        if is_llm_step:
-            delta = _separate_from_previous_step(delta, after_text=emitted_text, after_reasoning=emitted_reasoning)
-        emitted_text = emitted_text or delta.content is not None
-        emitted_reasoning = emitted_reasoning or delta.reasoning_content is not None
-        yield delta
+        raise
 
-    result = await stream.result()
     if result.status != "succeeded":
         for step in steps.fail_running(result.error):
             yield ChatCompletionStreamDelta(nemo_step=step)

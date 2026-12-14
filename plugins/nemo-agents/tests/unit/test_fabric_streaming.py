@@ -8,7 +8,12 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
-from nemo_agents_plugin.fabric.runtime import FabricRuntimeResult, FabricRuntimeStartError, FabricRuntimeStream
+from nemo_agents_plugin.fabric.runtime import (
+    FabricRuntimeResult,
+    FabricRuntimeStartError,
+    FabricRuntimeStream,
+    FabricRuntimeTimeoutError,
+)
 from nemo_agents_plugin.fabric.serving_models import ChatCompletionStreamDelta
 from nemo_agents_plugin.fabric.streaming import (
     FabricStreamResultError,
@@ -806,6 +811,37 @@ async def test_iter_fabric_assistant_deltas_fails_running_steps_with_terminal_er
             "http_status": 429,
         }
     }
+
+
+class _TimingOutFabricRuntimeStream(_FakeFabricRuntimeStream):
+    async def records(self) -> AsyncIterator[dict[str, Any]]:
+        async for record in super().records():
+            yield record
+        raise FabricRuntimeTimeoutError("Fabric runtime invocation timed out: secret")
+
+
+@pytest.mark.asyncio
+async def test_iter_fabric_assistant_deltas_fails_running_steps_when_stream_raises() -> None:
+    stream = _TimingOutFabricRuntimeStream([_step_scope("start", "m1", "nemotron", "agent", 0, category="llm")])
+    deltas: list[ChatCompletionStreamDelta] = []
+
+    with pytest.raises(FabricRuntimeTimeoutError):
+        async for delta in iter_fabric_assistant_deltas(stream):
+            deltas.append(delta)
+
+    assert [delta.model_dump(exclude_none=True) for delta in deltas] == [
+        {"nemo_step": {"id": "m1", "kind": "model", "name": "nemotron", "status": "running"}},
+        {
+            "nemo_step": {
+                "id": "m1",
+                "kind": "model",
+                "name": "nemotron",
+                "status": "failed",
+                "error_type": "FabricRuntimeTimeoutError",
+            }
+        },
+    ]
+    assert not stream.result_awaited
 
 
 @pytest.mark.asyncio
