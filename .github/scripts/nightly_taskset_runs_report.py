@@ -587,7 +587,7 @@ def classify(github: GitHub, run: Run, summary: Summary) -> tuple[str, str]:
     if summary.stage and not summary.failed_test:
         return unclassified(NO_TEST_FAILURE)
     verdict = "Regression" if summary.stage else "Flaky"
-    line = f"**Classification: {verdict}** — [same-commit rerun]({run.url(run.run_id)})"
+    line = f"**Classification: {verdict}** — [same-commit rerun]({run.url(run.run_id)}/attempts/{run.attempt})"
     if summary.failed_test:
         name, logs = summary.failed_test
         line += f" failed at [{html.escape(name)}]({logs})."

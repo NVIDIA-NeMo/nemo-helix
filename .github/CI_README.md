@@ -188,8 +188,9 @@ edits that report only after Plan validates the commit. A passing rerun marks
 it `flaky`. A failed rerun marks it `regression` only if JUnit shows a failed
 taskset test in that attempt. A setup failure alone leaves the verdict pending.
 Slow green runs warn on the issue only. A normal green nightly closes it.
-Ordinary manual runs use a separate queue and only write the Actions summary.
-Each attempt uses its own artifacts; a job that did not rerun has no new
+Manual, scheduled and classifier runs share a queue per ref to serialize image
+publication. Ordinary manual runs only report to the Actions summary.
+Each attempt uses its own artifacts. A job that did not rerun has no new
 scenario evidence.
 
 After fixing missing configuration or a confirmed rejection, retry the original
@@ -209,15 +210,19 @@ pending. The reporter skips uncertain sends on retry.
   absent, the verdict is pending and you confirmed no classifier started or
   is queued. Use `main` with `classify_for` set to the scheduled run ID and
   `source_sha` to its full SHA. Choose one recovery path per dispatch.
-  If image prerequisites or cluster setup failed, fix the cause and retry the
-  classifier. Retrying also restores a missing verdict label without changing
-  the stored verdict.
+- For verdict recovery, rerun the original classifier. If image prerequisites
+  or cluster setup failed, fix the cause first. If a test failed and the verdict
+  write failed, rerun the failed test jobs so Report gets fresh JUnit evidence.
+  This produces a new result. If the verdict was saved and only its label is
+  missing, retry just the classifier's Report job to repair the label.
 - Before deploying or rolling back a report format change, let scheduled runs
   and classifiers finish. Verify that each outstanding failure has a `flaky` or
   `regression` verdict for its run ID on the tracking issue, including replies
-  for older reports. Resolve pending reports before switching versions.
-  For late retries, rerun the original classifier. Retrying an old publisher
-  dispatches the classifier from `main`, which may use an incompatible format.
+  for older reports. Check Slack delivery separately, even for classified runs.
+  Before switching versions, resolve pending verdicts and retry the original
+  scheduled Report job for confirmed Slack rejections. Never replay uncertain
+  sends. An old publisher can dispatch a classifier from `main` that uses an
+  incompatible report format.
 
 ## GitHub Apps
 

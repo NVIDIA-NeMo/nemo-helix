@@ -44,8 +44,8 @@ permissions:
   contents: read
 
 concurrency:
-  # Keep manual summaries separate and queue recovery runs without replacing a pending classifier.
-  group: ${{ github.workflow }}${{ github.event_name == 'workflow_dispatch' && inputs.classify_for == '' && '-manual' || '' }}-${{ github.ref }}
+  # Serialize image publication on each ref and keep pending classifiers in the queue.
+  group: ${{ github.workflow }}-${{ github.ref }}
   queue: max
   cancel-in-progress: false
 

@@ -373,7 +373,8 @@ def test_two_attempts_and_classification_edit_one_report(
     assert report_module.main({**classify, "GITHUB_STEP_SUMMARY": str(summary)}, github, github.slack) == 0
     assert_classification(summary, verdict.capitalize())
     assert github.last_body() == {"labels": [verdict]}
-    assert verdict.capitalize() in target["body"] and "runs/200" in target["body"]
+    assert f"**Classification: {verdict.capitalize()}**" in target["body"]
+    assert f"[same-commit rerun](https://github.com/{REPO}/actions/runs/200/attempts/1)" in target["body"]
     assert report_module.PENDING not in target["body"]
     assert original.split(report_module.PENDING)[0] in target["body"]
     assert github.issues[existing or 7]["state"] == "open"
@@ -497,6 +498,7 @@ def test_verdict_label_retry_uses_stored_result_even_if_later_rerun_disagrees(
         assert_classification(retry, "Flaky (previously recorded)")
         assert "flaky" in github.labels(existing or 7)
     assert target["body"] == original and "Classification: Flaky" in original
+    assert f"[same-commit rerun](https://github.com/{REPO}/actions/runs/200/attempts/1)" in target["body"]
     assert github.writes()[before:] == [("POST", labels)]
     assert github.last_body() == {"labels": ["flaky"]}
 
@@ -612,6 +614,7 @@ def test_blocked_classifier_leaves_verdict_open_for_a_valid_rerun(
         environment({**REUSED_GREEN, "plan": PLAN}, GITHUB_RUN_ATTEMPT="2", **args), github, github.slack
     )
     assert "Classification: Flaky" in github.issues[7]["body"] and "flaky" in github.labels(7)
+    assert f"[same-commit rerun](https://github.com/{REPO}/actions/runs/200/attempts/2)" in github.issues[7]["body"]
 
 
 def artifact_name(key: str, attempt: int = 1) -> str:
