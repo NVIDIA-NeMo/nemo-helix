@@ -115,7 +115,7 @@ class GymTrialCounter(_CountReporter):
         publish: Callable[[dict[str, Any]], Awaitable[None]],
         *,
         reward_key: str,
-        scoring: GymScoring = "helix",
+        scoring: GymScoring = "gym",
         publish_timeout: float = PUBLISH_TIMEOUT_SEC,
     ) -> None:
         super().__init__(publish, publish_timeout=publish_timeout)

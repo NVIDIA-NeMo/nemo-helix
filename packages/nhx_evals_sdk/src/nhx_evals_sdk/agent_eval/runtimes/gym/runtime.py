@@ -129,7 +129,7 @@ class GymAgentTaskRunner:
         Satisfies :class:`~nhx_evals_sdk.agent_eval.trials.TrialAwareMetricsProvider`: a multi-reward
         resources-server's components are known only once rollouts exist.
         """
-        return gym_scoring_metrics(task, trials)
+        return gym_scoring_metrics(task, trials, scoring=self._config.scoring)
 
     def run_aggregate_scores(self) -> Sequence[AggregateScore]:
         """Gym's ``agent_metrics`` mapped onto typed aggregate scores, namespaced ``runner.gym.<metric>``.

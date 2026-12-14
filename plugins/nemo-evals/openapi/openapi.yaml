@@ -6381,15 +6381,15 @@ components:
         scoring:
           type: string
           enum:
-          - helix
+          - gym
           - external
           title: Scoring
-          description: 'Who grades the run. `helix` scores the verifier''s reward.
-            `external` records the rollouts for grading outside Helix: no reward is
-            reported, a rollout the environment masked without a `failure_kind` counts
-            as captured rather than errored unless its response holds no answer, and
-            the run fails only when no rollout was captured.'
-          default: helix
+          description: 'Who grades the run. `gym` scores the verifier''s reward. `external`
+            records the rollouts for grading outside Helix: no reward is reported,
+            a rollout the environment masked without a `failure_kind` counts as captured
+            rather than errored unless its response holds no answer, and the run fails
+            only when no rollout was captured.'
+          default: gym
       additionalProperties: false
       type: object
       required:

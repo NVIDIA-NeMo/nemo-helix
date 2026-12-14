@@ -24,9 +24,9 @@ logger = logging.getLogger(__name__)
 
 
 DEFAULT_REWARD_KEY = "reward"
-GymScoring = Literal["helix", "external"]
+GymScoring = Literal["gym", "external"]
 SCORING_DESCRIPTION = (
-    "Who grades the run. `helix` scores the verifier's reward. `external` records the rollouts for grading "
+    "Who grades the run. `gym` scores the verifier's reward. `external` records the rollouts for grading "
     "outside Helix: no reward is reported, a rollout the environment masked without a `failure_kind` counts as "
     "captured rather than errored unless its response holds no answer, and the run fails only when no rollout "
     "was captured."
@@ -265,7 +265,7 @@ class GymRuntimeConfig(BaseModel):
         "before escalating to SIGKILL.",
     )
     reward_key: str = Field(default=DEFAULT_REWARD_KEY, description="Key read from each rollout record.")
-    scoring: GymScoring = Field(default="helix", description=SCORING_DESCRIPTION)
+    scoring: GymScoring = Field(default="gym", description=SCORING_DESCRIPTION)
 
     @field_validator("resources_server", mode="before")
     @classmethod

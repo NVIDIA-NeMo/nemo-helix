@@ -221,3 +221,30 @@ async def test_an_evaluation_scores_components_per_trial(tmp_path: Path) -> None
     per_trial = {(score.task_id, output.name): output.value for score in result.scores for output in score.outputs}
     assert per_trial[(tasks[0].id, "exact")] == 1.0
     assert per_trial[(tasks[1].id, "exact")] == 0.0
+
+
+async def test_external_scoring_reports_no_gym_reward_scores(tmp_path: Path) -> None:
+    # One capture and one empty answer: a Gym reward metric would publish pass@1 = 0.0 from the failure alone.
+    tasks = _tasks(2)
+    answers = {0: "Paris", 1: ""}
+
+    async def collect(examples: list[dict[str, Any]]) -> list[Any]:
+        return [
+            {
+                NG_TASK_INDEX: example[NG_TASK_INDEX],
+                NG_ROLLOUT_INDEX: example[NG_ROLLOUT_INDEX],
+                "reward": 0.0,
+                "mask_sample": True,
+                "response": answers[example[NG_TASK_INDEX]],
+            }
+            for example in examples
+        ]
+
+    config = SandboxedGymRuntimeConfig(rollout_url=ROLLOUT_URL, scoring="external")
+    runner = SandboxedGymAgentTaskRunner(config=config, collect=collect)
+    result = await AgentEvaluator().run(tasks=tasks, target=runner, config=AgentEvalRunConfig(work_dir=tmp_path))
+
+    errors = {trial.task_id: trial.error.type if trial.error else None for trial in result.trials}
+    assert errors == {tasks[0].id: None, tasks[1].id: "empty_capture"}
+    assert not [score.name for score in result.summary.scores.scores if score.name.startswith("gym_reward")]
+    assert not result.scores

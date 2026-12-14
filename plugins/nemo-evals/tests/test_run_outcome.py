@@ -182,12 +182,16 @@ class TestAgentEvalOutcome:
             update={"metadata": external}
         )
 
-        outcome = agent_eval_outcome(_agent_result([captured, errored], []))
+        nan = _score("t1", status=AgentEvalScoreStatus.COMPLETED, value=float("nan"))
+
+        outcome = agent_eval_outcome(_agent_result([captured, errored], []), external_scoring=True)
 
         assert outcome == RunOutcome(unit="trials", total=2, errored=1, scored=0, captured=1)
         assert not outcome.failed
         assert outcome.message == "1 of 2 trials captured; scored outside Helix; 1 reported errors."
-        assert agent_eval_outcome(_agent_result([errored], [])).failed
+        assert agent_eval_outcome(_agent_result([errored], []), external_scoring=True).failed
+        # A job scoring reused captures with a metric that yields only NaN produced nothing usable.
+        assert agent_eval_outcome(_agent_result([captured], [nan])).failed
 
 
 class TestRowEvalOutcome:

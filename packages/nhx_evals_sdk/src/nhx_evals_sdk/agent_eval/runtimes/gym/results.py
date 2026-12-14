@@ -151,7 +151,7 @@ def _failure_message(record: Mapping[str, Any]) -> str | None:
     return "\n".join(parts) or None
 
 
-def _possible_masked_failure(record: Mapping[str, Any], *, scoring: GymScoring = "helix") -> str | None:
+def _possible_masked_failure(record: Mapping[str, Any], *, scoring: GymScoring = "gym") -> str | None:
     masked = record.get("mask_sample") is True
     failure = _first_text(record, ("failure_kind", *_FAILURE_TYPE_KEYS)) if masked else None
     if scoring == "external":
@@ -162,12 +162,27 @@ def _possible_masked_failure(record: Mapping[str, Any], *, scoring: GymScoring =
 
 
 def _no_answer(record: Mapping[str, Any]) -> bool:
-    """True when the record's response is a Responses API payload carrying no answer text."""
-    response = record.get("response")
-    return isinstance(response, Mapping) and "output" in response and not response_output_text(response)
+    """True when the record's response carries no non-blank answer text, in any shape Gym accepts."""
+    return not _answer_text(record.get("response")).strip()
 
 
-def rollout_failure(record: Mapping[str, Any], *, scoring: GymScoring = "helix") -> str | None:
+def _answer_text(response: Any) -> str:
+    """The answer in a Gym response: a string, or ``output`` as a string, one message, or a Responses API list."""
+    if isinstance(response, str):
+        return response
+    if not isinstance(response, Mapping):
+        return ""
+    output = response.get("output")
+    if isinstance(output, str):
+        return output
+    if isinstance(output, Mapping):
+        if isinstance(text := output.get("text"), str):
+            return text
+        response = {**response, "output": [output]}
+    return response_output_text(response) or ""
+
+
+def rollout_failure(record: Mapping[str, Any], *, scoring: GymScoring = "gym") -> str | None:
     """The failure a rollout record reports, as its trial will: Gym's failure class, or that the agent never ran."""
     failure = record.get(NG_FAILURE_CLASS)
     if failure is not None:
@@ -727,16 +742,21 @@ def reward_component_names(trials: Sequence[AgentEvalTrial]) -> frozenset[str]:
     return frozenset(names)
 
 
-def gym_scoring_metrics(task: AgentEvalTask, trials: Sequence[AgentEvalTrial]) -> list[Metric]:
+def gym_scoring_metrics(
+    task: AgentEvalTask, trials: Sequence[AgentEvalTrial], *, scoring: GymScoring = "gym"
+) -> list[Metric]:
     """``task``'s metrics, with its Gym reward metric extended to the reward components ``trials`` reported.
 
     The Gym runners' :class:`~nhx_evals_sdk.agent_eval.trials.TrialAwareMetricsProvider` hook: a
     multi-reward resources-server's components are known only once rollouts exist, so they are added here,
     as optional outputs, and each is scored per trial as ``gym_reward.<component>``. A task with no
-    component in its trials, or with no Gym reward metric, keeps its metrics unchanged.
+    component in its trials, or with no Gym reward metric, keeps its metrics unchanged. External scoring
+    drops the Gym reward metric: there is no reward to score, and its pass@k would count failures as misses.
     """
     from nhx_evals_sdk.metrics.runner_rewards import GymRewardMetric
 
+    if scoring == "external":
+        return [metric for metric in task.metrics if not isinstance(metric, GymRewardMetric)]
     found = reward_component_names(trials)
     if not found:
         return list(task.metrics)
@@ -832,7 +852,7 @@ def trials_from_rollouts(
     run_id: str,
     reward_key: str = DEFAULT_REWARD_KEY,
     capture_dir: Path | None = None,
-    scoring: GymScoring = "helix",
+    scoring: GymScoring = "gym",
 ) -> list[AgentEvalTrial]:
     """Fan Gym's rollout records out into one :class:`AgentEvalTrial` per attempt.
 

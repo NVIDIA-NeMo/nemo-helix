@@ -189,7 +189,7 @@ class SandboxedGymRuntimeConfig(BaseModel):
     )
     num_repeats: int = Field(default=1, ge=1, description="Attempts per row; each attempt becomes one trial.")
     reward_key: str = Field(default=DEFAULT_REWARD_KEY, description="Key read from each rollout record.")
-    scoring: GymScoring = Field(default="helix", description=SCORING_DESCRIPTION)
+    scoring: GymScoring = Field(default="gym", description=SCORING_DESCRIPTION)
 
 
 RolloutCollector = Callable[[list[dict[str, Any]]], Awaitable[list[Any]]]
@@ -215,7 +215,7 @@ class SandboxedGymAgentTaskRunner:
         Satisfies :class:`~nhx_evals_sdk.agent_eval.trials.TrialAwareMetricsProvider`: a multi-reward
         resources-server's components are known only once rollouts exist.
         """
-        return gym_scoring_metrics(task, trials)
+        return gym_scoring_metrics(task, trials, scoring=self._config.scoring)
 
     def run_aggregate_scores(self) -> Sequence[AggregateScore]:
         """Gym's ``agent_metrics`` as typed aggregate scores, namespaced ``runner.gym.<metric>``.

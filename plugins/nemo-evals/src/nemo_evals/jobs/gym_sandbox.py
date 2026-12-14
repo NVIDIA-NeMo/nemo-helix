@@ -744,7 +744,7 @@ class SessionBackedGymRunner:
         """
         from nhx_evals_sdk.agent_eval.runtimes.gym.results import gym_scoring_metrics
 
-        return gym_scoring_metrics(task, trials)
+        return gym_scoring_metrics(task, trials, scoring=self._target.scoring)
 
     async def run_tasks(self, tasks: Any, config: Any = None) -> Any:
         import sandboxed_gym.orchestrator as gym_orchestrator

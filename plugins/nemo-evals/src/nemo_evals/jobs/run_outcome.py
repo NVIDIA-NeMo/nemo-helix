@@ -81,8 +81,12 @@ class RunOutcome(BaseModel):
         return {STATUS_DETAILS_KEY: self.details()}
 
 
-def agent_eval_outcome(result: AgentEvalResult) -> RunOutcome:
-    """Trials count as errored when they failed to produce or carry a producer error."""
+def agent_eval_outcome(result: AgentEvalResult, *, external_scoring: bool = False) -> RunOutcome:
+    """Trials count as errored when they failed to produce or carry a producer error.
+
+    Captures count only when ``external_scoring`` says this job ran an externally graded Gym target:
+    reused trials keep their capture marker, and a job that scores them must still produce scores.
+    """
     errored = sum(
         1 for trial in result.trials if trial.status is AgentEvalTrialStatus.FAILED or trial.error is not None
     )
@@ -99,7 +103,8 @@ def agent_eval_outcome(result: AgentEvalResult) -> RunOutcome:
     captured = sum(
         1
         for trial in result.trials
-        if trial.metadata.get(SCORED_OUTSIDE_HELIX)
+        if external_scoring
+        and trial.metadata.get(SCORED_OUTSIDE_HELIX)
         and trial.status is not AgentEvalTrialStatus.FAILED
         and trial.error is None
     )

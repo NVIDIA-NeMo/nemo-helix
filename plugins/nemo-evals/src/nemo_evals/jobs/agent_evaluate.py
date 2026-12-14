@@ -918,7 +918,9 @@ class _AgentEvalJobBase(NemoJob):
             raise bundle_error
         assert artifact is not None
 
-        outcome = agent_eval_outcome(result)
+        outcome = agent_eval_outcome(
+            result, external_scoring=isinstance(spec.target, GymRunnerTarget) and spec.target.scoring == "external"
+        )
         report_run_outcome(outcome, ctx=ctx, async_client=async_client)
         if outcome.failed:
             logger.error(outcome.message)

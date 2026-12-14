@@ -2042,6 +2042,35 @@ def test_external_scoring_captures_masked_rollouts_and_reports_no_reward(tmp_pat
     assert "nemo.gym.reward" in json.dumps(_trace(scored))
 
 
+@pytest.mark.parametrize(
+    ("response", "answered"),
+    [
+        pytest.param("Paris", True, id="string-response"),
+        pytest.param({"output": "Paris"}, True, id="string-output"),
+        pytest.param({"output": {"text": "Paris"}}, True, id="mapping-output"),
+        pytest.param({"output": {"type": "message", "content": "Paris"}}, True, id="message-output"),
+        pytest.param({"output": [], "output_text": "Paris"}, True, id="output-text"),
+        pytest.param(_REAL_RESPONSE, True, id="responses-list"),
+        pytest.param(None, False, id="null"),
+        pytest.param("", False, id="empty-string"),
+        pytest.param({}, False, id="no-output"),
+        pytest.param({"output": "  \n"}, False, id="blank-output"),
+        pytest.param({"output": [{"type": "message", "content": [{"text": " "}]}]}, False, id="blank-message"),
+        pytest.param({"output": [{"type": "function_call", "name": "search"}]}, False, id="tool-calls-only"),
+    ],
+)
+def test_external_scoring_captures_only_rollouts_with_an_answer(tmp_path: Path, response: Any, answered: bool) -> None:
+    tasks, index_map = _two_tasks_and_map(tmp_path)
+    record = {NG_TASK_INDEX: 0, NG_ROLLOUT_INDEX: 0, "reward": 0.0, "mask_sample": True, "response": response}
+    (bundle := tmp_path / "rollouts.jsonl").write_text(json.dumps(record) + "\n")
+
+    (trial,) = trials_from_rollouts(bundle, tasks, index_map, run_id="default", scoring="external")
+
+    expected = None if answered else EMPTY_CAPTURE_ERROR_TYPE
+    assert (trial.error.type if trial.error else None) == expected
+    assert rollout_failure(record, scoring="external") == expected
+
+
 @pytest.mark.parametrize("masked", [False, True])
 def test_some_rollouts_empty_fails_only_those_trials(tmp_path: Path, masked: bool) -> None:
     # A partially broken run still measured something; the trials that ran are worth keeping.

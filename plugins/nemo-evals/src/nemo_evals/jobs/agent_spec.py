@@ -767,7 +767,7 @@ class GymRunnerTarget(_EvalTarget):
         description="Grace period for the Gym subprocess group to exit on SIGTERM before escalating to SIGKILL.",
     )
     reward_key: str = Field(default="reward", description="Key read from each rollout record.")
-    scoring: GymScoring = Field(default="helix", description=SCORING_DESCRIPTION)
+    scoring: GymScoring = Field(default="gym", description=SCORING_DESCRIPTION)
 
     @field_validator("environment")
     @classmethod
