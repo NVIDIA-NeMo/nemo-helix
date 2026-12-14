@@ -6,16 +6,20 @@
 from __future__ import annotations
 
 import os
+import posixpath
+import re
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 from contextlib import asynccontextmanager
+from urllib.parse import unquote
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from httpx import AsyncClient
 from nemo_helix_plugin.client.tls import client_verify_from_env
 
 _READ_TIMEOUT_ENVVAR = "NHX_AUTH_PROXY_READ_TIMEOUT"
+_SECRET_VALUE_PATH = re.compile(r"/secrets/v2/workspaces/[^/]+/secrets/[^/]+/access$")
 _PRINCIPAL_ID_HEADER = "x-nhx-principal-id"
 _PRINCIPAL_ACCOUNT_ID_HEADER = "x-nhx-actor-account-id"
 _PRINCIPAL_EMAIL_HEADER = "x-nhx-principal-email"
@@ -88,6 +92,14 @@ def _sanitized_headers(headers: Mapping[str, str], *, strip: frozenset[str]) -> 
     return {key: value for key, value in headers.items() if key.lower() not in blocked}
 
 
+def _is_secret_value_path(path: str) -> bool:
+    """Whether *path* reaches the Secret-value route upstream, however it is encoded or dotted."""
+    decoded = path
+    while (unquoted := unquote(decoded)) != decoded:
+        decoded = unquoted
+    return _SECRET_VALUE_PATH.search(posixpath.normpath("/" + decoded).lower()) is not None
+
+
 def build_auth_proxy_app(
     *,
     base_url: str,
@@ -129,7 +141,9 @@ def build_auth_proxy_app(
         "/{path:path}",
         methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
     )
-    async def forward(request: Request, path: str) -> StreamingResponse:
+    async def forward(request: Request, path: str) -> Response:
+        if _is_secret_value_path(path):
+            return Response(status_code=403)
         headers = _sanitized_headers(request.headers, strip=_STRIP_REQUEST_HEADERS)
         # Transfer-Encoding takes precedence over Content-Length on ingress.
         # Let httpx frame such streams instead of forwarding a conflicting size.

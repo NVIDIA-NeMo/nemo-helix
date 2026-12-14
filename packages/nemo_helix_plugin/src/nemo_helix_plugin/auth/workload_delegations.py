@@ -115,6 +115,10 @@ class WorkloadDelegationEntity(NemoEntity, entity_type=WORKLOAD_DELEGATION_ENTIT
         description="The Job attempt the workload runs for; a rerun gets a new one, and its own delegation.",
     )
     step_id: str | None = Field(default=None, description="The Job step the workload runs, within its attempt.")
+    declared_secrets: list[str] = Field(
+        default_factory=list,
+        description="The `workspace/name` Secrets the Job step declared. Its token can read only these values.",
+    )
     auth_context: AuthContext
     bound_reference_name: str | None = None
     bound_reference_value: str | None = None

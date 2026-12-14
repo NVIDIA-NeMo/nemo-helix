@@ -88,3 +88,51 @@ def test_head_does_not_invent_missing_file_size() -> None:
         response = client.head("/model/resolve/main/config.json")
 
     assert "content-length" not in response.headers
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/apis/secrets/v2/workspaces/ws/secrets/key/access",
+        "/apis/secrets/v2/workspaces/ws/secrets/key/access/",
+        "/apis//secrets//v2/workspaces/ws/secrets/key/access",
+        "/secrets/v2/workspaces/ws/secrets/key/access",
+        "/apis/secrets/v2/workspaces/ws/secrets/key/%61ccess",
+        "/apis/secrets/v2/workspaces/ws/secrets/key%2Faccess",
+        "/apis/secrets/v2/workspaces/ws/secrets/key/%2561ccess",
+        "/APIS/Secrets/v2/workspaces/ws/secrets/key/ACCESS",
+        "/service/apis/secrets/v2/workspaces/ws/secrets/key/access",
+        "/apis/secrets/v2/workspaces/ws/secrets/key/access?x=1",
+        "/apis/secrets/v2/workspaces/ws/secrets/key/x/../access",
+        "/apis/secrets/v2/workspaces/ws/secrets/key/./access",
+        "/apis/secrets/v2/workspaces/ws/secrets/key/access/.",
+    ],
+)
+@pytest.mark.parametrize("method", ["GET", "HEAD", "POST"])
+@respx.mock
+def test_proxy_refuses_every_spelling_of_the_secret_value_route(path: str, method: str) -> None:
+    """Agent code behind the proxy holds the job's identity, so it must not read the job's Secret values through it."""
+    upstream = respx.route().mock(return_value=httpx.Response(200, json={"value": "leaked"}))
+    app = auth_proxy.build_auth_proxy_app(base_url="https://nemo.test", headers={"x-nhx-principal-id": "p"})
+
+    with TestClient(app) as client:
+        response = client.request(method, path)
+
+    assert response.status_code == 403
+    assert not upstream.called
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/apis/secrets/v2/workspaces/ws/secrets/key", "/apis/secrets/v2/workspaces/ws/secrets", "/apis/files/v2/access"],
+)
+@respx.mock
+def test_proxy_forwards_secret_metadata_and_other_routes(path: str) -> None:
+    upstream = respx.route().mock(return_value=httpx.Response(200, json={}))
+    app = auth_proxy.build_auth_proxy_app(base_url="https://nemo.test", headers={"x-nhx-principal-id": "p"})
+
+    with TestClient(app) as client:
+        response = client.get(path)
+
+    assert response.status_code == 200
+    assert upstream.called

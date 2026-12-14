@@ -242,6 +242,7 @@ class KubernetesPodBoundWorkloadDelegationManager:
             job_id=step.job,
             attempt_id=step.attempt_id,
             step_id=step.id,
+            declared_secrets=step.step_spec.declared_secrets(step.workspace) if step.step_spec else (),
             auth_context=auth_context,
             ttl_seconds_active=self._ttl_seconds_active(step),
         )

@@ -275,6 +275,21 @@ async def _check_inputs(
         raise _compilation_error(exc) from exc
 
 
+async def _step_secret_refs(
+    manifest: AgentHardenerManifest | None, run_models: WarGameModels, *, workspace: str, async_sdk: object
+) -> list[str]:
+    """The step's ``secret_refs`` for the models the task resolves: the manifest's stored ones under *run_models*."""
+    models = _merge_models(manifest.models if manifest else WarGameModels(), run_models)
+    try:
+        return await _common.step_secret_refs(
+            AgentHardenerConfig.get(), models=models, manifest=manifest, workspace=workspace, async_sdk=async_sdk
+        )
+    except NemoClientError as exc:
+        raise HelixJobDependencyUnavailableError(
+            "The Secrets store could not be read to check this job's secrets. Retry shortly."
+        ) from exc
+
+
 def _compilation_error(exc: AgentHardenerRunError) -> HelixJobCompilationError:
     """Carry a classified error's message and its fix into the submit response."""
     return HelixJobCompilationError(f"{exc} {exc.remediation}".strip())
@@ -344,6 +359,9 @@ class AgentHardenerRunJob(NemoJob):
         )
         _common.require_victim_image(executor, step="war-game", manifest=manifest)
         await _reject_bad_inputs(war_game, manifest, executor=executor, workspace=workspace, async_sdk=async_sdk)
+        secret_refs = await _step_secret_refs(
+            manifest, war_game.models or WarGameModels(), workspace=workspace, async_sdk=async_sdk
+        )
 
         # Pre-create the run record now (a Studio war-game submits a manifest_id + service driver) so the UI
         # can open its live view immediately; the worker reuses this record via `run_name` in the step config.
@@ -363,6 +381,7 @@ class AgentHardenerRunJob(NemoJob):
                     executor=executor,
                     config={**war_game.model_dump(mode="json"), **({"run_name": run_name} if run_name else {})},
                     environment=environment,
+                    secret_refs=secret_refs,
                 ),
             ],
         )

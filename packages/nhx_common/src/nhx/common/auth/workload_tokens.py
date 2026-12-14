@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -18,6 +19,7 @@ from .json_payload import JsonObject
 from .models import Principal
 from .signing_keys import RSASigningKey, RSASigningKeyCache
 from .token_claims import (
+    DECLARED_SECRETS_CLAIM,
     SUBJECT_ALIASES_CLAIM,
     ActorClaims,
     TokenClaims,
@@ -276,6 +278,7 @@ def issue_subprocess_job_access_token(
     job_id: str | None = None,
     attempt_id: str | None = None,
     service_attributes: ServiceAttributes | None = None,
+    declared_secrets: Sequence[str] = (),
 ) -> str:
     """Issue a delegated token with a shared workload actor and a signed task ID.
 
@@ -284,6 +287,7 @@ def issue_subprocess_job_access_token(
     token carries both or neither.
 
     *service_attributes* is the Job's grant; the token carries it without the reserved namespaces.
+    *declared_secrets* are the step's ``workspace/name`` Secrets, the only values the token can read.
     """
     subject_claims = _principal_claims(submitter.effective_principal)
     subject_claims["act"] = {"sub": "nhx:jobs:runtime"}
@@ -293,6 +297,7 @@ def issue_subprocess_job_access_token(
         subject_claims["nhx_workload_attempt_id"] = attempt_id
     if service_attributes and (claim := service_attributes_claim(service_attributes)):
         subject_claims[SERVICE_ATTRIBUTES_CLAIM] = claim
+    subject_claims[DECLARED_SECRETS_CLAIM] = list(declared_secrets)
     return _encode_access_token(
         config,
         workload_signing_key(config),

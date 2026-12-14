@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 from subprocess import run
 from typing import Any, NamedTuple, cast
+from urllib.parse import urlsplit
 
 from nemo_agent_hardener_plugin.config import (
     GARAK_PYTHON_ENVVAR,
@@ -426,6 +427,39 @@ async def missing_secret_refs(async_client: AsyncNemoClient, refs: dict[str, str
         except NotFoundError:
             missing.append(f"{secret_workspace}/{secret_name} ({purpose})")
     return missing
+
+
+async def step_secret_refs(
+    plugin_config: AgentHardenerConfig,
+    *,
+    models: WarGameModels | None,
+    manifest: AgentHardenerManifest | None,
+    workspace: str,
+    async_sdk: object,
+) -> list[str]:
+    """Every Secret a war-game or synth task reads while it runs: its step's ``secret_refs``.
+
+    The provisioned inference key is optional, so it is listed only when it exists.
+    """
+    refs = set(model_key_secrets(models).values())
+    if manifest is not None:
+        refs |= {*manifest.deployed_secret_refs.values(), *manifest.secret_refs.values()}
+    endpoint = plugin_config.openshell_gateway_endpoint
+    if endpoint and urlsplit(endpoint).scheme == "https":
+        mtls = (
+            plugin_config.openshell_ca_secret,
+            plugin_config.openshell_client_cert_secret,
+            plugin_config.openshell_client_key_secret,
+        )
+        refs |= {name for name in mtls if name}
+    inference_key = plugin_config.inference_secret_name
+    if (
+        inference_key
+        and async_sdk is not None
+        and not await missing_secret_refs(cast(AsyncNemoClient, async_sdk), {"inference key": inference_key}, workspace)
+    ):
+        refs.add(inference_key)
+    return sorted(refs)
 
 
 def missing_secret_refs_message(missing: list[str]) -> str:

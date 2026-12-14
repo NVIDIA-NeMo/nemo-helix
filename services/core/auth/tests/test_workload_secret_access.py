@@ -106,6 +106,7 @@ def launcher_binary(tmp_path_factory: pytest.TempPathFactory) -> Path:
         "cross-workspace",
         "cross-workspace-allowed",
         "alias-grant",
+        "undeclared",
         "scope-denied",
         "tampered",
     ],
@@ -267,6 +268,18 @@ def test_signed_workload_reads_persisted_secret(
             workload_kind=kind,
             workload_id="runtime-instance",
             workload_generation="generation-1",
+            **(
+                {
+                    "job_id": "runtime-job",
+                    "attempt_id": "attempt-1",
+                    "step_id": "step-1",
+                    "declared_secrets": [f"{other}/credential"]
+                    if outcome == "undeclared"
+                    else [f"{workspace}/credential", f"{other}/credential"],
+                }
+                if kind == "job"
+                else {}
+            ),
             auth_context=AuthContext.from_principal(creator),
             opaque_subject_token_hash=proof_hash,
             bound_reference_name=bound_reference_name,
@@ -336,11 +349,12 @@ def test_signed_workload_reads_persisted_secret(
             response.text if response.status_code != 200 else "value retrieved",
             flush=True,
         )
-        allowed = outcome in {"allowed", "cross-workspace-allowed", "alias-grant"}
+        # Only a Job's token reads Secret values, and only those its step declared.
+        allowed = kind == "job" and outcome in {"allowed", "cross-workspace-allowed", "alias-grant"}
         assert response.status_code == (200 if allowed else 401 if outcome == "tampered" else 403), response.text
         if allowed:
             assert response.json()["value"] == secret_values[target]
-        if outcome == "allowed":
+        if allowed and outcome == "allowed":
             assert launcher_binary is not None
             _run_launcher_against_service(ctx, launcher_binary, proof, workspace, tmp_path, creator)
 

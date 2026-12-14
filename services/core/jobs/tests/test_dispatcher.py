@@ -15,7 +15,10 @@ from types import SimpleNamespace
 from typing import Any, TypeVar
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
+from nemo_helix_plugin.client.errors import NotFoundError as ClientNotFoundError
+from nemo_helix_plugin.client.errors import PermissionDeniedError as ClientPermissionDeniedError
 from nemo_helix_plugin.entity_naming import NAME_MAX_LENGTH, NAME_PATTERN
 from nemo_helix_plugin.files.types import CreateFilesetRequest
 from nemo_helix_plugin.jobs.constants import PERSISTENT_JOB_STORAGE_PATH_ENVVAR
@@ -55,6 +58,7 @@ from nhx.core.jobs.app.dispatcher import (
     JobDispatcher,
     JobEnvironmentValidationError,
     JobOperationConflictError,
+    JobSecretValidationError,
     JobSetupFailedError,
     JobStatusUpdateSkippedError,
     JobStorageReclaimPendingError,
@@ -4292,6 +4296,36 @@ async def test_validate_job_secrets_checks_env_names_before_secret_lookups():
     with pytest.raises(JobEnvironmentValidationError):
         await dispatcher.validate_job_secrets(spec, "default")
     dispatcher.secrets.get_secret.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_validate_job_secrets_checks_each_secret_ref_like_a_from_secret_reference():
+    dispatcher = JobDispatcher.__new__(JobDispatcher)
+    dispatcher.secrets = AsyncMock()
+    spec = TestConstants.PLATFORM_SPEC.model_copy(deep=True)
+    spec.steps[0].environment = []
+    spec.steps[0].secret_refs = ["key", "team/shared"]
+
+    await dispatcher.validate_job_secrets(spec, "default")
+
+    assert [call.kwargs for call in dispatcher.secrets.get_secret.await_args_list] == [
+        {"name": "key", "workspace": "default"},
+        {"name": "shared", "workspace": "team"},
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("error", "status"), [(ClientNotFoundError, 404), (ClientPermissionDeniedError, 403)])
+async def test_validate_job_secrets_rejects_a_secret_ref_the_creator_cannot_read(error, status):
+    dispatcher = JobDispatcher.__new__(JobDispatcher)
+    dispatcher.secrets = AsyncMock()
+    dispatcher.secrets.get_secret.side_effect = error(httpx.Response(status, request=httpx.Request("GET", "http://x")))
+    spec = TestConstants.PLATFORM_SPEC.model_copy(deep=True)
+    spec.steps[0].environment = []
+    spec.steps[0].secret_refs = ["team/shared"]
+
+    with pytest.raises(JobSecretValidationError, match="team/shared"):
+        await dispatcher.validate_job_secrets(spec, "default")
 
 
 @pytest.mark.asyncio

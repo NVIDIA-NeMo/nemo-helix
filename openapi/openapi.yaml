@@ -18884,6 +18884,15 @@ components:
           title: Gateway Read Filesets
           description: Input filesets readable by a provider-bearing sandbox; authorized
             at job creation.
+        secret_refs:
+          items:
+            type: string
+          type: array
+          title: Secret Refs
+          description: Secrets, as `name` or `workspace/name`, whose values the step
+            reads through the Secrets API while it runs. Authorized at job creation.
+            A step's workload can read the value of only these Secrets and its `from_secret`
+            ones.
         lifecycle:
           allOf:
           - $ref: '#/components/schemas/StepLifecycle'

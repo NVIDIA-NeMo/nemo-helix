@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from kubernetes import client
+from nemo_helix_plugin.jobs.spec import HelixJobEnvironmentVariable, HelixJobSecretEnvironmentVariableRef
 from nhx.common.auth import AuthContext
 from nhx.common.auth.workload_delegations import (
     KUBERNETES_POD_UID_REFERENCE_NAME,
@@ -94,6 +95,11 @@ def _expected_name(bound_reference_value: str = "pod-uid-123") -> str:
 
 def test_manager_registers_pod_uid_bound_delegation(test_step_pending_with_auth_context):
     test_step_pending_with_auth_context.job_id = "immutable-job-id"
+    test_step_pending_with_auth_context.step_spec.environment = [
+        HelixJobEnvironmentVariable(name="KEY", from_secret=HelixJobSecretEnvironmentVariableRef(name="key")),
+        HelixJobEnvironmentVariable(name="PLAIN", value="1"),
+    ]
+    test_step_pending_with_auth_context.step_spec.secret_refs = ["team/shared", "default/key"]
     core_v1 = MagicMock()
     core_v1.list_namespaced_pod.return_value = client.V1PodList(items=[_pod("pod-uid-123")])
     register = MagicMock()
@@ -121,6 +127,7 @@ def test_manager_registers_pod_uid_bound_delegation(test_step_pending_with_auth_
     assert delegation.job_uid == "immutable-job-id"
     assert delegation.attempt_id == "test-job-attempt-id"
     assert delegation.step_id == "test-step-id"
+    assert delegation.declared_secrets == ["default/key", "team/shared"]
     assert delegation.auth_context == AuthContext.model_validate(
         test_step_pending_with_auth_context.auth_context.model_dump(mode="python", exclude_none=True)
     )

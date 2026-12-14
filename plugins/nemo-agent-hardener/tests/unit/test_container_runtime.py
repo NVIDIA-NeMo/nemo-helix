@@ -17,6 +17,7 @@ from nemo_agent_hardener_plugin.jobs import run as run_module
 from nemo_agent_hardener_plugin.jobs import synth_benign as synth_module
 from nemo_agent_hardener_plugin.jobs import victim_context as victim_context_module
 from nemo_agent_hardener_plugin.jobs.errors import AgentHardenerRunError
+from nemo_helix_plugin.agent_hardener.types import ModelChoice, WarGameModels
 from nemo_helix_plugin.jobs import executor as executor_module
 from nemo_helix_plugin.jobs.exceptions import HelixJobCompilationError
 from nemo_helix_plugin.jobs.execution_profiles import (
@@ -93,6 +94,50 @@ async def test_container_step_carries_the_config_the_task_pod_cannot_read() -> N
             "NEMO_AGENT_HARDENER_OPENSHELL_CLIENT_KEY_SECRET": "os-key",
         }.items()
     )
+
+
+class _ManifestWithSecrets:
+    async def get(self, entity_type: Any, *, name: str, workspace: str) -> Any:
+        return entity_type(
+            name=name,
+            workspace=workspace,
+            victim_image="reg.example/victim:1",
+            secret_refs={"API_KEY": "team/victim-key"},
+            deployed_secret_refs={"DB_PASSWORD": "db-password"},
+            models=WarGameModels(attack=ModelChoice(api_key_secret="attack-key")),
+        )
+
+
+@pytest.mark.usefixtures("api_config")
+@pytest.mark.parametrize("execution_profiles", [CPU_ONLY])
+@pytest.mark.parametrize("inference_key_exists", [True, False])
+async def test_a_jobs_step_declares_every_secret_its_task_reads(
+    inference_key_exists: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The step's token can read only the Secrets it declares, so each one the task reads must be listed."""
+
+    async def missing(_client: Any, refs: dict[str, str], _workspace: str) -> list[str]:
+        return [] if inference_key_exists or "inference key" not in refs else list(refs.values())
+
+    monkeypatch.setattr(_common, "missing_secret_refs", missing)
+    expected = sorted(
+        ["team/victim-key", "db-password", "attack-key", "analysis-key", "os-ca", "os-cert", "os-key"]
+        + (["agent-hardener-inference-key"] if inference_key_exists else [])
+    )
+    war_game = run_module.WarGameSpec(
+        manifest_id="m1", models=WarGameModels(analysis=ModelChoice(api_key_secret="analysis-key"))
+    )
+    synth = synth_module.SynthBenignSpec(manifest_id="m1")
+
+    war_game_spec = await run_module.AgentHardenerRunJob.compile(
+        workspace="default", spec=war_game, entity_client=_ManifestWithSecrets(), job_name=None, async_sdk=object()
+    )
+    synth_spec = await synth_module.AgentHardenerSynthBenignJob.compile(
+        workspace="default", spec=synth, entity_client=_ManifestWithSecrets(), job_name=None, async_sdk=object()
+    )
+
+    assert list(war_game_spec["steps"])[0]["secret_refs"] == expected
+    assert list(synth_spec["steps"])[0]["secret_refs"] == sorted(set(expected) - {"analysis-key"})
 
 
 @pytest.mark.parametrize("execution_profiles", [CPU_ONLY])

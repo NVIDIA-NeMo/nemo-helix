@@ -16,6 +16,7 @@ from nemo_helix_plugin.auth import ServiceAttributes
 from nemo_helix_plugin.auth.access import AuthContextAccessRule
 from nhx.common.auth.client import AuthClient
 from nhx.common.auth.models import Principal
+from nhx.common.auth.token_claims import DECLARED_SECRETS_CLAIM
 from nhx.common.auth.token_resolver import ResolvedTokenKind
 from nhx.common.auth.workload_tokens import (
     issue_service_workload_access_token_async,
@@ -139,6 +140,29 @@ async def test_subprocess_job_token_cannot_write_auth_context(tmp_path: Path) ->
     controller_auth = AuthClient(principal=controller.principal, config=config, resolved_bearer_token=controller)
     assert not AuthContextAccessRule.from_auth_client(child_auth).can_write
     assert AuthContextAccessRule.from_auth_client(controller_auth).can_write
+
+
+@pytest.mark.asyncio
+async def test_a_subprocess_jobs_token_names_the_secrets_its_step_declared(tmp_path: Path) -> None:
+    config = _token_exchange_config(tmp_path)
+    declared = await asyncio.to_thread(
+        issue_subprocess_job_access_token,
+        config,
+        task_id="task-123",
+        submitter=Principal(id="user:alice"),
+        declared_secrets=["default/key", "team/shared"],
+    )
+    undeclared = await asyncio.to_thread(
+        issue_subprocess_job_access_token, config, task_id="task-123", submitter=Principal(id="user:alice")
+    )
+
+    declared_token = await resolve_workload_access_token(config, declared)
+    undeclared_token = await resolve_workload_access_token(config, undeclared)
+
+    assert declared_token is not None
+    assert undeclared_token is not None
+    assert declared_token.claims.raw_claims[DECLARED_SECRETS_CLAIM] == ["default/key", "team/shared"]
+    assert undeclared_token.claims.raw_claims[DECLARED_SECRETS_CLAIM] == []
 
 
 @pytest.mark.asyncio

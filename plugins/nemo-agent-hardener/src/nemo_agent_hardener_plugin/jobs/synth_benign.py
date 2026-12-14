@@ -38,8 +38,8 @@ from nemo_agent_hardener_plugin.jobs.manifest import (
     _materialize_manifest,
 )
 from nemo_agent_hardener_plugin.jobs.records import _create_run, _run_data, _update_run, read_and_persist_suite
-from nemo_agent_hardener_plugin.jobs.run import _effective_models
-from nemo_helix_plugin.agent_hardener.types import SynthBenignSpec
+from nemo_agent_hardener_plugin.jobs.run import _effective_models, _step_secret_refs
+from nemo_helix_plugin.agent_hardener.types import SynthBenignSpec, WarGameModels
 from nemo_helix_plugin.entity_client import NemoEntitiesClient
 from nemo_helix_plugin.job import NemoJob
 from nemo_helix_plugin.job_context import JobContext
@@ -89,6 +89,7 @@ class AgentHardenerSynthBenignJob(NemoJob):
             cast(NemoEntitiesClient, entity_client), workspace=workspace, manifest_id=synth.manifest_id
         )
         _common.require_victim_image(executor, step="synth", manifest=manifest)
+        secret_refs = await _step_secret_refs(manifest, WarGameModels(), workspace=workspace, async_sdk=async_sdk)
         return HelixJobSpec(
             steps=[
                 HelixJobStep(
@@ -96,6 +97,7 @@ class AgentHardenerSynthBenignJob(NemoJob):
                     executor=executor,
                     config=synth.model_dump(mode="json"),
                     environment=environment,
+                    secret_refs=secret_refs,
                 ),
             ],
         )

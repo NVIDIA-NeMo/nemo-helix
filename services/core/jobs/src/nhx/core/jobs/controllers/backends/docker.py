@@ -354,6 +354,7 @@ class DockerJobBackend(JobBackend[ProviderT, DockerJobExecutionProfileConfig], G
             job_uid=step.job_id,  # as the Kubernetes backend sets it
             attempt_id=step.attempt_id,
             step_id=step.id,
+            declared_secrets=self._require_step_spec(step).declared_secrets(step.workspace),
             auth_context=auth_context,
             ttl_seconds_active=step_ttl_seconds_active(step, self._execution_profile_config.ttl_seconds_active),
         )

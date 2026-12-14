@@ -347,27 +347,25 @@ class JobDispatcher:
                     raise JobSecretValidationError(
                         "A gateway credential or input fileset is not accessible to the caller."
                     ) from exc
-            if not step.environment:
-                continue
-            for env_var in step.environment:
-                if env_var.from_secret:
-                    secret_ref = parse_entity_ref(env_var.from_secret.name, default_workspace=job_workspace)
-                    workspace, secret_name = secret_ref.workspace, secret_ref.name
-                    try:
-                        await self.secrets.get_secret(name=secret_name, workspace=workspace)
-                    except ClientNotFoundError as exc:
-                        raise JobSecretValidationError(f"Secret '{workspace}/{secret_name}' not found.") from exc
-                    except ClientPermissionDeniedError as exc:
-                        raise JobSecretValidationError(
-                            f"User does not have access to secret '{workspace}/{secret_name}'."
-                        ) from exc
-                    except Exception as exc:
-                        logger.exception(
-                            "Error validating secret", extra={"secret_name": secret_name, "workspace": workspace}
-                        )
-                        raise JobSecretValidationError(
-                            f"Unknown error when validating secret '{workspace}/{secret_name}'."
-                        ) from exc
+            from_secret_refs = [env.from_secret.name for env in step.environment or [] if env.from_secret]
+            for ref in [*from_secret_refs, *step.secret_refs]:
+                secret_ref = parse_entity_ref(ref, default_workspace=job_workspace)
+                workspace, secret_name = secret_ref.workspace, secret_ref.name
+                try:
+                    await self.secrets.get_secret(name=secret_name, workspace=workspace)
+                except ClientNotFoundError as exc:
+                    raise JobSecretValidationError(f"Secret '{workspace}/{secret_name}' not found.") from exc
+                except ClientPermissionDeniedError as exc:
+                    raise JobSecretValidationError(
+                        f"User does not have access to secret '{workspace}/{secret_name}'."
+                    ) from exc
+                except Exception as exc:
+                    logger.exception(
+                        "Error validating secret", extra={"secret_name": secret_name, "workspace": workspace}
+                    )
+                    raise JobSecretValidationError(
+                        f"Unknown error when validating secret '{workspace}/{secret_name}'."
+                    ) from exc
 
     async def create_job(
         self,

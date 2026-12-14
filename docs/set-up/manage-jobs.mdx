@@ -70,6 +70,8 @@ Definition updates must provide both `spec` and `platform_spec`; the Jobs Factor
 
 Create the secret in the Secrets service. In the job step's `environment` list, use `{"name": "API_TOKEN", "from_secret": {"name": "my-secret"}}` to reference it by name.
 
+With workload token exchange enabled, a running job can read the value of only the secrets its step declares. A step that reads a secret through the Secrets API at runtime instead of through its environment lists it in `secret_refs`, as `name` or `workspace/name`. The Jobs API checks that each declared secret exists and that you can read it when you submit the job.
+
 The Jobs API rejects inline `platform_spec.secrets[].value` with HTTP 422 when you create or update a job. When you rerun a previously saved job, Jobs clears any inline values from the Job definition and the new attempt. Historical attempts retain their saved definitions.
 
 ## Viewing Job Logs

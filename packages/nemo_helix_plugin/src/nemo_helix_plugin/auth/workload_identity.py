@@ -9,6 +9,7 @@ import datetime
 import io
 import logging
 import tarfile
+from collections.abc import Sequence
 
 from nemo_helix_plugin.auth import AuthContext
 from nemo_helix_plugin.auth.workload_delegations import (
@@ -136,6 +137,7 @@ def build_docker_opaque_workload_delegation(
     job_uid: str | None = None,
     attempt_id: str | None = None,
     step_id: str | None = None,
+    declared_secrets: Sequence[str] = (),
 ) -> tuple[WorkloadDelegationEntity, str]:
     """Build a Docker opaque-proof delegation row and the corresponding proof token.
 
@@ -165,6 +167,7 @@ def build_docker_opaque_workload_delegation(
             job_uid=job_uid,
             attempt_id=attempt_id,
             step_id=step_id,
+            declared_secrets=list(declared_secrets),
             auth_context=_copy_auth_context(auth_context),
             opaque_subject_token_hash=proof_token_hash,
             expires_at=workload_delegation_expires_at(ttl_seconds_active=ttl_seconds_active, now=now),
@@ -187,6 +190,7 @@ def build_kubernetes_pod_uid_workload_delegation(
     job_id: str | None = None,
     attempt_id: str | None = None,
     step_id: str | None = None,
+    declared_secrets: Sequence[str] = (),
 ) -> WorkloadDelegationEntity:
     """Build a Kubernetes Pod UID-bound delegation row."""
     _validate_optional_job_fields(job_id=job_id, attempt_id=attempt_id, step_id=step_id)
@@ -210,6 +214,7 @@ def build_kubernetes_pod_uid_workload_delegation(
         job_id=job_id,
         attempt_id=attempt_id,
         step_id=step_id,
+        declared_secrets=list(declared_secrets),
         auth_context=_copy_auth_context(auth_context),
         bound_reference_name=KUBERNETES_POD_UID_REFERENCE_NAME,
         bound_reference_value=pod_uid,

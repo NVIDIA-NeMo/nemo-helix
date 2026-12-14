@@ -1156,6 +1156,7 @@ def _auth_metadata(tmp_path, *, exited: bool = False, refreshed_ago: float = 0.0
         task_auth_service_attributes={"evals": {"build": "b-1"}},
         task_auth_job_id="id-1",
         task_auth_attempt_id="att-2",
+        task_auth_declared_secrets=["ws/key"],
         task_auth_refreshed_at=time.monotonic() - refreshed_ago,
     )
 
@@ -1191,6 +1192,7 @@ def test_refresh_task_auth_rotates_token_only_for_running_processes_past_half_tt
             task_id=metadata.task_id,
             job_id="id-1",
             attempt_id="att-2",
+            declared_secrets=["ws/key"],
         )
         assert time.monotonic() - metadata.task_auth_refreshed_at < 5
 
@@ -1329,9 +1331,11 @@ def _schedule_with_delegated_token(backend: SubprocessJobBackend, step, token_fi
         task_id: str,
         job_id: str | None,
         attempt_id: str | None,
+        declared_secrets: list[str],
     ) -> dict[str, str]:
         # The Job and attempt come from the step, never from the env the step's environment can set.
         assert (job_id, attempt_id) == (step.job_id, str(step.attempt_id))
+        assert declared_secrets == step.step_spec.declared_secrets(step.workspace)
         assert token_file.name == token_file_name
         assert token_file.parent.parent.name == task_id
         assert service_attributes == (step.auth_context.service_attributes if step.auth_context else {})
@@ -1352,10 +1356,12 @@ def test_schedule_registers_the_delegated_token_for_rotation(
     step.auth_context = AuthContext(
         principal_id="service:evals", principal_on_behalf_of="creator", service_attributes={"evals": {"build": "b-1"}}
     )
+    step.step_spec.secret_refs = ["team/shared"]
 
     _schedule_with_delegated_token(backend, step)
-    # A later change to the step's context must not reach the grant every refresh signs.
+    # A later change to the step must not reach the grant or Secrets every refresh signs.
     step.auth_context.service_attributes["evals"]["build"] = "b-2"
+    step.step_spec.secret_refs.append("team/other")
 
     key = SubprocessProcessKey(step.workspace, step.job, str(step.attempt_id), step.name)
     metadata = backend._process_registry.get(key)
@@ -1366,6 +1372,7 @@ def test_schedule_registers_the_delegated_token_for_rotation(
     assert metadata.task_auth_env == {"NHX_PRINCIPAL": '{"id": "creator"}'}
     assert metadata.task_auth_service_attributes == {"evals": {"build": "b-1"}}
     assert (metadata.task_auth_job_id, metadata.task_auth_attempt_id) == (step.job_id, str(step.attempt_id))
+    assert metadata.task_auth_declared_secrets == ["team/shared"]
 
 
 def test_schedule_signs_the_steps_job_not_one_its_environment_names(
@@ -1439,4 +1446,5 @@ def test_sync_rotates_the_token_of_a_running_process(
         task_id=metadata.task_id,
         job_id=step.job_id,
         attempt_id=str(step.attempt_id),
+        declared_secrets=metadata.task_auth_declared_secrets,
     )
