@@ -5,19 +5,29 @@ import copy
 import json
 import logging
 import re
+from collections.abc import Generator
+from contextlib import contextmanager
 from enum import Enum
 from functools import partial
 
 import httpx
 from jsonschema.exceptions import SchemaError
 from jsonschema.validators import validator_for
+from openai import AsyncOpenAI
 from pydantic import BaseModel, Field, field_validator
 
-from nhx_evals_sdk.inference import InferenceFn, PreprocessRequest, deep_merge, infer_with_token_fallback
+from nhx_evals_sdk.inference import (
+    InferenceFn,
+    PreprocessRequest,
+    deep_merge,
+    infer_with_token_fallback,
+    merge_default_headers,
+    requests_log_var,
+)
 from nhx_evals_sdk.logging_utils import escape_log_value
+from nhx_evals_sdk.resilience.classifier import endpoint_identity
 from nhx_evals_sdk.session import session_cache, session_lock
 from nhx_evals_sdk.values import Model
-from nhx_evals_sdk.values.models import completion_route
 
 _logger = logging.getLogger(__name__)
 
@@ -151,6 +161,15 @@ class InferenceStructuredOutput(PreprocessRequest):
         return deep_merge(request, self.inference_param)
 
 
+def pop_unresolved_format(hooks: list[PreprocessRequest]) -> InferenceStructuredOutput | None:
+    """Take a row-local copy of the automatic format hook, leaving explicit hooks in order."""
+    for index, hook in enumerate(hooks):
+        if isinstance(hook, InferenceStructuredOutput) and not hook.resolved:
+            hooks.pop(index)
+            return copy.copy(hook)
+    return None
+
+
 def default_structured_output_mode(format: str | None = None) -> StructuredOutputMode:
     """Return the provisional mode used before preflight probes the endpoint.
 
@@ -238,6 +257,24 @@ def _is_probe_valid_json(content: str, probe_schema: dict) -> bool:
         return False
 
 
+class DeferredProbeError(RuntimeError):
+    """A run-level preflight failure discovered while rendering a row."""
+
+
+@contextmanager
+def deferred_probe() -> Generator[None]:
+    """Keep probe traffic out of row traces and failures out of row recovery."""
+    token = requests_log_var.set([])
+    try:
+        yield
+    except Exception as error:
+        if session_cache() is None:
+            raise  # A direct scorer has no row-error handler.
+        raise DeferredProbeError(f"Structured output preflight failed: {error}") from error
+    finally:
+        requests_log_var.reset(token)
+
+
 async def detect_structured_output_mode(
     *,
     format: str | None = None,
@@ -246,40 +283,63 @@ async def detect_structured_output_mode(
     api_key: str | None,
     probe_schema: dict | None = None,
     use_chat: bool = True,
+    client: AsyncOpenAI | None = None,
+    default_headers: dict[str, str] | None = None,
     use_cache: bool = True,
+    direct_cache: dict | None = None,
+    request: dict | None = None,
     max_retries: int = 1,
 ) -> StructuredOutputMode:
     """Detect the structured output mode an endpoint actually honours.
 
-    Chat probes try ``response_format`` before the two ``guided_json`` placements. Text prompts probe
-    guided JSON on completions. An explicit chat URL also allows a text judge to try ``response_format``
-    on chat, just as it does when scoring.
+    Chat probes try ``response_format`` first. Both routes try the two ``guided_json`` placements
+    before falling back to a prompt instruction.
 
     Results are cached for the enclosing :func:`begin_evaluation_session`. ``format`` is accepted
     for compatibility and ignored.
     """
     _ = format
 
-    probe = partial(
-        _probe_structured_output_mode,
-        model=model,
-        inference_fn=inference_fn,
-        api_key=api_key,
-        probe_schema=probe_schema,
-        max_retries=max_retries,
-        use_chat=use_chat,
-    )
-    cache = session_cache() if use_cache else None
+    context = {key: request[key] for key in ("model", "extra_headers", "extra_query") if request and key in request}
+
+    async def probe() -> StructuredOutputMode:
+        transport = (
+            partial(inference_fn, client=client, default_headers=default_headers)
+            if client is not None or default_headers
+            else inference_fn
+        )
+        mode = await _probe_structured_output_mode(
+            model=model,
+            inference_fn=transport,
+            api_key=api_key,
+            probe_schema=probe_schema,
+            max_retries=max_retries,
+            use_chat=use_chat,
+            context=context,
+        )
+        _logger.info("Structured output probe for %s selected %s", escape_log_value(model.name), mode.value)
+        return mode
+
+    cache = session_cache()
     if cache is None:
+        cache = direct_cache
+    if cache is None or not use_cache:
         return await probe()
 
-    # Keyed on the endpoint, not the credential: a session is assumed to be single-principal.
-    cache_key = ("structured_output_mode", model.url, model.name, use_chat)
+    headers = merge_default_headers(model, default_headers)
+    identity = endpoint_identity(
+        str(client.base_url) if client else model.url,
+        model.name,
+        json.dumps([api_key or model.api_key, headers, context], sort_keys=True),
+    )
+    cache_key = ("structured_output_mode", model.url, identity, client, id(inference_fn), use_chat)
+    # Keep callback identities live for this session, including unhashable callable objects.
+    cache.setdefault(("inference_fn", id(inference_fn)), inference_fn)
     cached = cache.get(cache_key)
     if cached is not None:
         return cached
 
-    async with session_lock():
+    async with session_lock(cache_key, cache=cache):
         cached = cache.get(cache_key)
         if cached is not None:
             return cached
@@ -296,14 +356,18 @@ async def _probe_structured_output_mode(
     probe_schema: dict | None,
     max_retries: int,
     use_chat: bool,
+    context: dict,
 ) -> StructuredOutputMode:
     """Probe an endpoint for the structured output encoding it honours, without consulting cache."""
     probe_schema = _default_probe_schema() if probe_schema is None else probe_schema
 
     # Must not name the schema: every mode would then pass and enforcement would silently vanish.
     probe_message = "Return ONLY a JSON object that matches the provided schema exactly. No prose or code fences."
-    chat_request = {"messages": [{"role": "user", "content": probe_message}], "max_tokens": _PROBE_MAX_TOKENS}
-    text_request = {"prompt": probe_message, "max_tokens": _PROBE_MAX_TOKENS}
+    base_request: dict = {"max_tokens": _PROBE_MAX_TOKENS, **context}
+    if use_chat:
+        base_request["messages"] = [{"role": "user", "content": probe_message}]
+    else:
+        base_request["prompt"] = probe_message
     # Deep-copied so `probe_schema` stays unreachable from the request: Pydantic copies only a
     # dict's top level, and `probe_schema` is what the response is validated against.
     try:
@@ -312,7 +376,7 @@ async def _probe_structured_output_mode(
         return StructuredOutputMode.UNSUPPORTED
 
     candidates = [StructuredOutputMode.ROOT_GUIDED_JSON, StructuredOutputMode.NVEXT_GUIDED_JSON]
-    if use_chat or completion_route(model.url) == "/chat/completions":
+    if use_chat:
         candidates.insert(0, StructuredOutputMode.OPENAI_RESPONSE_FORMAT)
 
     async def send_probe() -> dict:
@@ -320,7 +384,6 @@ async def _probe_structured_output_mode(
 
     for mode in candidates:
         probe.set_mode(mode)
-        base_request = chat_request if use_chat or mode == StructuredOutputMode.OPENAI_RESPONSE_FORMAT else text_request
         try:
             response = await infer_with_token_fallback(send_probe, base_request)
         except Exception as error:

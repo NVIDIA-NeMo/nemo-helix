@@ -843,7 +843,10 @@ class TestLLMJudgeMetric:
         assert request["max_tokens"] == 1024
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(("path", "template"), [("/v1/completions", None), ("/v1", {"prompt": "Rate the answer."})])
+    @pytest.mark.parametrize(
+        ("path", "template"),
+        [("/v1/completions", None), ("/v1", {"prompt": "{{ item.prompt }}"}), ("/v1", "{{ item.prompt }}")],
+    )
     async def test_completion_only_judge_probes_and_scores_on_completions(self, path, template):
         model = Model(url=f"https://judge.example.test{path}", name="judge")
         metric = LLMJudgeMetric(model=model, scores=[_make_metric_score()], prompt_template=template)
@@ -1399,9 +1402,10 @@ class TestGenerateStructuredOutput:
         assert request["messages"][-1] == {"role": "user", "content": "Rate this answer: Paris"}
         assert "response_format" in request
 
-    def test_render_request_keeps_string_prompt_when_structured_output_unsupported(self):
+    @pytest.mark.parametrize("chat", [True, False])
+    def test_render_request_uses_explicit_route_when_structured_output_unsupported(self, chat):
         metric = LLMJudgeMetric(
-            model=_make_model(),
+            model=_make_model() if chat else _make_completion_model(),
             scores=[RubricScore(name="quality", rubric=[Rubric(label="good", value=1), Rubric(label="bad", value=0)])],
             prompt_template="Rate this answer: {{ item.answer }}",
         )
@@ -1411,13 +1415,14 @@ class TestGenerateStructuredOutput:
 
         request = metric._render_request({"answer": "Paris"}, {})
 
-        assert "messages" not in request
-        assert request["prompt"].endswith("Rate this answer: Paris")
+        assert ("messages" in request) == chat
+        text = request["messages"][-1]["content"] if chat else request["prompt"]
+        assert text.endswith("Rate this answer: Paris")
 
     @pytest.mark.parametrize("mode", [StructuredOutputMode.ROOT_GUIDED_JSON, StructuredOutputMode.NVEXT_GUIDED_JSON])
     def test_render_request_keeps_prompt_and_completion_options_with_guided_json(self, mode):
         metric = LLMJudgeMetric(
-            model=_make_model(),
+            model=_make_completion_model(),
             scores=[RubricScore(name="quality", rubric=[Rubric(label="good", value=1), Rubric(label="bad", value=0)])],
             prompt_template={"prompt": "Rate this answer: {{ item.answer }}", "echo": False},
         )
@@ -1852,13 +1857,14 @@ async def test_judge_deadline_stops_stalled_inference(phase):
 
 
 @pytest.mark.asyncio
-async def test_concurrent_direct_compute_scores_probe_the_endpoint_once():
+@pytest.mark.parametrize("template", [None, "{{ item.prompt }}"])
+async def test_concurrent_direct_compute_scores_probe_the_endpoint_once(template):
     """Direct callers may gather many compute_scores() with no run session to cache detection.
 
     Without serialising the self-preflight, every concurrent call would see an unresolved hook and
     probe the same endpoint at once -- hundreds of extra requests before any scoring happens.
     """
-    metric = LLMJudgeMetric(model=_make_model(), scores=[_make_metric_score()])
+    metric = LLMJudgeMetric(model=_make_model(), scores=[_make_metric_score()], prompt_template=template)
     probes: list[dict] = []
 
     async def inference_fn(*args, **kwargs):

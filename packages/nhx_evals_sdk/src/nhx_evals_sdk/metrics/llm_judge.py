@@ -7,7 +7,7 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from copy import copy, deepcopy
 from typing import Any, Literal, Protocol, Self
 
@@ -32,7 +32,9 @@ from nhx_evals_sdk.resolver_protocols import ModelResolver, SecretResolver
 from nhx_evals_sdk.structured_output import (
     InferenceStructuredOutput,
     StructuredOutputMode,
+    deferred_probe,
     detect_structured_output_mode,
+    pop_unresolved_format,
 )
 from nhx_evals_sdk.templates import render_request, renders_native_request
 from nhx_evals_sdk.values.common import SupportedJobTypes
@@ -40,10 +42,9 @@ from nhx_evals_sdk.values.llm_judge_defaults import (
     default_judge_prompt_template_chat,
     default_judge_prompt_template_completions,
     default_judge_prompt_template_for_model,
-    is_chat_inference,
 )
 from nhx_evals_sdk.values.metrics import LLM_JUDGE_SCORES_CONTEXT_KEY, LLMJudge
-from nhx_evals_sdk.values.models import Model, ModelRef
+from nhx_evals_sdk.values.models import Model, ModelRef, completion_route
 from nhx_evals_sdk.values.params import InferenceParams, ReasoningParams, RunConfig, RunConfigOnline
 from nhx_evals_sdk.values.results import MetricScore
 from nhx_evals_sdk.values.scores import (
@@ -99,6 +100,7 @@ class LLMJudgeMetric(JudgeModelMixin, HooksBase, LLMJudge):
     _use_max_completion_tokens: bool = False
     _api_key: str | None = None
     _client: AsyncOpenAI | None = PrivateAttr(default=None)
+    _direct_probe_cache: dict = PrivateAttr(default_factory=dict)
     _preflight_lock: asyncio.Lock | None = PrivateAttr(default=None)
     _inference_fn: InferenceFn | None = None
     _parsers: dict[str, ScoreParser] = PrivateAttr(default_factory=dict)
@@ -116,6 +118,7 @@ class LLMJudgeMetric(JudgeModelMixin, HooksBase, LLMJudge):
     def __setstate__(self, state: dict[str, Any]) -> None:
         """Restore field defaults omitted by older pickled judges."""
         super().__setstate__(state)
+        self._direct_probe_cache = {}
         for name, field in type(self).model_fields.items():
             if name not in self.__dict__ and not field.is_required():
                 self.__dict__[name] = field.get_default(call_default_factory=True, validated_data=self.__dict__)
@@ -141,19 +144,22 @@ class LLMJudgeMetric(JudgeModelMixin, HooksBase, LLMJudge):
                 {
                     k: v
                     for k, v in self.__pydantic_private__.items()
-                    if v is not PydanticUndefined and k not in {"_client", "_api_key", "_preflight_lock"}
+                    if v is not PydanticUndefined
+                    and k not in {"_client", "_api_key", "_preflight_lock", "_direct_probe_cache"}
                 },
                 memo=memo,
             )
             private_attrs["_client"] = None
             private_attrs["_api_key"] = None
             private_attrs["_preflight_lock"] = None
+            private_attrs["_direct_probe_cache"] = {}
             object.__setattr__(m, "__pydantic_private__", private_attrs)
 
         return m
 
     def set_inference_fn(self, inference_fn: InferenceFn) -> None:
         """Set the inference function to use for LLM calls."""
+        self._direct_probe_cache = {}
         self._inference_fn = inference_fn
 
     def apply_evaluation_job_params(self, params: RunConfig) -> None:
@@ -216,6 +222,7 @@ class LLMJudgeMetric(JudgeModelMixin, HooksBase, LLMJudge):
         """Resolve judge model references before the metric is used for evaluation."""
         await resolve_model_refs(self, model_resolver)
         self._client = None
+        self._direct_probe_cache = {}
         self._api_key = None
         # `_preflight_lock` is deliberately not reset: clearing it mid-run would split preflight
         # synchronisation and let an in-flight scorer send an unprobed request.
@@ -234,40 +241,52 @@ class LLMJudgeMetric(JudgeModelMixin, HooksBase, LLMJudge):
             self._client = inference.new_inference_client(model, api_key=self._api_key)
 
     async def preflight(self) -> None:
-        """Resolve structured-output mode once before parallel inference starts."""
-        model = self._require_model()
-        if not self.structured_output:
-            return
-
-        structured_hook: InferenceStructuredOutput | None = None
-        for hook in self._preprocess_hooks:
-            if isinstance(hook, InferenceStructuredOutput):
-                structured_hook = hook
-                break
-
-        if structured_hook is None:
-            return
-
-        was_resolved = structured_hook.resolved
-        async with _judge_deadline("probe", self.probe_timeout_seconds), self._require_preflight_lock():
-            if not was_resolved and structured_hook.resolved:
-                return  # A concurrent caller completed this probe.
-            self._ensure_default_prompt_template()
+        """Probe a known route up front, or defer until row-specific routing is available."""
+        self._ensure_default_prompt_template()
+        hook = self._structured_hook()
+        if hook is not None and self.structured_output and not self._probe_needs_row():
             template = self.prompt_template
-            use_chat = isinstance(template, dict) and "messages" in template
-            if isinstance(template, str) and renders_native_request(template):
-                # Only the row supplies the request shape. Use the configured route during preflight.
-                use_chat = is_chat_inference(model.url)
+            await self._resolve_probe(hook, use_chat=isinstance(template, dict) and "messages" in template)
+
+    def _structured_hook(self) -> InferenceStructuredOutput | None:
+        return next((h for h in self._preprocess_hooks if isinstance(h, InferenceStructuredOutput)), None)
+
+    def _probe_needs_row(self) -> bool:
+        template = self.prompt_template
+        routing_fields = {"model", "extra_headers", "extra_query", "messages", "prompt"}
+        if isinstance(template, str) and renders_native_request(template):
+            return True
+        if isinstance(template, dict) and template.keys() & {"model", "extra_headers", "extra_query"}:
+            return True
+        for hook in self._preprocess_hooks:
+            if type(hook) is inference.AddInferenceParameter:
+                if hook.params.keys() & routing_fields:
+                    return True
+            elif type(hook) not in (inference.InjectSystemMessage, inference.LogHook, InferenceStructuredOutput):
+                return True
+        return False
+
+    async def _resolve_probe(
+        self, hook: InferenceStructuredOutput, *, use_chat: bool, request: dict | None = None
+    ) -> None:
+        model = self._require_model()
+        was_resolved = hook.resolved
+        lock = self._require_preflight_lock() if request is None else nullcontext()
+        async with _judge_deadline("probe", self.probe_timeout_seconds), lock:
+            if not was_resolved and hook.resolved:
+                return  # A concurrent caller completed this probe.
             with use_retry_backoff(self.backoff_initial_ms, self.backoff_cap_ms):
                 mode = await detect_structured_output_mode(
                     model=model,
                     inference_fn=self.inference_fn,
                     api_key=self._api_key,
                     max_retries=self.probe_max_retries,
-                    use_chat=use_chat,
+                    use_chat=use_chat or completion_route(model.url) == "/chat/completions",
+                    client=self.client,
+                    request=request,
+                    direct_cache=self._direct_probe_cache if request is not None else None,
                 )
-            structured_hook.set_mode(mode)
-            _logger.info("Structured output mode selected for %s: %s", model.name, mode.value)
+            hook.set_mode(mode)
 
     def _require_preflight_lock(self) -> asyncio.Lock:
         """Return this metric's preflight lock, created lazily to keep the metric deep-copyable."""
@@ -275,19 +294,12 @@ class LLMJudgeMetric(JudgeModelMixin, HooksBase, LLMJudge):
             self._preflight_lock = asyncio.Lock()
         return self._preflight_lock
 
-    def _has_unresolved_structured_output_hook(self) -> bool:
-        """Return whether a structured-output hook is still carrying an unprobed default."""
-        return any(isinstance(hook, InferenceStructuredOutput) and not hook.resolved for hook in self._preprocess_hooks)
-
-    def _structured_output_needs_chat(self) -> bool:
-        """Whether structured output adds ``response_format``, which only the chat endpoint accepts.
-
-        Guided JSON travels in ``extra_body`` and text completions accept it, so those modes keep the
-        prompt there along with any completion-only options such as ``echo``.
-        """
+    @staticmethod
+    def _structured_output_needs_chat(hooks: list[inference.PreprocessRequest]) -> bool:
+        """Whether a format hook needs the chat-only response_format parameter."""
         return any(
             isinstance(hook, InferenceStructuredOutput) and hook.mode == StructuredOutputMode.OPENAI_RESPONSE_FORMAT
-            for hook in self._preprocess_hooks
+            for hook in hooks
         )
 
     @property
@@ -334,6 +346,9 @@ class LLMJudgeMetric(JudgeModelMixin, HooksBase, LLMJudge):
             self._score_dumps[score.name] = score.model_dump(mode="json", exclude={"parser"})
 
     def _render_request(self, item: dict, sample: TemplateSample) -> dict:
+        return self._prepare_request(self._render_prompt(item, sample), self._preprocess_hooks)
+
+    def _render_prompt(self, item: dict, sample: TemplateSample) -> dict:
         sample_payload = sample_template_payload(sample)
         overlapping_keys = set(item.keys()) & set(sample_payload.keys())
         if overlapping_keys:
@@ -354,18 +369,22 @@ class LLMJudgeMetric(JudgeModelMixin, HooksBase, LLMJudge):
                 f"Model reference '{model_ref}' has not been resolved. "
                 "Register it with LocalBackend.model_resolver.register_model() before local execution."
             )
-        request = render_request(self.prompt_template, context=context)
-        if "prompt" in request and "messages" not in request and self._structured_output_needs_chat():
-            # Text completions reject response_format, so send the prompt to chat instead.
-            request["messages"] = [{"role": "user", "content": request.pop("prompt")}]
+        return render_request(self.prompt_template, context=context)
+
+    def _prepare_request(self, request: dict, hooks: list[inference.PreprocessRequest]) -> dict:
+        explicit_chat = completion_route(self._require_model().url) == "/chat/completions"
+        if explicit_chat or self._structured_output_needs_chat(hooks):
+            _promote_text_prompt(request)
         _serialize_message_contents(request)
-
-        if "max_tokens" not in request:
+        if "max_tokens" not in request and "max_completion_tokens" not in request:
             request["max_tokens"] = 1024
-        if self._use_max_completion_tokens:
-            request["max_completion_tokens"] = request.pop("max_tokens")
 
-        return self._apply_preprocess_hooks(request)
+        request = inference.preprocess_request(request, hooks)
+        if explicit_chat:
+            _promote_text_prompt(request)  # A custom hook may have supplied a new prompt.
+        if self._use_max_completion_tokens and "messages" in request and "max_tokens" in request:
+            request.setdefault("max_completion_tokens", request.pop("max_tokens"))
+        return request
 
     def _enable_max_completion_tokens(self) -> None:
         if not self._use_max_completion_tokens:
@@ -383,12 +402,22 @@ class LLMJudgeMetric(JudgeModelMixin, HooksBase, LLMJudge):
 
     async def compute_scores(self, input: MetricInput) -> MetricResult:
         """Compute structured score output for one item/sample pair."""
-        if self._has_unresolved_structured_output_hook():
-            await self.preflight()
-
-        item = input.row.data
-        sample = input.candidate
-        request = self._render_request(item, sample)
+        request = self._render_prompt(input.row.data, input.candidate)
+        hooks = self._preprocess_hooks
+        row_format = None
+        hook = self._structured_hook()
+        if hook is not None and not hook.resolved:
+            if self._probe_needs_row():
+                hooks = list(hooks)
+                row_format = pop_unresolved_format(hooks)
+            else:
+                with deferred_probe():
+                    await self.preflight()
+        request = self._prepare_request(request, hooks)
+        if row_format is not None:
+            with deferred_probe():
+                await self._resolve_probe(row_format, use_chat="messages" in request, request=request)
+            request = row_format.preprocess(request)
 
         try:
             async with _judge_deadline("scoring", self.scoring_timeout_seconds):
@@ -417,6 +446,11 @@ class LLMJudgeMetric(JudgeModelMixin, HooksBase, LLMJudge):
             _logger.debug("Parsed score %s: %s", score_name, score.value)
             result.outputs.extend(_score_outputs(parser.score, score.value, _selected_rubric_label(score)))
         return result
+
+
+def _promote_text_prompt(request: dict) -> None:
+    if "prompt" in request and "messages" not in request:
+        request["messages"] = [{"role": "user", "content": request.pop("prompt")}]
 
 
 def _serialize_message_contents(request: dict) -> None:

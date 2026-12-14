@@ -12,7 +12,6 @@ import uuid
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
-from functools import partial
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
 from logging import getLogger
@@ -64,11 +63,11 @@ from nhx_evals_sdk.agent_inference import (
 )
 from nhx_evals_sdk.execution.metric_execution import (
     generate_online_sample,
-    resolve_target_structured_output_mode,
     run_sync,
 )
 from nhx_evals_sdk.resilience.target_runtime import measure_target_runtime
 from nhx_evals_sdk.session import begin_evaluation_session
+from nhx_evals_sdk.structured_output import DeferredProbeError
 from nhx_evals_sdk.execution.samples import build_metric_input
 from nhx_evals_sdk.inference import InferenceFn
 from nhx_evals_sdk.metrics.protocol import Metric, MetricWithPreflight, validate_metric_result
@@ -316,6 +315,8 @@ class AgentEvaluator:
                         metric=metric,
                         row_index=row_index,
                     )
+                except DeferredProbeError:
+                    raise
                 except Exception as exc:
                     if config.fail_fast:
                         raise
@@ -335,8 +336,8 @@ class AgentEvaluator:
                         diagnostic=_exception_diagnostic(exc, metric_type_name(metric)),
                     )
 
-        return await asyncio.gather(
-            *[
+        return await gather_or_cancel(
+            [
                 guarded_score(task, trial, metric)
                 for task in tasks
                 for trial in trials_by_task.get(task.id, [])
@@ -415,6 +416,8 @@ class AgentEvaluator:
                                 default_headers=self.default_headers,
                                 agent_eval_context=agent_eval_context,
                             )
+                        except DeferredProbeError:
+                            raise
                         except Exception as exc:
                             if params.ignore_request_failure:
                                 return _failed_generation_trial(task, target, exc, runtime_sec=target_runtime.seconds)
@@ -562,12 +565,6 @@ async def _generate_sample(
             cast(InferenceFn, inference_fn) if inference_fn is not None else inference.make_inference_request
         )
         model_client = client if isinstance(client, AsyncOpenAI) else None
-        await resolve_target_structured_output_mode(
-            preprocess_hooks=preprocess_hooks,
-            model=target,
-            inference_fn=partial(model_inference_fn, client=model_client, default_headers=default_headers),
-            params=model_params,
-        )
         return await generate_online_sample(
             target=target,
             row=row,

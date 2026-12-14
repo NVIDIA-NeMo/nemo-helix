@@ -22,7 +22,6 @@ from nhx_evals_sdk.agent_eval.tasks import AgentEvalTask
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentEvalTrialStatus, AgentOutput
 from nhx_evals_sdk.execution.metric_execution import (
     generate_online_sample,
-    resolve_target_structured_output_mode,
 )
 from nhx_evals_sdk.metrics.protocol import MetricInput, MetricOutput, MetricOutputSpec, MetricResult
 from nhx_evals_sdk.values import InferenceParams, Model, RunConfigOnlineModel
@@ -250,13 +249,6 @@ class ProfBenchModelJudge:
 
     async def judge(self, request: ProfBenchJudgeRequest) -> ProfBenchJudgeDecision:
         preprocess_hooks, postprocess_hooks = inference.new_hooks(self.params)
-        # Hooks are rebuilt per judge call, so this relies on detection being cached per endpoint.
-        await resolve_target_structured_output_mode(
-            preprocess_hooks=preprocess_hooks,
-            model=self.model,
-            inference_fn=self.inference_fn,
-            params=self.params,
-        )
         sample = await generate_online_sample(
             target=self.model,
             row={"prompt": _render_judge_prompt(request)},

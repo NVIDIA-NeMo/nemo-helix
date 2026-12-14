@@ -13,13 +13,11 @@ from typing import Any
 from nhx_evals_sdk.dataset_schemas.common import _MISSING, get_value_at_path
 from nhx_evals_sdk.dataset_schemas.compatibility import apply_column_mapping_to_row
 from nhx_evals_sdk.datasets.loader import prepare_dataset_rows
-from nhx_evals_sdk.execution import benchmark_execution
 from nhx_evals_sdk.execution.backends.base import BackendParams
 from nhx_evals_sdk.execution.benchmark_execution import evaluate_benchmark as sdk_evaluate_benchmark
 from nhx_evals_sdk.execution.metric_execution import (
     _merge_online_hooks,
     evaluate_metric,
-    resolve_target_structured_output_mode,
 )
 from nhx_evals_sdk.execution.utils import prepare_metric_for_execution, unique_metric_keys
 from nhx_evals_sdk.inference import PostprocessResponse, PreprocessRequest
@@ -27,7 +25,7 @@ from nhx_evals_sdk.metrics.protocol import Metric
 from nhx_evals_sdk.resolver_protocols import SecretResolver
 from nhx_evals_sdk.resolvers import LocalModelResolver, LocalSecretResolver
 from nhx_evals_sdk.session import begin_evaluation_session
-from nhx_evals_sdk.values import DatasetInput, FieldMapping, Model
+from nhx_evals_sdk.values import DatasetInput, FieldMapping
 from nhx_evals_sdk.values.multi_metric_results import BenchmarkEvaluationResult, namespace_result
 from nhx_evals_sdk.values.results import AggregateFieldName, EvaluationResult
 from nhx_evals_sdk.values.retrieval import Retrieval
@@ -238,16 +236,6 @@ class LocalBackend:
         else:
             merged_preprocess_hooks = tuple(preprocess_hooks or ())
             merged_postprocess_hooks = tuple(postprocess_hooks or ())
-        # This path builds target hooks itself and bypasses evaluate_metric, so it resolves here.
-        if isinstance(target, Model):
-            await resolve_target_structured_output_mode(
-                preprocess_hooks=merged_preprocess_hooks,
-                model=target,
-                # Attribute lookup, not a bound import: the probe must use the same transport
-                # evaluate_benchmark defaults to, including when that binding is swapped.
-                inference_fn=benchmark_execution.make_inference_request,
-                params=params,
-            )
         return await sdk_evaluate_benchmark(
             metrics=metrics_built,
             rows=rows,

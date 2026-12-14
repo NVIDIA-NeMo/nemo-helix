@@ -10,7 +10,6 @@ from contextvars import ContextVar
 from typing import Any
 
 _CACHE: ContextVar[dict[Hashable, Any] | None] = ContextVar("evaluation_session_cache", default=None)
-_LOCK: ContextVar[asyncio.Lock | None] = ContextVar("evaluation_session_lock", default=None)
 
 
 @asynccontextmanager
@@ -29,12 +28,10 @@ async def begin_evaluation_session() -> AsyncGenerator[None, None]:
         return
 
     cache_token = _CACHE.set({})
-    lock_token = _LOCK.set(asyncio.Lock())
     try:
         yield
     finally:
         _CACHE.reset(cache_token)
-        _LOCK.reset(lock_token)
 
 
 def session_cache() -> dict[Hashable, Any] | None:
@@ -42,6 +39,10 @@ def session_cache() -> dict[Hashable, Any] | None:
     return _CACHE.get()
 
 
-def session_lock() -> asyncio.Lock:
-    """Return the active run's lock, or a throwaway one outside a session."""
-    return _LOCK.get() or asyncio.Lock()
+def session_lock(key: Hashable = None, *, cache: dict | None = None) -> asyncio.Lock:
+    """Serialize callers resolving the same key within the current run."""
+    if cache is None:
+        cache = session_cache()
+    if cache is None:
+        return asyncio.Lock()
+    return cache.setdefault(("lock", key), asyncio.Lock())

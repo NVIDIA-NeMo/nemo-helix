@@ -59,8 +59,10 @@ from nhx_evals_sdk.metrics.protocol import (
     validate_metric_result,
 )
 from nhx_evals_sdk.resilience.api import await_with_cancellation, use_resilience_session
-from nhx_evals_sdk.resilience.errors import first_failure_cause, iter_leaf_causes
+from nhx_evals_sdk.resilience.errors import find_cause, first_failure_cause, iter_leaf_causes
 from nhx_evals_sdk.resilience.target_runtime import measure_target_runtime
+from nhx_evals_sdk.session import begin_evaluation_session
+from nhx_evals_sdk.structured_output import DeferredProbeError
 from nhx_evals_sdk.values import (
     Agent,
     AgentBase,
@@ -338,6 +340,8 @@ async def _run_producer_workers(
                         # TODO: Consider matching ComputeMetricPipeline by applying
                         # offline postprocess hooks after reconciling service
                         # progress tracking so sample hooks do not double count.
+            except DeferredProbeError:
+                raise
             except Exception as e:
                 if not tolerate_failure:
                     raise EvaluationError(
@@ -400,6 +404,8 @@ async def _metric_worker(
             metric_result = _normalize_metric_result(
                 await await_with_cancellation(pipeline.metric.compute_scores(metric_input)), pipeline.output_spec
             )
+        except DeferredProbeError:
+            raise
         except Exception as e:
             if not tolerate_failure:
                 raise EvaluationError(
@@ -583,7 +589,7 @@ async def evaluate_benchmark(
         client = new_agent_inference_client()
         client_close_fn = client.aclose
 
-    async with use_resilience_session():
+    async with use_resilience_session(), begin_evaluation_session():
         try:
             await _run_streaming_pipeline(
                 items=rows,
@@ -603,15 +609,17 @@ async def evaluate_benchmark(
                 logger=log,
             )
         except Exception as exc:
+            if probe_error := find_cause(exc, DeferredProbeError):
+                raise probe_error from probe_error.__cause__
             if benchmark_error := _benchmark_error_from_exception(exc):
                 # TaskGroup wraps worker failures in ExceptionGroup. Re-raise
                 # the typed SDK error as the public exception while preserving
                 # the original row-level failure as its cause.
                 raise benchmark_error from benchmark_error.__cause__
             raise
-
-    if client_close_fn:
-        await client_close_fn()
+        finally:
+            if client_close_fn:
+                await client_close_fn()
 
     row_generation_requests = [list(row.requests) for row in row_scores]
 

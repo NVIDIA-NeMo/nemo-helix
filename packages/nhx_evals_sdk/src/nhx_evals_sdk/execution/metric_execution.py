@@ -42,7 +42,6 @@ from nhx_evals_sdk.execution.scoring import (
 )
 from nhx_evals_sdk.execution.values import EvaluationError, EvaluationPhase
 from nhx_evals_sdk.inference import InferenceMetricBase
-from nhx_evals_sdk.logging_utils import escape_log_value
 from nhx_evals_sdk.metrics.protocol import (
     Metric,
     MetricResult,
@@ -55,6 +54,9 @@ from nhx_evals_sdk.session import begin_evaluation_session
 from nhx_evals_sdk.structured_output import (
     InferenceStructuredOutput,
     detect_structured_output_mode,
+    deferred_probe,
+    pop_unresolved_format,
+    DeferredProbeError,
 )
 from nhx_evals_sdk.templates import render_request
 from nhx_evals_sdk.values import (
@@ -274,6 +276,9 @@ async def resolve_target_structured_output_mode(
     model: Model,
     inference_fn: inference.InferenceFn,
     params: RunConfig | RunConfigOnline | RunConfigOnlineModel | None,
+    request: dict | None = None,
+    client: AsyncOpenAI | None = None,
+    default_headers: dict[str, str] | None = None,
 ) -> None:
     """Probe the target endpoint and set the generation hook's encoding.
 
@@ -295,9 +300,12 @@ async def resolve_target_structured_output_mode(
             model=model,
             inference_fn=inference_fn,
             api_key=model.api_key,
+            use_chat=request is None or "messages" in request,
+            request=request,
+            client=client,
+            default_headers=default_headers,
         )
     structured_hook.set_mode(mode)
-    log.info("Structured output mode selected for target %s: %s", escape_log_value(model.name), mode.value)
 
 
 def _maybe_set_default_max_tokens(
@@ -394,10 +402,26 @@ async def generate_online_sample(
       ``default_headers`` is forwarded to the inference fn.
     """
     request = render_request(prompt_template, context={**row, "item": row, **(template_context or {})})
+    hooks = list(preprocess_hooks or ())
+    structured_hook = None
+    model_params = params if isinstance(params, RunConfigOnlineModel) else None
     if isinstance(target, Model):
-        model_params = params if isinstance(params, RunConfigOnlineModel) else None
         _maybe_set_default_max_tokens(request=request, params=model_params)
-    request = inference.preprocess_request(request, list(preprocess_hooks or ()), id=str(index))
+        if model_params and model_params.structured_output:
+            structured_hook = pop_unresolved_format(hooks)
+    request = inference.preprocess_request(request, hooks, id=str(index))
+    if structured_hook is not None and isinstance(target, Model):
+        with deferred_probe():
+            await resolve_target_structured_output_mode(
+                preprocess_hooks=[structured_hook],
+                model=target,
+                inference_fn=cast(inference.InferenceFn, inference_fn),
+                params=model_params,
+                request=request,
+                client=cast(AsyncOpenAI | None, client),
+                default_headers=default_headers,
+            )
+        request = structured_hook.preprocess(request, id=str(index))
 
     max_retries = params.max_retries if params is not None else 3
     timeout = params.request_timeout if params is not None else None
@@ -798,6 +822,8 @@ async def _generate_pipeline_item(index: int, runtime: PipelineRuntime) -> None:
     with measure_target_runtime() as target_runtime:
         try:
             sample = await await_with_cancellation(runtime.pipeline.generate_sample(index, row))
+        except DeferredProbeError:
+            raise
         except Exception as error:
             runtime.results[index] = runtime.pipeline.handle_generation_error(
                 index, row, error, generation_requests, target_runtime.seconds
@@ -943,12 +969,6 @@ async def _evaluate_metric_in_session(
             params = cast(RunConfigOnlineModel, params)
             inference_fn = (
                 metric.inference_fn if isinstance(metric, InferenceMetricBase) else inference.make_inference_request
-            )
-            await resolve_target_structured_output_mode(
-                preprocess_hooks=merged_preprocess_hooks,
-                model=target,
-                inference_fn=inference_fn,
-                params=params,
             )
             resolved_prompt_template = _resolve_online_prompt_template(prompt_template, target, rows[0])
             client = inference.new_inference_client(target)

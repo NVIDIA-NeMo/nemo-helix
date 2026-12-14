@@ -20,6 +20,7 @@ from nhx_evals_sdk.structured_output import (
     default_structured_output_mode,
     detect_structured_output_mode,
 )
+from openai import AsyncOpenAI
 from pydantic import ValidationError
 
 _PROBE_SCHEMA = {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]}
@@ -402,8 +403,14 @@ async def test_detection_is_cached_per_endpoint_within_a_session():
         first = await detect_structured_output_mode(model=_test_model(), inference_fn=inference_fn, api_key=None)
         second = await detect_structured_output_mode(model=_test_model(), inference_fn=inference_fn, api_key=None)
 
+        assert len(calls) == 1
+        async with AsyncOpenAI(api_key="test", base_url="https://gateway.test/v1") as client:
+            await detect_structured_output_mode(
+                model=_test_model(), inference_fn=inference_fn, api_key=None, client=client
+            )
+
     assert first == second == StructuredOutputMode.OPENAI_RESPONSE_FORMAT
-    assert len(calls) == 1, "second call should have been served from the run cache"
+    assert len(calls) == 2
 
 
 @pytest.mark.asyncio

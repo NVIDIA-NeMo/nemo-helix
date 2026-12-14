@@ -670,7 +670,10 @@ class TestTargetStructuredOutputPreflight:
     """Target generation must probe the endpoint, not assume an encoding."""
 
     @pytest.mark.asyncio
-    async def test_target_generation_falls_back_to_nvext_when_endpoint_only_honours_it(self, mocker: MockerFixture):
+    @pytest.mark.parametrize("chat", [True, False])
+    async def test_target_generation_falls_back_to_nvext_when_endpoint_only_honours_it(
+        self, mocker: MockerFixture, chat
+    ):
         """A target that only accepts nvext.guided_json must still get an enforced encoding.
 
         Before target-side preflight existed this path used the model's `format` label; with the
@@ -679,6 +682,8 @@ class TestTargetStructuredOutputPreflight:
         captured: list[dict] = []
 
         async def fake_inference(model, request, max_retries, **kwargs):
+            assert request["extra_headers"] == {"X-Tenant": "test"}
+            assert ("messages" in request) == chat
             captured.append(request)
             if "response_format" in request or "guided_json" in request.get("extra_body", {}):
                 # Endpoint ignores both of these and answers in prose.
@@ -688,11 +693,20 @@ class TestTargetStructuredOutputPreflight:
         mocker.patch.object(inference, "make_inference_request", side_effect=fake_inference)
         metric = ExactMatchMetric(reference="{{item.expected}}")
 
+        def route(request, id):
+            if chat:
+                request["messages"] = [{"role": "user", "content": request.pop("prompt")}]
+            request["extra_headers"] = {"X-Tenant": "test"}
+            return request
+
+        hook = mocker.Mock(spec=inference.PreprocessRequest)
+        hook.preprocess.side_effect = route
         await evaluate_metric(
             metric,
-            rows=[{"prompt": "hi", "expected": "sure thing"}],
+            rows=[{"request": {"prompt": "hi"}, "expected": "sure thing"}],
             target=_make_model(),
-            prompt_template={"messages": [{"role": "user", "content": "{{item.prompt}}"}]},
+            prompt_template="{{ item.request }}",
+            preprocess_hooks=[hook],
             params=RunConfigOnlineModel(
                 parallelism=1,
                 structured_output={"schema": {"type": "object", "properties": {"a": {"type": "string"}}}},
@@ -701,7 +715,7 @@ class TestTargetStructuredOutputPreflight:
 
         probes = [r for r in captured if _is_structured_output_probe(r)]
         generation = [r for r in captured if not _is_structured_output_probe(r)]
-        assert len(probes) == 3, "expected all three placements to be probed"
+        assert len(probes) == (3 if chat else 2)
         assert generation, "expected a generation request"
         assert generation[0]["extra_body"]["nvext"]["guided_json"] is not None
 

@@ -26,6 +26,7 @@ from nhx_evals_sdk.metrics.protocol import (
 )
 from nhx_evals_sdk.metrics.utils import metric_type_name
 from nhx_evals_sdk.resilience.api import await_with_cancellation
+from nhx_evals_sdk.structured_output import DeferredProbeError
 from nhx_evals_sdk.values import (
     EvaluationResult,
     RowScore,
@@ -181,6 +182,8 @@ async def score_row(
                 metric_diagnostics={metric_key: result.diagnostics} if result.diagnostics else None,
             ),
         )
+    except DeferredProbeError:
+        raise
     except Exception as e:
         if fail_fast:
             raise EvaluationError(
