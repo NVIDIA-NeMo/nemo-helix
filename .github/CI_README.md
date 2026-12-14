@@ -192,23 +192,28 @@ Ordinary manual runs use a separate queue and only write the Actions summary.
 Each attempt uses its own artifacts; a job that did not rerun has no new
 scenario evidence.
 
-If reporting fails, fix the cause and retry the original report job. It retries
-missing configuration or a rejected request without repeating a successful
-Slack alert or classification dispatch. After a timeout or interruption,
-check Slack and Actions first: the reporter does not replay uncertain sends.
+After fixing missing configuration or a confirmed rejection, retry the original
+Report job. To prevent duplicates, the reporter clears each retry marker just
+before its request. A crash in that gap can leave an alert unsent or a report
+pending. The reporter skips uncertain sends on retry.
 
-- If GitHub could not restore a retry marker, **confirm non-delivery** from
-  the logs and destination first. Edit the original bot report (issue body
+- After a timeout, interruption or failed marker restoration, **confirm non-delivery**
+  in the logs and in Slack or Actions. Edit the original bot report (issue body
   or comment) for that run ID. Restore only the missing `<!-- taskset-ready:slack -->`
   or `<!-- taskset-ready:dispatch -->` next to its hidden stage marker.
   Retry the scheduled Report job. Never restore a marker for an uncertain send.
-- If no classifier started, you can instead dispatch the workflow on `main`
-  with `classify_for` set to the scheduled run ID and `source_sha` to its full SHA.
+- If the classifier never started and isn't queued, you can instead dispatch
+  the workflow on `main` with `classify_for` set to the scheduled run ID and
+  `source_sha` to its full SHA.
   If image prerequisites or cluster setup failed, fix the cause and retry the
   classifier. Retrying also restores a missing verdict label without changing
   the stored verdict.
-- Let scheduled runs **and** their classifiers finish before deploying or
-  rolling back a change to the report format.
+- Before deploying or rolling back a report format change, let scheduled runs
+  and classifiers finish. Verify that each outstanding failure has a `flaky` or
+  `regression` verdict for its run ID on the tracking issue, including replies
+  for older reports. Resolve pending reports before switching versions.
+  For late retries, rerun the original classifier. Retrying an old publisher
+  dispatches the classifier from `main`, which may use an incompatible format.
 
 ## GitHub Apps
 

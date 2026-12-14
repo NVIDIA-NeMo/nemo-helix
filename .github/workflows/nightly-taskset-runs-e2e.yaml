@@ -35,7 +35,7 @@ on:
         type: string
         default: ""
       classify_for:
-        description: Set by `report` only. The scheduled run this one classifies as flaky or a regression.
+        description: Scheduled run ID to classify. For recovery, also set source_sha to that run's full commit SHA.
         required: false
         type: string
         default: ""
@@ -44,8 +44,9 @@ permissions:
   contents: read
 
 concurrency:
-  # Actions keeps one pending run per group. A manual summary must not displace a queued classifier.
+  # Keep manual summaries separate and queue recovery runs without replacing a pending classifier.
   group: ${{ github.workflow }}${{ github.event_name == 'workflow_dispatch' && inputs.classify_for == '' && '-manual' || '' }}-${{ github.ref }}
+  queue: max
   cancel-in-progress: false
 
 env:
