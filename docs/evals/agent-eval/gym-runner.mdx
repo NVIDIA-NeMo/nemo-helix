@@ -465,25 +465,30 @@ adds `stage-environment` before `agent-evaluate` on a sandbox-enabled deployment
 
 On the compatibility path the job container runs Ray and every Gym server, and each server installs
 its own dependencies at startup. That startup is usually the job's peak use of CPU, memory and
-container disk. Other CPU jobs need far less, so give Gym its own execution profile rather than
-growing `default`:
+container disk. Other CPU jobs need far less, so the Helm chart gives Gym its own execution profile,
+`cpu/gym`, and sets `evals.gym_job_executor_profile` to it. The profile copies
+`platformConfig.jobs.executor_defaults.kubernetes_job`, so it runs with the same service account,
+launcher image and storage as `cpu/default`, and sets its own resources. Change them with
+`evals.gymProfile.resources`:
 
 ```yaml
-platformConfig:
-  jobs:
-    executors:
-      - provider: cpu
-        profile: gym
-        backend: kubernetes_job
-        config:
-          resources:
-            requests: {cpu: "2", memory: 4Gi, ephemeral-storage: 10Gi}
-            limits: {cpu: "8", memory: 8Gi, ephemeral-storage: 16Gi}
-  evals:
-    gym_job_executor_profile: gym
+evals:
+  gymProfile:
+    resources:
+      requests:
+        cpu: "2"
+        memory: 4Gi
+        ephemeral-storage: 10Gi
+      limits:
+        cpu: "8"
+        memory: 8Gi
+        ephemeral-storage: 16Gi
 ```
 
-A colocated Gym job submitted without a profile then runs on `gym`. A profile named at submission
+These are the chart's defaults. Set `evals.gymProfile.enabled: false` to run colocated Gym on
+`cpu/default` instead.
+
+A colocated Gym job submitted without a profile runs on `gym`. A profile named at submission
 still wins, and a sandboxed job keeps its submitted profile. `gym_job_executor_profile` must not be a
 profile that `sandboxed_gym_profiles` sandboxes.
 

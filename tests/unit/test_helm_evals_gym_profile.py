@@ -1,0 +1,86 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""The chart's `cpu/gym` Jobs profile for colocated Gym evaluations."""
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+from nemo_evals.config import EvaluatorConfig
+from nemo_helix_plugin.jobs.execution_profiles import KubernetesJobExecutionProfile
+
+ROOT = Path(__file__).parent.parent.parent
+HELM_DIR = ROOT / "k8s" / "helm"
+HELM_TEMPLATE_TIMEOUT_SECONDS = 60
+
+
+def _platform_config(values: dict | None = None) -> dict:
+    if shutil.which("helm") is None:
+        pytest.skip("helm is required to render the NeMo Helix chart")
+
+    completed = subprocess.run(
+        ["helm", "template", "nemo-helix", str(HELM_DIR), "--namespace", "nhx", "--values", "-"],
+        input=yaml.safe_dump(values or {}),
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=HELM_TEMPLATE_TIMEOUT_SECONDS,
+    )
+    config_map = next(
+        document
+        for document in yaml.safe_load_all(completed.stdout)
+        if document and document["kind"] == "ConfigMap" and "config.yaml" in document.get("data", {})
+    )
+    return yaml.safe_load(config_map["data"]["config.yaml"])
+
+
+def _gym_executors(config: dict) -> list[dict]:
+    executors = config.get("jobs", {}).get("executors") or []
+    return [e for e in executors if (e["provider"], e["profile"]) == ("cpu", "gym")]
+
+
+def test_the_gym_profile_runs_as_cpu_default_with_its_own_resources() -> None:
+    config = _platform_config()
+
+    [executor] = _gym_executors(config)
+    profile = KubernetesJobExecutionProfile.model_validate(executor)
+    defaults = config["jobs"]["executor_defaults"]["kubernetes_job"]
+    assert {k: v for k, v in executor["config"].items() if k != "resources"} == defaults
+    assert profile.config.service_account_name == "nemo-helix-jobs"
+    assert profile.config.resources.limits.ephemeral_storage == "16Gi"
+    assert profile.config.resources.requests.cpu == "2"
+    assert EvaluatorConfig.model_validate(config["evals"]).gym_job_executor_profile == "gym"
+
+
+def test_the_gym_profile_follows_executor_defaults_overrides() -> None:
+    config = _platform_config(
+        {"platformConfig": {"jobs": {"executor_defaults": {"kubernetes_job": {"node_selector": {"pool": "cpu"}}}}}}
+    )
+
+    [executor] = _gym_executors(config)
+    assert executor["config"]["node_selector"] == {"pool": "cpu"}
+
+
+def test_the_gym_profile_takes_resources_from_values() -> None:
+    config = _platform_config({"evals": {"gymProfile": {"resources": {"limits": {"cpu": "16"}}}}})
+
+    [executor] = _gym_executors(config)
+    # Helm merges values, so keys left out keep the chart's.
+    assert executor["config"]["resources"]["limits"] == {"cpu": "16", "memory": "8Gi", "ephemeral-storage": "16Gi"}
+
+
+def test_a_configured_gym_profile_replaces_the_charts() -> None:
+    own = {"provider": "cpu", "profile": "gym", "backend": "kubernetes_job", "config": {"max_active_jobs": 3}}
+    config = _platform_config({"platformConfig": {"jobs": {"executors": [own]}}})
+
+    assert _gym_executors(config) == [own]
+
+
+def test_disabled_renders_no_gym_profile() -> None:
+    config = _platform_config({"evals": {"gymProfile": {"enabled": False}}})
+
+    assert _gym_executors(config) == []
+    assert "gym_job_executor_profile" not in config["evals"]

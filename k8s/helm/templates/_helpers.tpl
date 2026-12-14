@@ -41,7 +41,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 Calculate the config from structured and unrendered base platform, with overrides.
 
 The chart's own executors are added after the merge, which replaces lists: merged, a user's list would drop them.
-That covers its Jobs execution profiles (nemo-helix.chartExecutors) and its OpenShell deployment executor
+That covers its Jobs execution profiles (nemo-helix.chartExecutors and `cpu/gym`) and its OpenShell deployment executor
 (nemo-helix.openshell.deploymentExecutors). A user's entry with the same key replaces the chart's.
 */}}
 {{- define "nemo-helix.calculatedConfig" -}}
@@ -57,6 +57,16 @@ That covers its Jobs execution profiles (nemo-helix.chartExecutors) and its Open
 {{- $_ := set $jobs "executors" (include "nemo-helix.appendMissing" $merge | fromYamlArray) -}}
 {{- $_ := set $config "jobs" $jobs -}}
 {{- end -}}
+{{- with .Values.evals.gymProfile }}{{ if .enabled }}
+{{- /* Copied from executor_defaults: a profile the config adds doesn't inherit them. */ -}}
+{{- $gymConfig := deepCopy (dig "jobs" "executor_defaults" "kubernetes_job" dict $config) -}}
+{{- $_ := set $gymConfig "resources" (deepCopy .resources) -}}
+{{- $gym := dict "provider" "cpu" "profile" "gym" "backend" "kubernetes_job" "config" $gymConfig -}}
+{{- $jobs := default (dict) $config.jobs -}}
+{{- $merge := dict "items" (default (list) $jobs.executors) "extra" (list $gym) "keys" (list "provider" "profile") -}}
+{{- $_ := set $jobs "executors" (include "nemo-helix.appendMissing" $merge | fromYamlArray) -}}
+{{- $_ := set $config "jobs" $jobs -}}
+{{- end }}{{ end -}}
 {{- $deploymentExecutors := include "nemo-helix.openshell.deploymentExecutors" . | fromYamlArray -}}
 {{- if $deploymentExecutors }}
 {{- $deployments := default (dict) $config.deployments -}}

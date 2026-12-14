@@ -87,7 +87,7 @@ Jobs can select an execution profile. Enable sandboxing on every profile availab
 |---|---|---|
 | `sandboxed_gym_default` | `false` | Default to a separate Gym host. Custom environment FileSets require sandboxing on the selected profile. |
 | `sandboxed_gym_profiles` | `{}` | Override the deployment default by execution profile name, for example `{"isolated": true}`. An omitted profile uses `default`; unlisted profiles inherit `sandboxed_gym_default`. |
-| `gym_job_executor_profile` | `default` | Execution profile for a colocated Gym job submitted without one. Must not be a profile `sandboxed_gym_profiles` sandboxes. See [Size the colocated Gym job](/documentation/evaluate-models/agent-eval/gym-runner#size-the-colocated-gym-job). |
+| `gym_job_executor_profile` | `default` (`gym` with the Helm chart) | Execution profile for a colocated Gym job submitted without one. Must not be a profile `sandboxed_gym_profiles` sandboxes. See [Size the colocated Gym job](/documentation/evaluate-models/agent-eval/gym-runner#size-the-colocated-gym-job). |
 | `sandbox_cluster_capable` | `false` | Confirm that this Evaluator deployment can provision sandbox hosts. |
 | `sandbox_runtime_image` | unset | Fully qualified `nhx-gym-host` image containing NeMo Gym and the host runtime. |
 | `sandbox_job_storage_pvc_claim` | unset | Shared claim for staged environments and Gym workspaces. With the direct Docker host provider, you can leave this unset to use job-local directories. The `sandbox-backend` provider doesn't use it. |
