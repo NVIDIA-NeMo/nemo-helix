@@ -6358,7 +6358,7 @@ components:
           description: 'Max wait for the Gym servers to report ready: `gym env start`
             colocated, the host''s bootstrap when sandboxed. Excludes pulling a sandboxed
             host''s image.'
-          default: 240.0
+          default: 600.0
         collection_timeout_s:
           title: Collection Timeout S
           description: Max wait for rollout collection, measured from when it starts;
