@@ -724,6 +724,12 @@ def test_wheels_v1_installs_every_wheel_with_no_index_access(tmp_path, monkeypat
     wheels_dir.mkdir()
     (wheels_dir / "a_dep-1.0-py3-none-any.whl").write_bytes(b"")
     (wheels_dir / "b_dep-2.0-py3-none-any.whl").write_bytes(b"")
+    # A pool of the servers' own locked versions is searched too, and moves Gym off ``uv sync --locked``
+    # (which reads only the uv cache) by naming an index, unless the operator already did.
+    (tmp_path / "server-wheels").mkdir()
+    (tmp_path / "server-wheels" / "a_dep-0.9-py3-none-any.whl").write_bytes(b"")
+    for key in runtime.UV_INDEX_ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)
 
     # Capture the uv command without trying to install these intentionally empty wheel fixtures.
     calls = []
@@ -760,13 +766,32 @@ def test_wheels_v1_installs_every_wheel_with_no_index_access(tmp_path, monkeypat
     ]
     assert kwargs == {"capture_output": True, "text": True, "check": False}
     assert install_dir.is_dir()
-    assert runtime.os.environ[runtime.UV_FIND_LINKS_ENV_KEY] == str(wheels_dir)
+    assert runtime.os.environ[runtime.UV_FIND_LINKS_ENV_KEY] == f"{wheels_dir},{tmp_path / 'server-wheels'}"
+    assert runtime.os.environ[runtime.UV_DEFAULT_INDEX_ENV_KEY] == runtime.DEFAULT_PACKAGE_INDEX_URL
     # Child processes and the already-running host both prefer staged packages over image packages.
     assert runtime.os.environ["PYTHONPATH"] == f"{install_dir}{runtime.os.pathsep}/image/packages"
     assert runtime._import_path()[0] == str(install_dir)
     # The wheelhouse is the closure. A reachable index would otherwise win with a newer build
     # and the server venvs would download packages this package already vendors.
     assert runtime.os.environ[runtime.UV_OFFLINE_ENV_KEY] == "1"
+
+
+@pytest.mark.parametrize(("pool", "index_url"), [(False, None), (True, "https://mirror.example/simple")])
+def test_the_default_index_is_only_set_for_a_pool_without_an_operator_index(
+    tmp_path, monkeypatch, isolated_gym_host_process_state, pool, index_url
+):
+    for key in runtime.UV_INDEX_ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)
+    if index_url:
+        monkeypatch.setenv("UV_INDEX_URL", index_url)
+    if pool:
+        (tmp_path / "server-wheels").mkdir()
+        (tmp_path / "server-wheels" / "a_dep-0.9-py3-none-any.whl").write_bytes(b"")
+    package = _stage_wheelhouse(tmp_path, monkeypatch)
+
+    runtime._install_wheels_v1_dependencies(package, str(tmp_path / "work"))
+
+    assert runtime.UV_DEFAULT_INDEX_ENV_KEY not in runtime.os.environ
 
 
 def _stage_wheelhouse(tmp_path, monkeypatch):

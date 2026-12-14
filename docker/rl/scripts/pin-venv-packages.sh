@@ -23,6 +23,7 @@ FILELOCK_FLOOR=$(jq -er '.filelock' <<<"${PACKAGE_FLOORS}")
 PILLOW_FLOOR=$(jq -er '.pillow' <<<"${PACKAGE_FLOORS}")
 MSGPACK_FLOOR=$(jq -er '.msgpack' <<<"${PACKAGE_FLOORS}")
 DNSPYTHON_FLOOR=$(jq -er '.dnspython' <<<"${PACKAGE_FLOORS}")
+SOUPSIEVE_FLOOR=$(jq -er '.soupsieve' <<<"${PACKAGE_FLOORS}")
 
 stamp=$(chmod-newer-than.sh mark)
 mapfile -t OTEL_PINS < <(grep -Ev '^[[:space:]]*(#|$)' /tmp/opentelemetry-overrides.txt)
@@ -65,7 +66,7 @@ for py in /opt/nemo_rl_venv/bin/python /opt/ray_venvs/*/bin/python /opt/gym_venv
         uv pip install --python "${py}" --no-deps --upgrade-package gitpython "${GITPYTHON_FLOOR}"
     fi
     # Scanner-tracked leaf packages the upstream RL/Gym locks leave below the fixed versions.
-    for spec in "filelock|${FILELOCK_FLOOR}" "pillow|${PILLOW_FLOOR}" "msgpack|${MSGPACK_FLOOR}" "dnspython|${DNSPYTHON_FLOOR}"; do
+    for spec in "filelock|${FILELOCK_FLOOR}" "pillow|${PILLOW_FLOOR}" "msgpack|${MSGPACK_FLOOR}" "dnspython|${DNSPYTHON_FLOOR}" "soupsieve|${SOUPSIEVE_FLOOR}"; do
         pkg="${spec%%|*}"
         floor="${spec#*|}"
         if "${py}" -c "import importlib.metadata as m; m.version('${pkg}')" >/dev/null 2>&1; then

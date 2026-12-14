@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 name: guardrails-plugin
-description: Use when working on guardrailing chat completions through the Inference Gateway API — creating guardrail configs, validating them with the `/checks` endpoint, attaching `nemo-guardrails` middleware to a VirtualModel, or proving guarded behavior.
+description: Use the NeMo Guardrails service APIs to create stored input and output policies, validate configs with `/checks`, attach middleware to an Inference Gateway VirtualModel, and verify that chat completions are guarded. Choose this skill for the API workflow; use nemo-guardrails for CLI command reference.
 allowed-tools: Bash
 metadata:
   author: NeMo Helix Team <nemo-helix@nvidia.com>

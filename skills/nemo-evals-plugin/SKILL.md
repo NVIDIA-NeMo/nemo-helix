@@ -7,7 +7,7 @@ metadata:
   author: NeMo Helix Team <nemo-helix@nvidia.com>
   maturity: active
   tags: [evaluation, metrics, agent-eval, nemo-helix]
-allowed-tools: Bash, Read
+allowed-tools: Bash Read
 permissions:
   - file_write
 ---

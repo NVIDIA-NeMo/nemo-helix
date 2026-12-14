@@ -3,22 +3,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 name: nemo-model-selection
-description: Recommends an LLM for a NeMo Helix agent
-triggers:
-  - which model should I use
-  - what model is best for this
-  - help me pick a model
-  - recommend a model
-  - I don't know what model to use
-  - model selection
-  - which LLM
-not-for:
-  - nemo-build-agent (use to scaffold the YAML once requirements are confirmed)
+description: Help choose a language model for a NeMo Helix agent. Compare LLM tradeoffs for the workload, provider and GPU budget, check model compatibility with the harness and its API, and recommend an agent default or a harness-specific override. Use for model choice rather than editing or deploying the config.
 compatibility: nemo-helix >= 0.1.0; read-only; loads references/benchmark_cache.json if present; works offline; safe under any sandbox.
 maturity: active
 license: Apache-2.0
 user-invocable: true
-allowed-tools: Read, Bash
+allowed-tools: Read Bash
 metadata:
   author: NeMo Helix Team <nemo-helix@nvidia.com>
 ---

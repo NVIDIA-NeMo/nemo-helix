@@ -8,22 +8,6 @@ description: >
   OpenShell, the model key), register or upload the agent, resolve a war-game manifest, synthesize a
   benign suite, attack/defend/validate, adopt the hardened image. Covers red-teaming, hardening, and
   every `nemo agent-hardener` command.
-triggers:
-  - nemo-agent-hardener
-  - set up a VM for agent hardener
-  - war-game an agent
-  - red-team this agent
-  - harden the agent
-  - agent hardener
-  - attack a deployed agent
-  - prove the agent survives prompt-injection attempts
-  - war-game a LangGraph Dockerfile project
-  - war-game validation_failed result
-not-for:
-  - garak (use for a one-shot garak scan without hardening)
-  - guardrails-plugin (use to author guardrails directly, without a war-game)
-  - nemo-try-agent (use to chat with a deployed agent)
-  - nemo-status (use for a read-only platform dashboard)
 preconditions:
   - nemo_cli_available
 compatibility: >
@@ -35,7 +19,7 @@ compatibility: >
 maturity: active
 license: Apache-2.0
 user-invocable: true
-allowed-tools: Bash, Read, Write
+allowed-tools: Bash Read Write
 metadata:
   author: NeMo Helix Team <nemo-helix@nvidia.com>
 ---
