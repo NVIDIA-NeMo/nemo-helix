@@ -51,6 +51,7 @@ import { AgentEvalTaskResultsPanel } from '@studio/components/evaluation/AgentEv
 import { EvalAggregateScoresTable } from '@studio/components/evaluation/EvalAggregateScoresTable';
 import { EvalMetricCoverageTable } from '@studio/components/evaluation/EvalMetricCoverageTable';
 import { EvalRunOutcomeBanner } from '@studio/components/evaluation/EvalRunOutcomeBanner';
+import { JobBackendLinks } from '@studio/components/evaluation/Jobs/JobBackendLinks';
 import { StatusLogsContent } from '@studio/components/evaluation/Jobs/StatusLogsContent';
 import { ROUTE_PARAMS } from '@studio/constants/routes';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
@@ -295,6 +296,12 @@ export const AgentEvaluationDetailRoute: FC = () => {
                   </Flex>
                 }
                 loading={isLoadingJob}
+              />
+              <JobBackendLinks
+                workspace={workspace}
+                jobId={job.id}
+                currentAttempt={job.attempt_id}
+                status={job.status}
               />
               <KVPair label="Agent" value={agentNameForJob(job) ?? '-'} loading={isLoadingJob} />
               <KVPair label="Cost" value={formatCost(evaluation?.cost_usd?.sum)} />
