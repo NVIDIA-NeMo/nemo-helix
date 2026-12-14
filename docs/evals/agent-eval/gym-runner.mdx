@@ -464,9 +464,8 @@ adds `stage-environment` before `agent-evaluate` on a sandbox-enabled deployment
 ### Size the colocated Gym job
 
 On the compatibility path the job container runs Ray and every Gym server, and each server installs
-its own dependencies at startup. That startup is the job's peak: measured with `mcqa`, about 8 CPU
-cores, 3.3 GiB of memory and 7 GiB of container disk, against well under one core and 2 GiB for the
-rest of the run. Other CPU jobs need far less, so give Gym its own execution profile rather than
+its own dependencies at startup. That startup is usually the job's peak use of CPU, memory and
+container disk. Other CPU jobs need far less, so give Gym its own execution profile rather than
 growing `default`:
 
 ```yaml
@@ -486,9 +485,11 @@ platformConfig:
 
 A colocated Gym job submitted without a profile then runs on `gym`. A profile named at submission
 still wins, and a sandboxed job keeps its submitted profile. `gym_job_executor_profile` must not be a
-profile that `sandboxed_gym_profiles` sandboxes. With a CPU limit of 4, `mcqa`'s startup took about
-230 seconds, close to the old 240-second `startup_timeout_s` default. Environments with heavier
-dependencies need more of all three.
+profile that `sandboxed_gym_profiles` sandboxes.
+
+These values are a starting point. If Gym jobs fail with out-of-memory errors, or time out while the
+servers start, measure a run of your environment and size the profile from its peak. A tighter CPU
+limit slows startup, so raise `startup_timeout_s` if you lower it.
 
 ## Run from a FileSet
 
