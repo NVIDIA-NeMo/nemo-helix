@@ -370,7 +370,10 @@ class LLMJudgeMetric(JudgeModelMixin, HooksBase, LLMJudge):
     async def compute_scores(self, input: MetricInput) -> MetricResult:
         """Compute structured score output for one item/sample pair."""
         if self._has_unresolved_structured_output_hook():
-            await self.preflight()
+            try:
+                await self.preflight()
+            except _JudgeDeadlineExceeded as error:
+                return self._failed_score(error)
 
         item = input.row.data
         sample = input.candidate

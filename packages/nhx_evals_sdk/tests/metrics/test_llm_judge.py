@@ -1853,6 +1853,9 @@ async def test_probe_deadline_includes_lock_wait():
     async with metric._require_preflight_lock():
         with pytest.raises(TimeoutError, match="LLM judge probe"):
             await asyncio.wait_for(compute_scores(metric), timeout=2)
+        metric.ignore_request_failure = True
+        result = await asyncio.wait_for(compute_scores(metric), timeout=2)
+        assert math.isnan(result.outputs[0].value)
 
 
 @pytest.mark.asyncio
