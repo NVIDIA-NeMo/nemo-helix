@@ -77,8 +77,9 @@ from nemo_agent_hardener_plugin.model_preflight import validate_choice
 from nemo_agent_hardener_plugin.project_resolver import HERMES_RUNTIME_ENV, build_project_manifest_dict, inspect_project
 from nemo_agent_hardener_plugin.schema_migrations import migrate_schema_manifest
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
+from nemo_helix_plugin.auth import current_auth_context
 from nemo_helix_plugin.authz import CallerKind, path_rule
-from nemo_helix_plugin.client.errors import AuthenticationError, PermissionDeniedError
+from nemo_helix_plugin.client.errors import AuthenticationError, NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.client_provider import get_async_nemo_client, get_nemo_client
 from nemo_helix_plugin.entity_client import (
     NemoEntitiesClient,
@@ -212,7 +213,14 @@ async def validate_model_config(workspace: str, body: ValidateModelRequest) -> V
     Resolves the chosen Secret to its value (if any) and lists ``{base_url}/models``. Never leaks the key —
     only the boolean verdict + the reachable model ids come back, so the UI can offer real options.
     """
-    client = get_nemo_client(as_service="agent-hardener", internal=True)
+    # A named Secret is read as the caller, so the Secrets service applies their `secrets.read`: the probe
+    # goes to a base_url the caller chose, and must not carry a value the caller could not read themselves.
+    caller = current_auth_context()
+    client = get_nemo_client(
+        as_service="agent-hardener",
+        internal=True,
+        on_behalf_of=caller.to_principal() if body.api_key_secret and caller is not None else None,
+    )
 
     def _validate() -> ValidateModelResponse:
         # Falls back to the provisioned agent-hardener key when no Secret is named — the documented meaning of
@@ -223,7 +231,12 @@ async def validate_model_config(workspace: str, body: ValidateModelRequest) -> V
             return ValidateModelResponse(
                 ok=False, reason="auth", detail="this endpoint needs its own API key Secret; set api_key_secret."
             )
-        api_key = resolve_model_key(client, body.api_key_secret, workspace=workspace)
+        try:
+            api_key = resolve_model_key(client, body.api_key_secret, workspace=workspace)
+        except (PermissionDeniedError, NotFoundError):
+            return ValidateModelResponse(
+                ok=False, reason="auth", detail=f"Secret '{body.api_key_secret}' does not exist or you cannot read it."
+            )
         verdict = validate_choice(body.model, body.base_url, api_key)
         return ValidateModelResponse(
             ok=verdict.ok, reason=verdict.reason, available=verdict.available, detail=verdict.detail
