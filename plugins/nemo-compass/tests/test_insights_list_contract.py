@@ -285,6 +285,7 @@ def test_list_insights_can_skip_the_experiment_counts() -> None:
     assert response.status_code == 200
     [item] = response.json()["data"]
     assert item["experiment_count"] is None
+    assert item["experiment_group_count"] is None
     assert item["last_seen_at"] == "2026-01-02T00:00:00Z"  # the rest of the enrichment still runs
     assert requests == []
 
@@ -319,6 +320,7 @@ def test_list_insights_leaves_counts_unset_when_intake_cannot_count(upstream_sta
     # that failed.
     assert response.status_code == 200
     assert [item["experiment_count"] for item in response.json()["data"]] == [None, None]
+    assert [item["experiment_group_count"] for item in response.json()["data"]] == [None, None]
     failed = [record for record in caplog.records if "Failed to count experiments" in record.message]
     assert bool(failed) is expect_error_log
     # A 403 is the expected no-entitlement outcome and is logged as such, not as an error.
