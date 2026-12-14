@@ -769,7 +769,6 @@ async def test_iter_fabric_assistant_deltas_streams_model_and_tool_steps() -> No
                 "name": "lookup",
                 "status": "failed",
                 "duration_ms": 1000,
-                "error_type": "HTTPStatusError",
                 "http_status": 404,
                 **sub,
             }
@@ -807,7 +806,6 @@ async def test_iter_fabric_assistant_deltas_fails_running_steps_with_terminal_er
             "kind": "model",
             "name": "nemotron",
             "status": "failed",
-            "error_type": "OpenAIRateLimitError",
             "http_status": 429,
         }
     }
@@ -865,7 +863,7 @@ async def test_iter_fabric_assistant_deltas_reports_tool_exceptions_without_payl
     ] == [
         ("read", "running", None),
         ("read", "succeeded", None),
-        ("raise", "failed", "ToolException"),
+        ("raise", "failed", None),
     ]
 
 
@@ -874,12 +872,13 @@ async def test_iter_fabric_assistant_deltas_reports_tool_exceptions_without_payl
     [
         (
             {"otel.status_description": "openai.RateLimitError: Error code: 429 - {'error': 'secret'}"},
-            ("RateLimitError", 429),
+            (None, 429),
         ),
         (
             {"otel.status_description": "Traceback (most recent call last):\n  ...\nValueError: secret"},
-            ("ValueError", None),
+            (None, None),
         ),
+        ({"otel.status_description": "Lookup failed: CustomerAliceError: restricted"}, (None, None)),
         ({"otel.status_description": "upstream returned HTTP 503 for secret"}, (None, 503)),
         ({"otel.status_description": "could not open SecretPlanError.txt: status 200"}, (None, None)),
         (

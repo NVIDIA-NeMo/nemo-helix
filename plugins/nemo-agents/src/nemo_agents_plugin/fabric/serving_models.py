@@ -65,7 +65,7 @@ class ChatCompletionStep(BaseModel):
     """One step of an agent's work, a model or tool call, streamed as it starts and ends.
 
     Steps carry only what names the step and its outcome, never tool arguments, tool results, or model output.
-    A failed step names its error by exception class and HTTP status, never by message.
+    A failed step names its error only by structured type or code and by HTTP status, never by message.
     """
 
     id: str

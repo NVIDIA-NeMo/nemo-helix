@@ -47,7 +47,6 @@ _REASONING_FIELDS = ("reasoning_content", "reasoning")
 _ASSISTANT_MESSAGE_KEYS = ("__nemo_relay_integrations_langchain_model_response", "message", "data", "payload")
 _TOOL_RESULT_SCHEMA = "nemo.relay.tool_result@1"
 _IDENTIFIER = re.compile(r"[A-Za-z_][\w.]{0,63}")
-_ERROR_TYPE = re.compile(r"(?:^|: |\.)([A-Z]\w{0,63}(?:Error|Exception))(?=[:(]|$)", re.MULTILINE)
 _HTTP_STATUS = re.compile(r"(?:\b(?:error|status)(?: code)?:?\s*|error '|\bHTTP\s*)([45]\d{2})\b", re.IGNORECASE)
 _TEXT_EVENT_TYPES = frozenset(
     {
@@ -316,11 +315,10 @@ class _Steps:
 
     def fail_running(self, error: Any) -> list[ChatCompletionStep]:
         error = error if isinstance(error, Mapping) else {}
-        error_type, http_status = _parse_error(error.get("message"))
         update = {
             "status": "failed",
-            "error_type": error_type or _identifier(error.get("code")),
-            "http_status": http_status,
+            "error_type": _identifier(error.get("code")),
+            "http_status": _http_status(error.get("message")),
         }
         failed = [step.model_copy(update=update) for step, _ in self._running.values()]
         self._running.clear()
@@ -351,21 +349,18 @@ def _step_error(record: Mapping[str, Any]) -> dict[str, Any]:
         if isinstance(data, Mapping) and data.get("schema") == _TOOL_RESULT_SCHEMA
         else None
     )
-    error_type, http_status = _parse_error(metadata.get("otel.status_description"), output)
-    return {"error_type": _identifier(metadata.get("error.type")) or error_type, "http_status": http_status}
+    return {
+        "error_type": _identifier(metadata.get("error.type")),
+        "http_status": _http_status(metadata.get("otel.status_description"), output),
+    }
 
 
-def _parse_error(*texts: Any) -> tuple[str | None, int | None]:
-    """Pull an exception class and HTTP status out of error text, keeping none of the message itself."""
-    error_type = http_status = None
+def _http_status(*texts: Any) -> int | None:
+    """Pull an HTTP status out of error text, keeping none of the message itself."""
     for text in texts:
-        if not isinstance(text, str):
-            continue
-        if error_type is None and (match := _ERROR_TYPE.search(text)):
-            error_type = match.group(1)
-        if http_status is None and (match := _HTTP_STATUS.search(text)):
-            http_status = int(match.group(1))
-    return error_type, http_status
+        if isinstance(text, str) and (match := _HTTP_STATUS.search(text)):
+            return int(match.group(1))
+    return None
 
 
 def _identifier(value: Any) -> str | None:
