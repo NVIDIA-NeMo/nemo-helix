@@ -229,7 +229,7 @@ describe('WorkspaceBaseModelsRoute deep linking', () => {
 
   it('opens model panel with model from path and passes defaultTab from tab query param', async () => {
     render(
-      <TestWrapper initialEntry="/workspaces/ws1/base-models/my-model?tab=chat-playground">
+      <TestWrapper initialEntry="/workspaces/ws1/base-models/my-model?panel=chat-playground">
         <WorkspaceBaseModelsRoute />
       </TestWrapper>
     );
@@ -245,7 +245,7 @@ describe('WorkspaceBaseModelsRoute deep linking', () => {
 
   it('opens model panel with model-details tab when tab param is model-details', async () => {
     render(
-      <TestWrapper initialEntry="/workspaces/ws1/base-models/my-model?tab=model-details">
+      <TestWrapper initialEntry="/workspaces/ws1/base-models/my-model?panel=model-details">
         <WorkspaceBaseModelsRoute />
       </TestWrapper>
     );
@@ -348,7 +348,7 @@ describe('WorkspaceBaseModelsRoute deep linking', () => {
 
     render(
       <TestWrapper
-        initialEntry={`/workspaces/ws1/base-models/my-model?${listQueryParams}&tab=chat-playground`}
+        initialEntry={`/workspaces/ws1/base-models/my-model?${listQueryParams}&panel=chat-playground`}
       >
         <WorkspaceBaseModelsRoute />
       </TestWrapper>

@@ -136,7 +136,7 @@ describe('getWorkspaceBaseModelsRoute (deep linking)', () => {
         model: 'my-model',
         tab: 'chat-playground',
       })
-    ).toBe('/workspaces/my-workspace/base-models/my-model?tab=chat-playground');
+    ).toBe('/workspaces/my-workspace/base-models/my-model?panel=chat-playground');
   });
 
   it('preserves provided query params on model detail paths', () => {
@@ -160,7 +160,7 @@ describe('getWorkspaceBaseModelsRoute (deep linking)', () => {
         tab: 'chat-playground',
         searchParams,
       })
-    ).toBe('/workspaces/my-workspace/base-models/my-model?s=llama&tab=chat-playground');
+    ).toBe('/workspaces/my-workspace/base-models/my-model?s=llama&panel=chat-playground');
   });
 
   it('preserves provided query params on base models list paths', () => {

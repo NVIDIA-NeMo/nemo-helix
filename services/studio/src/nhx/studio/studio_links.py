@@ -94,7 +94,7 @@ STUDIO_LINK_DESTINATIONS: dict[str, StudioLinkDestination] = {
     ),
     "base_model_chat": StudioLinkDestination(
         "Chat with base model {name}",
-        "/workspaces/{workspace}/base-models/{name}?tab=chat-playground",
+        "/workspaces/{workspace}/base-models/{name}?panel=chat-playground",
         aliases=("base_model_playground", "base_model_chat_playground", "chat_with_base_model"),
         requires_name=True,
     ),

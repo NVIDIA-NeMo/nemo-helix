@@ -31,18 +31,20 @@ import {
 import { CUSTOMIZER_ENABLED, MODEL_DETAILS_ENABLED } from '@studio/constants/environment';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
-import { getWorkspaceBaseModelsRoute } from '@studio/routes/utils';
+import {
+  BASE_MODELS_PANEL_TAB_SEARCH_PARAM,
+  getWorkspaceBaseModelsRoute,
+} from '@studio/routes/utils';
 import { useEffect, useMemo, useState, type FC } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
-
-const TAB_SEARCH_PARAM = 'tab';
 
 export const WorkspaceBaseModelsRoute: FC = () => {
   const workspace = useWorkspaceFromPath();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { modelName: modelNameParam } = useParams<{ modelName?: string }>();
-  const tabFromUrl = (searchParams.get(TAB_SEARCH_PARAM) ?? 'model-details') as ModelPanelTab;
+  const tabFromUrl = (searchParams.get(BASE_MODELS_PANEL_TAB_SEARCH_PARAM) ??
+    'model-details') as ModelPanelTab;
 
   useBreadcrumbs({
     items: [{ slotLabel: 'Model Catalog' }],
@@ -131,7 +133,7 @@ export const WorkspaceBaseModelsRoute: FC = () => {
 
   const handleClosePanel = () => {
     const listSearchParams = new URLSearchParams(searchParams);
-    listSearchParams.delete(TAB_SEARCH_PARAM);
+    listSearchParams.delete(BASE_MODELS_PANEL_TAB_SEARCH_PARAM);
 
     setSelectedModel(null);
     navigate(getWorkspaceBaseModelsRoute(workspace, { searchParams: listSearchParams }), {
@@ -170,7 +172,7 @@ export const WorkspaceBaseModelsRoute: FC = () => {
           setSearchParams(
             (prev) => {
               const next = new URLSearchParams(prev);
-              next.set(TAB_SEARCH_PARAM, tab);
+              next.set(BASE_MODELS_PANEL_TAB_SEARCH_PARAM, tab);
               return next;
             },
             { replace: true }
