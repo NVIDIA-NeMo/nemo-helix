@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import http.client
 import itertools
 import os
 import shutil
@@ -33,6 +34,9 @@ from nhx_sandbox.core.backend import (
     ExecRequest,
     ExecResult,
     Isolation,
+    PortLimits,
+    PortRequest,
+    PortResponse,
     SandboxInfo,
     SandboxPhase,
     SandboxRef,
@@ -45,7 +49,13 @@ from nhx_sandbox.core.backend import (
     require_egress_policy,
     require_own_ref,
 )
-from nhx_sandbox.core.errors import RevisionConflict, SandboxBackendError, SandboxNotFound, UnsupportedOperation
+from nhx_sandbox.core.errors import (
+    PortUnanswered,
+    RevisionConflict,
+    SandboxBackendError,
+    SandboxNotFound,
+    UnsupportedOperation,
+)
 from nhx_sandbox.egress import EgressPolicy
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -102,6 +112,10 @@ class LocalProcessBackend:
         concurrent_exec=True,
         # Env goes straight to the local process and is never written down.
         confidential_exec_env=True,
+    )
+    # Generous, but finite, so callers exercise the same limit checks as on a real backend.
+    port_limits = PortLimits(
+        max_timeout_s=600.0, max_request_bytes=64 * 1024 * 1024, max_response_bytes=256 * 1024 * 1024
     )
 
     def __init__(self, base_dir: Path | None = None) -> None:
@@ -247,10 +261,38 @@ class LocalProcessBackend:
         sandbox.revision = next(self._revisions)
         return await self.get_egress(ref)
 
+    async def port_request(self, ref: SandboxRef, port: int, request: PortRequest) -> PortResponse:
+        """Send ``request`` to ``port`` on this machine's loopback, which is the sandbox's: it shares the network."""
+        self._require(ref)
+        if request.timeout_s > self.port_limits.max_timeout_s or len(request.body) > self.port_limits.max_request_bytes:
+            raise UnsupportedOperation(f"the request exceeds the local backend's port limits {self.port_limits}")
+        return await asyncio.to_thread(_send_to_port, port, request, self.port_limits.max_response_bytes)
+
     async def aclose(self) -> None:
         """Remove every directory this backend made; unlike a real sandbox, nothing else could ever find them."""
         for sandbox in list(self._sandboxes.values()):
             await self.delete(sandbox.ref)
+
+
+def _send_to_port(port: int, request: PortRequest, max_response_bytes: int) -> PortResponse:
+    """Make one HTTP request to 127.0.0.1, mapping the server's failures to ``PortUnanswered``."""
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=request.timeout_s)
+    try:
+        connection.request(request.method, request.path, body=request.body or None, headers=request.headers)
+        response = connection.getresponse()
+        body = response.read(max_response_bytes + 1)
+    except ConnectionRefusedError as exc:
+        raise PortUnanswered("refused", f"nothing is listening on port {port}") from exc
+    except TimeoutError as exc:
+        raise PortUnanswered("timeout", f"port {port} didn't answer within {request.timeout_s:g}s") from exc
+    except (http.client.HTTPException, OSError) as exc:
+        raise PortUnanswered("invalid_response", f"port {port} didn't answer with HTTP: {exc}") from exc
+    finally:
+        connection.close()
+
+    if len(body) > max_response_bytes:
+        raise PortUnanswered("too_large", f"port {port} answered with more than {max_response_bytes} bytes")
+    return PortResponse(status=response.status, headers=response.getheaders(), body=body)
 
 
 class LocalBackendOptions(BaseModel):

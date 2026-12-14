@@ -33,6 +33,10 @@ __all__ = [
     "ExecResult",
     "Isolation",
     "PlatformEgress",
+    "PortAccess",
+    "PortLimits",
+    "PortRequest",
+    "PortResponse",
     "Resources",
     "SandboxBackend",
     "SandboxInfo",
@@ -540,6 +544,73 @@ class EgressControl(Protocol):
             RevisionConflict: ``expected_revision`` is set and the sandbox's egress has changed since.
             UnsupportedOperation: The backend can't express ``policy``.
             SandboxBackendError: The backend refused or failed to apply the policy.
+        """
+        ...
+
+
+class PortRequest(BaseModel):
+    """One HTTP request to a server listening on a port inside a sandbox."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    method: str = Field(default="GET", pattern=r"^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$")
+    path: str = Field(default="/", pattern=r"^/", description="The request target, with its query string.")
+    headers: dict[str, str] = Field(
+        default_factory=dict,
+        description="Request headers. Ones that describe the connection, such as `Host`, are the backend's to set.",
+    )
+    body: bytes = b""
+    timeout_s: float = Field(
+        gt=0,
+        description=(
+            "How long the server may take to answer. Past `PortLimits.max_timeout_s` the backend raises "
+            "`UnsupportedOperation` rather than cut the request short."
+        ),
+    )
+
+
+class PortResponse(BaseModel):
+    """The server's answer to a ``PortRequest``, as it sent it."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    status: int = Field(ge=100, le=599)
+    headers: list[tuple[str, str]] = Field(default_factory=list)
+    body: bytes = b""
+
+
+class PortLimits(BaseModel):
+    """The largest ``PortRequest`` a backend carries. Callers keep within these instead of finding out by failing."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    max_timeout_s: float = Field(gt=0)
+    max_request_bytes: int = Field(gt=0)
+    max_response_bytes: int = Field(gt=0)
+
+
+@runtime_checkable
+class PortAccess(Protocol):
+    """Sends HTTP requests to a server inside a sandbox, on backends that can reach one.
+
+    For a caller whose workload is a server, such as a Gym host, this replaces carrying each request through
+    commands and files. A backend may offer it on only some sandboxes, such as those of some profiles.
+    """
+
+    port_limits: PortLimits
+
+    async def port_request(self, ref: SandboxRef, port: int, request: PortRequest) -> PortResponse:
+        """Send ``request`` to ``port`` on the sandbox's loopback and return the server's answer.
+
+        The backend never resends a request that may have reached the server.
+
+        Raises:
+            UnsupportedOperation: The sandbox doesn't offer port requests, or ``request`` exceeds ``port_limits``.
+                Nothing was sent.
+            TransientBackendError: The request wasn't sent; sending it again is safe.
+            PortUnanswered: The server refused, overran or didn't answer with HTTP. The sandbox is fine.
+            SandboxNotFound: The sandbox is gone.
+            SandboxBackendError: The request may or may not have reached the server.
         """
         ...
 

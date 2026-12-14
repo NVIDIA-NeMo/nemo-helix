@@ -9,6 +9,8 @@ How a runner should treat them:
   definitely didn't take effect, so a retry never runs a command twice.
 * ``SandboxLost`` and ``ExecInterrupted``: an infrastructure failure. Fail the trial as one and retry
   it in a new sandbox. Don't grade it, because the task never got to finish.
+* ``PortUnanswered``: the server inside the sandbox didn't answer a port request usefully. The sandbox is
+  fine; whether to try again depends on the server, such as one that hasn't started listening yet.
 * ``UnsupportedOperation``: the task doesn't fit this backend. Refuse it and name the reason rather
   than retry. ``SandboxBackend.check`` catches most of these before a sandbox exists.
 * Any other ``SandboxBackendError``: the operation failed, and a retry may or may not help.
@@ -57,6 +59,22 @@ class UnsupportedOperation(SandboxBackendError):
     For example, running a command as root on a backend that never runs anything as root. Failing
     keeps a task from being graded under conditions it didn't ask for.
     """
+
+
+class PortUnanswered(SandboxBackendError):
+    """A ``PortAccess.port_request`` reached the sandbox, but the server in it didn't answer usefully.
+
+    ``reason`` is ``refused`` (nothing listening on the port), ``timeout``, ``too_large`` or ``invalid_response``.
+    The sandbox itself is fine; this describes the server.
+    """
+
+    REASONS = frozenset({"refused", "timeout", "too_large", "invalid_response"})
+
+    def __init__(self, reason: str, message: str) -> None:
+        if reason not in self.REASONS:
+            raise ValueError(f"unknown reason {reason!r}")
+        super().__init__(message)
+        self.reason = reason
 
 
 class ExecInterrupted(SandboxBackendError):
