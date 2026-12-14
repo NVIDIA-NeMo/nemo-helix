@@ -77,7 +77,7 @@ spec:
                 - -p
                 - "5432"
                 - -h
-                - 127.0.0.1
+                - /var/run/postgresql
             initialDelaySeconds: 30
             periodSeconds: 10
             timeoutSeconds: 5
@@ -94,7 +94,7 @@ spec:
                 - -p
                 - "5432"
                 - -h
-                - 127.0.0.1
+                - /var/run/postgresql
             initialDelaySeconds: 5
             periodSeconds: 10
             timeoutSeconds: 5

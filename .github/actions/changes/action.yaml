@@ -359,6 +359,7 @@ runs:
             - '.github/actions/setup-mise/**'
             - 'k8s/**'
             - 'tools/lint/lint-helm.sh'
+            - 'tools/lint/helm/**'
             - '.github/workflows/ci.yaml'
             - '.github/actions/changes/action.yaml'
             - '.pre-commit-config.yaml'
