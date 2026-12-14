@@ -21,7 +21,7 @@ that already exists is left alone, and an invalid one left by an interrupted bui
 rebuilt, so a retry after a failure converges. SQLite builds them in the migration transaction.
 
 Revision ID: a1d5e8c3f720
-Revises: f3a9c2d1b7e4
+Revises: a7d3e5b8c2f1
 Create Date: 2026-12-10 18:00:00.000000
 
 """
@@ -32,7 +32,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "a1d5e8c3f720"
-down_revision: Union[str, Sequence[str], None] = "f3a9c2d1b7e4"
+down_revision: Union[str, Sequence[str], None] = "a7d3e5b8c2f1"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
