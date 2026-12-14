@@ -197,14 +197,18 @@ Report job. To prevent duplicates, the reporter clears each retry marker just
 before its request. A crash in that gap can leave an alert unsent or a report
 pending. The reporter skips uncertain sends on retry.
 
+- Before editing a marker or dispatching manually, wait for queued and running
+  Report jobs and classifiers for that run to finish. Reload the original bot
+  report (issue body or comment) to avoid overwriting a verdict or marker.
 - After a timeout, interruption or failed marker restoration, **confirm non-delivery**
-  in the logs and in Slack or Actions. Edit the original bot report (issue body
-  or comment) for that run ID. Restore only the missing `<!-- taskset-ready:slack -->`
+  in the logs and in Slack or Actions. Restore only the missing `<!-- taskset-ready:slack -->`
   or `<!-- taskset-ready:dispatch -->` next to its hidden stage marker.
   Retry the scheduled Report job. Never restore a marker for an uncertain send.
-- If the classifier never started and isn't queued, you can instead dispatch
-  the workflow on `main` with `classify_for` set to the scheduled run ID and
-  `source_sha` to its full SHA.
+- While the dispatch marker is present, only retry Report. Even a retry for
+  Slack can dispatch the classifier. Manually dispatch only if the marker is
+  absent, the verdict is pending and you confirmed no classifier started or
+  is queued. Use `main` with `classify_for` set to the scheduled run ID and
+  `source_sha` to its full SHA. Choose one recovery path per dispatch.
   If image prerequisites or cluster setup failed, fix the cause and retry the
   classifier. Retrying also restores a missing verdict label without changing
   the stored verdict.

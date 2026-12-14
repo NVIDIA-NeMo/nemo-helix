@@ -24,6 +24,7 @@ import urllib.error
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
+from itertools import tee
 from math import inf
 from pathlib import Path
 from typing import Any, Protocol
@@ -127,15 +128,17 @@ class Run:
         return f"{self.server_url}/{self.repo}/commit/{self.source_sha}"
 
     @property
-    def classification_blocker(self) -> str:
-        """A workflow SHA fallback or a failed prerequisite cannot prove a regression."""
+    def validated_commit(self) -> bool:
+        """The workflow SHA fallback alone cannot identify the requested commit."""
         plan = self.needs.get("plan", {})
-        if (
-            plan.get("result") != "success"
-            or not self.source_sha
-            or plan.get("outputs", {}).get("source_sha") != self.source_sha
-        ):
-            return "Plan did not validate the commit"
+        return (
+            bool(self.source_sha)
+            and plan.get("result") == "success"
+            and plan.get("outputs", {}).get("source_sha") == self.source_sha
+        )
+
+    @property
+    def classification_blocker(self) -> str:
         if not images_ready(self.needs) or self.needs.get("find-images", {}).get("result", "success") != "success":
             return "image prerequisites failed"
         if self.needs.get("kind-taskset-runs-e2e", {}).get("result") not in ("success", "failure"):
@@ -558,8 +561,8 @@ def classify(github: GitHub, run: Run, summary: Summary) -> tuple[str, str]:
         print(f"::warning::Not classified: {reason}")
         return action, f"Not classified — {reason}"
 
-    if blocker := run.classification_blocker:
-        return unclassified(blocker)
+    if not run.validated_commit:
+        return unclassified("Plan did not validate the commit")
     issues = pages(github, f"repos/{run.repo}/issues?labels={LABEL}&state=all")
     target = find_report(github, run, issues)
     if not target:
@@ -579,6 +582,8 @@ def classify(github: GitHub, run: Run, summary: Summary) -> tuple[str, str]:
             target.ensure_label(github, run.repo, stored[1].lower())
             return "duplicate", f"{stored[1]} (previously recorded)"
         return unclassified("unrecognized report format", "duplicate")
+    if blocker := run.classification_blocker:
+        return unclassified(blocker)
     if summary.stage and not summary.failed_test:
         return unclassified(NO_TEST_FAILURE)
     verdict = "Regression" if summary.stage else "Flaky"
@@ -621,17 +626,29 @@ def post_slack(webhook: str, text: str) -> None:
         raise RuntimeError(f"Slack delivery failed ({type(exc).__name__})") from None
 
 
-def deliver_failure(github: GitHub, run: Run, summary: Summary, target: Report, notify: Callable[[str], None]) -> None:
+def saved_failure(run: Run, body: str, stage: str) -> Summary:
+    """Recover the original failure links, never the classifier's or a later attempt's jobs."""
+    url = run.url(run.run_id)
+    line = re.search(r"^\*\*Failure:\*\* (.+)$", body, re.M)
+    failures = []
+    if line:
+        for name, link in re.findall(r"\[(.*?)\]\(([^)]*)\)", line[1]):
+            if link == url or re.fullmatch(rf"{re.escape(url)}/job/\d+(?:#step:\d+:1)?", link):
+                failures.append((html.unescape(name), link))
+    total = body.count("\n### Auth ") if failures and failures[0][0] != stage else 0
+    return Summary("", stage, failures or [(stage, url)], [], total)
+
+
+def deliver_failure(
+    github: GitHub, run: Run, summary: Summary | None, target: Report, notify: Callable[[str], None]
+) -> None:
     """Resume only unfinished work on the original report, even when the retry itself is green."""
     stage = re.search(r"<!-- taskset-stage:([a-z-]+) -->", target.body)
     if not stage or run.commit_url not in target.body:
         return  # Never replay a legacy report or one for a different commit.
 
     def alert() -> None:
-        # A new attempt can have different jobs. Don't link its logs as evidence of the original failure.
-        original = summary
-        if summary.stage != stage[1] or any(link not in target.body for _, link in summary.failures):
-            original = Summary("", stage[1], [(stage[1], run.url(run.run_id))], [], 0)
+        original = summary or saved_failure(run, target.body, stage[1])
         notify(slack_message(run, original, target.link))
 
     def dispatch() -> None:
@@ -655,13 +672,15 @@ def publish(github: GitHub, run: Run, summary: Summary, notify: Callable[[str], 
     base = f"repos/{run.repo}/issues"
     # A rerun of a closed incident must not publish another failure on the newest open issue.
     state = "all" if run.attempt > 1 else "open"
-    issues = list(pages(github, f"{base}?labels={LABEL}&state={state}"))
+    candidates = pages(github, f"{base}?labels={LABEL}&state={state}")
     if summary.stage or run.attempt > 1:
-        target = find_report(github, run, issues)
+        # Reuse the fetched pages for publication only if the search exhausts them.
+        search, candidates = tee(candidates)
+        target = find_report(github, run, search)
         if target:
-            deliver_failure(github, run, summary, target, notify)
+            deliver_failure(github, run, None, target, notify)
             return "duplicate"
-    issues = [item for item in issues if item["state"] == "open"]
+    issues = [item for item in candidates if item["state"] == "open"]
     issue = issues[0]["number"] if issues else None
     if len(issues) > 1:
         others = ", ".join(f"#{other['number']}" for other in issues[1:])
