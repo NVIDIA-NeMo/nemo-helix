@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -217,3 +218,70 @@ def test_compare_rejects_unknowns_through_the_real_stack(client: TestClient, com
         params={"baseline": BASELINE, "candidate": CANDIDATE, "metric": "duration_ms"},
     )
     assert unsupported.status_code == 400, unsupported.text
+
+
+def test_compare_reads_only_a_recreated_candidates_current_lifetime(client: TestClient) -> None:
+    """A deleted candidate's sessions do not leak into the comparison of its recreated namesake.
+
+    The recreated candidate reuses one session id ("run-0") from its deleted lifetime, so the
+    evaluator results and spans joined by session id must be bounded too, not just trace_index.
+    """
+    suffix = uuid4().hex
+    baseline = f"compare-recreate-base-{suffix}"
+    candidate = f"compare-recreate-cand-{suffix}"
+    _ingest(
+        client,
+        baseline,
+        [
+            ("case-1", 0.5, 0.10, 1000, 100, 10),
+            ("case-2", 0.5, 0.10, 1000, 100, 10),
+            ("case-3", 0.5, 0.10, 1000, 100, 10),
+        ],
+    )
+    _ingest(
+        client,
+        candidate,
+        [
+            ("case-1", 1.0, 0.01, 100, 10, 10),
+            ("case-2", 1.0, 0.01, 100, 10, 10),
+            ("case-3", 1.0, 0.01, 100, 10, 10),
+        ],
+    )
+
+    deleted = client.delete(f"{EVALUATIONS}/{candidate}")
+    assert deleted.status_code == 204, deleted.text
+    _ingest(
+        client,
+        candidate,
+        [
+            ("case-1", 0.0, 0.20, 2000, 200, 10),
+            ("case-2", 0.5, 0.20, 2000, 200, 10),
+        ],
+    )
+    sessions = client.get(f"{EVALUATIONS}/{candidate}/sessions")
+    assert sessions.status_code == 200, sessions.text
+    assert sessions.json()["pagination"]["total_results"] == 2
+
+    reward = client.get(
+        COMPARE,
+        params={"baseline": baseline, "candidate": candidate, "metric": "evaluators.reward"},
+    )
+    assert reward.status_code == 200, reward.text
+    body = reward.json()
+    assert body["n_pairs"] == 2
+    assert (body["better"], body["same"], body["worse"]) == (0, 1, 1)
+    assert body["mean_paired_difference"] == pytest.approx(-0.25)
+    assert body["interval_low"] == pytest.approx(-0.5)
+    assert body["interval_high"] == pytest.approx(0.0)
+    assert body["p_candidate_better"] == pytest.approx(0.0)
+
+    for metric, mean_difference in (("cost_usd", 0.10), ("latency_ms", 1000.0), ("tokens", 100.0)):
+        response = client.get(
+            COMPARE,
+            params={"baseline": baseline, "candidate": candidate, "metric": metric},
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["n_pairs"] == 2, metric
+        assert (body["better"], body["same"], body["worse"]) == (0, 0, 2), metric
+        assert body["mean_paired_difference"] == pytest.approx(mean_difference), metric

@@ -170,6 +170,6 @@ def test_an_unreachable_platform_reads_as_unknown(tmp_path: Path, monkeypatch: p
         raise NemoTransportError(httpx.ConnectError("connection refused"))
 
     sdk = SimpleNamespace(agent_hardener=SimpleNamespace(runs_in_containers=refused))
-    monkeypatch.setattr(_shared, "make_sdk", lambda _url: sdk)
+    monkeypatch.setattr(_shared, "platform_client", lambda: sdk)
 
     assert _shared.war_games_run_in_containers(_config(tmp_path)) is None

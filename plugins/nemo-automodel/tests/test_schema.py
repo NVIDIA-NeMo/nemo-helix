@@ -699,3 +699,11 @@ def test_fused_adam_options_are_typed_and_need_the_fused_adam_optimizer() -> Non
         OptimizerSpec(optimizer="FusedAdam", fused_adam={"store_param_remainders": True})
     with pytest.raises(ValidationError):
         OptimizerSpec(optimizer="FusedAdam", fused_adam={"_target_": "os.system"})
+    job = {
+        "model": "llama",
+        "dataset": {"training": "default/train"},
+        "optimizer": {"optimizer": "FusedAdam", "fused_adam": options},
+    }
+    AutomodelJobInput.model_validate({**job, "training": {"finetuning_type": "all_weights", "precision": "bf16"}})
+    with pytest.raises(ValidationError, match="requires bf16 weights"):
+        AutomodelJobInput.model_validate({**job, "training": {"finetuning_type": "all_weights", "precision": "fp16"}})

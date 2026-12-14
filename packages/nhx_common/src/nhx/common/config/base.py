@@ -78,6 +78,10 @@ class OIDCPublicClientConfig(BaseSettings):
 
     client_id: str
     server_side_sessions: bool = False
+    token_exchange: bool = Field(
+        default=False,
+        description="Enable provider token exchange using this public client ID and its configured bearer token source.",
+    )
     authorization_endpoint: str | None = None
     token_endpoint: str | None = None
     device_authorization_endpoint: str | None = None
@@ -259,6 +263,17 @@ class OIDCConfig(BaseSettings):
     workload: OIDCWorkloadConfig | None = None
 
     @property
+    def token_exchange_client_id(self) -> str | None:
+        public_client = self.public_client
+        if public_client is not None and public_client.token_exchange:
+            return public_client.client_id
+        return None
+
+    @property
+    def user_token_signing_enabled(self) -> bool:
+        return self.brokered_login_enabled or self.token_exchange_client_id is not None
+
+    @property
     def brokered_login_enabled(self) -> bool:
         return self.confidential_client is not None or (
             self.public_client is not None and self.public_client.server_side_sessions
@@ -354,6 +369,17 @@ class OIDCConfig(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def validate_token_exchange(self) -> Self:
+        client_id = self.token_exchange_client_id
+        if client_id is None:
+            return self
+        if not self.enabled or not self.issuer.strip():
+            raise ValueError("auth.oidc.public_client.token_exchange requires an enabled OIDC issuer")
+        if self.workload is not None and self.workload.client_id == client_id:
+            raise ValueError("OIDC and workload token exchange require different client_id values")
+        return self
+
+    @model_validator(mode="after")
     def validate_audience_required(self) -> Self:
         if self.enabled and not (self.audience and self.audience.strip()):
             raise ValueError(
@@ -406,7 +432,8 @@ class OIDCConfig(BaseSettings):
         default_factory=list,
         description="Extra audiences accepted alongside audience, for identity providers that set 'aud' to "
         "the issuing client's ID so tokens from several clients carry different values. A token is accepted "
-        "when its 'aud' claim includes audience or any of these.",
+        "when its 'aud' claim includes audience or any of these. For direct ID-token authentication "
+        "(public_client.server_side_sessions=false), Helix also accepts ID tokens for the clients listed here.",
     )
 
     email_claim: str = Field(
@@ -673,7 +700,7 @@ class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported
                 "configured when auth.oidc.workload is configured"
             )
         if (
-            (self.access_keys.enabled or self.oidc.brokered_login_enabled)
+            (self.access_keys.enabled or self.oidc.user_token_signing_enabled)
             and workload_private_key_file
             and platform_private_key_file
             and workload_private_key_file != platform_private_key_file
@@ -682,7 +709,7 @@ class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported
             raise ValueError(
                 "auth.oidc.workload.token_key_id must be distinct from auth.token_signing.key_id "
                 "when auth.oidc.workload.token_private_key_file differs from "
-                "auth.token_signing.private_key_file and Scoped Access Keys or brokered OIDC login are enabled"
+                "auth.token_signing.private_key_file and Scoped Access Keys or OIDC user token signing are enabled"
             )
         return self
 

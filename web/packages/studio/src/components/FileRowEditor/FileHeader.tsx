@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { DisabledReasonTooltip } from '@nemo/common/src/components/DisabledReasonTooltip';
 import { Download, IconDocument, FolderOpen, Add, Floppy } from '@nemo/icons/icons';
 import { Button, Flex, Spinner, Stack, Tag, Text } from '@nvidia/foundations-react-core';
 import { FILE_FORMAT_TAG_COLOR } from '@studio/components/FileRowEditor/constants';
@@ -127,16 +128,17 @@ export const FileHeader: FC<FileHeaderProps> = ({
       </Button>
       {onSaveFile && (
         <span className="relative inline-flex">
-          <Button
-            kind="primary"
-            color="brand"
-            onClick={onSaveFile}
-            disabled={saveDisabled || isSaving || Boolean(saveDisabledReason)}
-            title={saveDisabledReason}
-          >
-            {isSaving ? <Spinner size="small" aria-label="Saving" /> : <Floppy size="16" />}
-            Save File
-          </Button>
+          <DisabledReasonTooltip reason={saveDisabledReason}>
+            <Button
+              kind="primary"
+              color="brand"
+              onClick={saveDisabledReason ? undefined : onSaveFile}
+              disabled={isSaving || (saveDisabledReason ? 'focusable' : saveDisabled)}
+            >
+              {isSaving ? <Spinner size="small" aria-label="Saving" /> : <Floppy size="16" />}
+              Save File
+            </Button>
+          </DisabledReasonTooltip>
           {hasUnsavedChanges && (
             <span
               title="Unsaved changes"

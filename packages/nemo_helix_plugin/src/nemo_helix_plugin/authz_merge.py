@@ -12,20 +12,19 @@ from typing import Any
 def _merge_permission_node_into(target: dict[str, Any], overlay: dict[str, Any]) -> None:
     """Merge a nested permission registry tree into ``target`` in place.
 
-    Leaf nodes have ``description``. Unlike a copy-on-every-call deep merge, this mutates
-    ``target`` directly so callers can fold many small overlays into one pre-copied tree
-    without re-copying the (potentially large) accumulated registry on each overlay.
+    A node with a description can also contain child permissions. Mutate the already
+    copied target so callers can apply contributions without copying the whole registry
+    for each overlay.
     """
     for key, value in overlay.items():
         if key not in target:
             target[key] = copy.deepcopy(value)
             continue
         if isinstance(target[key], dict) and isinstance(value, dict):
-            if "description" in value:
-                # Leaf overlay wins at this key, replacing whatever was there
-                target[key] = copy.deepcopy(value)
-            else:
-                _merge_permission_node_into(target[key], value)
+            if isinstance(value.get("description"), str):
+                # Replace this permission's metadata and retain its child permissions.
+                target[key] = {name: child for name, child in target[key].items() if isinstance(child, dict)}
+            _merge_permission_node_into(target[key], value)
         else:
             target[key] = copy.deepcopy(value)
 

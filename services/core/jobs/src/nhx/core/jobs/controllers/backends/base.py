@@ -21,6 +21,7 @@ from nemo_helix_plugin.client.errors import NemoClientError
 from nemo_helix_plugin.client.errors import NotFoundError as ClientNotFoundError
 from nemo_helix_plugin.jobs import execution_profiles as _execution_profiles
 from nemo_helix_plugin.jobs.client import JobsClient
+from nemo_helix_plugin.jobs.constants import NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
 from nemo_helix_plugin.jobs.types import HelixJobStepResponse, HelixJobStepWithContext
 from nemo_helix_plugin.refs import parse_entity_ref
@@ -105,6 +106,10 @@ RESERVED_MANAGED_JOB_AUTH_ENVIRONMENT_VARIABLE_NAMES: frozenset[str] = frozenset
     }
 )
 
+RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_NAMES = RESERVED_MANAGED_JOB_AUTH_ENVIRONMENT_VARIABLE_NAMES | {
+    NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
+}
+
 RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_PREFIXES: tuple[str, ...] = (
     "NEMO_WORKLOAD_",
     "NHX_WORKLOAD_",
@@ -145,7 +150,7 @@ RESERVED_JOB_ENVIRONMENT_VARIABLE_NAMES: frozenset[str] = (
             "NHX_SECRETS_URL",
         }
     )
-    | RESERVED_MANAGED_JOB_AUTH_ENVIRONMENT_VARIABLE_NAMES
+    | RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_NAMES
 )
 
 
@@ -155,7 +160,7 @@ def find_reserved_managed_job_environment_variable_names(env_names: Iterable[str
         {
             name
             for name in env_names
-            if name in RESERVED_MANAGED_JOB_AUTH_ENVIRONMENT_VARIABLE_NAMES
+            if name in RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_NAMES
             or name.startswith(RESERVED_MANAGED_JOB_ENVIRONMENT_VARIABLE_PREFIXES)
         }
     )
@@ -256,6 +261,8 @@ class JobExecutionProfileConfig(_execution_profiles.JobExecutionProfileConfig):
 
 
 _DEFAULT_TASK_IMAGE_NAME = "nhx-tasks"
+# The platform API image ships the jobs-launcher at the default launcher_tool_path.
+_DEFAULT_LAUNCHER_IMAGE_NAME = "nhx-api"
 JOB_RUNTIME_SERVICE_NAMES = ("auth", "jobs", "files", "models", "secrets")
 
 
@@ -270,6 +277,14 @@ def resolve_task_image(container_image: str | None, default_task_image: str | No
     from nemo_helix_plugin.jobs.image import get_qualified_image
 
     return container_image or default_task_image or get_qualified_image(_DEFAULT_TASK_IMAGE_NAME)
+
+
+def resolve_launcher_image(launcher_image: str | None) -> str:
+    """The image to take the jobs-launcher from: the execution profile's ``launcher_image``, else the platform API
+    image derived from platform.image_registry / image_tag."""
+    from nemo_helix_plugin.jobs.image import get_qualified_image
+
+    return launcher_image or get_qualified_image(_DEFAULT_LAUNCHER_IMAGE_NAME)
 
 
 def resolve_gpu_job_shm_size(

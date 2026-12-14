@@ -500,10 +500,10 @@ async def get_entity_by_name(
         )
     ):
         claims = resolved.claims.raw_claims
-        job_uid = claims.get("nhx_workload_job_uid")
+        job_id = claims.get("nhx_workload_job_id")
         if (
-            not isinstance(job_uid, str)
-            or not job_uid
+            not isinstance(job_id, str)
+            or not job_id
             or claims.get("nhx_workload_job") != entity.data.get("job")
             or claims.get("nhx_workload_workspace") != entity.workspace
         ):
@@ -514,7 +514,7 @@ async def get_entity_by_name(
                 detail={"code": "task_image_build_binding_pending", "message": "Task image build binding pending"},
                 headers={"Retry-After": "1"},
             )
-        if job_uid != entity.data["job_id"]:
+        if job_id != entity.data["job_id"]:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Workload does not own this task image build")
     return entity
 
@@ -595,13 +595,13 @@ async def _update_entity_target(
         # progress, but cannot change its task, revision, project, or owning job.
         claims = resolved.claims.raw_claims
         job = claims.get("nhx_workload_job")
-        job_uid = claims.get("nhx_workload_job_uid")
+        job_id = claims.get("nhx_workload_job_id")
         if (
             not isinstance(job, str)
             or job != target.data.get("job")
-            or not isinstance(job_uid, str)
-            or not job_uid
-            or job_uid != target.data.get("job_id")
+            or not isinstance(job_id, str)
+            or not job_id
+            or job_id != target.data.get("job_id")
             or claims.get("nhx_workload_workspace") != workspace
         ):
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Workload does not own this task image build")

@@ -25,6 +25,7 @@ from structlog.typing import EventDict
 from .otel import settings
 
 if TYPE_CHECKING:
+    from opentelemetry._logs import Logger
     from opentelemetry.sdk._logs import LoggerProvider, LogRecordProcessor
     from opentelemetry.sdk._logs.export import LogRecordExporter
     from opentelemetry.sdk.resources import Resource
@@ -231,6 +232,17 @@ def _replace_root_handlers(handlers: list[logging.Handler]) -> None:
 
 def clear_loggers() -> None:
     _replace_root_handlers([])
+
+
+def get_otel_event_logger(name: str) -> Logger | None:
+    """Return the active OTLP logger for application events using the native OTel event name."""
+    if settings.otel_logs_exporter != "otlp":
+        return None
+    for handler in logging.getLogger().handlers:
+        provider: LoggerProvider | None = vars(handler).get("_nhx_otel_logger_provider")
+        if provider is not None:
+            return provider.get_logger(name)
+    return None
 
 
 class DiscardSensitiveMessages(logging.Filter):

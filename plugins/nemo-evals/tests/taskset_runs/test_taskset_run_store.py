@@ -12,11 +12,13 @@ from hashlib import sha256
 from unittest.mock import Mock
 
 import httpx
+import nemo_evals.taskset_runs.store as store_module
 import pytest
 from nemo_evals._fileset_receipt import FilesetReceipt
 from nemo_evals.taskset_runs.entities import (
     MemberPhase,
     ResultState,
+    TasksetRunControllerEntity,
     TasksetRunEntity,
     TasksetRunMemberEntity,
     TasksetRunPhase,
@@ -1276,3 +1278,119 @@ async def test_start_with_a_snapshot_loses_to_a_cancel_request(store, entity_sto
     stored = await store.find(run.workspace, run.name)
     assert stored.cancel_requested_at == acceptance.accepted_at
     assert (stored.phase, stored.progress) == (TasksetRunPhase.ACCEPTED, None)
+
+
+CYCLE_AT = datetime(2026, 12, 3, 12, tzinfo=UTC)
+
+
+async def test_the_controllers_cycle_record_is_created_once_then_updated(store, entity_store) -> None:
+    assert await store.find_controller() is None  # a platform no controller has run on
+
+    first = await store.record_cycle(None, started_at=CYCLE_AT, finished_at=CYCLE_AT, interval_seconds=20.0)
+
+    assert (first.workspace, first.name) == ("system", "evals-taskset-runs")
+    started, finished = CYCLE_AT + timedelta(seconds=20), CYCLE_AT + timedelta(seconds=50)
+    second = await store.record_cycle(first, started_at=started, finished_at=finished, interval_seconds=7.5)
+    assert second.db_version == first.db_version + 1
+    stored = await store.find_controller()
+    assert stored is not None
+    assert (stored.cycle_started_at, stored.cycle_finished_at) == (started, finished)
+    assert stored.interval_seconds == 7.5
+    assert len([e for e in entity_store.entities.values() if isinstance(e, TasksetRunControllerEntity)]) == 1
+
+
+async def test_the_cycle_record_is_rebuilt_from_the_runs_the_controller_says_are_behind(store) -> None:
+    """The controller keeps since when each run has been behind; the record holds what it was last told, by
+    workspace, and a run that is current again drops out."""
+    second_cycle = CYCLE_AT + timedelta(seconds=20)
+    a, b = ("default", "run-a"), ("other", "run-b")
+
+    first = await store.record_cycle(
+        None, started_at=CYCLE_AT, finished_at=CYCLE_AT, interval_seconds=20.0, behind={a: CYCLE_AT}
+    )
+    assert first.behind == {"default": {"run-a": CYCLE_AT}} and first.more_behind_since is None
+
+    second = await store.record_cycle(
+        first,
+        started_at=second_cycle,
+        finished_at=second_cycle,
+        interval_seconds=20.0,
+        behind={a: CYCLE_AT, b: second_cycle},
+    )
+    assert second.behind == {"default": {"run-a": CYCLE_AT}, "other": {"run-b": second_cycle}}
+
+    clean = await store.record_cycle(second, started_at=second_cycle, finished_at=second_cycle, interval_seconds=20.0)
+    assert clean.behind == {} and clean.more_behind_since is None
+    stored = await store.find_controller()
+    assert stored is not None and stored.behind == {}
+
+
+async def test_the_cycle_record_names_a_bounded_number_of_runs_and_says_since_when_the_rest(store, monkeypatch) -> None:
+    """A wide failure must not grow the record without bound. The longest behind are named; for the rest the
+    record keeps the earliest time any of them began. That time is theirs: a different run that fails after
+    they recovered is recorded with its own."""
+    monkeypatch.setattr(store_module, "MAX_BEHIND_LISTED", 2)
+    second_cycle, third_cycle = CYCLE_AT + timedelta(seconds=20), CYCLE_AT + timedelta(seconds=40)
+    a, b, c, d, e = (("default", name) for name in ("run-a", "run-b", "run-c", "run-d", "run-e"))
+
+    wide = await store.record_cycle(
+        None,
+        started_at=third_cycle,
+        finished_at=third_cycle,
+        interval_seconds=20.0,
+        behind={d: third_cycle, c: second_cycle, b: CYCLE_AT, a: CYCLE_AT},
+    )
+    assert wide.behind == {"default": {"run-a": CYCLE_AT, "run-b": CYCLE_AT}}
+    assert wide.more_behind_since == second_cycle
+
+    later = third_cycle + timedelta(seconds=20)
+    newcomer = await store.record_cycle(
+        wide, started_at=later, finished_at=later, interval_seconds=20.0, behind={e: later}
+    )
+    assert newcomer.behind == {"default": {"run-e": later}} and newcomer.more_behind_since is None
+
+
+async def test_an_earlier_time_for_unnamed_runs_is_kept_only_while_runs_stay_unnamed(store, monkeypatch) -> None:
+    """A restarted controller hands in the time the last record kept for runs it could not name. A record
+    that leaves runs unnamed too keeps the earlier time; one that names every run drops it."""
+    monkeypatch.setattr(store_module, "MAX_BEHIND_LISTED", 1)
+    later = CYCLE_AT + timedelta(seconds=120)
+    a, b = ("default", "run-a"), ("default", "run-b")
+
+    wide = await store.record_cycle(
+        None,
+        started_at=later,
+        finished_at=later,
+        interval_seconds=20.0,
+        behind={a: CYCLE_AT, b: later},
+        more_behind_since=CYCLE_AT,
+    )
+    assert wide.behind == {"default": {"run-a": CYCLE_AT}} and wide.more_behind_since == CYCLE_AT
+
+    named = await store.record_cycle(
+        wide,
+        started_at=later,
+        finished_at=later,
+        interval_seconds=20.0,
+        behind={b: later},
+        more_behind_since=CYCLE_AT,
+    )
+    assert named.behind == {"default": {"run-b": later}} and named.more_behind_since is None
+
+
+async def test_a_new_controller_process_updates_the_record_it_finds(store) -> None:
+    first = await store.record_cycle(None, started_at=CYCLE_AT, finished_at=CYCLE_AT, interval_seconds=20.0)
+    later = CYCLE_AT + timedelta(minutes=5)
+
+    restarted = await store.record_cycle(None, started_at=later, finished_at=later, interval_seconds=15.0)
+
+    assert restarted.db_version == first.db_version + 1 and restarted.interval_seconds == 15.0
+
+
+async def test_a_cycle_record_write_from_a_stale_copy_is_refused(store) -> None:
+    """Two controllers overlap during a restart: the one holding the older copy loses and reads it again."""
+    first = await store.record_cycle(None, started_at=CYCLE_AT, finished_at=CYCLE_AT, interval_seconds=20.0)
+    await store.record_cycle(first, started_at=CYCLE_AT, finished_at=CYCLE_AT, interval_seconds=20.0)
+
+    with pytest.raises(NemoEntityConflictError):
+        await store.record_cycle(first, started_at=CYCLE_AT, finished_at=CYCLE_AT, interval_seconds=20.0)

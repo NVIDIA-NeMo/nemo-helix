@@ -147,6 +147,20 @@ class JobOutputLocationError(ValueError):
     """Exception raised when a job's output_location references a fileset that does not exist."""
 
 
+class JobSetupFailedError(Exception):
+    """Raised when creation fails after the Job was stored as ``creation_pending``.
+
+    The stored Job stays for the controller to clean up. Sending the create again would store another
+    Job under a new generated name, or fail on the taken name, so callers must not retry it. The
+    original failure is the ``__cause__``.
+    """
+
+    def __init__(self, job_name: str, workspace: str):
+        super().__init__(f"Job '{job_name}' in workspace '{workspace}' was stored, but its setup failed.")
+        self.job_name = job_name
+        self.workspace = workspace
+
+
 _AUTO_NAME_SOURCE_MAX_LENGTH = 20
 _AUTO_NAME_FALLBACK_PREFIX = "job"
 
@@ -432,6 +446,19 @@ class JobDispatcher:
             .with_auth_context(auth_context)
         )
 
+        try:
+            return await self._finish_job_setup(job, fileset_request, workspace, auth_context=auth_context)
+        except Exception as exc:
+            raise JobSetupFailedError(job.name, workspace) from exc
+
+    async def _finish_job_setup(
+        self,
+        job: HelixJob,
+        fileset_request: CreateFilesetRequest | None,
+        workspace: str,
+        auth_context: Optional[AuthContext] = None,
+    ) -> HelixJobResponse:
+        """Allocate the stored ``creation_pending`` Job's artifacts and publish it as ``created``."""
         if fileset_request is not None:
             allocated = (
                 await self.files.with_retry(RetryPolicy(max_retries=0)).create_fileset(

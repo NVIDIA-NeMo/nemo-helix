@@ -4,9 +4,12 @@
 """Authorization API endpoints using embedded WASM policy evaluation."""
 
 import logging
+import re
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Path
 from nemo_helix_plugin.iam.types import AuthzErrorResponse, AuthzRequest, AuthzResponse
+from nhx.common.auth.permissions import ALL_WORKSPACES
 from nhx.common.config import get_service_config
 from nhx.core.auth.app.account_resolution import (
     AccountResolutionError,
@@ -16,14 +19,44 @@ from nhx.core.auth.app.account_resolution import (
 from nhx.core.auth.app.embedded_pdp import (
     PolicyEngineError,
     evaluate,
+    get_published_policy_version,
     get_valid_entrypoints,
     load_policy_data,
+    refresh_workspace_role_bindings,
     validate_entrypoint,
 )
 from nhx.core.auth.config import AuthServiceConfig
 
 router = APIRouter(tags=["Authorization"])
 logger = logging.getLogger(__name__)
+
+_DECISION_KEYS = {"allow": "allowed", "has_permissions": "allowed", "has_role": "has_role"}
+# Anchored HF routes come first: their workspace is the route segment, and a
+# later "/v2/workspaces/" inside the file path must not take precedence.
+_PATH_WORKSPACE_PATTERNS = (
+    re.compile(r"^/apis/files/v2/hf/api/models/([^/?#]+)/[^/?#]+"),
+    re.compile(r"^/apis/files/v2/hf/([^/?#]+)/[^/?#]+/resolve/"),
+    re.compile(r"/v2/workspaces/([^/?#]+)"),
+)
+
+
+def _denied_workspace(entrypoint: str, policy_input: dict[str, Any], result: dict[str, Any]) -> str | None:
+    """Return the workspace a denied decision was about, or None if it was allowed or unscoped."""
+    decision_key = _DECISION_KEYS.get(entrypoint)
+    if decision_key is None or result.get(decision_key):
+        return None
+    workspace = policy_input.get("workspace")
+    if not isinstance(workspace, str):
+        path = policy_input.get("path")
+        workspace = None
+        if isinstance(path, str):
+            for pattern in _PATH_WORKSPACE_PATTERNS:
+                if (match := pattern.search(path)) is not None:
+                    workspace = match.group(1)
+                    break
+    if not workspace or workspace in (ALL_WORKSPACES, "*"):
+        return None
+    return workspace
 
 
 @router.post(
@@ -94,7 +127,16 @@ async def evaluate_policy(
         account_context = await resolve_authz_account_context(request.input, config)
         enriched_input = {**request.input, **account_context.to_policy_fields()}
 
+        evaluated_version = get_published_policy_version()
         result = evaluate(entrypoint, enriched_input)
+        if config.deny_refresh_enabled and config.bundle_cache_seconds != 0:
+            workspace = _denied_workspace(entrypoint, request.input, result)
+            if workspace is not None:
+                refreshed = await refresh_workspace_role_bindings(
+                    workspace, min_interval_seconds=config.deny_refresh_min_interval_seconds
+                )
+                if refreshed or get_published_policy_version() != evaluated_version:
+                    result = evaluate(entrypoint, enriched_input)
         return AuthzResponse(result={**result, **account_context.to_policy_fields()})
 
     except ServicePrincipalNotAllowedError as e:

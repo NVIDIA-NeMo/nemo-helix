@@ -42,6 +42,7 @@ from nemo_agents_plugin.runner.backend import DeploymentInfo, ExternalLog, LogLo
 from nemo_agents_plugin.runner.fabric_artifact_staging import (
     FabricArtifactStagingError,
     stage_fabric_ethos_config_files,
+    staging_principal,
 )
 from nemo_agents_plugin.spec_revision import SpecRevision, stage_with_spec_revision
 from nemo_agents_plugin.telemetry.container_urls import telemetry_url_fields
@@ -876,7 +877,9 @@ class DeploymentsRunnerBackend(RunnerBackend):
         if is_fabric and (agent or source_fileset):
             agent_yaml_path = _fabric_config_mount_path(self._config.config_mount_path)
             try:
-                client = get_async_nemo_client(as_service="agents", internal=True)
+                client = get_async_nemo_client(
+                    as_service="agents", internal=True, on_behalf_of=staging_principal(auth_context)
+                )
                 files_client = AsyncFilesClient.from_client(client)
                 staged_config_files, staged_spec = await stage_with_spec_revision(
                     files_client,

@@ -47,12 +47,7 @@ from nhx.intake.api.v2.experiments.schemas import (
     ExperimentResponse,
     ExperimentUpdateRequest,
 )
-
-# The API/Studio expose this as an "Evaluation", but it is still stored as the Experiment entity
-# (entity rename + data migration deferred — see entities/experiments.py). Alias it to the name this
-# layer uses; only the entity's own field names (e.g. parent_experiment_id) reference Experiment directly.
-from nhx.intake.entities.experiments import Experiment as Evaluation
-from nhx.intake.entities.experiments import ExperimentGroup
+from nhx.intake.entities.experiments import Evaluation, Experiment
 from nhx.intake.experiments.compare import InvalidEvaluationMetricError
 from nhx.intake.experiments.denormalizer import EvaluationDenormalizer
 from nhx.intake.experiments.read_service import (
@@ -104,7 +99,7 @@ _METRIC_STATS = frozenset({"sum", "mean", "median", "p90", "p95", "p99", "count"
 # trigger to denormalize metrics into an entity-store-sortable column instead.
 _MAX_GROUP_EVALUATIONS = 1000
 
-EntityT = TypeVar("EntityT", Evaluation, ExperimentGroup)
+EntityT = TypeVar("EntityT", Evaluation, Experiment)
 
 ExperimentFilterDep = Annotated[ParsedFilter, Depends(make_filter_dep(ExperimentFilter))]
 EvaluationFilterDep = Annotated[ParsedFilter, Depends(make_filter_dep(EvaluationFilter))]
@@ -124,7 +119,7 @@ async def create_experiment(
     entity_client: EntityClientDep,
 ) -> ExperimentResponse:
     _validate_default_sort(body.default_sort)
-    entity = ExperimentGroup(
+    entity = Experiment(
         workspace=workspace,
         name=body.name,
         description=body.description,
@@ -169,13 +164,21 @@ async def list_experiments(
     parsed: ExperimentFilterDep,
     page_params: PageParams = Depends(make_page_dep()),
     sort: ExperimentSortField = Query(default="-created_at", description="Sort field; prefix with '-' for descending."),
+    include_evaluation_count: bool = Query(
+        default=True,
+        description=(
+            "Whether to compute each experiment's `evaluation_count`. Counting reads every live evaluation "
+            "in the returned experiments, so pass false when only the experiments (or the pagination "
+            "totals) are needed. When false, `evaluation_count` is reported as 0."
+        ),
+    ),
 ) -> Page[ExperimentResponse]:
-    validate_list_query_params(request)
+    validate_list_query_params(request, additional_params={"include_evaluation_count"})
     _apply_is_deleted_filter(parsed)
     _apply_default_false_boolean_filter(parsed, "is_favorite")
     _apply_default_false_boolean_filter(parsed, "show_evaluations_over_time")
     result = await entity_client.list(
-        ExperimentGroup,
+        Experiment,
         workspace=workspace,
         filter_operation=parsed.operation,
         sort=sort,
@@ -183,11 +186,12 @@ async def list_experiments(
         page_size=page_params.page_size,
     )
     responses = [ExperimentResponse.from_entity(e) for e in result.data]
-    counts = await _count_live_evaluations_by_group(
-        entity_client, workspace=workspace, group_ids=[g.id for g in result.data]
-    )
-    for response in responses:
-        response.evaluation_count = counts.get(response.id, 0)
+    if include_evaluation_count:
+        counts = await _count_live_evaluations_by_group(
+            entity_client, workspace=workspace, group_ids=[g.id for g in result.data]
+        )
+        for response in responses:
+            response.evaluation_count = counts.get(response.id, 0)
     return Page(
         data=responses,
         pagination=PaginationData(**result.pagination.model_dump()),
@@ -209,7 +213,7 @@ async def get_experiment(
 ) -> ExperimentResponse:
     entity = await _get_or_404(
         entity_client,
-        ExperimentGroup,
+        Experiment,
         workspace=workspace,
         name=name,
         label="Experiment",
@@ -240,7 +244,7 @@ async def update_experiment(
 ) -> ExperimentResponse:
     existing = await _get_or_404(
         entity_client,
-        ExperimentGroup,
+        Experiment,
         workspace=workspace,
         name=name,
         label="Experiment",
@@ -309,7 +313,7 @@ async def delete_experiment(
     # so renaming on delete is what lets a new group/evaluation claim the same name later.
     group = await _get_or_404(
         entity_client,
-        ExperimentGroup,
+        Experiment,
         workspace=workspace,
         name=name,
         label="Experiment",
@@ -379,7 +383,7 @@ async def create_evaluation(
         source_link=body.source_link,
         metadata=body.metadata,
         description=body.description,
-        parent_experiment_id=body.parent_evaluation_id,
+        parent_evaluation_id=body.parent_evaluation_id,
         status=body.status,
         root_cause=body.root_cause,
     )
@@ -660,7 +664,7 @@ async def update_evaluation(
     existing.source_link = body.source_link
     existing.metadata = body.metadata
     existing.description = body.description
-    existing.parent_experiment_id = body.parent_evaluation_id
+    existing.parent_evaluation_id = body.parent_evaluation_id
     existing.status = body.status
     existing.root_cause = body.root_cause
     updated = await entity_client.update(existing)
@@ -672,7 +676,7 @@ async def update_evaluation(
     response_model=EvaluationResponse,
     tags=[EVALUATIONS_TAG],
     responses={
-        400: {"description": "A referenced ExperimentGroup does not exist, or experiment_ids is empty"},
+        400: {"description": "A referenced Experiment does not exist, or experiment_ids is empty"},
         404: {"description": "Evaluation not found"},
         409: {"description": "Attempt to remove a baseline Evaluation from its Experiment"},
     },
@@ -686,7 +690,7 @@ async def patch_evaluation(
 ) -> EvaluationResponse:
     """Partially update an evaluation: only fields present in the request are changed.
 
-    The common case is curating an evaluation into another ExperimentGroup — PATCH with the merged
+    The common case is curating an evaluation into another Experiment — PATCH with the merged
     ``experiment_ids``. Membership is replaced (not appended), so send the full desired set; any new
     group must exist and the set must be non-empty (an evaluation always belongs to >=1 group). Omitted
     fields are left untouched (unlike the full-body PUT, which overwrites them).
@@ -715,7 +719,7 @@ async def patch_evaluation(
     existing.experiment_ids = desired_group_ids
     if "parent_evaluation_id" in fields_set:
         await _validate_parent_evaluation_exists(entity_client, parent_evaluation_id=body.parent_evaluation_id)
-        existing.parent_experiment_id = body.parent_evaluation_id
+        existing.parent_evaluation_id = body.parent_evaluation_id
     if "source_link" in fields_set:
         existing.source_link = body.source_link
     if "metadata" in fields_set:
@@ -924,7 +928,7 @@ async def _get_or_404(
 
 
 def _reject_if_deleted(
-    entity: Evaluation | ExperimentGroup,
+    entity: Evaluation | Experiment,
     *,
     workspace: str,
     name: str,
@@ -971,7 +975,7 @@ def _to_base36(value: int) -> str:
     return "".join(reversed(out))
 
 
-async def _soft_delete(entity_client: EntityClient, entity: Evaluation | ExperimentGroup) -> None:
+async def _soft_delete(entity_client: EntityClient, entity: Evaluation | Experiment) -> None:
     """Flip ``is_deleted`` and rename the entity in a single update."""
     original_name = entity.name
     entity.is_deleted = True
@@ -1110,7 +1114,7 @@ async def _validate_baseline_memberships_preserved(
     removed_group_ids = set(evaluation.experiment_ids).difference(desired_group_ids)
     for group_id in removed_group_ids:
         try:
-            group = await entity_client.get_by_id(ExperimentGroup, entity_id=group_id)
+            group = await entity_client.get_by_id(Experiment, entity_id=group_id)
         except EntityNotFoundError:
             continue
         if not group.is_deleted and group.baseline_evaluation_name == evaluation.name:
@@ -1125,23 +1129,23 @@ async def _validate_baseline_memberships_preserved(
 
 
 async def _validate_group_exists(entity_client: EntityClient, *, group_id: str) -> None:
-    """Reject the request with 400 if the referenced ExperimentGroup doesn't exist or is deleted."""
+    """Reject the request with 400 if the referenced Experiment doesn't exist or is deleted."""
     try:
-        group = await entity_client.get_by_id(ExperimentGroup, entity_id=group_id)
+        group = await entity_client.get_by_id(Experiment, entity_id=group_id)
     except EntityNotFoundError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(f"ExperimentGroup '{group_id}' must be created before an Evaluation can reference it."),
+            detail=(f"Experiment '{group_id}' must be created before an Evaluation can reference it."),
         ) from e
     if group.is_deleted:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"ExperimentGroup '{group_id}' has been deleted and can no longer accept new Evaluations.",
+            detail=f"Experiment '{group_id}' has been deleted and can no longer accept new Evaluations.",
         )
 
 
 async def _validate_groups_exist(entity_client: EntityClient, *, group_ids: list[str]) -> None:
-    """Reject with 400 if any referenced ExperimentGroup doesn't exist or is deleted (deduped)."""
+    """Reject with 400 if any referenced Experiment doesn't exist or is deleted (deduped)."""
     for group_id in dict.fromkeys(group_ids):
         await _validate_group_exists(entity_client, group_id=group_id)
 
@@ -1630,9 +1634,9 @@ async def _attach_experiments(entity_client: EntityClient, responses: list[Evalu
     # Bound the fan-out so many distinct experiments cannot burst the entity store.
     limiter = asyncio.Semaphore(_MAX_CONCURRENT_EXPERIMENT_LOOKUPS)
 
-    async def _lookup(gid: str) -> ExperimentGroup:
+    async def _lookup(gid: str) -> Experiment:
         async with limiter:
-            return await entity_client.get_by_id(ExperimentGroup, entity_id=gid)
+            return await entity_client.get_by_id(Experiment, entity_id=gid)
 
     groups = await asyncio.gather(*(_lookup(gid) for gid in group_ids), return_exceptions=True)
     references: dict[str, ExperimentReference] = {}

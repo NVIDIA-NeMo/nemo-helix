@@ -321,7 +321,7 @@ jobs:
     needs: [eligibility, build-api-images, build-task-images, build-gym-host-image]
     if: needs.build-api-images.outputs.publish_images == 'true'
     runs-on: ubuntu-latest
-    # Each of its two tests may take up to 35 minutes. This covers cluster setup and one test
+    # Each test may take up to 35 minutes. This covers cluster setup and one test
     # running to its own timeout, so a single hung test ends with pytest's diagnostics and not on
     # this limit. Two hung tests would reach it first.
     timeout-minutes: 75
@@ -388,7 +388,7 @@ jobs:
           # green. A test that loses its gym_sandbox_e2e marker is deselected, not skipped, so the count
           # is pinned too: change it when a sandboxed test is added or removed.
           uv run --no-cache .github/scripts/check_junit_no_skips.py \
-            report-kubernetes-gym-sandbox-e2e.xml --label "sandboxed Gym e2e" --expect-tests 2
+            report-kubernetes-gym-sandbox-e2e.xml --label "sandboxed Gym e2e" --expect-tests 3
 
       - name: Finalize Kind sandboxed Gym e2e
         if: always()

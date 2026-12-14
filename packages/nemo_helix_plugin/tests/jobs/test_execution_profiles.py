@@ -3,6 +3,7 @@
 
 import pytest
 from nemo_helix_plugin.client.constants import WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR
+from nemo_helix_plugin.jobs.constants import NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR
 from nemo_helix_plugin.jobs.execution_profiles import (
     JOB_LOGS_ENDPOINT_ENVVAR,
     DockerJobExecutionProfileConfig,
@@ -18,6 +19,7 @@ from pydantic import ValidationError
     "envvar",
     [
         JOB_LOGS_ENDPOINT_ENVVAR,
+        NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
         WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR,
     ],
 )

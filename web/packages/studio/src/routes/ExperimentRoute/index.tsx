@@ -15,7 +15,11 @@ import { ErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { DEFAULT_PAGE_SIZE_OPTIONS } from '@nemo/common/src/constants/pagination';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState';
 import { useListExperiments } from '@nemo/sdk/generated/platform/experiments';
-import type { ExperimentFilter, ExperimentResponse } from '@nemo/sdk/generated/platform/schema';
+import type {
+  ExperimentFilter,
+  ExperimentFilterType,
+  ExperimentResponse,
+} from '@nemo/sdk/generated/platform/schema';
 import {
   Block,
   Button,
@@ -31,6 +35,8 @@ import {
   Stack,
   Text,
 } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
+import { CREATE_SHORTCUT } from '@studio/components/CommandPalette/shortcuts';
 import { ExperimentCreateModal } from '@studio/components/ExperimentCreateModal';
 import { FeatureFlagBadge } from '@studio/components/FeatureFlagBadge';
 import { Loading } from '@studio/components/Layouts/Loading';
@@ -60,6 +66,7 @@ const MAX_PINNED_FAVORITES = 50;
  * the SDK boundary (see `filter` below).
  */
 interface ExperimentColumnFilters {
+  type?: ExperimentFilterType;
   created_at?: DatetimeFilterValue;
   updated_at?: DatetimeFilterValue;
 }
@@ -73,6 +80,14 @@ type ExperimentFilterInput = WithFilterOperators<ExperimentFilter> & ExperimentC
 const makeFilterColumns: ComponentProps<
   typeof DataView.Root<ExperimentResponse>
 >['makeColumns'] = ({ accessor }) => [
+  accessor('type', {
+    id: 'type',
+    header: 'Type',
+    enableSorting: false,
+    meta: {
+      filter: { type: 'single-select' as const, label: 'Type', options: TYPE_FILTER_OPTIONS },
+    },
+  }),
   accessor('created_at', {
     id: 'created_at',
     header: 'Created',
@@ -87,11 +102,28 @@ const makeFilterColumns: ComponentProps<
   }),
 ];
 
+/** Experiment types offered by the Type filter. The API also holds untyped experiments, which no
+ *  option selects: they appear only while the filter is clear. */
+const TYPE_FILTER_OPTIONS = [
+  { value: 'model', label: 'Model' },
+  { value: 'agent', label: 'Agent' },
+];
+
 export const ExperimentRoute: FC = () => {
   useBreadcrumbs({ items: [{ slotLabel: 'Experiments' }] });
 
   const workspace = useWorkspaceFromPath();
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+
+  usePageCommands([
+    {
+      id: 'create',
+      title: 'New experiment',
+      keywords: ['new', 'create', 'add'],
+      shortcut: CREATE_SHORTCUT,
+      perform: () => setIsCreateModalOpen(true),
+    },
+  ]);
 
   const dataViewState = useStudioDataViewState<ExperimentColumnFilters>({
     defaultPageSize: DEFAULT_PAGE_SIZE,

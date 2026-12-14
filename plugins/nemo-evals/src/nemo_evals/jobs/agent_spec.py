@@ -700,8 +700,10 @@ class GymRunnerTarget(_EvalTarget):
         description="Set by submit-time resolution of a registered `agent`, never by the submitter: the Fabric "
         "config the agent resolved to, which the staging step writes into the Gym environment package.",
     )
-    resources_server: str = Field(
-        description="Resources-server (environment) name, e.g. 'mcqa' (--resources-server).",
+    resources_server: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Resources server to select, e.g. 'mcqa'. Omit for a self-scoring Gym agent; required for registered agents.",
     )
     model_type: str = Field(
         default="inference_provider",
@@ -796,6 +798,12 @@ class GymRunnerTarget(_EvalTarget):
             "release after 0.8."
         )
         return lifted
+
+    @model_validator(mode="after")
+    def _registered_agent_requires_resources_server(self) -> Self:
+        if isinstance(self.source, RegisteredAgentSource) and self.resources_server is None:
+            raise ValueError("`resources_server` is required to verify rollouts from a registered agent")
+        return self
 
     @model_validator(mode="after")
     def _require_builtin_agent_config_without_environment(self) -> Self:

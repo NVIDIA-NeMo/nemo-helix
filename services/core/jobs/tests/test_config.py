@@ -339,6 +339,43 @@ def test_kubernetes_job_secret_volume_from_executor_defaults():
     assert storage.additional_volume_mounts[0].read_only is True
 
 
+@pytest.mark.parametrize("disable_for_profile", [False, True])
+def test_task_io_otlp_logs_endpoint_inherits_from_executor_defaults(disable_for_profile):
+    endpoint = "http://collector.example:4318/v1/logs"
+    global_settings = {
+        "jobs": {
+            "executor_defaults": {
+                "kubernetes_job": {"task_io_otlp_logs_endpoint": endpoint},
+                "volcano_job": {"task_io_otlp_logs_endpoint": endpoint},
+            },
+        }
+    }
+    jobs = Configuration.global_settings_to_service_config(global_settings, JobsServiceConfig)
+    defaults = get_default_executor_profiles_for_runtime(Runtime.KUBERNETES, jobs.executor_defaults)
+    assert all(str(profile.config.task_io_otlp_logs_endpoint) == endpoint for profile in defaults)
+
+    custom_config: dict[str, str | None] = {"namespace": "jobs"}
+    if disable_for_profile:
+        custom_config["task_io_otlp_logs_endpoint"] = None
+    profile = KubernetesJobExecutionProfile(
+        provider="cpu",
+        profile="default",
+        config=KubernetesJobExecutionProfileConfig.model_validate(custom_config),
+    )
+    merged = next(
+        item
+        for item in merge_executor_profiles([profile], defaults)
+        if item.provider == "cpu" and item.profile == "default"
+    )
+
+    assert isinstance(merged, KubernetesJobExecutionProfile)
+    assert merged.config.namespace == "jobs"
+    assert merged.config.task_io_otlp_logs_endpoint == (
+        None if disable_for_profile else jobs.executor_defaults.kubernetes_job.task_io_otlp_logs_endpoint
+    )
+    assert "task_io_otlp_logs_endpoint" not in merged.model_dump(mode="json")["config"]
+
+
 def test_volcano_job_service_account_name_default():
     """VolcanoJobExecutionProfileConfig defaults service_account_name to 'default'."""
     config = VolcanoJobExecutionProfileConfig()

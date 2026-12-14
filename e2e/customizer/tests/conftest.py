@@ -23,7 +23,11 @@ from e2e.customizer import stage_assets
 
 logger = logging.getLogger(__name__)
 
-REQUIRE_UPLIFT = os.environ.get("E2E_REQUIRE_UPLIFT") == "1"
+# Minimum SFT uplift in F1 on SQuAD. Qwen3-0.6B gains 0.40-0.48 (base ~0.33 -> tuned 0.73-0.81) and
+# repeat runs differ by ~0.01, so this fails a model that did not really learn without flaking.
+MIN_UPLIFT = float(os.environ.get("E2E_MIN_UPLIFT", "0.3"))
+# Minimum SFT uplift in GSM8K answer accuracy. No baseline run yet, so only tuned > base is required.
+GSM8K_MIN_UPLIFT = float(os.environ.get("E2E_GSM8K_MIN_UPLIFT", "0.0"))
 GPU_TEST_TIMEOUT = int(os.environ.get("E2E_GPU_TEST_TIMEOUT", "5400"))
 # Smoke trains a few steps, so it stages only the first rows of each shared JSONL file.
 SMOKE_DATASET_ROWS = 64
@@ -49,8 +53,13 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
 
 @pytest.fixture(scope="session")
-def require_uplift() -> bool:
-    return REQUIRE_UPLIFT
+def min_uplift() -> float:
+    return MIN_UPLIFT
+
+
+@pytest.fixture(scope="session")
+def gsm8k_min_uplift() -> float:
+    return GSM8K_MIN_UPLIFT
 
 
 @pytest.fixture(scope="module")
@@ -84,8 +93,10 @@ S3_ASSET_FIXTURES = (
     "grpo_deepscaler_smoke_cache",
     "grpo_math_smoke_cache",
     "grpo_math_uplift_cache",
+    "gsm8k_chat_cache",
     "embed_model_cache",
     "nemotron_lightning_model_cache",
+    "qwen3_base_model_cache",
 )
 
 
@@ -117,6 +128,11 @@ def dpo_cache(customizer_asset_cache: CustomizerAssetCache) -> Path:
 @pytest.fixture(scope="session")
 def qwen3_model_cache(customizer_asset_cache: CustomizerAssetCache) -> Path:
     return customizer_asset_cache.qwen3_model
+
+
+@pytest.fixture(scope="session")
+def qwen3_base_model_cache() -> Path:
+    return stage_assets.sync_model("qwen3-0.6b-base")
 
 
 @pytest.fixture(scope="session")
@@ -182,6 +198,11 @@ def grpo_math_uplift_cache() -> Path:
     return stage_assets.sync_dataset_format("grpo_math_uplift")
 
 
+@pytest.fixture(scope="session")
+def gsm8k_chat_cache() -> Path:
+    return stage_assets.sync_dataset_format("gsm8k_chat")
+
+
 @pytest.fixture(scope="module")
 def squad_fileset(client: NemoClient, customizer_workspace: str, chat_format_cache: Path) -> str:
     """SQuAD CHAT dataset fileset staged from S3 (train + validation in one fileset)."""
@@ -197,6 +218,22 @@ def squad_fileset(client: NemoClient, customizer_workspace: str, chat_format_cac
 @pytest.fixture(scope="module")
 def squad_val_rows(chat_format_cache: Path) -> list[dict]:
     return ceval.load_chat_jsonl(chat_format_cache / "validation.jsonl")
+
+
+@pytest.fixture(scope="module")
+def gsm8k_fileset(client: NemoClient, customizer_workspace: str, gsm8k_chat_cache: Path) -> str:
+    return stage_assets.stage_dataset_fileset(
+        client,
+        customizer_workspace,
+        local_dir=gsm8k_chat_cache,
+        name_prefix="gsm8k",
+        files={"train.jsonl": "training.jsonl", "validation.jsonl": "validation.jsonl"},
+    )
+
+
+@pytest.fixture(scope="module")
+def gsm8k_val_rows(gsm8k_chat_cache: Path) -> list[dict]:
+    return ceval.load_chat_jsonl(gsm8k_chat_cache / "validation.jsonl")
 
 
 @pytest.fixture(scope="module")
@@ -232,6 +269,12 @@ def squad_smoke_fileset(client: NemoClient, customizer_workspace: str, chat_form
         files={"train.jsonl": "training.jsonl", "validation.jsonl": "validation.jsonl"},
         max_rows=SMOKE_DATASET_ROWS,
     )
+
+
+@pytest.fixture(scope="module")
+def squad_smoke_train_rows(chat_format_cache: Path) -> list[dict]:
+    """The training rows ``squad_smoke_fileset`` stages."""
+    return ceval.load_chat_jsonl(chat_format_cache / "training.jsonl")[:SMOKE_DATASET_ROWS]
 
 
 @pytest.fixture(scope="module")
@@ -374,6 +417,22 @@ def automodel_base_entity(
         entity_name="qwen3-0-6b-automodel",
         snapshot_dir=qwen3_model_cache,
         hf_repo="Qwen/Qwen3-0.6B",
+    )
+
+
+@pytest.fixture(scope="module")
+def automodel_base_ckpt_entity(
+    client: NemoClient,
+    customizer_workspace: str,
+    qwen3_base_model_cache: Path,
+) -> str:
+    """A base (non-instruct) checkpoint, which has no chat fine-tuning to fall back on for its stop token."""
+    return stage_assets.stage_model_entity(
+        client,
+        customizer_workspace,
+        entity_name="qwen3-0-6b-base-automodel",
+        snapshot_dir=qwen3_base_model_cache,
+        hf_repo="Qwen/Qwen3-0.6B-Base",
     )
 
 

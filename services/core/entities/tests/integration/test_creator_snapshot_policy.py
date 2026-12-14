@@ -270,12 +270,24 @@ async def test_rotated_subprocess_token_preserves_stored_auth_context(
     with time_machine.travel(datetime.now(timezone.utc), tick=False) as clock:
         assert clock is not None
         await asyncio.to_thread(
-            subprocess_runtime.inject_subprocess_task_auth, env, token_path, grant, task_id="task-1"
+            subprocess_runtime.inject_subprocess_task_auth,
+            env,
+            token_path,
+            grant,
+            task_id="task-1",
+            job_id=None,
+            attempt_id=None,
         )
         initial_token = await asyncio.to_thread(token_path.read_text, encoding="utf-8")
         clock.shift(timedelta(seconds=1))
         assert await asyncio.to_thread(
-            subprocess_runtime.refresh_subprocess_task_auth, env, token_path, grant, task_id="task-1"
+            subprocess_runtime.refresh_subprocess_task_auth,
+            env,
+            token_path,
+            grant,
+            task_id="task-1",
+            job_id=None,
+            attempt_id=None,
         )
         rotated_token = await asyncio.to_thread(token_path.read_text, encoding="utf-8")
         assert rotated_token != initial_token

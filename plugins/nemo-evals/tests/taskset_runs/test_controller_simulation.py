@@ -37,8 +37,8 @@ import httpx
 import pytest
 from nemo_evals.config import RunControllerConfig
 from nemo_evals.entities import AgentEvalResultEntity
+from nemo_evals.job_sources import TASK_JOB_SOURCE
 from nemo_evals.jobs.agent_spec import AgentEvalSpec, HarborBuiltinAgentSource, HarborRunnerTarget
-from nemo_evals.jobs.harbor_task_dispatch import TASK_JOB_SOURCE
 from nemo_evals.jobs.harbor_task_spec import PreparedHarborEnvironment, PreparedImage
 from nemo_evals.jobs.taskset_bundle import BUNDLE_JOB_SOURCE
 from nemo_evals.taskset_runs import controller as controller_module
@@ -173,7 +173,7 @@ class SimJob:
             source=self.request.source,
             spec=self.request.spec,
             platform_spec=self.request.platform_spec,
-            fileset=f"{self.workspace}/{self.name}",
+            fileset=f"{self.name}-out",
             status=self.status,
             error_details=self.error_details,
             created_at=self.saved_at,
@@ -285,7 +285,8 @@ class FakeJobsCluster:
             name=name,
             job=job.id,
             workspace=workspace,
-            artifact_url=f"{workspace}/{job_name}-out#results/{name}",
+            attempt_id=f"attempt-{job_name}",
+            artifact_url=f"{workspace}/{job_name}-out#results/attempt-{job_name}/{name}",
             artifact_storage_type=FileStorageType.FILESET,
         )
 

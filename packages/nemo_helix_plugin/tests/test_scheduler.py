@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -283,6 +284,20 @@ class TestSubmitRemoteHTTP:
                 base_url="https://nhx.test",
                 http_client=client,
             )
+
+    def test_default_client_uses_the_configured_ca_bundle(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("NHX_CLIENT_SSL_CERT_FILE", "/etc/ssl/private-ca.pem")
+        seen: dict[str, object] = {}
+        real_client = httpx.Client
+
+        def _client(**kwargs: object) -> httpx.Client:
+            seen.update(kwargs)
+            return real_client(transport=_mock_transport({}))
+
+        monkeypatch.setattr("nemo_helix_plugin.scheduler.httpx", SimpleNamespace(Client=_client))
+        NemoJobScheduler().submit_remote(_NamespacedJob, {}, base_url="https://nhx.test")
+
+        assert seen["verify"] == "/etc/ssl/private-ca.pem"
 
 
 class _ExplainSpec(BaseModel):

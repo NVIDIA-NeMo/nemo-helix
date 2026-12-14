@@ -334,8 +334,8 @@ Then run the `helm upgrade` above and restart the server.
 
 ### Upgrade, remove, troubleshoot
 
-The extension is tested against OpenSandbox server `v0.2.1` only. Upgrade the
-chart and the server together, then restart the server.
+The extension is tested against OpenSandbox server `release-1.1.1`, the same release as the controller
+image. Upgrade the chart and the server together, then restart the server.
 
 To remove it, set `opensandbox.composeServices.enabled=false` (or delete the
 ConfigMap) and restart the server. It then runs stock, and scaled-evals fails a
@@ -343,7 +343,7 @@ compose task at its first check, before any sandbox starts.
 
 | Symptom | Cause |
 | --- | --- |
-| The server crash-loops with `nemo-ext: not starting without the compose services extension` | The ConfigMap is present but the extension can't load: a changed file, or a server version other than `v0.2.1`. The log above the message has the reason. |
+| The server crash-loops with `nemo-ext: not starting without the compose services extension` | The ConfigMap is present but the extension can't load: a changed file, or a server version other than `release-1.1.1`. The log above the message has the reason. |
 | No `nemo-ext` line in the server log | The ConfigMap is missing, in the wrong namespace, or the server wasn't restarted since it was created. |
 | `GET /v1/nemo-ext/health` doesn't answer | The server runs stock. Same causes as the line above. A working server answers `{"status":"ok","extension":"nemo-compose-services","features":["compose-services","agent-bundle","compose-main","compose-security","egress-port"]}`. |
 | A trial with an agent bundle fails with `doesn't support agent bundles` | The extension predates agent bundles: its health answer has no `features`. Upgrade the chart and restart the server. |

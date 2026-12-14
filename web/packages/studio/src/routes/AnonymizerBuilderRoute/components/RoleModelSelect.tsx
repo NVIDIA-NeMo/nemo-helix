@@ -5,16 +5,19 @@ import type { ModelWorkspaceGroup } from '@nemo/common/src/api/models/modelPages
 import { useModelSearch } from '@nemo/common/src/api/models/useModelSearch';
 import { ModelSelect } from '@nemo/common/src/components/ModelSelectV2/ModelSelect';
 import type { ModelSelection } from '@nemo/common/src/components/ModelSelectV2/types';
+import { getPartsFromReference } from '@nemo/common/src/namedEntity';
 import { ADAPTERS_INFIX, toInferenceModelEntityId } from '@nemo/common/src/utils/models';
+import { CopyGeneric } from '@nemo/icons/icons';
+import { useModelsGetModel } from '@nemo/sdk/generated/platform/models';
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
-import { FormField } from '@nvidia/foundations-react-core';
+import { Button, Flex, FormField, Tooltip } from '@nvidia/foundations-react-core';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import {
-  ANONYMIZER_PARAM_METADATA,
+  anonymizerParamMetadata,
   ROLE_LABELS,
 } from '@studio/routes/AnonymizerBuilderRoute/constants';
 import type { AnonymizerFormData } from '@studio/routes/AnonymizerBuilderRoute/schema';
-import { useCallback, useMemo, useState, type FC } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FC } from 'react';
 import { useController, useFormContext, useWatch } from 'react-hook-form';
 
 const toModelSelection = (modelId: string): ModelSelection | null => {
@@ -51,6 +54,7 @@ interface RoleModelSelectProps {
   servedModelIds: ReadonlySet<string>;
   providersLoading: boolean;
   applyModel: (role: string, id: string, preferredProviders?: readonly string[]) => void;
+  onCopyToAllRoles?: () => void;
 }
 
 export const RoleModelSelect: FC<RoleModelSelectProps> = ({
@@ -58,14 +62,31 @@ export const RoleModelSelect: FC<RoleModelSelectProps> = ({
   servedModelIds,
   providersLoading,
   applyModel,
+  onCopyToAllRoles,
 }) => {
   const { control, setValue } = useFormContext<AnonymizerFormData>();
   const workspace = useWorkspaceFromPath();
   const { field, fieldState } = useController({ control, name: `roleModels.${role}.modelId` });
   const params = useWatch({ control, name: `roleModels.${role}.params` });
+  const reasoning = useWatch({ control, name: `roleModels.${role}.reasoning` });
   const [open, setOpen] = useState(false);
   const value = useMemo(() => toModelSelection(field.value), [field.value]);
   const error = fieldState.error?.message;
+
+  const baseModel = value ? getPartsFromReference(value.model) : undefined;
+  const { data: modelEntity, isLoading: modelEntityLoading } = useModelsGetModel(
+    baseModel?.workspace ?? '',
+    baseModel?.name ?? '',
+    undefined,
+    { query: { enabled: Boolean(baseModel?.name), retry: false } }
+  );
+
+  const metadata = modelEntity?.metadata;
+  const maxOutputTokens = metadata?.max_output_tokens ?? metadata?.context_length ?? undefined;
+  const paramMetadata = useMemo(() => anonymizerParamMetadata(maxOutputTokens), [maxOutputTokens]);
+  useEffect(() => {
+    setValue(`roleModels.${role}.maxOutputTokens`, maxOutputTokens);
+  }, [maxOutputTokens, role, setValue]);
 
   const isServed = useCallback(
     (model: ModelEntity) => servedModelIds.has(toInferenceModelEntityId(model)),
@@ -88,32 +109,57 @@ export const RoleModelSelect: FC<RoleModelSelectProps> = ({
       modelId = toInferenceModelEntityId(selection.entity, adapter);
     }
     field.onChange(modelId);
+    setValue(`roleModels.${role}.reasoning`, undefined);
     applyModel(role, modelId, modelSearch.modelFilters.values.providers);
   };
 
   return (
     <FormField slotLabel="Model" required slotError={error} status={error ? 'error' : undefined}>
-      <ModelSelect
-        value={value}
-        onValueChange={handleValueChange}
-        groups={groups}
-        loading={modelSearch.loading || providersLoading}
-        error={modelSearch.error}
-        onSearchChange={modelSearch.onSearchChange}
-        onLoadMore={modelSearch.onLoadMore}
-        hasMore={modelSearch.hasMore}
-        isLoadingMore={modelSearch.isLoadingMore}
-        modelFilters={modelSearch.modelFilters}
-        onOpenChange={setOpen}
-        placeholder="Select a model"
-        fullWidth
-        dropdownSide="bottom"
-        aria-label={ROLE_LABELS[role] ?? role}
-        showParams
-        paramsFieldMetadata={ANONYMIZER_PARAM_METADATA}
-        inferenceParams={params}
-        onInferenceParamsChange={(next) => setValue(`roleModels.${role}.params`, next)}
-      />
+      <Flex align="center" gap="density-xs">
+        <div className="min-w-0 flex-1">
+          <ModelSelect
+            value={value}
+            onValueChange={handleValueChange}
+            groups={groups}
+            loading={modelSearch.loading || providersLoading}
+            error={modelSearch.error}
+            onSearchChange={modelSearch.onSearchChange}
+            onLoadMore={modelSearch.onLoadMore}
+            hasMore={modelSearch.hasMore}
+            isLoadingMore={modelSearch.isLoadingMore}
+            modelFilters={modelSearch.modelFilters}
+            onOpenChange={setOpen}
+            placeholder="Select a model"
+            fullWidth
+            dropdownSide="bottom"
+            aria-label={ROLE_LABELS[role] ?? role}
+            showParams
+            paramsFieldMetadata={paramMetadata}
+            inferenceParams={params}
+            onInferenceParamsChange={(next) => setValue(`roleModels.${role}.params`, next)}
+            paramsReasoning={{
+              controls: modelEntity?.metadata?.reasoning,
+              loading: modelEntityLoading,
+              value: reasoning,
+              onChange: (next) => setValue(`roleModels.${role}.reasoning`, next),
+            }}
+          />
+        </div>
+        {onCopyToAllRoles ? (
+          <Tooltip slotContent="Copy to all roles">
+            <Button
+              kind="tertiary"
+              size="small"
+              aria-label="Copy to all roles"
+              disabled={!field.value}
+              onClick={onCopyToAllRoles}
+              className="shrink-0"
+            >
+              <CopyGeneric size="16" />
+            </Button>
+          </Tooltip>
+        ) : null}
+      </Flex>
     </FormField>
   );
 };
