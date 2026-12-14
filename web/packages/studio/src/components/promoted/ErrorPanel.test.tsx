@@ -124,6 +124,21 @@ describe('RouteErrorPanel', () => {
     });
   });
 
+  describe('Page Code Load Errors', () => {
+    it.each([
+      'Failed to fetch dynamically imported module: http://localhost/studio/assets/Page-abc.js',
+      'Importing a module script failed.',
+    ])('suggests a refresh instead of showing "%s"', (message) => {
+      renderWithRouterError({ title: 'Evaluator' }, new TypeError(message));
+
+      expect(
+        screen.getByText(/Studio may have been updated since you opened this tab/)
+      ).toBeVisible();
+      expect(screen.queryByText(message)).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Refresh Page' })).toBeVisible();
+    });
+  });
+
   describe('Route Error Responses', () => {
     it('handles route errors', () => {
       renderWithRouterError(
