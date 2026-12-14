@@ -38,6 +38,8 @@ STANDARD: dict[str, object] = {
     "is_default": True,
     "restricted": False,
     "can_use": True,
+    "backend": None,
+    "platform_egress": False,
     "egress_allow": [API_HOST],
     "agent_channel": [API_HOST],
     "agent_setup_egress": ["pypi.org"],
@@ -54,6 +56,8 @@ WEB: dict[str, object] = {
     "is_default": False,
     "restricted": False,
     "can_use": True,
+    "backend": None,
+    "platform_egress": False,
     "egress_allow": [API_HOST, "*.wikipedia.org"],
     "agent_channel": [API_HOST],
     "agent_setup_egress": [],
@@ -264,6 +268,7 @@ def test_table_rows_show_default_network_and_ceilings() -> None:
             "name": "harbor-standard",
             "default": "yes",
             "access": "open",
+            "runs_on": "opensandbox",
             "egress_check": "strict",
             "network": API_HOST,
             "max_cpus": "8",
@@ -275,6 +280,7 @@ def test_table_rows_show_default_network_and_ceilings() -> None:
             "name": "harbor-web",
             "default": "no",
             "access": "open",
+            "runs_on": "opensandbox",
             "egress_check": "strict",
             "network": f"{API_HOST}, *.wikipedia.org",
             "max_cpus": "-",
@@ -335,6 +341,7 @@ def test_table_output_has_the_columns_and_one_row_per_profile(api: _Api) -> None
         "NAME",
         "DEFAULT",
         "ACCESS",
+        "RUNS ON",
         "EGRESS CHECK",
         "NETWORK",
         "MAX CPUS",
@@ -348,7 +355,31 @@ def test_table_output_has_the_columns_and_one_row_per_profile(api: _Api) -> None
     web = next(line for line in lines if "harbor-web" in line)
     for cell in ("yes", "strict", API_HOST, "8", "32768 MB", "102400 MB", "2 (A100)"):
         assert cell in standard
-    assert _cells(web) == ["harbor-web", "no", "open", "strict", f"{API_HOST}, *.wikipedia.org", "-", "-", "-", "0"]
+    assert _cells(web) == [
+        "harbor-web",
+        "no",
+        "open",
+        "opensandbox",
+        "strict",
+        f"{API_HOST}, *.wikipedia.org",
+        "-",
+        "-",
+        "-",
+        "0",
+    ]
+
+
+def test_a_backend_profile_runs_on_its_backend_with_no_egress_check() -> None:
+    on_backend = HarborSandboxProfile.model_validate(WEB | {"backend": "test-backend", "egress_verification": None})
+    (row,) = table_rows([on_backend])
+    assert (row["runs_on"], row["egress_check"]) == ("test-backend", "-")
+
+
+def test_a_platform_egress_profile_shows_platform_rules() -> None:
+    profile = HarborSandboxProfile.model_validate(
+        WEB | {"backend": "test-backend", "platform_egress": True, "egress_allow": [], "egress_verification": None}
+    )
+    assert network_cell(profile) == "platform rules"
 
 
 def test_the_table_inherits_no_truncate_from_the_context() -> None:
@@ -368,7 +399,7 @@ def test_a_profile_that_is_not_the_default_says_no(output_format: str, flags: tu
     result = _invoke(_Api(profiles=[WEB | {"egress_allow": ["api.svc"]}]), *flags, output_format=output_format)
     assert result.exit_code == 0, result.output
     row = next(line for line in result.stdout.splitlines() if "harbor-web" in line)
-    assert _cells(row) == ["harbor-web", "no", "open", "strict", "api.svc", "-", "-", "-", "0"]
+    assert _cells(row) == ["harbor-web", "no", "open", "opensandbox", "strict", "api.svc", "-", "-", "-", "0"]
 
 
 LONG_HOSTS = ["nemo-helix-api.nemo-helix.svc.cluster.local", "*.wikipedia.org"]
@@ -390,9 +421,9 @@ def test_csv_output_uses_the_table_columns(api: _Api) -> None:
     result = _invoke(api, "-f", "csv")
     assert result.exit_code == 0, result.output
     header, standard, web = result.stdout.strip().splitlines()
-    assert header == "NAME,DEFAULT,ACCESS,EGRESS CHECK,NETWORK,MAX CPUS,MAX MEMORY,MAX STORAGE,MAX GPUS"
-    assert standard == f"harbor-standard,yes,open,strict,{API_HOST},8,32768 MB,102400 MB,2 (A100)"
-    assert web == f'harbor-web,no,open,strict,"{API_HOST}, *.wikipedia.org",-,-,-,0'
+    assert header == "NAME,DEFAULT,ACCESS,RUNS ON,EGRESS CHECK,NETWORK,MAX CPUS,MAX MEMORY,MAX STORAGE,MAX GPUS"
+    assert standard == f"harbor-standard,yes,open,opensandbox,strict,{API_HOST},8,32768 MB,102400 MB,2 (A100)"
+    assert web == f'harbor-web,no,open,opensandbox,strict,"{API_HOST}, *.wikipedia.org",-,-,-,0'
 
 
 # --- Taskset runs off, and errors ---------------------------------------------------------------------------

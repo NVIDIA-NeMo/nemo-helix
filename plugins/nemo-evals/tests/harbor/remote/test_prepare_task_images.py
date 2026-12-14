@@ -24,6 +24,7 @@ from nemo_evals.harbor.remote.preparation import (
     TaskPreparation,
     prepare_task_images,
 )
+from nemo_evals.harbor.remote.profile import ResolvedHarborSandboxPolicy
 from nemo_evals.image_builds.models import (
     BuildImage,
     BuildImageSource,
@@ -539,6 +540,74 @@ async def test_check_counts_a_services_shm_size_against_the_memory_ceiling(clien
 
     assert rejected is not None and rejected.code == "resources_exceed_policy"
     assert "shm_size" in rejected.detail
+
+
+@pytest.mark.parametrize(
+    "compose",
+    [
+        "services:\n  db:\n    image: postgres:16\n",
+        "services:\n  main:\n    command: [/app/tests/run.sh]\n",  # main-only: still a compose file to the backend
+    ],
+)
+async def test_a_backend_profile_refuses_every_compose_task_before_any_build(
+    clients, sandbox_policy, compose_task, jobs, compose
+):
+    compose_task(compose)
+    on_backend = ResolvedHarborSandboxPolicy.model_validate(
+        sandbox_policy.model_dump() | {"connection": None, "egress_verification": None, "backend": "test-backend"}
+    )
+
+    rejected = await check(clients, on_backend)
+
+    assert rejected is not None and rejected.code == "multi_container_not_yet_supported"
+    assert "'test-backend' sandbox backend, which runs single-container tasks only" in rejected.detail
+    assert not jobs.created
+
+
+def _platform_egress(sandbox_policy: ResolvedHarborSandboxPolicy) -> ResolvedHarborSandboxPolicy:
+    return ResolvedHarborSandboxPolicy.model_validate(
+        sandbox_policy.model_dump()
+        | {
+            "connection": None,
+            "egress_verification": None,
+            "backend": "test-backend",
+            "platform_egress": True,
+            "egress_allow": (),
+        }
+    )
+
+
+@pytest.mark.filterwarnings("ignore:The 'allow_internet' field is deprecated")
+@pytest.mark.parametrize(
+    ("config", "mode"),
+    [
+        ({"environment": {"network_mode": "no-network"}}, "no-network"),
+        ({"environment": {"network_mode": "allowlist", "allowed_hosts": ["pypi.org"]}}, "allowlist"),
+        ({"environment": {"allow_internet": False}}, "no-network"),  # Harbor's deprecated spelling
+        ({"verifier": {"network_mode": "no-network"}}, "no-network"),  # one phase is enough
+        (
+            {"verifier": {"environment_mode": "separate", "environment": {"network_mode": "no-network"}}},
+            "no-network",
+        ),  # a separate verifier's own sandbox
+    ],
+    ids=["no-network", "allowlist", "allow-internet-false", "verifier-phase", "separate-verifier"],
+)
+async def test_a_platform_egress_profile_refuses_a_task_narrower_than_public(
+    clients, archive, sandbox_policy, jobs, config, mode
+):
+    """The sandbox service decides the network, so it can't keep the task as closed as it asks."""
+    rejected = await check(clients, _platform_egress(sandbox_policy), config)
+    assert rejected is not None and rejected.code == "network_mode_unsupported"
+    assert f"this task's {mode} network mode" in rejected.detail
+    assert not jobs.created
+
+
+async def test_a_platform_egress_profile_takes_a_public_task(clients, archive, sandbox_policy):
+    assert await check(clients, _platform_egress(sandbox_policy), {"environment": {"network_mode": "public"}}) is None
+
+
+async def test_a_closed_task_runs_on_a_profile_that_sets_its_own_egress(clients, archive, sandbox_policy):
+    assert await check(clients, sandbox_policy, {"environment": {"network_mode": "no-network"}}) is None
 
 
 async def test_check_reports_an_unsafe_archive(clients, sandbox_policy, archive):

@@ -118,6 +118,7 @@ async def test_accept_freezes_resolved_harbor_content(
     assert plan.spec.tasks[0].spec.provenance.revision_digest
     assert plan.spec.max_concurrent_tasks == 8 and plan.spec.fail_fast is True
     assert plan.sandbox_policy.profile == "harbor-standard"
+    assert plan.sandbox_policy.connection is not None
     assert plan.sandbox_policy.connection.domain == "opensandbox.opensandbox-system.svc.cluster.local"
     assert plan.dispatcher_profile == "local-k8s" and plan.dispatcher_image.endswith("1" * 64)
     assert result.status.warnings == []

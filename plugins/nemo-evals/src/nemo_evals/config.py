@@ -11,6 +11,7 @@ from typing import Any, ClassVar, Literal, Self
 from nemo_evals.harbor.remote.profile import PINNED_IMAGE_REF_PATTERN, OpenSandboxClientSettings
 from nemo_evals.sandbox_quantity import quantity_bytes
 from nemo_helix_plugin.config import NemoConfig, get_platform_config
+from nhx_evals_sdk.agent_eval.runtimes.provenance import credential_shaped_settings
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 #: Where the sandboxed Gym host finds the job's directories unless the deployment moves them.
@@ -18,15 +19,54 @@ DEFAULT_SANDBOX_JOB_MOUNT_ROOT = "/job"
 
 
 class HarborSandboxProfileConfig(BaseModel):
-    """One named OpenSandbox profile for Harbor task Jobs (M2 story 3, trimmed for M2 story 0).
+    """One named sandbox profile for Harbor task Jobs (M2 story 3, trimmed for M2 story 0).
 
-    The server address and API key come from the platform's ``sandbox_*`` settings, not from here:
-    a profile only tunes the client and sets egress, resource ceilings and lifetimes. The sandbox template
-    is the OpenSandbox server's own: 1.1.1 can't select one per sandbox.
+    By default a profile's sandboxes run on the platform's OpenSandbox server. The server address and API key
+    come from the platform's ``sandbox_*`` settings, not from here: a profile only tunes the client and sets
+    egress, resource ceilings and lifetimes. The sandbox template is the OpenSandbox server's own: 1.1.1 can't
+    select one per sandbox.
+
+    A profile that names a ``backend`` runs them on that registered sandbox backend instead, so a deployment can
+    offer another sandbox service without changing how runs are submitted. The settings only OpenSandbox honours
+    are refused on such a profile, rather than silently ignored.
     """
 
     model_config = ConfigDict(extra="forbid")
 
+    #: Settings only the OpenSandbox path reads, refused on a profile that names a backend.
+    OPENSANDBOX_ONLY_FIELDS: ClassVar[tuple[str, ...]] = (
+        "connection",
+        "egress_verification",
+        "agent_setup_egress",
+        "gpu_types",
+    )
+
+    backend: str | None = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "The name of a sandbox backend registered in the `nhx_sandbox.backends` entry-point group, to run this "
+            "profile's sandboxes on. The package that registers it must be installed where the task Job runs "
+            "Harbor. Unset runs them on the platform's OpenSandbox server."
+        ),
+    )
+    backend_options: dict[str, Any] = Field(
+        default={},
+        description=(
+            "The backend's own settings, passed to it as given. Every run's plan and Harbor's job files keep a "
+            "copy, so point to a file that holds a credential, by its absolute path under an option ending in "
+            "`_file` or `_path`, never to the credential itself."
+        ),
+    )
+    platform_egress: bool = Field(
+        default=False,
+        description=(
+            "Run the backend's sandboxes under their platform's own network rules instead of `egress_allow`, for a "
+            "backend that can't set egress per sandbox. Only public tasks run then, and the profile lists no "
+            "`egress_allow` or `agent_channel` hosts, since nothing would apply them. Off, such a backend refuses "
+            "every task. Only with `backend`."
+        ),
+    )
     connection: OpenSandboxClientSettings = Field(default_factory=OpenSandboxClientSettings)
     egress_allow: tuple[str, ...] = Field(
         default=(),
@@ -145,6 +185,34 @@ class HarborSandboxProfileConfig(BaseModel):
             )
         return value
 
+    @model_validator(mode="after")
+    def _backend_settings_fit_the_backend(self) -> Self:
+        if self.backend is None:
+            if self.backend_options or self.platform_egress:
+                raise ValueError(
+                    "backend_options and platform_egress need a backend: OpenSandbox profiles take neither"
+                )
+            return self
+        if self.platform_egress and (self.egress_allow or self.agent_channel):
+            raise ValueError(
+                "platform_egress uses the platform's network rules, so the profile can't also list egress_allow or "
+                "agent_channel hosts: nothing would apply them"
+            )
+        if ignored := [name for name in self.OPENSANDBOX_ONLY_FIELDS if name in self.model_fields_set]:
+            raise ValueError(
+                f"{', '.join(ignored)} only apply to OpenSandbox; a profile on the {self.backend!r} backend can't "
+                "use them"
+            )
+        # The same rule the dispatcher's Harbor config applies later, checked here so a deployment that breaks it
+        # fails at startup rather than in every run's task Jobs.
+        if secrets := credential_shaped_settings(self.backend_options):
+            raise ValueError(
+                f"backend_options {', '.join(secrets)} look like credentials: every run's plan keeps these options, "
+                "so point to a file that holds the credential instead, by its absolute path under an option ending "
+                "in _file or _path"
+            )
+        return self
+
 
 class HarborTaskJobsConfig(BaseModel):
     """Operator settings that enable Kubernetes taskset runs (``evals.runs.harbor``)."""
@@ -173,7 +241,8 @@ class HarborTaskJobsConfig(BaseModel):
         default=None,
         pattern=PINNED_IMAGE_REF_PATTERN,
         description=(
-            "Task Job image, pinned by digest: nemo-evals plus the Harbor OpenSandbox environment. "
+            "Task Job image, pinned by digest: nemo-evals plus the Harbor OpenSandbox environment, and the package "
+            "of every sandbox backend a profile names. "
             "Unset uses the platform's nhx-tasks image, the same release as the API: the run plan stores "
             "nhx-tasks:<platform.image_tag> by tag, so image_tag must be immutable (a release tag, never re-pushed)."
         ),

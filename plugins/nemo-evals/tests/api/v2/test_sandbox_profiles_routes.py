@@ -29,6 +29,8 @@ PUBLIC_FIELDS = {
     "is_default",
     "restricted",
     "can_use",
+    "backend",
+    "platform_egress",
     "egress_allow",
     "agent_channel",
     "agent_setup_egress",
@@ -129,6 +131,8 @@ async def test_lists_every_profile_in_name_order_with_unset_ceilings_null():
                 "is_default": True,
                 "restricted": False,
                 "can_use": True,
+                "backend": None,
+                "platform_egress": False,
                 "egress_allow": [API_HOST],
                 "agent_channel": [API_HOST],
                 "agent_setup_egress": ["pypi.org"],
@@ -145,6 +149,8 @@ async def test_lists_every_profile_in_name_order_with_unset_ceilings_null():
                 "is_default": False,
                 "restricted": False,
                 "can_use": True,
+                "backend": None,
+                "platform_egress": False,
                 "egress_allow": [API_HOST],
                 "agent_channel": [],
                 "agent_setup_egress": [],
@@ -161,6 +167,8 @@ async def test_lists_every_profile_in_name_order_with_unset_ceilings_null():
                 "is_default": False,
                 "restricted": False,
                 "can_use": True,
+                "backend": None,
+                "platform_egress": False,
                 "egress_allow": [API_HOST, "*.wikipedia.org"],
                 "agent_channel": [API_HOST],
                 "agent_setup_egress": ["registry.npmjs.org"],
@@ -175,6 +183,27 @@ async def test_lists_every_profile_in_name_order_with_unset_ceilings_null():
             },
         ]
     }
+
+
+async def test_a_backend_profile_names_its_backend_and_has_no_egress_check():
+    config = harbor(
+        sandbox_profiles={
+            "harbor-standard": {"egress_allow": [API_HOST]},
+            "on-backend": {
+                "backend": "test-backend",
+                "backend_options": {"token_file": "/etc/sandbox/token"},
+                "platform_egress": True,
+            },
+        }
+    )
+    response = await get_profiles(config)
+    assert response.status_code == 200
+    standard, on_backend = response.json()["data"]
+    assert (standard["backend"], standard["egress_verification"]) == (None, "strict")
+    assert (on_backend["backend"], on_backend["egress_verification"]) == ("test-backend", None)
+    assert (standard["platform_egress"], on_backend["platform_egress"]) == (False, True)
+    # The backend's own options are operator internals: where its credential lives stays off the listing.
+    assert "token_file" not in response.text and "backend_options" not in response.text
 
 
 async def test_the_response_matches_the_published_schema():
