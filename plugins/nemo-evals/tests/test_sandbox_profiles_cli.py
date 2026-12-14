@@ -483,6 +483,25 @@ def test_network_notes_give_the_reason_for_each_unsupported_network_change() -> 
     assert notes[start + 1] == f"  default/quiet-agent: {QUIET_AGENT}"
 
 
+def test_network_notes_list_every_reason_of_a_task_with_a_network_change() -> None:
+    """Hosts an override asks for aren't in NOT COVERED, so the notes are where they show."""
+    hosts: dict[str, object] = {
+        "reason": "uncovered_hosts",
+        "step": "solve",
+        "role": "agent",
+        "detail": "step solve: the agent phase asks for hosts the profile doesn't cover: pypi.org",
+    }
+    change = _change("agent", "step solve: the agent phase asks for network allowlist (pypi.org)", step="solve")
+    task = _task("override", 0, _sandbox("public", PUBLIC_HOSTS), refusals=(hosts, change))
+    preview = _preview(tasks=[task])
+
+    notes = network_notes(preview, preview.tasks)
+
+    assert f"  default/override: {hosts['detail']}" in notes
+    assert f"  default/override: {change['detail']}" in notes
+    assert [row["refused"] for row in network_rows(preview.tasks)] == ["hosts not covered, network change"]
+
+
 def test_network_notes_warn_when_the_egress_check_is_off() -> None:
     preview = _preview(egress_verification="off", enforced=False, agent_setup_hosts=[])
     notes = network_notes(preview, preview.tasks)

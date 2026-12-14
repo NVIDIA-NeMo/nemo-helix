@@ -10122,9 +10122,12 @@ REFUSED says why a task's trials would fail, and the lines above the table give 
 NOT COVERED lists; "network change" when task.toml gives the agent's run or the verifier a
 different network than its sandbox starts with, which a sandbox can't do after it starts.
 Pick another profile, fix the task, or ask your operator. Submit does not check either.
+A task with - under REFUSED passes these network checks only: it can still fail to run for
+other reasons, such as its image build.
 
-Host names only: each sandbox also denies private address ranges. The JSON and YAML outputs
-list every task, sandbox and refusal separately.
+Host names only: each sandbox also denies private address ranges, and may reach the
+cluster's DNS resolver addresses, which aren't listed. The JSON and YAML outputs list
+every task, sandbox and refusal separately.
 
 **Usage:**
 

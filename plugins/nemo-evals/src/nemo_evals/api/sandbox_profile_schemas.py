@@ -179,8 +179,9 @@ class TaskSandbox(BaseModel):
         description=(
             "The hosts requested for the sandbox, with everything else denied: the profile's egress_allow for "
             "a public task, the task's own hosts plus the profile's agent_channel for an allowlist task, and "
-            "the agent_channel alone for a no-network task. Empty means no host. Whether a sandbox is checked "
-            "to allow exactly these is egress_verification: only strict fails a trial whose sandbox allows more."
+            "the agent_channel alone for a no-network task. Empty means no host. Not listed: the cluster's DNS "
+            "resolver addresses, which every sandbox may also reach. Whether a sandbox is checked to allow "
+            "exactly what was requested is egress_verification: only strict fails a trial whose sandbox allows more."
         )
     )
     uncovered_hosts: list[str] = Field(
@@ -198,18 +199,19 @@ class NetworkRefusal(BaseModel):
 
     reason: Literal["uncovered_hosts", "unsupported_network_change"] = Field(
         description=(
-            "uncovered_hosts: a sandbox asks for allowlist hosts the profile doesn't cover. "
+            "uncovered_hosts: a sandbox, or a phase that overrides its sandbox's policy, asks for allowlist hosts "
+            "the profile doesn't cover. "
             "unsupported_network_change: task.toml gives the agent's run or the verifier a network policy that "
             "differs from the one its sandbox starts with, and a sandbox's network can't change after it starts."
         )
     )
     step: Annotated[str | None, NullInSpec()] = Field(
-        description="The step that sets the changed policy, for a multi-step task; else null."
+        description="The step whose phase sets the policy, for a multi-step task; null for a sandbox's own policy."
     )
     role: Literal["agent", "verifier"] = Field(
         description=(
-            "For unsupported_network_change, whose phase asks for the change: the agent's run or the verifier. "
-            "For uncovered_hosts, the sandbox that asks for the hosts."
+            "Whose policy it is: the agent's or the verifier's. With a step, or for unsupported_network_change, "
+            "the phase that asks; otherwise the sandbox that starts with the policy."
         )
     )
     detail: str = Field(description="The reason in words, with the modes or hosts involved.")
@@ -222,7 +224,12 @@ class TaskSandboxNetwork(BaseModel):
 
     task: str = Field(description="The stored task, as workspace/name.")
     task_index: int = Field(description="The task's position in the taskset, as a run numbers its tasks.")
-    refused: bool = Field(description="True when refusals isn't empty, so the task's trials would fail.")
+    refused: bool = Field(
+        description=(
+            "True when refusals isn't empty, so the task's trials would fail. False means only that these "
+            "network checks pass: a task can still fail to run for other reasons, such as its image build."
+        )
+    )
     refusals: list[NetworkRefusal] = Field(
         description="Every reason the task's trials would be refused, over all its steps. Empty when none."
     )

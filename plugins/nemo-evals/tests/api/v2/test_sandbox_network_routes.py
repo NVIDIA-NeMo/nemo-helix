@@ -267,6 +267,26 @@ def test_a_separate_verifiers_startup_hosts_count_toward_the_refusal(sandbox_pla
     assert "verifier sandbox it runs in starts with allowlist (pypi.org)" in result.refusals[1].detail
 
 
+def test_an_override_that_asks_for_uncovered_hosts_reports_both_reasons(sandbox_platform):
+    """Harbor rejects the override's hosts before it rejects the change, so fixing one must not hide the other."""
+    agent = {"network_mode": "allowlist", "allowed_hosts": ["pypi.org", "en.wikipedia.org"]}
+    result = network(sandbox_platform, {"agent": agent})
+
+    assert [(refusal.reason, refusal.role, refusal.step) for refusal in result.refusals] == [
+        ("uncovered_hosts", "agent", None),
+        ("unsupported_network_change", "agent", None),
+    ]
+    assert result.refusals[0].detail == "the agent phase asks for hosts the profile doesn't cover: pypi.org"
+    # The sandbox itself starts public, so it has no uncovered hosts of its own.
+    assert [sandbox.uncovered_hosts for sandbox in result.sandboxes] == [[]]
+
+
+def test_an_override_whose_hosts_are_covered_reports_the_change_only(sandbox_platform):
+    agent = {"network_mode": "allowlist", "allowed_hosts": ["en.wikipedia.org"]}
+    result = network(sandbox_platform, {"agent": agent})
+    assert [refusal.reason for refusal in result.refusals] == ["unsupported_network_change"]
+
+
 def test_a_shared_verifiers_override_is_refused(sandbox_platform):
     result = network(sandbox_platform, {"verifier": {"network_mode": "no-network"}})
     assert [(refusal.reason, refusal.role) for refusal in result.refusals] == [
@@ -340,3 +360,44 @@ async def test_the_taskset_is_read_once(preview, taskset, entity_store, monkeypa
     monkeypatch.setattr(entity_store, "get", counting_get)
     assert (await preview()).status_code == 200
     assert reads.count("TasksetEntity") == 1
+
+
+def _delete(entity_store, *entity_types) -> None:
+    for key in [key for key, entity in entity_store.entities.items() if isinstance(entity, entity_types)]:
+        del entity_store.entities[key]
+
+
+def _on_first_task_read(entity_store, monkeypatch, action) -> None:
+    """Run ``action`` once, just before the first member task is read: after the taskset read and the
+    member authorizations, which is where a concurrent delete can land."""
+    get = entity_store.get
+    done: list[bool] = []
+
+    async def racing_get(entity_type, *args, **kwargs):
+        if entity_type is TaskEntity and not done:
+            done.append(True)
+            action()
+        return await get(entity_type, *args, **kwargs)
+
+    monkeypatch.setattr(entity_store, "get", racing_get)
+
+
+async def test_a_taskset_deleted_after_it_was_read_still_previews_its_pinned_members(
+    preview, taskset, entity_store, monkeypatch
+):
+    """The members come from the one taskset read, so deleting the taskset afterwards changes nothing."""
+    _on_first_task_read(entity_store, monkeypatch, lambda: _delete(entity_store, TasksetEntity, TasksetRevisionEntity))
+
+    response = await preview()
+
+    assert response.status_code == 200
+    assert response.json()["taskset"] == f"default/modes#{taskset.content_hash}"
+    assert [task["task"] for task in response.json()["tasks"]] == [f"default/{name}" for name in TASKS]
+
+
+async def test_a_member_deleted_after_it_was_authorized_is_a_422(preview, taskset, entity_store, monkeypatch):
+    _on_first_task_read(entity_store, monkeypatch, lambda: _delete(entity_store, TaskEntity, TaskRevisionEntity))
+
+    response = await preview()
+
+    assert response.status_code == 422

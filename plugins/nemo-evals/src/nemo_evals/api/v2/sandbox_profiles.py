@@ -133,14 +133,18 @@ async def preview_sandbox_profile_network(
     sandbox, and a verifier's own sandbox when the task gives its verifier a separate environment. A task
     is `refused`, with every reason in `refusals`, when its trials would fail:
 
-    - a sandbox asks for allowlist hosts the profile doesn't cover (`uncovered_hosts`);
+    - a sandbox, or a phase that overrides its sandbox's policy, asks for allowlist hosts the profile
+      doesn't cover (`uncovered_hosts`);
     - `task.toml` gives the agent's run or the verifier a network policy that differs from the one its
       sandbox starts with. A sandbox's network can't change after it starts, so such a trial is refused
       whichever step sets it.
 
-    A submit does not check either: they are reported here so they can be fixed first.
+    A submit does not check either: they are reported here so they can be fixed first. A task that isn't
+    `refused` passes these network checks only; it can still fail to run for other reasons, such as its
+    image build.
 
-    Only host names are reported. The policy a sandbox is sent also denies private address ranges. When
+    Only host names are reported. The policy a sandbox is sent also denies private address ranges, and
+    lets the sandbox reach the cluster's DNS resolver addresses, which aren't listed. When
     `enforced` is false the profile's rules are never read back from the sandbox, so treat the hosts as
     unenforced. With `egress_verification` `default_action`, a sandbox that allows more than the hosts
     listed is only logged, so the list is what was requested, not a verified complete one.

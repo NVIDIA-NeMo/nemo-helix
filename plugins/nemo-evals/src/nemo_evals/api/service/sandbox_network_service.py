@@ -111,9 +111,25 @@ def task_sandbox_network(
                     ),
                 )
             )
-    if not network_capabilities()["dynamic_network_policy"]:
-        for change in plan.phase_changes:
-            where = f"step {change.step}: " if change.step is not None else ""
+    can_change = network_capabilities()["dynamic_network_policy"]
+    for change in plan.phase_changes:
+        where = f"step {change.step}: " if change.step is not None else ""
+        # Harbor checks the hosts a phase asks for before it checks whether the sandbox can change at all,
+        # so an override with uncovered hosts fails on those first: both reasons are reported.
+        _, uncovered = hosts(change.phase)
+        if uncovered:
+            refusals.append(
+                NetworkRefusal(
+                    reason="uncovered_hosts",
+                    step=change.step,
+                    role=change.role,
+                    detail=(
+                        f"{where}the {change.role} phase asks for hosts the profile doesn't cover: "
+                        f"{', '.join(uncovered)}"
+                    ),
+                )
+            )
+        if not can_change:
             refusals.append(
                 NetworkRefusal(
                     reason="unsupported_network_change",

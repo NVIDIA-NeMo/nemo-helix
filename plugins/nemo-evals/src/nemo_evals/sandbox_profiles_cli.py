@@ -209,8 +209,8 @@ def network_notes(preview: SandboxNetworkPreview, shown: Sequence[TaskSandboxNet
             "supported, and would fail:"
         )
         for task in changed[:_NAMED_TASKS]:
-            details = [r.detail for r in task.refusals if r.reason == "unsupported_network_change"]
-            notes.extend(f"  {task.task}: {detail}" for detail in details)
+            # Every reason of such a task, so hosts an override asks for show beside the change itself.
+            notes.extend(f"  {task.task}: {refusal.detail}" for refusal in task.refusals)
         if len(changed) > _NAMED_TASKS:
             notes.append(f"  ... and {len(changed) - _NAMED_TASKS} more; --output-format json lists them all.")
     return notes
@@ -318,9 +318,12 @@ def add_sandbox_profiles_commands(runs: typer.Typer, client_factory: Callable[[]
         NOT COVERED lists; "network change" when task.toml gives the agent's run or the verifier a
         different network than its sandbox starts with, which a sandbox can't do after it starts.
         Pick another profile, fix the task, or ask your operator. Submit does not check either.
+        A task with - under REFUSED passes these network checks only: it can still fail to run for
+        other reasons, such as its image build.
 
-        Host names only: each sandbox also denies private address ranges. The JSON and YAML outputs
-        list every task, sandbox and refusal separately.
+        Host names only: each sandbox also denies private address ranges, and may reach the
+        cluster's DNS resolver addresses, which aren't listed. The JSON and YAML outputs list
+        every task, sandbox and refusal separately.
         """
         state = cli_state(ctx)
         resolved_output_format = resolve_output_format(ctx, output_format)
