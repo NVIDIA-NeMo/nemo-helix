@@ -21,12 +21,13 @@ import re
 import subprocess
 import sys
 import urllib.error
-import urllib.request
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
+from math import inf
 from pathlib import Path
 from typing import Any, Protocol
+from urllib.request import Request, urlopen
 
 LABEL = "nightly-taskset-runs-e2e"
 WORKFLOW = "nightly-taskset-runs-e2e.yaml"
@@ -35,6 +36,7 @@ FAILING = "Nightly taskset runs e2e is failing"
 SLOWING = "Nightly taskset runs e2e is slowing down"
 EVIDENCE_NAME = re.compile(r"taskset-runs-e2e-[0-9a-f]{32}\.json$")
 STAGE_IN_FAILURE = re.compile(r'<failure[^>]*message="[^"]*?\[([a-z][a-z-]{0,31})\]')
+SETUP_ERROR = re.compile(r'<error\b[^>]*message="failed on setup\b')
 TEARDOWN_ERROR = re.compile(r'<error\b[^>]*message="failed on teardown\b')
 #: A JUnit suite with skips: the workflow fails a row on any, since a skipped step is a check that didn't run.
 SKIPPED = re.compile(r'\bskipped="[1-9][0-9]*"')
@@ -201,9 +203,13 @@ class Row:
     def stage(self) -> str:
         if match := STAGE_IN_FAILURE.search(self.junit):
             return match.group(1)
-        if TEARDOWN_ERROR.search(self.junit) and "<failure" not in self.junit:
+        if "<failure" in self.junit:
+            return "test"
+        if TEARDOWN_ERROR.search(self.junit):
             return "teardown"
-        if "<failure" in self.junit or "<error" in self.junit:
+        if SETUP_ERROR.search(self.junit):
+            return "setup"
+        if "<error" in self.junit:
             return "test"
         if SKIPPED.search(self.junit) or "<skipped" in self.junit:
             return "skipped"
@@ -281,7 +287,9 @@ def taskset_cases(junit: str) -> Iterator[tuple[tuple[str, str], ET.Element]]:
 
 def scenario_results(row: Row, blocked: bool) -> dict[str, str]:
     """A terminal run phase alone doesn't prove the test's assertions passed."""
-    if blocked or row.job.get("conclusion") == "skipped" or (row.stage == "setup" and not row.evidence):
+    # A fixture can fail for one pytest case after the other case has already run.
+    setup_before_pytest = not row.junit and not row.evidence and row.stage == "setup"
+    if blocked or row.job.get("conclusion") == "skipped" or setup_before_pytest:
         return dict.fromkeys(SCENARIOS, "Not run")
     results = dict.fromkeys(SCENARIOS, "Unknown")
     evidence = row.evidence
@@ -392,25 +400,27 @@ def render_row(run: Run, title: str, row: Row, blocked: bool) -> str:
     return "\n".join(lines + details)
 
 
-def slow_steps(evidence: Sequence[Mapping[str, Any]]) -> list[str]:
-    """Steps of green runs that used more than SLOW_SHARE of their cap: ``test_1.run: 610 of 900 s``."""
+def step_timings(rows: Mapping[str, Row]) -> tuple[list[str], bool]:
+    """Return slow steps and whether every row timed both submission and execution for build and reuse."""
     slow = []
-    for e in evidence:
+    complete = bool(rows)
+    for row in rows.values():
         for step in ("test_1", "test_2"):
-            caps = (e.get(step) or {}).get("caps_s") or {}
-            durations = (e.get(step) or {}).get("durations_s") or {}
+            evidence = row.evidence.get(step, {})
+            caps = evidence.get("caps_s")
+            durations = evidence.get("durations_s")
             if not isinstance(caps, dict) or not isinstance(durations, dict):
+                complete = False
                 continue
-            for name, seconds in durations.items():
-                if (
-                    name in ("submit", "run")
-                    and isinstance(seconds, (int, float))
-                    and isinstance(caps.get(name), (int, float))
-                    and caps[name] > 0
-                    and seconds > SLOW_SHARE * caps[name]
-                ):
-                    slow.append(f"{step}.{name}: {seconds} of {caps[name]} s")
-    return slow
+            for name in ("submit", "run"):
+                seconds, cap = durations.get(name), caps.get(name)
+                valid_duration = type(seconds) in (int, float) and 0 <= seconds < inf
+                valid_cap = type(cap) in (int, float) and 0 < cap < inf
+                if not (valid_duration and valid_cap):
+                    complete = False
+                elif seconds > SLOW_SHARE * cap:
+                    slow.append(f"{step}.{name}: {seconds} of {cap} s")
+    return slow, complete
 
 
 @dataclass(frozen=True)
@@ -421,6 +431,7 @@ class Summary:
     slow: list[str]
     total: int
     failed_test: tuple[str, str] | None = None
+    timings_complete: bool = False
 
 
 PENDING = "**Classification:** Pending — rerunning the same commit."
@@ -450,16 +461,9 @@ def summarize(run: Run, rows: Mapping[str, Row], *, scheduled: bool) -> Summary:
             # Setup can fail in one configuration while a real assertion fails in another.
             if run.classify_for and failed_test is None and row.has_test_failure:
                 failed_test = failure
-    if run.classify_for:
-        verdict = "Flaky" if green else "Regression"
-        if blocker := run.classification_blocker:
-            verdict = f"Not classified — {blocker}"
-        elif not green and not failed_test:
-            verdict = f"Not classified — {NO_TEST_FAILURE}"
-        sections.append(f"**Classification:** {verdict} · [Original run]({run.url(run.classify_for)})")
-    elif scheduled and not green:
+    if scheduled and not run.classify_for and not green:
         sections.append(PENDING)
-    slow = slow_steps([row.evidence for row in rows.values()]) if green else []
+    slow, timings_complete = step_timings(rows) if green else ([], False)
     if slow:
         sections.append(f"Steps over {SLOW_SHARE:.0%} of their caps:\n" + "\n".join(f"- {item}" for item in slow))
     total = len(rows) if failures else 0  # no count for prerequisites or an unidentified failure
@@ -468,7 +472,7 @@ def summarize(run: Run, rows: Mapping[str, Row], *, scheduled: bool) -> Summary:
             failures.append((stage, url))
         sections.append("**Failure:** " + " · ".join(f"[{html.escape(name)}]({link})" for name, link in failures))
     sections.extend(render_row(run, row_title(key, repeated), row, blocked) for key, row in sorted(rows.items()))
-    return Summary("\n\n".join(sections), stage, failures, slow, total, failed_test)
+    return Summary("\n\n".join(sections), stage, failures, slow, total, failed_test, timings_complete)
 
 
 def pages(github: GitHub, path: str) -> Iterator[dict[str, Any]]:
@@ -529,7 +533,7 @@ class Report:
             raise
 
 
-def find_report(github: GitHub, run: Run, issues: Sequence[Mapping[str, Any]]) -> Report | None:
+def find_report(github: GitHub, run: Run, issues: Iterable[Mapping[str, Any]]) -> Report | None:
     """The first red owns the issue body. Later nights own individual comments, even after closure."""
     base = f"repos/{run.repo}/issues"
     for issue in issues:
@@ -547,13 +551,19 @@ def find_report(github: GitHub, run: Run, issues: Sequence[Mapping[str, Any]]) -
     return None
 
 
-def classify(github: GitHub, run: Run, summary: Summary, target: Report | None) -> str:
+def classify(github: GitHub, run: Run, summary: Summary) -> tuple[str, str]:
+    """Return the action and the validated classification for the Actions summary."""
+
+    def unclassified(reason: str, action: str = "unmatched") -> tuple[str, str]:
+        print(f"::warning::Not classified: {reason}")
+        return action, f"Not classified — {reason}"
+
     if blocker := run.classification_blocker:
-        print(f"::warning::Not classified: {blocker}; leaving the report unchanged")
-        return "unmatched"
+        return unclassified(blocker)
+    issues = pages(github, f"repos/{run.repo}/issues?labels={LABEL}&state=all")
+    target = find_report(github, run, issues)
     if not target:
-        print("::warning::No matching nightly report; leaving issues unchanged")
-        return "unmatched"
+        return unclassified("no matching nightly report")
     body = target.body
     original = github("GET", f"repos/{run.repo}/actions/runs/{run.classify_for}")
     if (
@@ -562,26 +572,25 @@ def classify(github: GitHub, run: Run, summary: Summary, target: Report | None) 
         or original.get("path") != f".github/workflows/{WORKFLOW}"
         or run.commit_url not in body
     ):
-        print("::warning::Classification does not match the scheduled workflow and tested SHA")
-        return "unmatched"
+        return unclassified("scheduled workflow or commit mismatch")
     if PENDING not in body:
         # A previous attempt may have saved the verdict but failed to apply its label.
         if stored := re.search(r"^\*\*Classification: (Flaky|Regression)\*\* — \[same-commit rerun\]", body, re.M):
             target.ensure_label(github, run.repo, stored[1].lower())
-        return "duplicate"
+            return "duplicate", f"{stored[1]} (previously recorded)"
+        return unclassified("unrecognized report format", "duplicate")
     if summary.stage and not summary.failed_test:
-        print(f"::warning::Not classified: {NO_TEST_FAILURE}; leaving the report pending")
-        return "unmatched"
-    verdict = "regression" if summary.stage else "flaky"
-    line = f"**Classification: {verdict.capitalize()}** — [same-commit rerun]({run.url(run.run_id)})"
+        return unclassified(NO_TEST_FAILURE)
+    verdict = "Regression" if summary.stage else "Flaky"
+    line = f"**Classification: {verdict}** — [same-commit rerun]({run.url(run.run_id)})"
     if summary.failed_test:
         name, logs = summary.failed_test
         line += f" failed at [{html.escape(name)}]({logs})."
     else:
         line += " passed."
     target.edit(github, body.replace(PENDING, line, 1))
-    target.ensure_label(github, run.repo, verdict)
-    return "classified"
+    target.ensure_label(github, run.repo, verdict.lower())
+    return "classified", verdict
 
 
 def slack_message(run: Run, summary: Summary, issue_url: str) -> str:
@@ -600,10 +609,10 @@ def post_slack(webhook: str, text: str) -> None:
     if not webhook:
         raise Rejected("SLACK_ALERTS_WEBHOOK is required for scheduled failures")
     try:
-        request = urllib.request.Request(
+        request = Request(
             webhook, data=json.dumps({"text": text}).encode(), headers={"Content-Type": "application/json"}
         )
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with urlopen(request, timeout=30) as response:
             if not 200 <= response.status < 300:
                 raise http_failure(response.status, f"Slack webhook returned HTTP {response.status}")
     except urllib.error.HTTPError as exc:
@@ -645,12 +654,10 @@ def deliver_failure(github: GitHub, run: Run, summary: Summary, target: Report, 
 def publish(github: GitHub, run: Run, summary: Summary, notify: Callable[[str], None]) -> str:
     base = f"repos/{run.repo}/issues"
     # A rerun of a closed incident must not publish another failure on the newest open issue.
-    state = "all" if run.classify_for or run.attempt > 1 else "open"
+    state = "all" if run.attempt > 1 else "open"
     issues = list(pages(github, f"{base}?labels={LABEL}&state={state}"))
-    if run.classify_for or summary.stage or run.attempt > 1:
+    if summary.stage or run.attempt > 1:
         target = find_report(github, run, issues)
-        if run.classify_for:
-            return classify(github, run, summary, target)
         if target:
             deliver_failure(github, run, summary, target, notify)
             return "duplicate"
@@ -672,6 +679,9 @@ def publish(github: GitHub, run: Run, summary: Summary, notify: Callable[[str], 
             comment(SLOWING, summary.markdown)
             return "slow"
         if issue is None:
+            return "none"
+        if run.attempt > 1 and not summary.timings_complete:
+            print(f"::warning::Incomplete timings on retry. Leaving issue #{issue} open.")
             return "none"
         comment(FAILING, f"Green again.\n\n{summary.markdown}")
         github("PATCH", f"{base}/{issue}", {"state": "closed"})
@@ -704,9 +714,13 @@ def main(
     )
     rows = read_artifacts(Path(env["ARTIFACTS"]), run.attempt) if env.get("ARTIFACTS") else {}
     summary = summarize(run, matrix(github, run, rows), scheduled=scheduled)
-    if path := env.get("GITHUB_STEP_SUMMARY"):
-        with Path(path).open("a", encoding="utf-8") as output:
-            print(summary.markdown, file=output)
+
+    def append_summary(markdown: str) -> None:
+        if path := env.get("GITHUB_STEP_SUMMARY"):
+            with Path(path).open("a", encoding="utf-8") as output:
+                print(markdown, file=output)
+
+    append_summary(summary.markdown)
     if not scheduled and not classify_for:
         return 0
 
@@ -716,7 +730,11 @@ def main(
         else:
             slack(env.get("SLACK_ALERTS_WEBHOOK", ""), text)
 
-    action = publish(github, run, summary, notify)
+    if classify_for:
+        action, verdict = classify(github, run, summary)
+        append_summary(f"\n**Classification:** {verdict} · [Original run]({run.url(classify_for)})")
+    else:
+        action = publish(github, run, summary, notify)
     print(json.dumps({"action": action, "stage": summary.stage}))
     if scheduled and summary.stage:
         print(f"::error::nightly taskset runs e2e failed at [{summary.stage}]")

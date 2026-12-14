@@ -58,6 +58,9 @@ JUNIT_GREEN = (
     '<testsuite failures="0" skipped="0"><testcase name="test_taskset_run_on_kubernetes"/>'
     '<testcase name="test_taskset_run_cancel_paths"/></testsuite>'
 )
+JUNIT_SETUP = (
+    '<testcase name="test_taskset_run_cancel_paths"><error message="failed on setup with private detail"/></testcase>'
+)
 XML = "report-kubernetes-taskset-runs-e2e.xml"
 OFF = "auth-off-exchange-false-1"
 ON = "auth-on-exchange-false-1"
@@ -106,10 +109,11 @@ class FakeGitHub:
         if method == "GET" and "/actions/runs/" in path:
             return {"jobs": list(self.jobs)} if "/jobs?" in path else self.original
         if method == "GET":
+            start = (int(path.split("&page=")[1]) - 1) * 100
             if "/comments?" in path:
-                start = (int(path.split("&page=")[1]) - 1) * 100
                 return self.comments[start : start + 100]
-            return [item for item in self.issues.values() if "state=all" in path or item["state"] == "open"]
+            issues = [item for item in self.issues.values() if "state=all" in path or item["state"] == "open"]
+            return issues[start : start + 100]
         assert body is not None
         if path == BASE:
             item = {
@@ -182,6 +186,13 @@ def environment(needs: Mapping[str, Any], **env: str) -> dict[str, str]:
     }
 
 
+def assert_classification(summary: Path, verdict: str, original: str = "100") -> None:
+    lines = [line for line in summary.read_text().splitlines() if line.startswith("**Classification:")]
+    assert lines == [
+        f"**Classification:** {verdict} · [Original run](https://github.com/{REPO}/actions/runs/{original})"
+    ]
+
+
 def test_failure_stage_names_the_failed_job_before_the_test_else_the_tests_own_stage() -> None:
     assert report_module.failure_stage(RED_BUILD, "") == "build-images"
     assert report_module.failure_stage(RED_TEST, "") == "setup"
@@ -229,11 +240,18 @@ def test_a_failed_plan_is_its_own_stage_not_the_lookup_it_skipped() -> None:
     assert report_module.failure_stage({**RED_TEST, "plan": {"result": "success"}}, JUNIT_DISPATCH) == "dispatch"
 
 
-def test_slow_steps_flags_steps_over_half_their_cap() -> None:
-    evidence = [{"test_1": {"durations_s": {"submit": 100, "run": 600}, "caps_s": {"submit": 900, "run": 900}}}]
+def test_step_timings_flags_slow_steps_even_with_partial_evidence() -> None:
+    evidence = {"test_1": {"durations_s": {"submit": 100, "run": 600}, "caps_s": {"submit": 900, "run": 900}}}
 
-    assert report_module.slow_steps(evidence) == ["test_1.run: 600 of 900 s"]
-    assert report_module.slow_steps([{}]) == []
+    assert report_module.step_timings({OFF: report_module.Row(evidence)}) == (["test_1.run: 600 of 900 s"], False)
+    assert report_module.step_timings({}) == ([], False)
+
+
+@pytest.mark.parametrize("duration, cap", [(-1, 90), (False, 90), ("0", 90), (0, 0), (0, float("inf"))])
+def test_invalid_measurements_cannot_prove_recovery(duration: int | str, cap: float) -> None:
+    timing = {"durations_s": {"submit": duration, "run": 1}, "caps_s": {"submit": cap, "run": 90}}
+    row = report_module.Row({"test_1": timing, "test_2": timing})
+    assert report_module.step_timings({OFF: row}) == ([], False)
 
 
 def test_a_green_scheduled_run_closes_the_open_issue() -> None:
@@ -259,6 +277,39 @@ def test_a_slow_green_run_warns_on_the_issue_instead_of_closing_it() -> None:
     assert not github.alerts
     assert github.writes() == [("POST", f"repos/{REPO}/issues/3/comments")]
     assert "test_2.run: 400 of 600 s" in github.last_body()["body"]
+
+
+@pytest.mark.parametrize("existing", [None, 3])
+def test_green_retry_requires_fresh_timings_for_every_row_before_closing(tmp_path: Path, existing: int | None) -> None:
+    github = FakeGitHub(open_issue=existing)
+    needs = {**GREEN, "plan": {"result": "success", "outputs": {"auths": '["on"]'}}}
+    fast = {"durations_s": {"submit": 0, "run": 300}, "caps_s": {"submit": 90, "run": 600}}
+    slow = {**fast, "durations_s": {"submit": 1, "run": 400}}
+
+    def write_timings(row: str, attempt: int, reuse: dict[str, Any]) -> None:
+        folder = tmp_path / artifact_name(row, attempt)
+        folder.mkdir()
+        (folder / f"taskset-runs-e2e-{'a' * 32}.json").write_text(json.dumps({"test_1": fast, "test_2": reuse}))
+
+    write_timings(ON, 1, fast)
+    write_timings(EXCHANGE, 1, slow)
+    env = environment(needs, ARTIFACTS=str(tmp_path))
+    assert report_module.main(env, github, github.slack) == 0
+    assert "test_2.run: 400 of 600 s" in github.last_body()["body"]
+    before = github.writes()
+    # Attempt 2 only reruns Report. Later attempts lack a row or an individual timing.
+    write_timings(ON, 3, fast)
+    write_timings(ON, 4, fast)
+    write_timings(EXCHANGE, 4, {**fast, "durations_s": {"submit": 1}})
+    for attempt in ("2", "3", "4"):
+        assert report_module.main({**env, "GITHUB_RUN_ATTEMPT": attempt}, github, github.slack) == 0
+        assert github.writes() == before and github.issues[existing or 7]["state"] == "open"
+
+    for row in (ON, EXCHANGE):
+        write_timings(row, 5, fast)
+    assert report_module.main({**env, "GITHUB_RUN_ATTEMPT": "5"}, github, github.slack) == 0
+    assert github.issues[existing or 7]["state"] == "closed" and not github.alerts
+    assert "Green again" in github.comments[-1]["body"]
 
 
 def test_a_red_scheduled_run_opens_the_issue_with_the_stage_and_dispatches_one_classification_run() -> None:
@@ -318,7 +369,9 @@ def test_two_attempts_and_classification_edit_one_report(
     classify = environment(
         needs, GITHUB_EVENT_NAME="workflow_dispatch", CLASSIFY_FOR="100", GITHUB_RUN_ID="200", ARTIFACTS=str(tmp_path)
     )
-    assert report_module.main(classify, github, github.slack) == 0
+    summary = tmp_path / "summary"
+    assert report_module.main({**classify, "GITHUB_STEP_SUMMARY": str(summary)}, github, github.slack) == 0
+    assert_classification(summary, verdict.capitalize())
     assert github.last_body() == {"labels": [verdict]}
     assert verdict.capitalize() in target["body"] and "runs/200" in target["body"]
     assert report_module.PENDING not in target["body"]
@@ -332,7 +385,9 @@ def test_two_attempts_and_classification_edit_one_report(
     before = github.writes()
     github.issues[existing or 7]["state"] = "closed"
     assert report_module.main(retry, github, github.slack) == 1
-    assert report_module.main(classify, github, github.slack) == 0
+    duplicate = tmp_path / "duplicate"
+    assert report_module.main({**classify, "GITHUB_STEP_SUMMARY": str(duplicate)}, github, github.slack) == 0
+    assert_classification(duplicate, f"{verdict.capitalize()} (previously recorded)")
     assert github.writes() == before and len(github.alerts) == 1
 
 
@@ -379,19 +434,32 @@ def test_failed_stage_label_does_not_block_dispatch_and_is_repaired_from_the_ori
 
 
 @pytest.mark.parametrize("existing", [None, 3])
-def test_verdict_label_retry_uses_stored_result_even_if_later_rerun_disagrees(existing: int | None) -> None:
+def test_verdict_label_retry_uses_stored_result_even_if_later_rerun_disagrees(
+    existing: int | None, tmp_path: Path
+) -> None:
     github = FakeGitHub(open_issue=existing)
     publish(github, RED_TEST)
     labels = f"{BASE}/{existing or 7}/labels"
     github.fail_next[labels] = RuntimeError("label failed")
     args = {"GITHUB_EVENT_NAME": "workflow_dispatch", "CLASSIFY_FOR": "100", "GITHUB_RUN_ID": "200"}
+    summary = tmp_path / "summary"
     with pytest.raises(RuntimeError, match="label failed"):
-        report_module.main(environment(GREEN, **args), github, github.slack)
+        report_module.main(environment(GREEN, GITHUB_STEP_SUMMARY=str(summary), **args), github, github.slack)
+    assert "Nightly taskset E2E — Passed" in summary.read_text() and "Classification:" not in summary.read_text()
     target = github.comments[-1] if existing else github.issues[7]
     original = target["body"]
     before = len(github.writes())
-    for _ in range(2):
-        report_module.main(environment(RED_TEST, GITHUB_RUN_ATTEMPT="2", **args), github, github.slack)
+    for attempt in (2, 3):
+        folder = tmp_path / artifact_name(OFF, attempt)
+        folder.mkdir()
+        (folder / XML).write_text(JUNIT_DISPATCH)
+        retry = tmp_path / f"retry-{attempt}"
+        env = environment(
+            RED_TEST, GITHUB_RUN_ATTEMPT=str(attempt), ARTIFACTS=str(tmp_path), GITHUB_STEP_SUMMARY=str(retry), **args
+        )
+        report_module.main(env, github, github.slack)
+        assert "Nightly taskset E2E — Failed" in retry.read_text()
+        assert_classification(retry, "Flaky (previously recorded)")
     assert target["body"] == original and "Classification: Flaky" in original
     assert github.writes()[before:] == [("POST", labels)]
     assert github.last_body() == {"labels": ["flaky"]}
@@ -415,24 +483,51 @@ def test_new_night_same_commit_gets_a_new_report() -> None:
     assert len(github.comments) == 1 and "taskset-e2e:101" in github.comments[0]["body"]
 
 
-@pytest.mark.parametrize("reason", ["unknown", "wrong sha", "wrong workflow", "wrong event"])
-def test_unmatched_classification_never_writes(reason: str) -> None:
+@pytest.mark.parametrize("reason", ["unknown", "wrong sha", "wrong workflow", "wrong event", "unrecognized"])
+def test_unmatched_classification_never_writes(reason: str, tmp_path: Path) -> None:
     github = FakeGitHub()
     publish(github, RED_TEST)
     if reason == "wrong workflow":
         github.original["path"] = "other.yaml"
     if reason == "wrong event":
         github.original["event"] = "workflow_dispatch"
+    if reason == "unrecognized":
+        github.issues[7]["body"] = github.issues[7]["body"].replace(report_module.PENDING, "Old report format")
     before = github.writes()
     sha = "b" * 40 if reason == "wrong sha" else SHA
+    summary = tmp_path / "summary"
     env = environment(
         {**GREEN, "plan": {"result": "success", "outputs": {"source_sha": sha}}},
         CLASSIFY_FOR="99" if reason == "unknown" else "100",
         GITHUB_EVENT_NAME="workflow_dispatch",
+        GITHUB_STEP_SUMMARY=str(summary),
         SOURCE_SHA=sha,
     )
     assert report_module.main(env, github, github.slack) == 0
     assert github.writes() == before and len(github.alerts) == 1
+    detail = {"unknown": "no matching nightly report", "unrecognized": "unrecognized report format"}.get(
+        reason, "scheduled workflow or commit mismatch"
+    )
+    assert_classification(summary, f"Not classified — {detail}", env["CLASSIFY_FOR"])
+
+
+@pytest.mark.parametrize("target_page", [1, 2])
+def test_classifier_stops_at_the_issue_page_with_the_report(target_page: int) -> None:
+    github = FakeGitHub()
+    publish(github, RED_TEST)
+    target = github.issues.pop(7)
+    # Leave at least one more page after the target.
+    for page in (1, 2):
+        if page == target_page:
+            github.issues[7] = target
+        for number in range(page * 100, (page + 1) * 100):
+            github.issues[number] = {"number": number, "state": "closed"}
+    github.calls.clear()
+    env = environment(GREEN, GITHUB_EVENT_NAME="workflow_dispatch", CLASSIFY_FOR="100", GITHUB_RUN_ID="200")
+    report_module.main(env, github, github.slack)
+    pages = [path for method, path, _ in github.calls if method == "GET" and path.startswith(f"{BASE}?")]
+    assert len(pages) == target_page
+    assert "flaky" in github.labels(7)
 
 
 @pytest.mark.parametrize(
@@ -469,7 +564,9 @@ def test_blocked_classifier_leaves_verdict_open_for_a_valid_rerun(
     summary = tmp_path / "summary"
     args = {"GITHUB_EVENT_NAME": "workflow_dispatch", "CLASSIFY_FOR": "100", "GITHUB_RUN_ID": "200"}
     needs = {"plan": PLAN, "kind-taskset-runs-e2e": {"result": "skipped"}, **prerequisites}
+    start = len(github.calls)
     report_module.main(environment(needs, GITHUB_STEP_SUMMARY=str(summary), **args), github, github.slack)
+    assert not any(path.startswith(BASE) for _, path, _ in github.calls[start:])
     assert github.writes() == before and report_module.PENDING in github.issues[7]["body"]
     assert "Not classified" in summary.read_text() and "Regression" not in summary.read_text()
     report_module.main(
@@ -679,6 +776,46 @@ def test_teardown_keeps_only_explicitly_completed_checks() -> None:
     assert set(report_module.scenario_results(setup, False).values()) == {"Unknown"}
 
 
+def test_fixture_setup_failure_reports_setup_and_leaves_the_verdict_pending(tmp_path: Path) -> None:
+    github = FakeGitHub()
+    folder = tmp_path / artifact_name(ON)
+    folder.mkdir()
+    (folder / XML).write_text(JUNIT_SETUP)
+    summary = tmp_path / "summary"
+    env = environment(RED_TEST, ARTIFACTS=str(tmp_path), GITHUB_STEP_SUMMARY=str(summary))
+    assert report_module.main(env, github, github.slack) == 1
+    assert "[setup]" in github.alerts[0] and "stage:setup" in github.labels(7)
+    assert "Setup failure" in summary.read_text() and "private detail" not in summary.read_text()
+    assert report_module.scenario_results(report_module.Row(junit=JUNIT_SETUP), False)["test_1"] == "Unknown"
+
+    before = github.writes()
+    retry = tmp_path / "retry"
+    env.update(
+        GITHUB_EVENT_NAME="workflow_dispatch", CLASSIFY_FOR="100", GITHUB_RUN_ID="200", GITHUB_STEP_SUMMARY=str(retry)
+    )
+    assert report_module.main(env, github, github.slack) == 0
+    assert_classification(retry, f"Not classified — {report_module.NO_TEST_FAILURE}")
+    assert github.writes() == before and report_module.PENDING in github.issues[7]["body"]
+
+
+@pytest.mark.parametrize(
+    ("case", "stage"),
+    [
+        ('<testcase name="test_taskset_run_on_kubernetes"/>', "setup"),
+        (JUNIT_DISPATCH, "dispatch"),
+        (JUNIT_DISPATCH.replace("[dispatch]", ""), "test"),
+    ],
+)
+def test_setup_error_preserves_the_other_case_in_the_same_row(case: str, stage: str) -> None:
+    row = report_module.Row(EVIDENCE, f"<testsuite>{case}{JUNIT_SETUP}</testsuite>")
+    assert row.stage == stage
+    if stage == "setup":
+        results = report_module.scenario_results(row, False)
+        assert results["test_1"] == results["test_2"] == "Passed"
+    else:
+        assert row.has_test_failure
+
+
 def test_unavailable_evidence_does_not_invent_passes_or_publish_raw_cli_errors() -> None:
     for row in [report_module.Row({}, JUNIT_GREEN), report_module.Row(EVIDENCE, "<truncated")]:
         assert set(report_module.scenario_results(row, False).values()) == {"Unknown"}
@@ -861,7 +998,7 @@ def test_slack_failure_never_leaks_the_secret_or_blocks_classification(monkeypat
         )
         raise TimeoutError(request.full_url)
 
-    monkeypatch.setattr(report_module.urllib.request, "urlopen", timeout)
+    monkeypatch.setattr(report_module, "urlopen", timeout)
     for secret in ("", "https://example.invalid/private-token"):
         github = FakeGitHub()
         with pytest.raises(RuntimeError, match="SLACK_ALERTS_WEBHOOK|Slack delivery failed") as exc:
@@ -881,7 +1018,7 @@ def test_only_confirmed_slack_rejections_can_be_retried(
         assert code is not None
         raise report_module.urllib.error.HTTPError(request.full_url, code, "rejected", {}, None)
 
-    monkeypatch.setattr(report_module.urllib.request, "urlopen", reject)
+    monkeypatch.setattr(report_module, "urlopen", reject)
     github = FakeGitHub(open_issue=3)
     webhook = "https://example.invalid/private-token" if code else ""
     with pytest.raises(RuntimeError) as exc:
