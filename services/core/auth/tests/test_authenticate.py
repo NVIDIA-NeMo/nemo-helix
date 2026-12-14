@@ -34,7 +34,7 @@ from nhx.common.config.base import (
     TokenSigningConfig,
 )
 from nhx.core.auth.api.v2 import authenticate as authenticate_module
-from nhx.core.auth.api.v2.authenticate import TokenIssuerBoundaryMisconfigurationError, router
+from nhx.core.auth.api.v2.authenticate import TokenIssuerBoundaryMisconfigurationError, callout_router, router
 from nhx.core.auth.api.v2.workload_token_exchange import (
     WorkloadTokenExchangeService,
     get_workload_token_exchange_service,
@@ -100,6 +100,7 @@ def _test_client(
 ) -> Iterator[TestClient]:
     app = FastAPI()
     app.include_router(router)
+    app.include_router(callout_router)
     registry = access_key_registry or AlwaysActiveAccessKeyRegistry()
     app.dependency_overrides[get_access_key_registry] = lambda: registry
     if credential_store is None:

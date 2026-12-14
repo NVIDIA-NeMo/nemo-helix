@@ -353,6 +353,13 @@ def create_app(
         if service_instance._service_config is not None:
             app.state.service_configs[type(service_instance._service_config)] = service_instance._service_config
 
+    # Register last so even service-contributed middleware and public routes see sanitized input.
+    if auth_config.direct_bearer_ingress:
+        if not any(service.name == "auth" for service in services):
+            raise ValueError("auth.direct_bearer_ingress requires the embedded auth service on the API listener")
+        from nhx.core.auth.direct_ingress import DirectBearerIngressMiddleware
+
+        app.add_middleware(DirectBearerIngressMiddleware)
     app.add_exception_handler(Exception, platform_global_exception_handler)
     return app
 

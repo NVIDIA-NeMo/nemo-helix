@@ -40,10 +40,8 @@ from nhx.common.config.base import (
 from nhx.common.http_clients import close_shared_http_clients, shared_async_http_client
 from nhx.core.auth.api.v2.authenticate import (
     AuthenticateDependencies,
+    callout_router,
     get_authenticate_dependencies,
-)
-from nhx.core.auth.api.v2.authenticate import (
-    router as authenticate_router,
 )
 from nhx.core.auth.app.bundle import build_authorization_data
 from nhx.core.auth.app.embedded_pdp import evaluate, set_policy_data
@@ -1609,7 +1607,7 @@ async def test_concurrent_browser_requests_share_provider_renewal(
     broker_app, monkeypatch: pytest.MonkeyPatch, outcome: str, expected_status: int
 ) -> None:
     client, _transactions, credentials = broker_app
-    client.app.include_router(authenticate_router, prefix="/apis/auth")
+    client.app.include_router(callout_router, prefix="/apis/auth")
     client.app.dependency_overrides[get_authenticate_dependencies] = lambda: AuthenticateDependencies(
         workload_token_exchange_service=Mock(), access_key_registry=Mock(), issuer_boundary=Mock()
     )
