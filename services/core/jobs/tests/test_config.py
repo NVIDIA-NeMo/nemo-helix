@@ -1134,11 +1134,6 @@ def test_jobs_reconciler_defaults_keep_serial_sync_and_bounded_concurrency_knob(
 
 
 def test_a_configured_profile_keeps_its_ephemeral_storage_through_the_default_merge():
-    """Disk set the way Helm values spell it must reach the pod, not be dropped as an unknown key.
-
-    A job that fills its container's disk past what the node has is evicted; without a request the
-    scheduler can't place it where the disk is.
-    """
     global_settings = {
         "jobs": {
             "executors": [
@@ -1173,7 +1168,6 @@ def test_a_configured_profile_keeps_its_ephemeral_storage_through_the_default_me
 
 
 def test_ephemeral_storage_uses_the_kubernetes_name_on_the_wire():
-    """Configs and API bodies spell it `ephemeral-storage`, as Kubernetes does; Python code uses the attribute."""
     resources = ComputeResources.model_validate({"requests": {"ephemeral-storage": "10Gi"}})
 
     assert resources.requests.ephemeral_storage == "10Gi"

@@ -439,11 +439,7 @@ class EvaluatorConfig(NemoConfig):
     gym_job_executor_profile: str = Field(
         default="default",
         min_length=1,
-        description="Jobs execution profile for a colocated Gym evaluation submitted without one. Colocated "
-        "Gym runs Ray and installs each Gym server's dependencies at startup, so it needs far more CPU and "
-        "disk than other CPU jobs; point this at a profile sized for it. A profile named at submission "
-        "wins, and sandboxed Gym keeps the submitted profile, since its job only orchestrates the host. "
-        "Must not be a profile `sandboxed_gym_profiles` sandboxes.",
+        description="Execution profile for colocated Gym jobs submitted without one.",
     )
     sandbox_cluster_capable: bool = Field(
         default=False,
@@ -557,12 +553,9 @@ class EvaluatorConfig(NemoConfig):
 
     @model_validator(mode="after")
     def _gym_profile_runs_colocated(self) -> Self:
-        """A Gym job moves to `gym_job_executor_profile` only because it runs colocated, so that profile must too."""
         if self.sandboxed_gym_for_profile(self.gym_job_executor_profile) != self.sandboxed_gym_for_profile(None):
             raise ValueError(
-                f"gym_job_executor_profile {self.gym_job_executor_profile!r} must run Gym the way the default "
-                "profile does: a colocated job is moved to it, so a sandbox override for it would change the "
-                "job's execution mode. Remove its entry from sandboxed_gym_profiles."
+                f"gym_job_executor_profile {self.gym_job_executor_profile!r} must not override sandboxed_gym_profiles"
             )
         return self
 

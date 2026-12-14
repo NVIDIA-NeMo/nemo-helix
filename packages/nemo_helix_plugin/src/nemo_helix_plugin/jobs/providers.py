@@ -51,10 +51,7 @@ class ComputeResourceSpec(JobSpecModel):
     cpu: str | None = Field(default=None, description="CPU specification (e.g., '250m', '1', '2.5').")
     memory: str | None = Field(default=None, description="Memory specification (e.g., '128Mi', '1Gi', '512M').")
     ephemeral_storage: str | None = Field(
-        default=None,
-        alias="ephemeral-storage",
-        description="Container disk (e.g., '10Gi'): the container's writable layer, its logs and disk-backed "
-        "emptyDir volumes. Applied on Kubernetes and Volcano; Docker, OpenShell and subprocess executors ignore it.",
+        default=None, alias="ephemeral-storage", description="Ephemeral storage specification (e.g., '10Gi')."
     )
 
 

@@ -194,11 +194,7 @@ def _harbor_backend_error(reason: str) -> HelixJobCompilationError:
 
 
 def _colocated_gym_profile(target: GymRunnerTarget, config: EvaluatorConfig, *, profile: str | None) -> str | None:
-    """The deployment's Gym profile when this job runs Gym colocated and names no profile, else ``None``.
-
-    ``None`` also when that profile is ``default``, which is where the job would run anyway. A sandboxed job
-    keeps the submitted profile: it only orchestrates the Gym host, which ``sandbox_resources`` sizes.
-    """
+    """The configured Gym profile for a colocated job submitted without one, else ``None``."""
     if profile is not None or config.gym_job_executor_profile == "default":
         return None
     if has_staged_environment(target) or config.sandboxed_gym_for_profile(None):
@@ -541,9 +537,7 @@ class _AgentEvalJobBase(NemoJob):
             )
             if gym_profile is not None and execution_profile is None:
                 raise HelixJobCompilationError(
-                    f"gym_job_executor_profile names execution profile {gym_profile!r}, which the Jobs service "
-                    "does not offer. Add that profile to platformConfig.jobs.executors, or point "
-                    "gym_job_executor_profile at one it has."
+                    f"gym_job_executor_profile {gym_profile!r} is not a Jobs execution profile"
                 )
             if staged:
                 try:

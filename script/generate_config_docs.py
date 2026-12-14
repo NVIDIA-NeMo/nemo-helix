@@ -187,7 +187,7 @@ def _build_field_info_tree(model_class: type) -> dict[str, Any]:
             if backend_models:
                 entry["dict_value_trees"] = {name: _build_field_info_tree(cls) for name, cls in backend_models.items()}
         out[fname] = entry
-        # A model that serializes by alias (e.g. `ephemeral-storage`) dumps its values under the alias.
+        # Values of aliased fields are dumped under the alias.
         if finfo.alias and finfo.alias != fname:
             out[finfo.alias] = entry
     return out

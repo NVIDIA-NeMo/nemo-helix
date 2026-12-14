@@ -3609,9 +3609,6 @@ async def test_profile_sandbox_opt_in_does_not_bypass_capability_gate(mocker: Mo
         )
 
 
-# --- gym_job_executor_profile: colocated Gym's own execution profile ------------------------------
-
-
 def _colocated_gym_target() -> GymRunnerTarget:
     return GymRunnerTarget(
         source=GymAgentSource(component="simple_agent", config="configs/simple_agent.yaml"),
@@ -3644,7 +3641,6 @@ async def _compile_gym(target: GymRunnerTarget, *, profile: str | None) -> Helix
 
 
 async def test_colocated_gym_without_a_profile_runs_on_the_gym_profile(mocker: MockerFixture) -> None:
-    """Colocated Gym needs far more CPU and disk than other CPU jobs, so a deployment can size it apart."""
     _use_gym_profile_settings(mocker)
     _patch_execution_profiles(mocker, [_k8s_profile("gym")])
 
@@ -3663,7 +3659,6 @@ async def test_a_named_profile_wins_over_the_gym_profile(mocker: MockerFixture) 
 
 
 async def test_sandboxed_gym_keeps_the_default_profile(mocker: MockerFixture) -> None:
-    """A sandboxed job only orchestrates the Gym host; the host's size is `sandbox_resources`."""
     _use_gym_profile_settings(
         mocker,
         sandboxed_gym_default=True,

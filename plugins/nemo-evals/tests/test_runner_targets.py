@@ -505,9 +505,7 @@ def test_a_hand_written_target_cannot_name_a_variable_both_ways_either() -> None
 
 
 def test_gym_startup_timeout_default_covers_server_dependency_installs() -> None:
-    # Each Gym server installs its own dependencies at startup. Measured on a 4-CPU job container,
-    # mcqa took 227 s from `gym env start` to ready, too close to the old 240 s default. The SDK
-    # config and the job target must agree, or a submitted job and a local run time out differently.
+    # Local runs and submitted jobs must time out alike.
     target = GymRunnerTarget(source=GymAgentSource(component="simple_agent", config="c"), resources_server="mcqa")
     config = GymRuntimeConfig(agent="simple_agent", agent_config="c")
 
