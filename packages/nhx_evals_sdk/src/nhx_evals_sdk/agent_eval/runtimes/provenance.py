@@ -49,24 +49,28 @@ _CREDENTIAL_VALUE_MIN_CHARS = 16
 _ENV_VAR_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 #: Fabric's fields that hold the *name* of an environment variable rather than a value.
 _VARIABLE_NAME_FIELDS = frozenset({"api_key_env", "client_secret_env", "header_env"})
-#: Suffixes of a key that holds where a credential is kept, such as a mounted secret's file, not the credential.
+#: Key suffixes for settings that say where a credential is kept (such as a mounted secret's file), not what it is.
 _LOCATION_SUFFIXES = ("_file", "_path")
-#: An absolute path of at least two ordinary segments: ``/etc/sandbox/token``. One segment, or characters a path
-#: rarely holds but base64 does (``+``, ``=``), and the value isn't treated as a location.
+#: What such a setting's value must look like: an absolute path with at least two plain segments, such as
+#: ``/etc/sandbox/token``. A single segment, or the ``+`` and ``=`` that base64 secrets carry, doesn't qualify.
 _ABSOLUTE_PATH = re.compile(r"(?:/[A-Za-z0-9._@-]+){2,}\Z")
 
 
 def _names_a_location(path: str, value: Any) -> bool:
-    """Whether ``path`` is a ``*_file`` or ``*_path`` key holding an absolute path, such as a mounted secret's file.
+    """Whether the setting at ``path`` says where a credential is kept, such as a mounted secret's file.
 
-    Pointing a setting at the file that holds a credential, rather than at the credential, is how a secret
-    stays out of configs and logs, so such a key passes the marker check. The exemption needs both halves, and the
-    value has to read as a path of at least two segments: a token written where the path belongs, even after a
-    ``/`` (``/nvapi-...``), isn't one, and takes the marker route. A file named like a token
-    (``/run/secrets/hf_token.txt``) still reads as a path.
+    Pointing a setting at the file that holds a secret is how the secret stays out of configs and logs, so
+    these settings skip the check on their key's name. Both halves must hold:
+
+    - The key ends in ``_file`` or ``_path``, such as a sandbox backend's ``token_file``.
+    - The value reads as a real path. A token pasted where the path belongs (``/nvapi-...``) doesn't, so it's
+      still refused; a file that is merely named like a token (``/run/secrets/hf_token.txt``) is fine.
     """
     field = path.rpartition(".")[2].casefold()
-    return field.endswith(_LOCATION_SUFFIXES) and isinstance(value, str) and _ABSOLUTE_PATH.fullmatch(value) is not None
+    if not field.endswith(_LOCATION_SUFFIXES):
+        return False
+
+    return isinstance(value, str) and _ABSOLUTE_PATH.fullmatch(value) is not None
 
 
 def _names_a_variable(path: str, value: Any) -> bool:
@@ -148,9 +152,9 @@ def credential_shaped_settings(settings: Mapping[str, Any]) -> list[str]:
       route, so it is what a rejected caller is redirected to.
     * A ``*_env`` key passes the marker check: it names the variable to read, as Fabric's
       ``models.*.api_key_env`` does. Its value is still checked for an issued-token shape.
-    * A ``*_file`` or ``*_path`` key holding an absolute path passes the marker check too: it says
-      where a credential is kept, as a sandbox backend's ``token_file`` does. Its value is still
-      checked for an issued-token shape.
+    * A ``*_file`` or ``*_path`` key holding a real path passes the marker check too: it says where
+      a credential is kept, as a sandbox backend's ``token_file`` does. Its value is still checked
+      for an issued-token shape.
 
     A value carrying a recognised issued-token shape is reported whatever its key, since an ``env``
     mapping forwarded to a harness names its own variables.
@@ -167,8 +171,12 @@ def _exposed_paths(path: str, value: Any) -> list[str]:
         return [nested for item in value for nested in _exposed_paths(path, item)]
     if not isinstance(value, str) or not value or _ENV_TEMPLATE.fullmatch(value):
         return []
-    if not _names_a_variable(path, value) and not _names_a_location(path, value) and _marks_a_credential(path):
+    # A key named like a credential is refused, unless it only names where the credential is.
+    names_instead_of_holding = _names_a_variable(path, value) or _names_a_location(path, value)
+    if not names_instead_of_holding and _marks_a_credential(path):
         return [path]
+
+    # Whatever the key, a value shaped like an issued token is refused.
     return [path] if is_credential_value(value) else []
 
 

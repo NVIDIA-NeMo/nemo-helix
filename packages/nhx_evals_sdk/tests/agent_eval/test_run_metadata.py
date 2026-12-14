@@ -265,20 +265,20 @@ def test_gym_redacts_credential_looking_hydra_params() -> None:
         ({"env": {"GITHUB_TOKENS": "not-a-real-token-value"}}, ["env.GITHUB_TOKENS"]),
         ({"auth": {"tokens": "not-a-real-token-value"}}, ["auth.tokens"]),
         ({"api_key": {"max_tokens": "sits under a credential key"}}, ["api_key.max_tokens"]),
-        # A *_file or *_path key holding an absolute path says where a credential is kept, not what it is.
+        # A *_file or *_path key holding a real path says where a credential is kept, not what it is,
+        # even when the file is named like the token it holds.
         ({"backend_options": {"token_file": "/etc/sandbox-backend/token"}}, []),
         ({"env": {"API_KEY_PATH": "/run/secrets/api-key"}}, []),
-        # Only an absolute path gets that pass: a token written where the path belongs is still caught.
+        ({"token_file": "/run/secrets/hf_access_token.txt"}, []),
+        # Anything else under such a key is still caught: a token, a relative path, a token behind a
+        # slash, a single segment, or a base64-looking value.
         ({"backend_options": {"token_file": "an-opaque-bearer-value-0123456789"}}, ["backend_options.token_file"]),
         ({"api_key_file": "secrets/api-key"}, ["api_key_file"]),
         ({"token_file": "/tmp/token nvapi-not-a-real-key"}, ["token_file"]),
         ({"env": {"CI_JOB_FILE": "glpat-not-a-real-token"}}, ["env.CI_JOB_FILE"]),
-        # A leading slash doesn't make a token a path: one segment, or base64's + and =.
         ({"token_file": "/nvapi-not-a-real-key-0123456789"}, ["token_file"]),
-        # A mounted secret's file may be named like the token it holds.
-        ({"token_file": "/run/secrets/hf_access_token.txt"}, []),
-        ({"client_secret_file": "/AbCdEf+gh/IjKlMnOpQrStUv=="}, ["client_secret_file"]),
         ({"password_path": "/hunter2hunter2hunter2"}, ["password_path"]),
+        ({"client_secret_file": "/AbCdEf+gh/IjKlMnOpQrStUv=="}, ["client_secret_file"]),
     ],
 )
 def test_credential_shaped_settings_covers_the_credentials_a_caller_can_forward(
