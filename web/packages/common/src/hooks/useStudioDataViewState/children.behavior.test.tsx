@@ -9,7 +9,7 @@
  *   3. How many requests does one action cause (a double fetch is a visible reload)?
  *   4. Does the table flash an extra 'loading' status?
  */
-import * as DataView from '@nemo/common/src/components/DataView/internal';
+import type * as DataView from '@nemo/common/src/components/DataView/internal';
 import { StudioDataView } from '@nemo/common/src/components/DataView/StudioDataView';
 import { useStudioDataViewState } from '@nemo/common/src/hooks/useStudioDataViewState/index';
 import {
@@ -145,7 +145,9 @@ const measure = async (action: () => void) => {
   const before = { ...counts, fetches: fetchCalls.length, renders: statuses.length };
   act(action);
   await waitFor(() => expect(fetchCalls.length).toBeGreaterThan(before.fetches));
-  await act(async () => {}); // flush the response + any follow-up Effect writes
+  await act(async () => {
+    await Promise.resolve();
+  }); // flush the response + any follow-up Effect writes
   await waitFor(() => expect(statuses.at(-1)).toBeUndefined());
   return {
     fetches: fetchCalls.length - before.fetches,
@@ -158,7 +160,6 @@ const measure = async (action: () => void) => {
   };
 };
 
-const label = 'URL-owned hook';
 const useState = useStudioDataViewState;
 
 describe('real DataView + URL-owned useStudioDataViewState', () => {
@@ -167,11 +168,6 @@ describe('real DataView + URL-owned useStudioDataViewState', () => {
     statuses = [];
     Object.assign(counts, { probeMount: 0, probeUnmount: 0, cellMount: 0, cellUnmount: 0 });
   });
-  const report = (name: string, m: Awaited<ReturnType<typeof measure>>) => {
-    const { last: _last, ...rest } = m;
-    console.info(`[behavior] ${label} / ${name}: ${JSON.stringify(rest)}`);
-  };
-
   it('renders rows from the first page', async () => {
     mount(useState);
     expect(await screen.findByText('name-0')).toBeInTheDocument();
@@ -183,7 +179,6 @@ describe('real DataView + URL-owned useStudioDataViewState', () => {
     mount(useState, '/?page=1&page_size=25');
     await screen.findByText('name-0');
     const m = await measure(() => state.pagination.set((p) => ({ ...p, pageIndex: 2 })));
-    report('page change', m);
     expect(m.last).toMatchObject({ pageIndex: 2, pageSize: 25 });
     expect(m.fetches).toBe(1);
     expect(m.probeUnmounts).toBe(0);
@@ -194,7 +189,6 @@ describe('real DataView + URL-owned useStudioDataViewState', () => {
     mount(useState, '/?page=3&page_size=25');
     await screen.findByText('name-50');
     const m = await measure(() => state.sorting.set([{ id: 'score', desc: true }]));
-    report('sort on page 3', m);
     expect(m.last).toMatchObject({ pageIndex: 0, sort: '-score' });
     expect(m.fetches).toBe(1);
     expect(m.probeUnmounts).toBe(0);
@@ -205,7 +199,6 @@ describe('real DataView + URL-owned useStudioDataViewState', () => {
     mount(useState, '/?page=3&page_size=25');
     await screen.findByText('name-50');
     const m = await measure(() => state.searchBar.set('name-7'));
-    report('search on page 3', m);
     expect(m.last).toMatchObject({ pageIndex: 0, search: 'name-7' });
     expect(m.fetches).toBe(1);
     expect(m.probeUnmounts).toBe(0);
@@ -218,7 +211,6 @@ describe('real DataView + URL-owned useStudioDataViewState', () => {
       state.pagination.goToFirstPage();
       state.columnFiltering.set([{ id: 'score', value: { $gte: 100 } }]);
     });
-    report('column filter on page 3', m);
     expect(m.last).toMatchObject({ pageIndex: 0, minScore: 100 });
     expect(m.fetches).toBe(1);
     expect(m.probeUnmounts).toBe(0);
@@ -228,7 +220,6 @@ describe('real DataView + URL-owned useStudioDataViewState', () => {
     mount(useState, '/?page=1&page_size=25');
     await screen.findByText('name-0');
     const m = await measure(() => navigate('/?page=4&page_size=25&sort=-score'));
-    report('external URL change', m);
     expect(m.last).toMatchObject({ pageIndex: 3, sort: '-score' });
     expect(m.fetches).toBe(1);
     expect(m.probeUnmounts).toBe(0);
