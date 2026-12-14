@@ -9,7 +9,8 @@ With ``fallback`` and ``confidence_threshold`` set, a row whose confidence is be
 scored again by an ``LLMJudgeMetric``, and the ``escalated`` output says which rows that happened to.
 
 Both models are called directly. Each endpoint gets its own key, read from the environment variable
-you name for it, so a key is only ever sent to the endpoint it belongs to. Leave an option out for an
+you name for it. Give the two variables names that differ by more than case: a name that is not set
+is also looked up in upper case. Leave an option out for an
 endpoint that needs no key, such as a local model. The decision request then carries no
 ``Authorization`` header; the judge request carries the SDK's placeholder bearer token, because its
 chat client always sends one. The OpenAI client that makes the judge request also adds any headers
@@ -60,7 +61,7 @@ TICKETS = [
 
 def build_metric(args: argparse.Namespace) -> DecisionJudgeMetric:
     """Return a decision judge that escalates unsure rows to an LLM judge."""
-    # One key per endpoint: a key named for one endpoint is never sent to the other.
+    # One key per endpoint, each read from the variable named for that endpoint.
     decision_key = SecretRef(root=args.decision_api_key_env) if args.decision_api_key_env else None
     judge_key = SecretRef(root=args.judge_api_key_env) if args.judge_api_key_env else None
     return DecisionJudgeMetric(

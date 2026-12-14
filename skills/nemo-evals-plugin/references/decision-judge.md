@@ -129,6 +129,9 @@ Follow these rules:
   from 0 to 1. A mismatch is rejected when the metric is built.
 - A row escalates when the confidence in any of its answers is below the
   threshold. The fallback's scores then replace every score on that row.
+- A `noul` answer has no confidence of its own. The metric derives it as
+  `max(p, 1 - p)`, which is never below 0.5, so a threshold of 0.5 or less
+  never escalates on a `noul` question.
 - Read the `escalated` output. Its mean in the aggregate scores is the
   escalation rate. `<name>.confidence` stays the decision model's value.
 - A row whose decision request fails does not escalate.
