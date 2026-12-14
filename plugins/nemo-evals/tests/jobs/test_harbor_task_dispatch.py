@@ -104,7 +104,7 @@ def test_a_publishing_run_gives_each_task_job_the_runs_evaluation_never_required
     publication = build_task_job_input(plan, harbor_run, 1, ENVIRONMENT).spec.publication
     assert publication is not None and publication.intake is not None
     # Named after the run record, not the plan: a keyless run's id can change during acceptance.
-    assert publication.intake.evaluation_id == harbor_run.name
+    assert publication.intake.evaluation_name == harbor_run.name
     # The version is left to each trial's own trajectory (codex records its release).
     assert (publication.intake.agent_name, publication.intake.agent_version) == ("codex", "unknown")
     # A failed publish must not fail the task Job and drop its scored result from the run's bundle.

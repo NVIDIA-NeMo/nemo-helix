@@ -10542,6 +10542,11 @@ export declare function StudioDataViewToolbar<DataType = unknown>({ searchField,
 //#region src/components/DataView/StudioDataView.d.ts
 export declare const ROW_SELECTION_COLUMN_SIZE = 50;
 export declare const ROW_ACTIONS_COLUMN_SIZE = 50;
+interface StudioDataViewTab {
+  value: string;
+  label: ReactNode;
+  total?: number;
+}
 /**
  * Implements a common DataView component for Studio.
  * Opinionated prop choices for DataView components for consistency across Studio.
@@ -10588,6 +10593,7 @@ interface Props$4<DataType> {
    * Useful for controls like a sort dropdown that belong visually in the toolbar.
    */
   toolbarSlotEnd?: ReactNode;
+  tabs?: StudioDataViewTab[];
   /**
    * Ref attached to the scrollable container that wraps custom `children`.
    * Pass this to a virtualizer so it can observe the scroll position.
@@ -10600,13 +10606,14 @@ interface Props$4<DataType> {
     DataViewSearchBar?: ComponentProps<typeof SearchBar>;
   };
 }
-export declare const StudioDataView: <DataType>({ attributes, children, makeColumns, dataViewState, onRowClick, maxTwoLines, renderBulkActions, scrollContainerRef, searchField, toolbarSlotStart, toolbarSlotEnd }: Props$4<DataType>) => import("react/jsx-runtime").JSX.Element;
+export declare const StudioDataView: <DataType>({ attributes, children, makeColumns, dataViewState, onRowClick, maxTwoLines, renderBulkActions, scrollContainerRef, searchField, toolbarSlotStart, toolbarSlotEnd, tabs }: Props$4<DataType>) => import("react/jsx-runtime").JSX.Element;
 //#endregion
 //#region src/api/filesets/filesetPages.d.ts
 type ListFilesets = (workspace: string, params?: FilesListFilesetsParams, signal?: AbortSignal) => Promise<FilesetOutputsPage>;
 type RetrieveFileset = (workspace: string, name: string, signal?: AbortSignal) => Promise<FilesetOutput>;
 type ListFilesetFiles = (workspace: string, name: string, params?: FilesListFilesetFilesParams, signal?: AbortSignal) => Promise<ListFilesetFilesResponse>;
 type UploadFilesetFile = (workspace: string, name: string, path: string, body: Blob, signal?: AbortSignal) => Promise<FilesetFileOutput>;
+type DownloadFilesetFile = (workspace: string, name: string, path: string, signal?: AbortSignal) => Promise<Blob>;
 //#endregion
 //#region src/components/FilesetPicker/types.d.ts
 interface FilesetPickerNoun {
@@ -10624,6 +10631,27 @@ interface FilesetFileSelection {
   fileset?: FilesetOutput;
   file?: FilesetFileOutput;
 }
+interface FilePreview {
+  text: string;
+  totalRows?: number;
+}
+type LoadFilePreview = (workspace: string, filesetName: string, filePath: string, signal: AbortSignal) => Promise<FilePreview | null>;
+interface FilesetFileSectionUpload {
+  /** Where an uploaded file goes, such as `train/${fileName}`. `assignFiles` must place it in this section. */
+  destinationPath: (fileName: string) => string;
+  acceptedFileExtensions?: readonly string[];
+  /** Names the files in "Upload … files", such as `training`. Defaults to the section label. */
+  filesLabel?: string;
+}
+interface FilesetFileSection {
+  id: string;
+  label: string;
+  required: boolean;
+  showSampleCount?: boolean;
+  emptyMessage?: ReactNode;
+  upload?: FilesetFileSectionUpload;
+}
+type AssignFilesetFiles = (files: readonly FilesetFileOutput[]) => Partial<Record<string, readonly FilesetFileOutput[]>>;
 //#endregion
 //#region src/components/FilesetPicker/FilesetPickerCore.d.ts
 interface FilesetPickerCoreProps {
@@ -10661,6 +10689,38 @@ interface FilesetFilePickerCoreProps extends Omit<FilesetPickerCoreProps, 'value
 }
 /** Takes its fetchers so plugins can run it on `host.sdk`; Studio code uses `FilesetFilePicker`. */
 declare const FilesetFilePickerCore: FC<FilesetFilePickerCoreProps>;
+//#endregion
+//#region src/components/FilesetPicker/FilesetFileSummaryView.d.ts
+interface FilesetFileSummaryViewProps {
+  workspace: string;
+  filesetName: string;
+  sections: readonly FilesetFileSection[];
+  assignFiles: AssignFilesetFiles;
+  listFilesetFiles: ListFilesetFiles;
+  loadContent: LoadFilePreview;
+  /** Offers uploads in sections with `upload`. Pass it only for local filesets. */
+  uploadFile?: UploadFilesetFile;
+  onUploadingChange?: (uploading: boolean) => void;
+}
+//#endregion
+//#region src/components/FilesetPicker/FilesetFileSummaryCore.d.ts
+interface FilesetFileSummaryCoreProps extends Omit<FilesetFileSummaryViewProps, 'loadContent'> {
+  /**
+   * Downloads a file for its preview and sample count. Pass `createFilePreviewDownload(host)`,
+   * which fetches only the start of large files; `filesDownloadFile` downloads them whole.
+   */
+  downloadFilePreview: DownloadFilesetFile;
+}
+declare const FilesetFileSummaryCore: FC<FilesetFileSummaryCoreProps>;
+//#endregion
+//#region src/components/FilesetPicker/createFilePreviewDownload.d.ts
+interface FilePreviewDownloadAccess {
+  apiBaseUrl: string;
+  auth: {
+    getAccessToken: () => string;
+  };
+}
+export declare const createFilePreviewDownload: ({ apiBaseUrl, auth }: FilePreviewDownloadAccess) => DownloadFilesetFile;
 //#endregion
 //#region src/api/filesets/useFilesetSearchCore.d.ts
 interface UseFilesetSearchCoreOptions {
@@ -12189,6 +12249,7 @@ interface UseStudioDataViewStateOptions extends Omit<DataViewStateOptions, 'pagi
   /** Maps a filter column id to the API key it's emitted under (id used as-is when absent). Also
    * accepts a function `(id) => key | undefined` for dynamic ids, e.g. `latency_ms`→`latency_ms.mean`. */
   filterFieldMap?: Record<string, string> | ((id: string) => string | undefined);
+  defaultTab?: string;
 }
 interface SortEntry {
   id: string;
@@ -12372,4 +12433,4 @@ export declare const CJobLaunchableStatuses: HelixJobStatus$1[];
 export declare const CJobTerminalStatuses: HelixJobStatus$1[];
 export declare const HelixJobTerminalStatuses: HelixJobStatus$1[];
 //#endregion
-export { type AccordionSectionProps, type AgentSelectProps, type ApiFilter, type AssistantChatMessageContentProps, type AssistantChatProps, type BadgeStatus, type CancelAction, type CancelActionLabel, type CreateSecretFormData, type CreateSecretModalProps, type CsvOptions, type CsvRow, index_d_exports as DataView, type DeleteAction, type DeleteActionLabel, type DownloadFormat, type FetchAllPagesOptions, type FileTagProps, type FileTagStatus, type FileUploadProps, FilesetFilePickerCore as FilesetFilePicker, type FilesetFilePickerCoreProps as FilesetFilePickerProps, type FilesetFileSelection, type FilesetFileValue, FilesetPickerCore as FilesetPicker, type FilesetPickerNoun, type FilesetPickerCoreProps as FilesetPickerProps, type FilesetPickerPurpose, type FilterOperators, type FormModalProps, type ListFilesetFiles, type ListFilesets, type ListModels, type ListProviders, type LogStatus, type ModelSearchFilter, type ModelSearchProps, type ModelSelectProps, type ModelSelection, type ModelType, type ModelWorkspaceGroup, type MultiAgentSelectProps, type NotifyFn, type NotifyType, type PaginatedResponse, type QuickActionItem, type RadioCardProps, type RenderFileTagFn, type RetrieveFileset, type SingleAgentSelectProps, type StatusConfigEntry, type StudioDataViewState, type StudioDataViewToolbarProps, type UploadFilesetFile, type UseFilesetSearchCoreOptions as UseFilesetSearchOptions, type UseFilesetSearchResult, type UseModelSearchCoreOptions as UseModelSearchOptions, type UseModelSearchResult, type UseStudioDataViewStateOptions, type WithFilterOperators, WorkspaceModelSelectCore as WorkspaceModelSelect, type WorkspaceModelSelectCoreProps as WorkspaceModelSelectProps, useFilesetSearchCore as useFilesetSearch, useModelSearchCore as useModelSearch };
+export { type AccordionSectionProps, type AgentSelectProps, type ApiFilter, type AssignFilesetFiles, type AssistantChatMessageContentProps, type AssistantChatProps, type BadgeStatus, type CancelAction, type CancelActionLabel, type CreateSecretFormData, type CreateSecretModalProps, type CsvOptions, type CsvRow, index_d_exports as DataView, type DeleteAction, type DeleteActionLabel, type DownloadFilesetFile, type DownloadFormat, type FetchAllPagesOptions, type FilePreviewDownloadAccess, type FileTagProps, type FileTagStatus, type FileUploadProps, FilesetFilePickerCore as FilesetFilePicker, type FilesetFilePickerCoreProps as FilesetFilePickerProps, type FilesetFileSection, type FilesetFileSectionUpload, type FilesetFileSelection, FilesetFileSummaryCore as FilesetFileSummary, type FilesetFileSummaryCoreProps as FilesetFileSummaryProps, type FilesetFileValue, FilesetPickerCore as FilesetPicker, type FilesetPickerNoun, type FilesetPickerCoreProps as FilesetPickerProps, type FilesetPickerPurpose, type FilterOperators, type FormModalProps, type ListFilesetFiles, type ListFilesets, type ListModels, type ListProviders, type LogStatus, type ModelSearchFilter, type ModelSearchProps, type ModelSelectProps, type ModelSelection, type ModelType, type ModelWorkspaceGroup, type MultiAgentSelectProps, type NotifyFn, type NotifyType, type PaginatedResponse, type QuickActionItem, type RadioCardProps, type RenderFileTagFn, type RetrieveFileset, type SingleAgentSelectProps, type StatusConfigEntry, type StudioDataViewState, type StudioDataViewTab, type StudioDataViewToolbarProps, type UploadFilesetFile, type UseFilesetSearchCoreOptions as UseFilesetSearchOptions, type UseFilesetSearchResult, type UseModelSearchCoreOptions as UseModelSearchOptions, type UseModelSearchResult, type UseStudioDataViewStateOptions, type WithFilterOperators, WorkspaceModelSelectCore as WorkspaceModelSelect, type WorkspaceModelSelectCoreProps as WorkspaceModelSelectProps, useFilesetSearchCore as useFilesetSearch, useModelSearchCore as useModelSearch };

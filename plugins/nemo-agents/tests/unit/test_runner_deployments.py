@@ -414,16 +414,27 @@ def test_k8s_mode_on_a_non_deployable_backend_omits_the_mode_suggestion(monkeypa
     assert "deploy with deployment_mode" not in str(exc_info.value)
 
 
-def test_openshell_platform_egress_url_reads_executor_config(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "host, authority",
+    [
+        ("nhx-api.nemo.svc", "nhx-api.nemo.svc"),
+        ("192.0.2.1", "192.0.2.1"),
+        ("2001:db8::1", "[2001:db8::1]"),
+        ("[2001:db8::1]", "[2001:db8::1]"),
+    ],
+)
+def test_openshell_platform_egress_url_reads_executor_config(
+    monkeypatch: pytest.MonkeyPatch, host: str, authority: str
+) -> None:
     from nemo_deployments_plugin.config import DeploymentsConfig
 
     cfg = _executors(
         ("openshell-k8s", "openshell"),
-        configs={"openshell-k8s": {"platform_egress": {"host": "nhx-api.nemo.svc", "port": 8080}}},
+        configs={"openshell-k8s": {"platform_egress": {"host": host, "port": 8080}}},
     )
     monkeypatch.setattr(DeploymentsConfig, "get", classmethod(lambda cls: cfg))
 
-    assert openshell_platform_egress_url("openshell-k8s") == "http://nhx-api.nemo.svc:8080"
+    assert openshell_platform_egress_url("openshell-k8s") == f"http://{authority}:8080"
 
 
 def test_openshell_platform_egress_url_defaults_to_docker_driver_host(monkeypatch: pytest.MonkeyPatch) -> None:

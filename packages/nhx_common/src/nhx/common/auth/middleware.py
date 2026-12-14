@@ -29,6 +29,7 @@ from .headers import TRUSTED_IDENTITY_HEADERS
 from .models import Principal
 from .permissions import ALL_WORKSPACES
 from .principal_identifier import InvalidPrincipalIdentifier, is_service_principal, parse_principal_identifier
+from .target import match_authorization_target
 from .token_resolver import ExtraBearerTokenResolver, ResolvedBearerToken, ResolvedTokenKind, resolve_bearer_token
 from .workload_tokens import resolve_workload_access_token, resolve_workload_subject_token
 
@@ -39,8 +40,9 @@ class PrincipalExtractionError(RuntimeError):
     """Raised when principal extraction returns an impossible success state."""
 
 
+_ENTITY_WORKSPACE_PREFIX = "/apis/entities/v2/workspaces/"
 _ENTITY_ROUTE = re.compile(
-    r"/apis/entities/v2/workspaces/(?P<workspace>[A-Za-z0-9@.+_-]+)/entities/[^/]+(?P<item>/[^/]+)?/?"
+    rf"{_ENTITY_WORKSPACE_PREFIX}(?P<workspace>[A-Za-z0-9@.+_-]+)/entities/[^/]+(?P<item>/[^/]+)?/?"
 )
 # Keyed by (HTTP method, whether the path names a single entity). Collection paths
 # (/entities/<type>) create or list; item paths (/entities/<type>/<name>) read, update or delete.
@@ -438,11 +440,17 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
     ) -> Response | None:
         """Call PDP and return an error response, or None when authorized."""
         try:
+            path = request.scope["path"]
+            target = None
+            # Entity Store writes are the only routes that provide a mutation target.
+            if path.startswith(_ENTITY_WORKSPACE_PREFIX) and request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+                target = match_authorization_target(request)
             result = await auth_client.authorize_request(
                 method=request.method,
-                path=request.url.path,
+                path=path,
                 scopes=scopes,
                 http_client=auth_client.http_client,
+                target=target,
             )
         except httpx.ConnectError as e:
             logger.error(

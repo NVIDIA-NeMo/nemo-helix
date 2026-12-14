@@ -1700,6 +1700,17 @@ class _Server(ThreadingHTTPServer):
     that died mid-response left no trace anywhere, on either side of the connection.
     """
 
+    def __init__(self, server_address: tuple[str, int], handler: type[BaseHTTPRequestHandler]) -> None:
+        self.address_family = socket.AF_INET6 if ":" in server_address[0] else socket.AF_INET
+        super().__init__(server_address, handler)
+
+    def server_bind(self) -> None:
+        if self.address_family == socket.AF_INET6:
+            # This file is injected into job sandboxes; keep socket setup
+            # self-contained instead of relying on platform runner imports.
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
     def handle_error(self, request: Any, client_address: Any) -> None:
         print(
             f"gym-host: unhandled error serving {client_address}: {traceback.format_exc()}",
@@ -1779,7 +1790,10 @@ def main() -> None:
 
     port = _env_int("NHX_RUNTIME_HTTP_PORT", _DEFAULT_HTTP_PORT)
     # Threaded so chunked rollouts overlap and /health stays answerable mid-batch.
-    _Server(("0.0.0.0", port), Handler).serve_forever()
+    # The host trusts sandbox ingress. Do not add a native IPv6 ingress path
+    # just because the node supports it; the sandbox operator must opt in.
+    host = os.environ.get("NHX_RUNTIME_HTTP_HOST", "0.0.0.0")
+    _Server((host, port), Handler).serve_forever()
 
 
 if __name__ == "__main__":
