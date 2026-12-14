@@ -77,7 +77,7 @@ Configuration for the Auth Service.
 auth:
   # Master switch for authorization. If False, all requests are allowed. | default: False
   enabled: false
-  # Use the platform API monolith as the bearer ingress. Reject unsigned identity headers and disable gateway callouts. Requires workload token exchange; browser sessions are not supported. | default: False
+  # Use the platform API monolith as the bearer ingress. Reject unsigned identity headers and disable gateway callouts. Requires workload token exchange; configured OIDC web sessions are resolved in-process. | default: False
   direct_bearer_ingress: false
   # Base URL for the Policy Decision Point (auth service or external OPA). | default: 'http://localhost:8080'
   policy_decision_point_base_url: http://localhost:8080

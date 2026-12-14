@@ -299,12 +299,18 @@ def create_app(
         app.add_middleware(PyleakMiddleware, threshold=pyleak_threshold)
 
     auth_config = get_auth_config()
+    session_bearer = None
+    if auth_config.direct_bearer_ingress and auth_config.oidc.brokered_login_enabled:
+        from nhx.core.auth.direct_ingress import direct_session_bearer
+
+        session_bearer = direct_session_bearer
     logger.info("Adding AuthorizationMiddleware", extra={"auth_enabled": auth_config.enabled})
     app.add_middleware(
         AuthorizationMiddleware,
         service_name="platform",
         http_client=http_client,
         access_key_lifecycle_http_client=access_key_lifecycle_http_client,
+        session_bearer=session_bearer,
     )
     if auth_config.oidc.brokered_login_enabled:
         app.add_middleware(

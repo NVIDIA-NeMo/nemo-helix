@@ -5,11 +5,11 @@
 
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Awaitable, Mapping
 from typing import Any, Callable, NamedTuple, Optional
 
 import httpx
-from fastapi import Request, Response
+from fastapi import HTTPException, Request, Response
 from nemo_helix_plugin.client.errors import NemoClientError, NotFoundError
 from nhx.common.config import AuthConfig, get_auth_config
 from nhx.common.observability.context import get_app_ctx
@@ -314,6 +314,7 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
         service_name: Optional[str] = None,
         http_client: Optional[httpx.AsyncClient] = None,
         access_key_lifecycle_http_client: Optional[httpx.AsyncClient] = None,
+        session_bearer: Callable[[Request], Awaitable[str | None]] | None = None,
     ):
         """Initialize the authorization middleware.
 
@@ -328,6 +329,7 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
                         endpoint transport is created lazily.
         """
         super().__init__(app)
+        self.session_bearer = session_bearer
         self.config: AuthConfig = get_auth_config()
         self.service_name = service_name
         self._client: Optional[httpx.AsyncClient] = http_client
@@ -597,6 +599,18 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
             bearer_token = request_bearer_token(path, headers_dict)
         except MalformedBearerTokenError:
             return JSONResponse(status_code=401, content={"detail": "Invalid bearer token"})
+        # Only protected API routes can use a browser session. Never retry an explicit
+        # credential as a session, including malformed/unsupported authorization schemes.
+        if (
+            self.session_bearer is not None
+            and path.startswith("/apis/")
+            and "authorization" not in headers_dict
+            and "x-api-key" not in headers_dict
+        ):
+            try:
+                bearer_token = await self.session_bearer(request)
+            except HTTPException as exc:
+                return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers)
         if bearer_token is not None:
             return await self._handle_bearer_token_request(request, call_next, bearer_token)
 

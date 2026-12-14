@@ -648,7 +648,7 @@ class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported
     direct_bearer_ingress: bool = Field(
         default=False,
         description="Use the platform API monolith as the bearer ingress. Reject unsigned identity headers "
-        "and disable gateway callouts. Requires workload token exchange; browser sessions are not supported.",
+        "and disable gateway callouts. Requires workload token exchange; configured OIDC web sessions are resolved in-process.",
     )
 
     policy_decision_point_base_url: str = Field(
@@ -720,8 +720,10 @@ class AuthConfig(create_service_config_class("auth")):  # ty: ignore[unsupported
                 raise ValueError(
                     "auth.direct_bearer_ingress requires enabled auth, signed tokens and OIDC workload exchange"
                 )
-            if self.oidc.brokered_login_enabled:
-                raise ValueError("auth.direct_bearer_ingress does not yet support server-side web sessions")
+            if self.oidc.brokered_login_enabled and not self.token_signing.private_key_file:
+                raise ValueError(
+                    "auth.direct_bearer_ingress with web sessions requires auth.token_signing.private_key_file"
+                )
         return self
 
     @model_validator(mode="after")
