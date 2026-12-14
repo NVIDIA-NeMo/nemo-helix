@@ -54,6 +54,7 @@ from nemo_helix_plugin.dependencies import (
     get_submission_authorizer,
 )
 from nemo_helix_plugin.entities import EntityClient
+from nemo_helix_plugin.entities.base import parse_qualified_name
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.in_memory_filter import InMemoryFilterRepository
 from nemo_helix_plugin.jobs.client import AsyncJobsClient
@@ -112,6 +113,7 @@ from nemo_helix_plugin.jobs.types import (
     HelixJobResponse as HelixJob,
 )
 from nemo_helix_plugin.log_utils import sanitize_for_log
+from nemo_helix_plugin.refs import parse_entity_ref
 from nemo_helix_plugin.schema import Page, PaginationData
 from pydantic import (
     BaseModel,
@@ -922,22 +924,67 @@ async def _job_service_attributes(
         return attributes
 
 
+def _caller_checked_operations(
+    platform_spec: HelixJobSpec, workspace: str, output_location: str | None
+) -> list[tuple[str, str]]:
+    """What the Jobs service does with the creating credential, as ``(method, path)``, in the order it does them.
+
+    Creating the job, reading each secret and input fileset the compiled spec references, and reading the
+    ``output_location`` fileset or creating the job's own. Keep in step with the Jobs service's create checks
+    (``validate_job_secrets`` and the output fileset in its dispatcher).
+    """
+
+    def secret(ref_workspace: str, name: str) -> tuple[str, str]:
+        return "GET", f"/apis/secrets/v2/workspaces/{quote(ref_workspace, safe='')}/secrets/{quote(name, safe='')}"
+
+    def fileset(ref_workspace: str, name: str) -> tuple[str, str]:
+        return "GET", f"/apis/files/v2/workspaces/{quote(ref_workspace, safe='')}/filesets/{quote(name, safe='')}"
+
+    filesets = f"/apis/files/v2/workspaces/{quote(workspace, safe='')}/filesets"
+    operations = [("POST", f"/apis/jobs/v2/workspaces/{quote(workspace, safe='')}/jobs")]
+    for step in platform_spec.steps:
+        for ref in sorted({ref for binding in step.gateway_providers.values() for ref in binding.credentials.values()}):
+            operations.append(secret(*parse_qualified_name(ref, default_workspace=workspace)))
+        for ref in step.gateway_read_filesets:
+            parsed = parse_entity_ref(ref, default_workspace=workspace)
+            operations.append(fileset(parsed.workspace, parsed.name))
+        for env_var in step.environment or []:
+            if env_var.from_secret:
+                parsed = parse_entity_ref(env_var.from_secret.name, default_workspace=workspace)
+                operations.append(secret(parsed.workspace, parsed.name))
+    if output_location is not None:
+        operations.append(fileset(workspace, output_location))
+    else:
+        operations.append(("POST", filesets))
+    return list(dict.fromkeys(operations))
+
+
 async def _principal_to_create_for(
-    acting_service: str, workspace: str, authorize: RequestAuthorizer | None
+    workspace: str,
+    authorize: RequestAuthorizer | None,
+    platform_spec: HelixJobSpec,
+    output_location: str | None,
 ) -> RuntimePrincipal | None:
     """The caller's principal, for a job the plugin's service creates for them; ``None`` when the caller creates it.
 
     The Jobs service accepts ``service_attributes`` only from a platform service acting for a principal, so a job
-    that sets them is created by ``service:<acting_service>`` for the caller's full principal. Jobs then checks the
-    caller's ``jobs.create`` permission but not the scopes of the caller's token, so those are checked here first,
-    with the request's authorizer. With auth off, or with no request principal, the caller creates the job: Jobs
-    ignores the attributes then.
+    that sets them is created by ``service:<acting_service>`` for the caller's full principal. Jobs, and the
+    Secrets and Files reads and writes it makes while creating the job, then check the caller's permissions but not
+    the scopes of the caller's token. So every one of those operations is checked here first, with the request's
+    authorizer: a token that may not read a secret can't have a job read it instead. With auth off, or with no
+    request principal, the caller creates the job: Jobs ignores the attributes then.
     """
     caller = current_auth_context() if platform_auth_enabled() else None
     if caller is None:
         return None
     if authorize is not None:
-        await authorize("POST", f"/apis/jobs/v2/workspaces/{quote(workspace, safe='')}/jobs")
+        try:
+            operations = _caller_checked_operations(platform_spec, workspace, output_location)
+        except ValueError as exc:
+            # A secret or fileset reference that names nothing: the Jobs service would refuse it too.
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+        for method, path in operations:
+            await authorize(method, path)
     return caller.to_principal()
 
 
@@ -1620,8 +1667,8 @@ def job_route_factory(
             # JSON-encode on the wire (invalid utf-8 on the pickle marker). ``mode="json"`` runs each
             # nested model's own JSON serializer, so bytes base64-encode and round-trip on read.
             #
-            # A job type's ``service_attributes`` are resolved, and the caller's permission to create the job
-            # checked, before the spec is stored: a refusal here leaves nothing to undo.
+            # A job type's ``service_attributes`` are resolved, and what the caller's token may do checked, before
+            # the spec is stored: a refusal here leaves nothing to undo.
             attributes: JobServiceAttributes | None = None
             create_for: RuntimePrincipal | None = None
             if service_attributes is not None and acting_service is not None:
@@ -1629,7 +1676,9 @@ def job_route_factory(
                     service_attributes, job_spec, workspace, job_name, service_name
                 )
                 if attributes is not None:
-                    create_for = await _principal_to_create_for(acting_service, workspace, authorize)
+                    create_for = await _principal_to_create_for(
+                        workspace, authorize, platform_spec, request.output_location
+                    )
 
             stored: StoredJobSpec | None = None
             if store_spec is not None:

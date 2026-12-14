@@ -16,6 +16,8 @@ from nemo_helix_plugin.dependencies import get_entity_client, get_nemo_client, g
 from nemo_helix_plugin.jobs.api_factory import (
     ContainerSpec,
     GPUExecutionProviderSpec,
+    HelixJobEnvironmentVariable,
+    HelixJobSecretEnvironmentVariableRef,
     HelixJobSpec,
     HelixJobStep,
     JobRouteOption,
@@ -23,12 +25,15 @@ from nemo_helix_plugin.jobs.api_factory import (
     job_route_factory,
 )
 from nemo_helix_plugin.jobs.types import StoredJobSpec
+from nemo_helix_plugin.openshell.types import GatewayProviderBinding
 from pydantic import BaseModel
 from starlette.testclient import TestClient
 
 _CREATE_URL = "/apis/widgets/v2/workspaces/team%2Fa/jobs"
 _FACTORY = "nemo_helix_plugin.jobs.api_factory"
 _GRANT = {"widget_grant": {"kind": "x"}}
+_CREATE_JOBS = ("POST", "/apis/jobs/v2/workspaces/team%2Fa/jobs")
+_CREATE_FILESETS = ("POST", "/apis/files/v2/workspaces/team%2Fa/filesets")
 
 
 class _Spec(BaseModel):
@@ -39,6 +44,19 @@ def _compile(workspace: str, input_spec: _Spec, spec: _Spec, *args: object) -> H
     del workspace, input_spec, args
     executor = GPUExecutionProviderSpec(provider="gpu", profile="default", container=ContainerSpec(image="w:1"))
     return HelixJobSpec(steps=[HelixJobStep(name="work", executor=executor, config={"label": spec.label})])
+
+
+def _compile_with_references(workspace: str, input_spec: _Spec, spec: _Spec, *args: object) -> HelixJobSpec:
+    """A job that reads a secret into its environment, and a gateway credential and an input fileset."""
+    platform_spec = _compile(workspace, input_spec, spec, *args)
+    step = platform_spec.steps[0]
+    step.environment = [
+        HelixJobEnvironmentVariable(name="PLAIN", value="1"),
+        HelixJobEnvironmentVariable(name="API_KEY", from_secret=HelixJobSecretEnvironmentVariableRef(name="api-key")),
+    ]
+    step.gateway_providers = {"llm": GatewayProviderBinding(profile="nim", credentials={"token": "shared/nim-key"})}
+    step.gateway_read_filesets = ["shared/inputs"]
+    return platform_spec
 
 
 def _grant(spec: _Spec, workspace: str, job_name: str | None) -> dict[str, Any]:
@@ -78,10 +96,13 @@ def _post(
     *,
     caller: object | None = None,
     auth_enabled: bool = True,
-    denied: bool = False,
+    denied: bool | str = False,
     dry_run: bool = False,
     stores_spec: bool = False,
+    compiler: Any = _compile,
+    output_location: str | None = None,
 ) -> _Submission:
+    """Post one create request. ``denied`` refuses every operation, or only those whose path contains it."""
     submission = _Submission()
 
     @asynccontextmanager
@@ -91,8 +112,8 @@ def _post(
 
     async def authorize(method: str, path: str) -> None:
         submission.authorized.append((method, path))
-        if denied:
-            raise HTTPException(status.HTTP_403_FORBIDDEN, "token scope does not allow creating jobs")
+        if denied is True or (isinstance(denied, str) and denied in path):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "token scope does not allow this")
 
     async def discard() -> None:
         submission.discarded += 1
@@ -105,7 +126,7 @@ def _post(
         service_name="widgets-source",
         job_type="Widget",
         job_input=_Spec,
-        platform_job_config_compiler=_compile,
+        platform_job_config_compiler=compiler,
         route_options=[JobRouteOption.CORE, JobRouteOption.DRY_RUN],
         store_spec=store_spec if stores_spec else None,
         service_attributes=provider,
@@ -126,7 +147,8 @@ def _post(
         submission.response = client.post(
             _CREATE_URL,
             params={"dry_run": "true"} if dry_run else None,
-            json={"name": "widget-1", "spec": {"label": "x"}},
+            json={"name": "widget-1", "spec": {"label": "x"}}
+            | ({"output_location": output_location} if output_location else {}),
         )
     return submission
 
@@ -149,8 +171,61 @@ def test_a_job_with_attributes_is_created_by_the_plugins_service_acting_for_the_
 
     assert submission.service_clients == [{"as_service": "widgets", "internal": True, "on_behalf_of": "user-principal"}]
     assert submission.sender is submission.service_client
-    # Jobs checks the caller's permission, not the scopes of the caller's token, so the route checks those first.
-    assert submission.authorized == [("POST", "/apis/jobs/v2/workspaces/team%2Fa/jobs")]
+    # Jobs checks the caller's permission, not the scopes of the caller's token, so the route checks those first:
+    # creating the job, and creating the fileset Jobs allocates for its artifacts.
+    assert submission.authorized == [_CREATE_JOBS, _CREATE_FILESETS]
+
+
+def test_every_secret_and_fileset_the_job_references_is_checked_with_the_callers_token() -> None:
+    submission = _post(_grant, caller=_caller(), compiler=_compile_with_references, output_location="results")
+
+    assert submission.authorized == [
+        _CREATE_JOBS,
+        ("GET", "/apis/secrets/v2/workspaces/shared/secrets/nim-key"),
+        ("GET", "/apis/files/v2/workspaces/shared/filesets/inputs"),
+        ("GET", "/apis/secrets/v2/workspaces/team%2Fa/secrets/api-key"),
+        # A named output fileset is read, not created.
+        ("GET", "/apis/files/v2/workspaces/team%2Fa/filesets/results"),
+    ]
+    assert submission.sender is submission.service_client
+
+
+@pytest.mark.parametrize(
+    "denied",
+    ["/secrets/api-key", "/secrets/nim-key", "/filesets/inputs", "/filesets/results"],
+    ids=["environment secret", "gateway credential", "input fileset", "output fileset"],
+)
+def test_a_token_that_may_create_jobs_but_not_read_what_the_job_references_is_refused(denied: str) -> None:
+    # The owner of the token may read all of these; the token's scopes may not, and the service's call would
+    # carry the owner's permissions without them.
+    submission = _post(
+        _grant,
+        caller=_caller(),
+        compiler=_compile_with_references,
+        output_location="results",
+        denied=denied,
+        stores_spec=True,
+    )
+
+    assert submission.response.status_code == 403
+    submission.jobs.create_job.assert_not_awaited()
+    assert submission.service_clients == []
+    assert submission.discarded == 0
+
+
+def test_a_token_that_may_not_create_filesets_is_refused_a_job_that_allocates_its_own() -> None:
+    submission = _post(_grant, caller=_caller(), denied="/filesets")
+
+    assert submission.response.status_code == 403
+    submission.jobs.create_job.assert_not_awaited()
+    assert submission.service_clients == []
+
+
+def test_a_job_type_without_the_hook_leaves_those_checks_to_the_jobs_service() -> None:
+    submission = _post(None, caller=_caller(), compiler=_compile_with_references, denied=True)
+
+    assert submission.authorized == []
+    assert submission.sender is submission.caller_client
 
 
 def test_a_job_type_without_the_hook_sends_none_and_the_caller_creates_the_job() -> None:
