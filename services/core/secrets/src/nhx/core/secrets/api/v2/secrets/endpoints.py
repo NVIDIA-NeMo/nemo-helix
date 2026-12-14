@@ -10,8 +10,8 @@ from fastapi.responses import JSONResponse
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.entities.base import ID_PATTERN
 from nhx.common.api.common import ErrorResponse, Page, PaginationData
-from nhx.common.auth import AuthClient, get_auth_client
-from nhx.common.config import HelixConfig
+from nhx.common.auth import AuthClient, get_auth_client, is_service_principal
+from nhx.common.config import HelixConfig, get_service_config
 from nhx.common.entities.client import EntityClient, EntityConflictError, EntityNotFoundError
 from nhx.common.observability import scoped_app_ctx
 from nhx.common.secrets.encryption import envelope_decrypt, envelope_encrypt
@@ -29,6 +29,7 @@ from nhx.core.secrets.app.encryptor import (
     get_current_encryptor,
     get_encryptor_by_name,
 )
+from nhx.core.secrets.config import SecretsServiceConfig
 from nhx.core.secrets.entities import HelixSecret
 
 router = APIRouter()
@@ -299,16 +300,36 @@ async def access_secret(
 ) -> schemas.HelixSecretAccessResponse | JSONResponse:
     """Access the value of a secret."""
     with scoped_app_ctx(SecretsContext(name=name, namespace=workspace)):
-        # Additional authorization check.
-        # we need to check if we are validating a delegated user here, or the caller is the actual accessor.
-        # Create auth client with the on-behalf-of principal for authorization check
-        if auth_client.principal.on_behalf_of is not None and not await auth_client.on_behalf_of_has_permissions(
-            workspace, ["secrets.read"]
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Forbidden",
-            )
+        # Additional authorization check. The OPA policy only establishes that the caller is a service, with no
+        # per-workspace scoping, so the workspace-scoped `secrets.read` check must run against the principal the
+        # service acts for. When that principal is absent, fail closed unless the caller is configured in
+        # `services_reading_secrets_without_delegation`: otherwise a bare service principal could read every
+        # workspace's secret values. A service acting for another service passes `secrets.read` everywhere, so it
+        # is not a valid principal to delegate to.
+        if auth_client.auth_enabled:
+            caller = auth_client.principal.id
+            on_behalf_of = auth_client.principal.on_behalf_of
+            if on_behalf_of is None:
+                exempt = get_service_config(SecretsServiceConfig).services_reading_secrets_without_delegation
+                if caller not in exempt:
+                    logger.warning(
+                        "Denied secret value access: caller %r sent no on-behalf-of principal and is not in "
+                        "services_reading_secrets_without_delegation",
+                        caller,
+                    )
+                    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+            else:
+                if is_service_principal(on_behalf_of):
+                    logger.warning("Denied secret value access: caller %r acts for service %r", caller, on_behalf_of)
+                    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+                if not await auth_client.on_behalf_of_has_permissions(workspace, ["secrets.read"]):
+                    logger.warning(
+                        "Denied secret value access: caller %r acts for %r, which lacks secrets.read on workspace %r",
+                        caller,
+                        on_behalf_of,
+                        workspace,
+                    )
+                    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
 
         # If the secret is the default NGC API key secret, return its value directly
         if is_default_ngc_api_key(platform_config, workspace, name):

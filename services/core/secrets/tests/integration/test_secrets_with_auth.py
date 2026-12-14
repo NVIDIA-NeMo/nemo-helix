@@ -8,7 +8,7 @@ These tests verify:
 - Viewer can read secret metadata (list, get) but not access value or create/update/delete
 - Editor/Admin can create, update, delete secrets but cannot access the secret value
 - HelixAdmin can manage secrets but cannot directly access the secret value
-- Only service principals can retrieve secret values via /access (delegation pattern)
+- Only service principals acting on behalf of a user with secrets.read can retrieve secret values via /access
 
 Uses the create_test_client pattern for fast in-memory testing.
 """
@@ -561,8 +561,8 @@ class TestHelixAdminSecretsAccess:
 class TestServiceCredentialsSecretsAccess:
     """Test that service credentials can access secret values."""
 
-    def test_service_credentials_can_access_secret_value(self, client: NemoClient):
-        """Test that service credentials can access the secret value via /access endpoint."""
+    def test_service_credentials_without_on_behalf_of_cannot_access_secret_value(self, client: NemoClient):
+        """Test that bare service credentials are denied the secret value via /access endpoint."""
         admin_client = _as_user(client, TEST_ADMIN_EMAIL)
         secrets = _secrets(admin_client)
         admin_secrets = secrets
@@ -574,12 +574,82 @@ class TestServiceCredentialsSecretsAccess:
             workspace="default",
         ).data()
 
+        # A bare service principal must not read secret values: the workspace-scoped check needs an on-behalf-of user.
         service_client = _as_user(client, SERVICE_PRINCIPAL)
         service_secrets = _secrets(service_client)
-        result = service_secrets.access_secret(name=secret_name, workspace="default").data()
+        with pytest.raises(ClientPermissionDeniedError):
+            service_secrets.access_secret(name=secret_name, workspace="default")
 
-        assert result.name == secret_name
-        assert result.value == secret_value
+    def test_inference_gateway_can_access_secret_value_without_on_behalf_of(self, client: NemoClient):
+        """Test that the inference gateway, which reads provider API keys, needs no on-behalf-of user."""
+        secret_name = short_unique_name("svc-sec")
+        _secrets(_as_user(client, TEST_ADMIN_EMAIL)).create_secret(
+            body=HelixSecretCreateRequest(name=secret_name, value=SecretStr("provider-key")),
+            workspace="default",
+        ).data()
+
+        result = (
+            _secrets(_as_user(client, "service:inference-gateway"))
+            .access_secret(name=secret_name, workspace="default")
+            .data()
+        )
+        assert result.value == "provider-key"
+
+    def test_configured_service_can_access_secret_value_without_on_behalf_of(
+        self, service_config: SecretsServiceConfig
+    ):
+        """Test that `services_reading_secrets_without_delegation` controls which services skip delegation."""
+        secret_name = short_unique_name("svc-sec")
+        configured = service_config.model_copy(update={"services_reading_secrets_without_delegation": ["service:jobs"]})
+        with create_test_client(
+            SecretsService,
+            auth_enabled=True,
+            service_configs={SecretsService: configured},
+            client_type=ClientContext,
+        ) as ctx:
+            configured_client = NemoClient(base_url="http://testserver", http_client=ctx.test_client)
+            _secrets(_as_user(configured_client, TEST_ADMIN_EMAIL)).create_secret(
+                body=HelixSecretCreateRequest(name=secret_name, value=SecretStr("owned-key")),
+                workspace="default",
+            ).data()
+
+            result = _secrets(_as_user(configured_client, "service:jobs")).access_secret(
+                name=secret_name, workspace="default"
+            )
+            assert result.data().value == "owned-key"
+            # The default exemption was replaced, not extended.
+            with pytest.raises(ClientPermissionDeniedError):
+                _secrets(_as_user(configured_client, "service:inference-gateway")).access_secret(
+                    name=secret_name, workspace="default"
+                )
+
+    def test_exempt_service_lookalike_cannot_access_secret_value(self, client: NemoClient):
+        """Test that the exemption is an exact principal match, not a prefix."""
+        secret_name = short_unique_name("svc-sec")
+        _secrets(_as_user(client, TEST_ADMIN_EMAIL)).create_secret(
+            body=HelixSecretCreateRequest(name=secret_name, value=SecretStr("provider-key")),
+            workspace="default",
+        ).data()
+
+        with pytest.raises(ClientPermissionDeniedError):
+            _secrets(_as_user(client, "service:inference-gateway-evil")).access_secret(
+                name=secret_name, workspace="default"
+            )
+
+    def test_exempt_service_on_behalf_of_user_without_secrets_read_is_denied(self, client: NemoClient):
+        """Test that the exemption does not skip the secrets.read check when an on-behalf-of user is sent."""
+        workspace_name = short_unique_name("ex-del")
+        secret_name = short_unique_name("secret")
+        platform_admin_client = _as_user(client, TEST_ADMIN_EMAIL)
+        _create_workspace(platform_admin_client, workspace_name)
+        _secrets(platform_admin_client).create_secret(
+            body=HelixSecretCreateRequest(name=secret_name, value=SecretStr("provider-key")),
+            workspace=workspace_name,
+        ).data()
+
+        delegated_client = _on_behalf_of(_as_user(client, "service:inference-gateway"), unique_email("nonmember"))
+        with pytest.raises(ClientPermissionDeniedError):
+            _secrets(delegated_client).access_secret(name=secret_name, workspace=workspace_name)
 
     def test_service_credentials_can_list_secrets(self, client: NemoClient):
         """Test that service credentials can list secrets."""
@@ -820,11 +890,11 @@ class TestDelegatedSecretAccess:
         assert result.name == secret_name
         assert result.value == secret_value
 
-    def test_delegated_access_without_on_behalf_of_uses_caller_permissions(self, client: NemoClient):
-        """Test that without on-behalf-of header, caller's own permissions are used.
+    def test_access_without_on_behalf_of_is_denied(self, client: NemoClient):
+        """Test that a service principal without the on-behalf-of header is denied.
 
         HelixAdmin cannot directly access secret values (denied by OPA policy).
-        Service principals can access directly without delegation.
+        Service principals are also denied without delegation.
         """
         workspace_name = short_unique_name("no-del")
         secret_name = short_unique_name("secret")
@@ -844,35 +914,26 @@ class TestDelegatedSecretAccess:
         with pytest.raises(ClientPermissionDeniedError):
             platform_admin_secrets.access_secret(name=secret_name, workspace=workspace_name)
 
-        # Service principal can access directly without delegation
+        # Service principal without delegation is denied: no workspace-scoped permission can be checked
         service_client = _as_user(client, SERVICE_PRINCIPAL)
-        result = _secrets(service_client).access_secret(name=secret_name, workspace=workspace_name).data()
-        assert result.name == secret_name
-        assert result.value == secret_value
+        with pytest.raises(ClientPermissionDeniedError):
+            _secrets(service_client).access_secret(name=secret_name, workspace=workspace_name)
 
-    def test_service_can_access_on_behalf_of_service(self, client: NemoClient):
-        """Test service principal accessing secret on behalf of another service."""
+    def test_service_cannot_access_on_behalf_of_service(self, client: NemoClient):
+        """Test that a service acting for another service is denied: services pass `secrets.read` everywhere."""
         workspace_name = short_unique_name("svc-del")
         secret_name = short_unique_name("secret")
-        secret_value = "service-to-service-secret"
-        other_service = "service:auth"
 
-        # Setup: create workspace and secret
         platform_admin_client = _as_user(client, TEST_ADMIN_EMAIL)
-        secrets = _secrets(platform_admin_client)
         _create_workspace(platform_admin_client, workspace_name)
-        secrets.create_secret(
-            body=HelixSecretCreateRequest(name=secret_name, value=SecretStr(secret_value)),
+        _secrets(platform_admin_client).create_secret(
+            body=HelixSecretCreateRequest(name=secret_name, value=SecretStr("service-to-service-secret")),
             workspace=workspace_name,
         ).data()
 
-        # Service accesses secret on behalf of another service
-        # Both services have elevated permissions, so this should succeed
-        delegated_client = _on_behalf_of(_as_user(client, SERVICE_PRINCIPAL), other_service)
-        result = _secrets(delegated_client).access_secret(name=secret_name, workspace=workspace_name).data()
-
-        assert result.name == secret_name
-        assert result.value == secret_value
+        delegated_client = _on_behalf_of(_as_user(client, SERVICE_PRINCIPAL), "service:auth")
+        with pytest.raises(ClientPermissionDeniedError):
+            _secrets(delegated_client).access_secret(name=secret_name, workspace=workspace_name)
 
     def test_editor_cannot_access_on_behalf_of_non_member(self, client: NemoClient):
         """Test that an Editor cannot access secrets on behalf of a non-member."""

@@ -1,9 +1,10 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+from nhx.common.auth import normalize_service_principal_identifier
 from nhx.common.config import create_service_config_class, internal_field, nhx_user_data_dir
 from nhx.common.secrets.encryption import SecretKeyEncryptorConfig, VaultEncryptorConfig
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class ProviderConfig(BaseModel):
@@ -69,6 +70,26 @@ class SecretsServiceConfig(create_service_config_class("secrets")):  # type: ign
         default_factory=EncryptionConfig,
         description="Encryption configuration for the Secrets service.",
     )
+    services_reading_secrets_without_delegation: list[str] = Field(
+        default_factory=lambda: ["service:inference-gateway", "service:model-metadata"],
+        description=(
+            "Internal service principals that may read secret values through the access endpoint without acting "
+            "on behalf of a user, such as background readers of model-provider API keys. Every other caller "
+            "needs an on-behalf-of user or service account with `secrets.read` on the secret's workspace. "
+            "These services can read any workspace's secret values, so list only services that need it. "
+            "Add the OpenShell credential driver's service principal here when it stores owned credentials."
+        ),
+    )
+
+    @field_validator("services_reading_secrets_without_delegation")
+    @classmethod
+    def _normalize_exempt_services(cls, value: list[str]) -> list[str]:
+        """Accept bare service names and `service:<name>` ids; reject anything else at startup."""
+        return [
+            normalize_service_principal_identifier(entry, label="services_reading_secrets_without_delegation entry")
+            for entry in value
+        ]
+
     allow_key_creation: bool = internal_field(
         default=False,
         description=(

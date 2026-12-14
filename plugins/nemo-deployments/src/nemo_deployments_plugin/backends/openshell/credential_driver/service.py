@@ -8,13 +8,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Any, Literal, NotRequired, TypedDict
 
 import grpc
 from google.protobuf.message import Message
 from nemo_deployments_plugin.entities import Deployment
+from nemo_helix_plugin.client.auth import StaticToken
 from nemo_helix_plugin.client.errors import NemoHTTPError, NemoTransportError
 from nemo_helix_plugin.entities.client import AsyncEntitiesClient
 from nemo_helix_plugin.entity_client import NemoEntitiesClient, NemoEntityNotFoundError
@@ -148,6 +149,7 @@ class CredentialDriver(driver_grpc.CredentialDriverServicer):
         auth_enabled: bool = True,
         clock: Callable[[], float] = time.time,
         owned: OwnedCredentials | None = None,
+        delegated_token: Callable[[str], Awaitable[str]] | None = None,
     ) -> None:
         if not 1 <= cache_lifetime <= 3600:
             raise ValueError("Credential cache lifetime must be between 1 and 3600 seconds.")
@@ -157,11 +159,31 @@ class CredentialDriver(driver_grpc.CredentialDriverServicer):
         self.auth_enabled = auth_enabled
         self.clock = clock
         self.owned = owned
+        self.delegated_token = delegated_token
 
     def _owned_credentials(self) -> OwnedCredentials:
         if self.owned is None:
             raise RegistrationDenied("Internal credential storage is not configured.")
         return self.owned
+
+    async def _access_secret(self, principal_id: str | None, *, workspace: str, name: str) -> Any:
+        """Read a secret value as the binding's creator.
+
+        /access re-checks secrets.read for the on-behalf-of principal rather than trusting the
+        bare service. With workload token exchange the creator must be carried in the token
+        (`delegated_token`), because trusted identity headers are rejected; otherwise it is sent
+        as the on-behalf-of header.
+        """
+        if principal_id is None:
+            return await self.secrets_client.access_secret(workspace=workspace, name=name)
+        if self.delegated_token is not None:
+            token = await self.delegated_token(principal_id)
+            # Same transport, timeout, retry and runtime as the driver's client; only the credential differs.
+            delegated = AsyncSecretsClient.from_client(self.secrets_client)
+            delegated._auth = StaticToken(token)
+            return await delegated.access_secret(workspace=workspace, name=name)
+        client = self.secrets_client.with_headers({"X-NHX-Principal-On-Behalf-Of": principal_id})
+        return await client.access_secret(workspace=workspace, name=name)
 
     def _require_auth_mode(self, principal_id: str | None) -> None:
         if self.auth_enabled != (principal_id is not None):
@@ -356,7 +378,8 @@ class CredentialDriver(driver_grpc.CredentialDriverServicer):
                 async with asyncio.timeout(15):
                     await self._require_active_workload(binding.claims.workload)
                     await self._require_creator_access(binding.claims.principal_id, binding.claims.secret_workspace)
-                    response = await self.secrets_client.access_secret(
+                    response = await self._access_secret(
+                        binding.claims.principal_id,
                         workspace=binding.claims.secret_workspace,
                         name=binding.claims.secret_name,
                     )

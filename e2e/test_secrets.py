@@ -47,7 +47,7 @@ class TestSecretsAccessControl:
     These tests verify that:
     - Viewers can read secret metadata but cannot access values
     - Editors can create/update/delete secrets but cannot access values
-    - Only service principals can access secret values
+    - Only service principals acting on behalf of a user with secrets.read can access secret values
     """
 
     def test_viewer_can_list_secrets(self, client: NemoClient):
@@ -223,11 +223,11 @@ class TestSecretsAccessControl:
         admin_secrets.delete_secret(workspace=workspace_name, name=secret_name)
         admin_workspaces.delete_workspace(name=workspace_name)
 
-    def test_service_principal_can_access_secret_value(self, client: NemoClient):
-        """Test that a service principal can access the secret value.
+    def test_service_principal_without_on_behalf_of_cannot_access_secret_value(self, client: NemoClient):
+        """Test that a service principal with no on-behalf-of user is denied the secret value.
 
-        Service principals (principals starting with 'service:') have elevated
-        permissions including secrets.access.
+        The policy only establishes that the caller is a service, so the endpoint
+        requires the user the service acts for and checks secrets.read for them.
         """
         admin_email = unique_email("admin")
         admin = as_user(client, admin_email)
@@ -236,15 +236,12 @@ class TestSecretsAccessControl:
         service_secrets = SecretsClient.from_client(as_user(client, "service:e2e-test"))
         workspace_name = short_unique_name("svc-acc")
         secret_name = short_unique_name("secret")
-        secret_value = "service-accessible-secret"
 
         admin_workspaces.create_workspace(body=CreateWorkspaceRequest(name=workspace_name))
-        _create_secret(admin_secrets, workspace_name, secret_name, secret_value)
+        _create_secret(admin_secrets, workspace_name, secret_name, "service-accessible-secret")
 
-        # Service principal can access the secret value
-        result = service_secrets.access_secret(name=secret_name, workspace=workspace_name).data()
-        assert result.name == secret_name
-        assert result.value == secret_value
+        with pytest.raises(PermissionDeniedError):
+            service_secrets.access_secret(name=secret_name, workspace=workspace_name)
 
         # Clean up
         admin_secrets.delete_secret(workspace=workspace_name, name=secret_name)

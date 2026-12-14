@@ -1904,3 +1904,42 @@ async def test_proxy_is_automatic_without_provider_bindings(
         assert AuthContext.model_validate_json(command[command.index("--creator-context") + 1]) == creator
     else:
         assert command == [*config.containers[0].command, *config.containers[0].args]
+
+
+def _delegated_client() -> MagicMock:
+    delegated = MagicMock()
+    delegated.__aenter__ = AsyncMock(return_value=delegated)
+    delegated.__aexit__ = AsyncMock(return_value=None)
+    return delegated
+
+
+async def test_create_resolves_secrets_as_the_deployment_creator(
+    openshell_backend: OpenShellDeploymentBackend, mock_stub: MagicMock, mock_entities: AsyncMock
+) -> None:
+    mock_stub.GetSandbox.side_effect = _not_found()
+    mock_entities.get.return_value = _config()
+    delegated = _delegated_client()
+    auth_context = AuthContext(principal_id="user:alice")
+
+    with (
+        patch("nemo_deployments_plugin.secrets.platform_auth_enabled", return_value=True),
+        patch("nemo_deployments_plugin.secrets.get_async_nemo_client", return_value=delegated) as factory,
+        patch(
+            "nemo_deployments_plugin.backends.openshell.backend.resolve_deployment_config_secrets",
+            AsyncMock(return_value=_config()),
+        ) as resolve,
+    ):
+        await openshell_backend.create_deployment(
+            workspace="default",
+            name="srv",
+            config_name="cfg1",
+            labels={},
+            backend_config={},
+            auth_context=auth_context,
+        )
+
+    assert factory.call_args.kwargs["as_service"] == "deployments"
+    assert factory.call_args.kwargs["on_behalf_of"] == auth_context.to_principal()
+    resolve.assert_awaited_once()
+    assert resolve.await_args is not None
+    assert resolve.await_args.args[0] is delegated

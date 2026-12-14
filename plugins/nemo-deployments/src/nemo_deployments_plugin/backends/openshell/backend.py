@@ -72,7 +72,11 @@ from nemo_deployments_plugin.entities import (
     DeploymentConfig,
     OpenShellDeploymentConfig,
 )
-from nemo_deployments_plugin.secrets import SecretResolutionError, resolve_deployment_config_secrets
+from nemo_deployments_plugin.secrets import (
+    SecretResolutionError,
+    creator_secrets_client,
+    resolve_deployment_config_secrets,
+)
 from nemo_deployments_plugin.types import DeploymentStatus, Endpoint
 from nemo_helix_plugin.auth import AuthContext, platform_auth_enabled
 from nemo_helix_plugin.client_provider import get_async_nemo_client
@@ -415,7 +419,8 @@ class OpenShellDeploymentBackend(DeploymentBackend):
                     },
                     env_names={var.name for container in config.containers for var in container.env},
                 )
-            config = await resolve_deployment_config_secrets(self._nemo_client, config)
+            async with creator_secrets_client(self._nemo_client, auth_context) as secrets_client:
+                config = await resolve_deployment_config_secrets(secrets_client, config)
         except NemoEntityNotFoundError:
             return BackendStatusUpdate(
                 status="FAILED",
