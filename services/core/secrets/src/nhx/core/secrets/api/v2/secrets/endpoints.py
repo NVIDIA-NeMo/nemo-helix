@@ -327,12 +327,9 @@ async def access_secret(
 
         # If the secret is the default NGC API key secret, return its value directly
         if is_default_ngc_api_key(platform_config, workspace, name):
+            default_key = _require_default_ngc_api_key(platform_config, workspace, name)
             _refuse_undeclared(undeclared)
-            return schemas.HelixSecretAccessResponse(
-                name=name,
-                workspace=workspace,
-                value=_require_default_ngc_api_key(platform_config, workspace, name)._data,
-            )
+            return schemas.HelixSecretAccessResponse(name=name, workspace=workspace, value=default_key._data)
 
         try:
             secret = await entity_store.get(HelixSecret, workspace=workspace, name=name)
