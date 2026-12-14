@@ -19,12 +19,13 @@ import pytest
 import respx
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 from httpx2 import Response as Httpx2Response
 from nemo_helix_plugin.config import Runtime
 from nhx.common.auth.access_keys import access_key_jwks_uri, get_platform_signing_key, platform_token_issuer
 from nhx.common.auth.broker_tokens import validate_broker_access_token
+from nhx.common.auth.dependencies import get_auth_client
 from nhx.common.auth.jwt import JWTValidator
 from nhx.common.auth.token_claims import TokenClaims, TokenClaimsExtractor
 from nhx.common.auth.token_resolver import ResolvedTokenKind, resolve_bearer_token
@@ -45,10 +46,12 @@ from nhx.core.auth.api.v2.authenticate import (
 )
 from nhx.core.auth.app.bundle import build_authorization_data
 from nhx.core.auth.app.embedded_pdp import evaluate, set_policy_data
+from nhx.core.auth.config import AuthServiceConfig
 from nhx.core.auth.oidc_broker import routes
 from nhx.core.auth.oidc_broker.crypto import client_secret_basic_header, pkce_challenge
 from nhx.core.auth.oidc_broker.routes import get_credential_store, get_identity_store, get_login_store
 from nhx.core.auth.oidc_broker.store import DBAuthLoginTransaction, LoginRecord, OidcLoginStore
+from nhx.core.auth.service import AuthService
 from nhx.core.entities.app.repository import (
     AccountCredentialConflictError,
     AccountCredentialRecord,
@@ -56,6 +59,7 @@ from nhx.core.entities.app.repository import (
 )
 from nhx.core.entities.app.repository.account_identity import AccountIdentityRecord
 from nhx.core.entities.app.repository.sqlalchemy.base import Base
+from nhx.platform_runner.server import create_app
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
@@ -853,6 +857,58 @@ def test_web_session_login_sets_account_bound_cookie_and_supports_logout(
     assert logout.status_code == 204
     assert credentials.rows[("web_session", session_handle)].status == "REVOKED"
     assert client.get("/apis/auth/v2/session").status_code == 401
+
+
+@pytest.mark.parametrize("profile", ["public", "confidential"])
+def test_direct_login_to_protected_api_then_logout(profile, broker_app, broker_signing_key_file, monkeypatch):
+    broker, _transactions, credentials = broker_app
+    settings = (_public_broker_auth_config() if profile == "public" else _confidential_auth_config()).model_dump()
+    settings.update(direct_bearer_ingress=True, policy_decision_point_base_url="https://pdp.example")
+    settings["token_signing"]["private_key_file"] = str(broker_signing_key_file)
+    settings["oidc"]["workload"] = {"client_id": "workload"}
+    Configuration.set_override(AuthConfig.model_validate(settings))
+    Configuration.set_override(AuthServiceConfig.model_validate(settings))
+    monkeypatch.setattr(
+        "nhx.core.auth.oidc_broker.session_auth.get_credential_store", AsyncMock(return_value=credentials)
+    )
+    monkeypatch.setattr(JWTValidator, "jwks_uri", AsyncMock(return_value="https://idp.example.com/jwks"))
+    monkeypatch.setattr(JWTValidator, "jwks", AsyncMock(return_value={"keys": []}))
+
+    def pdp(request: httpx.Request) -> httpx.Response:
+        inputs = json.loads(request.content)["input"]
+        return httpx.Response(200, json={"result": {"allowed": inputs["principal_id"] == "user-1"}})
+
+    app = create_app([AuthService()], http_client=httpx.AsyncClient(transport=httpx.MockTransport(pdp)))
+    app.dependency_overrides.update(broker.app.dependency_overrides)
+
+    @app.get("/apis/example/whoami")
+    async def whoami(request: Request):
+        return {"id": get_auth_client(request).principal.id}
+
+    client = TestClient(app, base_url="https://nemo.example.com")
+    assert client.get("/apis/example/whoami").status_code == 401
+    with respx.mock:
+        respx.post("https://idp.example.com/token").respond(200, json={"access_token": "provider-access"})
+        state, _ = _start_web_session_login(client, oidc_client=profile)
+        callback = client.get(
+            "/apis/auth/v2/login/callback", params={"code": "auth-code", "state": state}, follow_redirects=False
+        )
+    assert callback.status_code == 302 and callback.headers["location"] == "/studio/workspaces/example"
+    assert any(
+        h.startswith("nhx_session=") and "HttpOnly" in h and "Secure" in h
+        for h in callback.headers.get_list("set-cookie")
+    )
+    handle = client.cookies["nhx_session"]
+    response = client.get("/apis/example/whoami")
+    assert response.json() == {"id": "user-1"} and "authorization" not in response.headers
+    assert (
+        client.post(
+            "/apis/auth/v2/logout", headers={"Origin": "https://nemo.example.com", "X-Source": "NeMo Studio"}
+        ).status_code
+        == 204
+    )
+    client.cookies.set("nhx_session", handle)
+    assert client.get("/apis/example/whoami").status_code == 401
 
 
 def test_public_web_session_login_exchanges_without_client_secret(broker_app) -> None:
