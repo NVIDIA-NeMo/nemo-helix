@@ -200,8 +200,14 @@ vi.mock('@nemo/common/src/components/DataView/internal', () => ({
   Pagination: ({ children }: React.PropsWithChildren) => (
     <div data-testid="dv-pagination">{children}</div>
   ),
+  Tabs: (props: Record<string, unknown>) => {
+    mockTabsProps = props;
+    return <div role="tablist" />;
+  },
   TanstackTable: {},
 }));
+
+let mockTabsProps: Record<string, unknown> | undefined;
 
 type TestData = { id: string; name: string; subRows?: TestData[] };
 
@@ -251,6 +257,53 @@ describe('StudioDataView', () => {
     mockRenderedRows = [];
     mockRootData = [];
     mockFlatRows = [];
+    mockTabsProps = undefined;
+  });
+
+  describe('tabs', () => {
+    it('renders no tabs without the tabs prop', () => {
+      render(<StudioDataView {...defaultProps} />);
+      expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+    });
+
+    it('passes the tabs, their totals and the selected tab as secondary tabs', () => {
+      render(
+        <StudioDataView
+          {...defaultProps}
+          dataViewState={
+            { ...mockDataViewState, tab: { state: 'accepted', set: vi.fn() } } as never
+          }
+          tabs={[
+            { value: 'all', label: 'All' },
+            { value: 'accepted', label: 'Accepted', total: 37 },
+            { value: 'rejected', label: 'Rejected', total: 0 },
+          ]}
+        />
+      );
+      expect(mockTabsProps).toEqual({
+        tabs: [
+          { value: 'all', children: 'All', count: undefined },
+          { value: 'accepted', children: 'Accepted', count: 37 },
+          { value: 'rejected', children: 'Rejected', count: 0 },
+        ],
+        value: 'accepted',
+        kind: 'secondary',
+      });
+    });
+
+    it('renders the tabs above the toolbar', () => {
+      render(
+        <StudioDataView
+          {...defaultProps}
+          searchField="name"
+          tabs={[{ value: 'all', label: 'All' }]}
+        />
+      );
+      const position = screen
+        .getByRole('tablist')
+        .compareDocumentPosition(screen.getByTestId('search-bar'));
+      expect(position & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
   });
 
   describe('search bar', () => {

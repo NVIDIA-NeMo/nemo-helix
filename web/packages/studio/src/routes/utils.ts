@@ -157,6 +157,12 @@ export const getWorkspaceBaseModelsRoute = (
   return query ? `${path}?${query}` : path;
 };
 
+export const getWorkspaceNewModelRoute = (workspace: string, searchParams?: URLSearchParams) => {
+  const path = generatePath(ROUTES.workspace.baseModelsNew, { workspace });
+  const query = searchParams?.toString();
+  return query ? `${path}?${query}` : path;
+};
+
 export const getWorkspaceDatasetsRoute = (workspace: string) =>
   generatePath(ROUTES.workspace.datasets, { workspace });
 

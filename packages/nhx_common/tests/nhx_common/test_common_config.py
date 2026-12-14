@@ -230,6 +230,10 @@ class TestAuthConfig:
 class TestCommonServiceConfig:
     """Tests for CommonServiceConfig."""
 
+    @pytest.mark.parametrize("host", ["::1", "[::1]"])
+    def test_local_ipv6_service_url(self, host):
+        assert CommonServiceConfig(host=host, port=8080).get_host_url() == "http://[::1]:8080"
+
     def test_common_service_config_defaults(self):
         """Test CommonServiceConfig has sensible defaults."""
         config = CommonServiceConfig()
