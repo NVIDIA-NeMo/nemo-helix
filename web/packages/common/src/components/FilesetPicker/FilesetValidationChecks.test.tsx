@@ -326,7 +326,11 @@ describe('FilesetValidationChecks', () => {
     });
 
     it('shows the rule, names the state in text and uses the filled info icon', () => {
-      render(
+      const { rerender } = render(
+        <FilesetValidationChecks status="checking" results={[result('map', 'not-checked')]} />
+      );
+      // Lists start collapsed; the group opens when the run settles.
+      rerender(
         <FilesetValidationChecks status="settled" results={[result('map', 'needs-mapping')]} />
       );
 
