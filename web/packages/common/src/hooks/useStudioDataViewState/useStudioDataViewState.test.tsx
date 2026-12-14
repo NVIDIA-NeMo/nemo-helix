@@ -282,4 +282,21 @@ describe('real DataView + URL-owned useStudioDataViewState', () => {
     expect(m.fetches).toBe(1);
     expect(m.probeUnmounts).toBe(0);
   });
+
+  it('typing in the real search bar, then changing page, does not replay the search', async () => {
+    mount(useState, '/?page_size=25');
+    await screen.findByText('name-0');
+
+    fireEvent.change(screen.getByPlaceholderText('Search...'), { target: { value: 'name-' } });
+    await waitFor(() => expect(fetchCalls.at(-1)).toMatchObject({ search: 'name-' }));
+
+    await measure(() => state.pagination.set((p) => ({ ...p, pageIndex: 1 })));
+    const fetchesAfterPaging = fetchCalls.length;
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 700));
+    });
+
+    expect(state.pagination.state.pageIndex).toBe(1);
+    expect(fetchCalls).toHaveLength(fetchesAfterPaging);
+  });
 });

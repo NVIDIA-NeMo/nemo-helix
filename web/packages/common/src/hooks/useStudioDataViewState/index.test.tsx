@@ -152,11 +152,13 @@ describe('useStudioDataViewState (URL-owned)', () => {
     expect(urlParams.has('page')).toBe(false);
     expect(result.current.sorting.state).toEqual(defaultSort);
 
-    // Clearing falls back to the default.
+    // Clearing is explicit: an empty `sort` param, not a fallback to the default.
     act(() => result.current.sorting.set([{ id: 'name', desc: false }]));
     act(() => result.current.sorting.set([]));
+    expect(urlParams.get('sort')).toBe('');
+    expect(result.current.sorting.state).toEqual([]);
+    act(() => result.current.sorting.set(defaultSort));
     expect(urlParams.has('sort')).toBe(false);
-    expect(result.current.sorting.state).toEqual(defaultSort);
   });
 
   it('single-sort keeps only the primary column when writing; multiSort keeps the ordered list', () => {
@@ -345,6 +347,40 @@ describe('useStudioDataViewState (URL-owned)', () => {
     expect(urlParams.has('filters')).toBe(false);
     expect(urlParams.has('page')).toBe(false);
     expect(result.current.apiFilter).toEqual({});
+  });
+
+  it('keeps setter identities across URL changes so DebouncedTextInput does not replay edits', () => {
+    const { result } = setup({}, { defaultSort: [{ id: 'name', desc: false }] });
+    const before = [
+      result.current.searchBar.set,
+      result.current.columnFiltering.set,
+      result.current.sorting.set,
+      result.current.pagination.goToFirstPage,
+      result.current.pagination.set,
+      result.current.tab.set,
+    ];
+
+    act(() => result.current.pagination.set({ pageIndex: 1, pageSize: 50 }));
+    act(() => result.current.rowSelection.set({ r1: true }));
+    act(() => result.current.searchBar.set('llama'));
+
+    expect([
+      result.current.searchBar.set,
+      result.current.columnFiltering.set,
+      result.current.sorting.set,
+      result.current.pagination.goToFirstPage,
+      result.current.pagination.set,
+      result.current.tab.set,
+    ]).toEqual(before);
+  });
+
+  it('clears a selection made in the same event as resetPagination', () => {
+    const { result } = setup({ page: '3' });
+    act(() => {
+      result.current.rowSelection.set({ r1: true });
+      result.current.resetPagination();
+    });
+    expect(result.current.rowSelection.state).toEqual({});
   });
 
   it('clears selection when search, filters or tab change from outside the hook', () => {

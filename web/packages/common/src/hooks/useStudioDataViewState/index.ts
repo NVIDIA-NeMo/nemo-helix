@@ -163,8 +163,7 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
   });
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const defaultSortEntries = defaultSort ?? EMPTY_SORT;
-  const defaultSortString = encodeSorting(defaultSortEntries, multiSort);
+  const defaultSortString = encodeSorting(defaultSort ?? EMPTY_SORT, multiSort);
 
   const pageIndex = parsePositive(searchParams.get(PARAMS.page), defaultPage) - 1;
   const pageSize = parsePositive(searchParams.get(PARAMS.pageSize), defaultPageSize);
@@ -176,6 +175,9 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
 
   const paginationState = useMemo(() => ({ pageIndex, pageSize }), [pageIndex, pageSize]);
   const sortingState = useMemo(() => {
+    if (sortParam === '') {
+      return EMPTY_SORT;
+    }
     const decoded = decodeSorting(sortParam, multiSort);
     return decoded.length ? decoded : decodeSorting(defaultSortString, multiSort);
   }, [sortParam, defaultSortString, multiSort]);
@@ -184,34 +186,31 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
   // setSearchParams reads render-time params, so writes in one tick build on this instead. It only
   // follows the router once the URL actually changes: an urgent render can run before a pending
   // write commits and must not reset it.
+  const setParams = useRef(setSearchParams);
+  setParams.current = setSearchParams;
   const latestParams = useRef(searchParams);
   const committedUrl = useRef(searchParams.toString());
   if (committedUrl.current !== searchParams.toString()) {
     committedUrl.current = searchParams.toString();
     latestParams.current = searchParams;
   }
-  const write = useCallback(
-    (mutate: (next: URLSearchParams) => void) => {
-      const next = new URLSearchParams(latestParams.current);
-      mutate(next);
-      latestParams.current = next;
-      setSearchParams(next, { replace: true });
-    },
-    [setSearchParams]
-  );
+  const write = useCallback((mutate: (next: URLSearchParams) => void) => {
+    const next = new URLSearchParams(latestParams.current);
+    mutate(next);
+    latestParams.current = next;
+    setParams.current(next, { replace: true });
+  }, []);
   const setPage = useCallback(
     (params: URLSearchParams, index: number) =>
       putParam(params, PARAMS.page, String(index + 1), String(defaultPage)),
     [defaultPage]
   );
-  // No-op when nothing is selected, to avoid re-rendering every DataView child.
-  const { state: rowSelection, set: setRowSelection } = base.rowSelection;
-  const hasSelection = Object.keys(rowSelection).length > 0;
-  const clearSelection = useCallback(() => {
-    if (hasSelection) {
-      setRowSelection({});
-    }
-  }, [hasSelection, setRowSelection]);
+  const { set: setRowSelection } = base.rowSelection;
+  // Returning prev when already empty skips the render of every DataView child.
+  const clearSelection = useCallback(
+    () => setRowSelection((prev) => (Object.keys(prev).length ? {} : prev)),
+    [setRowSelection]
+  );
 
   // Selection belongs to one search/filter/tab combination, however the URL came to change.
   const selectionScope = `${search}\n${filtersParam}\n${urlTab}`;
@@ -239,17 +238,25 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
   const setSorting = useCallback(
     (next: Updater<SortEntry[]>) =>
       write((params) => {
-        const decoded = decodeSorting(params.get(PARAMS.sort), multiSort);
-        const value = resolve(next, decoded.length ? decoded : defaultSortEntries);
-        putParam(
-          params,
-          PARAMS.sort,
-          encodeSorting(value, multiSort),
-          defaultSortString ?? undefined
+        const current = params.get(PARAMS.sort);
+        const decoded = decodeSorting(current, multiSort);
+        const value = resolve(
+          next,
+          current === ''
+            ? []
+            : decoded.length
+              ? decoded
+              : decodeSorting(defaultSortString, multiSort)
         );
+        const encoded = encodeSorting(value, multiSort);
+        if (encoded === null && defaultSortString !== null) {
+          params.set(PARAMS.sort, '');
+        } else {
+          putParam(params, PARAMS.sort, encoded, defaultSortString ?? undefined);
+        }
         setPage(params, 0);
       }),
-    [write, setPage, multiSort, defaultSortEntries, defaultSortString]
+    [write, setPage, multiSort, defaultSortString]
   );
   const setSearch = useCallback(
     (next: Updater<string>) => {
