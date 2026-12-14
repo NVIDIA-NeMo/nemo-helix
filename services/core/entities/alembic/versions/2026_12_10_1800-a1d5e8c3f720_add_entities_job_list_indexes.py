@@ -38,7 +38,7 @@ OPEN_JOBS_INDEX = "idx_entities_open_jobs"
 # (HelixJobTerminalStatuses) and with how the entity store renders JSON field filters.
 _OPEN_JOBS_PREDICATE = """
     entity_type = 'platform_job'
-    AND NOT (CAST((data -> 'status') AS VARCHAR) = '' OR (data -> 'status') IS NULL)
+    AND NOT (CAST((data -> 'status') AS VARCHAR) = 'null' OR (data -> 'status') IS NULL)
     AND (trim(CAST((data -> 'status') AS VARCHAR), '"') NOT IN ('completed', 'cancelled', 'error'))
 """
 
