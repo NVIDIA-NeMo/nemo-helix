@@ -141,3 +141,5 @@ See `examples/serve.yaml`. Key fields:
 - `episode_broker` (allowlists, TTL, `advertise_url`)
 - `gym_global_config` — opaque Gym JSON injected as `NHX_GYM_GLOBAL_CONFIG`
 - `rollout_auth_token` — optional bearer for the orchestrator proxy
+
+The in-sandbox Gym host listens on IPv4 by default. Set `NHX_RUNTIME_HTTP_HOST=::` **inside the sandbox** only when ingress restricts access to trusted callers on both families; the proxy's bearer token does not authenticate direct host requests.

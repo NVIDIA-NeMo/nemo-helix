@@ -705,6 +705,68 @@ For a `choice` question, the label and the confidence are the model's. The proba
 
 A failed request or an answer the metric cannot use (a missing answer, an unknown label, or a value out of range) raises an error. Set `ignore_request_failure=True` to mark the row as `NaN` instead. A `404` or `405` response usually means the model does not serve the System One API.
 
+### Escalate Unsure Rows to an LLM Judge
+
+A decision model is weakest on the rows it is least confident about. Set `fallback` and `confidence_threshold` to run a cascade: the decision model scores every row, and a row escalates to the LLM judge when the confidence in any of its answers is below the threshold. The LLM judge's scores then replace every score on that row.
+
+```python
+from nhx_evals_sdk import DecisionJudgeMetric, LLMJudgeMetric, Model, RubricScore
+from nhx_evals_sdk.values import DecisionChoiceQuestion, Rubric
+
+verdicts = [
+    Rubric(label="correct", value=1, description="The answer matches the reference"),
+    Rubric(label="incorrect", value=0, description="The answer contradicts or misses the reference"),
+]
+
+metric = DecisionJudgeMetric(
+    model=Model(url="<decision-model-url>/v1", name="<decision-model-name>"),
+    state_template="Question: {{item.question}}\nReference: {{item.reference}}\nAnswer: {{item.answer}}",
+    questions=[
+        DecisionChoiceQuestion(
+            name="correctness",
+            instructions="Is the answer correct, given the reference?",
+            rubric=verdicts,
+        ),
+    ],
+    confidence_threshold=0.9,
+    fallback=LLMJudgeMetric(
+        model=Model(url="<judge-nim-url>/v1", name="<judge-model-name>"),
+        scores=[RubricScore(name="correctness", rubric=verdicts)],
+        prompt_template={
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        "Decide whether the answer is correct, given the reference. "
+                        'Return JSON only: {"correctness": "correct"} or {"correctness": "incorrect"}.'
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": (
+                        "Question: {{item.question}}\nReference: {{item.reference}}\nAnswer: {{item.answer}}"
+                    ),
+                },
+            ]
+        },
+    ),
+)
+```
+
+The fallback must define one score for each question, with the same name, so that either judge can produce the row's scores:
+
+| Question type | Fallback score |
+|---------------|----------------|
+| `choice` | A `RubricScore` with the same labels and values |
+| `score` | A `RangeScore` over the same range: `0` to `len(levels) - 1`, or `minimum` to `maximum` |
+| `noul` | A `RangeScore` from 0 to 1 |
+
+A cascade adds one output, `escalated`, which is true for rows the LLM judge scored. Its mean in the aggregate scores is the escalation rate. `<name>.confidence` is always the decision model's confidence, including on escalated rows, and the diagnostics of an escalated row keep the decision model's original verdicts. A row whose decision request fails does not escalate.
+
+`ignore_request_failure=True` on the decision judge also covers the fallback: if the fallback request fails on an escalated row, the row's scores are `NaN` and `escalated` stays true. A fault in the fallback's own configuration, such as a prompt template that names a missing column, still raises. So does a fallback response with no usable text, for example from a reasoning model that spends its `max_tokens` on reasoning; set `ignore_request_failure=True` on the fallback as well to mark those rows `NaN`. The fallback's first escalated row also probes its endpoint for structured output support, so that row's requests include the probe calls along with the decision call and the fallback's scoring call.
+
+Choose the threshold on labeled rows from your own workload: a higher threshold escalates more rows, which costs more and follows the LLM judge more closely.
+
 ---
 
 <a id="eval-flows-llm-as-a-judge-limitations"></a>

@@ -336,7 +336,7 @@ describe('model evaluation experiment publishing', () => {
     // Publishes under exactly the evaluation that was just created. A model target names no agent,
     // and the job derives its identity from the model, so none is sent.
     expect(captured.job?.spec.publication).toEqual({
-      intake: { evaluation_id: captured.evaluation?.name },
+      intake: { evaluation_name: captured.evaluation?.name },
     });
     expect(captured.deleted).toEqual([]);
   });
