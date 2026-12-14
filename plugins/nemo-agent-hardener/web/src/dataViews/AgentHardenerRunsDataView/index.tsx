@@ -9,9 +9,9 @@ import {
 import type { AgentHardenerRun, RunFilter } from '@agent-hardener/generated/schema';
 import { useNotify, useToast, useWorkspace } from '@agent-hardener/host';
 import { getAgentHardenerRunDetailsRoute } from '@agent-hardener/paths';
-import { DeleteConfirmationModal, JOB_POLLING_INTERVAL_MS, QuickActionsMenuRoot, RelativeTime, StatusBadge, StudioDataView, TableEmptyState, getSortParam, useStudioDataViewState, withOperators, type StatusConfigEntry } from '@nemo/common';
+import { CANCEL_JOB_DESCRIPTION, CancelConfirmationModal, DeleteConfirmationModal, JOB_POLLING_INTERVAL_MS, QuickActionsMenuRoot, RelativeTime, StatusBadge, StudioDataView, TableEmptyState, getSortParam, useStudioDataViewState, withOperators, type StatusConfigEntry } from '@nemo/common';
 import { Text } from '@nvidia/foundations-react-core';
-import { keepPreviousData, useMutation, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useQueryClient } from '@tanstack/react-query';
 import { ComponentProps, FC, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 
@@ -37,6 +37,7 @@ export const AgentHardenerRunsDataView: FC = () => {
   const notify = useNotify();
   const queryClient = useQueryClient();
   const [toDelete, setToDelete] = useState<AgentHardenerRunWithId | null>(null);
+  const [toCancel, setToCancel] = useState<{ name: string; jobId: string } | null>(null);
 
   const dataViewState = useStudioDataViewState({
     defaultSort: [{ id: 'created_at', desc: true }],
@@ -44,15 +45,6 @@ export const AgentHardenerRunsDataView: FC = () => {
 
   const invalidateRuns = () =>
     queryClient.invalidateQueries({ queryKey: getAgentHardenerListRunsQueryKey(workspace) });
-
-  const cancelJob = useMutation({
-    mutationFn: cancelRunJob,
-    onSuccess: () => {
-      toast.success('Run job cancelled.');
-      invalidateRuns();
-    },
-    onError: () => toast.error('Failed to cancel the run job.'),
-  });
 
   const { data: runsResponse, isLoading } = useAgentHardenerListRuns(
     workspace,
@@ -110,7 +102,9 @@ export const AgentHardenerRunsDataView: FC = () => {
         filter: { type: 'single-select' as const, label: 'Status', options: STATUS_FILTER_OPTIONS },
       },
       cell: ({ row }) => {
-        if (!row.original.status) return null;
+        if (!row.original.status) {
+          return null;
+        }
         const badge = <StatusBadge status={row.original.status} statusConfig={RUN_STATUS_CONFIG} />;
         // Surface the classified failure cause on hover for a failed run.
         return row.original.status === 'failed' && row.original.error_message ? (
@@ -134,10 +128,11 @@ export const AgentHardenerRunsDataView: FC = () => {
         const jobId = row.original.job_id;
         return (
           <QuickActionsMenuRoot
-            actions={
+            actions={[]}
+            cancelAction={
               row.original.status === 'running' && jobId
-                ? [{ label: 'Cancel', onSelect: () => cancelJob.mutate({ workspace, name: jobId }) }]
-                : []
+                ? { onSelect: () => setToCancel({ name: row.original.name ?? 'unnamed', jobId }) }
+                : undefined
             }
             deleteAction={{ onSelect: () => setToDelete(row.original) }}
           />
@@ -170,6 +165,21 @@ export const AgentHardenerRunsDataView: FC = () => {
           },
         }}
       />
+      {toCancel && (
+        <CancelConfirmationModal
+          onNotify={notify}
+          open
+          onClose={() => setToCancel(null)}
+          entity="run"
+          id={toCancel.name}
+          description={CANCEL_JOB_DESCRIPTION}
+          onCancel={async () => {
+            await cancelRunJob({ workspace, name: toCancel.jobId });
+            toast.success('Run job cancelled.');
+            invalidateRuns();
+          }}
+        />
+      )}
       {toDelete && (
         <DeleteConfirmationModal
           onNotify={notify}

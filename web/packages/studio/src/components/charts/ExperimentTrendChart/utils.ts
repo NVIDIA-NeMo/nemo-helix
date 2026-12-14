@@ -114,7 +114,9 @@ export function buildTrendPoints(
     .map((row): TrendPlotPoint | null => {
       const x = Date.parse(row.created_at ?? '');
       const y = metric.accessor(row);
-      if (!Number.isFinite(x) || y == null || !Number.isFinite(y)) return null;
+      if (!Number.isFinite(x) || y == null || !Number.isFinite(y)) {
+        return null;
+      }
       return { name: row.name, x, y };
     })
     .filter((point): point is TrendPlotPoint => point !== null)

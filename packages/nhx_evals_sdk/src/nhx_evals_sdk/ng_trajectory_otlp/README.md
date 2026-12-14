@@ -6,10 +6,9 @@
 Converts NeMo-Gym rollout records into OTLP spans.
 
 Gym writes one JSONL record per rollout: an OpenAI Responses API request/response pair plus the
-reward and the indices that join it back to the input dataset. That is a result, not a trace — it
-carries no span tree and no timings. This subpackage projects what the record *does* evidence onto
-the OTLP span vocabulary: an AGENT span for the rollout, an LLM span for the model call, and a TOOL
-span per function call the model made.
+reward and the indices that join it back to the input dataset. The converter emits an AGENT span for the rollout, LLM spans for the model calls, and a TOOL
+span per function call. When a call ID uniquely matches a Gym tool observation, the TOOL span
+carries its recorded timestamps. The root span includes the measured tool and model intervals.
 
 ```python
 from nhx_evals_sdk.ng_trajectory_otlp import rollout_to_resource_spans
@@ -46,7 +45,7 @@ belongs to.
 
 ## What it does not do
 
-* **Invent timings.** Gym records none, so spans carry no start time. A consumer that needs one
+* **Invent timings.** A tool span without a uniquely matched observation has no start time. A consumer that needs one
   supplies it (the evaluator's publish path fills in the run's start time).
 * **Reconstruct concurrency.** One rollout is one linear exchange as recorded; parallel tool calls
   are not distinguishable in the source.

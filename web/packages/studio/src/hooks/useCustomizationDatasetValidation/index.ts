@@ -77,7 +77,9 @@ const runWithConcurrency = async <T, R>(
   const runOne = async (): Promise<void> => {
     while (true) {
       const i = cursor++;
-      if (i >= items.length) return;
+      if (i >= items.length) {
+        return;
+      }
       results[i] = await worker(items[i]);
     }
   };
@@ -214,12 +216,16 @@ const forEachParsedRow = (
   let index = 0;
   for (const line of content.split('\n')) {
     const trimmed = line.trim();
-    if (!trimmed) continue;
+    if (!trimmed) {
+      continue;
+    }
     try {
       const parsed: unknown = JSON.parse(trimmed);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         const result = visitor(parsed as Record<string, unknown>, index);
-        if (result === 'stop') return;
+        if (result === 'stop') {
+          return;
+        }
       }
     } catch {
       return;
@@ -277,7 +283,9 @@ const validateOne = async (
     }
     // Skip completeness when the schema didn't match — we don't know what to
     // require. The Schema check already surfaces a warning.
-    if (schema === null) return 'stop';
+    if (schema === null) {
+      return 'stop';
+    }
 
     const message = validateRowCompleteness(row, schema.variant);
     if (message !== null) {

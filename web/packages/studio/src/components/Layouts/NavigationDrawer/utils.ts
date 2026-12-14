@@ -42,3 +42,17 @@ export const flattenForRail = (items: NavItem[]): NavItem[] =>
     ...(item.href !== undefined ? [{ ...item, subItems: undefined }] : []),
     ...(item.subItems ?? []).filter((sub) => sub.href !== undefined),
   ]);
+
+interface PrefetchHandlers {
+  onMouseEnter?: () => void;
+  onFocus?: () => void;
+}
+
+/**
+ * Hover and focus both signal that the user is about to open a link, so either one starts loading
+ * the page behind it. Spread onto the link element.
+ */
+export const prefetchHandlers = (prefetch: (() => Promise<void>) | undefined): PrefetchHandlers =>
+  prefetch === undefined
+    ? {}
+    : { onMouseEnter: () => void prefetch(), onFocus: () => void prefetch() };

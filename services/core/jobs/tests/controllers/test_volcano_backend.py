@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from kubernetes import client
 from kubernetes.client.rest import ApiException
+from nemo_helix_plugin.jobs.constants import NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR
 from nemo_helix_plugin.jobs.spec import StepIngressRule, StepNetwork
 from nhx.common.auth import KUBERNETES_POD_UID_REFERENCE_NAME, AuthContext, reference_delegation_name
 from nhx.common.jobs.constants import (
@@ -543,6 +544,7 @@ def test_created_step_does_not_ttl_before_backend_acceptance(
     volcano_job._custom_v1.create_namespaced_custom_object.assert_called_once()  # ty: ignore[possibly-unbound-attribute]
 
 
+@pytest.mark.parametrize("task_io_endpoint", [None, "https://collector.example/v1/logs"])
 def test_volcano_job_profile_environment_applied(
     kubernetes_client_mock,
     mock_nemo_client,
@@ -550,10 +552,15 @@ def test_volcano_job_profile_environment_applied(
     mock_platform_config,
     distributed_gpu_execution_provider,
     test_step_pending: HelixJobStepWithContext,
+    task_io_endpoint,
 ):
     """Profile environment (e.g. HOME=/tmp) is applied to scheduled Volcano job pod containers."""
     profile_config = VolcanoJobExecutionProfileConfig(
-        **{**volcano_execution_profile_config.model_dump(), "env": {"HOME": "/tmp"}}
+        **{
+            **volcano_execution_profile_config.model_dump(),
+            "env": {"HOME": "/tmp"},
+            "task_io_otlp_logs_endpoint": task_io_endpoint,
+        }
     )
     with (
         patch("nhx.core.jobs.controllers.backends.kubernetes.common.load_incluster_config"),
@@ -579,6 +586,11 @@ def test_volcano_job_profile_environment_applied(
     env_vars = {env["name"]: env["value"] for env in main_container["env"]}
     assert env_vars.get("HOME") == "/tmp"
     assert env_vars.get("ENV_VAR") == "test_value"
+    assert [
+        env["value"]
+        for env in main_container["env"]
+        if env["name"] == NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR
+    ] == [task_io_endpoint or ""]
 
 
 def test_volcano_job_execution_profile_config_rejects_reserved_env_vars():

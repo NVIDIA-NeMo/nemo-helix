@@ -177,10 +177,10 @@ runs:
         KIND_CLUSTER_NAME: ${{ inputs['kind-cluster-name'] }}
       run: |
         images=(
-          docker.io/opensandbox/controller:v0.2.0
-          docker.io/opensandbox/server:v0.2.1
-          docker.io/opensandbox/execd:v1.0.21
-          docker.io/opensandbox/egress:v1.1.4
+          docker.io/opensandbox/controller:release-1.1.1
+          docker.io/opensandbox/server:release-1.1.1
+          docker.io/opensandbox/execd:release-1.1.1
+          docker.io/opensandbox/egress:release-1.1.1
           docker.io/library/busybox:1.36
         )
         for attempt in 1 2 3; do

@@ -61,10 +61,16 @@ from nemo_helix_plugin.agents.types import (
     EnvironmentSpecInline as EnvironmentSpecInline,
 )
 from nemo_helix_plugin.agents.types import (
+    FilesetSkillSource as FilesetSkillSource,
+)
+from nemo_helix_plugin.agents.types import (
     McpFulfillment as McpFulfillment,
 )
 from nemo_helix_plugin.agents.types import (
     ModelProviderOverride as ModelProviderOverride,
+)
+from nemo_helix_plugin.agents.types import (
+    SkillInline as SkillInline,
 )
 from nemo_helix_plugin.auth import AuthContext
 from nemo_helix_plugin.entity import NemoEntity
@@ -101,13 +107,14 @@ class SessionStatus(StrEnum):
 
 # Runtime backend for an AgentDeployment. ``subprocess`` (the default) runs the
 # agent as a local ``nat serve`` process reachable on a loopback ``endpoint``.
-# ``docker``/``k8s``/``openshell`` run the agent as a durable container deployment
+# ``docker``/``k8s``/``openshell``/``opensandbox`` run the agent as a durable container deployment
 # via the deployments plugin; their routable address is projected onto ``endpoints``.
 # Modes that compile to the nemo-deployments plugin (not local subprocess).
-CONTAINER_DEPLOYMENT_MODES: frozenset[str] = frozenset({"docker", "k8s", "openshell"})
+CONTAINER_DEPLOYMENT_MODES: frozenset[str] = frozenset({"docker", "k8s", "openshell", "opensandbox"})
 
-# Container modes whose substrate runs the image ENTRYPOINT/CMD. The OpenShell
-# sandbox supervisor ignores the entrypoint, so openshell needs an explicit command.
+# Container modes whose substrate runs the image ENTRYPOINT/CMD. The OpenShell sandbox
+# supervisor ignores the entrypoint and OpenSandbox requires an explicit one, so both
+# need an explicit command.
 IMAGE_ENTRYPOINT_DEPLOYMENT_MODES: frozenset[str] = frozenset({"docker", "k8s"})
 
 
@@ -232,6 +239,16 @@ class AgentEnvironment(NemoEntity, AgentEnvironmentInline, entity_type="agent_en
     Entity type: ``agent_environment``
     The single thing an AgentDeployment references. Each part is a
     ``ref | inline | None`` union so specs can be authored once and reused.
+    """
+
+
+class Skill(NemoEntity, SkillInline, entity_type="agent_skill"):
+    """A named agent skill: a pointer to where the skill's files live.
+
+    Entity type: ``agent_skill``
+    The entity holds no skill content. Its name is the folder an agent finds the skill under, and its
+    ``source`` says where the files are: a run that names the skill copies them from there when it is
+    submitted.
     """
 
 
@@ -396,7 +413,7 @@ class AgentDeployment(NemoEntity, entity_type="agent_deployment"):
         default="subprocess",
         description=(
             "Runtime backend for this deployment. 'subprocess' (default) reads the loopback "
-            "'endpoint'; 'docker'/'k8s'/'openshell' read the projected 'endpoints'."
+            "'endpoint'; 'docker'/'k8s'/'openshell'/'opensandbox' read the projected 'endpoints'."
         ),
     )
     # Dual addressing: subprocess uses loopback ``endpoint``; docker/k8s project

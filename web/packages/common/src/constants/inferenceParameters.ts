@@ -2,27 +2,26 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { HyperparameterFieldMetadata } from '@nemo/common/src/components/TrainingParameterSlider/types';
-import z from 'zod';
 
-export const MAX_TOKENS_MIN = 1;
-export const MAX_TOKENS_MAX = 4096;
-export const MAX_TOKENS_STEP = 1;
-export const MAX_TOKENS_DEFAULT = 1024;
+const MAX_TOKENS_MIN = 1;
+const MAX_TOKENS_MAX = 4096;
+const MAX_TOKENS_STEP = 1;
+const MAX_TOKENS_DEFAULT = 1024;
 
-export const MAX_COMPLETION_TOKENS_MIN = 1;
-export const MAX_COMPLETION_TOKENS_MAX = 4096;
-export const MAX_COMPLETION_TOKENS_STEP = 1;
+const MAX_COMPLETION_TOKENS_MIN = 1;
+const MAX_COMPLETION_TOKENS_MAX = 4096;
+const MAX_COMPLETION_TOKENS_STEP = 1;
 export const MAX_COMPLETION_TOKENS_DEFAULT = 1024;
 
-export const TEMPERATURE_MIN = 0.1;
-export const TEMPERATURE_MAX = 2.0;
-export const TEMPERATURE_STEP = 0.1;
-export const TEMPERATURE_DEFAULT = 1.0;
+const TEMPERATURE_MIN = 0.1;
+const TEMPERATURE_MAX = 2.0;
+const TEMPERATURE_STEP = 0.1;
+const TEMPERATURE_DEFAULT = 1.0;
 
-export const TOP_P_MIN = 0.0;
-export const TOP_P_MAX = 1.0;
-export const TOP_P_STEP = 0.01;
-export const TOP_P_DEFAULT = 1.0;
+const TOP_P_MIN = 0.0;
+const TOP_P_MAX = 1.0;
+const TOP_P_STEP = 0.01;
+const TOP_P_DEFAULT = 1.0;
 
 export interface InferenceSliderParams {
   temperature: number;
@@ -72,25 +71,3 @@ export const INFERENCE_HYPERPARAMETER_FIELD_METADATA: HyperparameterFieldMetadat
       default: TOP_P_DEFAULT,
     },
   };
-
-export const modelInferenceParametersSchema = z.object({
-  max_tokens: z
-    .number()
-    .min(MAX_TOKENS_MIN)
-    .max(MAX_TOKENS_MAX)
-    .step(MAX_TOKENS_STEP)
-    .default(MAX_TOKENS_DEFAULT),
-  temperature: z
-    .number()
-    .min(TEMPERATURE_MIN)
-    .max(TEMPERATURE_MAX)
-    .step(TEMPERATURE_STEP)
-    .default(TEMPERATURE_DEFAULT),
-  max_completion_tokens: z
-    .number()
-    .min(MAX_COMPLETION_TOKENS_MIN)
-    .max(MAX_COMPLETION_TOKENS_MAX)
-    .step(MAX_COMPLETION_TOKENS_STEP)
-    .optional(),
-  top_p: z.number().min(TOP_P_MIN).max(TOP_P_MAX).step(TOP_P_STEP).optional(),
-});

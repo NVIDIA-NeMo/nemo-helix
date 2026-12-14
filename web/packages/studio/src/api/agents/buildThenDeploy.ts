@@ -10,6 +10,8 @@ import { getAgentDetailRoute } from '@studio/routes/utils';
 export interface BuildThenDeployRequest {
   mode: DeploymentMode;
   deploymentName?: string;
+  /** Pushes the built image here, so a cluster can pull it. */
+  registry?: string;
 }
 
 interface BuildThenDeployState {
@@ -21,10 +23,18 @@ const isDeploymentMode = (value: unknown): value is DeploymentMode =>
 
 export const getBuildThenDeployRequest = (state: unknown): BuildThenDeployRequest | null => {
   const request = (state as Partial<BuildThenDeployState> | null)?.buildThenDeploy as unknown;
-  if (!request || typeof request !== 'object') return null;
-  const { mode, deploymentName } = request as Record<string, unknown>;
-  if (!isDeploymentMode(mode)) return null;
-  return typeof deploymentName === 'string' && deploymentName ? { mode, deploymentName } : { mode };
+  if (!request || typeof request !== 'object') {
+    return null;
+  }
+  const { mode, deploymentName, registry } = request as Record<string, unknown>;
+  if (!isDeploymentMode(mode)) {
+    return null;
+  }
+  return {
+    mode,
+    ...(typeof deploymentName === 'string' && deploymentName ? { deploymentName } : {}),
+    ...(typeof registry === 'string' && registry ? { registry } : {}),
+  };
 };
 
 /** Where to navigate, and with what state, so the agent's page builds an image and deploys it. */

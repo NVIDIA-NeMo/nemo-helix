@@ -119,7 +119,9 @@ export const RunWarGameDialog: FC<RunWarGameDialogProps> = ({
       seeded.current = false;
       return;
     }
-    if (seeded.current) return;
+    if (seeded.current) {
+      return;
+    }
     seeded.current = true;
     const m = manifestRef.current;
     setPort(m?.port ? String(m.port) : '');
@@ -156,7 +158,9 @@ export const RunWarGameDialog: FC<RunWarGameDialogProps> = ({
   const uploadHitlog = useUploadHitlogFileset();
   const onHitlogDrop = async (accepted: File[]): Promise<void> => {
     const file = accepted[0];
-    if (!file) return;
+    if (!file) {
+      return;
+    }
     setHitlogFile(file);
     setHitlogFileset(undefined);
     try {
@@ -169,7 +173,9 @@ export const RunWarGameDialog: FC<RunWarGameDialogProps> = ({
   const uploadBenign = useUploadBenignSuiteFileset();
   const onBenignDrop = async (accepted: File[]): Promise<void> => {
     const file = accepted[0];
-    if (!file) return;
+    if (!file) {
+      return;
+    }
     setBenignFile(file);
     setBenignFileset(undefined);
     try {
@@ -197,7 +203,9 @@ export const RunWarGameDialog: FC<RunWarGameDialogProps> = ({
 
   const start = () => {
     const cfg = buildRunConfig();
-    if (!cfg) return;
+    if (!cfg) {
+      return;
+    }
     let replay_hitlog_fileset: string | undefined;
     if (mode === 'replay') {
       replay_hitlog_fileset = replaySource === 'upload' ? hitlogFileset : lastHitlogFileset;
@@ -226,7 +234,9 @@ export const RunWarGameDialog: FC<RunWarGameDialogProps> = ({
 
   const saveAsDefault = () => {
     const cfg = buildRunConfig();
-    if (cfg) onSaveDefault(cfg);
+    if (cfg) {
+      onSaveDefault(cfg);
+    }
   };
 
   return (

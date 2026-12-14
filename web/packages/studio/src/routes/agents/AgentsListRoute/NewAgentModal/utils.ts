@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { isBadRequestError, isUnprocessableEntityError } from '@nemo/common/src/api/common/utils';
 import { FABRIC_CONFIG_FORMAT } from '@nemo/common/src/utils/agents';
 import type { RegisterAgentRequestConfig } from '@nemo/sdk/generated/agents/schema/RegisterAgentRequestConfig';
 import {
@@ -25,6 +26,21 @@ import YAML from 'yaml';
  */
 export const agentSpecFilesetName = (agentName: string): string => `${agentName}-ethos`;
 
+const AGENT_CONFIG_SUFFIX = `/${AGENT_CONFIG_FILENAME}`;
+
+/** The directory holding the agent.yaml at *path* (`''` for the root), or undefined if it is another file. */
+export const agentDirectoryOf = (path: string): string | undefined => {
+  if (path === AGENT_CONFIG_FILENAME) {
+    return '';
+  }
+  return path.endsWith(AGENT_CONFIG_SUFFIX)
+    ? path.slice(0, -AGENT_CONFIG_SUFFIX.length)
+    : undefined;
+};
+
+export const retryCannotHelp = (error: unknown): boolean =>
+  isBadRequestError(error) || isUnprocessableEntityError(error);
+
 export const tooManyPickedFiles = (pickedCount: number): string | undefined =>
   pickedCount > MAX_PICKED_FILES
     ? `That selection holds ${pickedCount.toLocaleString()} files, far more than an agent should. Select the agent's own files, or the directory holding them.`
@@ -32,10 +48,14 @@ export const tooManyPickedFiles = (pickedCount: number): string | undefined =>
 
 export const isIgnoredPath = (path: string): boolean => {
   const segments = path.split('/');
-  if (segments.some((segment) => IGNORED_DIRECTORIES.has(segment))) return true;
+  if (segments.some((segment) => IGNORED_DIRECTORIES.has(segment))) {
+    return true;
+  }
 
   const filename = segments[segments.length - 1] ?? '';
-  if (IGNORED_FILENAMES.has(filename)) return true;
+  if (IGNORED_FILENAMES.has(filename)) {
+    return true;
+  }
 
   return IGNORED_EXTENSIONS.some((extension) => filename.endsWith(extension));
 };
@@ -45,7 +65,9 @@ export const pathCollator = new Intl.Collator();
 /** The one directory a whole selection sits under, or empty when it does not sit under one. */
 export const selectionRootName = (picked: PickedFile[]): string => {
   const first = picked[0]?.relativePath ?? '';
-  if (!first.includes('/')) return '';
+  if (!first.includes('/')) {
+    return '';
+  }
 
   const root = first.split('/')[0] ?? '';
   return picked.every(({ relativePath }) => relativePath.startsWith(`${root}/`)) ? root : '';
@@ -58,7 +80,9 @@ export const collectAgentEntries = (picked: PickedFile[]): UploadAgentEntry[] =>
 
   for (const { file, relativePath } of picked) {
     const path = (root ? relativePath.split('/').slice(1).join('/') : relativePath) || file.name;
-    if (!path || isIgnoredPath(path)) continue;
+    if (!path || isIgnoredPath(path)) {
+      continue;
+    }
     entries.push({ path, file });
   }
 
@@ -89,16 +113,22 @@ export const pickedFromDataTransfer = async (items: DataTransferItem[]): Promise
 
   while (pending.length > 0 && picked.length <= MAX_PICKED_FILES) {
     const entry = pending.shift();
-    if (!entry) break;
+    if (!entry) {
+      break;
+    }
 
     if (entry.isFile) {
       const file = await readEntryFile(entry as FileSystemFileEntry);
-      if (file) picked.push({ file, relativePath: entry.fullPath.replace(/^\//, '') });
+      if (file) {
+        picked.push({ file, relativePath: entry.fullPath.replace(/^\//, '') });
+      }
       continue;
     }
 
     if (entry.isDirectory) {
-      if (isIgnoredPath(entry.name)) continue;
+      if (isIgnoredPath(entry.name)) {
+        continue;
+      }
       pending.push(...(await readDirectoryEntries(entry as FileSystemDirectoryEntry)));
     }
   }
@@ -120,9 +150,13 @@ const readDirectoryEntries = async (
     const batch = await new Promise<FileSystemEntry[]>((resolve) =>
       reader.readEntries(resolve, () => resolve([]))
     );
-    if (batch.length === 0) return all;
+    if (batch.length === 0) {
+      return all;
+    }
     all.push(...batch);
-    if (all.length > MAX_PICKED_FILES) return all;
+    if (all.length > MAX_PICKED_FILES) {
+      return all;
+    }
   }
 };
 
@@ -130,7 +164,9 @@ export const totalEntryBytes = (entries: UploadAgentEntry[]): number =>
   entries.reduce((total, entry) => total + entry.file.size, 0);
 
 export const validateAgentEntries = (entries: UploadAgentEntry[]): string | undefined => {
-  if (entries.length === 0) return 'That selection has no uploadable files.';
+  if (entries.length === 0) {
+    return 'That selection has no uploadable files.';
+  }
 
   // Two directories dropped at once merge, and a path they share would upload twice.
   const seen = new Set<string>();
@@ -159,7 +195,9 @@ export const findNonUtf8Path = async (entries: UploadAgentEntry[]): Promise<stri
 
   const offenders = await Promise.all(
     entries.map(async (entry) => {
-      if (entry.path.split('/').pop() === AGENT_SPEC_FILENAME) return undefined;
+      if (entry.path.split('/').pop() === AGENT_SPEC_FILENAME) {
+        return undefined;
+      }
       try {
         decoder.decode(await entry.file.arrayBuffer());
         return undefined;

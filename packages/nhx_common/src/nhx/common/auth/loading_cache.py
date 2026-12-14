@@ -114,6 +114,25 @@ class AsyncCoalescingLoader(Generic[ValueT]):
         self._last_load_time = 0.0
         self._task: asyncio.Task[ValueT] | None = None
         self._lock = asyncio.Lock()
+        self._forget_tasks: set[asyncio.Task[None]] = set()
+
+    @property
+    def is_busy(self) -> bool:
+        """True while a load is in flight; a new caller would join it rather than start one."""
+        task = self._task
+        return task is not None and not task.done()
+
+    @property
+    def can_evict(self) -> bool:
+        """True when no load is in flight and the rate-limit window has passed.
+
+        Dropping such a loader loses nothing: its next call would start a load anyway.
+        """
+        if self.is_busy:
+            return False
+        if self._min_interval_seconds <= 0 or self._last_load_time <= 0:
+            return True
+        return time.monotonic() - self._last_load_time >= self._min_interval_seconds
 
     async def clear(self) -> None:
         async with self._lock:
@@ -146,7 +165,9 @@ class AsyncCoalescingLoader(Generic[ValueT]):
         return await asyncio.shield(task)
 
     def _schedule_forget_task(self, task: asyncio.Task[ValueT]) -> None:
-        asyncio.create_task(self._forget_task(task))
+        forget_task = asyncio.create_task(self._forget_task(task))
+        self._forget_tasks.add(forget_task)
+        forget_task.add_done_callback(self._forget_tasks.discard)
 
     async def _forget_task(self, task: asyncio.Task[ValueT]) -> None:
         async with self._lock:

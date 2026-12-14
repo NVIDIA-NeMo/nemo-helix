@@ -12,9 +12,18 @@ from hashlib import sha256
 from unittest.mock import Mock
 
 import httpx
+import nemo_evals.taskset_runs.store as store_module
 import pytest
 from nemo_evals._fileset_receipt import FilesetReceipt
-from nemo_evals.taskset_runs.entities import MemberPhase, TasksetRunEntity, TasksetRunMemberEntity, TasksetRunPhase
+from nemo_evals.taskset_runs.entities import (
+    MemberPhase,
+    ResultState,
+    TasksetRunControllerEntity,
+    TasksetRunEntity,
+    TasksetRunMemberEntity,
+    TasksetRunPhase,
+    TasksetRunProgress,
+)
 from nemo_evals.taskset_runs.identifiers import derive_run_id
 from nemo_evals.taskset_runs.plan_storage import PlanStoragePermissionDeniedError
 from nemo_evals.taskset_runs.specs import TasksetRunPlan
@@ -1135,7 +1144,7 @@ async def test_plan_write_permission_denial_preserves_typed_error_and_cleanup(
     )
 
 
-@pytest.mark.parametrize("action", ["state", "start", "cancel"])
+@pytest.mark.parametrize("action", ["state", "start", "cancel", "progress"])
 async def test_run_mutations_pin_the_legacy_plan(
     store, entity_store, files_service, files_client, acceptance, action: str
 ) -> None:
@@ -1149,6 +1158,9 @@ async def test_run_mutations_pin_the_legacy_plan(
         updated = await store.set_state(run, error="progress")
     elif action == "start":
         updated = await store.start(run, now=acceptance.accepted_at)
+    elif action == "progress":
+        snapshot = TasksetRunProgress(tasks=1, members={MemberPhase.REGISTERED: 1}, queued=0, task_jobs={})
+        updated = await store.write_progress(run, snapshot)
     else:
         updated = await store.request_cancel(run.workspace, run.name, now=acceptance.accepted_at)
     assert updated.plan_fileset_id == allocation.id
@@ -1161,3 +1173,224 @@ async def test_run_mutations_pin_the_legacy_plan(
     updated = await store.set_state(updated, error="next progress")
     assert updated.plan_fileset_id == allocation.id
     assert files_service.calls == []
+
+
+def _progress(**members: int) -> TasksetRunProgress:
+    counted = {MemberPhase(phase): count for phase, count in members.items()}
+    return TasksetRunProgress(tasks=sum(counted.values()), members=counted, queued=0, task_jobs={})
+
+
+async def test_write_progress_is_one_versioned_write_and_none_when_unchanged(store, entity_store, acceptance) -> None:
+    run = await entity_store.create(make_run(acceptance))
+    progress = _progress(registered=2)
+
+    written = await store.write_progress(run, progress)
+
+    assert written.progress == progress and written.db_version == run.db_version + 1
+    assert (await store.find(run.workspace, run.name)).progress == progress
+    assert await store.write_progress(written, progress.model_copy()) is written  # same counts: no write
+    assert (await store.find(run.workspace, run.name)).db_version == written.db_version
+
+
+async def test_write_progress_loses_to_a_cancel_request_instead_of_erasing_it(store, entity_store, acceptance) -> None:
+    run = await entity_store.create(make_run(acceptance))
+    await store.request_cancel(run.workspace, run.name, now=acceptance.accepted_at)
+
+    with pytest.raises(NemoEntityConflictError):
+        await store.write_progress(run, _progress(registered=2))  # the copy read before the cancel
+
+    stored = await store.find(run.workspace, run.name)
+    assert stored.cancel_requested_at == acceptance.accepted_at and stored.progress is None
+    assert (await store.write_progress(stored, _progress(registered=2))).cancel_requested_at == acceptance.accepted_at
+
+
+async def test_write_progress_never_rewrites_an_ended_run(store, entity_store, acceptance) -> None:
+    run = await entity_store.create(make_run(acceptance, phase=TasksetRunPhase.COMPLETED))
+    assert await store.write_progress(run, _progress(succeeded=2)) is run
+    assert (await store.find(run.workspace, run.name)).progress is None
+
+
+async def test_set_state_writes_the_final_snapshot_with_the_terminal_phase(store, entity_store, acceptance) -> None:
+    run = await entity_store.create(make_run(acceptance, phase=TasksetRunPhase.RUNNING))
+    final = _progress(succeeded=1, failed=1)
+
+    ended = await store.set_state(run, phase=TasksetRunPhase.COMPLETED, result_state=ResultState.READY, progress=final)
+
+    assert ended.db_version == run.db_version + 1  # one write for the phase, the result state and the snapshot
+    stored = await store.find(run.workspace, run.name)
+    assert (stored.phase, stored.result_state, stored.progress) == (TasksetRunPhase.COMPLETED, ResultState.READY, final)
+
+
+async def test_set_state_can_end_a_run_and_remove_its_snapshot_in_one_write(store, entity_store, acceptance) -> None:
+    """For a run whose final counts could not be taken: it must not end showing counts from before it ended."""
+    created = await entity_store.create(make_run(acceptance, phase=TasksetRunPhase.RUNNING))
+    run = await store.write_progress(created, _progress(registered=2))
+
+    ended = await store.set_state(
+        run, phase=TasksetRunPhase.FAILED, result_state=ResultState.NONE, error="no task succeeded", clear_progress=True
+    )
+
+    assert ended.db_version == run.db_version + 1
+    stored = await store.find(run.workspace, run.name)
+    assert (stored.phase, stored.error, stored.progress) == (TasksetRunPhase.FAILED, "no task succeeded", None)
+
+
+async def test_removing_a_snapshot_that_was_never_stored_adds_nothing_to_the_write(
+    store, entity_store, acceptance
+) -> None:
+    run = await entity_store.create(make_run(acceptance, phase=TasksetRunPhase.RUNNING))
+    assert await store.set_state(run, clear_progress=True) is run
+
+
+async def test_set_state_with_only_an_unchanged_snapshot_writes_nothing(store, entity_store, acceptance) -> None:
+    run = await store.write_progress(await entity_store.create(make_run(acceptance)), _progress(registered=1))
+    assert await store.set_state(run, progress=_progress(registered=1)) is run
+
+
+async def test_start_writes_the_snapshot_with_the_clock_in_one_write(store, entity_store, acceptance) -> None:
+    run = await entity_store.create(make_run(acceptance))
+    queued = _progress(image_ready=2)
+
+    started = await store.start(run, now=acceptance.accepted_at, progress=queued)
+
+    assert started.db_version == run.db_version + 1
+    stored = await store.find(run.workspace, run.name)
+    assert (stored.phase, stored.started_at, stored.progress) == (
+        TasksetRunPhase.RUNNING,
+        acceptance.accepted_at,
+        queued,
+    )
+
+
+async def test_start_without_a_snapshot_keeps_the_stored_one(store, entity_store, acceptance) -> None:
+    run = await store.write_progress(await entity_store.create(make_run(acceptance)), _progress(image_ready=2))
+    started = await store.start(run, now=acceptance.accepted_at)
+    assert started.progress == _progress(image_ready=2) and started.db_version == run.db_version + 1
+
+
+async def test_start_with_a_snapshot_loses_to_a_cancel_request(store, entity_store, acceptance) -> None:
+    run = await entity_store.create(make_run(acceptance))
+    await store.request_cancel(run.workspace, run.name, now=acceptance.accepted_at)
+
+    with pytest.raises(NemoEntityConflictError):
+        await store.start(run, now=acceptance.accepted_at, progress=_progress(image_ready=2))
+
+    stored = await store.find(run.workspace, run.name)
+    assert stored.cancel_requested_at == acceptance.accepted_at
+    assert (stored.phase, stored.progress) == (TasksetRunPhase.ACCEPTED, None)
+
+
+CYCLE_AT = datetime(2026, 12, 3, 12, tzinfo=UTC)
+
+
+async def test_the_controllers_cycle_record_is_created_once_then_updated(store, entity_store) -> None:
+    assert await store.find_controller() is None  # a platform no controller has run on
+
+    first = await store.record_cycle(None, started_at=CYCLE_AT, finished_at=CYCLE_AT, interval_seconds=20.0)
+
+    assert (first.workspace, first.name) == ("system", "evals-taskset-runs")
+    started, finished = CYCLE_AT + timedelta(seconds=20), CYCLE_AT + timedelta(seconds=50)
+    second = await store.record_cycle(first, started_at=started, finished_at=finished, interval_seconds=7.5)
+    assert second.db_version == first.db_version + 1
+    stored = await store.find_controller()
+    assert stored is not None
+    assert (stored.cycle_started_at, stored.cycle_finished_at) == (started, finished)
+    assert stored.interval_seconds == 7.5
+    assert len([e for e in entity_store.entities.values() if isinstance(e, TasksetRunControllerEntity)]) == 1
+
+
+async def test_the_cycle_record_is_rebuilt_from_the_runs_the_controller_says_are_behind(store) -> None:
+    """The controller keeps since when each run has been behind; the record holds what it was last told, by
+    workspace, and a run that is current again drops out."""
+    second_cycle = CYCLE_AT + timedelta(seconds=20)
+    a, b = ("default", "run-a"), ("other", "run-b")
+
+    first = await store.record_cycle(
+        None, started_at=CYCLE_AT, finished_at=CYCLE_AT, interval_seconds=20.0, behind={a: CYCLE_AT}
+    )
+    assert first.behind == {"default": {"run-a": CYCLE_AT}} and first.more_behind_since is None
+
+    second = await store.record_cycle(
+        first,
+        started_at=second_cycle,
+        finished_at=second_cycle,
+        interval_seconds=20.0,
+        behind={a: CYCLE_AT, b: second_cycle},
+    )
+    assert second.behind == {"default": {"run-a": CYCLE_AT}, "other": {"run-b": second_cycle}}
+
+    clean = await store.record_cycle(second, started_at=second_cycle, finished_at=second_cycle, interval_seconds=20.0)
+    assert clean.behind == {} and clean.more_behind_since is None
+    stored = await store.find_controller()
+    assert stored is not None and stored.behind == {}
+
+
+async def test_the_cycle_record_names_a_bounded_number_of_runs_and_says_since_when_the_rest(store, monkeypatch) -> None:
+    """A wide failure must not grow the record without bound. The longest behind are named; for the rest the
+    record keeps the earliest time any of them began. That time is theirs: a different run that fails after
+    they recovered is recorded with its own."""
+    monkeypatch.setattr(store_module, "MAX_BEHIND_LISTED", 2)
+    second_cycle, third_cycle = CYCLE_AT + timedelta(seconds=20), CYCLE_AT + timedelta(seconds=40)
+    a, b, c, d, e = (("default", name) for name in ("run-a", "run-b", "run-c", "run-d", "run-e"))
+
+    wide = await store.record_cycle(
+        None,
+        started_at=third_cycle,
+        finished_at=third_cycle,
+        interval_seconds=20.0,
+        behind={d: third_cycle, c: second_cycle, b: CYCLE_AT, a: CYCLE_AT},
+    )
+    assert wide.behind == {"default": {"run-a": CYCLE_AT, "run-b": CYCLE_AT}}
+    assert wide.more_behind_since == second_cycle
+
+    later = third_cycle + timedelta(seconds=20)
+    newcomer = await store.record_cycle(
+        wide, started_at=later, finished_at=later, interval_seconds=20.0, behind={e: later}
+    )
+    assert newcomer.behind == {"default": {"run-e": later}} and newcomer.more_behind_since is None
+
+
+async def test_an_earlier_time_for_unnamed_runs_is_kept_only_while_runs_stay_unnamed(store, monkeypatch) -> None:
+    """A restarted controller hands in the time the last record kept for runs it could not name. A record
+    that leaves runs unnamed too keeps the earlier time; one that names every run drops it."""
+    monkeypatch.setattr(store_module, "MAX_BEHIND_LISTED", 1)
+    later = CYCLE_AT + timedelta(seconds=120)
+    a, b = ("default", "run-a"), ("default", "run-b")
+
+    wide = await store.record_cycle(
+        None,
+        started_at=later,
+        finished_at=later,
+        interval_seconds=20.0,
+        behind={a: CYCLE_AT, b: later},
+        more_behind_since=CYCLE_AT,
+    )
+    assert wide.behind == {"default": {"run-a": CYCLE_AT}} and wide.more_behind_since == CYCLE_AT
+
+    named = await store.record_cycle(
+        wide,
+        started_at=later,
+        finished_at=later,
+        interval_seconds=20.0,
+        behind={b: later},
+        more_behind_since=CYCLE_AT,
+    )
+    assert named.behind == {"default": {"run-b": later}} and named.more_behind_since is None
+
+
+async def test_a_new_controller_process_updates_the_record_it_finds(store) -> None:
+    first = await store.record_cycle(None, started_at=CYCLE_AT, finished_at=CYCLE_AT, interval_seconds=20.0)
+    later = CYCLE_AT + timedelta(minutes=5)
+
+    restarted = await store.record_cycle(None, started_at=later, finished_at=later, interval_seconds=15.0)
+
+    assert restarted.db_version == first.db_version + 1 and restarted.interval_seconds == 15.0
+
+
+async def test_a_cycle_record_write_from_a_stale_copy_is_refused(store) -> None:
+    """Two controllers overlap during a restart: the one holding the older copy loses and reads it again."""
+    first = await store.record_cycle(None, started_at=CYCLE_AT, finished_at=CYCLE_AT, interval_seconds=20.0)
+    await store.record_cycle(first, started_at=CYCLE_AT, finished_at=CYCLE_AT, interval_seconds=20.0)
+
+    with pytest.raises(NemoEntityConflictError):
+        await store.record_cycle(first, started_at=CYCLE_AT, finished_at=CYCLE_AT, interval_seconds=20.0)

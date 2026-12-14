@@ -59,9 +59,10 @@ const renderFrom = (start: string, request: BuildThenDeployRequest) =>
 interface JobScenario {
   restored?: { name: string; status: string; image: string };
   status: string;
+  published?: string;
 }
 
-const mockPackagingAndDeploys = ({ restored, status }: JobScenario) => {
+const mockPackagingAndDeploys = ({ restored, status, published = '' }: JobScenario) => {
   const submitted: unknown[] = [];
   const deployments: unknown[] = [];
   const statusByJob: Record<string, string> = { 'pkg-new': status };
@@ -87,7 +88,7 @@ const mockPackagingAndDeploys = ({ restored, status }: JobScenario) => {
       HttpResponse.json({ status: statusByJob[String(params['name'])] })
     ),
     http.get(`${jobUrl}/results/package_result/download`, ({ params }) =>
-      HttpResponse.json({ image: imageByJob[String(params['name'])], agent, published: '' })
+      HttpResponse.json({ image: imageByJob[String(params['name'])], agent, published })
     ),
     http.post(deploymentsUrl, async ({ request }) => {
       const body = (await request.json()) as { agent?: string };
@@ -111,6 +112,26 @@ describe('BuildThenDeploy', () => {
     expect(submitted).toHaveLength(1);
     expect(screen.getByText('request consumed')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText(/Waiting on/)).not.toBeInTheDocument());
+  });
+
+  it('deploys the pushed tag when a Kubernetes build publishes to a registry', async () => {
+    const published = 'registry.example.com/my-agent:2.0';
+    const { submitted, deployments } = mockPackagingAndDeploys({ status: 'completed', published });
+    renderFrom(getAgentsListRoute(workspace), { mode: 'k8s', registry: 'registry.example.com' });
+
+    await waitFor(() =>
+      expect(deployments).toEqual([{ agent, deployment_mode: 'k8s', image: published }])
+    );
+    expect(submitted).toHaveLength(1);
+  });
+
+  it('deploys the local tag when a Kubernetes build was not pushed', async () => {
+    const { deployments } = mockPackagingAndDeploys({ status: 'completed' });
+    renderFrom(getAgentsListRoute(workspace), { mode: 'k8s' });
+
+    await waitFor(() =>
+      expect(deployments).toEqual([{ agent, deployment_mode: 'k8s', image: BUILT_IMAGE }])
+    );
   });
 
   it("never deploys an earlier build's image while its own build runs", async () => {

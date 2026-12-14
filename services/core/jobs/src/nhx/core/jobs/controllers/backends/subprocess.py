@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import copy
 import datetime
 import json
 import logging
@@ -19,6 +20,7 @@ from shutil import rmtree
 from sys import executable as python_executable
 from typing import Literal
 
+from nemo_helix_plugin.auth import ServiceAttributes
 from nemo_helix_plugin.client.constants import ACCESS_TOKEN_FILE_ENVVAR
 from nemo_helix_plugin.jobs.types import HelixJobStepWithContext, HelixJobTaskUpdate
 from nhx.common.auth import AuthContext
@@ -143,6 +145,11 @@ class SubprocessProcessMetadata:
     # Set when the child holds a rotatable delegated token: its env (to re-derive the principal) and file.
     task_auth_env: dict[str, str] | None = None
     task_auth_token_file: Path | None = None
+    # The step's grant at start; every refresh signs this snapshot, never a later auth context.
+    task_auth_service_attributes: ServiceAttributes = field(default_factory=dict)
+    # The step's Job and attempt at start; every refresh signs these, never values from the env.
+    task_auth_job_id: str | None = None
+    task_auth_attempt_id: str | None = None
     task_auth_refreshed_at: float = field(default_factory=time.monotonic)
 
 
@@ -219,7 +226,9 @@ class SubprocessJobBackend(JobBackend[SubprocessExecutionProvider, SubprocessJob
                 },
             )
 
-        env, task_id, work_dir, log_path, persistent_dir = self._prepare_runtime(step)
+        # One copy of the step's grant for the first mint and every refresh.
+        service_attributes = _service_attributes(step)
+        env, task_id, work_dir, log_path, persistent_dir = self._prepare_runtime(step, service_attributes)
         command = self._build_command(executor_config, env.get("VIRTUAL_ENV"))
         log_extra = {
             "command": command,
@@ -286,6 +295,9 @@ class SubprocessJobBackend(JobBackend[SubprocessExecutionProvider, SubprocessJob
             otel_logger=otel_logger,
             task_auth_env={name: value for name, value in env.items() if name == NHX_PRINCIPAL_ENVVAR},
             task_auth_token_file=Path(env[ACCESS_TOKEN_FILE_ENVVAR]) if ACCESS_TOKEN_FILE_ENVVAR in env else None,
+            task_auth_service_attributes=service_attributes,
+            task_auth_job_id=step.job_id,
+            task_auth_attempt_id=str(step.attempt_id),
         )
         self._process_registry.set(key, metadata)
 
@@ -429,7 +441,14 @@ class SubprocessJobBackend(JobBackend[SubprocessExecutionProvider, SubprocessJob
         if time.monotonic() - metadata.task_auth_refreshed_at < task_access_token_refresh_interval():
             return
         try:
-            refreshed = refresh_subprocess_task_auth(metadata.task_auth_env, metadata.task_auth_token_file)
+            refreshed = refresh_subprocess_task_auth(
+                metadata.task_auth_env,
+                metadata.task_auth_token_file,
+                metadata.task_auth_service_attributes,
+                task_id=metadata.task_id,
+                job_id=metadata.task_auth_job_id,
+                attempt_id=metadata.task_auth_attempt_id,
+            )
         except Exception:
             # Keep the stale token: the old one stays valid until it expires and the next tick retries.
             logger.warning("Failed to refresh subprocess task access token", exc_info=True)
@@ -559,7 +578,9 @@ class SubprocessJobBackend(JobBackend[SubprocessExecutionProvider, SubprocessJob
             except OSError:
                 pass
 
-    def _prepare_runtime(self, step: HelixJobStepWithContext) -> tuple[dict[str, str], str, Path, Path, Path]:
+    def _prepare_runtime(
+        self, step: HelixJobStepWithContext, service_attributes: ServiceAttributes
+    ) -> tuple[dict[str, str], str, Path, Path, Path]:
         task_id = f"task-{uuid.uuid4().hex}"
         spec = step.step_spec
         if spec and spec.environment:
@@ -637,7 +658,15 @@ class SubprocessJobBackend(JobBackend[SubprocessExecutionProvider, SubprocessJob
 
         # The token file goes last: nothing after it can fail and leave it behind on a step that never registers.
         inject_secret_env_vars(env)
-        inject_subprocess_task_auth(env, config_dir / _TASK_ACCESS_TOKEN_FILE_NAME)
+        # The Job and attempt come from the step: its environment, applied above, can set NEMO_JOB_UID.
+        inject_subprocess_task_auth(
+            env,
+            config_dir / _TASK_ACCESS_TOKEN_FILE_NAME,
+            service_attributes,
+            task_id=task_id,
+            job_id=step.job_id,
+            attempt_id=str(step.attempt_id),
+        )
         return env, task_id, work_dir, log_path, persistent_dir
 
     @staticmethod
@@ -831,3 +860,8 @@ class SubprocessJobBackend(JobBackend[SubprocessExecutionProvider, SubprocessJob
         if len(text) <= max_chars:
             return text
         return text[-max_chars:]
+
+
+def _service_attributes(step: HelixJobStepWithContext) -> ServiceAttributes:
+    """The step's grant, from the auth context the controller built the step with."""
+    return copy.deepcopy(step.auth_context.service_attributes) if step.auth_context is not None else {}

@@ -28,6 +28,7 @@ from nemo_evals.taskset_runs.entities import (
     TasksetRunEntity,
     TasksetRunMemberEntity,
     TasksetRunPhase,
+    TasksetRunProgress,
 )
 from nemo_evals.taskset_runs.trials import TrialCounts, TrialPhase
 from nemo_helix_plugin.jobs.schemas import HelixJobStatus
@@ -324,6 +325,25 @@ def test_publication_is_part_of_the_request_identity(run_body):
     assert len({plain, *digests.values()}) == 3
 
 
+def test_a_built_in_agents_mcp_servers_and_skills_are_part_of_the_request_identity(run_body):
+    """The same idempotency_key with other MCP servers or skills is another request (409), not a replay."""
+
+    def digest(**source: object) -> str:
+        target = {"kind": "harbor", "source": {"name": "codex", **source}}
+        return request_digest(
+            TasksetRunInput.model_validate(run_body | {"spec": run_body["spec"] | {"target": target}})
+        )
+
+    digests = {
+        digest(),
+        digest(mcp_servers=[{"name": "docs", "url": "https://mcp.example.com/sse"}]),
+        digest(mcp_servers=[{"name": "docs", "url": "https://other.example.com/sse"}]),
+        digest(skills=[{"skill": "default/review"}]),
+        digest(skills=[{"skill": "default/review"}, {"skill": "default/triage"}]),
+    }
+    assert len(digests) == 5
+
+
 @pytest.mark.parametrize(
     "retention_settings",
     [
@@ -331,16 +351,30 @@ def test_publication_is_part_of_the_request_identity(run_body):
         {"result_ignore_patterns": []},
     ],
 )
-def test_digest_hashes_the_exact_compact_json_projection(run_body, retention_settings):
-    """Omitted and empty retention settings preserve the pre-upgrade request digest."""
+@pytest.mark.parametrize(
+    ("source", "hashed_source"),
+    [
+        # A built-in agent's new fields, left unset, stay out of the digest.
+        (None, {"name": "oracle", "model": None}),
+        # A registered agent's `files` and `fileset_id` were hashed before those fields existed for a built-in one.
+        (
+            {"agent": "default/my-agent"},
+            {"agent": "default/my-agent", "environment": None, "files": None, "fileset_id": None},
+        ),
+    ],
+)
+def test_digest_hashes_the_exact_compact_json_projection(run_body, retention_settings, source, hashed_source):
+    """Omitted and empty settings preserve the pre-upgrade request digest."""
     run_body["spec"].update(retention_settings)
+    if source is not None:
+        run_body["spec"]["target"] = {"kind": "harbor", "source": source}
     request = TasksetRunInput.model_validate(run_body)
     expected_body = {
         "spec": {
             "tasks": "default/sort-suite",
             "target": {
                 "kind": "harbor",
-                "source": {"name": "oracle", "model": None},
+                "source": hashed_source,
                 "agent_kwargs": {},
                 "env_secrets": {},
                 "env_vars": {},
@@ -405,6 +439,12 @@ def test_status_projects_all_domain_fields_without_persistence_details(phase, re
     run._db_version = 7
     run._created_at = accepted
     run._updated_at = execution
+    if populated:
+        run.progress = TasksetRunProgress(
+            tasks=1, members={MemberPhase.REGISTERED: 1}, queued=0, task_jobs={}, changed_at=execution
+        )
+    # Only a GET of the run and a run list that asks for progress return the stored snapshot.
+    assert to_status(run, progress=True).progress == run.progress
     status = to_status(run)
     assert status.model_dump() == {
         "run_id": "run-123",
@@ -421,7 +461,7 @@ def test_status_projects_all_domain_fields_without_persistence_details(phase, re
         "cancel_requested_at": execution if populated else None,
         "error": "failed task" if populated else None,
         "created_by": "user:alice" if populated else None,
-        "progress": None,  # set by GET /runs/{id} only
+        "progress": None,  # left out unless the caller asks for it
     }
     wire = json.loads(status.model_dump_json())
     assert wire["accepted_at"] == "2026-10-12T12:00:00Z"
@@ -443,8 +483,7 @@ def test_status_projects_all_domain_fields_without_persistence_details(phase, re
 def test_status_schema_covers_every_run_domain_field():
     domain_fields = set(TasksetRunEntity.model_fields) - TasksetRunEntity.__base_fields__
     assert (
-        domain_fields
-        == (set(TasksetRunStatus.model_fields) - {"run_id", "workspace", "created_by", "progress"}) | _INTERNAL_FIELDS
+        domain_fields == (set(TasksetRunStatus.model_fields) - {"run_id", "workspace", "created_by"}) | _INTERNAL_FIELDS
     )
     assert _INTERNAL_FIELDS == {"plan_ref", "plan_fileset_id", "plan_digest", "request_digest"}
 
@@ -473,7 +512,7 @@ def test_status_rejects_unmapped_future_domain_fields():
 @pytest.mark.parametrize("phase", list(MemberPhase))
 @pytest.mark.parametrize("with_details", [False, True])
 def test_to_task_preserves_stored_fields_without_internal_metadata(phase, with_details):
-    """Task DTOs rename task_job and expose only the seven stored public fields."""
+    """Task DTOs rename task_job and expose only the stored public fields."""
     from nemo_evals.api.taskset_run_schemas import to_task
 
     member = TasksetRunMemberEntity(
@@ -524,6 +563,7 @@ def test_to_task_preserves_stored_fields_without_internal_metadata(phase, with_d
         else None,
         "trial_counts": {
             "total": 3,
+            "completed": 2,
             "phases": {"succeeded": 2, "agent_running": 1},
             "rewarded": 2,
             "reward": 0.5,
@@ -531,6 +571,7 @@ def test_to_task_preserves_stored_fields_without_internal_metadata(phase, with_d
         }
         if with_details
         else None,
+        "bundle_ref": "default/run-selected-task-10#results" if with_details else None,
     }
 
 

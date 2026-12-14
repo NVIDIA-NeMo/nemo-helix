@@ -25,6 +25,7 @@ string — read it first.
 | `422` bad `schema_version` (ATIF) | Not one of `ATIF-v1.0` … `ATIF-v1.7` | Use a supported literal |
 | `422` non-sequential `step_id` / duplicate `tool_call_id` (ATIF) | Step/tool-call invariants violated | 1-based sequential `step_id`; unique `tool_call_id`; observation `source_call_id` must resolve |
 | `422 cost_total_usd` unexpected (chat-completions) | Used the wrong cost key | Use top-level `cost_usd` (not `cost_total_usd`, not nested in `response`) |
+| `200` on OTLP with non-empty `errors` | Intake rejected spans or an evaluation name; other spans may have landed | Read each entry, verify accepted spans, and correct only the rejected data |
 | `415` on OTLP | Wrong content type | Send protobuf: `Content-Type: application/x-protobuf` |
 | `413` on OTLP | Payload over the size cap | Export smaller batches |
 

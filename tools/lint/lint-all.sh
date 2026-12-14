@@ -12,7 +12,7 @@ declare -a scripts=(
   "check-uv-version-consistency:tools/lint/check-uv-version.sh"
   "check-python-version-consistency:tools/lint/check-python-version.sh"
   "check-node-version-consistency:tools/lint/check-node-version.sh"
-  "check-flox-lock-consistency:tools/lint/check-flox-locks.sh"
+  "check-mise-lock-consistency:tools/lint/check-mise-lock.sh"
   "lint-licenses:tools/lint/lint-licenses.sh"
   "lint-openapi:tools/lint/lint-openapi.sh"
   "lint-config-reference-docs:tools/lint/lint-config-reference-docs.sh"

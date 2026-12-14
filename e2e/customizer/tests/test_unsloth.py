@@ -26,7 +26,7 @@ def test_unsloth_sft_uplift(
     squad_fileset: str,
     squad_val_rows: list[dict],
     unsloth_base_entity: str,
-    require_uplift: bool,
+    min_uplift: float,
     finetuning_type: str,
 ) -> None:
     ws = customizer_workspace
@@ -93,7 +93,7 @@ def test_unsloth_sft_uplift(
         tuned_score,
         result.uplift,
     )
-    result.assert_ok(require_uplift=require_uplift)
+    result.assert_ok(min_uplift)
 
 
 def _deploy_and_score(

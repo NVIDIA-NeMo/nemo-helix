@@ -4,8 +4,24 @@
 import {
   formatEvaluatorScore,
   getTextWithCount,
+  pluralize,
   toSentence,
 } from '@nemo/common/src/utils/formatters';
+
+describe('#pluralize', () => {
+  it('keeps the singular for exactly one', () => {
+    expect(pluralize('Experiment', 1)).toBe('Experiment');
+  });
+
+  it('pluralizes for zero and for several', () => {
+    expect(pluralize('Experiment', 0)).toBe('Experiments');
+    expect(pluralize('Experiment', 2)).toBe('Experiments');
+  });
+
+  it('uses a custom plural for irregular words', () => {
+    expect(pluralize('entry', 2, 'entries')).toBe('entries');
+  });
+});
 
 describe('#getTextWithCount', () => {
   it('should return the correct text with count using default suffix', () => {

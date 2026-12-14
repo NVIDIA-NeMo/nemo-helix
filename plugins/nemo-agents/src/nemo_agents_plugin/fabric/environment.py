@@ -22,8 +22,10 @@ logger = logging.getLogger(__name__)
 #: Prefix for the directory an agent tree is copied to when its mounted location
 #: cannot be written to.
 RUNTIME_BASE_DIR_PREFIX = "nemo-agent-runtime"
+PI_RUNTIME_ARTIFACTS = "./artifacts/pi"
 DEEPAGENTS_WORKSPACE_DIR = ".nemo-deepagents"
 DEEPAGENTS_SKILLS_DIR = f"{DEEPAGENTS_WORKSPACE_DIR}/skills"
+WORKSPACE_OUTPUT_DIRS = (DEEPAGENTS_WORKSPACE_DIR, "large_tool_results", "conversation_history", ".fabric")
 _WORKSPACE_DEPENDENCY_DIRS = {".venv", "node_modules", "__pycache__"}
 _MCP_COMMAND_ENV_VAR_RE = re.compile(r"\$(\w+|\{[^}]*\})", re.ASCII)
 _MCP_STDIO_LAUNCHER = """
@@ -135,9 +137,7 @@ def prepare_deepagents_workspace_baseline(agent_config: AgentConfig, base_dir: P
 
 
 def _deepagents_workspace_exclusions(agent_config: AgentConfig, base_dir: Path, workspace: Path) -> set[Path]:
-    excluded = {
-        workspace / name for name in (DEEPAGENTS_WORKSPACE_DIR, "large_tool_results", "conversation_history", ".fabric")
-    }
+    excluded = {workspace / name for name in WORKSPACE_OUTPUT_DIRS}
     for configured_path in (
         agent_config.environment.artifacts,
         agent_config.runtime.artifacts,

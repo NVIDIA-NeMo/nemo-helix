@@ -10,7 +10,10 @@ import { queryOptions, skipToken, useQuery } from '@tanstack/react-query';
 
 /** The rows a study stages for one evaluation. Shared by the summary's count and the submit path,
  *  so a submit soon after picking the evaluation reuses the download instead of repeating it. */
-export const studyRowsQueryOptions = (workspace: string, evaluation?: EvaluationResponse) =>
+export const studyRowsQueryOptions = (
+  workspace: string,
+  evaluation?: Omit<EvaluationResponse, 'experiments'>
+) =>
   queryOptions({
     queryKey: ['studyEvaluation', workspace, evaluation?.id],
     queryFn: evaluation

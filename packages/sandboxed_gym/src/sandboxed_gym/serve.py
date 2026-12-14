@@ -74,6 +74,13 @@ def serve(
         # Rejected before provisioning: host-urls publishes the Gym host directly, so there is no
         # proxy for this URL to name and the descriptor would come out unchanged.
         raise ValueError(f"advertise_url applies to mode='orchestrator', not {mode!r}")
+    if mode == "host-urls" and cfg.host_provider == "sandbox-backend":
+        # Refused before provisioning too: this provider serves the host on this job's own loopback, so the
+        # published URLs would point other jobs at their own.
+        raise ValueError(
+            "the sandbox-backend host provider serves the Gym host on this job's loopback, which other jobs "
+            "can't reach; use mode='orchestrator', whose proxy they can"
+        )
     orch = SandboxedGymOrchestrator()
     session = orch.start(cfg)
 

@@ -54,7 +54,8 @@ def register_services_pool_items(config: pytest.Config, items: list[pytest.Item]
     Also assigns each test an ``xdist_group`` for ``pytest -n N --dist loadgroup``.
     Tests that lease a pooled platform share one group per pool, so each pool, with
     its data directory and Docker resource scope, runs on exactly one worker. Other
-    tests are grouped by module.
+    tests are grouped by module. ``--dist load`` ignores the groups: there, Docker
+    workers share one platform per pool (see ``_shares_platform_across_workers``).
     """
     manager = config.stash[_services_pool_manager_key]
     manager.register_collected_items(items)

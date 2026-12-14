@@ -52,29 +52,13 @@ Substitute `${DOCKER_HOST_IP}` with the value from step 1 (JSON does not expand 
 
 ## jobs-launcher — required for `WANDB_API_KEY` injection
 
-W&B (and other `from_secret` env vars) are injected by **jobs-launcher** before the training entrypoint runs. If launcher is missing or misconfigured, training starts without `WANDB_API_KEY` even when `integrations.wandb.api_key_secret` is set.
+W&B (and other `from_secret` env vars) are injected by **jobs-launcher** before the training entrypoint runs. The Docker executor puts it in every job container: it uses the binary at the execution profile's `launcher_tool_path` (default `/tools/jobs-launcher`) when the platform host has it, and otherwise copies it out of `launcher_image`, which defaults to the platform API image (`<platform.image_registry>/nhx-api:<platform.image_tag>`). No build step is needed.
 
-On the **platform host**, from the nemo-helix git root:
-
-```bash
-cd services/core/jobs/jobs-launcher
-./build-manual.sh linux amd64
-cd ../../../..
-```
-
-Point platform config at the built binary (absolute path), e.g. in `~/.nemo/config.yaml` under the Docker jobs executor:
-
-```yaml
-jobs:
-  executors:
-    docker:
-      launcher_tool_path: /path/to/nemo-helix/services/core/jobs/jobs-launcher/jobs-launcher
-```
-
-Restart Helix services after changing launcher path:
+When neither works, the job step fails instead of training without secrets, with `No jobs-launcher for the job container: ...`. Make the API image pullable from the platform host, or set `launcher_image` (an image that has the launcher at `launcher_tool_path`) or `launcher_tool_path` (an absolute path to a built binary) on the Docker executor in the platform config file Helix services run with: the file passed to `--config` when they were started, or `NHX_CONFIG_FILE_PATH`. Then restart them. `nemo services restart` reuses that file; to switch to an edited copy, pass it with `--config`:
 
 ```bash
 uv run nemo services restart
+uv run nemo services restart --config <platform-config.yaml>
 ```
 
 Successful injection appears in training logs:

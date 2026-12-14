@@ -46,7 +46,7 @@ auth:
     # groups_claim: "groups"
 ```
 
-Keep short NeMo Helix API scope names in `public_client.default_scopes`. When the IdP expects `api://<client-id>/platform:read`, set `public_client.scope_prefix` to `api://<client-id>/`. Clients add that prefix to the API scopes they request, and discovery returns it on the interactive client. Omit the `platform:*` scopes when the login token should not restrict API access. Role bindings still apply.
+Keep short NeMo Helix API scope names in `public_client.default_scopes`. When the IdP expects `api://<client-id>/platform:read`, set `public_client.scope_prefix` to `api://<client-id>/`. Clients add that prefix to the API scopes they request, and discovery returns it on the interactive client. For role-based access with a provider that issues no Helix API scopes, configure `bearer_token_source: id_token` and request the identity scopes your role bindings use.
 
 For opaque access tokens, add `introspect_opaque_tokens: true` under `auth.oidc`. Set `introspection_endpoint` if discovery does not provide it. If the endpoint requires client authentication, set `introspection_client_id` and `introspection_client_secret_env_var` to the client ID and the name of the environment variable containing its secret.
 

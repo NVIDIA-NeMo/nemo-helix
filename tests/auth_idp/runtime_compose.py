@@ -8,6 +8,7 @@ from typing import Callable
 import httpx
 from httpx import post as http_post
 from nemo_helix_ext.client.tls import HttpxTLSConfig, httpx_tls_config_from_env
+from nemo_helix_plugin.auth.workload_identity import docker_job_workload_group
 from nemo_helix_plugin.client.client import NemoClient
 
 from tests.auth_idp.common import jwt_claims
@@ -80,6 +81,9 @@ class ComposeAuthIdpRuntime:
     def workload_subject_token(self) -> str:
         return self.workload_provider_token().access_token
 
+    def unmanaged_kubernetes_subject_token(self) -> str:
+        raise AssertionError("compose runtime does not mint Kubernetes subject tokens")
+
     def exchange_workload_token(self, subject_token: str) -> TokenSet:
         assert self.workload_token_endpoint is not None
         assert self.provider.workload_provider_password_grant is not None
@@ -128,6 +132,9 @@ class ComposeAuthIdpRuntime:
 
     def workload_role_principals(self) -> list[str]:
         return list(self.provider.workload_expected_groups)
+
+    def managed_job_actor_principals(self, workspace: str) -> list[str]:
+        return [docker_job_workload_group(workspace)]
 
     def authenticate_device_flow(
         self,

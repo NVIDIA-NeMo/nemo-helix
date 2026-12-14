@@ -38,7 +38,9 @@ export const CreateFilesetStart: FC<CreateFilesetStartProps> = ({ workspace, onC
         }}
         canContinue={generatedJobRequest !== null}
         onContinue={() => {
-          if (generatedJobRequest) onContinue({ optionId: 'ai', jobRequest: generatedJobRequest });
+          if (generatedJobRequest) {
+            onContinue({ optionId: 'ai', jobRequest: generatedJobRequest });
+          }
         }}
         blockedHint="Generate a valid config to continue."
       >
@@ -55,8 +57,12 @@ export const CreateFilesetStart: FC<CreateFilesetStartProps> = ({ workspace, onC
       // Templates are the likeliest way in, so their cards are always the panel here.
       value="template"
       onChange={(id) => {
-        if (id === 'ai') setIsDescribing(true);
-        if (id === 'scratch') onContinue({ optionId: 'scratch' });
+        if (id === 'ai') {
+          setIsDescribing(true);
+        }
+        if (id === 'scratch') {
+          onContinue({ optionId: 'scratch' });
+        }
       }}
       slotDetail={
         <TemplateGroups

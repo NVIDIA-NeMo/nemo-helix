@@ -139,7 +139,7 @@ def test_authentik_manifest_compose_and_kubernetes_runtime_capabilities_stay_in_
     compose = runtimes["authentik-compose"]
     kubernetes = runtimes["authentik-kubernetes"]
 
-    assert compose == kubernetes - {"kubernetes_token_review"}
+    assert compose == kubernetes - {"kubernetes_managed_workload_exchange"}
     assert "interactive_user_token" not in compose
     assert "interactive_user_token" not in kubernetes
     assert "workload_provider_token" in compose
@@ -243,7 +243,11 @@ def test_zitadel_provider_config_loads_generic_client_credentials_grants(monkeyp
         "client_secret": "setup-secret",
         "client_auth_method": "client_secret_basic",
         "expected_subject": "nemo-setup",
-        "scope": "openid profile email groups urn:zitadel:iam:org:project:id:__ZITADEL_PROJECT_ID__:aud",
+        "scope": (
+            "openid profile email groups urn:zitadel:iam:org:project:id:__ZITADEL_PROJECT_ID__:aud "
+            "urn:zitadel:iam:org:project:id:__ZITADEL_INTROSPECTION_PROJECT_ID__:aud "
+            "urn:zitadel:iam:org:project:role:/platform:read urn:zitadel:iam:org:project:role:/platform:write"
+        ),
     }
     assert provider.workload_provider_password_grant == {
         "grant_type": "client_credentials",
@@ -251,5 +255,9 @@ def test_zitadel_provider_config_loads_generic_client_credentials_grants(monkeyp
         "client_secret": "workload-secret",
         "client_auth_method": "client_secret_basic",
         "expected_subject": "svc-nemo",
-        "scope": "openid profile email groups urn:zitadel:iam:org:project:id:__ZITADEL_PROJECT_ID__:aud",
+        "scope": (
+            "openid profile email groups urn:zitadel:iam:org:project:id:__ZITADEL_PROJECT_ID__:aud "
+            "urn:zitadel:iam:org:project:id:__ZITADEL_INTROSPECTION_PROJECT_ID__:aud "
+            "urn:zitadel:iam:org:project:role:/platform:read urn:zitadel:iam:org:project:role:/platform:write"
+        ),
     }

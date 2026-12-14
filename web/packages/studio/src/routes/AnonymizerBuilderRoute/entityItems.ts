@@ -18,7 +18,9 @@ export const buildEntitySections = (available: string[]): EntitySection[] => {
 
   for (const category of ENTITY_CATEGORIES) {
     const items = category.labels.filter((label) => remaining.delete(label));
-    if (items.length) sections.push({ heading: category.label, items });
+    if (items.length) {
+      sections.push({ heading: category.label, items });
+    }
   }
 
   if (remaining.size) {
@@ -38,7 +40,11 @@ export const customLabelCandidate = (
   selected: string[]
 ): string | null => {
   const candidate = input.trim();
-  if (!candidate) return null;
-  if (available.includes(candidate) || selected.includes(candidate)) return null;
+  if (!candidate) {
+    return null;
+  }
+  if (available.includes(candidate) || selected.includes(candidate)) {
+    return null;
+  }
   return candidate;
 };

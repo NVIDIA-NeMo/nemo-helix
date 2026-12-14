@@ -99,13 +99,17 @@ export const FilesetFileExplorer: FC<FilesetFileExplorerProps> = ({
   const autoExpandedForFolderRef = useRef<string | null>(null);
   useEffect(() => {
     const key = currentFolder ?? '';
-    if (!key || autoExpandedForFolderRef.current === key) return;
+    if (!key || autoExpandedForFolderRef.current === key) {
+      return;
+    }
     autoExpandedForFolderRef.current = key;
     const segments = key.split('/').filter(Boolean);
     let acc = '';
     for (const segment of segments) {
       acc = acc ? `${acc}/${segment}` : segment;
-      if (!expandedFolders.has(acc)) toggleFolderExpand(acc);
+      if (!expandedFolders.has(acc)) {
+        toggleFolderExpand(acc);
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only react to currentFolder changes
   }, [currentFolder]);

@@ -34,9 +34,8 @@ from unittest.mock import patch
 import click
 import httpx
 import pytest
-from nemo_agents_plugin.agent_config import AgentRegistration
 from nemo_agents_plugin.cli import AgentsCLI
-from nemo_agents_plugin.entities import NEMO_AGENTS_SPEC_CONFIG_FORMAT
+from nemo_helix_plugin.agents.types import RegisterAgentRequest
 from typer.testing import CliRunner
 
 runner = CliRunner()
@@ -231,7 +230,7 @@ def test_redeploy_lost_lease_prevents_upload_rollback(tmp_path: Path, make_cli_s
     with (
         patch(
             f"{_PATCH_PREFIX}._validate_agent_config_for_register",
-            return_value=({"name": "my-agent"}, NEMO_AGENTS_SPEC_CONFIG_FORMAT, AgentRegistration()),
+            return_value=(RegisterAgentRequest(name="my-agent"), []),
         ),
         patch("nemo_agents_plugin.cli_redeploy_lock.monotonic") as clock,
     ):

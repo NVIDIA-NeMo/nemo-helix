@@ -39,6 +39,7 @@ from nemo_evals.image_builds.models import TERMINAL_BUILD_STATUSES, ImageBuild
 from nemo_evals.jobs.agent_evaluate import DEFAULT_RESULT_NAME, SUMMARY_FILE_NAME
 from nemo_evals.jobs.agent_spec import AgentEvalInputSpec, HarborBuiltinAgentSource, HarborRunnerTarget
 from nemo_evals.jobs.publication import PublicationOutcome
+from nemo_evals.sandbox_profiles_cli import add_sandbox_profiles_commands
 from nemo_evals.sdk.resources import Evaluator
 from nemo_evals.sdk.taskset_run_resources import NamedTask, TasksetRunResults, TasksetRunSubmitError
 from nemo_evals.taskset_runs.controller import MAX_BUNDLE_ATTEMPTS
@@ -558,6 +559,7 @@ def add_runs_commands(app: typer.Typer, client_factory: Callable[[], NemoClient]
     runs = typer.Typer(name="runs", help="Kubernetes taskset runs: one Job per Harbor task.", no_args_is_help=True)
     app.add_typer(runs)
     add_progress_commands(runs, client_factory)
+    add_sandbox_profiles_commands(runs, client_factory)
 
     @runs.command("submit")
     def submit(
@@ -595,7 +597,10 @@ def add_runs_commands(app: typer.Typer, client_factory: Callable[[], NemoClient]
         ),
         agent: str = typer.Option("oracle", "--agent", help="Harbor built-in agent (without --spec-file)."),
         sandbox_profile: str | None = typer.Option(
-            None, "--sandbox-profile", help="Operator sandbox profile; default: the operator's (without --spec-file)."
+            None,
+            "--sandbox-profile",
+            help="Operator sandbox profile, from `nemo evals runs sandbox-profiles list`; default: the operator's "
+            "(without --spec-file).",
         ),
         dispatcher_profile: str | None = typer.Option(None, "--dispatcher-profile", help="Jobs profile for task Jobs."),
         cpus: int | None = typer.Option(
@@ -1147,13 +1152,15 @@ def _status_table(
     """The status screen; ``workspace_flag`` (see ``_workspace_flag``) completes its printed commands."""
     phase, result = _text(run.phase), _text(run.result_state)
     queue = _queue_line(run, now)
+    # A task named from the pinned taskset has no row until the controller creates its record.
+    has_rows = any(t.task is not None for t in tasks)
     lines = [
         f"Run {run.run_id}",
         f"  taskset   {_short_ref(run.taskset_ref)}",
         f"  accepted  {_clock(run.accepted_at)}",
         *([queue] if queue else []),
         f"  status    {_run_state(run, bundle)} (phase {phase}, result {result})",
-        f"  progress  {_progress_line(run.progress)}",
+        f"  progress  {_progress_line(run.progress, ended=run.phase in _RUN_TERMINAL, has_tasks=has_rows)}",
     ]
     if bundle is not None:
         lines.append(f"  bundle    {bundle.job} (attempt {bundle.attempt} of {MAX_BUNDLE_ATTEMPTS}): {bundle.status}")
@@ -1169,7 +1176,7 @@ def _status_table(
         lines.append(f"  completed tasks' scores: nemo evals runs results {run.run_id}{workspace_flag}")
     lines.append("")
     if not tasks:
-        return [*lines, "no tasks yet"]
+        return [*lines, _no_tasks(run)]
     lines += _task_lines(tasks, run)
     done = [p for p in phases if p in SETTLED_MEMBER_PHASES]
     counts = {p: done.count(p) for p in SETTLED_MEMBER_PHASES}
@@ -1179,9 +1186,18 @@ def _status_table(
     return lines
 
 
-def _progress_line(progress: TasksetRunProgress | None) -> str:
-    """The ``progress`` cell: tasks queued, being created, running (by Job status), then settled by phase."""
+def _progress_line(progress: TasksetRunProgress | None, *, ended: bool = False, has_tasks: bool = False) -> str:
+    """The ``progress`` cell: tasks queued, being created, running (by Job status), then settled by phase.
+
+    A run without a stored snapshot has no counts to show. That is "no tasks yet" only while the run is open and
+    has none: a run that ended before snapshots were stored, before its tasks were created, or when its final
+    counts could not be taken has none, and never gets one.
+    """
     if progress is None:
+        if ended:
+            return "unavailable: this run has no final progress snapshot"
+        if has_tasks:
+            return "unavailable: the run controller has not stored it yet"
         return "no tasks yet; the run controller creates them on its next pass"
     members, queued = progress.members, progress.queued
     parts = [f"{queued} queued"] if queued else []
@@ -1271,11 +1287,17 @@ def _short_ref(ref: str) -> str:
     return f"{name}{sep}{digest[:8]}"
 
 
+def _no_tasks(run: TasksetRunStatus | None) -> str:
+    """The line for a run with no task to list. An ended run gets no more: "yet" would have the reader wait."""
+    ended = run is not None and run.phase in _RUN_TERMINAL
+    return "no tasks: the run ended before any was created" if ended else "no tasks yet"
+
+
 def _results_table(results: TasksetRunResults, *, workspace_flag: str = "") -> list[str]:
     """The results screen; ``workspace_flag`` (see ``_workspace_flag``) completes its printed command."""
     tasks, record = results.tasks, results.result
     if not tasks:
-        return ["no tasks yet"]
+        return [_no_tasks(results.run)]
     found = [t.result for t in tasks if t.result is not None]
     names = list(dict.fromkeys(score.name for result in found for score in result.scores.scores))
     states = [_state_cell(t, results.run) for t in tasks]
@@ -1297,10 +1319,10 @@ def _results_table(results: TasksetRunResults, *, workspace_flag: str = "") -> l
     unrecorded = [
         t.task.job or t.task.task
         for t in tasks
-        if t.result is None and t.task is not None and _text(t.task.job_status) == "completed"
+        if t.result is None and t.task is not None and t.task.phase is MemberPhase.SUCCEEDED
     ]
     if unrecorded:
-        lines.append(f"warning: completed without a result record: {', '.join(unrecorded)}")
+        lines.append(f"warning: succeeded without a result record: {', '.join(unrecorded)}")
     if record is not None:  # the run's own record, from the merged bundle
         summary = record.summary
         counts = (
@@ -1374,7 +1396,9 @@ def add_progress_commands(runs: typer.Typer, client_factory: Callable[[], NemoCl
         taskset_runs = Evaluator.from_client(client).taskset_runs
         try:
             while True:
-                run = taskset_runs.retrieve(run_id, workspace=workspace)  # once per refresh: header and rows agree
+                # Once per refresh. The rows are read now; the progress line is the controller's last snapshot,
+                # so it can be up to a cycle behind them.
+                run = taskset_runs.retrieve(run_id, workspace=workspace)
                 tasks = list(taskset_runs.iter_tasks(run))
                 bundle = newest_bundle_job(client, run_id, workspace=workspace)
                 if output_json:

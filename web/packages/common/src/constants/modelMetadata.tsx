@@ -65,7 +65,7 @@ export interface ModelMetadata {
 
 // Information from Customizer docs:
 // https://docs.nvidia.com/nemo/microservices/latest/fine-tune/models/index.html
-export const META_MODEL_METADATA: Record<string, ModelMetadata> = {
+const META_MODEL_METADATA: Record<string, ModelMetadata> = {
   'meta/llama-3.3-70b-instruct': {
     name: 'Llama-3.3-70b Instruct',
     creator: 'Meta',
@@ -158,7 +158,7 @@ export const META_MODEL_METADATA: Record<string, ModelMetadata> = {
   },
 };
 
-export const NEMOTRON_MODEL_METADATA: Record<string, ModelMetadata> = {
+const NEMOTRON_MODEL_METADATA: Record<string, ModelMetadata> = {
   'nvidia/nemotron-3.5-lightning-30b-a3b': {
     name: 'NVIDIA Nemotron 3.5 Lightning 30B A3B',
     creator: 'NVIDIA',
@@ -207,7 +207,7 @@ export const NEMOTRON_MODEL_METADATA: Record<string, ModelMetadata> = {
   },
 };
 
-export const MICROSOFT_MODEL_METADATA: Record<string, ModelMetadata> = {
+const MICROSOFT_MODEL_METADATA: Record<string, ModelMetadata> = {
   'microsoft/phi-4': {
     name: 'Microsoft Phi-4',
     creator: 'Microsoft',

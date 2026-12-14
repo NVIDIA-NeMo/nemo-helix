@@ -1,0 +1,148 @@
+// SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+import { useEntitiesListWorkspaces } from '@nemo/sdk/generated/platform/entity-store';
+import {
+  useCommandRegistryActions,
+  useRegisterCommands,
+} from '@studio/components/CommandPalette/hooks';
+import {
+  GO_TO_SHORTCUTS,
+  OPEN_PALETTE_COMMAND_ID,
+  OPEN_PALETTE_SHORTCUT,
+  SHOW_SHORTCUTS_COMMAND_ID,
+  SHOW_SHORTCUTS_SHORTCUT,
+} from '@studio/components/CommandPalette/shortcuts';
+import type { StudioCommand } from '@studio/components/CommandPalette/types';
+import type { NavInputItem, NavItem } from '@studio/components/Layouts/NavigationDrawer/types';
+import { isGroup } from '@studio/components/Layouts/NavigationDrawer/utils';
+import { useRecentWorkspaces } from '@studio/components/WorkspaceDropdown/useRecentWorkspaces';
+import { useSwitchWorkspace } from '@studio/components/WorkspaceDropdown/useSwitchWorkspace';
+import { DEFAULT_LARGE_PAGE_SIZE } from '@studio/constants/constants';
+import { LINK_DOCS_STUDIO } from '@studio/constants/links';
+import { useWorkspaceFromPathIfExists } from '@studio/hooks/useWorkspaceFromPath';
+import { useWorkspaceNavItems } from '@studio/routes/WorkspaceLayout/useWorkspaceNavItems';
+import { useMemo, type FC } from 'react';
+import { useNavigate } from 'react-router';
+
+interface NavTarget {
+  id: string;
+  label: string;
+  group?: string;
+  icon?: NavItem['slotIcon'];
+  href: string;
+}
+
+/** Every linkable nav row, with the group it sits under. */
+const flattenNav = (items: NavInputItem[]): NavTarget[] =>
+  items.flatMap((entry) => {
+    const group = isGroup(entry) ? entry.group : undefined;
+    const rows = isGroup(entry) ? entry.items : [entry];
+    return rows.flatMap((row) =>
+      [row, ...(row.subItems ?? [])].flatMap((item) =>
+        item.href !== undefined && typeof item.slotLabel === 'string'
+          ? [{ id: item.id, label: item.slotLabel, group, icon: item.slotIcon, href: item.href }]
+          : []
+      )
+    );
+  });
+
+/** "Go to" commands for the workspace's nav, so the palette always matches the sidebar. */
+const WorkspaceNavCommands: FC<{ workspace: string }> = ({ workspace }) => {
+  const navigate = useNavigate();
+  const navItems = useWorkspaceNavItems(workspace);
+
+  const commands = useMemo<StudioCommand[]>(
+    () =>
+      flattenNav(navItems).map((target) => ({
+        id: `nav.${target.id}`,
+        title: target.label,
+        section: 'Navigation',
+        keywords: target.group ? [target.group] : undefined,
+        icon: target.icon,
+        shortcut: GO_TO_SHORTCUTS[target.id],
+        perform: () => navigate(target.href),
+      })),
+    [navItems, navigate]
+  );
+
+  useRegisterCommands(commands);
+  return null;
+};
+
+/** "Switch to" commands for recent workspaces that still exist. */
+const WorkspaceSwitchCommands: FC<{ workspace: string | undefined }> = ({ workspace }) => {
+  const switchWorkspace = useSwitchWorkspace();
+  const { recentWorkspaces } = useRecentWorkspaces();
+  const { data } = useEntitiesListWorkspaces(
+    { page: 1, page_size: DEFAULT_LARGE_PAGE_SIZE },
+    { query: { enabled: recentWorkspaces.length > 0, staleTime: 5_000 } }
+  );
+
+  const commands = useMemo<StudioCommand[]>(() => {
+    const available = new Set(data?.data?.map((w) => w.name));
+    return recentWorkspaces
+      .filter((name) => name !== workspace && available.has(name))
+      .map((name) => ({
+        id: `workspace.${name}`,
+        title: `Switch to ${name}`,
+        section: 'Workspaces',
+        keywords: ['workspace', 'change'],
+        perform: () => switchWorkspace(name),
+      }));
+  }, [recentWorkspaces, data, workspace, switchWorkspace]);
+
+  useRegisterCommands(commands);
+  return null;
+};
+
+const HelpCommands: FC = () => {
+  const actions = useCommandRegistryActions();
+
+  const commands = useMemo<StudioCommand[]>(
+    () => [
+      {
+        id: OPEN_PALETTE_COMMAND_ID,
+        title: 'Search or jump to anything',
+        section: 'Help',
+        shortcut: OPEN_PALETTE_SHORTCUT,
+        global: true,
+        hidden: true,
+        perform: () => actions?.setPaletteOpen((open) => !open),
+      },
+      {
+        id: SHOW_SHORTCUTS_COMMAND_ID,
+        title: 'Keyboard shortcuts',
+        section: 'Help',
+        keywords: ['hotkeys', 'keys', 'help'],
+        shortcut: SHOW_SHORTCUTS_SHORTCUT,
+        perform: () => actions?.setHelpOpen(true),
+      },
+      {
+        id: 'help.docs',
+        title: 'Open documentation',
+        section: 'Help',
+        keywords: ['docs', 'help', 'guide'],
+        perform: () => window.open(LINK_DOCS_STUDIO, '_blank', 'noopener,noreferrer'),
+      },
+    ],
+    [actions]
+  );
+
+  useRegisterCommands(commands);
+  return null;
+};
+
+/** Commands on every page. Pages add their own with `useRegisterCommands`. */
+export const CoreCommands: FC<{ workspaceNav: boolean }> = ({ workspaceNav }) => {
+  const workspace = useWorkspaceFromPathIfExists();
+  return (
+    <>
+      <HelpCommands />
+      <WorkspaceSwitchCommands workspace={workspace} />
+      {workspace && workspaceNav ? (
+        <WorkspaceNavCommands key={workspace} workspace={workspace} />
+      ) : null}
+    </>
+  );
+};

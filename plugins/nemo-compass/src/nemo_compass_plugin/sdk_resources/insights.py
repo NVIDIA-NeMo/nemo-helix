@@ -31,6 +31,7 @@ class _Unset(Enum):
 
 _UNSET = _Unset.VALUE
 _NullableRatingUpdate: TypeAlias = InsightRating | None | _Unset
+_NullableTextUpdate: TypeAlias = str | None | _Unset
 
 
 class _InsightUpdatePatch(TypedDict, total=False):
@@ -41,6 +42,8 @@ class _InsightUpdatePatch(TypedDict, total=False):
     updated_date: datetime
     severity: InsightRating | None
     confidence: InsightRating | None
+    resolved_by_evaluation: str | None
+    resolution_note: str | None
 
 
 def _insight_from_response(data: dict[str, object]) -> Insight:
@@ -85,6 +88,8 @@ def _build_create_body(
     updated_date: datetime | None,
     severity: InsightRating | None = None,
     confidence: InsightRating | None = None,
+    resolved_by_evaluation: str | None = None,
+    resolution_note: str | None = None,
 ) -> CreateInsightRequest:
     body = CreateInsightRequest(
         title=title,
@@ -95,6 +100,8 @@ def _build_create_body(
         updated_date=updated_date,
         severity=severity,
         confidence=confidence,
+        resolved_by_evaluation=resolved_by_evaluation,
+        resolution_note=resolution_note,
     )
     return body
 
@@ -108,6 +115,8 @@ def _build_update_body(
     updated_date: datetime | None,
     severity: _NullableRatingUpdate = _UNSET,
     confidence: _NullableRatingUpdate = _UNSET,
+    resolved_by_evaluation: _NullableTextUpdate = _UNSET,
+    resolution_note: _NullableTextUpdate = _UNSET,
 ) -> UpdateInsightRequest:
     update: _InsightUpdatePatch = {}
     if agent is not None:
@@ -124,6 +133,10 @@ def _build_update_body(
         update["severity"] = severity
     if not isinstance(confidence, _Unset):
         update["confidence"] = confidence
+    if not isinstance(resolved_by_evaluation, _Unset):
+        update["resolved_by_evaluation"] = resolved_by_evaluation
+    if not isinstance(resolution_note, _Unset):
+        update["resolution_note"] = resolution_note
     return UpdateInsightRequest(**update)
 
 
@@ -134,8 +147,11 @@ def _list_params(
     sort: str,
     agent: str | None,
     status: InsightStatus | str | None,
+    include_experiment_count: bool = True,
 ) -> ListInsightsQueryParams:
     params: ListInsightsQueryParams = {"page": page, "page_size": page_size, "sort": sort}
+    if not include_experiment_count:
+        params["include_experiment_count"] = False
     if agent is not None:
         params["agent"] = agent
     if status is not None:
@@ -161,6 +177,8 @@ class _InsightResource:
         updated_date: datetime | None = None,
         severity: InsightRating | None = None,
         confidence: InsightRating | None = None,
+        resolved_by_evaluation: str | None = None,
+        resolution_note: str | None = None,
     ) -> Insight:
         body = _build_create_body(
             title=title,
@@ -171,6 +189,8 @@ class _InsightResource:
             updated_date=updated_date,
             severity=severity,
             confidence=confidence,
+            resolved_by_evaluation=resolved_by_evaluation,
+            resolution_note=resolution_note,
         )
         with httpx_status_errors():
             response = self._client.create_insight(workspace=workspace, body=body)
@@ -185,6 +205,7 @@ class _InsightResource:
         sort: str = "-created_at",
         agent: str | None = None,
         status: InsightStatus | str | None = None,
+        include_experiment_count: bool = True,
     ) -> InsightPage:
         with httpx_status_errors():
             response = self._client.list_insights(
@@ -195,6 +216,7 @@ class _InsightResource:
                     sort=sort,
                     agent=agent,
                     status=status,
+                    include_experiment_count=include_experiment_count,
                 ),
             )
             response.page()
@@ -217,6 +239,8 @@ class _InsightResource:
         updated_date: datetime | None = None,
         severity: _NullableRatingUpdate = _UNSET,
         confidence: _NullableRatingUpdate = _UNSET,
+        resolved_by_evaluation: _NullableTextUpdate = _UNSET,
+        resolution_note: _NullableTextUpdate = _UNSET,
     ) -> Insight:
         body = _build_update_body(
             agent=agent,
@@ -226,6 +250,8 @@ class _InsightResource:
             updated_date=updated_date,
             severity=severity,
             confidence=confidence,
+            resolved_by_evaluation=resolved_by_evaluation,
+            resolution_note=resolution_note,
         )
         with httpx_status_errors():
             response = self._client.update_insight(workspace=workspace, insight_id=insight_id, body=body)
@@ -258,6 +284,8 @@ class _AsyncInsightResource:
         updated_date: datetime | None = None,
         severity: InsightRating | None = None,
         confidence: InsightRating | None = None,
+        resolved_by_evaluation: str | None = None,
+        resolution_note: str | None = None,
     ) -> Insight:
         body = _build_create_body(
             title=title,
@@ -268,6 +296,8 @@ class _AsyncInsightResource:
             updated_date=updated_date,
             severity=severity,
             confidence=confidence,
+            resolved_by_evaluation=resolved_by_evaluation,
+            resolution_note=resolution_note,
         )
         with httpx_status_errors():
             response = await self._client.create_insight(workspace=workspace, body=body)
@@ -282,6 +312,7 @@ class _AsyncInsightResource:
         sort: str = "-created_at",
         agent: str | None = None,
         status: InsightStatus | str | None = None,
+        include_experiment_count: bool = True,
     ) -> InsightPage:
         with httpx_status_errors():
             response = await self._client.list_insights(
@@ -292,6 +323,7 @@ class _AsyncInsightResource:
                     sort=sort,
                     agent=agent,
                     status=status,
+                    include_experiment_count=include_experiment_count,
                 ),
             )
             response.page()
@@ -314,6 +346,8 @@ class _AsyncInsightResource:
         updated_date: datetime | None = None,
         severity: _NullableRatingUpdate = _UNSET,
         confidence: _NullableRatingUpdate = _UNSET,
+        resolved_by_evaluation: _NullableTextUpdate = _UNSET,
+        resolution_note: _NullableTextUpdate = _UNSET,
     ) -> Insight:
         body = _build_update_body(
             agent=agent,
@@ -323,6 +357,8 @@ class _AsyncInsightResource:
             updated_date=updated_date,
             severity=severity,
             confidence=confidence,
+            resolved_by_evaluation=resolved_by_evaluation,
+            resolution_note=resolution_note,
         )
         with httpx_status_errors():
             response = await self._client.update_insight(workspace=workspace, insight_id=insight_id, body=body)

@@ -62,7 +62,9 @@ export const useSubmitSwitchyardOptimization = ({
 
   return useCallback(
     async (values: SwitchyardFormOutput): Promise<void> => {
-      if (!agentName) throw new Error('No agent selected.');
+      if (!agentName) {
+        throw new Error('No agent selected.');
+      }
 
       const job = await agentOptimizationCreateRunStrategyJob(workspace, {
         name: values.name,

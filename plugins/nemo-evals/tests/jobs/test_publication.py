@@ -632,7 +632,7 @@ def _evaluate_spec(*, required: bool = True, **intake: Any) -> EvaluateSpec:
 def test_evaluate_job_does_not_publish_without_a_publication_spec(
     tmp_path: Path, mocker: MockerFixture, intake: InMemoryIntakeService
 ) -> None:
-    mocker.patch("nemo_evals.jobs.utils.Evaluator", return_value=_FakeRowEvaluator())
+    mocker.patch("nemo_evals.jobs.job_evaluator.Evaluator", return_value=_FakeRowEvaluator())
     client = intake.client()
 
     spec = EvaluateSpec(metrics=[_INLINE_METRIC], dataset=[{"question": "2+2?"}])
@@ -648,7 +648,7 @@ def test_evaluate_job_persists_the_run_identity_it_published_under(
     # `EvaluationResult` carries no timings, so without this artifact a re-publish would have to mint
     # a new `started_at` — a different span `start_time` for the same session, which writes a second
     # trajectory rather than replacing the first.
-    mocker.patch("nemo_evals.jobs.utils.Evaluator", return_value=_FakeRowEvaluator())
+    mocker.patch("nemo_evals.jobs.job_evaluator.Evaluator", return_value=_FakeRowEvaluator())
     client = intake.client()
     ctx = _job_context(tmp_path, job_id="job-1")
 
@@ -672,7 +672,7 @@ def test_evaluate_job_publishes_rows_through_the_real_sync_bridge(
     tmp_path: Path, mocker: MockerFixture, intake: InMemoryIntakeService
 ) -> None:
     evaluator = _FakeRowEvaluator()
-    mocker.patch("nemo_evals.jobs.utils.Evaluator", return_value=evaluator)
+    mocker.patch("nemo_evals.jobs.job_evaluator.Evaluator", return_value=evaluator)
     client = intake.client()
 
     result = AsyncEvaluateJob().run(
@@ -701,10 +701,33 @@ def test_evaluate_job_publishes_rows_through_the_real_sync_bridge(
     assert len(session_id.removeprefix("job-1:")) == 64
 
 
+def test_evaluate_job_publishes_a_model_target_under_its_model_name_alone(
+    tmp_path: Path, mocker: MockerFixture, intake: InMemoryIntakeService
+) -> None:
+    mocker.patch("nemo_evals.jobs.job_evaluator.Evaluator", return_value=_FakeRowEvaluator())
+    client = intake.client()
+    spec = EvaluateSpec(
+        metrics=[_INLINE_METRIC],
+        dataset=[{"question": "2+2?", "qid": "q-1"}],
+        target=Model(name="gpt-4o", url="http://model"),
+        params=RunConfigOnlineModel(),
+        publication=RowPublicationSpec(intake=RowIntakePublicationSpec(evaluation_id="eval-1")),
+    )
+
+    result = AsyncEvaluateJob().run(spec.model_dump(), ctx=_job_context(tmp_path, job_id="job-1"), async_client=client)
+
+    assert result["publication"]["status"] == HelixJobStatus.COMPLETED
+    # No agent is invented: Intake reads a blank agent name as no agent, so `agent_names` stays
+    # empty while the model identifies the run.
+    agent = intake.atif_requests[0]["agent"]
+    assert agent["name"] == ""
+    assert agent["model_name"] == "gpt-4o"
+
+
 def test_evaluate_job_uses_the_configured_test_case_id_column(
     tmp_path: Path, mocker: MockerFixture, intake: InMemoryIntakeService
 ) -> None:
-    mocker.patch("nemo_evals.jobs.utils.Evaluator", return_value=_FakeRowEvaluator())
+    mocker.patch("nemo_evals.jobs.job_evaluator.Evaluator", return_value=_FakeRowEvaluator())
     client = intake.client()
 
     AsyncEvaluateJob().run(
@@ -722,7 +745,7 @@ def test_evaluate_job_without_a_job_id_cannot_publish(
 ) -> None:
     # A row result carries no run id of its own, so without a job id there is nothing stable to key
     # sessions on.
-    mocker.patch("nemo_evals.jobs.utils.Evaluator", return_value=_FakeRowEvaluator())
+    mocker.patch("nemo_evals.jobs.job_evaluator.Evaluator", return_value=_FakeRowEvaluator())
     client = intake.client()
 
     result = AsyncEvaluateJob().run(
@@ -739,7 +762,7 @@ def test_evaluate_job_without_a_job_id_cannot_publish(
 def test_evaluate_job_reports_a_bad_test_case_id_column(
     tmp_path: Path, mocker: MockerFixture, intake: InMemoryIntakeService
 ) -> None:
-    mocker.patch("nemo_evals.jobs.utils.Evaluator", return_value=_FakeRowEvaluator())
+    mocker.patch("nemo_evals.jobs.job_evaluator.Evaluator", return_value=_FakeRowEvaluator())
     client = intake.client()
 
     result = AsyncEvaluateJob().run(
@@ -753,15 +776,55 @@ def test_evaluate_job_reports_a_bad_test_case_id_column(
     assert intake.atif_requests == []
 
 
-def test_row_target_without_a_derivable_agent_name_is_rejected_at_submit() -> None:
-    # A Model target names a model, not an agent. Without this the run would publish every
-    # trajectory under an empty agent name.
+def test_row_model_target_publishes_without_an_agent_name() -> None:
+    # A Model target names a model, not an agent. It publishes under its model name alone, so no
+    # agent name is required, and none is invented.
+    spec = EvaluateInputSpec(
+        metrics=[_INLINE_METRIC],
+        dataset=[{"question": "2+2?"}],
+        target=Model(name="gpt-4o", url="http://model"),
+        params=RunConfigOnlineModel(),
+        publication=RowPublicationSpec(intake=RowIntakePublicationSpec(evaluation_id="eval-1")),
+    )
+
+    assert spec.publication is not None and spec.publication.intake is not None
+    assert spec.publication.intake.agent_name is None
+    assert target_agent_identity(spec.target) == (None, "gpt-4o")
+
+
+def test_row_model_ref_target_publishes_without_an_agent_name() -> None:
+    # Studio submits a model as a `workspace/name` ref, which names nothing until the service resolves it.
+    spec = EvaluateInputSpec(
+        metrics=[_INLINE_METRIC],
+        dataset=[{"question": "2+2?"}],
+        target="default/my-model",
+        params=RunConfigOnlineModel(),
+        publication=RowPublicationSpec(intake=RowIntakePublicationSpec(evaluation_id="eval-1")),
+    )
+
+    assert spec.publication is not None and spec.publication.intake is not None
+    assert spec.publication.intake.agent_name is None
+
+
+@pytest.mark.parametrize("name", ["", "   "])
+def test_row_model_target_with_a_blank_name_and_no_agent_name_is_rejected_at_submit(name: str) -> None:
+    # A model that names nothing leaves the run with neither an agent nor a model to attribute it to.
     with pytest.raises(ValidationError, match="agent_name` is required"):
         EvaluateInputSpec(
             metrics=[_INLINE_METRIC],
             dataset=[{"question": "2+2?"}],
-            target=Model(name="gpt-4o", url="http://model"),
+            target=Model(name=name, url="http://model"),
             params=RunConfigOnlineModel(),
+            publication=RowPublicationSpec(intake=RowIntakePublicationSpec(evaluation_id="eval-1")),
+        )
+
+
+def test_row_offline_evaluation_without_an_agent_name_is_rejected_at_submit() -> None:
+    # No target at all means no identity of any kind, so the run would publish every trajectory unattributed.
+    with pytest.raises(ValidationError, match="agent_name` is required"):
+        EvaluateInputSpec(
+            metrics=[_INLINE_METRIC],
+            dataset=[{"question": "2+2?", "response": "4"}],
             publication=RowPublicationSpec(intake=RowIntakePublicationSpec(evaluation_id="eval-1")),
         )
 
@@ -834,7 +897,7 @@ def test_agent_publication_splits_otlp_traces_at_the_spec_budget(intake: InMemor
 def test_evaluate_job_forwards_the_otlp_request_budget(
     tmp_path: Path, mocker: MockerFixture, intake: InMemoryIntakeService
 ) -> None:
-    mocker.patch("nemo_evals.jobs.utils.Evaluator", return_value=_FakeRowEvaluator())
+    mocker.patch("nemo_evals.jobs.job_evaluator.Evaluator", return_value=_FakeRowEvaluator())
     forwarded = mocker.patch("nemo_evals.jobs.publication.publish_to_intake", wraps=publish_to_intake)
 
     AsyncEvaluateJob().run(

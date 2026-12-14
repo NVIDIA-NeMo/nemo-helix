@@ -47,6 +47,9 @@ export const isNotFoundError = (error: unknown): boolean => hasStatus(error, 404
 /** A 400 from the platform API: the request itself was refused, so retrying it as-is cannot help. */
 export const isBadRequestError = (error: unknown): boolean => hasStatus(error, 400);
 
+/** A 422 from the platform API: the request failed validation, so retrying it as-is cannot help. */
+export const isUnprocessableEntityError = (error: unknown): boolean => hasStatus(error, 422);
+
 /** A 409 from the platform API, such as a create whose name is already taken. */
 export const isConflictError = (error: unknown): boolean => hasStatus(error, 409);
 
@@ -152,6 +155,8 @@ export const getErrorMessage = (error: AxiosError | Error, fallbackMessage?: str
 
 export const swallowConflict = <T>(promise: Promise<T>): Promise<T | undefined> =>
   promise.catch((e: unknown) => {
-    if (e instanceof AxiosError && e.response?.status === 409) return undefined;
+    if (e instanceof AxiosError && e.response?.status === 409) {
+      return undefined;
+    }
     throw e;
   });

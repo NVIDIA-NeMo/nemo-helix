@@ -27,7 +27,9 @@ export function useResolvedTasks(rows: TasksetTaskRow[]) {
   const batches = useMemo(() => {
     const grouped = new Map<string, Set<string>>();
     rows.forEach(({ workspace, name }) => {
-      if (!grouped.has(workspace)) grouped.set(workspace, new Set());
+      if (!grouped.has(workspace)) {
+        grouped.set(workspace, new Set());
+      }
       grouped.get(workspace)?.add(name);
     });
     return [...grouped].flatMap(([workspace, names]) => {
@@ -45,7 +47,9 @@ export function useResolvedTasks(rows: TasksetTaskRow[]) {
       const failed = new Set<string>();
       results.forEach(({ data, error }, i) => {
         const { workspace, names } = batches[i];
-        if (error) names.forEach((name) => failed.add(taskRef({ workspace, name })));
+        if (error) {
+          names.forEach((name) => failed.add(taskRef({ workspace, name })));
+        }
         data?.data.forEach((task) => byRef.set(taskRef(task), task));
       });
       const errors = results.flatMap(({ error }) => (error ? [error] : []));

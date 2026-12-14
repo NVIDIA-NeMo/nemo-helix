@@ -17,7 +17,9 @@ interface BenignInterviewCardProps {
 
 // The interview Q&A captured during the last benign-suite generation — the "why" behind the current suite.
 export const BenignInterviewCard: FC<BenignInterviewCardProps> = ({ interview }) => {
-  if (interview.length === 0) return null;
+  if (interview.length === 0) {
+    return null;
+  }
   return (
     <Stack gap="density-md">
       {interview.map((qa, index) => (

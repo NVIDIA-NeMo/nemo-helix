@@ -26,7 +26,9 @@ const isHeading = (node: HastNode): boolean =>
   node.type === 'element' && node.tagName !== undefined && HEADING_TAGS.has(node.tagName);
 
 const getText = (node: HastNode): string => {
-  if (node.type === 'text') return node.value ?? '';
+  if (node.type === 'text') {
+    return node.value ?? '';
+  }
   return (node.children ?? []).map(getText).join('');
 };
 
@@ -55,10 +57,14 @@ export const rehypeHeadingIds = () => (tree: HastNode) => {
 
   visitHeadings(tree, (heading) => {
     heading.properties ??= {};
-    if (heading.properties.id) return;
+    if (heading.properties.id) {
+      return;
+    }
 
     const base = toSlug(getText(heading));
-    if (!base) return;
+    if (!base) {
+      return;
+    }
 
     let slug = base;
     while (occurrences.has(slug)) {

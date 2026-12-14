@@ -37,8 +37,8 @@ import httpx
 import pytest
 from nemo_evals.config import RunControllerConfig
 from nemo_evals.entities import AgentEvalResultEntity
+from nemo_evals.job_sources import TASK_JOB_SOURCE
 from nemo_evals.jobs.agent_spec import AgentEvalSpec, HarborBuiltinAgentSource, HarborRunnerTarget
-from nemo_evals.jobs.harbor_task_dispatch import TASK_JOB_SOURCE
 from nemo_evals.jobs.harbor_task_spec import PreparedHarborEnvironment, PreparedImage
 from nemo_evals.jobs.taskset_bundle import BUNDLE_JOB_SOURCE
 from nemo_evals.taskset_runs import controller as controller_module
@@ -52,6 +52,7 @@ from nemo_evals.taskset_runs.entities import (
     TasksetRunMemberEntity,
     TasksetRunPhase,
 )
+from nemo_evals.taskset_runs.progress import build_progress
 from nemo_evals.taskset_runs.run_evaluation import RunEvaluations
 from nemo_evals.taskset_runs.slots import RunTally, allocate, run_cap
 from nemo_evals.taskset_runs.specs import TasksetRunPlan
@@ -172,7 +173,7 @@ class SimJob:
             source=self.request.source,
             spec=self.request.spec,
             platform_spec=self.request.platform_spec,
-            fileset=f"{self.workspace}/{self.name}",
+            fileset=f"{self.name}-out",
             status=self.status,
             error_details=self.error_details,
             created_at=self.saved_at,
@@ -284,7 +285,8 @@ class FakeJobsCluster:
             name=name,
             job=job.id,
             workspace=workspace,
-            artifact_url=f"{workspace}/{job_name}-out#results/{name}",
+            attempt_id=f"attempt-{job_name}",
+            artifact_url=f"{workspace}/{job_name}-out#results/attempt-{job_name}/{name}",
             artifact_storage_type=FileStorageType.FILESET,
         )
 
@@ -626,6 +628,7 @@ class Sim:
         self.cycle_grants: list[str] = []  # run ids, in the order the grant phase wrote create intents
         self.grant_order: list[str] | None = None  # allocate()'s output this cycle
         self.disrupted: set[str] = set()  # run ids whose settle phase a fault disrupted this cycle
+        self.plan_unread: set[str] = set()  # run ids whose plan load failed this cycle
         self.crashed = False
         self.task_jobs: dict[tuple[str, str], str] = {}  # (run id, member) -> task_job ever written
         self._settled: dict[tuple[str, str], tuple[MemberPhase, int]] = {}
@@ -775,6 +778,7 @@ class Sim:
         self.cycle += 1
         self.cycle_start = self.clock.now
         self.cycle_grants, self.grant_order, self.disrupted, self.crashed = [], None, set(), False
+        self.plan_unread = set()
         self.settle_timed_out, self.drains_ended, self.retrying = False, set(), False
         if before is not None:
             await before(self)
@@ -897,8 +901,10 @@ class Sim:
     async def _load_plan(self, run: TasksetRunEntity) -> TasksetRunPlan:
         sim_run = self.by_id[run.id]
         if self.files_down or sim_run.files_5xx:
+            self.plan_unread.add(run.id)
             raise _http_error(InternalServerError, 503, "files service unavailable", "GET")
         if sim_run.unreadable:
+            self.plan_unread.add(run.id)
             raise PlanDigestMismatchError(run.plan_ref, run.plan_digest, "0" * 64)
         sim_run.ever_loaded = True
         return sim_run.plan
@@ -1225,12 +1231,35 @@ class Sim:
                 unsettled = [m.name for m in members if m.phase not in SETTLED_MEMBER_PHASES]
                 if unsettled:
                     self.violate(6, f"finished run {sim_run.label} ({stored.phase}) has unsettled {unsettled[:5]}")
+                # The final snapshot went with the terminal phase: no later pass could add it.
+                progress = stored.progress
+                if members and (
+                    progress is None
+                    or progress.changed_at is None
+                    or progress.model_copy(update={"changed_at": None}) != build_progress(members)
+                ):
+                    self.violate(6, f"finished run {sim_run.label}'s stored progress isn't its members': {progress}")
             elif (
                 self.cycle_start >= stored.finalization_deadline_at
                 and not disrupted_cycle
                 and sim_run.id not in self.disrupted
             ):
                 self.violate(7, f"{sim_run.label} still {stored.phase} in a cycle after its finalization deadline")
+            if (
+                stored.phase not in TERMINAL_RUN_PHASES
+                and members
+                and not disrupted_cycle
+                and sim_run.id not in self.disrupted
+            ):
+                # An undisturbed cycle leaves every open run's snapshot equal to its members: counted from the
+                # members the cycle wrote, with no second listing. One exception is the controller's own rule: a
+                # run with no snapshot yet gets its first only in a cycle that read its plan.
+                progress = stored.progress
+                waiting_for_its_plan = progress is None and sim_run.id in self.plan_unread
+                if not waiting_for_its_plan and (
+                    progress is None or progress.model_copy(update={"changed_at": None}) != build_progress(members)
+                ):
+                    self.violate(6, f"open run {sim_run.label}'s stored progress is behind its members: {progress}")
             for member in members:
                 key = (sim_run.id, member.name)
                 before = self._settled.get(key)

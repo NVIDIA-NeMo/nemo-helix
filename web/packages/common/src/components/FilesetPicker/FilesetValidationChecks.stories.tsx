@@ -98,3 +98,18 @@ export const OptionalNotMet: Story = {
     results: resultsFor('passed', 'passed', 'passed', 'passed', 'optional-not-met'),
   },
 };
+
+/** A required column has no source column mapped, so its check was not run. */
+export const NeedsMapping: Story = {
+  args: {
+    status: 'settled',
+    results: resultsFor('passed', 'needs-mapping', 'needs-mapping', 'not-checked', 'passed'),
+  },
+};
+
+export const FailedAndNeedsMapping: Story = {
+  args: {
+    status: 'settled',
+    results: resultsFor('passed', 'failed', 'needs-mapping', 'not-checked', 'passed'),
+  },
+};

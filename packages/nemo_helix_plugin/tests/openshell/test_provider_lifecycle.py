@@ -6,6 +6,7 @@
 # ruff: noqa: E402 -- Optional OpenShell dependencies must be checked before driver imports.
 
 import asyncio
+import os
 from collections.abc import Callable, Coroutine
 from pathlib import Path
 from types import SimpleNamespace
@@ -806,6 +807,54 @@ async def test_concurrent_creation_checks_winner_before_attachment(setup, winner
         with pytest.raises(ProviderAccessRevoked):
             await setup.provisioner.prepare(binding(), **setup.kwargs)
         assert not setup.gateway.providers
+
+
+@pytest.mark.parametrize("provisioning", [job_provisioning, deployment_provisioning], ids=["job", "deployment"])
+@pytest.mark.parametrize("size", [32, 65536])
+def test_registration_key_is_read_through_a_secret_volume_symlink(tmp_path: Path, provisioning, size):
+    # A Kubernetes Secret volume: registration.key -> ..data/registration.key, ..data -> ..<timestamp>.
+    timestamped = tmp_path / "..2026_01_01_00_00_00.000000000"
+    timestamped.mkdir()
+    (timestamped / "registration.key").write_bytes(b"k" * size)
+    (timestamped / "registration.key").chmod(0o644)
+    (tmp_path / "..data").symlink_to(timestamped.name)
+    (tmp_path / "registration.key").symlink_to("..data/registration.key")
+
+    assert provisioning.read_registration_key(tmp_path / "registration.key") == b"k" * size
+
+
+@pytest.mark.parametrize("provisioning", [job_provisioning, deployment_provisioning], ids=["job", "deployment"])
+def test_registration_key_may_be_a_root_owned_world_readable_file(tmp_path: Path, provisioning):
+    # Secret volume files belong to root, not to the controller user.
+    root_owned = Path("/etc/passwd")
+    info = root_owned.stat()
+    if os.getuid() == 0 or info.st_uid != 0 or info.st_mode & 0o777 != 0o644 or not 32 <= info.st_size <= 65536:
+        pytest.skip("needs a non-root test user and a root-owned 0644 /etc/passwd of 32 to 65536 bytes")
+    (tmp_path / "registration.key").symlink_to(root_owned)
+
+    assert provisioning.read_registration_key(tmp_path / "registration.key") == root_owned.read_bytes()
+
+
+@pytest.mark.parametrize("provisioning", [job_provisioning, deployment_provisioning], ids=["job", "deployment"])
+@pytest.mark.parametrize(
+    "case", ["missing", "dangling-symlink", "directory", "symlinked-directory", "fifo", "empty", "short", "long"]
+)
+def test_registration_key_must_be_a_regular_file_of_32_to_65536_bytes(tmp_path: Path, provisioning, case):
+    path = tmp_path / "registration.key"
+    if case == "dangling-symlink":
+        path.symlink_to("missing")
+    elif case == "directory":
+        path.mkdir()
+    elif case == "symlinked-directory":
+        (tmp_path / "data").mkdir()
+        path.symlink_to("data")
+    elif case == "fifo":
+        os.mkfifo(path)
+    elif case != "missing":
+        path.write_bytes(b"k" * {"empty": 0, "short": 31, "long": 65537}[case])
+
+    with pytest.raises(provisioning.ProviderProvisioningError):
+        provisioning.read_registration_key(path)
 
 
 async def test_backend_rejects_other_workload_kind_before_registration(setup):

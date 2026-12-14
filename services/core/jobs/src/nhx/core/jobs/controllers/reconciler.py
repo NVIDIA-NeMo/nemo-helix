@@ -1,11 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import contextvars
 import datetime
 import logging
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import cast
 
 from nemo_helix_plugin.client.client import NemoClient
@@ -66,10 +68,21 @@ class JobReconciler(HeartbeatMixin, Controller):
         stop_signal: threading.Event | None = None,
         storage_config: JobsStorageConfig | None = None,
         system_entity_client: SyncEntityClient | None = None,
+        housekeeping_interval_seconds: int | None = None,
+        max_concurrent_step_syncs: int | None = None,
     ) -> None:
         self._backend_registry = backend_registry
         self._nemo_client = nemo_client
         self._storage_config = storage_config or jobs_config.storage
+        self._housekeeping_interval_seconds = (
+            jobs_config.housekeeping_interval_seconds
+            if housekeeping_interval_seconds is None
+            else housekeeping_interval_seconds
+        )
+        self._max_concurrent_step_syncs = (
+            jobs_config.max_concurrent_step_syncs if max_concurrent_step_syncs is None else max_concurrent_step_syncs
+        )
+        self._last_housekeeping_at: float | None = None
         # Typed Jobs client sharing the platform client's transport; every call passes
         # ``workspace=`` explicitly (incl. cross-workspace "-"), so the client's
         # default workspace is never relied upon.
@@ -78,6 +91,7 @@ class JobReconciler(HeartbeatMixin, Controller):
         self._pending_job_page = 1
         self._reclaim_page = 1
         self._unstarted_rerun_page = 1
+        self._unstarted_rerun_scan_in_progress = False
         self._stop_signal = stop_signal
         self._is_healthy = False
         self._logger = logger
@@ -141,92 +155,11 @@ class JobReconciler(HeartbeatMixin, Controller):
                 "Reconciler fetched job steps",
                 extra={"count": len(steps_to_reconcile), "duration_seconds": time.monotonic() - fetch_started_at},
             )
-        for step in steps_to_reconcile:
-            with start_span_with_ctx(
-                tracer,
-                "jobs_reconciler/reconcile_job_step",
-                JobContext(id=step.job, step_name=step.name),
-            ):
-                try:
-                    provider, profile = extract_provider_profile(step)
-                    if step.status in (HelixJobStatus.CANCELLED, HelixJobStatus.ERROR):
-                        self._update_step_status_with_timing(
-                            step=step, provider=provider, profile=profile, status=step.status
-                        )
-                        continue
-                    backend = self._backend_registry.get_backend(provider=provider, profile=profile)
-                    self._step_reconciliation_total.add(1)
-                    with scoped_app_ctx(
-                        JobBackendContext(provider=provider, profile=profile, name=str(backend)),
-                    ):
-                        sync_started_at = time.monotonic()
-                        job_update = backend.sync(step)
-                        logger.debug(
-                            "Reconciler backend sync completed",
-                            extra={
-                                "job": step.job,
-                                "step": step.name,
-                                "workspace": step.workspace,
-                                "provider": provider,
-                                "profile": profile,
-                                "from_status": step.status,
-                                "to_status": job_update.status,
-                                "duration_seconds": time.monotonic() - sync_started_at,
-                            },
-                        )
-                        logger.info(f"Updating job step status from '{step.status}' to '{job_update.status}'")
-                        if job_update.status == HelixJobStatus.ERROR and step.status != HelixJobStatus.ERROR:
-                            log_job_diagnostics_if_debug(
-                                self._nemo_client,
-                                step,
-                                logger=self._logger,
-                                context="step transitioned to error during reconciliation",
-                            )
-                        self._update_step_status_with_timing(
-                            step=step,
-                            provider=provider,
-                            profile=profile,
-                            status=job_update.status,
-                            status_details=job_update.status_details,
-                            error_details=job_update.error_details,
-                        )
-                except NemoHTTPError as e:
-                    # In cases when attempting to update job step status results in a conflict (409),
-                    # log a warning and continue processing other steps.
-                    if e.status_code == 409:
-                        logger.warning(f"Conflict updating job step': {str(e)}")
-                        self._step_reconciliation_errors.add(
-                            1,
-                            attributes={
-                                "error_type": "api_status_conflict",
-                            },
-                        )
-                    else:
-                        logger.error(f"Could not reconcile job step': {str(e)}")
-                        self._step_reconciliation_errors.add(
-                            1,
-                            attributes={
-                                "error_type": "api_status_error",
-                            },
-                        )
-                except Exception:
-                    logger.exception("Unexpected error when reconciling job step")
-                    log_job_diagnostics_if_debug(
-                        self._nemo_client,
-                        step,
-                        logger=self._logger,
-                        context="unexpected reconciliation error",
-                    )
-                    self._step_reconciliation_errors.add(
-                        1,
-                        attributes={
-                            "error_type": "unknown",
-                        },
-                    )
-                finally:
-                    # Working through the queue is progress whether or not an
-                    # individual step could be reconciled.
-                    self.emit_heartbeat()
+        if self._max_concurrent_step_syncs > 1 and len(steps_to_reconcile) > 1:
+            self._reconcile_steps_concurrently(steps_to_reconcile)
+        else:
+            for step in steps_to_reconcile:
+                self._reconcile_step(step)
 
         # Perform any necessary cleanup steps for expired jobs
         with tracer.start_as_current_span("jobs_reconciler/cleanup_summary"):
@@ -240,11 +173,116 @@ class JobReconciler(HeartbeatMixin, Controller):
                 finally:
                     self.emit_heartbeat()
 
-        with tracer.start_as_current_span("jobs_reconciler/enforce_storage_retention"):
-            self._recover_unstarted_reruns()
-            self._delegation_cleanup.sweep(on_progress=self.emit_heartbeat)
+        with tracer.start_as_current_span("jobs_reconciler/housekeeping"):
+            due = self._housekeeping_due()
+            if due or self._unstarted_rerun_scan_in_progress:
+                self._recover_unstarted_reruns()
+            if due or self._delegation_cleanup.sweep_in_progress:
+                self._delegation_cleanup.sweep(on_progress=self.emit_heartbeat)
             self._cleanup_pending_jobs()
+
+        with tracer.start_as_current_span("jobs_reconciler/enforce_storage_retention"):
             self._enforce_storage_retention()
+
+    def _reconcile_steps_concurrently(self, steps: list[HelixJobStepWithContext]) -> None:
+        """Sync steps on a bounded pool. Each task runs in its own copy of the caller's context.
+
+        ``scoped_app_ctx`` and the active span live in ContextVars, which worker threads do not
+        inherit, so each task must carry a copy of the tick's context for logs and spans to stay correlated.
+        """
+        workers = min(self._max_concurrent_step_syncs, len(steps))
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="jobs-reconcile-step") as pool:
+            futures = [pool.submit(contextvars.copy_context().run, self._reconcile_step, step) for step in steps]
+        for future in futures:
+            # _reconcile_step handles its own errors; this only catches a failure in the handler itself.
+            if (error := future.exception()) is not None:
+                logger.error("Job step reconciliation task failed", exc_info=error)
+
+    def _reconcile_step(self, step: HelixJobStepWithContext) -> None:
+        with start_span_with_ctx(
+            tracer,
+            "jobs_reconciler/reconcile_job_step",
+            JobContext(id=step.job, step_name=step.name),
+        ):
+            try:
+                provider, profile = extract_provider_profile(step)
+                if step.status in (HelixJobStatus.CANCELLED, HelixJobStatus.ERROR):
+                    self._update_step_status_with_timing(
+                        step=step, provider=provider, profile=profile, status=step.status
+                    )
+                    return
+                backend = self._backend_registry.get_backend(provider=provider, profile=profile)
+                self._step_reconciliation_total.add(1)
+                with scoped_app_ctx(
+                    JobBackendContext(provider=provider, profile=profile, name=str(backend)),
+                ):
+                    sync_started_at = time.monotonic()
+                    job_update = backend.sync(step)
+                    logger.debug(
+                        "Reconciler backend sync completed",
+                        extra={
+                            "job": step.job,
+                            "step": step.name,
+                            "workspace": step.workspace,
+                            "provider": provider,
+                            "profile": profile,
+                            "from_status": step.status,
+                            "to_status": job_update.status,
+                            "duration_seconds": time.monotonic() - sync_started_at,
+                        },
+                    )
+                    logger.info(f"Updating job step status from '{step.status}' to '{job_update.status}'")
+                    if job_update.status == HelixJobStatus.ERROR and step.status != HelixJobStatus.ERROR:
+                        log_job_diagnostics_if_debug(
+                            self._nemo_client,
+                            step,
+                            logger=self._logger,
+                            context="step transitioned to error during reconciliation",
+                        )
+                    self._update_step_status_with_timing(
+                        step=step,
+                        provider=provider,
+                        profile=profile,
+                        status=job_update.status,
+                        status_details=job_update.status_details,
+                        error_details=job_update.error_details,
+                    )
+            except NemoHTTPError as e:
+                # In cases when attempting to update job step status results in a conflict (409),
+                # log a warning and continue processing other steps.
+                if e.status_code == 409:
+                    logger.warning("Conflict updating job step: %s", e)
+                    self._record_step_error("api_status_conflict")
+                else:
+                    logger.error("Could not reconcile job step: %s", e)
+                    self._record_step_error("api_status_error")
+            except Exception:
+                logger.exception("Unexpected error when reconciling job step")
+                log_job_diagnostics_if_debug(
+                    self._nemo_client,
+                    step,
+                    logger=self._logger,
+                    context="unexpected reconciliation error",
+                )
+                self._record_step_error("unknown")
+            finally:
+                # Working through the queue is progress whether or not an
+                # individual step could be reconciled.
+                self.emit_heartbeat()
+
+    def _record_step_error(self, error_type: str) -> None:
+        self._step_reconciliation_errors.add(1, attributes={"error_type": error_type})
+
+    def _housekeeping_due(self) -> bool:
+        """Return True at most once per ``housekeeping_interval_seconds``, recording the pass when due."""
+        now = time.monotonic()
+        if (
+            self._last_housekeeping_at is not None
+            and now - self._last_housekeeping_at < self._housekeeping_interval_seconds
+        ):
+            return False
+        self._last_housekeeping_at = now
+        return True
 
     def _recover_unstarted_reruns(self) -> None:
         """Retire a rerun whose Attempt was saved without its first Step.
@@ -274,10 +312,10 @@ class JobReconciler(HeartbeatMixin, Controller):
                 page=self._unstarted_rerun_page,
                 page_size=100,
             )
-            self._unstarted_rerun_page = self._unstarted_rerun_page + 1 if len(response.data) == 100 else 1
         except Exception:
             logger.exception("Could not list unstarted reruns")
             return
+        recovered_any = False
         for attempt in response.data:
             if self._stop_signal and self._stop_signal.is_set():
                 return
@@ -331,12 +369,20 @@ class JobReconciler(HeartbeatMixin, Controller):
                         error_details=step.error_details,
                     ),
                 ).data()
+                recovered_any = True
             except (EntityConflictError, EntityNotFoundError):
                 pass
             except Exception:
                 logger.exception("Could not recover unstarted rerun", extra={"attempt": attempt.id})
             finally:
                 self.emit_heartbeat()
+        if len(response.data) < 100:
+            self._unstarted_rerun_page = 1
+            self._unstarted_rerun_scan_in_progress = False
+        else:
+            self._unstarted_rerun_scan_in_progress = True
+            if not recovered_any:
+                self._unstarted_rerun_page += 1
 
     def _cleanup_pending_jobs(self) -> None:
         """The sole reconciler owns abandoned creation and accepted deletion."""
@@ -351,10 +397,10 @@ class JobReconciler(HeartbeatMixin, Controller):
                 page=self._pending_job_page,
                 page_size=100,
             )
-            self._pending_job_page = self._pending_job_page + 1 if len(response.data) == 100 else 1
         except Exception:
             logger.exception("Could not list pending Jobs")
             return
+        deleted_any = False
         for job in response.data:
             if self._stop_signal and self._stop_signal.is_set():
                 return
@@ -379,6 +425,7 @@ class JobReconciler(HeartbeatMixin, Controller):
                     continue
                 job = self._settle_pending_artifacts(job)
                 self._system_entities.delete_by_id(HelixJob, job.id, expected_db_version=job.db_version)
+                deleted_any = True
                 if job.output_location is None and job.fileset_id is None and job.current_attempt_id is not None:
                     logger.warning(
                         "Retaining unverified artifact Fileset after deleting Job without allocation receipt",
@@ -392,6 +439,10 @@ class JobReconciler(HeartbeatMixin, Controller):
                 logger.exception("Could not complete pending Job cleanup", extra={"job": job.id})
             finally:
                 self.emit_heartbeat()
+        if len(response.data) < 100:
+            self._pending_job_page = 1
+        elif not deleted_any:
+            self._pending_job_page += 1
 
     def _settle_pending_storage(self, job: HelixJob) -> bool:
         targets = storage_targets(job.platform_spec)
@@ -690,10 +741,16 @@ class JobReconciler(HeartbeatMixin, Controller):
         return response
 
     def get_steps_for_reconciliation(self, statuses: list[str]) -> list[HelixJobStepWithContext]:
+        """Return the deduplicated list of steps to reconcile.
+
+        Offset pagination sorted by ``updated_at`` and the separate terminal task-cleanup query can
+        return the same ``step.id`` more than once in a single tick when a step updates mid-scan.
+        Keep first-seen ordering with the newest snapshot so concurrent workers never sync the same
+        step simultaneously.
         """
-        Return the list of steps to reconcile.
-        """
-        steps = self._list_steps_with_status(statuses, on_progress=self.emit_heartbeat)
+        steps_by_id: dict[str, HelixJobStepWithContext] = {}
+        for step in self._list_steps_with_status(statuses, on_progress=self.emit_heartbeat):
+            steps_by_id[step.id] = step
         cleanup_query = cast(
             ListStepsQueryParams,
             {
@@ -704,11 +761,11 @@ class JobReconciler(HeartbeatMixin, Controller):
         )
         try:
             for step in self._jobs.list_steps(name="-", workspace="-", query_params=cleanup_query).items():
-                steps.append(step)
+                steps_by_id[step.id] = step
         except NemoClientError:
             logger.exception("Could not fetch terminal steps pending task cleanup")
-            self._step_reconciliation_errors.add(1, attributes={"error_type": "task_cleanup_fetch"})
-        return steps
+            self._record_step_error("task_cleanup_fetch")
+        return list(steps_by_id.values())
 
     def _list_steps_with_status(
         self, statuses: list[str], on_progress: Callable[[], None] | None = None

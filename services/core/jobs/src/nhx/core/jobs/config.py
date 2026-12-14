@@ -5,7 +5,13 @@
 
 from typing import Self
 
-from nhx.common.config import Runtime, create_service_config_class, get_platform_config, get_service_config
+from nhx.common.config import (
+    Runtime,
+    create_service_config_class,
+    get_platform_config,
+    get_service_config,
+    internal_field,
+)
 from nhx.core.jobs.app.profiles import ExecutionProfileT
 from nhx.core.jobs.controllers.backends.config import (
     DefaultExecutionProfileConfig,
@@ -70,6 +76,20 @@ class JobsServiceConfig(create_service_config_class("jobs")):  # type: ignore
         default_factory=DefaultExecutionProfileConfig, description="Default executor profile configurations"
     )
     reconcile_interval_seconds: int = Field(default=2, description="Interval in seconds for the job reconciler to run")
+    housekeeping_interval_seconds: int = Field(
+        default=30,
+        ge=0,
+        description=(
+            "Minimum seconds between reconciler housekeeping scans (unstarted-rerun recovery and "
+            "delegation grant sweep). Set to 0 to run on every reconcile tick."
+        ),
+    )
+    max_concurrent_step_syncs: int = internal_field(
+        default=1,
+        ge=1,
+        le=16,
+        description="Maximum job steps the reconciler syncs concurrently per tick (1 keeps serial sync).",
+    )
     schedule_interval_seconds: int = Field(default=5, description="Interval in seconds for the job scheduler to run")
     max_active_jobs_per_user: int = Field(
         default=50,

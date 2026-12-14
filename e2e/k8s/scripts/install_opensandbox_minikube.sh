@@ -15,8 +15,9 @@
 # OpenSandbox does not publish a Helm repo index; tags look like
 # helm/opensandbox-controller/0.2.0. There is no helm/opensandbox-server
 # release, so the server chart is taken from the published opensandbox umbrella
-# tarball. Overlay k8s/helm/examples/opensandbox/*.yaml so images stay on
-# controller v0.2.0 / server v0.2.1 and [secure_runtime] stays unset.
+# tarball. Overlay k8s/helm/examples/opensandbox/*.yaml so the controller and server images stay
+# on release-1.1.1 (charts 0.2.0 and 0.2.2) and [secure_runtime] stays unset. Keep the two images on
+# the same release.
 #
 # Usage:
 #   ./e2e/k8s/scripts/install_opensandbox_minikube.sh

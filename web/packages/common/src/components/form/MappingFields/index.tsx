@@ -36,11 +36,15 @@ function isMappingRowEmpty(row: { key?: string; value?: string } | undefined): b
 }
 
 function getAtPath(obj: unknown, path: string): unknown {
-  if (!obj || typeof obj !== 'object') return undefined;
+  if (!obj || typeof obj !== 'object') {
+    return undefined;
+  }
   const parts = path.split('.');
   let cur: unknown = obj;
   for (const p of parts) {
-    if (cur === null || cur === undefined || typeof cur !== 'object') return undefined;
+    if (cur === null || cur === undefined || typeof cur !== 'object') {
+      return undefined;
+    }
     cur = (cur as Record<string, unknown>)[p];
   }
   return cur;
@@ -51,14 +55,22 @@ function fieldArrayHasErrors(arrayErrors: unknown): boolean {
 }
 
 function firstKeyValueRowMessage(arrayErrors: unknown): string | undefined {
-  if (!Array.isArray(arrayErrors)) return undefined;
+  if (!Array.isArray(arrayErrors)) {
+    return undefined;
+  }
   for (const item of arrayErrors) {
-    if (!item || typeof item !== 'object') continue;
+    if (!item || typeof item !== 'object') {
+      continue;
+    }
     const row = item as Record<string, { message?: string } | undefined>;
     const keyMsg = row.key?.message;
-    if (keyMsg) return keyMsg;
+    if (keyMsg) {
+      return keyMsg;
+    }
     const valueMsg = row.value?.message;
-    if (valueMsg) return valueMsg;
+    if (valueMsg) {
+      return valueMsg;
+    }
   }
   return undefined;
 }
@@ -143,7 +155,9 @@ export const MappingFields = <
   }) as Array<{ key?: string; value?: string }> | undefined;
 
   useEffect(() => {
-    if (isDisabled) return;
+    if (isDisabled) {
+      return;
+    }
     const list = Array.isArray(watchedRows) ? watchedRows : [];
     if (list.length === 0) {
       append({ key: '', value: '' } as Parameters<typeof append>[0]);
@@ -169,7 +183,9 @@ export const MappingFields = <
   );
 
   useEffect(() => {
-    if (schema === undefined) return;
+    if (schema === undefined) {
+      return;
+    }
     replace([
       ...Object.keys(schema).map((key) => ({
         key,

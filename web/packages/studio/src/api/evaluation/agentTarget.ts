@@ -8,7 +8,9 @@ import { isPlainObject } from '@nemo/common/src/utils/isPlainObject';
 const AGENT_ENDPOINT_PATH = /\/apis\/agents\/v2\/workspaces\/([^/]+)\/agents\/([^/]+)\/-\//;
 
 const agentFromEndpointUrl = (url: unknown): string | null => {
-  if (typeof url !== 'string') return null;
+  if (typeof url !== 'string') {
+    return null;
+  }
   try {
     const match = AGENT_ENDPOINT_PATH.exec(new URL(url).pathname);
     return match ? `${decodeURIComponent(match[1])}/${decodeURIComponent(match[2])}` : null;
@@ -20,7 +22,9 @@ const agentFromEndpointUrl = (url: unknown): string | null => {
 /** Resolve only targets that identify a registered agent, never a runner's display name.
  * Registered source AgentRefs serialize as strings, not objects with a `name` field. */
 export const agentIdentityForTarget = (target: unknown, workspace?: string): string | null => {
-  if (!isPlainObject(target)) return null;
+  if (!isPlainObject(target)) {
+    return null;
+  }
   let name: unknown;
   if (target.kind === 'agent' && isPlainObject(target.agent)) {
     name = target.agent.name;
@@ -32,7 +36,9 @@ export const agentIdentityForTarget = (target: unknown, workspace?: string): str
   } else if (target.format === 'generic') {
     name = agentFromEndpointUrl(target.url);
   }
-  if (typeof name !== 'string' || name.trim().length === 0) return null;
+  if (typeof name !== 'string' || name.trim().length === 0) {
+    return null;
+  }
   return name.includes('/') || !workspace ? name : `${workspace}/${name}`;
 };
 

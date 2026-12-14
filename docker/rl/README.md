@@ -545,9 +545,12 @@ repoints `UV_CACHE_DIR` at a writable per-user path, because `/opt/uv_cache` hol
 the trainer executes and must stay read-only (user-authored Gym environment code runs in
 this container). uv reads only `UV_CACHE_DIR` — there is no read-through to a second cache —
 and NeMo-Gym resolves its own cache by shelling out to `uv cache dir`
-(`nemo_rl/environments/nemo_gym.py`), which honours that same variable. So anything built on
-the node at runtime (Gym environment venvs, non-prefetched actors) starts from an **empty**
-cache and re-downloads.
+(`nemo_rl/environments/nemo_gym.py`), which honours that same variable. The training image
+seeds the per-user cache separately for the Gym servers an offline GRPO package starts from the
+image: `responses_api_models/vllm_model`, `resources_servers/math_with_judge` and
+`responses_api_agents/verifiers_agent`, each from its own `uv.lock` in the pinned Gym checkout
+(`docker/rl/scripts/sync-gym-server-caches.sh`). Its smoke build recreates those venvs with the
+network disabled. Other components cannot assume their dependencies are cached.
 
 That is the main argument for prefetching: a venv that is not baked in is not just
 un-materialized, it is rebuilt against a cold cache — which for the `automodel` tier would

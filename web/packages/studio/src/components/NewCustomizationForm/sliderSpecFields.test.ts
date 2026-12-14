@@ -25,8 +25,12 @@ const fieldForBinding = (name: string): string => {
 };
 
 const tableForBinding = (name: string): string | undefined => {
-  if (name.startsWith('automodel.')) return 'AUTOMODEL_SPEC_DEFAULTS';
-  if (name.startsWith('unsloth.')) return 'UNSLOTH_SPEC_DEFAULTS';
+  if (name.startsWith('automodel.')) {
+    return 'AUTOMODEL_SPEC_DEFAULTS';
+  }
+  if (name.startsWith('unsloth.')) {
+    return 'UNSLOTH_SPEC_DEFAULTS';
+  }
   // `rl.*` and `grpo.*` read DPO or GRPO depending on which form renders the control, so
   // the arm is the section's choice rather than something the binding can tell us.
   return undefined;
@@ -49,7 +53,9 @@ const collectSliderCalls = (): SliderCall[] => {
       const block = element[0];
       const binding = /name: '([a-z][a-z_.0-9]+)'/.exec(block);
       const call = /specSliderProps\((\w+), '([a-z_0-9]+)'\)/.exec(block);
-      if (!binding || !call) continue;
+      if (!binding || !call) {
+        continue;
+      }
       calls.push({ file, binding: binding[1], table: call[1], field: call[2] });
     }
   }

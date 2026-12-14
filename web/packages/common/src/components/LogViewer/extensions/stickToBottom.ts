@@ -43,7 +43,9 @@ const stickToBottomPlugin = ViewPlugin.fromClass(
     private handleScroll = () => {
       // Only CodeMirror (e.g. search) can scroll a locked tail; stay pinned so the next
       // update brings the newest lines back.
-      if (this.isScrollLocked()) return;
+      if (this.isScrollLocked()) {
+        return;
+      }
       const { scrollHeight, clientHeight, scrollTop } = this.view.scrollDOM;
       this.pinned = Math.abs(scrollHeight - clientHeight - scrollTop) < AT_BOTTOM_THRESHOLD_PX;
     };

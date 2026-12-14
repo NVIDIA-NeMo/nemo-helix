@@ -273,4 +273,14 @@ describe('Assistant stream utilities', () => {
 
     expect(parts).toEqual([]);
   });
+
+  it('ignores array events and array content parts', () => {
+    expect(getAssistantPartsFromAssistantEvent([])).toEqual([]);
+    expect(
+      getAssistantPartsFromAssistantEvent({
+        type: 'assistant',
+        message: { id: 'msg-array', content: [['text'], { type: 'text', text: 'kept' }] },
+      })
+    ).toEqual([{ type: 'text', text: 'kept' }]);
+  });
 });

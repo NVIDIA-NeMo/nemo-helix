@@ -20,6 +20,7 @@ The `kaizen-ui` skill is not committed — it is synced from the `@nvidia/founda
 - **packages/studio** — Main React frontend application
 - **packages/common** — Shared code between UI and service
 - **packages/sdk** — Generated API clients and types
+- **packages/runtime-config** — Reads deployment settings from the page (`readEnv`); the only package that touches `import.meta.env`
 - **packages/sandbox** — Development tools
 - **packages/storybook** — Component stories and documentation
 - **packages/scripts** — Build scripts and utilities
@@ -32,6 +33,13 @@ The `kaizen-ui` skill is not committed — it is synced from the `@nvidia/founda
   - `@nemo/common/` → `packages/common/src/`
   - `@nemo/sdk` → `packages/sdk/`
 - Use `import type { A }` when every specifier is a type. When a module supplies both values and types, mark the types inline in one import (`import { memo, type FC } from 'react'`) — `no-duplicate-imports` rejects a separate `import type` line. ESLint (`consistent-type-imports`, `no-import-type-side-effects`) enforces both and `pnpm lint:fix` applies them.
+
+## Reading settings
+
+- Read settings through `@nemo/runtime-config`: `readEnv('VITE_...')` for a deployment setting, `readBaseUrl()` for the path Studio is served under.
+- Never use `import.meta.env` in `common` or `studio`. It only sees the build env, so a deployed Studio would ignore the deployment's settings. ESLint (`no-restricted-syntax` in `eslint.config.js`) rejects every form: member access, destructuring, aliasing and dynamic keys.
+- Need another value Vite sets at build time, such as `MODE` or `DEV`? Add a named helper to `packages/runtime-config/src/index.ts` next to `readBaseUrl` and import that.
+- A new deployment setting needs an `EnvMapping` in `services/studio/src/nhx/studio/env_mappings.py`; see `web/README.md` for how the service writes settings into the page.
 
 ## Importing the generated SDK
 
@@ -65,7 +73,8 @@ import { useFilesDeleteFileset } from '@nemo/sdk/generated/platform/files';
 
 - Use **pnpm** exclusively — never npm or yarn
 - Run frontend commands from `web/`, not from repo root
-- Node.js and pnpm come from the root Flox environment. Run `flox -q activate` for interactive work; Corepack provides the repository-pinned pnpm.
+- Install pinned Node.js, pnpm, and web dependencies with `make bootstrap-studio` from the root. Activate with `eval "$(mise activate)"` in Bash or Zsh to use `pnpm` directly. Fish uses `mise activate | source`. From an unactivated shell, run `mise exec -- pnpm` from `web/`.
+- After editing web dependency manifests, run `pnpm install` from `web/` to update the lockfile and install dependencies. Use `pnpm install --frozen-lockfile` when the manifest and lockfile are already synchronized, such as in CI or after pulling matching changes. See the [developer toolchain guide](../CONTRIBUTING.md#developer-toolchain) for Python environment synchronization.
 - Install dependencies: `pnpm add <package>`
 - Run scripts: `pnpm <script-name>`
 
@@ -99,7 +108,7 @@ nothing fails until it breaks at runtime. See
 
 CI automatically discovers and runs specific scripts from each package's `package.json`. To opt a package into CI checks, add these scripts:
 
-- **`test:ci`** — Runs tests in CI. Use this for CI-specific config like coverage, reporters, and non-watch mode (e.g., `vitest run --coverage`).
+- **`test:ci`** — Runs tests in CI, in non-watch mode and without coverage (e.g., `vitest run`).
 - **`typecheck`** — Runs type checking (`tsc --noEmit`). The same script runs locally and in CI — no separate `typecheck:ci` needed.
 
 If a package defines these scripts, CI will pick them up automatically. No additional CI yaml configuration is required.

@@ -87,7 +87,9 @@ function requireImageForEngine(
   data: { engine: Engine; imageName?: string; imageTag?: string },
   ctx: z.RefinementCtx
 ): void {
-  if (!engineRequiresImage(data.engine)) return;
+  if (!engineRequiresImage(data.engine)) {
+    return;
+  }
 
   const label = data.engine === Engine.nim ? 'NIM' : 'generic';
   if (!data.imageName?.trim()) {
@@ -176,7 +178,9 @@ export const createDeploymentWizardSchema = z
     const seenKeys = new Set<string>();
     for (let i = 0; i < data.additionalEnvs.length; i++) {
       const k = data.additionalEnvs[i]?.key?.trim();
-      if (!k) continue;
+      if (!k) {
+        continue;
+      }
       if (seenKeys.has(k)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
@@ -221,7 +225,9 @@ export function additionalEnvsFormToApi(
   const out: Record<string, string> = {};
   for (const row of rows) {
     const key = row.key?.trim();
-    if (!key) continue;
+    if (!key) {
+      continue;
+    }
     out[key] = row.value?.trim() ?? '';
   }
   return Object.keys(out).length > 0 ? out : undefined;

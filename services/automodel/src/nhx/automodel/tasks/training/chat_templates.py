@@ -23,6 +23,8 @@ import json
 import logging
 from pathlib import Path
 
+from nhx.customization_common.training.chat_export_metadata import apply_chat_export_metadata
+
 logger = logging.getLogger(__name__)
 
 # Directory containing custom chat template jinja files
@@ -170,8 +172,9 @@ def apply_chat_template_to_checkpoint(
     Apply chat template to the output checkpoint's tokenizer_config.json, and to chat_template.jinja when the
     checkpoint has one (transformers loads that file in preference to the config entry).
 
-    Also ensures pad_token is set if missing (uses eos_token as fallback),
-    which is required by many inference frameworks.
+    Also makes a base model's checkpoint stop at the template's end-of-turn token (``<|im_end|>``, ``<|eot_id|>``, ...):
+    see ``nhx.customization_common.training.chat_export_metadata``. Without it an inference engine runs past the end of
+    an assistant turn to the token limit.
 
     Args:
         output_path: Path to the checkpoint directory containing tokenizer_config.json.
@@ -199,3 +202,4 @@ def apply_chat_template_to_checkpoint(
         json.dump(config, f, indent=2)
 
     logger.info("Applied chat template to output checkpoint")
+    apply_chat_export_metadata(output_path)

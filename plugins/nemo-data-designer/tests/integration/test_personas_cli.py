@@ -64,7 +64,7 @@ def test_make_fileset_creates_requested_locale_with_existing_secret(files_client
         ]
     )
 
-    assert result.exit_code == 0, result.output
+    u.assert_cli_exit_code(result, 0)
     filesets_page = files_client.list_filesets(workspace=WORKSPACE)
     assert [fileset.name for fileset in filesets_page.items()] == [get_resource_name_for_locale("en_US")]
 
@@ -92,7 +92,7 @@ def test_make_fileset_creates_secret_from_env_then_fileset(
         ]
     )
 
-    assert result.exit_code == 0, result.output
+    u.assert_cli_exit_code(result, 0)
     secret = secrets_client.access_secret(name="my-ngc-key", workspace="system").data()
     assert secret.value == "nvapi-from-env"
 
@@ -115,7 +115,7 @@ def test_make_fileset_missing_env_var() -> None:
         ]
     )
 
-    assert result.exit_code != 0
+    u.assert_cli_exit_code(result, 2)
     assert "MISSING_NGC_API_KEY" in result.output
     assert "not set or is empty" in result.output
 
@@ -132,7 +132,7 @@ def test_make_fileset_unknown_locale() -> None:
         ]
     )
 
-    assert result.exit_code != 0
+    u.assert_cli_exit_code(result, 2)
     assert "Invalid value for '--locale'" in result.output
     assert "xx_XX" in result.output
 
@@ -149,7 +149,7 @@ def test_make_fileset_bare_secret_name() -> None:
         ]
     )
 
-    assert result.exit_code != 0
+    u.assert_cli_exit_code(result, 2)
     assert "WORKSPACE/NAME" in result.output
 
 
@@ -176,7 +176,7 @@ def test_make_fileset_create_secret_conflict_does_not_create_fileset(
         ]
     )
 
-    assert result.exit_code == 1
+    u.assert_cli_exit_code(result, 1)
     assert "already exists" in result.output
     assert list(files_client.list_filesets(workspace=WORKSPACE).items()) == []
 
@@ -208,7 +208,7 @@ def test_make_fileset_create_secret_internal_error_surfaces_clearly(
             ]
         )
 
-    assert result.exit_code == 1
+    u.assert_cli_exit_code(result, 1)
     assert "Failed to create secret" in result.output
     assert "secrets backend exploded" in result.output
     assert list(files_client.list_filesets(workspace=WORKSPACE).items()) == []
@@ -227,7 +227,7 @@ def test_make_fileset_is_idempotent_when_fileset_already_exists(files_client: Fi
             "system/ngc-api-key",
         ]
     )
-    assert first.exit_code == 0, first.output
+    u.assert_cli_exit_code(first, 0)
     assert "Created fileset" in first.output
 
     # Second invocation against the same locale should succeed and report the
@@ -243,7 +243,7 @@ def test_make_fileset_is_idempotent_when_fileset_already_exists(files_client: Fi
         ]
     )
 
-    assert second.exit_code == 0, second.output
+    u.assert_cli_exit_code(second, 0)
     assert "already exists" in second.output
 
     assert [fileset.name for fileset in files_client.list_filesets(workspace=WORKSPACE).items()] == [
@@ -270,7 +270,7 @@ def test_make_fileset_create_fileset_internal_error_surfaces_clearly(files_clien
             ]
         )
 
-    assert result.exit_code == 1
+    u.assert_cli_exit_code(result, 1)
     assert "Failed to create fileset" in result.output
     assert error_message in result.output
     assert list(files_client.list_filesets(workspace=WORKSPACE).items()) == []

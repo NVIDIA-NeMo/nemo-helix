@@ -198,10 +198,12 @@ paths:
         \n- `auth_enabled`: Whether authentication is enabled on this cluster\n- `oidc`:\
         \ OIDC configuration (only present when OIDC is enabled)\n  - `issuer`: The\
         \ OIDC issuer URL\n  - `userinfo_endpoint`: UserInfo endpoint\n  - `clients`:\
-        \ Complete public and confidential user-login client contracts. Exactly one\
-        \ is the default.\n  - `workload_token_exchange_enabled`: Whether SDK workload\
-        \ identity token exchange is enabled\n  - `workload_client_id`: OAuth client\
-        \ ID to use for workload identity token exchange\n  - `workload_token_endpoint`:\
+        \ Configured public and confidential login clients. If present, exactly one\
+        \ is the default.\n  - `token_exchange_client_id`: Public client ID for external\
+        \ OIDC token exchange\n  - `token_exchange_endpoint`: Endpoint for external\
+        \ OIDC token exchange\n  - `workload_token_exchange_enabled`: Whether SDK\
+        \ workload identity token exchange is enabled\n  - `workload_client_id`: OAuth\
+        \ client ID to use for workload identity token exchange\n  - `workload_token_endpoint`:\
         \ Token endpoint to use only for workload identity token exchange\n  - `workload_audience`:\
         \ RFC 8693 audience for exchanged workload tokens\n  - `workload_scope`: OAuth\
         \ scopes for exchanged workload tokens"
@@ -232,9 +234,9 @@ paths:
     post:
       tags:
       - Workload Identity
-      summary: Exchange a workload identity subject token
-      description: Exchange a configured workload identity subject token for a NeMo
-        Helix access token.
+      summary: Exchange a workload or OIDC subject token
+      description: Exchange a configured workload proof or OIDC token for a NeMo Helix
+        access token.
       operationId: token_exchange_apis_auth_token_post
       requestBody:
         content:
@@ -248,15 +250,19 @@ paths:
                   description: OAuth 2.0 token exchange grant type.
                 client_id:
                   type: string
-                  description: Workload token exchange OAuth client ID.
+                  description: OAuth client ID selecting the workload or external
+                    OIDC exchange profile.
                 subject_token:
                   type: string
-                  description: JWT subject token to exchange.
+                  description: Workload proof, OIDC access token, or OIDC ID token
+                    to exchange.
                 subject_token_type:
                   type: string
                   enum:
                   - urn:ietf:params:oauth:token-type:jwt
                   - urn:nvidia:nemo:params:oauth:token-type:docker-opaque-workload-proof
+                  - urn:ietf:params:oauth:token-type:access_token
+                  - urn:ietf:params:oauth:token-type:id_token
                   description: Token type identifier for the subject token.
                 requested_token_type:
                   type: string
@@ -305,6 +311,12 @@ paths:
                 $ref: '#/components/schemas/WorkloadTokenExchangeErrorResponse'
         '401':
           description: OAuth 2.0 invalid_client error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkloadTokenExchangeErrorResponse'
+        '503':
+          description: OIDC exchange is temporarily unavailable
           content:
             application/json:
               schema:
@@ -1027,9 +1039,9 @@ paths:
       x-codeSamples:
       - lang: Python
         source: "import requests\n\nresponse = requests.post(\n    \"http://localhost:8080/apis/auth/v2/logout\"\
-          ,\n    headers={\"X-Source\": \"NeMo Studio\"},\n    cookies={\"nhx_session\"\
-          : \"YOUR_SESSION_COOKIE\"},\n)\nresponse.raise_for_status()\nprint(response.status_code)\
-          \  # 204: no response body\n"
+          ,\n    headers={\"X-Source\": \"NeMo Studio\", \"Origin\": \"http://localhost:8080\"\
+          },\n    cookies={\"nhx_session\": \"YOUR_SESSION_COOKIE\"},\n)\nresponse.raise_for_status()\n\
+          print(response.status_code)  # 204: no response body\n"
       - lang: JavaScript
         source: "const response = await fetch(\"http://localhost:8080/apis/auth/v2/logout\"\
           , {\n  method: \"POST\",\n  headers: {\"X-Source\": \"NeMo Studio\"},\n\
@@ -1040,9 +1052,9 @@ paths:
       - code-samples:
         - sdk: python
           code: "import requests\n\nresponse = requests.post(\n    \"http://localhost:8080/apis/auth/v2/logout\"\
-            ,\n    headers={\"X-Source\": \"NeMo Studio\"},\n    cookies={\"nhx_session\"\
-            : \"YOUR_SESSION_COOKIE\"},\n)\nresponse.raise_for_status()\nprint(response.status_code)\
-            \  # 204: no response body\n"
+            ,\n    headers={\"X-Source\": \"NeMo Studio\", \"Origin\": \"http://localhost:8080\"\
+            },\n    cookies={\"nhx_session\": \"YOUR_SESSION_COOKIE\"},\n)\nresponse.raise_for_status()\n\
+            print(response.status_code)  # 204: no response body\n"
         - sdk: javascript
           code: "const response = await fetch(\"http://localhost:8080/apis/auth/v2/logout\"\
             , {\n  method: \"POST\",\n  headers: {\"X-Source\": \"NeMo Studio\"},\n\
@@ -1067,7 +1079,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                $ref: '#/components/schemas/WebSessionErrorResponse'
   /apis/auth/v2/token:
     post:
       tags:
@@ -1871,6 +1883,8 @@ paths:
                 $ref: '#/components/schemas/Entity'
         '403':
           description: Not allowed to read entities in the requested workspace.
+        '409':
+          description: Task image build Job binding is pending.
         '404':
           description: Entity or workspace not found
           content:
@@ -5610,7 +5624,7 @@ paths:
       - Evaluations
       summary: Patch Evaluation
       description: "Partially update an evaluation: only fields present in the request\
-        \ are changed.\n\nThe common case is curating an evaluation into another ExperimentGroup\
+        \ are changed.\n\nThe common case is curating an evaluation into another Experiment\
         \ \u2014 PATCH with the merged\n``experiment_ids``. Membership is replaced\
         \ (not appended), so send the full desired set; any new\ngroup must exist\
         \ and the set must be non-empty (an evaluation always belongs to >=1 group).\
@@ -5644,8 +5658,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/EvaluationResponse'
         '400':
-          description: A referenced ExperimentGroup does not exist, or experiment_ids
-            is empty
+          description: A referenced Experiment does not exist, or experiment_ids is
+            empty
         '404':
           description: Evaluation not found
         '409':
@@ -6165,6 +6179,21 @@ paths:
           default: -created_at
           title: Sort
         description: Sort field; prefix with '-' for descending.
+      - name: include_evaluation_count
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Whether to compute each experiment's `evaluation_count`. Counting
+            reads every live evaluation in the returned experiments, so pass false
+            when only the experiments (or the pagination totals) are needed. When
+            false, `evaluation_count` is reported as 0.
+          default: true
+          title: Include Evaluation Count
+        description: Whether to compute each experiment's `evaluation_count`. Counting
+          reads every live evaluation in the returned experiments, so pass false when
+          only the experiments (or the pagination totals) are needed. When false,
+          `evaluation_count` is reported as 0.
       - name: page
         in: query
         required: false
@@ -6193,7 +6222,7 @@ paths:
         explode: true
         schema:
           $ref: '#/components/schemas/ExperimentFilter'
-        description: Filter experiments by name, insight_id, is_favorite, show_evaluations_over_time,
+        description: Filter experiments by name, insight_id, type, is_favorite, show_evaluations_over_time,
           baseline_evaluation_name, is_deleted, or a metadata key/value (filter[metadata.<key>]=<value>).
           Pass is_deleted=true to return only soft-deleted experiments; omit to see
           only live ones.
@@ -12988,6 +13017,16 @@ components:
           type: array
           title: Principal On Behalf Of Authz Aliases
           description: Alternate trusted identifiers for the on-behalf-of principal
+        service_attributes:
+          additionalProperties:
+            additionalProperties:
+              $ref: '#/components/schemas/JsonValue'
+            type: object
+          type: object
+          title: Service Attributes
+          description: Attributes the creating platform service set, by service name.
+            Signed into the workload access tokens of the Job it created, in the nhx_service_attributes
+            claim
       type: object
       required:
       - principal_id
@@ -14036,6 +14075,23 @@ components:
         output_location:
           title: Output Location
           type: string
+        service_attributes:
+          title: Service Attributes
+          description: 'Facts the creating platform service vouches for, signed into
+            the Job''s workload access tokens under that service''s name in the nhx_service_attributes
+            claim; backends that issue no workload token, such as OpenShell, carry
+            none. With auth on, only a platform service acting for a principal may
+            set them; with auth off, a valid value is ignored. A definition update
+            (PATCH /jobs/{name}) or a rerun through the API drops them for every step
+            that starts afterwards, including later steps of an attempt already running;
+            a step already running keeps receiving tokens with them until it ends.
+            Control updates, such as PATCH /jobs/{name}/control, keep them. Same limits
+            as a Scoped Access Key''s service_attributes, checked in every mode: an
+            invalid value, such as an empty object, gets 422 even with auth off.'
+          nullable: true
+          additionalProperties:
+            $ref: '#/components/schemas/JsonValue'
+          type: object
       type: object
       required:
       - spec
@@ -14814,8 +14870,15 @@ components:
         launcher_tool_path:
           type: string
           title: Launcher Tool Path
-          description: Path to the jobs launcher tool
+          description: Path of the jobs-launcher binary in launcher_image. The Docker
+            backend first looks for it at this path on the platform's own filesystem.
           default: /tools/jobs-launcher
+        launcher_image:
+          title: Launcher Image
+          description: Container image that contains the jobs-launcher binary at launcher_tool_path.
+            When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag),
+            which ships it.
+          type: string
         default_task_image:
           title: Default Task Image
           description: Default container image for job task pods. Used when a job
@@ -15578,6 +15641,14 @@ components:
           type: array
           title: Experiment Ids
           description: Entity ids of the Experiments this Evaluation belongs to (>=1).
+        experiments:
+          items:
+            $ref: '#/components/schemas/ExperimentReference'
+          type: array
+          title: Experiments
+          description: The Experiments this Evaluation belongs to, resolved to id
+            and name, in the same order as `experiment_ids`. An Experiment that has
+            since been deleted is omitted, so this can be shorter than `experiment_ids`.
         dataset_name:
           type: string
           title: Dataset Name
@@ -16158,6 +16229,13 @@ components:
           description: Filter experiments by the id of the insight that seeded them.
           title: Insight Id
           type: string
+        type:
+          description: 'Filter experiments by what they group: ''model'' or ''agent''.'
+          title: Type
+          enum:
+          - model
+          - agent
+          type: string
         is_favorite:
           description: Filter experiments by favorite status.
           title: Is Favorite
@@ -16184,6 +16262,23 @@ components:
           type: object
       title: ExperimentFilter
       type: object
+    ExperimentReference:
+      properties:
+        id:
+          type: string
+          title: Id
+          description: Entity id of the Experiment.
+        name:
+          type: string
+          title: Name
+          description: Name of the Experiment, usable in Experiment API paths and
+            Studio routes.
+      type: object
+      required:
+      - id
+      - name
+      title: ExperimentReference
+      description: Lightweight reference to the Experiment an Evaluation belongs to.
     ExperimentRequest:
       properties:
         name:
@@ -16203,6 +16298,18 @@ components:
           title: Summary
           description: Human- or agent-authored summary of the experiment's findings.
           type: string
+        type:
+          type:
+          - string
+          - 'null'
+          enum:
+          - model
+          - agent
+          - null
+          title: Type
+          description: Whether this Experiment groups evaluations of models or of
+            agents. Display and filter hint only. Omit on update to preserve the existing
+            value; set null to clear it.
         metadata:
           title: Metadata
           description: Free-form producer metadata for the experiment.
@@ -16272,6 +16379,17 @@ components:
         summary:
           title: Summary
           type: string
+        type:
+          type:
+          - string
+          - 'null'
+          enum:
+          - model
+          - agent
+          - null
+          title: Type
+          description: Whether this Experiment groups evaluations of models or of
+            agents; null when not set.
         metadata:
           title: Metadata
           additionalProperties:
@@ -16317,6 +16435,8 @@ components:
           type: integer
           title: Evaluation Count
           description: Number of live (non-soft-deleted) evaluations in this experiment.
+            Reported as 0 when the list request passes `include_evaluation_count=false`,
+            which skips the count.
           default: 0
       type: object
       required:
@@ -16374,6 +16494,18 @@ components:
           title: Summary
           description: Human- or agent-authored summary of the experiment's findings.
           type: string
+        type:
+          type:
+          - string
+          - 'null'
+          enum:
+          - model
+          - agent
+          - null
+          title: Type
+          description: Whether this Experiment groups evaluations of models or of
+            agents. Display and filter hint only. Omit on update to preserve the existing
+            value; set null to clear it.
         metadata:
           title: Metadata
           description: Free-form producer metadata for the experiment.
@@ -18454,7 +18586,8 @@ components:
           description: The name of the secret
         value:
           title: Value
-          description: The secret value submitted with the job
+          description: Legacy inline secret value. Job creation and spec updates reject
+            non-null values. Use a named from_secret reference in the step environment.
           type: string
         ref_id:
           title: Ref Id
@@ -18464,7 +18597,8 @@ components:
       required:
       - name
       title: HelixJobSecret
-      description: Inline secret material submitted with a job spec.
+      description: Legacy secret entry retained for compatibility with stored job
+        specs.
     HelixJobSecretEnvironmentVariableRef:
       properties:
         name:
@@ -19568,8 +19702,15 @@ components:
         launcher_tool_path:
           type: string
           title: Launcher Tool Path
-          description: Path to the jobs launcher tool
+          description: Path of the jobs-launcher binary in launcher_image. The Docker
+            backend first looks for it at this path on the platform's own filesystem.
           default: /tools/jobs-launcher
+        launcher_image:
+          title: Launcher Image
+          description: Container image that contains the jobs-launcher binary at launcher_tool_path.
+            When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag),
+            which ships it.
+          type: string
         default_task_image:
           title: Default Task Image
           description: Default container image for job task pods. Used when a job
@@ -19738,8 +19879,15 @@ components:
         launcher_tool_path:
           type: string
           title: Launcher Tool Path
-          description: Path to the jobs launcher tool
+          description: Path of the jobs-launcher binary in launcher_image. The Docker
+            backend first looks for it at this path on the platform's own filesystem.
           default: /tools/jobs-launcher
+        launcher_image:
+          title: Launcher Image
+          description: Container image that contains the jobs-launcher binary at launcher_tool_path.
+            When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag),
+            which ships it.
+          type: string
         default_task_image:
           title: Default Task Image
           description: Default container image for job task pods. Used when a job
@@ -19846,11 +19994,6 @@ components:
             schedulers such as KAI Scheduler. Empty string omits schedulerName so
             the cluster default scheduler is used.
           default: ''
-        launcher_image:
-          type: string
-          title: Launcher Image
-          description: Container image that contains the jobs-launcher binary.
-          default: nvcr.io/nvidia/nemo-microservices/jobs-launcher:latest
         workload_identity:
           allOf:
           - $ref: '#/components/schemas/KubernetesWorkloadIdentityConfig'
@@ -21501,13 +21644,17 @@ components:
           description: Maximum tokens in a single response.
           type: integer
           minimum: 0.0
+        reasoning:
+          allOf:
+          - $ref: '#/components/schemas/ModelReasoning'
+          description: How the model's reasoning is controlled, when the source describes
+            it.
         sources:
           items:
             type: string
           type: array
           title: Sources
-          description: Metadata sources that contributed these values. Empty means
-            the metadata was set by hand, and automatic enrichment leaves it unchanged.
+          description: Metadata sources that contributed these values.
         refreshed_at:
           title: Refreshed At
           description: When the metadata was last fetched.
@@ -21822,6 +21969,52 @@ components:
       required:
       - data
       title: ModelProvidersPage
+    ModelReasoning:
+      properties:
+        effort_levels:
+          items:
+            type: string
+          type: array
+          title: Effort Levels
+          description: Values the model accepts in the top-level `reasoning_effort`
+            field.
+        thinking_toggle:
+          title: Thinking Toggle
+          description: Key under `chat_template_kwargs` that turns reasoning on or
+            off.
+          type: string
+        effort_flags:
+          additionalProperties:
+            type: string
+            nullable: true
+          type: object
+          title: Effort Flags
+          description: 'Reasoning efforts selected through `chat_template_kwargs`
+            flags, keyed by effort. A null flag means the effort is the model''s default
+            when reasoning is on, such as `{"low": "low_effort", "high": null}`.'
+        system_prompt_switch:
+          allOf:
+          - $ref: '#/components/schemas/SystemPromptSwitch'
+          description: System-prompt text that turns reasoning on or off, for models
+            without a toggle.
+        budget:
+          allOf:
+          - $ref: '#/components/schemas/ReasoningBudget'
+          description: Request field that caps reasoning tokens.
+        always_on:
+          title: Always On
+          description: Whether the model reasons on every request.
+          type: boolean
+        upstream_validates:
+          title: Upstream Validates
+          description: Whether the provider rejects reasoning values it does not support.
+            When true, values outside `effort_levels` are passed through instead of
+            dropped.
+          type: boolean
+      type: object
+      title: ModelReasoning
+      description: How a model's reasoning is controlled through its OpenAI-compatible
+        chat completions API.
     ModelSpec:
       properties:
         context_size:
@@ -22228,6 +22421,12 @@ components:
                 public: '#/components/schemas/PublicOidcAdvertisedClient'
           type: array
           title: Clients
+        token_exchange_client_id:
+          title: Token Exchange Client Id
+          type: string
+        token_exchange_endpoint:
+          title: Token Exchange Endpoint
+          type: string
         workload_token_exchange_enabled:
           type: boolean
           title: Workload Token Exchange Enabled
@@ -22398,8 +22597,15 @@ components:
         launcher_tool_path:
           type: string
           title: Launcher Tool Path
-          description: Path to the jobs launcher tool
+          description: Path of the jobs-launcher binary in launcher_image. The Docker
+            backend first looks for it at this path on the platform's own filesystem.
           default: /tools/jobs-launcher
+        launcher_image:
+          title: Launcher Image
+          description: Container image that contains the jobs-launcher binary at launcher_tool_path.
+            When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag),
+            which ships it.
+          type: string
         default_task_image:
           title: Default Task Image
           description: Default container image for job task pods. Used when a job
@@ -23138,7 +23344,9 @@ components:
           title: Default
         bearer_token_source:
           type: string
-          const: access_token
+          enum:
+          - access_token
+          - id_token
           title: Bearer Token Source
           default: access_token
         default_scopes:
@@ -23447,6 +23655,30 @@ components:
       type: object
       title: RailsConfigData
       description: Configuration data for specific rails that are supported out-of-the-box.
+    ReasoningBudget:
+      properties:
+        field:
+          type: string
+          title: Field
+          description: Request field that carries the budget, such as `reasoning_budget`.
+        minimum:
+          title: Minimum
+          description: Smallest accepted budget.
+          type: integer
+        maximum:
+          title: Maximum
+          description: Largest accepted budget.
+          type: integer
+        in_chat_template:
+          title: In Chat Template
+          description: Whether the field goes under `chat_template_kwargs` instead
+            of the request body.
+          type: boolean
+      type: object
+      required:
+      - field
+      title: ReasoningBudget
+      description: A request field that caps how many tokens a model spends reasoning.
     ReasoningConfig:
       properties:
         enabled:
@@ -24518,8 +24750,15 @@ components:
         launcher_tool_path:
           type: string
           title: Launcher Tool Path
-          description: Path to the jobs launcher tool
+          description: Path of the jobs-launcher binary in launcher_image. The Docker
+            backend first looks for it at this path on the platform's own filesystem.
           default: /tools/jobs-launcher
+        launcher_image:
+          title: Launcher Image
+          description: Container image that contains the jobs-launcher binary at launcher_tool_path.
+            When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag),
+            which ships it.
+          type: string
         default_task_image:
           title: Default Task Image
           description: Default container image for job task pods. Used when a job
@@ -24556,6 +24795,22 @@ components:
           default: 10
       type: object
       title: SubprocessJobExecutionProfileConfig
+    SystemPromptSwitch:
+      properties:
+        'on':
+          type: string
+          title: 'On'
+          description: Text that turns reasoning on, such as `/think`.
+        'off':
+          type: string
+          title: 'Off'
+          description: Text that turns reasoning off, such as `/no_think`.
+      type: object
+      required:
+      - 'on'
+      - 'off'
+      title: SystemPromptSwitch
+      description: System-prompt text that turns a model's reasoning on or off.
     TaskPrompt:
       properties:
         task:
@@ -25949,8 +26204,15 @@ components:
         launcher_tool_path:
           type: string
           title: Launcher Tool Path
-          description: Path to the jobs launcher tool
+          description: Path of the jobs-launcher binary in launcher_image. The Docker
+            backend first looks for it at this path on the platform's own filesystem.
           default: /tools/jobs-launcher
+        launcher_image:
+          title: Launcher Image
+          description: Container image that contains the jobs-launcher binary at launcher_tool_path.
+            When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag),
+            which ships it.
+          type: string
         default_task_image:
           title: Default Task Image
           description: Default container image for job task pods. Used when a job
@@ -26054,11 +26316,6 @@ components:
           title: Scheduler Name
           description: The scheduler name to use for the Volcano job.
           default: volcano
-        launcher_image:
-          type: string
-          title: Launcher Image
-          description: Container image that contains the jobs-launcher binary.
-          default: nvcr.io/nvidia/nemo-microservices/jobs-launcher:latest
         workload_identity:
           allOf:
           - $ref: '#/components/schemas/KubernetesWorkloadIdentityConfig'
@@ -26089,6 +26346,23 @@ components:
       type: object
       title: VolcanoJobExecutionProfileConfig
       description: Configuration for Volcano Job Execution Profile
+    WebSessionErrorResponse:
+      properties:
+        detail:
+          type: string
+          title: Detail
+          description: A human-readable error message describing what went wrong.
+          example: Error message
+        code:
+          title: Code
+          description: The session error code when Helix requires an explicit sign-in
+            after refresh.
+          type: string
+          const: session_refresh_outcome_unknown
+      type: object
+      required:
+      - detail
+      title: WebSessionErrorResponse
     WebSessionResponse:
       properties:
         id:

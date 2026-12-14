@@ -1,13 +1,14 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { CancelJobModal } from '@nemo/common/src/components/CancelJobModal';
+import { CancelConfirmationModal } from '@nemo/common/src/components/CancelConfirmationModal';
+import { CANCEL_JOB_DESCRIPTION } from '@nemo/common/src/components/CancelConfirmationModal/constants';
 import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfirmationModal';
 import {
   type QuickActionItem,
   QuickActionsMenuRoot,
 } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
-import { CJobCancellableStatuses } from '@nemo/common/src/constants/query';
+import { CJobCancellableStatuses, CJobDeletableStatuses } from '@nemo/common/src/constants/query';
 import { useAnnounceCancellation } from '@nemo/common/src/hooks/useAnnounceCancellation';
 import {
   getAnonymizerListRunJobsQueryKey,
@@ -15,6 +16,7 @@ import {
   useAnonymizerDeleteRunJob,
 } from '@nemo/sdk/generated/anonymizer/anonymizer';
 import type { RunJob as AnonymizerJob } from '@nemo/sdk/generated/anonymizer/schema';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { getDeleteJobsDescription } from '@studio/constants/platformJobs';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { getAnonymizerJobRoute } from '@studio/routes/utils';
@@ -26,12 +28,15 @@ interface AnonymizerJobActionsMenuProps {
   job: AnonymizerJob;
   includeViewDetails?: boolean;
   onDeleted?: () => void;
+  /** Also offer Cancel in the command palette. Set on the details page only. */
+  pageCommands?: boolean;
 }
 
 export const AnonymizerJobActionsMenu: FC<AnonymizerJobActionsMenuProps> = ({
   job,
   includeViewDetails = false,
   onDeleted,
+  pageCommands = false,
 }) => {
   const navigate = useNavigate();
   const workspace = useWorkspaceFromPath();
@@ -54,7 +59,9 @@ export const AnonymizerJobActionsMenu: FC<AnonymizerJobActionsMenuProps> = ({
   const { mutateAsync: cancelJob } = cancelJobMutation;
 
   const handleCancel = useCallback(async () => {
-    if (!job.workspace || !job.name) return;
+    if (!job.workspace || !job.name) {
+      return;
+    }
     await cancelJob({ workspace: job.workspace, name: job.name });
   }, [job.workspace, job.name, cancelJob]);
 
@@ -83,6 +90,17 @@ export const AnonymizerJobActionsMenu: FC<AnonymizerJobActionsMenuProps> = ({
   };
 
   const isCancellable = job.status != null && CJobCancellableStatuses.includes(job.status);
+  const isDeletable = job.status != null && CJobDeletableStatuses.includes(job.status);
+
+  usePageCommands([
+    {
+      id: 'job.cancel',
+      title: 'Cancel job',
+      keywords: ['stop', 'abort'],
+      enabled: pageCommands && isCancellable,
+      perform: () => setShowCancelModal(true),
+    },
+  ]);
 
   const actions: QuickActionItem[] = [
     ...(includeViewDetails
@@ -97,28 +115,25 @@ export const AnonymizerJobActionsMenu: FC<AnonymizerJobActionsMenuProps> = ({
           },
         ]
       : []),
-    ...(isCancellable
-      ? [
-          {
-            label: 'Cancel',
-            onSelect: () => setShowCancelModal(true),
-          },
-        ]
-      : []),
   ];
 
   return (
     <>
-      <QuickActionsMenuRoot
-        actions={actions}
-        deleteAction={{ onSelect: () => setShowDeleteModal(true) }}
-      />
+      {(actions.length > 0 || isCancellable || isDeletable) && (
+        <QuickActionsMenuRoot
+          actions={actions}
+          cancelAction={isCancellable ? { onSelect: () => setShowCancelModal(true) } : undefined}
+          deleteAction={isDeletable ? { onSelect: () => setShowDeleteModal(true) } : undefined}
+        />
+      )}
       {showCancelModal && (
-        <CancelJobModal
+        <CancelConfirmationModal
           open
-          jobName={job.name ?? ''}
+          entity="Anonymizer job"
+          id={job.name ?? ''}
+          description={CANCEL_JOB_DESCRIPTION}
+          onCancel={handleCancel}
           onClose={() => setShowCancelModal(false)}
-          onConfirm={handleCancel}
         />
       )}
       {showDeleteModal && (

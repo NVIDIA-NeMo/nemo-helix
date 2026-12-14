@@ -11,6 +11,7 @@ from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 from kubernetes import client
 from kubernetes.client.rest import ApiException
 from nemo_helix_plugin.client.errors import NemoClientError
+from nemo_helix_plugin.jobs.constants import NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR
 from nemo_helix_plugin.jobs.execution_profiles import KubernetesKeyToPath
 from nemo_helix_plugin.jobs.spec import StepIngressRule, StepNetwork, TcpPortRange
 from nhx.common.auth import (
@@ -61,11 +62,7 @@ from nhx.core.jobs.controllers.backends.base import (
     JobUpdate,
 )
 from nhx.core.jobs.controllers.backends.exceptions import FailedToScheduleError, JobStorageError, SchedulingDeferred
-from nhx.core.jobs.controllers.backends.kubernetes import (
-    CPUKubernetesJobBackend,
-    GPUKubernetesJobBackend,
-    KubernetesJobExecutionProfileConfig,
-)
+from nhx.core.jobs.controllers.backends.kubernetes import KubernetesJobExecutionProfileConfig
 from nhx.core.jobs.controllers.backends.kubernetes.common import (
     JOB_DSHM_VOLUME_NAME,
     JOB_STORAGE_VOLUME_NAME,
@@ -98,6 +95,11 @@ from nhx.core.jobs.controllers.backends.kubernetes.common import (
     name_for_step,
     reclaim_job_persistent_storage,
     task_never_started,
+    volume_to_k8s,
+)
+from nhx.core.jobs.controllers.backends.kubernetes.kubernetes_job import (
+    CPUKubernetesJobBackend,
+    GPUKubernetesJobBackend,
 )
 from nhx.core.jobs.controllers.backends.workload_tokens import WORKLOAD_DELEGATION_TTL_BUFFER_SECONDS
 from pydantic import ValidationError
@@ -278,7 +280,7 @@ def test_kubernetes_volume_to_k8s_pvc():
     pvc_config = KubernetesPersistentVolumeClaim(claim_name="test-pvc")
     volume_config = KubernetesVolume(name="test-volume", persistent_volume_claim=pvc_config)
 
-    k8s_volume = volume_config.to_k8s()
+    k8s_volume = volume_to_k8s(volume_config)
 
     assert k8s_volume is not None
     assert k8s_volume.name == "test-volume"
@@ -292,7 +294,7 @@ def test_kubernetes_volume_to_k8s_empty_dir():
     empty_dir_config = KubernetesEmptyDirVolume(medium="Memory", size_limit="1Gi")
     volume_config = KubernetesVolume(name="test-volume", empty_dir=empty_dir_config)
 
-    k8s_volume = volume_config.to_k8s()
+    k8s_volume = volume_to_k8s(volume_config)
 
     assert k8s_volume is not None
     assert k8s_volume.name == "test-volume"
@@ -310,7 +312,7 @@ def test_kubernetes_volume_to_k8s_secret():
     )
     volume_config = KubernetesVolume(name="test-volume", secret=secret_config)
 
-    k8s_volume = volume_config.to_k8s()
+    k8s_volume = volume_to_k8s(volume_config)
 
     assert k8s_volume is not None
     assert k8s_volume.name == "test-volume"
@@ -329,7 +331,7 @@ def test_kubernetes_volume_to_k8s_config_map():
     )
     volume_config = KubernetesVolume(name="test-volume", config_map=config_map_config)
 
-    k8s_volume = volume_config.to_k8s()
+    k8s_volume = volume_to_k8s(volume_config)
 
     assert k8s_volume is not None
     assert k8s_volume.name == "test-volume"
@@ -1159,6 +1161,7 @@ def test_created_step_does_not_ttl_before_backend_acceptance(kubernetes_job, cpu
     kubernetes_job._batch_v1.create_namespaced_job.assert_called_once()
 
 
+@pytest.mark.parametrize("task_io_endpoint", [None, "http://collector.example:4318/v1/logs"])
 def test_kubernetes_job_profile_environment_applied(
     mock_nemo_client,
     kubernetes_client_mock,
@@ -1166,10 +1169,15 @@ def test_kubernetes_job_profile_environment_applied(
     mock_platform_config,
     cpu_execution_provider,
     test_step_pending,
+    task_io_endpoint,
 ):
     """Profile environment (e.g. HOME=/tmp) is applied to scheduled job pod containers."""
     profile_config = KubernetesJobExecutionProfileConfig(
-        **{**kubernetes_execution_profile_config.model_dump(), "env": {"HOME": "/tmp"}}
+        **{
+            **kubernetes_execution_profile_config.model_dump(),
+            "env": {"HOME": "/tmp"},
+            "task_io_otlp_logs_endpoint": task_io_endpoint,
+        }
     )
     with (
         patch("nhx.core.jobs.controllers.backends.kubernetes.common.load_incluster_config"),
@@ -1191,6 +1199,9 @@ def test_kubernetes_job_profile_environment_applied(
     env_vars = {env.name: env.value for env in main_container.env}
     assert env_vars.get("HOME") == "/tmp"
     assert env_vars.get("ENV_VAR") == "test_value"
+    assert [
+        env.value for env in main_container.env if env.name == NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR
+    ] == [task_io_endpoint or ""]
 
 
 def test_kubernetes_job_uses_service_discovery_urls_for_job_runtime(
@@ -1268,6 +1279,16 @@ def test_kubernetes_job_rejects_reserved_step_auth_env_vars(kubernetes_job, cpu_
     [
         ("NHX_PRINCIPAL", None, "NHX_PRINCIPAL"),
         ("NEMO_JOB_SECRETS", None, "NEMO_JOB_SECRETS"),
+        (
+            NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
+            None,
+            NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
+        ),
+        (
+            NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
+            HelixJobSecretEnvironmentVariableRef(name="b"),
+            NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR,
+        ),
         ('NHX_PRINCIPAL={"id":"service:jobs","x":"', None, "must not contain"),
         ("X=default/a,NHX_PRINCIPAL", HelixJobSecretEnvironmentVariableRef(name="b"), "must match"),
     ],
@@ -2602,6 +2623,12 @@ def test_schedule_with_storage_integration(kubernetes_job, cpu_execution_provide
     assert f"/vol/{expected_subpath}" in " ".join(fix_permissions_container.command or [])
     assert "mkdir -p" in " ".join(fix_permissions_container.command or [])
     assert "chmod -R 777" in " ".join(fix_permissions_container.command or [])
+
+    # No launcher_image is configured, so the launcher comes from the platform API image, as the chart sets it.
+    from nemo_helix_plugin.jobs.image import get_qualified_image
+
+    launcher_injector = next(c for c in init_containers if c.name == "launcher-injector")
+    assert launcher_injector.image == get_qualified_image("nhx-api")
 
     # Check the job container has a termination message policy set
     assert main_container.termination_message_policy == "FallbackToLogsOnError"

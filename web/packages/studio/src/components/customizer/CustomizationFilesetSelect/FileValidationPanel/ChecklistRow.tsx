@@ -12,10 +12,12 @@ import type { FC, ReactNode } from 'react';
 export type ChecklistStatus = 'ok' | 'warning' | 'fail';
 
 const StatusIcon: FC<{ status: ChecklistStatus }> = ({ status }) => {
-  if (status === 'ok')
+  if (status === 'ok') {
     return <CheckCircle width={16} height={16} className="text-feedback-success" />;
-  if (status === 'warning')
+  }
+  if (status === 'warning') {
     return <Warning width={16} height={16} className="text-feedback-warning" />;
+  }
   return <CloseCircle width={16} height={16} className="text-feedback-danger" />;
 };
 

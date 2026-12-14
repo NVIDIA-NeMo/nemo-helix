@@ -25,6 +25,7 @@ from collections.abc import AsyncGenerator, Sequence
 from contextlib import AbstractContextManager, ExitStack, asynccontextmanager, nullcontext
 from typing import Any, Self
 
+import anyio.to_thread
 from fastapi import APIRouter, Depends, HTTPException, status
 from nemo_agents_plugin.jobs.gateway_proxy import serve_auth_proxy
 from nemo_evals.api.dependencies import delegated_service_client
@@ -49,9 +50,7 @@ from nemo_helix_plugin.dependencies import get_nemo_client
 from nemo_helix_plugin.entities import EntityClient
 from nemo_helix_plugin.entity_client import get_entity_client
 from nemo_helix_plugin.secrets.client import AsyncSecretsClient
-from nhx_evals_sdk.execution.backends.local.backend import LocalBackend
 from nhx_evals_sdk.execution.config import resolve_params
-from nhx_evals_sdk.execution.evaluator import Evaluator
 from nhx_evals_sdk.execution.utils import unique_metric_keys
 from nhx_evals_sdk.metrics.protocol import Metric, MetricWithModels
 from nhx_evals_sdk.metrics.utils import metric_type_name
@@ -475,6 +474,13 @@ def _inline_rows(dataset: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [dict(row) for row in dataset]
 
 
+# The OpenAI client loads its resource modules (~180 ms) on first use, not when openai is imported.
+def _import_live_runtime() -> None:
+    import nhx_evals_sdk.execution.backends.local.backend
+    import nhx_evals_sdk.execution.evaluator  # noqa: F401
+    import openai.resources.chat  # noqa: F401
+
+
 async def _run(
     metrics: list[Metric],
     *,
@@ -487,6 +493,10 @@ async def _run(
     The backend is constructed per request so its secret resolver carries that caller's
     credentials, and is never shared between callers.
     """
+    await anyio.to_thread.run_sync(_import_live_runtime)
+    from nhx_evals_sdk.execution.backends.local.backend import LocalBackend
+    from nhx_evals_sdk.execution.evaluator import Evaluator
+
     backend = LocalBackend()
     backend.secret_resolver = secret_resolver
     evaluator = Evaluator(client=backend)

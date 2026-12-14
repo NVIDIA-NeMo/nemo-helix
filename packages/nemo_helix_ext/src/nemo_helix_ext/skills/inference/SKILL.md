@@ -94,16 +94,13 @@ translation and response-middleware configurations are rejected.
 
 ## CLI gotchas (real failures observed)
 
-- **`nemo secrets create`** uses `--from-file` (pipe key in). No `--value` flag.
+- **`nemo secrets create`** accepts `--value`, but use `--from-file -` to pass an API key on stdin rather than exposing it in command arguments.
 - **`nemo inference providers create`** takes `<name>` as a **positional** arg.
   Same for `update-status`, `get`, `delete`.
 - **`nemo inference virtual-models create`** takes `<name>` as positional.
 - **There is no `nemo inference chat completions create` command.** Use
   `nemo inference gateway model post <path> <vm-name> --workspace <ws> --body '<json>'`.
-- **`example` is not a valid `--services` arg.** Valid services: `audit`,
-  `auth`, `customization`, `data-designer`, `entities`, `evaluation`, `files`,
-  `guardrails`, `hello-world`, `inference-gateway`, `intake`, `jobs`, `models`,
-  `safe-synthesizer`, `secrets`, `studio`.
+- **`nemo services run --services`** takes a comma-separated list of installed service names, not example names.
 - **The reconciler re-syncs `served_models` from backend discovery every few
   seconds and drops manually-registered entries.** Always point VM `models` at
   auto-discovered entity IDs (e.g. `my-workspace/aws-anthropic-claude-opus-4-5`)
@@ -246,7 +243,7 @@ echo "$NEMO_DEFAULT_MODEL"
 #    entity ID. The .config.llms.agent.model_name path is specific to NAT
 #    workflows; other workflow types store
 #    the model elsewhere.
-nemo agents deployments list --workspace default \
+nemo agents deployments list --workspace default --output-format json \
   | jq -r '.data[] | "\(.name)  model=\(.config.llms.agent.model_name // "n/a")"'
 ```
 

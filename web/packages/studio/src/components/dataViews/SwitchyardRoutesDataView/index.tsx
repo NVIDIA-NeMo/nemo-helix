@@ -58,7 +58,9 @@ export const SwitchyardRoutesDataView: FC<SwitchyardRoutesDataViewProps> = memo(
         : routes;
 
       const [sort] = sorting;
-      if (!sort) return filtered;
+      if (!sort) {
+        return filtered;
+      }
       return [...filtered].sort((a, b) => {
         const order = sortValue(a, sort.id).localeCompare(sortValue(b, sort.id));
         return sort.desc ? -order : order;

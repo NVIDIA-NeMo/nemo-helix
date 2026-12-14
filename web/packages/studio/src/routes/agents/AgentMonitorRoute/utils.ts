@@ -36,8 +36,11 @@ export const sampleNewestPerAgent = <T extends FilesetFile>(files: T[], limit: n
   for (const f of files) {
     const key = agentFromPath(f.path) ?? '';
     const arr = groups.get(key);
-    if (arr) arr.push(f);
-    else groups.set(key, [f]);
+    if (arr) {
+      arr.push(f);
+    } else {
+      groups.set(key, [f]);
+    }
   }
   for (const arr of groups.values()) {
     arr.sort((a, b) => (a.path < b.path ? 1 : a.path > b.path ? -1 : 0));
@@ -49,10 +52,14 @@ export const sampleNewestPerAgent = <T extends FilesetFile>(files: T[], limit: n
       if (i < arr.length) {
         out.push(arr[i]);
         progressed = true;
-        if (out.length >= limit) break;
+        if (out.length >= limit) {
+          break;
+        }
       }
     }
-    if (!progressed) break;
+    if (!progressed) {
+      break;
+    }
   }
   return out;
 };
@@ -66,7 +73,9 @@ export const fetchTelemetryRuns = async (
   signal?: AbortSignal
 ): Promise<FetchResult> => {
   const jsonlFiles = files.filter((f) => f.path.endsWith('.jsonl'));
-  if (jsonlFiles.length === 0) return { runs: [], fileCount: 0 };
+  if (jsonlFiles.length === 0) {
+    return { runs: [], fileCount: 0 };
+  }
 
   const limited = sampleNewestPerAgent(jsonlFiles, MAX_FILES);
   const spans: TelemetrySpan[] = [];
@@ -75,7 +84,9 @@ export const fetchTelemetryRuns = async (
     while (cursor < limited.length) {
       const file = limited[cursor++];
       const blob = await filesDownloadFile(workspace, FILESET_NAME, file.path, signal);
-      if (!blob) continue;
+      if (!blob) {
+        continue;
+      }
       const text = await blob.text();
       spans.push(...parseSpans(text, agentFromPath(file.path), runIdFromPath(file.path)));
     }
@@ -103,11 +114,19 @@ const DAY_MS = 24 * HOUR_MS;
  */
 const chooseBucketMs = (runs: RunSummary[]): number => {
   const times = runs.map((r) => r.startedAt.getTime()).filter(Number.isFinite);
-  if (times.length < 2) return HOUR_MS;
+  if (times.length < 2) {
+    return HOUR_MS;
+  }
   const spanMs = Math.max(...times) - Math.min(...times);
-  if (spanMs < 2 * HOUR_MS) return 5 * MINUTE_MS;
-  if (spanMs < DAY_MS) return HOUR_MS;
-  if (spanMs < 7 * DAY_MS) return 6 * HOUR_MS;
+  if (spanMs < 2 * HOUR_MS) {
+    return 5 * MINUTE_MS;
+  }
+  if (spanMs < DAY_MS) {
+    return HOUR_MS;
+  }
+  if (spanMs < 7 * DAY_MS) {
+    return 6 * HOUR_MS;
+  }
   return DAY_MS;
 };
 
@@ -117,7 +136,9 @@ export const bucketTokensByTime = (runs: RunSummary[]): TokensByBucket => {
 
   for (const run of runs) {
     const ts = run.startedAt.getTime();
-    if (!Number.isFinite(ts)) continue;
+    if (!Number.isFinite(ts)) {
+      continue;
+    }
     const bucketKey = Math.floor(ts / bucketMs) * bucketMs;
     const existing = buckets.get(bucketKey) ?? { prompt: 0, completion: 0 };
     existing.prompt += run.promptTokens;
@@ -160,7 +181,9 @@ export const summarizeRuns = (runs: RunSummary[]): MonitorSummary => {
     if (run.model) {
       modelCounts.set(run.model, (modelCounts.get(run.model) ?? 0) + 1);
     }
-    if (run.agent) agents.add(run.agent);
+    if (run.agent) {
+      agents.add(run.agent);
+    }
   }
 
   let topModel = '—';

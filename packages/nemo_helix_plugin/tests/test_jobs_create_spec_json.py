@@ -127,6 +127,9 @@ class _RecordingJobsClient:
         self.list_attempts_call: dict[str, object] | None = None
         self.get_attempt_call: dict[str, object] | None = None
 
+    def with_retry(self, _policy: object) -> _RecordingJobsClient:
+        return self
+
     async def create_job(self, *, workspace: str, body: CreateHelixJobRequest) -> MagicMock:
         del workspace
         self.created_body = body
@@ -634,6 +637,7 @@ def test_create_job_forwards_profile_and_options_to_compiler() -> None:
         return _mock_create_response({"label": "metric"})
 
     mock_jobs = SimpleNamespace(create_job=_create_job)
+    mock_jobs.with_retry = lambda _policy: mock_jobs
 
     client = TestClient(app)
     with patch(

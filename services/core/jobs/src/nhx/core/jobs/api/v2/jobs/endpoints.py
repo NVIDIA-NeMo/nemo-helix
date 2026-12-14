@@ -15,7 +15,7 @@ from fastapi.openapi.models import Example
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.api.response_policy import PolicyRoutes
 from nemo_helix_plugin.auth.access import AuthContextResponsePolicy
-from nemo_helix_plugin.client.errors import HTTPClientError
+from nemo_helix_plugin.client.errors import HTTPClientError, NemoHTTPError
 from nemo_helix_plugin.entities.base import ID_PATTERN
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.jobs.result_manager import download_from_result_info
@@ -25,6 +25,7 @@ from nhx.common.api.common import Page, PaginationData
 from nhx.common.api.parsed_filter import ParsedFilter, make_filter_dep
 from nhx.common.api.utils import generate_openapi_extra_params, parse_deep_object
 from nhx.common.auth import AuthClient, AuthContext, get_auth_client
+from nhx.common.auth.token_claims import RESERVED_SERVICE_ATTRIBUTE_NAMESPACES
 from nhx.common.config import get_platform_config
 from nhx.common.entities.client import EntityConflictError, EntityNotFoundError, EntityValidationError
 from nhx.common.jobs.docker import validate_gpu_available_for_docker
@@ -62,6 +63,7 @@ from nhx.core.jobs.api.v2.jobs.schemas import (
 )
 from nhx.core.jobs.app.ctx import JobContext
 from nhx.core.jobs.app.dispatcher import (
+    InlineJobSecretError,
     JobAlreadyExistsError,
     JobDeletionConflictError,
     JobDispatcher,
@@ -70,11 +72,13 @@ from nhx.core.jobs.app.dispatcher import (
     JobOperationConflictError,
     JobOutputLocationError,
     JobSecretValidationError,
+    JobSetupFailedError,
     JobStatusUpdateSkippedError,
     JobStorageReclaimPendingError,
     PauseTTLLimitError,
     StateTransitionConflictError,
     create_attempt_response,
+    reject_inline_job_secrets,
 )
 from nhx.core.jobs.app.profiles import ExecutionProfileT
 from nhx.core.jobs.app.providers import CPUExecutionProvider, SubprocessExecutionProvider
@@ -265,11 +269,37 @@ def get_platform_jobs_steps_list_filter(request: Request) -> HelixJobStepsListFi
         ) from exc
 
 
+def _job_setup_failed(exc: JobSetupFailedError) -> HTTPException:
+    """A 500 that names the stored Job and tells every client not to send the create again.
+
+    The Job is already stored as ``creation_pending``, so a resend would store a second Job (or fail on the
+    taken name). ``x-should-retry: false`` stops the retry policies of the caller and of any service that
+    relays this reply.
+    """
+    cause = exc.__cause__
+    if isinstance(cause, NemoHTTPError):
+        reason = f"a platform service it depends on answered HTTP {cause.status_code}: {cause.detail}"
+    else:
+        reason = "an unexpected error occurred"
+    return HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail=f"{exc} Allocating its artifacts or starting it failed: {reason}. "
+        "Check this Job's status before submitting again: the platform cleans it up if it is still "
+        "creation_pending.",
+        headers={"x-should-retry": "false"},
+    )
+
+
 def validate_job_spec(
     job_spec: HelixJobSpec,
     execution_profiles: list[ExecutionProfileT],
 ) -> None:
-    """Validate that the job spec is compatible with the execution profile."""
+    """Validate the job spec before submission."""
+    try:
+        reject_inline_job_secrets(job_spec)
+    except InlineJobSecretError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+
     for step in job_spec.steps:
         profile_name = step.executor.profile
         execution_profile = next(
@@ -354,6 +384,31 @@ async def require_delegated_create_permission(auth_client: AuthClient, workspace
         )
 
 
+def creation_auth_context(auth_client: AuthClient, request: CreateHelixJobRequest) -> AuthContext:
+    """The new Job's auth context: the caller's identity plus any ``service_attributes`` it may set.
+
+    With auth on, only a platform service acting for a principal may set them, and they are stored
+    under the authenticated service's own name, never one from the request. ``service:auth`` and
+    ``service:jobs`` are refused: the exchange owns the ``auth`` namespace, and ``jobs`` is the controller's
+    own identity. With auth off they are ignored.
+    """
+    auth_context = AuthContext.from_principal(auth_client.principal)
+    if request.service_attributes is None or not auth_client.auth_enabled:
+        return auth_context
+    service_name = auth_client.caller_service_name
+    if (
+        service_name is None
+        or service_name in RESERVED_SERVICE_ATTRIBUTE_NAMESPACES
+        or not auth_client.principal.is_delegated
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only a platform service acting for a principal may set service_attributes.",
+        )
+    auth_context.service_attributes = {service_name: dict(request.service_attributes)}
+    return auth_context
+
+
 # Execution Profiles Endpoint
 @router.get("/v2/execution-profiles")
 async def get_execution_profiles() -> list[ExecutionProfileT]:
@@ -378,6 +433,7 @@ async def create_job(
     dispatcher: JobDispatcher = Depends(dep_dispatcher),
 ) -> HelixJobResponse:
     """Create a new platform job."""
+    auth_context = creation_auth_context(auth_client, request)
     await require_delegated_create_permission(auth_client, workspace)
     platform_spec = translate_cpu_container_steps_to_subprocess(
         request.platform_spec, configured_subprocess_translation_profiles()
@@ -386,14 +442,10 @@ async def create_job(
     validate_job_spec(request.platform_spec, profiles)
 
     try:
-        return await dispatcher.create_job(
-            request,
-            workspace,
-            auth_context=AuthContext.from_principal(auth_client.principal),
-        )
+        return await dispatcher.create_job(request, workspace, auth_context=auth_context)
     except PauseTTLLimitError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=exc.detail) from exc
-    except JobEnvironmentValidationError as exc:
+    except (InlineJobSecretError, JobEnvironmentValidationError) as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     except JobOutputLocationError as exc:
         logger.info("Invalid output_location for workspace '%s'", sanitize_for_log(workspace), exc_info=True)
@@ -418,6 +470,14 @@ async def create_job(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=_format_entity_validation_error(exc, resource="job"),
         ) from exc
+    except JobSetupFailedError as exc:
+        logger.error(
+            "Setup of stored job '%s' in workspace '%s' failed",
+            sanitize_for_log(exc.job_name),
+            sanitize_for_log(workspace),
+            exc_info=True,
+        )
+        raise _job_setup_failed(exc) from exc
 
 
 @router.get(

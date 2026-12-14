@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Workload identity token exchange endpoints."""
+"""OIDC and workload identity token exchange endpoints."""
 
 from __future__ import annotations
 
@@ -9,27 +9,37 @@ import asyncio
 import json
 import logging
 import math
+import os
+import re
+import ssl
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 import jwt
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from httpx import AsyncClient
+from nemo_helix_plugin.auth import SERVICE_ATTRIBUTES_CLAIM
 from nemo_helix_plugin.auth.workload_identity import docker_job_workload_group
 from nhx.common.auth.access_keys import public_jwk_from_private_key_pem_async
+from nhx.common.auth.broker_tokens import BROKER_ACCESS_TOKEN_TTL_SECONDS, mint_broker_access_token
+from nhx.common.auth.jwt import JWTValidator
+from nhx.common.auth.principal_identifier import is_service_principal
 from nhx.common.auth.signing_keys import RSASigningKey, RSASigningKeyCache
 from nhx.common.auth.token_claims import (
     SUBJECT_ALIASES_CLAIM,
     groups_from_claim,
     is_unverified_email_subject,
+    service_attributes_claim,
     trusted_email_from_claims,
 )
+from nhx.common.auth.token_resolver import ResolvedBearerToken, ResolvedTokenKind
 from nhx.common.auth.workload_delegations import (
     DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE,
     KUBERNETES_POD_UID_REFERENCE_NAME,
@@ -40,9 +50,19 @@ from nhx.common.auth.workload_delegations import (
     reference_delegation_name,
     verify_opaque_docker_proof_token_hash,
 )
+from nhx.common.auth.workload_tokens import has_kubernetes_service_account_subject
 from nhx.common.config import AuthConfig, get_auth_config, get_platform_config
+from nhx.common.config.base import OIDCPublicClientConfig, OIDCWorkloadConfig
 from nhx.common.entities import EntityClient
 from nhx.common.service.dependencies import get_entity_client
+from nhx.core.auth.app.account_resolution import get_account_session_maker
+from nhx.core.auth.app.bundle import build_authorization_data
+from nhx.core.auth.app.scope_families import scope_family
+from nhx.core.entities.app.repository import (
+    AccountIdentityConflictError,
+    AccountIdentityStore,
+    AccountIdentityUnavailableError,
+)
 from opentelemetry import metrics
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -52,11 +72,21 @@ meter = metrics.get_meter(__name__)
 TOKEN_EXCHANGE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:token-exchange"
 JWT_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:jwt"
 ACCESS_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token"
+ID_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:id_token"
 
 WORKLOAD_TOKEN_PATH = "/apis/auth/token"
 WORKLOAD_JWKS_PATH = "/apis/auth/jwks"
 DEFAULT_WORKLOAD_AUDIENCE = "nemo-helix"
 DEFAULT_WORKLOAD_SCOPE = "openid email groups"
+
+_SERVICE_ACCOUNT_DIR = Path("/var/run/secrets/kubernetes.io/serviceaccount")
+_ISSUER_DISCOVERY_PATH = "/.well-known/openid-configuration"
+_KUBERNETES_JWKS_PATH = "/openid/v1/jwks"
+_EXTERNAL_JWT_ALGORITHMS = ("RS256", "ES256")
+_KUBERNETES_JWT_ALGORITHMS = (*_EXTERNAL_JWT_ALGORITHMS, "ES384", "ES512")
+_KUBERNETES_DISCOVERY_RETRY_SECONDS = 5.0
+_JWKS_REFRESH_INTERVAL_SECONDS = 5.0
+_POD_NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*")
 
 _delegation_lookup_retry_exhausted_total = meter.create_counter(
     name="nhx.auth.workload_delegation.lookup_retry_exhausted.total",
@@ -78,16 +108,21 @@ _TOKEN_EXCHANGE_FORM_REQUEST_BODY: dict[str, Any] = {
                     },
                     "client_id": {
                         "type": "string",
-                        "description": "Workload token exchange OAuth client ID.",
+                        "description": "OAuth client ID selecting the workload or external OIDC exchange profile.",
                     },
                     "subject_token": {
                         "type": "string",
-                        "description": "JWT subject token to exchange.",
+                        "description": "Workload proof, OIDC access token, or OIDC ID token to exchange.",
                     },
                     "subject_token_type": {
                         "type": "string",
                         "description": "Token type identifier for the subject token.",
-                        "enum": [JWT_TOKEN_TYPE, DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE],
+                        "enum": [
+                            JWT_TOKEN_TYPE,
+                            DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE,
+                            ACCESS_TOKEN_TYPE,
+                            ID_TOKEN_TYPE,
+                        ],
                     },
                     "requested_token_type": {
                         "type": "string",
@@ -146,9 +181,17 @@ class DecodedSubjectToken:
 
 
 @dataclass(frozen=True)
-class _SubjectTokenDecoder:
+class _KubernetesPodBinding:
+    namespace: str
     name: str
-    decode: Callable[[], Awaitable[DecodedSubjectToken]]
+    uid: str
+    service_account: str
+
+
+@dataclass(frozen=True)
+class _KubernetesSubjectIssuer:
+    jwks_uri: str
+    issuer: str
 
 
 @dataclass(frozen=True)
@@ -317,7 +360,12 @@ class WorkloadTokenExchangeService:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._signing_key_cache = signing_key_cache or RSASigningKeyCache()
-        self._subject_jwks_cache: dict[str, _SubjectJWKSCacheEntry] = {}
+        self._subject_jwks_cache: dict[tuple[str, str], _SubjectJWKSCacheEntry] = {}
+        self._subject_jwks_refresh_attempts: dict[tuple[str, str], float] = {}
+        self._subject_jwks_locks: dict[tuple[str, str], asyncio.Lock] = {}
+        self._kubernetes_subject_issuer: _KubernetesSubjectIssuer | None = None
+        self._kubernetes_discovery_lock = asyncio.Lock()
+        self._next_kubernetes_discovery_attempt = -math.inf
         self._delegation_lookup_retry_timeout_seconds = delegation_lookup_retry_timeout_seconds
         self._delegation_lookup_retry_interval_seconds = delegation_lookup_retry_interval_seconds
         self._sleep = sleep
@@ -358,82 +406,123 @@ class WorkloadTokenExchangeService:
             invalid_private_key_message=load_request.invalid_private_key_message,
         )
 
+    async def initialize_kubernetes_subject_issuer(self, config: AuthConfig) -> None:
+        workload = config.oidc.workload
+        if workload is None or not os.environ.get("KUBERNETES_SERVICE_HOST"):
+            return
+
+        async with self._kubernetes_discovery_lock:
+            if self._kubernetes_subject_issuer is not None:
+                return
+            if time.monotonic() < self._next_kubernetes_discovery_attempt:
+                raise jwt.InvalidTokenError("Kubernetes workload issuer discovery is temporarily unavailable")
+
+            api_url = _kubernetes_api_url()
+            jwks_uri = api_url + _KUBERNETES_JWKS_PATH
+            try:
+                discovery = await _get_kubernetes_json(api_url + _ISSUER_DISCOVERY_PATH)
+                issuer = _required_string(discovery, "issuer")
+                await self._fetch_subject_jwks(
+                    jwks_uri, "kubernetes_service_account", workload.subject_jwks_cache_ttl_seconds
+                )
+            except jwt.InvalidTokenError:
+                self._next_kubernetes_discovery_attempt = time.monotonic() + _KUBERNETES_DISCOVERY_RETRY_SECONDS
+                raise
+            self._kubernetes_subject_issuer = _KubernetesSubjectIssuer(jwks_uri, issuer)
+            logger.info("Discovered Kubernetes workload issuer=%s JWKS URI=%s", issuer, jwks_uri)
+
     async def fetch_subject_jwks(self, config: AuthConfig, *, refresh: bool = False) -> dict[str, Any]:
         workload = config.oidc.workload
         if workload is None or not workload.subject_jwks_uri:
             raise jwt.InvalidTokenError("JWT subject token validation is disabled")
+        return await self._fetch_subject_jwks(
+            workload.subject_jwks_uri, "none", workload.subject_jwks_cache_ttl_seconds, refresh=refresh
+        )
 
-        jwks_uri = workload.subject_jwks_uri
-        now = time.monotonic()
-        cache_ttl = workload.subject_jwks_cache_ttl_seconds
-        cached = self._subject_jwks_cache.get(jwks_uri)
-        if cached is not None and cache_ttl > 0 and not refresh and (now - cached.fetched_at) < cache_ttl:
-            return cached.jwks
+    async def _fetch_subject_jwks(
+        self, jwks_uri: str, auth_mode: str, cache_ttl: int, *, refresh: bool = False
+    ) -> dict[str, Any]:
+        cache_key = (jwks_uri, auth_mode)
+        async with self._subject_jwks_locks.setdefault(cache_key, asyncio.Lock()):
+            now = time.monotonic()
+            cached = self._subject_jwks_cache.get(cache_key)
+            fresh = cached is not None and now - cached.fetched_at < cache_ttl
+            last_refresh = self._subject_jwks_refresh_attempts.get(cache_key, -math.inf)
+            refresh_throttled = refresh and now - last_refresh < _JWKS_REFRESH_INTERVAL_SECONDS
+            if cached is not None and fresh and (not refresh or refresh_throttled):
+                return cached.jwks
+            if refresh_throttled:
+                raise jwt.InvalidTokenError("Subject token JWKS was recently refreshed")
+            if refresh:
+                self._subject_jwks_refresh_attempts[cache_key] = now
+            try:
+                if auth_mode == "kubernetes_service_account":
+                    jwks = await _get_kubernetes_json(jwks_uri)
+                else:
+                    async with AsyncClient(timeout=30.0) as client:
+                        response = await client.get(jwks_uri)
+                    response.raise_for_status()
+                    jwks = _json_object(response)
+                _validate_subject_jwks(jwks)
+            except (httpx.HTTPError, httpx.InvalidURL, jwt.InvalidTokenError) as exc:
+                if cached is not None and time.monotonic() - cached.fetched_at < cache_ttl:
+                    logger.warning("Workload JWKS refresh failed, using cached keys: %s", exc)
+                    return cached.jwks
+                raise jwt.InvalidTokenError(f"Subject token JWKS request failed: {exc}") from exc
 
-        try:
-            async with AsyncClient(timeout=30.0) as client:
-                response = await client.get(jwks_uri)
-            response.raise_for_status()
-        except httpx.HTTPError as exc:
-            raise jwt.InvalidTokenError(f"Subject token JWKS request failed: {exc}") from exc
-
-        jwks = response.json()
-        if not isinstance(jwks, dict):
-            raise jwt.InvalidTokenError("Subject token JWKS response was not an object")
-        _validate_subject_jwks(jwks)
-        if cache_ttl > 0:
-            self._subject_jwks_cache[jwks_uri] = _SubjectJWKSCacheEntry(jwks=jwks, fetched_at=time.monotonic())
-        return jwks
+            if cache_ttl > 0:
+                self._subject_jwks_cache[cache_key] = _SubjectJWKSCacheEntry(jwks=jwks, fetched_at=time.monotonic())
+            return jwks
 
     async def get_subject_signing_key(self, config: AuthConfig, subject_token: str) -> Any:
-        key_id = _subject_token_key_id(subject_token)
-        jwks = await self.fetch_subject_jwks(config)
-        signing_key = _find_subject_signing_key(key_id, jwks)
-        if signing_key is not None:
-            return signing_key
+        async def fetch(refresh: bool) -> dict[str, Any]:
+            return await self.fetch_subject_jwks(config, refresh=refresh)
 
-        jwks = await self.fetch_subject_jwks(config, refresh=True)
-        signing_key = _find_subject_signing_key(key_id, jwks)
-        if signing_key is not None:
-            return signing_key
-
-        raise jwt.InvalidTokenError(f'Unable to find a signing key that matches: "{key_id}"')
+        return await _get_subject_signing_key(subject_token, fetch)
 
     async def decode_jwt_subject_token(self, config: AuthConfig, subject_token: str) -> dict[str, Any]:
         signing_key = await self.get_subject_signing_key(config, subject_token)
-        claims = jwt.decode(
+        claims = _decode_subject_jwt(
             subject_token,
             signing_key,
-            algorithms=["RS256", "ES256"],
-            audience=_workload_subject_audience(config),
-            leeway=30,
-            options={"require": ["exp"]},
+            _workload_subject_audience(config),
+            _allowed_subject_issuers(config),
+            algorithms=_EXTERNAL_JWT_ALGORITHMS,
         )
-        issuer = claims.get("iss")
-        if issuer not in _allowed_subject_issuers(config):
-            raise jwt.InvalidIssuerError(f"unexpected subject token issuer: {issuer!r}")
+        if has_kubernetes_service_account_subject(claims):
+            raise jwt.InvalidTokenError("Kubernetes subject tokens require the Kubernetes workload profile")
         return claims
 
-    async def decode_subject_token(self, config: AuthConfig, subject_token: str, audience: str) -> DecodedSubjectToken:
-        async def decode_configured_jwt_subject_token() -> DecodedSubjectToken:
-            return DecodedSubjectToken(claims=await self.decode_jwt_subject_token(config, subject_token))
+    async def _decode_kubernetes_jwt(
+        self, workload: OIDCWorkloadConfig, subject_token: str, audience: str
+    ) -> DecodedSubjectToken:
+        issuer = self._kubernetes_subject_issuer
+        if issuer is None:
+            raise jwt.InvalidTokenError("Kubernetes workload issuer is not initialized")
 
-        errors: list[str] = []
-        for decoder in (
-            # Preserve the verified pod reference even when JWKS validation
-            # would also accept a projected Kubernetes service-account token.
-            _SubjectTokenDecoder(
-                "Kubernetes TokenReview subject token",
-                lambda: _decode_kubernetes_subject_token(config, subject_token, audience),
-            ),
-            _SubjectTokenDecoder("JWT subject token", decode_configured_jwt_subject_token),
-        ):
-            try:
-                return await decoder.decode()
-            except jwt.InvalidTokenError as exc:
-                message = str(exc) or exc.__class__.__name__
-                errors.append(f"{decoder.name}: {message}")
-        raise jwt.InvalidTokenError("; ".join(errors))
+        async def fetch(refresh: bool) -> dict[str, Any]:
+            return await self._fetch_subject_jwks(
+                issuer.jwks_uri, "kubernetes_service_account", workload.subject_jwks_cache_ttl_seconds, refresh=refresh
+            )
+
+        signing_key = await _get_subject_signing_key(subject_token, fetch)
+        claims = _decode_subject_jwt(
+            subject_token, signing_key, audience, {issuer.issuer}, algorithms=_KUBERNETES_JWT_ALGORITHMS
+        )
+        return await _bind_kubernetes_subject_token(claims)
+
+    async def decode_subject_token(self, config: AuthConfig, subject_token: str, audience: str) -> DecodedSubjectToken:
+        workload = config.oidc.workload
+        if workload is not None and os.environ.get("KUBERNETES_SERVICE_HOST"):
+            # Route to one verifier. Only its signature-checked claims may authorize the exchange.
+            hint = jwt.decode(subject_token, options={"verify_signature": False})
+            issuer = self._kubernetes_subject_issuer
+            if issuer is None and has_kubernetes_service_account_subject(hint):
+                await self.initialize_kubernetes_subject_issuer(config)
+                issuer = self._kubernetes_subject_issuer
+            if issuer is not None and hint.get("iss") == issuer.issuer:
+                return await self._decode_kubernetes_jwt(workload, subject_token, audience)
+        return DecodedSubjectToken(claims=await self.decode_jwt_subject_token(config, subject_token))
 
     async def get_delegation_with_retry(
         self,
@@ -467,13 +556,17 @@ class WorkloadTokenExchangeService:
             await self._sleep(self._delegation_lookup_retry_interval_seconds)
 
 
+def set_workload_token_exchange_for_app(app: FastAPI, service: WorkloadTokenExchangeService) -> None:
+    setattr(app.state, _WORKLOAD_TOKEN_EXCHANGE_SERVICE_STATE_KEY, service)
+
+
 def get_workload_token_exchange_service(request: Request) -> WorkloadTokenExchangeService:
     service = getattr(request.app.state, _WORKLOAD_TOKEN_EXCHANGE_SERVICE_STATE_KEY, None)
     if isinstance(service, WorkloadTokenExchangeService):
         return service
 
     service = WorkloadTokenExchangeService()
-    setattr(request.app.state, _WORKLOAD_TOKEN_EXCHANGE_SERVICE_STATE_KEY, service)
+    set_workload_token_exchange_for_app(request.app, service)
     return service
 
 
@@ -496,7 +589,7 @@ async def auth_jwks_response(
     keys: list[dict[str, Any]] = []
     if config.oidc.workload is not None:
         keys.append(await workload_token_exchange_service.public_jwk_async(config))
-    if config.access_keys.enabled:
+    if config.access_keys.enabled or (config.oidc.user_token_signing_enabled and config.token_signing.private_key_file):
         keys.append(await public_jwk_from_private_key_pem_async(config))
     return JsonWebKeySetResponse(keys=[JsonWebKey(**key) for key in _dedupe_public_jwks(keys)])
 
@@ -575,82 +668,134 @@ def _allowed_subject_issuers(config: AuthConfig) -> set[str]:
     return {issuer for issuer in (workload.subject_issuers if workload is not None else []) if issuer}
 
 
-def _kubernetes_reviewer_credentials() -> tuple[str, str]:
-    service_account_dir = Path("/var/run/secrets/kubernetes.io/serviceaccount")
-    reviewer_token = (service_account_dir / "token").read_text(encoding="utf-8").strip()
-    ca_path = service_account_dir / "ca.crt"
-    return reviewer_token, str(ca_path)
+async def _get_subject_signing_key(subject_token: str, fetch: Callable[[bool], Awaitable[dict[str, Any]]]) -> Any:
+    key_id = _subject_token_key_id(subject_token)
+    key = _find_subject_signing_key(key_id, await fetch(False))
+    if key is None:
+        key = _find_subject_signing_key(key_id, await fetch(True))
+    if key is None:
+        raise jwt.InvalidTokenError("Unable to find a signing key for the subject token")
+    return key
 
 
-async def _decode_kubernetes_subject_token(
-    config: AuthConfig,
-    subject_token: str,
-    audience: str,
-) -> DecodedSubjectToken:
-    workload = config.oidc.workload
-    if workload is None:
-        raise jwt.InvalidTokenError("Kubernetes TokenReview subject token validation is disabled")
+def _decode_subject_jwt(
+    subject_token: str, signing_key: Any, audience: str, issuers: set[str], *, algorithms: tuple[str, ...]
+) -> dict[str, Any]:
+    claims = jwt.decode(
+        subject_token,
+        signing_key,
+        algorithms=algorithms,
+        audience=audience,
+        leeway=30,
+        options={"require": ["exp"]},
+    )
+    issuer = claims.get("iss")
+    if not isinstance(issuer, str) or issuer not in issuers:
+        raise jwt.InvalidIssuerError("Unexpected subject token issuer")
+    return claims
 
-    import os
 
+def _json_object(response: httpx.Response) -> dict[str, Any]:
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise jwt.InvalidTokenError("Workload identity response was not valid JSON") from exc
+    if not isinstance(payload, dict):
+        raise jwt.InvalidTokenError("Workload identity response was not a JSON object")
+    return payload
+
+
+def _read_service_account_file(name: str) -> str:
+    try:
+        content = (_SERVICE_ACCOUNT_DIR / name).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError) as exc:
+        raise jwt.InvalidTokenError(f"Kubernetes service account {name} is unavailable") from exc
+    if not content:
+        raise jwt.InvalidTokenError(f"Kubernetes service account {name} is empty")
+    return content
+
+
+def _kubernetes_api_url() -> str:
     host = os.environ.get("KUBERNETES_SERVICE_HOST")
-    port = os.environ.get("KUBERNETES_SERVICE_PORT", "443")
     if not host:
         raise jwt.InvalidTokenError("Kubernetes service environment is unavailable")
+    if ":" in host:
+        host = f"[{host}]"
+    return f"https://{host}:{os.environ.get('KUBERNETES_SERVICE_PORT', '443')}"
 
-    token_review_url = f"https://{host}:{port}/apis/authentication.k8s.io/v1/tokenreviews"
+
+def _kubernetes_credentials() -> tuple[str, ssl.SSLContext]:
+    token = _read_service_account_file("token")
     try:
-        reviewer_token, ca_path = _kubernetes_reviewer_credentials()
-        async with AsyncClient(timeout=10.0, verify=ca_path) as client:
-            response = await client.post(
-                token_review_url,
-                json={
-                    "apiVersion": "authentication.k8s.io/v1",
-                    "kind": "TokenReview",
-                    "spec": {
-                        "token": subject_token,
-                        "audiences": [audience],
-                    },
-                },
-                headers={
-                    "Authorization": f"Bearer {reviewer_token}",
-                    "Content-Type": "application/json",
-                },
-            )
+        tls = ssl.create_default_context(cafile=str(_SERVICE_ACCOUNT_DIR / "ca.crt"))
+    except OSError as exc:
+        raise jwt.InvalidTokenError("Kubernetes service account CA is unavailable or invalid") from exc
+    return token, tls
+
+
+async def _get_kubernetes_json(url: str) -> dict[str, Any]:
+    try:
+        parts = urlsplit(url)
+    except ValueError as exc:
+        raise jwt.InvalidTokenError("Kubernetes identity endpoint is not a valid URL") from exc
+    if parts.scheme != "https" or not parts.hostname or parts.username is not None:
+        raise jwt.InvalidTokenError("Kubernetes identity endpoint must use HTTPS without URL credentials")
+
+    token, tls = await asyncio.to_thread(_kubernetes_credentials)
+    try:
+        async with AsyncClient(timeout=10.0, verify=tls, trust_env=False, follow_redirects=False) as client:
+            response = await client.get(url, headers={"Authorization": f"Bearer {token}"})
         response.raise_for_status()
-    except (httpx.HTTPError, OSError) as exc:
-        raise jwt.InvalidTokenError(f"Kubernetes TokenReview request failed: {exc}") from exc
+    except httpx.HTTPStatusError as exc:
+        raise jwt.InvalidTokenError(f"Kubernetes identity endpoint returned HTTP {exc.response.status_code}") from exc
+    except (httpx.RequestError, httpx.InvalidURL) as exc:
+        raise jwt.InvalidTokenError("Kubernetes identity request failed") from exc
+    return _json_object(response)
 
-    token_review = response.json()
-    if not isinstance(token_review, dict):
-        raise jwt.InvalidTokenError("Kubernetes TokenReview response was not an object")
 
-    status = token_review.get("status", {})
-    if not isinstance(status, dict):
-        raise jwt.InvalidTokenError("Kubernetes TokenReview response did not include a status object")
-    if not status.get("authenticated"):
-        raise jwt.InvalidTokenError(status.get("error") or "Kubernetes TokenReview rejected subject token")
+def _required_object(payload: dict[str, Any], name: str) -> dict[str, Any]:
+    value = payload.get(name)
+    if not isinstance(value, dict):
+        raise jwt.InvalidTokenError(f"Missing or invalid Kubernetes identity object: {name}")
+    return value
 
-    user = status.get("user", {})
-    if not isinstance(user, dict):
-        raise jwt.InvalidTokenError("Kubernetes TokenReview response did not include a user object")
-    subject = user.get("username")
-    if not subject:
-        raise jwt.InvalidTokenError("Kubernetes TokenReview response did not include a username")
 
-    claims: dict[str, Any] = {
-        "sub": subject,
-        "groups": user.get("groups", []),
-    }
-    bound_reference = None
-    extra = user.get("extra")
-    if isinstance(extra, dict) and KUBERNETES_POD_UID_REFERENCE_NAME in extra:
-        pod_uids = extra.get(KUBERNETES_POD_UID_REFERENCE_NAME)
-        if not isinstance(pod_uids, list) or len(pod_uids) != 1 or not isinstance(pod_uids[0], str) or not pod_uids[0]:
-            raise _InvalidGrantError("Kubernetes TokenReview did not include exactly one pod UID reference")
-        bound_reference = VerifiedWorkloadReference(name=KUBERNETES_POD_UID_REFERENCE_NAME, value=pod_uids[0])
+def _required_string(payload: dict[str, Any], name: str) -> str:
+    value = payload.get(name)
+    if not isinstance(value, str) or not value.strip():
+        raise jwt.InvalidTokenError(f"Missing or invalid Kubernetes identity field: {name}")
+    return value
 
-    return DecodedSubjectToken(claims=claims, bound_reference=bound_reference)
+
+async def _bind_kubernetes_subject_token(claims: dict[str, Any]) -> DecodedSubjectToken:
+    binding = _required_object(claims, "kubernetes.io")
+    token_pod = _required_object(binding, "pod")
+    service_account = _required_object(binding, "serviceaccount")
+    pod = _KubernetesPodBinding(
+        namespace=_required_string(binding, "namespace"),
+        name=_required_string(token_pod, "name"),
+        uid=_required_string(token_pod, "uid"),
+        service_account=_required_string(service_account, "name"),
+    )
+    subject = f"system:serviceaccount:{pod.namespace}:{pod.service_account}"
+    if claims.get("sub") != subject:
+        raise jwt.InvalidTokenError("Kubernetes subject does not match the bound service account")
+    if not _POD_NAME.fullmatch(pod.namespace) or not _POD_NAME.fullmatch(pod.name):
+        raise jwt.InvalidTokenError("Kubernetes token contains an invalid namespace or pod name")
+
+    live_pod = await _get_kubernetes_json(f"{_kubernetes_api_url()}/api/v1/namespaces/{pod.namespace}/pods/{pod.name}")
+    metadata = _required_object(live_pod, "metadata")
+    if metadata.get("uid") != pod.uid or metadata.get("deletionTimestamp") is not None:
+        raise jwt.InvalidTokenError("Kubernetes pod is deleted or does not match the token UID")
+    if _required_object(live_pod, "spec").get("serviceAccountName") != pod.service_account:
+        raise jwt.InvalidTokenError("Kubernetes pod service account does not match the token")
+
+    # These are the groups Kubernetes assigns to every authenticated service account.
+    groups = ["system:serviceaccounts", f"system:serviceaccounts:{pod.namespace}", "system:authenticated"]
+    return DecodedSubjectToken(
+        claims={"sub": subject, "groups": groups},
+        bound_reference=VerifiedWorkloadReference(KUBERNETES_POD_UID_REFERENCE_NAME, pod.uid),
+    )
 
 
 def _subject_groups_from_claims(claims: dict[str, Any]) -> list[str]:
@@ -759,6 +904,17 @@ def _build_workload_only_claims(verified_subject: VerifiedSubjectToken) -> dict[
     return claims
 
 
+def _job_attempt_claims(delegation: WorkloadDelegationEntity) -> dict[str, str]:
+    """The Job's immutable ID and the attempt the workload runs for, so a route can refuse another Job's token or an
+    earlier attempt's unexpired one."""
+    claims: dict[str, str] = {}
+    if delegation.job_uid:
+        claims["nhx_workload_job_id"] = delegation.job_uid
+    if delegation.attempt_id:
+        claims["nhx_workload_attempt_id"] = delegation.attempt_id
+    return claims
+
+
 def _build_delegated_claims(
     delegation: WorkloadDelegationEntity,
     verified_subject: VerifiedSubjectToken,
@@ -769,14 +925,27 @@ def _build_delegated_claims(
         claims["email"] = delegated_principal.email
     if delegated_principal.groups:
         claims["groups"] = ",".join(delegated_principal.groups)
+    if delegated_principal.account_id:
+        claims["nhx_subject_account_id"] = delegated_principal.account_id
     if delegated_principal.authz_aliases:
         claims[SUBJECT_ALIASES_CLAIM] = list(delegated_principal.authz_aliases)
+    if delegation.job_id and verified_subject.bound_reference is not None:
+        claims["nhx_workload_job"] = delegation.job_id
+        claims["nhx_workload_workspace"] = delegation.workload_workspace
+        claims.update(_job_attempt_claims(delegation))
+    elif delegation.job_id and verified_subject.is_opaque_docker_proof:
+        # A Docker proof is bound to the delegation the Jobs controller made for this attempt by its hash, not to a
+        # pod. Only the claims a Job's own-attempt check reads: no Job name or workspace, which other checks trust.
+        claims.update(_job_attempt_claims(delegation))
 
     actor_claims: dict[str, Any] = {"sub": verified_subject.subject}
     if verified_subject.groups:
         actor_claims["groups"] = ",".join(verified_subject.groups)
     claims["act"] = actor_claims
-    claims["nhx_service_attributes"] = {"auth": {"delegation_id": delegation.id}}
+    # Only a Job carries a grant. job_id, not workload_kind: only the Jobs controllers set job_id,
+    # while a Deployment's config chooses its own workload_kind.
+    grant = delegation.auth_context.service_attributes if delegation.job_id is not None else {}
+    claims[SERVICE_ATTRIBUTES_CLAIM] = service_attributes_claim(grant, delegation_id=delegation.id)
     return claims
 
 
@@ -793,10 +962,101 @@ async def jwks(
     return await auth_jwks_response(get_auth_config(), workload_token_exchange_service)
 
 
+async def _exchange_oidc_token(
+    config: AuthConfig,
+    public_client: OIDCPublicClientConfig,
+    validator: JWTValidator,
+    subject_token: str,
+    subject_token_type: str,
+    requested_audience: str | None,
+    requested_scope: object,
+) -> WorkloadTokenExchangeResponse | JSONResponse:
+    audience = _platform_base_url()
+    if requested_audience is not None and requested_audience != audience:
+        return _oauth_error(400, "invalid_target", "Requested audience is not allowed")
+
+    source = public_client.bearer_token_source
+    expected_type = ID_TOKEN_TYPE if source == "id_token" else ACCESS_TOKEN_TYPE
+    if subject_token_type != expected_type:
+        return _oauth_error(400, "invalid_request", f"subject_token_type must match the OIDC {source} mode")
+    if source == "id_token" and requested_scope is not None:
+        return _oauth_error(400, "invalid_scope", "OIDC ID token exchange does not accept a scope")
+
+    try:
+        if jwt.get_unverified_header(subject_token).get("alg") not in _EXTERNAL_JWT_ALGORITHMS:
+            raise jwt.InvalidTokenError("Expected a signed OIDC token")
+        if source == "id_token":
+            claims = await validator.validate_direct_id_token(subject_token, client_id=public_client.client_id)
+        else:
+            claims = await validator.validate_token(subject_token, allow_introspection=False)
+    except jwt.InvalidTokenError:
+        claims = None
+    if claims is None or {"cnf", "act"}.intersection(claims.raw_claims):
+        return _oauth_error(400, "invalid_request", "Expected a signed OIDC bearer token")
+    if source == "access_token":
+        token_use = claims.raw_claims.get("token_use")
+        token_type = claims.raw_claims.get("typ")
+        if token_use == "id" or token_type == "ID":
+            return _oauth_error(400, "invalid_request", "Expected an OIDC access token")
+        if "nonce" in claims.raw_claims and not (
+            claims.verified_access_token_header or token_use == "access" or token_type == "Bearer"
+        ):
+            return _oauth_error(400, "invalid_request", "Expected an OIDC access token")
+
+    provider_exp = claims.raw_claims.get("exp")
+    now = int(time.time())
+    if type(provider_exp) is not int or provider_exp <= now:
+        return _oauth_error(400, "invalid_request", "Subject token is expired")
+
+    scopes: list[str] = []
+    if source == "access_token":
+        scopes = claims.scopes if requested_scope is None else _split_scope(requested_scope)
+        if not set(scopes).issubset(claims.scopes):
+            return _oauth_error(400, "invalid_scope", "Requested scope exceeds the subject token grant")
+        policy_data = await build_authorization_data()
+        families = policy_data["authz"]["scope_families"]
+        if not any(scope_family(scope) in families for scope in scopes):
+            return _oauth_error(400, "invalid_scope", "A granted Helix API scope is required for access token exchange")
+
+    expires_at = min(provider_exp, now + BROKER_ACCESS_TOKEN_TTL_SECONDS)
+    principal = ResolvedBearerToken(claims, ResolvedTokenKind.OIDC_ACCESS_TOKEN).principal
+    issuer = claims.raw_claims.get("iss")
+    if not isinstance(issuer, str) or not issuer or is_service_principal(principal.id):
+        return _oauth_error(400, "invalid_grant", "Expected a provider user identity")
+
+    try:
+        identity_store = AccountIdentityStore(await get_account_session_maker())
+        identity = await identity_store.resolve_or_materialize(
+            issuer=issuer,
+            subject=principal.id,
+            subject_claim=config.oidc.subject_claim,
+            account_type="user",
+            display_name=principal.email or principal.id,
+            primary_email=principal.email,
+            linked_via="oidc_token_exchange",
+            use_cache=False,
+        )
+    except (AccountIdentityConflictError, AccountIdentityUnavailableError):
+        return _oauth_error(400, "invalid_grant", "Provider account cannot be used for exchange")
+    except RuntimeError:
+        logger.exception("Could not resolve the account for OIDC token exchange")
+        return _oauth_error(503, "temporarily_unavailable", "Provider account resolution is unavailable")
+
+    principal = principal.model_copy(update={"account_id": identity.account_id})
+    access_token = await mint_broker_access_token(config, principal, expires_at, scopes, exchange_source=source)
+    return WorkloadTokenExchangeResponse(
+        access_token=access_token,
+        issued_token_type=ACCESS_TOKEN_TYPE,
+        token_type="Bearer",
+        expires_in=expires_at - now,
+        scope=" ".join(scopes) if scopes else None,
+    )
+
+
 @router.post(
     "/token",
-    summary="Exchange a workload identity subject token",
-    description="Exchange a configured workload identity subject token for a NeMo Helix access token.",
+    summary="Exchange a workload or OIDC subject token",
+    description="Exchange a configured workload proof or OIDC token for a NeMo Helix access token.",
     response_model=WorkloadTokenExchangeResponse,
     responses={
         400: {
@@ -807,6 +1067,10 @@ async def jwks(
             "description": "OAuth 2.0 invalid_client error",
             "model": WorkloadTokenExchangeErrorResponse,
         },
+        503: {
+            "description": "OIDC exchange is temporarily unavailable",
+            "model": WorkloadTokenExchangeErrorResponse,
+        },
     },
     openapi_extra={"requestBody": _TOKEN_EXCHANGE_FORM_REQUEST_BODY},
 )
@@ -815,21 +1079,23 @@ async def token_exchange(
     workload_token_exchange_service: WorkloadTokenExchangeService = Depends(get_workload_token_exchange_service),
     entity_client: EntityClient | None = Depends(get_entity_client),
 ) -> WorkloadTokenExchangeResponse | JSONResponse:
-    """Exchange an RFC 8693 workload identity subject token for a NeMo access token."""
+    """Exchange an RFC 8693 subject token using the selected client profile."""
     config = get_auth_config()
     workload = config.oidc.workload
-    if workload is None:
-        return _oauth_error(400, "invalid_request", "Workload token exchange is not enabled")
+    exchange_client_id = config.oidc.token_exchange_client_id if config.enabled else None
+    if workload is None and exchange_client_id is None:
+        return _oauth_error(400, "invalid_request", "Token exchange is not enabled")
 
     form = await request.form()
-    client_id = _workload_client_id(config)
+    client_id = form.get("client_id")
+    is_external_exchange = exchange_client_id is not None and client_id == exchange_client_id
 
     if form.get("grant_type") != TOKEN_EXCHANGE_GRANT_TYPE:
         return _oauth_error(400, "unsupported_grant_type", "Only RFC 8693 token exchange is supported")
-    if form.get("client_id") != client_id:
-        return _oauth_error(401, "invalid_client", "Unknown workload token exchange client")
+    if not is_external_exchange and (workload is None or client_id != workload.client_id):
+        return _oauth_error(401, "invalid_client", "Unknown token exchange client")
     subject_token_type = str(form.get("subject_token_type") or "")
-    if subject_token_type not in {JWT_TOKEN_TYPE, DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE}:
+    if not is_external_exchange and subject_token_type not in {JWT_TOKEN_TYPE, DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE}:
         return _oauth_error(400, "invalid_request", "subject_token_type must be a supported workload token type")
     if form.get("requested_token_type", ACCESS_TOKEN_TYPE) != ACCESS_TOKEN_TYPE:
         return _oauth_error(400, "invalid_request", "requested_token_type must be access_token")
@@ -846,12 +1112,42 @@ async def token_exchange(
     audience_values = [value for value in form.getlist("audience") if str(value or "").strip()]
     if len(audience_values) > 1:
         return _oauth_error(400, "invalid_target", "Only one audience is supported for workload token exchange")
-    requested_audience = audience_values[0] if audience_values else None
+    requested_audience = str(audience_values[0]) if audience_values else None
 
     subject_token = form.get("subject_token")
     if not subject_token:
         return _oauth_error(400, "invalid_request", "subject_token is required")
 
+    if is_external_exchange:
+        public_client = config.oidc.public_client
+        assert public_client is not None
+        if len(form.getlist("scope")) > 1:
+            return _oauth_error(400, "invalid_scope", "Only one scope parameter is supported")
+        # The authenticate router also depends on this module for workload verification.
+        from nhx.core.auth.api.v2.authenticate import (
+            TokenIssuerBoundaryMisconfigurationError,
+            get_issuer_boundary,
+        )
+
+        boundary = await get_issuer_boundary(request)
+        try:
+            verified = await boundary.check(workload_token_exchange_service)
+        except TokenIssuerBoundaryMisconfigurationError:
+            logger.exception("OIDC exchange issuer boundary is misconfigured")
+            return _oauth_error(503, "temporarily_unavailable", "OIDC token exchange is unavailable")
+        if not verified:
+            return _oauth_error(503, "temporarily_unavailable", "OIDC token exchange is unavailable")
+        return await _exchange_oidc_token(
+            config,
+            public_client,
+            boundary.jwt_validator,
+            str(subject_token),
+            subject_token_type,
+            requested_audience,
+            form.get("scope"),
+        )
+
+    assert workload is not None
     try:
         audience = _validated_audience(config, requested_audience)
     except jwt.InvalidAudienceError as exc:

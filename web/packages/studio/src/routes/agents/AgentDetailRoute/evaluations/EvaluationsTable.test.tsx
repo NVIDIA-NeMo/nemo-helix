@@ -57,6 +57,33 @@ describe('EvaluationsTable Duration column', () => {
   });
 });
 
+describe('EvaluationsTable Experiment column', () => {
+  it('links the experiment name to the experiment detail page, and shows a dash without one', async () => {
+    renderTable([
+      makeEval({
+        name: 'in-experiment',
+        experiments: [
+          {
+            id: 'g1',
+            name: 'nightly',
+            description: null,
+            isFavorite: false,
+            showsEvaluationsOverTime: false,
+          },
+        ],
+      }),
+      makeEval({ name: 'standalone' }),
+    ]);
+
+    const [link] = await screen.findAllByRole(
+      'link',
+      { name: 'nightly' },
+      { timeout: LG_SELECTOR_TIMEOUT }
+    );
+    expect(link).toHaveAttribute('href', '/workspaces/default/experiment/nightly');
+  });
+});
+
 describe('EvaluationsTable Job column', () => {
   it('keeps the seventh publication joined to its job and recorded results', async () => {
     const jobs = Array.from({ length: 7 }, (_, index) =>

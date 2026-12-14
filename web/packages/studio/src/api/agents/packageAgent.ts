@@ -35,7 +35,9 @@ export interface PackageResult {
  */
 export const parsePackageResult = (parsed: unknown): PackageResult | undefined => {
   const image = (parsed as { image?: unknown })?.image;
-  if (typeof image !== 'string' || !image.trim()) return undefined;
+  if (typeof image !== 'string' || !image.trim()) {
+    return undefined;
+  }
   const agent = (parsed as { agent?: unknown })?.agent;
   const published = (parsed as { published?: unknown })?.published;
   return {
@@ -46,7 +48,9 @@ export const parsePackageResult = (parsed: unknown): PackageResult | undefined =
 };
 
 export const parseJobTimestamp = (value: string | undefined): number | undefined => {
-  if (!value) return undefined;
+  if (!value) {
+    return undefined;
+  }
   const parsed = Date.parse(value);
   return Number.isNaN(parsed) ? undefined : parsed;
 };

@@ -132,7 +132,9 @@ export const GuardrailChecksDataView: FC<GuardrailChecksDataViewProps> = ({
   const handleNavigate = useCallback(
     (nextVisibleIndex: number) => {
       const target = sortedRows[nextVisibleIndex];
-      if (!target) return;
+      if (!target) {
+        return;
+      }
       openDetail(target.id);
       // Page along, so the detailed row is the one sitting behind the panel.
       const targetPage = Math.floor(nextVisibleIndex / pageSize);
