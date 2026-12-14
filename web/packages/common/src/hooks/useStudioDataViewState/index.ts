@@ -8,7 +8,7 @@ import {
   decodeColumnFiltersParam,
   encodeColumnFiltersParam,
 } from '@nemo/common/src/hooks/useStudioDataViewState/columnFiltersParam';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 
 const DEFAULT_COLUMN_PINNING = {
@@ -183,17 +183,20 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
   }, [sortParam, defaultSortString, multiSort]);
   const columnFiltersState = useMemo(() => decodeColumnFiltersParam(filtersParam), [filtersParam]);
 
-  // setSearchParams reads render-time params, so writes in one tick build on this instead. It only
-  // follows the router once the URL actually changes: an urgent render can run before a pending
-  // write commits and must not reset it.
+  // setSearchParams reads render-time params, so writes in one tick build on this instead. Refs
+  // sync after commit so a discarded render cannot leak into them, and latestParams only follows
+  // the router once the URL changes so an urgent render cannot reset a pending write.
   const setParams = useRef(setSearchParams);
-  setParams.current = setSearchParams;
   const latestParams = useRef(searchParams);
   const committedUrl = useRef(searchParams.toString());
-  if (committedUrl.current !== searchParams.toString()) {
-    committedUrl.current = searchParams.toString();
-    latestParams.current = searchParams;
-  }
+  useLayoutEffect(() => {
+    setParams.current = setSearchParams;
+    const url = searchParams.toString();
+    if (committedUrl.current !== url) {
+      committedUrl.current = url;
+      latestParams.current = searchParams;
+    }
+  }, [searchParams, setSearchParams]);
   const write = useCallback((mutate: (next: URLSearchParams) => void) => {
     const next = new URLSearchParams(latestParams.current);
     mutate(next);
