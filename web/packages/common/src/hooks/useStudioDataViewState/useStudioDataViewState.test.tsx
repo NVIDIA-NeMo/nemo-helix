@@ -10,7 +10,7 @@ import {
   QueryClientProvider,
   useQuery,
 } from '@tanstack/react-query';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useEffect } from 'react';
 import { MemoryRouter, useNavigate } from 'react-router';
 
@@ -33,11 +33,17 @@ interface Query {
   sort: string;
   search: string;
   minScore: number | undefined;
+  tab: string | undefined;
 }
 let fetchCalls: Query[] = [];
 const fakeApi = async (q: Query) => {
   fetchCalls.push(q);
-  let rows = ROWS.filter((r) => r.name.includes(q.search) && r.score >= (q.minScore ?? 0));
+  let rows = ROWS.filter(
+    (r) =>
+      r.name.includes(q.search) &&
+      r.score >= (q.minScore ?? 0) &&
+      (q.tab !== 'high' || r.score >= 60)
+  );
   if (q.sort) {
     const desc = q.sort.startsWith('-');
     const key = q.sort.replace(/^-/, '') as keyof Row;
@@ -83,9 +89,18 @@ const Harness = ({ useState }: { useState: () => DataView.DataViewState }) => {
   const { pageIndex, pageSize } = state.pagination.state;
   const s = state.sorting.state[0];
   const { data, isLoading, isPlaceholderData } = useQuery({
-    queryKey: [pageIndex, pageSize, s?.id, s?.desc, state.searchBar.state, minScore],
+    queryKey: [
+      pageIndex,
+      pageSize,
+      s?.id,
+      s?.desc,
+      state.searchBar.state,
+      minScore,
+      state.tab.state,
+    ],
     queryFn: () =>
       fakeApi({
+        tab: state.tab.state,
         pageIndex,
         pageSize,
         sort: s ? `${s.desc ? '-' : ''}${s.id}` : '',
@@ -102,6 +117,14 @@ const Harness = ({ useState }: { useState: () => DataView.DataViewState }) => {
       dataViewState={state}
       searchField="name"
       toolbarSlotStart={<Probe />}
+      tabs={
+        state.tab.state === undefined
+          ? undefined
+          : [
+              { value: 'all', label: 'All' },
+              { value: 'high', label: 'High' },
+            ]
+      }
       makeColumns={(helper) => [
         helper.accessor('name', {
           id: 'name',
@@ -153,6 +176,7 @@ const measure = async (action: () => void) => {
 };
 
 const useState = useStudioDataViewState;
+const useWithTabs = () => useStudioDataViewState({ defaultTab: 'all' });
 
 describe('real DataView + URL-owned useStudioDataViewState', () => {
   beforeEach(() => {
@@ -228,5 +252,34 @@ describe('real DataView + URL-owned useStudioDataViewState', () => {
       minScore: 10,
     });
     expect(fetchCalls).toHaveLength(1);
+  });
+
+  it('tab change on page 3: real tab click, page reset, selection cleared, one request', async () => {
+    mount(useWithTabs, '/?page=3&page_size=25');
+    await screen.findByText('name-50');
+    act(() => state.rowSelection.set({ r50: true }));
+
+    const m = await measure(() => fireEvent.click(screen.getByRole('tab', { name: /High/ })));
+    expect(m.last).toMatchObject({ pageIndex: 0, tab: 'high' });
+    expect(m.fetches).toBe(1);
+    expect(m.probeUnmounts).toBe(0);
+    expect(state.rowSelection.state).toEqual({});
+    expect(await screen.findByText('name-60')).toBeInTheDocument();
+
+    const back = await measure(() => fireEvent.click(screen.getByRole('tab', { name: /All/ })));
+    expect(back.last).toMatchObject({ pageIndex: 0, tab: 'all' });
+    expect(back.fetches).toBe(1);
+  });
+
+  it('deep link to a non-default tab, then browser back, restores the tab with one request each', async () => {
+    mount(useWithTabs, '/?tab=high&page_size=25');
+    await screen.findByText('name-60');
+    expect(fetchCalls).toHaveLength(1);
+    expect(fetchCalls[0]).toMatchObject({ tab: 'high', pageIndex: 0 });
+
+    const m = await measure(() => navigate('/?page_size=25'));
+    expect(m.last).toMatchObject({ tab: 'all' });
+    expect(m.fetches).toBe(1);
+    expect(m.probeUnmounts).toBe(0);
   });
 });
