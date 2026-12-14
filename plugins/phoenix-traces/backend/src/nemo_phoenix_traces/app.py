@@ -160,6 +160,12 @@ def plugin_manifest(settings: Settings) -> dict:
     return {"schema_version": 1, "plugin": plugin.model_dump(mode="json", by_alias=True, exclude_none=True)}
 
 
+def managed_app() -> FastAPI:
+    if not os.environ.get(PLUGIN_CALLBACK_URL_ENV):
+        raise ValueError("Managed Phoenix requires an invocation callback endpoint")
+    return create_app(Settings(bundle_dir=Path(__file__).with_name("ui")))
+
+
 def create_app(settings: Settings | None = None, *, intake_client: AsyncIntakeClient | None = None) -> FastAPI:
     settings = settings or Settings()
     intake_origin = callback_origin(settings)

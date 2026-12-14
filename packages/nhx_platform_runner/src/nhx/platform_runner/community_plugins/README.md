@@ -24,7 +24,16 @@ running. Start Auth as well, with `auth.token_signing.private_key_file` set;
 see the [gateway JWT contract](GATEWAY.md#gateway--managed-api-authentication).
 No user credential is needed in the local demo. The API returns a registration
 while the CLI waits for readiness.
-Controller, task, build, boot and multi-replica installs are not supported yet. Use v1 for external services.
+For `boot`, set `platform.plugin_wheel_runtime_image` to a digest-pinned runtime built with
+`docker/Dockerfile.plugin-wheel` from the matching `nhx-api` image (`NHX_API_IMAGE` build argument).
+The wheel URL must be reachable from the container and end in a valid wheel filename. The runtime
+verifies its SHA-256, installs it offline without dependencies, and starts the wheel's
+`nhx.community.api` entry point named `app` (an ASGI app factory). It does not start Helix services.
+For Phoenix, build the Studio bundle first, then `uv build --wheel plugins/phoenix-traces/backend`.
+Phoenix requires authenticated invocation callbacks. For `build`, a configured Builder must be able
+to publish an image that Docker can pull. The installation records the output digest before rollout;
+re-enabling the same installation does not rebuild. Builder artifacts are retained after uninstall.
+Controller, task and multi-replica installs are not supported yet. Use v1 for external services.
 
 With authenticated Docker workload exchange and the embedded PDP, `plugin.callback_workspaces` lists the concrete, non-system
 workspaces where the gateway may broker the listed operations during a user invocation.
@@ -55,7 +64,7 @@ plugin:
 `api` and singleton `controller` each take one source: `image` by digest,
 `build` with a `fileset: workspace/name` or `{url, sha256}` archive and optional
 context-relative `dockerfile`, or `boot: {wheel: {url, sha256}}`. A fileset is a
-reference, not a pinned output image. Boot does not pin transitive dependencies.
+reference, not a pinned output image. Boot uses only dependencies already supplied by the pinned runtime image.
 An image keeps its own entrypoint: **no API or controller command overrides**.
 Only `components.tasks` accept `command` (an argv list) and require a pinned image.
 The UI is a `bundle`, served by `component: api` + `path` or by external `url`.

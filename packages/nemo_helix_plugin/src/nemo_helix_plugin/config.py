@@ -598,6 +598,9 @@ class NemoHelixConfig(ServiceConfig):
             "supported transports include HTTP, HTTPS, and Unix domain sockets."
         ),
     )
+    plugin_wheel_runtime_image: str | None = Field(
+        default=None, description="Digest-pinned Helix plugin-wheel runtime image for isolated community API boot."
+    )
     advertised_base_url: str | None = Field(
         default=None,
         description=(

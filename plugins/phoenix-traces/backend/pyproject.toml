@@ -16,6 +16,9 @@ dependencies = [
   "uvicorn>=0.30",
 ]
 
+[project.entry-points."nhx.community.api"]
+app = "nemo_phoenix_traces.app:managed_app"
+
 [dependency-groups]
 dev = ["pytest>=8", "httpx>=0.27,<1"]
 
@@ -25,6 +28,9 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/nemo_phoenix_traces"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"../dist" = "nemo_phoenix_traces/ui"
 
 # An independent environment: the platform never installs or imports this app.
 [tool.uv.workspace]
