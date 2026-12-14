@@ -14,8 +14,7 @@ export default meta;
 type Story = StoryObj<typeof UnauthorizedWorkspace>;
 
 /**
- * Rendered by WorkspaceGuard when the workspace access check returns 403. The
- * footer actions come from ErrorMessage's defaults so a user whose access check
- * went stale can recover without hand-reloading the browser.
+ * Rendered by WorkspaceGuard when the workspace access check returns 403. The error is
+ * terminal for this workspace, so the one action takes the user to their own dashboard.
  */
 export const Default: Story = {};
