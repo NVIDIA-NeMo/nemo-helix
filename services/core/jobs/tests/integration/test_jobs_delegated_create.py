@@ -164,11 +164,18 @@ def test_service_grant_is_stored_under_the_callers_name_until_a_definition_updat
     service.update_job_control(name=name, workspace=workspace, body=JobControl(pause_ttl_seconds=600))
     assert stored_grant() == {"integration-test": grant}
 
+    # An update that leaves the definition alone keeps the grant, whoever makes it.
     service.update_job(name=name, workspace=workspace, body=UpdateHelixJobRequest(description="changed"))
+    assert stored_grant() == {"integration-test": grant}
+
+    job = _job(name)
+    service.update_job(
+        name=name, workspace=workspace, body=UpdateHelixJobRequest(spec=job.spec, platform_spec=job.platform_spec)
+    )
     assert stored_grant() == {}
 
 
-def test_a_rerun_drops_the_service_grant(client: NemoClient, group_workspace: tuple[str, str]) -> None:
+def test_a_rerun_keeps_the_service_grant(client: NemoClient, group_workspace: tuple[str, str]) -> None:
     workspace, group = group_workspace
     email = unique_email("creator")
     user = Principal(id=email, email=email, groups=[group], authz_aliases=[email])
@@ -200,4 +207,4 @@ def test_a_rerun_drops_the_service_grant(client: NemoClient, group_workspace: tu
     assert rerun_steps
     for step in rerun_steps:
         assert step.auth_context is not None
-        assert step.auth_context.service_attributes == {}
+        assert step.auth_context.service_attributes == {"integration-test": grant}

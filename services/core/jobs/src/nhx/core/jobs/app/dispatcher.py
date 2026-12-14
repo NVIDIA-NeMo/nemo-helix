@@ -580,12 +580,28 @@ class JobDispatcher:
                 job.platform_spec = update.platform_spec
 
             if auth_context is not None:
+                if "spec" not in fields:
+                    auth_context = await self._keeping_service_attributes(job.id, auth_context)
                 job.with_auth_context(auth_context)
             job = await self.store.update(job)
             if auth_context is not None:
                 job.with_auth_context(auth_context)
             operations_counter.add(1, attributes={"operation": "update_job"})
             return create_platform_job_response(job, attempt)
+
+    async def _keeping_service_attributes(self, job_id: str, auth_context: AuthContext) -> AuthContext:
+        """``auth_context`` with the ``service_attributes`` the Job is stored with.
+
+        A service's attributes vouch for the definition it created the Job with, so they stay with the Job for as
+        long as that definition does: across a rerun and an update that leaves the definition alone, each of which
+        runs later steps as its own caller. Only a definition update drops them, since the Job then runs something
+        the service never saw. The caller's reads strip the stored auth context, so it is read as the service.
+        """
+        stored = await self.store.as_service("jobs", internal=True).get_by_id(HelixJob, job_id)
+        kept = stored.auth_context.service_attributes if stored.auth_context is not None else None
+        if not kept:
+            return auth_context
+        return auth_context.model_copy(update={"service_attributes": kept})
 
     async def list_jobs(
         self,
@@ -1777,6 +1793,8 @@ class JobDispatcher:
                 # job's data, so without a caller's context, write back the job's own.
                 stored = await self.store.as_service("jobs", internal=True).get_by_id(HelixJob, job_entity.id)
                 auth_context = stored.auth_context
+            else:
+                auth_context = await self._keeping_service_attributes(job_entity.id, auth_context)
             job_entity.with_auth_context(auth_context)
             job_entity = await self.store.update(job_entity)
         except Exception:
