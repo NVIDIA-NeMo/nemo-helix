@@ -101,6 +101,14 @@ class RuntimeAuthClient(Protocol):
     @property
     def principal(self) -> RuntimeAuthPrincipal: ...
 
+    async def has_permissions(self, workspace_id: str, permissions: list[str]) -> bool:
+        """Whether the caller holds every one of ``permissions`` in the workspace.
+
+        Checks the subject a delegated call acts for, else the actor. With auth off it allows
+        everything, so a check that must fail closed reads ``auth_enabled`` first.
+        """
+        ...
+
     @property
     def trusted_header_identity(self) -> bool:
         """Whether auth is on, token exchange is off, and trusted headers, not a bearer token, set the caller."""
