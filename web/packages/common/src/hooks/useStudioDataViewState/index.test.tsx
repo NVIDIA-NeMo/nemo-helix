@@ -1008,6 +1008,25 @@ describe('useStudioDataViewState', () => {
     });
   });
 
+  describe('URL updates in one render', () => {
+    it('keeps both changes when search and filters are cleared together', () => {
+      const filters = JSON.stringify([{ id: 'type', value: 's3' }]);
+      const wrapper = createWrapper([`/?s=llama&filters=${encodeURIComponent(filters)}`]);
+
+      const { rerender } = renderHook(() => useStudioDataViewState(), { wrapper });
+
+      act(() => {
+        mockSearchBarState = '';
+        mockColumnFilteringState = [];
+      });
+
+      rerender();
+
+      expect(currentSearchParams.get('s')).toBeNull();
+      expect(currentSearchParams.get('filters')).toBeNull();
+    });
+  });
+
   describe('resetPagination helper', () => {
     it('should return resetPagination function', () => {
       const wrapper = createWrapper(['/']);

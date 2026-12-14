@@ -1,12 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Read-only routes over the ``AgentHardenerRun`` entity.
+"""Routes over the ``AgentHardenerRun`` entity.
 
-Mounted by the plugin service at ``/apis/agent-hardener/v2/workspaces/{workspace}``. War-game
-runs are created by the job through the typed entity client, so the plugin only exposes reads:
-list the agent's runs (Studio's Hardening tab) and fetch one. The entity is the same shape
-on the wire as at rest, so it is returned directly.
+Mounted by the plugin service at ``/apis/agent-hardener/v2/workspaces/{workspace}``. List the agent's runs
+(Studio's Hardening tab) and fetch one; the entity is the same shape on the wire as at rest, so it is returned
+directly. The run's Job records itself through ``POST /runs`` and ``PUT /runs/{name}``: under workload token
+exchange a Job cannot call the Entity Store, so these routes write for the submitter the Job acts for.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ from nemo_agent_hardener_plugin.api.v2.schemas import (
     ComposeDefenseRequest,
     ComposeDefenseResponse,
     RunFilter,
+    RunRecord,
 )
 from nemo_agent_hardener_plugin.authz import scope
 from nemo_agent_hardener_plugin.entities import AgentHardenerManifest, AgentHardenerRun
@@ -157,6 +158,42 @@ async def get_run(
     except Exception as exc:
         logger.exception("Failed to get agent-hardener run '%s'", sanitize_for_log(name))
         raise HTTPException(status_code=500, detail="Failed to get agent-hardener run.") from exc
+
+
+@router.post("/runs", response_model=AgentHardenerRun, status_code=201, tags=["Agent Hardener Runs"])
+@scope.write
+# The run's Job records itself here: under workload token exchange it cannot call the Entity Store, so this route
+# does it for the submitter the Job acts for. Principals only: a real ``service:*`` caller would make the delegated
+# Entity Store client undelegated and skip the submitter's workspace check.
+@path_rule(callers=[CallerKind.PRINCIPAL], permissions=[AgentHardenerRunPerms.WRITE])
+async def create_run(
+    workspace: str,
+    body: RunRecord,
+    entity_client: NemoEntitiesClient = Depends(get_entity_client),
+) -> AgentHardenerRun:
+    """Record a new war-game run."""
+    return await entity_client.create(AgentHardenerRun(workspace=workspace, **body.model_dump()))
+
+
+@router.put("/runs/{name}", response_model=AgentHardenerRun, tags=["Agent Hardener Runs"])
+@scope.write
+@path_rule(callers=[CallerKind.PRINCIPAL], permissions=[AgentHardenerRunPerms.WRITE])
+async def update_run(
+    workspace: str,
+    name: str,
+    body: RunRecord,
+    entity_client: NemoEntitiesClient = Depends(get_entity_client),
+) -> AgentHardenerRun:
+    """Replace a run record's fields (e.g. running -> completed)."""
+    try:
+        existing = await entity_client.get(AgentHardenerRun, name=name, workspace=workspace)
+        return await entity_client.update(existing.model_copy(update=body.model_dump()))
+    except NemoEntityNotFoundError as exc:
+        raise HTTPException(
+            status_code=404, detail=f"AgentHardenerRun '{name}' not found in workspace '{workspace}'."
+        ) from exc
+    except NemoEntityConflictError as exc:
+        raise HTTPException(status_code=409, detail=f"Run '{name}' was modified concurrently.") from exc
 
 
 @router.post(

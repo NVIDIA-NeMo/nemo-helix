@@ -159,6 +159,11 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
   } = options ?? {};
 
   const [searchParams, setSearchParams] = useSearchParams();
+  const unappliedSearchParamsRef = useRef<URLSearchParams | null>(null);
+
+  useEffect(() => {
+    unappliedSearchParamsRef.current = null;
+  }, [searchParams]);
 
   // Parse pagination from URL
   const parsePageParam = (value: string | null, defaultValue: number): number => {
@@ -205,7 +210,7 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
     }) => {
       setSearchParams(
         (prev) => {
-          const next = new URLSearchParams(prev);
+          const next = new URLSearchParams(unappliedSearchParamsRef.current ?? prev);
 
           // Handle page
           if (page !== undefined) {
@@ -252,6 +257,7 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
             }
           }
 
+          unappliedSearchParamsRef.current = next;
           return next;
         },
         { replace: true }

@@ -41,6 +41,7 @@ _OutputFormatOption = Annotated[
 _COLUMNS = [
     Column("name", "NAME"),
     Column("default", "DEFAULT"),
+    Column("access", "ACCESS"),
     # Its own short column, ahead of the hosts: the table clips a long NETWORK cell.
     Column("egress_check", "EGRESS CHECK"),
     Column("network", "NETWORK"),
@@ -55,6 +56,13 @@ _TABLE_FORMATS = frozenset({"table", "markdown", "csv"})
 def network_cell(profile: HarborSandboxProfile) -> str:
     """The NETWORK cell: the profile's configured ``egress_allow`` hosts, the rule for public tasks, or ``none``."""
     return ", ".join(profile.egress_allow) or "none"
+
+
+def access_cell(profile: HarborSandboxProfile) -> str:
+    """The ACCESS cell: ``open`` for a profile anyone may use, else whether the caller was granted it."""
+    if not profile.restricted:
+        return "open"
+    return "restricted (granted)" if profile.can_use else "restricted (no access)"
 
 
 def gpus_cell(profile: HarborSandboxProfile) -> str:
@@ -77,6 +85,7 @@ def table_rows(profiles: Sequence[HarborSandboxProfile]) -> list[dict[str, str]]
         {
             "name": profile.name,
             "default": "yes" if profile.is_default else "no",
+            "access": access_cell(profile),
             "egress_check": profile.egress_verification,
             "network": network_cell(profile),
             "max_cpus": "-" if profile.max_cpus is None else str(profile.max_cpus),
@@ -106,6 +115,11 @@ def add_sandbox_profiles_commands(runs: typer.Typer, client_factory: Callable[[]
 
         Pass a NAME to `nemo evals runs submit --sandbox-profile <PROFILE_NAME>`; a run that names none
         gets the DEFAULT profile.
+
+        ACCESS is open for a profile any caller who can submit runs may use. A restricted profile
+        needs a grant from a workspace admin: "restricted (granted)" means you may submit with it
+        in this workspace, "restricted (no access)" means a submit with it is refused with 403
+        restricted_sandbox_profile. Ask a workspace admin for the EvalsRestrictedSandbox role.
 
         NETWORK is the profile's configured rule for tasks with public network access: the hosts their
         sandbox is allowed to reach, with everything else denied. It is not every host a sandbox can

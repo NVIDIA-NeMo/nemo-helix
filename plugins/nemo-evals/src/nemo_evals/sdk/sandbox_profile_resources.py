@@ -34,6 +34,8 @@ class EvaluatorSandboxProfilesResource:
         """The deployment's sandbox profiles in name order; exactly one has ``is_default``.
 
         The profiles are the same in every workspace; ``workspace`` is the one the caller is authorized in.
+        Each profile's ``can_use`` is for that workspace: false for a ``restricted`` profile the caller
+        wasn't granted there, which submit refuses with 403 ``restricted_sandbox_profile``.
         The list is empty when Kubernetes taskset runs aren't configured in the deployment.
         """
         request = list_sandbox_profiles(workspace=self._client.resolve_workspace(workspace))
@@ -50,6 +52,8 @@ class AsyncEvaluatorSandboxProfilesResource:
         """The deployment's sandbox profiles in name order; exactly one has ``is_default``.
 
         The profiles are the same in every workspace; ``workspace`` is the one the caller is authorized in.
+        Each profile's ``can_use`` is for that workspace: false for a ``restricted`` profile the caller
+        wasn't granted there, which submit refuses with 403 ``restricted_sandbox_profile``.
         The list is empty when Kubernetes taskset runs aren't configured in the deployment.
         """
         request = list_sandbox_profiles(workspace=self._client.resolve_workspace(workspace))
