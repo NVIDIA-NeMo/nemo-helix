@@ -211,12 +211,15 @@ pending. The reporter skips uncertain sends on retry.
   is queued. Use `main` with `classify_for` set to the scheduled run ID and
   `source_sha` to its full SHA. Choose one recovery path per dispatch.
 - For verdict recovery, rerun the original classifier. If image prerequisites
-  or cluster setup failed, fix the cause first. If a test failed and the verdict
-  write failed, rerun the failed test jobs so Report gets fresh JUnit evidence.
+  or cluster setup failed, fix the cause first. If the verdict write failed,
+  rerun the taskset jobs so Report gets fresh JUnit evidence, even after a pass.
   This produces a new result. If the verdict was saved and only its label is
   missing, retry just the classifier's Report job to repair the label.
-- Before deploying or rolling back a report format change, let scheduled runs
-  and classifiers finish. Verify that each outstanding failure has a `flaky` or
+- Deploy or roll back a report format change between daily 10:00 UTC runs.
+  After the day's run finishes, hold manual retries and confirm no publishers
+  or classifiers are queued or running. If the switch cannot finish before
+  the next run, defer it and repeat these checks.
+  Verify that each outstanding failure has a `flaky` or
   `regression` verdict for its run ID on the tracking issue, including replies
   for older reports. Check Slack delivery separately, even for classified runs.
   Before switching versions, resolve pending verdicts and retry the original

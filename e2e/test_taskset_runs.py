@@ -157,9 +157,13 @@ def test_taskset_run_on_kubernetes(
     fresh = driver.evidence.data["fresh_workspace"]
     exchange = {"true": True, "false": False}.get(os.environ.get("NHX_E2E_WORKLOAD_TOKEN_EXCHANGE", ""))
     if exchange is not None:  # before anything else: in the wrong mode the row would pass while proving nothing
-        discovery = discover_nhx_config(driver.client.base_url)
-        driver.evidence.record(workload_token_exchange=discovery.workload_token_exchange_enabled)
-        check_workload_discovery(discovery, exchange=exchange)
+        try:
+            discovery = discover_nhx_config(driver.client.base_url)
+            driver.evidence.record(workload_token_exchange=discovery.workload_token_exchange_enabled)
+            check_workload_discovery(discovery, exchange=exchange)
+        except Exception:
+            record_property("failed_prerequisite", "workload_discovery")
+            raise
     # The nightly's report warns when a green step used more than half its cap.
     driver.evidence.record("test_1", caps_s={"submit": TEST_1_SUBMIT_CAP, "run": RUN_CAP})
     driver.evidence.record("test_2", caps_s={"submit": TEST_2_CAP, "run": TEST_2_CAP})

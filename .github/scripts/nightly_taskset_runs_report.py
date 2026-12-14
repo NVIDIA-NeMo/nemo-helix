@@ -15,6 +15,7 @@ Slow green runs warn on the issue; a normal green closes it. ACT makes no networ
 from __future__ import annotations
 
 import html
+import http.client
 import json
 import os
 import re
@@ -196,6 +197,15 @@ class Row:
         return next((s for s in self.job.get("steps", []) if s.get("conclusion") in FAILED_CONCLUSIONS), {})
 
     @property
+    def discovery_failed(self) -> bool:
+        return "failed_prerequisite" in self.junit and any(
+            "test_1" in keys
+            and case.find("failure") is not None
+            and case.find("properties/property[@name='failed_prerequisite'][@value='workload_discovery']") is not None
+            for keys, case in taskset_cases(self.junit)
+        )
+
+    @property
     def has_test_failure(self) -> bool:
         # A failed step can precede pytest. A fixture error or skip isn't a failed taskset check either.
         return self.job.get("conclusion") in (None, "failure") and any(
@@ -310,6 +320,9 @@ def scenario_results(row: Row, blocked: bool) -> dict[str, str]:
             continue
         failure = "Failed" if case.find("failure") is not None else "Skipped"
         if keys[0] == "test_1":
+            if row.discovery_failed:
+                results["test_1"] = results["test_2"] = "Not run"
+                continue
             initial, reuse = evidence.get("test_1", {}), evidence.get("test_2", {})
             if initial.get("checks_passed") is False:
                 results["test_1"] = "Failed"
@@ -395,6 +408,8 @@ def render_row(run: Run, title: str, row: Row, blocked: bool) -> str:
         else:
             result = "✅ Passed" if status == "Passed" else f"⚪ {status}"
         lines.append(f"| {name} | {description} | {result} | {identifier} |")
+    if row.discovery_failed:
+        details.extend(["", f"❌ **Prerequisite failed:** Workload discovery · [View logs]({logs})"])
     if TEARDOWN_ERROR.search(row.junit):
         details.extend(["", f"❌ **Teardown failure:** [View logs]({logs})"])
     elif row.stage and not details:
@@ -436,6 +451,7 @@ class Summary:
     failed_test: tuple[str, str] | None = None
     timings_complete: bool = False
     unknown_count: int = 0
+    has_taskset_results: bool = False
 
 
 PENDING = "**Classification:** Pending — rerunning the same commit."
@@ -469,7 +485,8 @@ def summarize(run: Run, rows: Mapping[str, Row], *, scheduled: bool) -> Summary:
             # Setup can fail in one configuration while a real assertion fails in another.
             if run.classify_for and failed_test is None and row.has_test_failure:
                 failed_test = failure
-        elif not row.job.get("conclusion") and not any(taskset_cases(row.junit)):
+        elif not row.job.get("conclusion"):
+            # Passing pytest does not establish that the job finished successfully.
             unknown.append(row_title(key, repeated))
     if scheduled and not run.classify_for and not green:
         sections.append(PENDING)
@@ -478,6 +495,8 @@ def summarize(run: Run, rows: Mapping[str, Row], *, scheduled: bool) -> Summary:
         sections.append(f"Steps over {SLOW_SHARE:.0%} of their caps:\n" + "\n".join(f"- {item}" for item in slow))
     total = len(rows) if failures or unknown else 0
     if not green:
+        if unknown and not failures:
+            stage = "job"
         if not total:
             failures.append((stage, url))
         links = " · ".join(f"[{html.escape(name)}]({link})" for name, link in failures)
@@ -485,7 +504,15 @@ def summarize(run: Run, rows: Mapping[str, Row], *, scheduled: bool) -> Summary:
         sections.extend(UNKNOWN_JOB + name for name in unknown)
     sections.extend(render_row(run, row_title(key, repeated), row, blocked) for key, row in sorted(rows.items()))
     return Summary(
-        "\n\n".join(sections), stage, failures, slow, total, failed_test, timings_complete, unknown_count=len(unknown)
+        "\n\n".join(sections),
+        stage,
+        failures,
+        slow,
+        total,
+        failed_test,
+        timings_complete,
+        unknown_count=len(unknown),
+        has_taskset_results=any(any(taskset_cases(row.junit)) for row in rows.values()),
     )
 
 
@@ -597,6 +624,9 @@ def classify(github: GitHub, run: Run, summary: Summary) -> tuple[str, str]:
         return unclassified(blocker)
     if summary.stage and not summary.failed_test:
         return unclassified(NO_TEST_FAILURE)
+    # A Report-only retry inherits the prior jobs' success but has no tests of its own.
+    if run.attempt > 1 and not summary.has_taskset_results:
+        return unclassified("no taskset results in this attempt")
     verdict = "Regression" if summary.stage else "Flaky"
     line = f"**Classification: {verdict}** — [same-commit rerun]({run.url(run.run_id)}/attempts/{run.attempt})"
     if summary.failed_test:
@@ -631,6 +661,8 @@ def slack_message(run: Run, summary: Summary, issue_url: str) -> str:
 def post_slack(webhook: str, text: str) -> None:
     if not webhook:
         raise Rejected("SLACK_ALERTS_WEBHOOK is required for scheduled failures")
+    if not webhook.startswith("https://"):
+        raise Rejected("SLACK_ALERTS_WEBHOOK must use HTTPS")
     try:
         request = Request(
             webhook, data=json.dumps({"text": text}).encode(), headers={"Content-Type": "application/json"}
@@ -640,6 +672,8 @@ def post_slack(webhook: str, text: str) -> None:
                 raise http_failure(response.status, f"Slack webhook returned HTTP {response.status}")
     except urllib.error.HTTPError as exc:
         raise http_failure(exc.code, f"Slack webhook returned HTTP {exc.code}") from None
+    except http.client.InvalidURL:
+        raise Rejected("SLACK_ALERTS_WEBHOOK is invalid") from None
     except (OSError, ValueError) as exc:
         raise RuntimeError(f"Slack delivery failed ({type(exc).__name__})") from None
 

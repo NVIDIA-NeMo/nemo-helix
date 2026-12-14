@@ -20,11 +20,13 @@ messages. Uses a fake GitHub client and an injected subprocess runner; no real i
 
 from __future__ import annotations
 
+import http.client
 import importlib.util
 import json
 import os
 import subprocess
 import sys
+import traceback
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -111,7 +113,9 @@ class FakeGitHub:
         if method == "GET":
             start = (int(path.split("&page=")[1]) - 1) * 100
             if "/comments?" in path:
-                return self.comments[start : start + 100]
+                number = int(path.split("/")[-2])
+                comments = [comment for comment in self.comments if comment["issue"] == number]
+                return comments[start : start + 100]
             issues = [item for item in self.issues.values() if "state=all" in path or item["state"] == "open"]
             return issues[start : start + 100]
         assert body is not None
@@ -128,8 +132,15 @@ class FakeGitHub:
             self.issues[7] = item
             return item
         if path.endswith("/comments"):
-            self.issues[int(path.split("/")[-2])]["comments"] += 1
-            item = {"id": len(self.comments), "user": BOT, "html_url": "https://example.org/comment", **body}
+            number = int(path.split("/")[-2])
+            self.issues[number]["comments"] += 1
+            item = {
+                "id": len(self.comments),
+                "issue": number,
+                "user": BOT,
+                "html_url": "https://example.org/comment",
+                **body,
+            }
             self.comments.append(item)
             return item
         if path.endswith("/labels"):
@@ -355,7 +366,9 @@ def test_two_attempts_and_classification_edit_one_report(
 ) -> None:
     github = FakeGitHub(open_issue=existing)
     if existing:
-        github.comments = [{"user": {"login": "human"}, "body": "<!-- taskset-e2e:100 -->"} for _ in range(100)]
+        github.comments = [
+            {"issue": existing, "user": {"login": "human"}, "body": "<!-- taskset-e2e:100 -->"} for _ in range(100)
+        ]
         github.issues[existing]["comments"] = 100
     assert report_module.main(environment(RED_TEST), github, github.slack) == 1
     target = github.comments[-1] if existing else github.issues[7]
@@ -549,6 +562,15 @@ def test_unmatched_classification_never_writes(reason: str, tmp_path: Path) -> N
     assert_classification(summary, f"Not classified — {detail}", env["CLASSIFY_FOR"])
 
 
+def test_find_report_returns_the_issue_that_owns_the_comment() -> None:
+    github = FakeGitHub(open_issue=5, older_open=(3,))
+    run = make_run(RED_TEST)
+    github("POST", f"{BASE}/5/comments", {"body": "Unrelated report"})
+    github("POST", f"{BASE}/3/comments", {"body": report_module.marker(run)})
+    target = report_module.find_report(github, run, github.issues.values())
+    assert target is not None and target.number == 3 and target.path == f"{BASE}/comments/1"
+
+
 @pytest.mark.parametrize("classifier", [False, True])
 @pytest.mark.parametrize("target_page", [1, 2])
 def test_lookup_stops_at_the_issue_page_with_the_report(target_page: int, classifier: bool) -> None:
@@ -610,15 +632,36 @@ def test_blocked_classifier_leaves_verdict_open_for_a_valid_rerun(
     report_module.main(environment(needs, GITHUB_STEP_SUMMARY=str(summary), **args), github, github.slack)
     assert github.writes() == before and report_module.PENDING in github.issues[7]["body"]
     assert "Not classified" in summary.read_text() and "Regression" not in summary.read_text()
-    report_module.main(
-        environment({**REUSED_GREEN, "plan": PLAN}, GITHUB_RUN_ATTEMPT="2", **args), github, github.slack
-    )
+    folder = tmp_path / artifact_name(OFF, 2)
+    folder.mkdir()
+    (folder / XML).write_text(JUNIT_GREEN)
+    env = environment({**REUSED_GREEN, "plan": PLAN}, GITHUB_RUN_ATTEMPT="2", ARTIFACTS=str(tmp_path), **args)
+    report_module.main(env, github, github.slack)
     assert "Classification: Flaky" in github.issues[7]["body"] and "flaky" in github.labels(7)
     assert f"[same-commit rerun](https://github.com/{REPO}/actions/runs/200/attempts/2)" in github.issues[7]["body"]
 
 
 def artifact_name(key: str, attempt: int = 1) -> str:
     return f"kind-taskset-runs-e2e-{key}-attempt-{attempt}-kubernetes-artifacts"
+
+
+def test_report_only_retry_cannot_save_a_new_green_verdict(tmp_path: Path) -> None:
+    github = FakeGitHub()
+    publish(github, RED_TEST)
+    folder = tmp_path / artifact_name(OFF)
+    folder.mkdir()
+    (folder / XML).write_text(JUNIT_GREEN)
+    env = environment(
+        GREEN, GITHUB_EVENT_NAME="workflow_dispatch", CLASSIFY_FOR="100", GITHUB_RUN_ID="200", ARTIFACTS=str(tmp_path)
+    )
+    github.fail_next[f"{BASE}/7"] = RuntimeError("verdict write failed")
+    with pytest.raises(RuntimeError, match="verdict write failed"):
+        report_module.main(env, github, github.slack)
+    before = github.writes()
+    summary = tmp_path / "summary"
+    report_module.main({**env, "GITHUB_RUN_ATTEMPT": "2", "GITHUB_STEP_SUMMARY": str(summary)}, github, github.slack)
+    assert "Not classified" in summary.read_text()
+    assert github.writes() == before and report_module.PENDING in github.issues[7]["body"]
 
 
 @pytest.mark.parametrize(
@@ -663,7 +706,12 @@ def test_failed_job_without_a_failed_taskset_test_does_not_lock_in_regression(
     assert "Not classified" in summary.read_text() and "Regression" not in summary.read_text()
     assert github.writes() == before and report_module.PENDING in github.issues[7]["body"]
     github.jobs = ()
-    report_module.main(environment(GREEN, GITHUB_RUN_ATTEMPT="2", **args), github, github.slack)
+    folder = tmp_path / artifact_name(EXCHANGE, 2)
+    folder.mkdir()
+    (folder / XML).write_text(JUNIT_GREEN)
+    report_module.main(
+        environment(GREEN, GITHUB_RUN_ATTEMPT="2", ARTIFACTS=str(tmp_path), **args), github, github.slack
+    )
     assert "Classification: Flaky" in github.issues[7]["body"] and github.labels(7) >= {"flaky"}
     assert len(github.alerts) == 1 and github.writes().count(("POST", DISPATCH)) == 1
 
@@ -858,6 +906,24 @@ def test_setup_error_preserves_the_other_case_in_the_same_row(case: str, stage: 
         assert row.has_test_failure
 
 
+def test_failed_workload_discovery_precedes_both_submissions() -> None:
+    failure = '<failure message="AssertionError: [identity] workload token exchange is off"/>'
+    marker = '<properties><property name="failed_prerequisite" value="workload_discovery"/></properties>'
+    junit = JUNIT_GREEN.replace('kubernetes"/>', f'kubernetes">{marker}{failure}</testcase>')
+    row = report_module.Row({"hold": EVIDENCE["hold"], "e1": EVIDENCE["e1"]}, junit)
+    assert report_module.scenario_results(row, False) == {
+        "test_1": "Not run",
+        "test_2": "Not run",
+        "hold": "Passed",
+        "e1": "Passed",
+    }
+    summary = report_module.summarize(make_run(RED_TEST), {EXCHANGE: row}, scheduled=True)
+    assert "Workload discovery" in summary.markdown and "[identity]" in summary.markdown
+    # Identity assertions also run after submission. Missing JSON alone proves nothing.
+    unmarked = report_module.Row(junit=junit.replace(marker, ""))
+    assert report_module.scenario_results(unmarked, False)["test_1"] == "Unknown"
+
+
 def test_unavailable_evidence_does_not_invent_passes_or_publish_raw_cli_errors() -> None:
     for row in [report_module.Row({}, JUNIT_GREEN), report_module.Row(EVIDENCE, "<truncated")]:
         assert set(report_module.scenario_results(row, False).values()) == {"Unknown"}
@@ -893,9 +959,8 @@ def test_a_red_run_lists_every_failed_row_so_one_red_row_cant_hide_another(tmp_p
     assert opened is not None
     assert opened["body"].count("### Auth") == 3
     assert len(github.alerts) == 1
-    assert (
-        "2 of 3 jobs" in github.alerts[0] and "[image-build]" in github.alerts[0] and "[dispatch]" in github.alerts[0]
-    )
+    assert "2 confirmed failures, 1 unknown (3 jobs)" in github.alerts[0]
+    assert "[image-build]" in github.alerts[0] and "[dispatch]" in github.alerts[0]
     assert "Auth ON · Token exchange OFF" not in github.alerts[0]
 
 
@@ -969,11 +1034,20 @@ def test_failed_jobs_lookup_separates_unknown_rows_and_preserves_counts_on_retry
     body = github.issues[7]["body"]
     assert "**Unknown job:** Auth ON · Token exchange ON" in body
     assert "Token exchange ON" not in next(line for line in body.splitlines() if line.startswith("**Failure:**"))
-    assert "1 confirmed failure, 1 unknown (3 jobs)" in rejected[0]
+    assert "1 confirmed failure, 2 unknown (3 jobs)" in rejected[0]
     assert rejected[0].count("Failed job:") == 1 and "[dispatch]" in rejected[0] and "runs/100" in rejected[0]
 
     report_module.main(environment(GREEN, GITHUB_RUN_ATTEMPT="2"), github, github.slack)
     assert github.alerts == rejected
+
+
+def test_passing_tests_do_not_prove_job_success_when_the_jobs_api_is_unavailable() -> None:
+    github = FakeGitHub()
+    publish(github, RED_TEST, {key: report_module.Row(EVIDENCE, JUNIT_GREEN) for key in (OFF, ON, EXCHANGE)})
+    body = github.issues[7]["body"]
+    assert body.count("✅ Passed") == 12 and body.count("**Unknown job:**") == 3
+    assert "failed job unidentified, 3 unknown (3 jobs)" in github.alerts[0]
+    assert "setup" not in github.alerts[0] and "stage:setup" not in github.labels(7)
 
 
 def test_unknown_jobs_alone_do_not_identify_a_failure_or_prove_regression() -> None:
@@ -1034,6 +1108,8 @@ def test_setup_failure_renders_matrix_but_only_scheduled_runs_publish(tmp_path: 
     needs = {**RED_TEST, "plan": {"result": "success", "outputs": {"auths": '["off","on"]', "copies": "[1]"}}}
     github = FakeGitHub(
         jobs=(
+            {"name": "Kind taskset runs e2e (auth-off, exchange-false, 1)", "conclusion": "success"},
+            {"name": "Kind taskset runs e2e (auth-on, exchange-false, 1)", "conclusion": "success"},
             {
                 "name": "Kind taskset runs e2e (auth-on, exchange-true, 1)",
                 "conclusion": "failure",
@@ -1067,8 +1143,8 @@ def test_slack_alert_for_authentik_setup_uses_short_name_and_preserves_links() -
     step = {"name": "Set up the Authentik demo with taskset runs", "number": 2, "conclusion": "failure"}
     job = {"conclusion": "failure", "html_url": "https://example.org/job/7", "steps": [step]}
     rows = {
-        OFF: report_module.Row(junit=JUNIT_GREEN),
-        ON: report_module.Row(junit=JUNIT_GREEN),
+        OFF: report_module.Row(job={"conclusion": "success"}),
+        ON: report_module.Row(job={"conclusion": "success"}),
         EXCHANGE: report_module.Row(job=job),
     }
     summary = report_module.summarize(run, rows, scheduled=True)
@@ -1078,6 +1154,23 @@ def test_slack_alert_for_authentik_setup_uses_short_name_and_preserves_links() -
         "Failed job: <https://example.org/job/7#step:2:1|Auth ON · Token exchange ON — Authentik with taskset runs [setup]>",
         f"<{run.url(run.run_id)}|View run> · <https://example.org/issue|Test matrix and rerun verdict>",
     ]
+
+
+@pytest.mark.parametrize(
+    "webhook", ["http://example.invalid/private-token", "https://example.invalid/private-token bad"]
+)
+def test_invalid_webhook_is_sanitized_and_retryable(monkeypatch: pytest.MonkeyPatch, webhook: str) -> None:
+    def invalid(request: Any, timeout: int) -> None:
+        assert request.type == "https"
+        raise http.client.InvalidURL(request.selector)
+
+    monkeypatch.setattr(report_module, "urlopen", invalid)
+    github = FakeGitHub()
+    with pytest.raises(report_module.Rejected) as exc:
+        report_module.main(environment(RED_TEST, SLACK_ALERTS_WEBHOOK=webhook), github)
+    assert "private-token" not in "".join(traceback.format_exception(exc.value))
+    assert report_module.SLACK_READY in github.issues[7]["body"]
+    assert github.writes().count(("POST", DISPATCH)) == 1
 
 
 def test_slack_failure_never_leaks_the_secret_or_blocks_classification(monkeypatch: pytest.MonkeyPatch) -> None:
