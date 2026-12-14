@@ -179,6 +179,7 @@ async def test_detect_structured_output_mode_prefers_response_format_for_nim():
 
     assert mode == StructuredOutputMode.OPENAI_RESPONSE_FORMAT
     assert len(requests) == 1
+    assert "temperature" not in requests[0]
     assert "extra_body" not in requests[0]
     # The probe must send the same payload the hook sends in production, or detection can select a
     # mode that then fails during evaluation.
@@ -244,6 +245,16 @@ async def test_detect_structured_output_mode_falls_back_to_nvext_when_root_inval
     ("status", "body"),
     [
         (422, {"detail": "Unsupported response_format"}),
+        (
+            400,
+            {
+                "error": {
+                    "code": "provider_validation",
+                    "param": "response_format",
+                    "message": "Unsupported response_format",
+                }
+            },
+        ),
         (400, {"error": {"code": 400, "param": None, "message": "Unsupported response_format: json_schema"}}),
     ],
 )
@@ -302,6 +313,9 @@ async def test_detect_structured_output_mode_unsupported_signature_then_unsuppor
         ("unexpected keyword argument 'guided_json'", True),
         ("unexpected keyword argument 'nvext'", True),
         ("response_format is not supported", True),
+        ("The response_format parameter is not supported by this model.", True),
+        ("This model does not support the response_format parameter.", True),
+        ("Unrecognized request argument supplied: guided_json", True),
         ("Unsupported response_format: json_schema", True),
         ("Invalid value: 'json_schema'. Supported values are: 'json_object' and 'text'.", True),
         ("Unknown model; request payload: {'response_format': {'type': 'json_schema'}}", False),
@@ -310,6 +324,18 @@ async def test_detect_structured_output_mode_unsupported_signature_then_unsuppor
 )
 def test_is_format_rejection(message: str, expected: bool):
     assert _is_format_rejection(RuntimeError(message)) is expected
+
+
+@pytest.mark.parametrize(
+    ("param", "message"),
+    [("response_format", "Unknown model"), ("model", "Unsupported response_format")],
+)
+def test_unknown_error_code_needs_a_confirmed_format_rejection(param, message):
+    error = {"code": "provider_error", "param": param, "message": message}
+    response = httpx.Response(400, json={"error": error}, request=httpx.Request("POST", "https://judge.test"))
+    with pytest.raises(httpx.HTTPStatusError) as exc:
+        response.raise_for_status()
+    assert not _is_format_rejection(exc.value)
 
 
 @pytest.mark.asyncio

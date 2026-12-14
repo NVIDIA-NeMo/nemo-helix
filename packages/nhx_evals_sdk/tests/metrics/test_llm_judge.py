@@ -842,6 +842,24 @@ class TestLLMJudgeMetric:
         assert request["messages"][0]["content"] == "sample 1"
         assert request["max_tokens"] == 1024
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("path", "template"), [("/v1/completions", None), ("/v1", {"prompt": "Rate the answer."})])
+    async def test_completion_only_judge_probes_and_scores_on_completions(self, path, template):
+        model = Model(url=f"https://judge.example.test{path}", name="judge")
+        metric = LLMJudgeMetric(model=model, scores=[_make_metric_score()], prompt_template=template)
+
+        async def infer(model, request, max_retries, **kwargs):
+            assert "prompt" in request and "messages" not in request
+            assert "guided_json" in request["extra_body"]
+            if _is_structured_output_probe(request):
+                assert "temperature" not in request
+                return {"choices": [{"text": '{"__nhx_probe_score": 1}'}]}
+            return {"choices": [{"text": '{"helpfulness": 4}'}]}
+
+        metric.set_inference_fn(infer)
+        result = await compute_scores(metric, {"prompt": "hello"}, {"output_text": "world"})
+        assert result.outputs[0].value == 4
+
     def test_render_request_uses_max_completion_tokens_when_flag_enabled(self):
         metric = LLMJudgeMetric(model=_make_model(), scores=[_make_metric_score()])
         metric._use_max_completion_tokens = True

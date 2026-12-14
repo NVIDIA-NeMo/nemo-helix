@@ -6,6 +6,7 @@ import json
 import logging
 import re
 from enum import Enum
+from functools import partial
 
 import httpx
 from jsonschema.exceptions import SchemaError
@@ -16,6 +17,7 @@ from nhx_evals_sdk.inference import InferenceFn, PreprocessRequest, deep_merge, 
 from nhx_evals_sdk.logging_utils import escape_log_value
 from nhx_evals_sdk.session import session_cache, session_lock
 from nhx_evals_sdk.values import Model
+from nhx_evals_sdk.values.models import completion_route
 
 _logger = logging.getLogger(__name__)
 
@@ -170,8 +172,9 @@ _FORMAT_ERROR_CODES = {
 _FORMAT_FIELD = r"\b(?:response_format|json_schema|guided_json|nvext|extra_body)(?:\.\w+)*\b"
 _FORMAT_REJECTION = re.compile(
     rf"(?:unsupported(?: (?:parameter|field|value))?|invalid value|(?:unknown|unrecognized) (?:field|parameter)"
-    rf"|unexpected keyword argument|does not support|extra_forbidden|extra inputs are not permitted)"
-    rf"(?: for)?[:\s]+{_FORMAT_FIELD}|{_FORMAT_FIELD}\s+(?:is |are )?(?:unsupported|not supported|not permitted)",
+    rf"|unrecognized request argument supplied|unexpected keyword argument|does not support|extra_forbidden"
+    rf"|extra inputs are not permitted)(?: for)?[:\s]+(?:the )?{_FORMAT_FIELD}"
+    rf"|{_FORMAT_FIELD}\s+(?:parameter |field )?(?:is |are )?(?:unsupported|not supported|not permitted)",
     re.IGNORECASE,
 )
 
@@ -188,10 +191,11 @@ def _rejects_format_field(detail: object) -> bool:
     if isinstance(detail, dict):
         # OpenAI-compatible endpoints can identify the rejected parameter and error code directly.
         code = detail.get("code")
-        if isinstance(code, str) and code and code not in _FORMAT_ERROR_CODES:
-            return False
         if param := detail.get("param"):
-            return bool(re.fullmatch(_FORMAT_FIELD, str(param)))
+            if not re.fullmatch(_FORMAT_FIELD, str(param)):
+                return False
+            if not isinstance(code, str) or not code or code in _FORMAT_ERROR_CODES:
+                return True
         detail = detail.get("message")
     return isinstance(detail, str) and bool(_FORMAT_REJECTION.search(detail.translate(str.maketrans("", "", "'\"`"))))
 
@@ -241,29 +245,36 @@ async def detect_structured_output_mode(
     inference_fn: InferenceFn,
     api_key: str | None,
     probe_schema: dict | None = None,
+    use_chat: bool = True,
     use_cache: bool = True,
     max_retries: int = 1,
 ) -> StructuredOutputMode:
     """Detect the structured output mode an endpoint actually honours.
 
-    Every endpoint is probed with the same ordered candidate list regardless of the model's label,
-    because support is a property of the endpoint. OpenAI ``response_format`` is tried first, then
-    the two ``guided_json`` placements. An endpoint accepting none falls back to a prompt-level
-    instruction, which is *not* enforced.
+    Chat probes try ``response_format`` before the two ``guided_json`` placements. Text prompts probe
+    guided JSON on completions. An explicit chat URL also allows a text judge to try ``response_format``
+    on chat, just as it does when scoring.
 
     Results are cached for the enclosing :func:`begin_evaluation_session`. ``format`` is accepted
     for compatibility and ignored.
     """
     _ = format
 
+    probe = partial(
+        _probe_structured_output_mode,
+        model=model,
+        inference_fn=inference_fn,
+        api_key=api_key,
+        probe_schema=probe_schema,
+        max_retries=max_retries,
+        use_chat=use_chat,
+    )
     cache = session_cache() if use_cache else None
     if cache is None:
-        return await _probe_structured_output_mode(
-            model=model, inference_fn=inference_fn, api_key=api_key, probe_schema=probe_schema, max_retries=max_retries
-        )
+        return await probe()
 
     # Keyed on the endpoint, not the credential: a session is assumed to be single-principal.
-    cache_key = ("structured_output_mode", model.url, model.name)
+    cache_key = ("structured_output_mode", model.url, model.name, use_chat)
     cached = cache.get(cache_key)
     if cached is not None:
         return cached
@@ -272,9 +283,7 @@ async def detect_structured_output_mode(
         cached = cache.get(cache_key)
         if cached is not None:
             return cached
-        mode = await _probe_structured_output_mode(
-            model=model, inference_fn=inference_fn, api_key=api_key, probe_schema=probe_schema, max_retries=max_retries
-        )
+        mode = await probe()
         cache[cache_key] = mode
         return mode
 
@@ -286,19 +295,15 @@ async def _probe_structured_output_mode(
     api_key: str | None,
     probe_schema: dict | None,
     max_retries: int,
+    use_chat: bool,
 ) -> StructuredOutputMode:
     """Probe an endpoint for the structured output encoding it honours, without consulting cache."""
     probe_schema = _default_probe_schema() if probe_schema is None else probe_schema
 
     # Must not name the schema: every mode would then pass and enforcement would silently vanish.
     probe_message = "Return ONLY a JSON object that matches the provided schema exactly. No prose or code fences."
-    base_request = {
-        "messages": [{"role": "user", "content": probe_message}],
-        "temperature": 0,
-        # Generous because reasoning models spend most of a small budget thinking and return
-        # truncated or empty content, which is indistinguishable from an unhonoured encoding.
-        "max_tokens": _PROBE_MAX_TOKENS,
-    }
+    chat_request = {"messages": [{"role": "user", "content": probe_message}], "max_tokens": _PROBE_MAX_TOKENS}
+    text_request = {"prompt": probe_message, "max_tokens": _PROBE_MAX_TOKENS}
     # Deep-copied so `probe_schema` stays unreachable from the request: Pydantic copies only a
     # dict's top level, and `probe_schema` is what the response is validated against.
     try:
@@ -306,17 +311,16 @@ async def _probe_structured_output_mode(
     except ValueError:
         return StructuredOutputMode.UNSUPPORTED
 
-    candidates: list[StructuredOutputMode] = [
-        StructuredOutputMode.OPENAI_RESPONSE_FORMAT,
-        StructuredOutputMode.ROOT_GUIDED_JSON,
-        StructuredOutputMode.NVEXT_GUIDED_JSON,
-    ]
+    candidates = [StructuredOutputMode.ROOT_GUIDED_JSON, StructuredOutputMode.NVEXT_GUIDED_JSON]
+    if use_chat or completion_route(model.url) == "/chat/completions":
+        candidates.insert(0, StructuredOutputMode.OPENAI_RESPONSE_FORMAT)
 
     async def send_probe() -> dict:
         return await inference_fn(model, {**base_request, **probe.inference_param}, max_retries, api_key=api_key)
 
     for mode in candidates:
         probe.set_mode(mode)
+        base_request = chat_request if use_chat or mode == StructuredOutputMode.OPENAI_RESPONSE_FORMAT else text_request
         try:
             response = await infer_with_token_fallback(send_probe, base_request)
         except Exception as error:
@@ -328,7 +332,7 @@ async def _probe_structured_output_mode(
             continue
         choice = choices[0]
         message = choice.get("message")
-        content = message.get("content") if isinstance(message, dict) else None
+        content = message.get("content") if isinstance(message, dict) else choice.get("text")
         if isinstance(content, str) and _is_probe_valid_json(content, probe_schema):
             return mode
         if choice.get("finish_reason") == "length":

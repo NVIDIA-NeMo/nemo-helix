@@ -16,7 +16,6 @@ from functools import partial
 from logging import getLogger
 from types import MappingProxyType
 from typing import Any, TypeVar, cast, overload
-from urllib.parse import urlparse
 
 import httpx
 import nhx_evals_sdk.inference as inference
@@ -68,6 +67,7 @@ from nhx_evals_sdk.values import (
     RunConfigOnline,
     RunConfigOnlineModel,
 )
+from nhx_evals_sdk.values.models import completion_route
 from nhx_evals_sdk.values.retrieval import Retrieval
 from nhx_evals_sdk.values.targets import EvalTarget
 from openai import AsyncOpenAI
@@ -176,8 +176,7 @@ def run_sync(awaitable_factory: Callable[[], Coroutine[Any, Any, T]]) -> T:
 
 def _is_completions_endpoint(url: str) -> bool:
     """Return whether the configured model URL targets completions rather than chat."""
-    path = urlparse(url).path.rstrip("/")
-    return path.endswith("/completions") and not path.endswith("/chat/completions")
+    return completion_route(url) == "/completions"
 
 
 def _default_online_request_template(row: dict[str, Any], model: Model) -> dict:

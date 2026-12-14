@@ -34,12 +34,13 @@ from nhx_evals_sdk.structured_output import (
     StructuredOutputMode,
     detect_structured_output_mode,
 )
-from nhx_evals_sdk.templates import render_request
+from nhx_evals_sdk.templates import render_request, renders_native_request
 from nhx_evals_sdk.values.common import SupportedJobTypes
 from nhx_evals_sdk.values.llm_judge_defaults import (
     default_judge_prompt_template_chat,
     default_judge_prompt_template_completions,
     default_judge_prompt_template_for_model,
+    is_chat_inference,
 )
 from nhx_evals_sdk.values.metrics import LLM_JUDGE_SCORES_CONTEXT_KEY, LLMJudge
 from nhx_evals_sdk.values.models import Model, ModelRef
@@ -251,12 +252,19 @@ class LLMJudgeMetric(JudgeModelMixin, HooksBase, LLMJudge):
         async with _judge_deadline("probe", self.probe_timeout_seconds), self._require_preflight_lock():
             if not was_resolved and structured_hook.resolved:
                 return  # A concurrent caller completed this probe.
+            self._ensure_default_prompt_template()
+            template = self.prompt_template
+            use_chat = isinstance(template, dict) and "messages" in template
+            if isinstance(template, str) and renders_native_request(template):
+                # Only the row supplies the request shape. Use the configured route during preflight.
+                use_chat = is_chat_inference(model.url)
             with use_retry_backoff(self.backoff_initial_ms, self.backoff_cap_ms):
                 mode = await detect_structured_output_mode(
                     model=model,
                     inference_fn=self.inference_fn,
                     api_key=self._api_key,
                     max_retries=self.probe_max_retries,
+                    use_chat=use_chat,
                 )
             structured_hook.set_mode(mode)
             _logger.info("Structured output mode selected for %s: %s", model.name, mode.value)

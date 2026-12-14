@@ -21,7 +21,7 @@ from nhx_evals_sdk.resilience.api import await_with_cancellation, run_with_resil
 from nhx_evals_sdk.resilience.classifier import endpoint_identity
 from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
 from nhx_evals_sdk.values import Model, ReasoningParams
-from nhx_evals_sdk.values.models import filter_auth_headers
+from nhx_evals_sdk.values.models import completion_route, filter_auth_headers
 from nhx_evals_sdk.values.params import InferenceParams
 
 # We use a context variable to store the requests log for the current request.
@@ -322,10 +322,9 @@ def new_inference_client(model: Model, api_key: str | None = None) -> AsyncOpenA
     # Make sure the base_url does not end in /completions or /chat/completions
     base_url = model.url
     parsed_url = urlparse(model.url)
-    for suffix in ["/chat/completions", "/completions"]:
-        if parsed_url.path.endswith(suffix):
-            base_url = urlunparse(parsed_url._replace(path=parsed_url.path[: -1 * len(suffix)], query=""))
-            parsed_url = urlparse(base_url)
+    if route := completion_route(model.url):
+        path = parsed_url.path.rstrip("/").removesuffix(route)
+        base_url = urlunparse(parsed_url._replace(path=path, query=""))
 
     return AsyncOpenAI(
         base_url=base_url,

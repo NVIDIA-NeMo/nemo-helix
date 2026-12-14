@@ -12,12 +12,12 @@ import uuid
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
+from functools import partial
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
 from logging import getLogger
 from pathlib import Path
 from typing import Any, cast, overload
-from urllib.parse import urlparse
 
 import httpx
 import nhx_evals_sdk.inference as inference
@@ -82,6 +82,7 @@ from nhx_evals_sdk.values import (
     RunConfigOnline,
     RunConfigOnlineModel,
 )
+from nhx_evals_sdk.values.models import completion_route
 from nhx_evals_sdk.values.results import AggregateScore
 from nhx_evals_sdk.values.evidence import (
     EVIDENCE_FORMAT_JSON,
@@ -560,10 +561,11 @@ async def _generate_sample(
         model_inference_fn = (
             cast(InferenceFn, inference_fn) if inference_fn is not None else inference.make_inference_request
         )
+        model_client = client if isinstance(client, AsyncOpenAI) else None
         await resolve_target_structured_output_mode(
             preprocess_hooks=preprocess_hooks,
             model=target,
-            inference_fn=model_inference_fn,
+            inference_fn=partial(model_inference_fn, client=model_client, default_headers=default_headers),
             params=model_params,
         )
         return await generate_online_sample(
@@ -573,7 +575,7 @@ async def _generate_sample(
             prompt_template=prompt_template,
             params=model_params,
             inference_fn=model_inference_fn,
-            client=client if isinstance(client, AsyncOpenAI) else None,
+            client=model_client,
             preprocess_hooks=preprocess_hooks,
             postprocess_hooks=postprocess_hooks,
             default_headers=default_headers,
@@ -965,8 +967,7 @@ def _metric_row(task: AgentEvalTask, trial: AgentEvalTrial) -> dict[str, Any]:
 
 
 def _is_completions_endpoint(url: str) -> bool:
-    path = urlparse(url).path.rstrip("/")
-    return path.endswith("/completions") and not path.endswith("/chat/completions")
+    return completion_route(url) == "/completions"
 
 
 def _sdk_version() -> str | None:

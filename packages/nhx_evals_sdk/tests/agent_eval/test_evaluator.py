@@ -1038,7 +1038,9 @@ async def test_live_model_generation_with_mocked_inference() -> None:
         max_retries: int | None,
         **kwargs: Any,
     ) -> dict[str, Any]:
-        del model, max_retries, kwargs
+        assert kwargs["default_headers"] == headers
+        if "__nhx_probe_score" in json.dumps(request):
+            return {"choices": [{"message": {"content": '{"__nhx_probe_score": 1}'}}]}
         assert request["messages"][0]["content"] == "What is the answer?"
         assert "prompt" not in request
         return {
@@ -1050,11 +1052,14 @@ async def test_live_model_generation_with_mocked_inference() -> None:
             },
         }
 
+    headers = {"X-NHX-Principal-Id": "service:evaluator"}
     model = Model(url="https://model.test/v1/chat/completions", name="target-model", format=ModelFormat.OPEN_AI)
-    result = await AgentEvaluator(inference_fn=fake_model_inference).run(
+    result = await AgentEvaluator(inference_fn=fake_model_inference, default_headers=headers).run(
         tasks=[_task()],
         target=model,
-        config=AgentEvalRunConfig(params=RunConfigOnlineModel(parallelism=1)),
+        config=AgentEvalRunConfig(
+            params=RunConfigOnlineModel(parallelism=1, structured_output={"schema": {"type": "object"}})
+        ),
     )
 
     assert result.trials[0].metadata["model_id"] == "target-model"

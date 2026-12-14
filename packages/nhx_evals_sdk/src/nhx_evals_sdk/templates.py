@@ -38,6 +38,11 @@ def _is_single_expression_template(template: str) -> bool:
     )
 
 
+def renders_native_request(template: str) -> bool:
+    """Whether a string template can render a request dictionary instead of prompt text."""
+    return _is_single_expression_template(template) or "tojson" in template
+
+
 def _identifier_kwargs(context: dict) -> dict:
     """Filter context keys that can be passed to ``compile_expression`` kwargs.
 

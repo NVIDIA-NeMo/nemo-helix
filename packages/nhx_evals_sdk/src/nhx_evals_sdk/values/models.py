@@ -9,6 +9,7 @@ import logging
 import os
 from functools import cached_property
 from typing import Annotated, Any, Literal, TypeAlias
+from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, RootModel, field_validator
 from pydantic.config import JsonDict
@@ -138,6 +139,15 @@ def is_auth_header_name(header_name: str) -> bool:
     """Return whether a header name appears to carry authentication material."""
     normalized_header_name = normalize_header_name(header_name)
     return any(pattern in normalized_header_name for pattern in _AUTH_HEADER_PATTERNS)
+
+
+def completion_route(url: str) -> str | None:
+    """Return the explicit OpenAI completion route, if the URL includes one."""
+    path = urlparse(url).path.rstrip("/")
+    for route in ("/chat/completions", "/completions"):
+        if path.endswith(route):
+            return route
+    return None
 
 
 def filter_auth_headers(headers: dict[str, str] | None) -> dict[str, str] | None:
