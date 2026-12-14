@@ -1,0 +1,32 @@
+/* SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved. */
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/* Studio motion tokens.
+
+   KUI ships no motion custom properties yet (only the Tailwind `duration-*` and
+   `ease-out` utilities, plus a ThemeProvider `motion` switch). Studio defines its
+   own here so animations never hard-code a duration, curve or distance. When KUI
+   publishes motion tokens, point these at them (e.g.
+   `--studio-motion-duration-slow: var(--nv-motion-duration-slow)`) and every
+   consumer updates without edits.
+
+   Use them as `var(--studio-motion-*)` in CSS, or in Tailwind arbitrary values
+   such as `duration-(--studio-motion-duration-base)`. */
+
+:root {
+  /* Durations. The scale lines up with KUI's duration-150/200/250/300 utilities. */
+  --studio-motion-duration-fast: 150ms;
+  --studio-motion-duration-base: 200ms;
+  --studio-motion-duration-slow: 250ms;
+  --studio-motion-duration-slower: 300ms;
+
+  /* Easing. Fast start, long settle: right for elements entering or moving on screen. */
+  --studio-motion-ease-standard: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Distances. */
+  --studio-motion-distance-page: 48px;
+
+  /* Roles. Components consume these, so retuning a role is a one-line change. */
+  --studio-motion-page-duration: var(--studio-motion-duration-slow);
+  --studio-motion-page-ease: var(--studio-motion-ease-standard);
+}

@@ -3,12 +3,63 @@
 
 import {
   enablePageTransitions,
-  NAV_DIRECTION_ATTRIBUTE,
+  getPageTransition,
+  PAGE_TRANSITION_ATTRIBUTE,
   shouldAnimateNavigation,
 } from '@studio/util/pageTransitions';
 import { createMemoryRouter, type DataRouter } from 'react-router';
 
 const CURRENT = '/workspaces/w/models';
+
+describe('getPageTransition', () => {
+  describe('inside a workspace', () => {
+    it('cross-fades between top-level views', () => {
+      expect(getPageTransition('/workspaces/w/models', '/workspaces/w/jobs')).toBe('fade');
+    });
+
+    it('cross-fades between top-level views even when leaving a nested page', () => {
+      expect(getPageTransition('/workspaces/w/agents/a1', '/workspaces/w/jobs')).toBe('fade');
+      expect(getPageTransition('/workspaces/w/agents/a1', '/workspaces/w/agents')).toBe('back');
+    });
+
+    it('cross-fades to and from the workspace root and between workspaces', () => {
+      expect(getPageTransition('/workspaces/w', '/workspaces/w/agents')).toBe('fade');
+      expect(getPageTransition('/workspaces/w/agents', '/workspaces/w')).toBe('fade');
+      expect(getPageTransition('/workspaces/a/agents', '/workspaces/b/agents')).toBe('fade');
+    });
+
+    it('slides forward when moving deeper within a top-level view', () => {
+      expect(getPageTransition('/workspaces/w/agents', '/workspaces/w/agents/a1')).toBe('forward');
+      expect(getPageTransition('/workspaces/w/agents/a1', '/workspaces/w/agents/a1/runs/r1')).toBe(
+        'forward'
+      );
+      expect(getPageTransition('/workspaces/w/agents/', '/workspaces/w/agents/a1')).toBe('forward');
+    });
+
+    it('slides back when moving up within a top-level view', () => {
+      expect(getPageTransition('/workspaces/w/agents/a1', '/workspaces/w/agents')).toBe('back');
+      expect(getPageTransition('/workspaces/w/agents/a1/runs/r1', '/workspaces/w/agents/a1')).toBe(
+        'back'
+      );
+    });
+
+    it('cross-fades between siblings at the same depth', () => {
+      expect(getPageTransition('/workspaces/w/agents/a1', '/workspaces/w/agents/a2')).toBe('fade');
+    });
+
+    it('does not treat a shared string prefix as nesting', () => {
+      expect(getPageTransition('/workspaces/w/job', '/workspaces/w/jobs/j1')).toBe('fade');
+    });
+  });
+
+  describe('outside a workspace', () => {
+    it('slides by depth and otherwise cross-fades', () => {
+      expect(getPageTransition('/foo', '/foo/bar')).toBe('forward');
+      expect(getPageTransition('/foo/bar', '/foo')).toBe('back');
+      expect(getPageTransition('/foo/bar', '/baz')).toBe('fade');
+    });
+  });
+});
 
 describe('shouldAnimateNavigation', () => {
   it('animates a move to a different absolute path', () => {
@@ -64,9 +115,9 @@ describe('enablePageTransitions', () => {
 
   // Spy on the original navigate before enhancing, so the spy records what the
   // wrapper forwards to React Router.
-  const setup = () => {
+  const setup = ({ initialEntry = CURRENT }: { initialEntry?: string } = {}) => {
     const router = createMemoryRouter([{ path: '*', element: null }], {
-      initialEntries: [CURRENT],
+      initialEntries: [initialEntry],
     });
     routers.push(router);
     const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(undefined);
@@ -152,53 +203,83 @@ describe('enablePageTransitions', () => {
     expect(navigate).toHaveBeenCalledWith('/workspaces/w/jobs', undefined);
   });
 
-  describe('navigation direction', () => {
-    const direction = () => document.documentElement.getAttribute(NAV_DIRECTION_ATTRIBUTE);
-    const popTo = (idx: number) => {
-      window.history.replaceState({ idx }, '');
-      window.dispatchEvent(new PopStateEvent('popstate', { state: { idx } }));
+  describe('page transition kind', () => {
+    const transition = () => document.documentElement.getAttribute(PAGE_TRANSITION_ATTRIBUTE);
+    const popTo = (pathname: string) => {
+      window.history.replaceState({}, '', pathname);
+      window.dispatchEvent(new PopStateEvent('popstate', { state: {} }));
     };
 
-    beforeEach(() => {
-      window.history.replaceState({ idx: 3 }, '');
-    });
-
     afterEach(() => {
-      document.documentElement.removeAttribute(NAV_DIRECTION_ATTRIBUTE);
+      document.documentElement.removeAttribute(PAGE_TRANSITION_ATTRIBUTE);
+      window.history.replaceState({}, '', '/');
     });
 
-    it('marks a page change as forward', async () => {
+    it('cross-fades between top-level views', async () => {
       const { router } = setup();
-      document.documentElement.setAttribute(NAV_DIRECTION_ATTRIBUTE, 'back');
 
       await router.navigate('/workspaces/w/jobs');
 
-      expect(direction()).toBe('forward');
+      expect(transition()).toBe('fade');
     });
 
-    it('marks a move to an earlier history entry as back', () => {
-      setup();
+    it('slides forward when navigating deeper within a top-level view', async () => {
+      const { router } = setup();
 
-      popTo(2);
+      await router.navigate(`${CURRENT}/m1`);
 
-      expect(direction()).toBe('back');
+      expect(transition()).toBe('forward');
     });
 
-    it('marks a move to a later history entry as forward', () => {
+    it('slides back when navigating up within a top-level view', async () => {
+      const { router } = setup({ initialEntry: `${CURRENT}/m1` });
+
+      await router.navigate(CURRENT);
+
+      expect(transition()).toBe('back');
+    });
+
+    it('resolves relative targets against the current path', async () => {
+      const { router } = setup({ initialEntry: `${CURRENT}/m1` });
+
+      await router.navigate('..');
+      expect(transition()).toBe('back');
+
+      await router.navigate('details');
+      expect(transition()).toBe('forward');
+    });
+
+    it('slides back on a Back press to a parent route', () => {
+      setup({ initialEntry: `${CURRENT}/m1` });
+
+      popTo(CURRENT);
+
+      expect(transition()).toBe('back');
+    });
+
+    it('slides forward on a Forward press to a nested route', () => {
       setup();
 
-      popTo(4);
+      popTo(`${CURRENT}/m1`);
 
-      expect(direction()).toBe('forward');
+      expect(transition()).toBe('forward');
+    });
+
+    it('cross-fades a Back press to another top-level view', () => {
+      setup();
+
+      popTo('/workspaces/w/jobs');
+
+      expect(transition()).toBe('fade');
     });
 
     it('stops tracking when the router is disposed', () => {
       const { router } = setup();
       router.dispose();
 
-      popTo(2);
+      popTo('/workspaces/w/jobs');
 
-      expect(direction()).toBeNull();
+      expect(transition()).toBeNull();
     });
   });
 });
