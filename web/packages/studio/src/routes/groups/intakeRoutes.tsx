@@ -3,11 +3,11 @@
 
 import { RouteErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { ROUTES } from '@studio/constants/routes';
+import { lazyRoute } from '@studio/routes/lazyRoute';
 import { gateIntakeRoutes } from '@studio/routes/utils';
-import { lazy } from 'react';
 import type { RouteObject } from 'react-router';
 
-const IntakeSessionDetailRoute = lazy(() =>
+const IntakeSessionDetailRoute = lazyRoute(() =>
   import('@studio/routes/IntakeSessionDetailRoute').then((module) => ({
     default: module.IntakeSessionDetailRoute,
   }))
