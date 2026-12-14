@@ -235,7 +235,7 @@ export const NewModelRoute: FC = () => {
                           <Stack gap="density-lg" className="pt-density-md">
                             <Text kind="body/regular/sm" className="text-secondary">
                               Leave these blank to have them filled in automatically once the model
-                              is served. Any value you enter here stops automatic updates.
+                              is served. Automatic updates replace any values you enter here.
                             </Text>
                             <ControlledTextInput
                               label="Display name (optional)"
