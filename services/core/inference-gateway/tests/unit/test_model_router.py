@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from multidict import CIMultiDict, CIMultiDictProxy
 from nemo_helix_plugin.inference_middleware import ImmediateResponse, InferenceRequest, NemoInferenceMiddleware
 from nemo_helix_plugin.inference_middleware_models import VirtualModel
 from nemo_helix_plugin.models.types import ModelProvider, ServedModelMapping
@@ -702,3 +703,83 @@ def test_model_entity_proxy_middleware_body_mutations_reach_backend(
     assert sent_body.get("x_custom_middleware_field") == "was-mutated", (
         f"Middleware mutation was lost before reaching the backend. Backend received: {sent_body}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Non-JSON (multipart / binary) passthrough
+# ---------------------------------------------------------------------------
+
+_TTS_URL = "/v2/workspaces/e2e-test/model/meta_llama-3.2-1b-instruct/-/v1/audio/synthesize"
+
+
+def test_model_entity_proxy_forwards_multipart_body_unchanged(
+    client: TestClient, mock_proxy_client, mock_proxy_response
+):
+    mock_proxy_response.headers = CIMultiDictProxy(CIMultiDict([("content-type", "audio/wav")]))
+    mock_proxy_response._body = [b"RIFF", b"\x00\x01wav"]
+
+    response = client.post(_TTS_URL, data={"text": "Hello", "language": "en-US"}, files={"ref": ("a.wav", b"\x00\xff")})
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "audio/wav"
+    assert response.content == b"RIFF\x00\x01wav"
+    kwargs = mock_proxy_client.request.call_args.kwargs
+    assert kwargs["data"] == response.request.read()
+    assert kwargs["headers"]["content-type"].startswith("multipart/form-data; boundary=")
+    assert urlparse(kwargs["url"]).path.endswith("/audio/synthesize")
+
+
+def test_model_entity_proxy_forwards_octet_stream_body_unchanged(client: TestClient, mock_proxy_client):
+    response = client.put(_TTS_URL, content=b"123", headers={"content-type": "application/octet-stream"})
+
+    assert response.status_code == 200
+    assert mock_proxy_client.request.call_args.kwargs["data"] == b"123"
+
+
+def test_model_entity_proxy_non_json_body_refused_when_vm_has_middleware(
+    app: FastAPI, client: TestClient, mock_proxy_client
+):
+    vm_cache = VirtualModelCache()
+    vm_cache.rebuild([_make_vm("e2e-test", "guarded", "e2e-test/meta_llama-3.2-1b-instruct")])
+    plugin = MagicMock(spec=NemoInferenceMiddleware)
+    app.dependency_overrides[global_virtual_model_cache] = lambda: vm_cache
+    app.dependency_overrides[global_middleware_registry] = lambda: _make_registry_with_request_middleware(
+        "e2e-test", "guarded", plugin
+    )
+
+    response = client.post("/v2/workspaces/e2e-test/model/guarded/-/v1/audio/synthesize", data={"text": "Hello"})
+
+    assert response.status_code == 415
+    mock_proxy_client.request.assert_not_called()
+    plugin.process_request.assert_not_called()
+
+
+def test_model_entity_proxy_non_json_body_without_default_model_entity_returns_422(
+    app: FastAPI, client: TestClient, mock_proxy_client
+):
+    vm_cache = VirtualModelCache()
+    vm_cache.rebuild([VirtualModel(name="mw-only", workspace="ws", default_model_entity=None)])
+    app.dependency_overrides[global_virtual_model_cache] = lambda: vm_cache
+
+    response = client.post("/v2/workspaces/ws/model/mw-only/-/v1/audio/synthesize", data={"text": "Hello"})
+
+    assert response.status_code == 422
+    mock_proxy_client.request.assert_not_called()
+
+
+def test_model_entity_proxy_embeddings_json_with_charset_uses_json_pipeline(
+    client: TestClient, mock_proxy_client, mock_proxy_response
+):
+    upstream = {"object": "list", "model": "meta/llama-3.2-1b-instruct", "data": [{"embedding": [0.1, 0.2]}]}
+    mock_proxy_response._body = [json.dumps(upstream).encode()]
+
+    response = client.post(
+        "/v2/workspaces/e2e-test/model/meta_llama-3.2-1b-instruct/-/v1/embeddings",
+        content=json.dumps({"input": ["hello"], "input_type": "query"}).encode(),
+        headers={"content-type": "application/json; charset=utf-8"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["model"] == "e2e-test/meta_llama-3.2-1b-instruct"
+    sent = json.loads(mock_proxy_client.request.call_args.kwargs["data"])
+    assert sent == {"input": ["hello"], "input_type": "query", "model": "meta/llama-3.2-1b-instruct"}

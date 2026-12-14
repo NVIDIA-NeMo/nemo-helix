@@ -55,7 +55,11 @@ from nhx.core.inference_gateway.api.middleware_registry import (
 from nhx.core.inference_gateway.api.mock_provider import handle_mock_request, is_mock_provider
 from nhx.core.inference_gateway.api.provider_request import render_auth_header
 from nhx.core.inference_gateway.api.reasoning import reasoning_note_headers, translate_reasoning
-from nhx.core.inference_gateway.api.request_metrics_middleware import TYPED_SSE_OBSERVATION, ParsedSSEBody
+from nhx.core.inference_gateway.api.request_metrics_middleware import (
+    RAW_PROVIDER_PASSTHROUGH,
+    TYPED_SSE_OBSERVATION,
+    ParsedSSEBody,
+)
 from nhx.core.inference_gateway.api.typed_request import build_inference_request
 from pydantic import BaseModel
 
@@ -202,7 +206,7 @@ async def build_next_request(
     trailing_uri: str,
     auth_token: str | None = None,
     auth_header_format: str | None = None,
-    body: dict | None = None,
+    body: dict | bytes | None = None,
     default_extra_body: dict | None = None,
     default_extra_headers: dict | None = None,
     required_extra_body: dict | None = None,
@@ -228,7 +232,7 @@ async def build_next_request(
             ``"Authorization: Bearer <auth_secret>"`` when ``None``.
         body: If the caller doesn't want to proxy the request's body,
               they can pass this argument instead. If not passed, we'll
-              proxy the body when appropriate.
+              proxy the body when appropriate. Bytes are forwarded unchanged.
         default_extra_body: Default body parameters that can be overridden by user request
         default_extra_headers: Default headers that can be overridden by user request
         required_extra_body: Required body parameters that cannot be overridden by user request
@@ -289,7 +293,7 @@ async def build_next_request(
 
 async def _get_body_bytes(
     request: Request,
-    body: dict | None,
+    body: dict | bytes | None,
     default_extra_body: dict | None,
     required_extra_body: dict | None,
 ) -> bytes | None:
@@ -312,6 +316,8 @@ async def _get_body_bytes(
     if request.method not in ["POST", "PUT", "PATCH"]:
         return None
 
+    if isinstance(body, bytes):
+        return body
     if body is not None:
         incoming_body = body
     else:
@@ -1099,6 +1105,140 @@ def _path_backend_format(path: str) -> BackendFormat:
     return BackendFormat.SYSTEMONE if _is_systemone_path(path) else BackendFormat.OPENAI_CHAT
 
 
+def is_json_media_type(content_type: str | None) -> bool:
+    """Whether a request ``Content-Type`` is JSON; a missing one counts as JSON for back-compat."""
+    media_type = (content_type or "").split(";", 1)[0].strip().lower()
+    return media_type in ("", "application/json") or media_type.endswith("+json")
+
+
+def _seed_model(virtual_model: VirtualModel, body_model: Any) -> Any:
+    """Apply the VM's ``default_model_entity`` to a requested model.
+
+    For a LoRA composite ``{base}&adapters/{ws}/{name}`` routed through the base model's VM,
+    only the base segment is replaced so the adapter suffix survives. Example: body
+    ``myvm&adapters/a-ws/a-name`` + default ``base-ws/base`` -> ``base-ws/base&adapters/a-ws/a-name``.
+    A non-composite model is replaced wholesale; with no default the model is returned as-is.
+    """
+    default = virtual_model.default_model_entity
+    if not default:
+        return body_model
+    adapter_parts = (
+        parse_adapters_suffix(body_model) if isinstance(body_model, str) and "&adapters/" in body_model else None
+    )
+    if adapter_parts is None:
+        return default
+    _, adapter_workspace, adapter_name = adapter_parts
+    return format_adapter_composite(default, adapter_workspace, adapter_name)
+
+
+async def virtual_model_raw_proxy(
+    *,
+    request: Request,
+    workspace: str,
+    vm_name: str,
+    virtual_model: VirtualModel,
+    trailing_uri: str,
+    requested_model: str | None,
+    http_client: ClientSession,
+    model_cache: "ModelCache",
+    registry: "MiddlewareRegistry",
+) -> Response:
+    """Proxy a non-JSON body (multipart, binary) through a VirtualModel byte-for-byte.
+
+    The model is resolved from the VM (``default_model_entity``, or *requested_model* for a
+    LoRA composite URL name) since the body cannot carry one. Inference middleware operates
+    on JSON, so a VM with any middleware configured is refused with 415 rather than bypassed.
+    The upstream response is streamed back unchanged, including its ``Content-Type``.
+    """
+    refuse_router_keys(request.headers, model_cache.router_keys())
+    await execute_access_checks(
+        registry.plugins,
+        InferenceAccessRequest(
+            request_id=request.headers.get("x-request-id") or str(uuid.uuid4()),
+            workspace=workspace,
+            path=trailing_uri,
+            method=request.method,
+            headers=dict(request.headers),
+            virtual_model_id=f"{workspace}/{vm_name}",
+            requested_model=requested_model,
+            middleware_names=frozenset(
+                call.name for call in (*virtual_model.request_middleware, *virtual_model.response_middleware)
+            ),
+        ),
+    )
+    key = (workspace, vm_name)
+    if key in registry.broken_vms:
+        raise HTTPException(
+            status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Middleware configuration unavailable for VirtualModel '{workspace}/{vm_name}'.",
+        )
+    if (
+        registry.request_middleware_calls.get(key)
+        or registry.response_middleware_calls.get(key)
+        or registry.post_response_middleware_calls.get(key)
+    ):
+        raise HTTPException(
+            status_code=http_status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail=(
+                f"VirtualModel '{workspace}/{vm_name}' has inference middleware configured, "
+                "which requires a JSON request body."
+            ),
+        )
+
+    model = _seed_model(virtual_model, requested_model)
+    if not isinstance(model, str):
+        raise HTTPException(
+            http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"VirtualModel '{workspace}/{vm_name}' has no default_model_entity to route a non-JSON body.",
+        )
+    model_ref = parse_model_entity_ref(model)
+    await enforce_model_ref_access(workspace, model_ref)
+
+    entity = model_cache.get_from_model_entity(model_ref.workspace, model_ref.name)
+    if entity is None:
+        raise_model_entity_not_found(model_ref.workspace, model_ref.name)
+    if not entity.model_providers:
+        raise_no_providers_for_model_entity(model_ref.workspace, model_ref.name)
+    _, provider_info = entity.model_providers[0]
+    provider = provider_info.model_provider
+    if provider.api_key_secret_name and not provider_info.secret_value:
+        raise_unresolved_provider_secret(provider.workspace, provider.name)
+
+    await wait_for_adapter_warmup()
+    if is_mock_provider(provider.name):
+        return await handle_mock_request(
+            request=request,
+            trailing_uri=trailing_uri,
+            default_extra_headers=provider.default_extra_headers,
+            request_body={},
+        )
+
+    next_request_info = await build_next_request(
+        request,
+        host_url=provider.host_url,
+        trailing_uri=trailing_uri,
+        auth_token=provider_info.secret_value,
+        auth_header_format=provider.auth_header_format,
+        body=await request.body(),
+        default_extra_headers=provider.default_extra_headers,
+        required_extra_headers=provider.required_extra_headers,
+    )
+    next_request_info.headers.update(context_headers(provider, request.headers, gateway_seal()))
+    response = await proxy_request(
+        http_client,
+        next_request_info,
+        upstream_context=UpstreamProviderContext(
+            model_provider_name=provider.name,
+            provider_host_url=provider.host_url,
+            model_name=f"{model_ref.workspace}/{model_ref.name}",
+            purpose=f"proxying {trailing_uri!r}",
+            workspace=workspace,
+        ),
+    )
+    request.scope.setdefault("state", {})[RAW_PROVIDER_PASSTHROUGH] = True
+    return response
+
+
 async def virtual_model_proxy(
     *,
     request: Request,
@@ -1181,21 +1321,7 @@ async def virtual_model_proxy(
     # → ``base-ws/base&adapters/a-ws/a-name``. A non-composite body is replaced wholesale
     # (the existing behavior); if default_model_entity is unset, body["model"] is left as-is.
     if virtual_model.default_model_entity:
-        body_model = json_body.get("model")
-        adapter_parts = (
-            parse_adapters_suffix(body_model) if isinstance(body_model, str) and "&adapters/" in body_model else None
-        )
-        if adapter_parts is not None:
-            # Splice the request's adapter onto the VM's base entity. default_model_entity
-            # is used verbatim as the prefix (not parsed - it's an unrestricted field).
-            # Example: body ``myvm&adapters/a-ws/a-name`` + default ``base-ws/base`` ->
-            # ``base-ws/base&adapters/a-ws/a-name``.
-            _, adapter_workspace, adapter_name = adapter_parts
-            json_body["model"] = format_adapter_composite(
-                virtual_model.default_model_entity, adapter_workspace, adapter_name
-            )
-        else:
-            json_body["model"] = virtual_model.default_model_entity
+        json_body["model"] = _seed_model(virtual_model, json_body.get("model"))
 
     # Inline fileset image references before any middleware runs, so plugins (e.g.
     # guardrails) and the original_request snapshot see the actual image.

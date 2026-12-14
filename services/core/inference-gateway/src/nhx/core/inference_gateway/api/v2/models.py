@@ -29,7 +29,9 @@ from nhx.core.inference_gateway.api.mock_provider import (
 from nhx.core.inference_gateway.api.model_cache import ModelCache
 from nhx.core.inference_gateway.api.proxy import (
     PROXY_OPENAPI_EXTRA,
+    is_json_media_type,
     virtual_model_proxy,
+    virtual_model_raw_proxy,
 )
 from nhx.core.inference_gateway.api.v2.openai import resolve_vm_for_model
 from nhx.core.inference_gateway.api.validation import validate_entity_name, validate_model_entity_name
@@ -115,6 +117,22 @@ async def model_entity_proxy(
     # invalid names.
     validate_model_entity_name(name, field_name="name")
     logger.info(f"Model entity proxy request: {workspace}/{name}/-/{trailing_uri}")
+
+    if request.method in ("POST", "PUT", "PATCH") and not is_json_media_type(request.headers.get("content-type")):
+        virtual_model = resolve_vm_for_model(virtual_model_cache, workspace, name)
+        if virtual_model is None or virtual_model.name is None:
+            raise_virtual_model_not_found(workspace, name)
+        return await virtual_model_raw_proxy(
+            request=request,
+            workspace=workspace,
+            vm_name=virtual_model.name,
+            virtual_model=virtual_model,
+            trailing_uri=trailing_uri,
+            requested_model=name if "&adapters/" in name else None,
+            http_client=http_client,
+            model_cache=model_cache,
+            registry=registry,
+        )
 
     # Parse body before handing off — bodyless requests (e.g. GET) get an
     # empty dict; virtual_model_proxy handles the rest.
