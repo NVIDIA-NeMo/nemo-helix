@@ -363,6 +363,13 @@ def test_signed_workload_reads_persisted_secret(
         assert response.status_code == (200 if allowed else 401 if outcome == "tampered" else 403), response.text
         if allowed:
             assert response.json()["value"] == secret_values[target]
+        if kind == "job" and outcome == "undeclared":
+            # A Job tells a missing Secret from an undeclared one, so an optional Secret can fall back when absent.
+            missing = ctx.test_client.get(
+                f"/apis/secrets/v2/workspaces/{workspace}/secrets/never-created/access",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            assert missing.status_code == 404, missing.text
         if allowed and runs_launcher:
             assert launcher_binary is not None
             _run_launcher_against_service(ctx, launcher_binary, proof, workspace, tmp_path, creator)

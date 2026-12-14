@@ -286,6 +286,14 @@ async def delete_secret(
             ) from exc
 
 
+def _refuse_undeclared(undeclared: bool) -> None:
+    if undeclared:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="A Job can read only the Secrets its step declares, through from_secret or secret_refs.",
+        )
+
+
 @router.get(
     "/v2/workspaces/{workspace}/secrets/{name}/access",
     status_code=status.HTTP_200_OK,
@@ -313,16 +321,13 @@ async def access_secret(
         workload = (
             auth_client.principal.verified_workload_delegation and auth_client.principal.caller_kind == "principal"
         )
-        if workload and not ReadableSecretsGrant.from_service_attributes(
+        undeclared = workload and not ReadableSecretsGrant.from_service_attributes(
             auth_client.workload_service_attributes(SECRETS_SERVICE)
-        ).allows(workspace, name):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="A Job can read only the Secrets its step declares, through from_secret or secret_refs.",
-            )
+        ).allows(workspace, name)
 
         # If the secret is the default NGC API key secret, return its value directly
         if is_default_ngc_api_key(platform_config, workspace, name):
+            _refuse_undeclared(undeclared)
             return schemas.HelixSecretAccessResponse(
                 name=name,
                 workspace=workspace,
@@ -336,6 +341,7 @@ async def access_secret(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Secret {workspace}/{name} not found",
             )
+        _refuse_undeclared(undeclared)
 
         try:
             encryptor = get_encryptor_by_name(secret._secret_provider)

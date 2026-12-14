@@ -440,7 +440,7 @@ async def step_secret_refs(
     """Every Secret a war-game or synth task reads while it runs: its step's ``secret_refs``."""
     refs = set(model_key_secrets(models).values())
     if manifest is not None:
-        refs |= {*manifest.deployed_secret_refs.values(), *manifest.secret_refs.values()}
+        refs.update({**manifest.deployed_secret_refs, **manifest.secret_refs}.values())
     endpoint = plugin_config.openshell_gateway_endpoint
     if endpoint and urlsplit(endpoint).scheme == "https":
         mtls = (

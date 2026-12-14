@@ -103,7 +103,7 @@ class _ManifestWithSecrets:
             workspace=workspace,
             victim_image="reg.example/victim:1",
             secret_refs={"API_KEY": "team/victim-key"},
-            deployed_secret_refs={"DB_PASSWORD": "db-password"},
+            deployed_secret_refs={"DB_PASSWORD": "db-password", "API_KEY": "shadowed-deployed-key"},
             models=WarGameModels(attack=ModelChoice(api_key_secret="attack-key")),
         )
 
@@ -114,7 +114,11 @@ class _ManifestWithSecrets:
 async def test_a_jobs_step_declares_every_secret_its_task_reads(
     inference_key_exists: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The step's token can read only the Secrets it declares, so each one the task reads must be listed."""
+    """The step's token can read only the Secrets it declares, so each one the task reads must be listed.
+
+    A deployed ref that an explicit ref overrides is never read, so it is not declared: if it were, a deleted
+    shadowed Secret would refuse a job that never reads it.
+    """
 
     async def missing(_client: Any, refs: dict[str, str], _workspace: str) -> list[str]:
         return [] if inference_key_exists or "inference key" not in refs else list(refs.values())
