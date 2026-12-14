@@ -170,7 +170,7 @@ So `num_repeats=2` over a 5-row dataset yields 5 tasks and 10 trials.
 | `env_vars` | no | environment variables set on the `gym` invocation |
 | `env_secrets` | no | `{ENV_NAME: secret-ref}` for values that must not be written down — local runs look for `MY_WORKSPACE_*` first, then the bare variable name; submitted jobs use platform secrets |
 | `reward_key` | no | key read from each rollout record (default `reward`) |
-| `scoring` | no | `helix` (default) scores the verifier's reward. `external` records the rollouts for grading outside Helix: no reward is reported, a rollout the environment masked without a `failure_kind` counts as captured rather than errored, and the run fails only when no rollout was captured |
+| `scoring` | no | `helix` (default) scores the verifier's reward. `external` records the rollouts for grading outside Helix: no reward is reported, a rollout the environment masked without a `failure_kind` counts as captured rather than errored unless its response holds no answer (`empty_capture`), and the run fails only when no rollout was captured |
 | `startup_timeout_s` | no | max wait for `gym env start` readiness |
 | `collection_timeout_s` | no | max wait for collection; `None` is unbounded |
 | `shutdown_grace_s` | no | grace period for the Gym subprocess group to exit on `SIGTERM`, letting Ray shut down cleanly, before escalating to `SIGKILL` |

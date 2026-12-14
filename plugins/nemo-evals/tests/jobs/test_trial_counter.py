@@ -18,7 +18,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.records import (
     NG_ROLLOUT_INDEX,
     NG_TASK_INDEX,
 )
-from nhx_evals_sdk.agent_eval.runtimes.gym.results import AGENT_NEVER_RAN_ERROR_TYPE
+from nhx_evals_sdk.agent_eval.runtimes.gym.results import AGENT_NEVER_RAN_ERROR_TYPE, EMPTY_CAPTURE_ERROR_TYPE
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentEvalTrialStatus, AgentOutput, TrialError
 
 
@@ -82,6 +82,23 @@ async def test_masked_rollout_is_excluded_from_live_rewards() -> None:
     assert report["rewarded"] == 1
     assert report["reward"] == 0.0
     assert report["errors"] == {"session_lost": 1}
+
+
+async def test_externally_scored_rollouts_succeed_without_a_reward_unless_they_hold_no_answer() -> None:
+    reports = Reports()
+    counter = GymTrialCounter(reports, reward_key="reward", scoring="external")
+    answer = {"output": [{"type": "message", "content": [{"text": "212 Fahrenheit"}]}]}
+    await counter.finished(
+        [
+            _rollout(0, 0, reward=0.0, mask_sample=True, response=answer),
+            _rollout(1, 0, reward=0.0, mask_sample=True, response={"output": []}),
+        ]
+    )
+
+    report = await reports.last()
+    assert report["phases"] == {"succeeded": 1, "errored": 1}
+    assert report["rewarded"] == 0
+    assert report["errors"] == {EMPTY_CAPTURE_ERROR_TYPE: 1}
 
 
 async def test_a_rollout_whose_agent_never_ran_counts_as_failed_like_its_final_trial() -> None:

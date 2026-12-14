@@ -28,7 +28,8 @@ GymScoring = Literal["helix", "external"]
 SCORING_DESCRIPTION = (
     "Who grades the run. `helix` scores the verifier's reward. `external` records the rollouts for grading "
     "outside Helix: no reward is reported, a rollout the environment masked without a `failure_kind` counts as "
-    "captured rather than errored, and the run fails only when no rollout was captured."
+    "captured rather than errored unless its response holds no answer, and the run fails only when no rollout "
+    "was captured."
 )
 #: Gym's CLI, expected on PATH. Not configurable: these runner configs become serialized job specs,
 #: and a path into somebody's venv is meaningless on the other side of that boundary. Note this name

@@ -56,6 +56,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.results import (
     _INPUT_TOKEN_KEYS,
     _TOKEN_USAGE_KEYS,
     AGENT_NEVER_RAN_ERROR_TYPE,
+    EMPTY_CAPTURE_ERROR_TYPE,
     GYM_FAILURE_RECORD,
     SCORED_OUTSIDE_HELIX,
     _agent_never_ran,
@@ -95,6 +96,11 @@ ROLLOUTS = FIXTURES / "gym_mcqa_rollouts.jsonl"
 
 def _rows(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def _trace(trial: AgentEvalTrial) -> object:
+    assert trial.evidence is not None
+    return trial.evidence.descriptors[EVIDENCE_TRACE].data
 
 
 def _index_map(tasks: list, tmp_path: Path) -> tuple[list[str], dict[int, str]]:
@@ -1994,6 +2000,16 @@ def test_external_scoring_captures_masked_rollouts_and_reports_no_reward(tmp_pat
         (0, 1, {"response": _REAL_RESPONSE, "reward": 0.0, "mask_sample": True, "failure_kind": "session_lost"}),
         (1, 0, {"response": _EMPTY_RESPONSE, "reward": 0.0, "mask_sample": True}),
         (1, 1, {"response": _REAL_RESPONSE, "reward": 1.0, "reward_components": {"exact": 1.0}}),
+        # An agent that swallowed its model error: an empty message, no usage, no failure named.
+        (
+            1,
+            2,
+            {
+                "response": {"output": [{"type": "message", "content": [{"text": ""}]}]},
+                "reward": 0.0,
+                "mask_sample": True,
+            },
+        ),
     ]
     (bundle := tmp_path / "rollouts.jsonl").write_text(
         "".join(json.dumps({NG_TASK_INDEX: t, NG_ROLLOUT_INDEX: r, **row}) + "\n" for t, r, row in rows)
@@ -2006,8 +2022,10 @@ def test_external_scoring_captures_masked_rollouts_and_reports_no_reward(tmp_pat
         (AgentEvalTrialStatus.PARTIAL, "session_lost"),
         (AgentEvalTrialStatus.FAILED, AGENT_NEVER_RAN_ERROR_TYPE),
         (AgentEvalTrialStatus.COMPLETED, None),
+        (AgentEvalTrialStatus.PARTIAL, EMPTY_CAPTURE_ERROR_TYPE),
     ]
     assert all(trial.metadata["reward"] is None for trial in trials)
+    assert "nemo.gym.reward" not in json.dumps(_trace(trials[0]))
     assert all(trial.metadata[SCORED_OUTSIDE_HELIX] is True for trial in trials)
     assert "reward_components" not in trials[3].metadata
     assert [rollout_failure(json.loads(line), scoring="external") for line in bundle.read_text().splitlines()] == [
@@ -2015,11 +2033,13 @@ def test_external_scoring_captures_masked_rollouts_and_reports_no_reward(tmp_pat
         "session_lost",
         AGENT_NEVER_RAN_ERROR_TYPE,
         None,
+        EMPTY_CAPTURE_ERROR_TYPE,
     ]
     # Without the setting, the same masked rollout is an error, as before.
-    default = trials_from_rollouts(bundle, tasks, index_map, run_id="default")[0]
+    default, *_, scored, _ = trials_from_rollouts(bundle, tasks, index_map, run_id="default")
     assert default.error == TrialError(type=UNKNOWN_ERROR_TYPE, message=None)
     assert SCORED_OUTSIDE_HELIX not in default.metadata
+    assert "nemo.gym.reward" in json.dumps(_trace(scored))
 
 
 @pytest.mark.parametrize("masked", [False, True])

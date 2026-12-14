@@ -58,6 +58,7 @@ from nhx_evals_sdk.agent_eval.usage_keys import (
 )
 from nhx_evals_sdk.metrics.protocol import Metric
 from nhx_evals_sdk.ng_trajectory_otlp import rollout_to_resource_spans
+from nhx_evals_sdk.ng_trajectory_otlp.convert import response_output_text
 from nhx_evals_sdk.values.evidence import (
     EVIDENCE_FORMAT_OTLP,
     EVIDENCE_TRACE,
@@ -79,6 +80,8 @@ AGENT_NEVER_RAN_ERROR_TYPE = "agent_never_ran"
 GYM_FAILURE_RECORD = "gym_failure_record"
 #: Trial metadata key set on every rollout of a run with ``scoring="external"``.
 SCORED_OUTSIDE_HELIX = "scored_outside_helix"
+#: Error type of an externally scored rollout whose response holds no answer to grade.
+EMPTY_CAPTURE_ERROR_TYPE = "empty_capture"
 
 
 _TOKEN_USAGE_KEYS = ("total_tokens", "input_tokens", "output_tokens", "prompt_tokens", "completion_tokens")
@@ -149,13 +152,19 @@ def _failure_message(record: Mapping[str, Any]) -> str | None:
 
 
 def _possible_masked_failure(record: Mapping[str, Any], *, scoring: GymScoring = "helix") -> str | None:
-    if record.get("mask_sample") is True:
-        failure = _first_text(record, ("failure_kind", *_FAILURE_TYPE_KEYS))
-        if failure is None and scoring == "external":
-            # Held back for grading outside Helix: the rollout was captured, not failed.
-            return None
-        return failure or UNKNOWN_ERROR_TYPE
-    return None
+    masked = record.get("mask_sample") is True
+    failure = _first_text(record, ("failure_kind", *_FAILURE_TYPE_KEYS)) if masked else None
+    if scoring == "external":
+        # Held back for grading outside Helix, a rollout is captured unless the environment names a failure
+        # or there is no answer to grade: an agent that swallows its own error still returns a response.
+        return failure or (EMPTY_CAPTURE_ERROR_TYPE if _no_answer(record) else None)
+    return (failure or UNKNOWN_ERROR_TYPE) if masked else None
+
+
+def _no_answer(record: Mapping[str, Any]) -> bool:
+    """True when the record's response is a Responses API payload carrying no answer text."""
+    response = record.get("response")
+    return isinstance(response, Mapping) and "output" in response and not response_output_text(response)
 
 
 def rollout_failure(record: Mapping[str, Any], *, scoring: GymScoring = "helix") -> str | None:
@@ -915,6 +924,11 @@ def trials_from_rollouts(
                 f"the reported score of {reward!r} is not a measurement of this agent"
             )
             error = TrialError(type=AGENT_NEVER_RAN_ERROR_TYPE, message=metadata["gym_failure"])
+        elif masked_failure == EMPTY_CAPTURE_ERROR_TYPE:
+            error = TrialError(
+                type=masked_failure,
+                message="the agent's response holds no answer, so there is nothing to grade outside Helix",
+            )
         elif masked_failure is not None:
             error = TrialError(type=masked_failure, message=_failure_message(record))
         trial_id = _rollout_trial_id(
@@ -927,7 +941,8 @@ def trials_from_rollouts(
                 status=status,
                 output=AgentOutput(response=record.get("response"), metadata={"agent_ref": record.get("agent_ref")}),
                 evidence=_rollout_evidence(
-                    record,
+                    # The trace must not carry a reward the trial withholds, such as a masked placeholder.
+                    record if metadata["reward"] is not None else {k: v for k, v in record.items() if k != "reward"},
                     rollouts_path=rollouts_path,
                     task_id=task_id,
                     trial_id=trial_id,
