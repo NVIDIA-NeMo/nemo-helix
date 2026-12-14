@@ -1,0 +1,36 @@
+{{/*
+SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+*/}}
+{{- $config := include "nemo-helix.calculatedConfig" . | fromYaml -}}
+{{- with dig "platform" "managed_plugin_namespace" "" $config }}
+{{- if or (eq . $.Release.Namespace) (eq . "default") (hasPrefix "kube-" .) }}
+{{- fail "platform.managed_plugin_namespace must be a dedicated workload namespace, not the release, default, or Kubernetes system namespace" }}
+{{- end }}
+{{- if not (and $.Values.api.enabled $.Values.networkPolicies.enabled) }}
+{{- fail "platform.managed_plugin_namespace requires api.enabled and networkPolicies.enabled" }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ printf "%s-plugin-ingress" (include "nemo-helix.fullname" $) | trunc 63 | trimSuffix "-" }}
+  namespace: {{ . | quote }}
+  labels:
+    {{- include "nemo-helix.labels" $ | nindent 4 }}
+spec:
+  # This namespace is exclusively for plugins. Isolate pods even before they are ready.
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $.Release.Namespace | quote }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/component: {{ $.Values.api.componentLabel | quote }}
+              {{- include "nemo-helix.selectorLabels" $ | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: https
+{{- end }}

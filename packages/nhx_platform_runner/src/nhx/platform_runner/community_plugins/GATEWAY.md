@@ -83,6 +83,31 @@ and reinstall previous demo images: injecting a token does not make an older
 backend verify it. These are short-lived bearer assertions, **not** one-time-use
 proofs, callback tokens, or a way to authenticate a local user to Helix.
 
+### Same-cluster routing (data plane only)
+
+The registry can resolve an authenticated, ready managed API to a Kubernetes
+ClusterIP instead of a Docker loopback port. **New Kubernetes plugin installs
+are still gated**: enabling this path does not provision a listener, certificate,
+workload credentials, or a Deployment. Do not patch registry records to enable it.
+
+The operator must select a dedicated `platform.managed_plugin_namespace`,
+configure direct ingress and `platform.plugin_gateway_origin`, and configure a
+named same-cluster `k8s` executor with that explicit `default_namespace` (no
+external kubeconfig). The endpoint must be the single TCP port named `https`.
+The registry derives `<deployment-service>.<namespace>.svc.cluster.local` from
+the registered `system` deployment and verifies the reported HTTPS endpoint
+and consented port match it exactly. The plugin must present a certificate valid
+for that Service DNS name and trusted by the gateway HTTP client. There is no
+HTTP fallback. This currently assumes the `cluster.local` cluster domain.
+
+With Helm, precreate the dedicated namespace and set `networkPolicies.enabled`
+to `true`. The chart isolates **every pod** in that namespace and permits ingress
+to the named `https` port only from this release's API pods. This requires a CNI
+that enforces NetworkPolicy. Policies are additive: don't install broader ingress
+allows in that namespace, and restrict who can create pods or change labels in
+the platform namespace. This policy does not control egress or replace plugin
+JWT verification.
+
 ## Plugin → Helix callbacks
 
 Interactive Docker APIs run in **one container**, without a workload proof, auth-proxy sidecar, or IAM role. On a workspace-bound managed invocation, the gateway can send a separate `X-NHX-Plugin-Callback` header alongside the gateway JWT. Its value is a secret opaque capability, not the user's bearer token. Never log or persist either header. Only authenticated direct user bearer invocations can receive a capability; external v1 targets never do.
