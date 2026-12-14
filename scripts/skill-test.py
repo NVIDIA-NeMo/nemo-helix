@@ -14,8 +14,8 @@ Each skill ships a `tests.json` next to its `SKILL.md` with four test types:
 - contextual: request with surrounding situation; should route to its stated skill
 - negative-control: unrelated topic; should NOT fire
 
-v1: keyword-overlap heuristic against skill `triggers` + `description`.
-v2: route through a real classifier (LLM call against the skill catalog).
+This offline smoke test uses keyword overlap against only skill names and descriptions.
+It does not invoke a model or execute a skill.
 
 Exit codes:
     0  all tests pass
@@ -35,6 +35,7 @@ from pathlib import Path
 import yaml
 
 SKILL_GLOBS = [
+    "skills/*/SKILL.md",
     "packages/nemo_helix_ext/src/nemo_helix_ext/skills/*/SKILL.md",
     ".agents/skills/*/SKILL.md",
     "plugins/*/src/*/skills/*/SKILL.md",
@@ -49,14 +50,10 @@ WORD = re.compile(r"[A-Za-z][A-Za-z0-9_-]+")
 class Skill:
     name: str
     path: Path
-    triggers: list[str]
     description: str
 
     def keywords(self) -> set[str]:
-        tokens = set()
-        for trig in self.triggers:
-            tokens.update(w.lower() for w in WORD.findall(trig))
-        tokens.update(w.lower() for w in WORD.findall(self.description))
+        tokens = {w.lower() for w in WORD.findall(f"{self.name} {self.description}")}
         # drop stop-ish words
         return tokens - {
             "a",
@@ -91,21 +88,19 @@ def parse_skill(path: Path) -> Skill | None:
         return None
     name = fields.get("name") or path.parent.name
     description = fields.get("description") or ""
-    raw_triggers = fields.get("triggers") or []
-    if isinstance(raw_triggers, str):
-        # tolerate comma-separated form
-        triggers = [t.strip() for t in raw_triggers.split(",") if t.strip()]
-    elif isinstance(raw_triggers, list):
-        triggers = [str(t).strip() for t in raw_triggers if str(t).strip()]
-    else:
-        triggers = []
-    return Skill(name=name, path=path, triggers=triggers, description=description)
+    return Skill(name=name, path=path, description=description)
 
 
 def find_skills(root: Path) -> list[Skill]:
     skills: list[Skill] = []
+    seen: set[Path] = set()
     for pattern in SKILL_GLOBS:
-        for p in root.glob(pattern):
+        for p in sorted(root.glob(pattern)):
+            # Some plugin skill directories link to the top-level skills bundle.
+            path = p.resolve()
+            if path in seen:
+                continue
+            seen.add(path)
             skill = parse_skill(p)
             if skill:
                 skills.append(skill)

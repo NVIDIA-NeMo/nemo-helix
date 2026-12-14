@@ -3,17 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 name: nemo-model-selection
-description: Recommends an LLM for a NeMo Helix agent
-triggers:
-  - which model should I use
-  - what model is best for this
-  - help me pick a model
-  - recommend a model
-  - I don't know what model to use
-  - model selection
-  - which LLM
-not-for:
-  - nemo-build-agent (use to scaffold the YAML once requirements are confirmed)
+description: Recommend an LLM for a NeMo Helix agent. Use when the user asks which model to pick for a workload, rather than how to configure or deploy it.
 compatibility: nemo-helix >= 0.1.0; read-only; loads references/benchmark_cache.json if present; works offline; safe under any sandbox.
 maturity: active
 license: Apache-2.0

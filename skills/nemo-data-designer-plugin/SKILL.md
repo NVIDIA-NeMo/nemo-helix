@@ -1,8 +1,7 @@
 ---
 
 name: nemo-data-designer-plugin
-description: Use when the user wants to create a dataset, generate synthetic data, or build a data generation pipeline.
-argument-hint: [describe the dataset you want to generate]
+description: Generate a synthetic dataset with NeMo Data Designer from a description of the rows, columns, and constraints, or build a repeatable data generation pipeline. For redacting PII in existing records, use the Anonymizer instead.
 license: Apache-2.0
 allowed-tools: Bash Read
 metadata:
