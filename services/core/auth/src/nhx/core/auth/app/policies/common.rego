@@ -29,6 +29,9 @@ valid_service_principal(principal) if {
 # Roles bound to a principal in a workspace. Service principals (service:*) default to
 # ServiceSystem when they have no explicit bindings in policy data (see static-authz.yaml).
 effective_roles(principal, workspace) := roles if {
+	plugin_principal(principal)
+	roles := []
+} else := roles if {
 	valid_service_principal(principal)
 	role := data.authz.restricted_service_roles[principal]
 	roles := [role]
@@ -141,8 +144,11 @@ role_applies_to_principal(role_name, principal) if {
 }
 
 role_applies_to_identity(role_name, principal, actor_side) if {
+	# Old callback roles are not reusable IAM grants.
+	not startswith(role_name, "PluginCallback:")
 	not object.get(data.authz.roles[role_name], "service_only", false)
 } else if {
+	not startswith(role_name, "PluginCallback:")
 	valid_service_principal(principal)
 	principal == extract_principal_id
 	request_caller_kind == "service_principal"
@@ -452,6 +458,21 @@ ordinary_permissions_satisfied(workspace, permissions) if {
 
 # /-/ pattern with a wildcard suffix (single placeholder matches any trailing path)
 path_matches_pattern(path, pattern) if {
+	# FastAPI's trailing :path converter spans one or more URL segments.
+	# Preserve the converter in derived policy patterns rather than treating it
+	# like an ordinary single-segment placeholder. The gateway uses this without
+	# the legacy /-/ separator.
+	pattern_parts := split(pattern, "/")
+	last := count(pattern_parts) - 1
+	startswith(pattern_parts[last], "{")
+	endswith(pattern_parts[last], ":path}")
+	path_parts := split(path, "/")
+	count(path_parts) >= count(pattern_parts)
+	path_parts[last] != ""
+	every i in numbers.range(0, last - 1) {
+		segment_matches(path_parts[i], pattern_parts[i])
+	}
+} else if {
 	# Pattern must contain /-/ but not at the beginning
 	contains(pattern, "/-/")
 	startswith(pattern, "/-/") == false
@@ -589,7 +610,21 @@ hf_metadata_prefix := "/apis/files/v2/hf/api/models/"
 
 hf_metadata_fallback := concat("", [hf_metadata_prefix, "{path:path}"])
 
-patterns_for_path(path) := metadata if {
+# The workspace gateway precedes the unscoped gateway in FastAPI. Counting
+# placeholders would prefer the shorter catch-all and authorize against system.
+plugin_workspace_gateway := "/apis/plugins/{name}/v2/workspaces/{workspace}/{plugin_endpoint:path}"
+
+patterns_for_path(path) := matching if {
+	startswith(path, "/apis/plugins/")
+	data.authz.endpoints[plugin_workspace_gateway]
+	path_matches_pattern(path, plugin_workspace_gateway)
+	# Keep any literal management route in the normal specificity comparison.
+	matching := {p |
+		some p in object.keys(data.authz.endpoints)
+		p != "/apis/plugins/{name}/{plugin_endpoint:path}"
+		path_matches_pattern(path, p)
+	}
+} else := metadata if {
 	startswith(path, hf_metadata_prefix)
 	metadata := {p |
 		some p in object.keys(data.authz.endpoints)

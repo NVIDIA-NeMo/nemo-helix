@@ -67,6 +67,12 @@ def test_proxy_requires_exactly_one_auth_mode() -> None:
         build_app(base_url="https://platform.test", auth=httpx.BasicAuth("a", "b"), on_behalf_of="user")
 
 
+def test_plugin_proxy_cannot_fall_back_to_trusted_identity_headers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("NHX_WORKLOAD_IDENTITY_TOKEN_FILE", raising=False)
+    with pytest.raises(ValueError, match="requires workload token exchange"):
+        build_app(base_url="https://platform.test", principal="plugin-phoenix", on_behalf_of="admin")
+
+
 def test_transport_auth_rejects_remote_cleartext_upstream() -> None:
     with pytest.raises(ValueError, match="cleartext remote endpoint"):
         build_app(base_url="http://nemo-helix-api:8080", auth=TokenProviderAuth(StaticToken("workload-token")))

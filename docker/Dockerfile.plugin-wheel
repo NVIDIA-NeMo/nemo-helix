@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Supply the matching Helix nhx-api image by digest. This variant never starts
+# Helix services, controllers or entry-point discovery in the plugin container.
+ARG NHX_API_IMAGE
+FROM ${NHX_API_IMAGE}
+COPY --chmod=0444 docker/plugin-wheel.py /usr/local/bin/plugin-wheel.py
+# The deployment probes the API port/path declared by the plugin manifest.
+HEALTHCHECK NONE
+USER 65532:65532
+ENV HOME=/tmp
+ENTRYPOINT ["/app/.venv/bin/python", "-I", "/usr/local/bin/plugin-wheel.py"]
+CMD []

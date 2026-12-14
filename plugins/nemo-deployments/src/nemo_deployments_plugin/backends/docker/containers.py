@@ -55,14 +55,14 @@ def build_docker_plan(config: DeploymentConfig, *, auth_context: AuthContext | N
 
     Raises DeploymentConfigError for shapes the docker backend cannot honor.
     """
-    config = resolve_deployment_auth_config(config)
+    config = resolve_deployment_auth_config(config, allow_invocation_api=True)
     if not config.containers:
         raise DeploymentConfigError("docker backend requires at least one container")
 
     primary = config.containers[0]
     sidecars = list(config.containers[1:])
 
-    # Every authenticated deployment gets an auth proxy.
+    # Ordinary authenticated deployments get an auth proxy; invocation-only plugin APIs do not.
     # It shares the primary's netns, so the primary reaches it on localhost —
     # the same loopback address the workload targets in k8s. Declares no ports.
     auth_proxy = build_auth_proxy_container(config, docker=True, auth_context=auth_context)

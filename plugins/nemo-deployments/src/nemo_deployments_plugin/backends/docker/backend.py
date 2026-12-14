@@ -260,7 +260,7 @@ class DockerDeploymentBackend(DeploymentBackend):
 
     async def _load_deployment_config(self, workspace: str, config_name: str) -> DeploymentConfig:
         config = await self._entities.get(DeploymentConfig, config_name, workspace=workspace)
-        return resolve_deployment_auth_config(config)
+        return resolve_deployment_auth_config(config, allow_invocation_api=True)
 
     async def create_deployment(
         self,

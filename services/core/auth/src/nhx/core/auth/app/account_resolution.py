@@ -10,6 +10,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Literal, Mapping
 
+from nemo_helix_plugin.community_plugins.callback_identity import PLUGIN_PRINCIPAL_PREFIX
 from nemo_helix_plugin.discovery import discover_entry_points
 from nhx.common.auth.principal_identifier import (
     InvalidPrincipalIdentifier,
@@ -264,6 +265,13 @@ class AccountResolver:
 
     async def resolve_authz_input(self, auth_input: Mapping[str, Any]) -> ResolvedAccountContext:
         """Resolve account context for a PDP input document."""
+        # Never rematerialize a legacy sidecar identity from a cached service
+        # token or an operator allowlist. Interactive callbacks are user calls.
+        if any(
+            (_string_value(auth_input, k) or "").startswith(PLUGIN_PRINCIPAL_PREFIX)
+            for k in ("principal_id", "on_behalf_of_principal_id")
+        ):
+            raise ServicePrincipalNotAllowedError("Interactive plugins do not have platform identities")
         use_cache = not _issues_access_key(auth_input)
         context = ResolvedAccountContext(
             actor_account_id=_string_value(auth_input, "actor_account_id"),

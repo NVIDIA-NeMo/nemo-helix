@@ -245,7 +245,13 @@ async def _build_authorization_data_internal(
             plugin_role_grants=plugin_role_grants,
             quarantined_permissions=quarantined_permissions,
         )
+    # Interactive callbacks are authorized as users. Never resurrect a retired
+    # sidecar role from static data or an installed plugin's role contribution.
     validate_static_authz_data(static_data)
+    roles = static_data["authz"].get("roles", {})
+    for role_name in list(roles):
+        if role_name.startswith("PluginCallback:"):
+            del roles[role_name]
 
     # Initialize workspaces and principals if not present
     if "workspaces" not in static_data["authz"]:

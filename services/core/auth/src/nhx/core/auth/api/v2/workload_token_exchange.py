@@ -27,6 +27,11 @@ from fastapi.responses import JSONResponse
 from httpx import AsyncClient
 from nemo_helix_plugin.auth import SERVICE_ATTRIBUTES_CLAIM
 from nemo_helix_plugin.auth.workload_identity import docker_job_workload_group
+from nemo_helix_plugin.community_plugins.callback_identity import (
+    PLUGIN_WORKLOAD_KIND,
+    REGISTRY_PRINCIPAL,
+)
+from nemo_helix_plugin.community_plugins.invocation import INVOCATION_KIND
 from nhx.common.auth.access_keys import public_jwk_from_private_key_pem_async
 from nhx.common.auth.broker_tokens import BROKER_ACCESS_TOKEN_TTL_SECONDS, mint_broker_access_token
 from nhx.common.auth.jwt import JWTValidator
@@ -589,7 +594,7 @@ async def auth_jwks_response(
     keys: list[dict[str, Any]] = []
     if config.oidc.workload is not None:
         keys.append(await workload_token_exchange_service.public_jwk_async(config))
-    if config.access_keys.enabled or (config.oidc.user_token_signing_enabled and config.token_signing.private_key_file):
+    if config.access_keys.enabled or config.token_signing.private_key_file:
         keys.append(await public_jwk_from_private_key_pem_async(config))
     return JsonWebKeySetResponse(keys=[JsonWebKey(**key) for key in _dedupe_public_jwks(keys)])
 
@@ -895,6 +900,21 @@ def _validate_delegation_for_exchange(
         raise _InvalidGrantError("Workload delegation requires an opaque proof token")
 
 
+def _reject_interactive_workload_exchange(delegation: WorkloadDelegationEntity) -> None:
+    """Only called *after* verifying the live delegation and its opaque proof.
+
+    Never fall back to delegating to service:plugins for registry-created workloads.
+    A user-selectable workload_kind or config label is not proof of registry ownership.
+    The workload's primary container must not exchange its own proof as the proxy.
+    """
+    creator = delegation.auth_context
+    if delegation.workload_kind in (PLUGIN_WORKLOAD_KIND, INVOCATION_KIND) or REGISTRY_PRINCIPAL in (
+        creator.principal_id,
+        creator.principal_on_behalf_of,
+    ):
+        raise _InvalidGrantError("Interactive plugins cannot exchange workload proofs")
+
+
 def _build_workload_only_claims(verified_subject: VerifiedSubjectToken) -> dict[str, Any]:
     claims: dict[str, Any] = {"sub": verified_subject.subject}
     if verified_subject.email:
@@ -951,14 +971,14 @@ def _build_delegated_claims(
 
 @router.get(
     "/jwks",
-    summary="Workload identity token exchange JWKS",
-    description="Return the public signing key for workload identity access tokens minted by the NeMo auth service.",
+    summary="Platform token signing keys",
+    description="Return configured public signing keys for platform tokens, including plugin request assertions and workload identity tokens.",
     response_model=JsonWebKeySetResponse,
 )
 async def jwks(
     workload_token_exchange_service: WorkloadTokenExchangeService = Depends(get_workload_token_exchange_service),
 ) -> JsonWebKeySetResponse:
-    """Return workload identity exchange signing keys."""
+    """Return public verification keys, including when local caller authentication is disabled."""
     return await auth_jwks_response(get_auth_config(), workload_token_exchange_service)
 
 
@@ -1185,6 +1205,7 @@ async def token_exchange(
             if delegation is None:
                 raise _InvalidGrantError("Workload delegation is not ready")
             _validate_delegation_for_exchange(delegation, verified_subject, audience=audience)
+            _reject_interactive_workload_exchange(delegation)
             if (
                 verified_subject.is_opaque_docker_proof
                 and delegation.job_id

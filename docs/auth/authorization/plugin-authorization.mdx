@@ -9,6 +9,23 @@ Plugin authorization is derived *entirely from your routes*. You attach an autho
 
 This page is for plugin authors. For the platform-wide RBAC model see [Roles & Permissions](/documentation/access-control/authorization/roles-and-permissions); for how decisions are evaluated see [Policy Engine](/documentation/access-control/authorization/policy-engine); for token-level scopes see [API Scopes](/documentation/access-control/authorization/api-scopes).
 
+## Interactive community plugin callbacks
+
+A v2 community manifest distinguishes **who can invoke the plugin** from **what the plugin can call back into Helix**. Installation is platform-wide. When a user invokes a workspace route, the gateway checks that user's access to the route in that workspace. A manifest cannot give the user workspace membership or change their IAM roles.
+
+For outbound calls the gateway grants a short-lived capability for the current invocation, not a service identity. For example, a read-only Phoenix manifest can request:
+
+```yaml
+plugin:
+  # Excerpt: callback request, not a complete manifest.
+  permissions: [workspaces.read, intake.spans.list, intake.spans.read]
+  callback_workspaces: [default]
+```
+
+The manifest limits what Phoenix may ask the gateway to do; it does not grant those permissions to anyone. On a callback, Intake authorizes the **original user's credential**. A user allowed to invoke Phoenix but not read spans gets a denial, even if the manifest permits reads. Conversely, an admin cannot use a read-only plugin invocation to ingest spans. The user bearer stays at the gateway.
+
+`callback_workspaces` is an additional consent ceiling, not the tenant boundary. Even if the manifest lists both `default` and `research`, a capability issued for a `default` invocation cannot be used in `research`. An omitted or empty list grants no callbacks. Interactive APIs have no sidecar, standing service credential or callback IAM bindings; capabilities expire when the invocation returns or after 60 seconds. Background work without a caller requires a separate design.
+
 ## How Plugin Authz Is Derived
 
 Every plugin HTTP route **must** carry an authorization rule — a `@path_rule` (attached directly, or via a route factory's `authz=`). A route with no rule is a validation error. Under the default fail-mode the auth service refuses to build the OPA bundle rather than silently fencing (or exposing) the route, so a missing rule fails the whole platform closed at startup instead of leaking at request time.

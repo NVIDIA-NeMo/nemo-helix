@@ -10,6 +10,8 @@ from typing import Any, Callable, NamedTuple, Optional
 
 import httpx
 from fastapi import HTTPException, Request, Response
+from nemo_helix_plugin.community_plugins.callback_identity import PLUGIN_PRINCIPAL_PREFIX
+from nemo_helix_plugin.community_plugins.invocation import is_invocation_callback
 from nhx.common.config import AuthConfig, get_auth_config
 from nhx.common.observability.context import get_app_ctx
 from nhx.common.platform_endpoint import parse_platform_endpoint
@@ -542,7 +544,7 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
         """
         path = request.url.path
 
-        if is_auth_middleware_excluded_path(path):
+        if is_auth_middleware_excluded_path(path) or is_invocation_callback(request.method, path):
             return await call_next(request)
 
         if request.method in ("GET", "HEAD") and path in PUBLIC_GET_PATHS:
@@ -557,6 +559,8 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
         # a service credential; see AuthClient._pdp_request_headers).
         if path.startswith("/apis/auth/v2/authz/"):
             principal_id = headers_dict.get("x-nhx-principal-id", "")
+            if principal_id.startswith(PLUGIN_PRINCIPAL_PREFIX):
+                return JSONResponse(status_code=403, content={"detail": "Forbidden"})
             if is_service_principal(principal_id):
                 return await self._handle_service_principal_request(request, call_next, headers_dict)
             try:
@@ -691,7 +695,7 @@ class AuthorizationMiddleware(BaseHTTPMiddleware):
     ) -> Response:
         """Handle service-principal Bearer tokens on PDP entrypoints without PDP recursion."""
         principal = resolved.principal
-        if not is_service_principal(principal.id):
+        if not is_service_principal(principal.id) or principal.id.startswith(PLUGIN_PRINCIPAL_PREFIX):
             return JSONResponse(status_code=403, content={"detail": "Forbidden"})
         try:
             identity_resolution = _identity_resolution_from_resolved_token(resolved, self.config)

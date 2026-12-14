@@ -16,9 +16,10 @@ Runtime contract: `../../../web/packages/studio/src/plugins/types.ts`.
   `createRoot`, never create a `BrowserRouter`.
 - **Share the singletons that carry context** — React, react-dom, react-router,
   `@nvidia/foundations-react-core`, `@tanstack/react-query`, and `@nemo/common`
-  (Studio's shared UI) resolve via Studio's import map. This dir **externalizes**
-  them so the plugin uses Studio's one instance (shared router + theme + query
-  cache + tables). Everything else bundles privately.
+  (Studio's shared UI) resolve via Studio's import map. `studioPlugin()` in
+  `vite.config.ts` **externalizes** them so the plugin uses Studio's one instance
+  (shared router + theme + query cache + tables). Everything else bundles
+  privately.
 
 ## Rules — DO / DON'T
 
@@ -32,7 +33,7 @@ Runtime contract: `../../../web/packages/studio/src/plugins/types.ts`.
 | Cancel actions | `QuickActionsMenuRoot` with `cancelAction={{ onSelect }}`, passed only while the job can be cancelled (`CJobCancellableStatuses`), confirmed with `CancelConfirmationModal` passing `entity`, `id`, `description` (`CANCEL_JOB_DESCRIPTION` for a platform job) and `onNotify`. A custom label must start with Cancel | a Cancel entry in `actions` or `rowActions`, `danger: true`, or a cancel confirm built from `ConfirmationModal`/`FormModal`/`Modal` with its own title |
 | Styling | Studio's theme-aware tokens: `bg-surface-base/raised/sunken/hover`, `text-subtle/muted/primary`, `border-subtle` | hardcoded Tailwind palette (`bg-gray-100`, `text-blue-700`) — not compiled for the plugin, not theme-aware |
 | Auth | `host.auth.getAccessToken()` **per request** → `Authorization: Bearer …` | `react-oidc-context` / `useAuth` (refresh token must not cross the boundary) |
-| Deps | externalize the shared set in `vite.config.ts`; bundle the rest | bundle react / react-dom / react-router / foundations |
+| Deps | `studioPlugin()` in `vite.config.ts` externalizes the shared set; bundle the rest | bundle react / react-dom / react-router / foundations |
 
 Studio injects everything a plugin needs through a **single `host` prop**
 (`host.workspaceId`, `host.apiBaseUrl`, `host.auth`, `host.sdk`, `host.navigation`,
@@ -85,11 +86,11 @@ import { AssistantChat, StudioDataView, useStudioDataViewState } from '@nemo/com
 ```
 
 - **Bare specifier only.** A deep `@nemo/common/src/...` import is not
-  externalized, so it silently bundles a *second copy* of the component instead
-  of sharing Studio's — it does not error, it just quietly stops being shared.
-  The `reject-deep-shared-imports` plugin in `vite.config.ts` fails the build on
-  one; keep it when you copy this template. Importing a name the barrel doesn't
-  export is already a tsc error, so `pnpm typecheck` covers that half.
+  externalized, so it would bundle a *second copy* of the component instead of
+  sharing Studio's. `studioPlugin()` in `vite.config.ts` fails the build on one
+  (and on deep imports of the other shared packages); keep it when you copy this
+  template. Importing a name the barrel doesn't export is already a tsc error, so
+  `pnpm typecheck` covers that half.
 - **`plugin.ts` is the API.** Need something Studio has but the barrel doesn't
   export? Add it there — additions are cheap, removals are breaking.
 - **Nothing in the barrel may call the API.** The vendor build resolves
@@ -175,15 +176,19 @@ import { AssistantChat, StudioDataView, useStudioDataViewState } from '@nemo/com
 
 ## Externals & versions
 
-The `external` list in `vite.config.ts` **must match the keys of** Studio's
-`VENDOR_IMPORT_MAP` in `../../../web/packages/studio/vite.config.ts` — that map,
-not `VENDOR_EXTERNALS`, is what the browser resolves at runtime. (`@nemo/common`
-is in the map but deliberately not in `VENDOR_EXTERNALS`: Studio imports Common
-by deep path and bundles it normally, so externalizing the bare name would only
-add a dead import to every Studio chunk.) If Studio shares something new, add it
-here too or the plugin bundles its own copy and loses the shared
-instance/theme/cache. The SDK is **not** in this list — it comes in on the `sdk`
-prop (see above), so there is nothing to externalize for it.
+Plugin builds use `studioPlugin()` from
+`../../../web/packages/common/plugin-build/studio-plugin.mjs`. It externalizes
+every specifier in Studio's plugin contract (`PLUGIN_CONTRACT`, in
+`../../../web/packages/common/src/pluginContract/contract.ts`), so there is no
+hand-kept `external` list to drift from Studio's `VENDOR_IMPORT_MAP` in
+`../../../web/packages/studio/vite.config.ts` (which the browser resolves at
+runtime). In-repo plugins import the helper by relative path; out-of-tree plugins
+vendor a copy of that file. It also fails the build when a shared package is
+imported by a deep path or bundled from `node_modules`, and emits
+`plugin.manifest.json` next to `index.js`, recording the contract version, the
+bare imports left in the bundle, and the versions built against. The SDK is
+**not** in the contract — it comes in on the `sdk` prop (see above), so there is
+nothing to externalize for it.
 
 **Shared deps must also match Studio's versions**, which is a separate
 obligation from externalizing them. Studio *serves* these at runtime, so the
@@ -207,6 +212,72 @@ Build-only tooling (`vite`, `typescript`, `@vitejs/plugin-react`) and the
 issue only for the types. They are still kept catalog-aligned — every dep in
 this `package.json` currently matches the catalog exactly, which makes an audit
 a diff rather than a judgement call.
+
+## Shared-dependency contract
+
+Studio runs your bundle in its own page, so some packages must be Studio's copy.
+
+- **Singleton** (identity matters: the plugin must use Studio's instance): `react`,
+  `react-dom`, `react-router`, KUI (`@nvidia/foundations-react-core`),
+  `@tanstack/react-query`.
+- **Provided** (`@nemo/common`): Studio serves a separate vendor build of Common's
+  source, so module state is **not** shared with Studio's own copy. State crosses
+  via the `host` prop.
+- Everything else is bundled into the plugin and is out of the contract.
+
+**Version rule.** Only a different **major** between the version you built against
+and the version Studio ships is an error. The contract has its own semver: it is
+supported iff the major is the same and the plugin's minor is <= Studio's minor.
+
+**Enforcement.**
+
+1. Build gate: `studioPlugin()` fails the build on deep imports and on singleton
+   sources found in the bundle. Bundled singletons are caught **only here**, not at load time.
+2. Sidecar: the build emits `plugin.manifest.json` next to `index.js` (commit it next
+   to a committed bundle).
+3. Load time: Studio fetches the sidecar and checks it before the bundle runs. It
+   covers sidecar presence, contract version, unmapped specifiers and major-version
+   drift. The sidecar is plugin-authored, so this guards against build mistakes, not
+   against a malicious plugin.
+
+**Error codes.**
+
+| Code                          | Cause                                                      | Fix                                                                                         |
+| ----------------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `PLUGIN_MANIFEST_MISSING`     | `plugin.manifest.json` not found next to `index.js`        | Add `studioPlugin()` from `studio-plugin.mjs` to the plugin's Vite config, rebuild          |
+| `PLUGIN_SPECIFIER_UNMAPPED`   | The bundle imports a name Studio does not provide, or deep-imports `@nemo/common` (e.g. `@nemo/common/components/Foo`) | Import it as a normal dependency so it is bundled, or request it be added to the contract; for `@nemo/common`, import from the bare `@nemo/common` specifier, and if the name is missing add it to `web/packages/common/src/plugin.ts` |
+| `PLUGIN_SINGLETON_BUNDLED`    | A singleton's source was bundled into the plugin. Build-time error from `studioPlugin()`; Studio does not report it at load | Import only contract specifiers (no deep paths, no `node_modules`), rebuild                 |
+| `PLUGIN_CONTRACT_UNSUPPORTED` | Built against a contract version Studio does not support   | Update the vendored `studio-plugin.mjs` to the current one, rebuild                         |
+| `PLUGIN_VERSION_INCOMPATIBLE` | A shared package has a different major than Studio ships   | Set that package to Studio's version in the plugin's `web/package.json`, rebuild            |
+| `PLUGIN_LOAD_FAILED`          | Untrusted bundle URL; sidecar unreadable (non-404 error, 10 s timeout, malformed JSON); the bundle's `import()` threw; or it lacks `Root`/`navItems`. A 404 sidecar is `PLUGIN_MANIFEST_MISSING` | Check the browser console for the underlying error, rebuild, refresh Studio |
+
+**Where a failure shows up.** The plugin's route panel, a `FAILED PLUGINS` sidebar
+group, and one line in the platform terminal (reported through
+`POST /studio/api/plugin-load-errors`; on only when
+`studio.plugin_error_reports_enabled` is true, or unset with auth disabled). The
+endpoint is throttled: at most one line per distinct report per minute, 5 reports per
+plugin and 20 in total per minute, bodies up to 64 KiB, and browser origins limited to
+`localhost`, `127.0.0.1` and `[::1]` (`services/studio/src/nhx/studio/plugin_reports.py`).
+
+**Development loop.** Run `vite build --watch` in the plugin's `web/`, then refresh
+Studio (the plugin UI is a prebuilt bundle, no HMR). `NODE_ENV=development` builds
+fail (the dev JSX runtime is not provided); build in the default production mode.
+
+**Out-of-tree plugins** vendor `web/packages/common/plugin-build/studio-plugin.mjs`
+and refresh it when the contract changes (`pnpm --filter @nemo/common build:plugin-helper`
+regenerates it).
+
+**Adding a shared package or an error code.**
+
+1. Add the entry to `web/packages/common/src/pluginContract/contract.ts` and bump
+   `PLUGIN_CONTRACT.version` (minor for an added entry, major for a removal or kind change).
+2. Add the vendor bundle and the `VENDOR_IMPORT_MAP` entry in
+   `web/packages/studio/vite.config.ts` (the config throws at load if they disagree).
+3. Regenerate the helper with `pnpm --filter @nemo/common build:plugin-helper` (CI
+   rejects a stale artifact) and refresh vendored copies in out-of-tree plugins.
+4. Update the two shared-package tables (here and in `web/AGENTS.md`).
+5. A new error code goes in `remediate.ts` and `IssueCode`; the backend accepts any
+   `PLUGIN_[A-Z_]+` code automatically.
 
 ## Build & verify
 
@@ -254,4 +325,5 @@ UI route is gated behind the `pluginsEnabled` flag (on by default).
   token or ID token) crosses through `accessToken` / `getAccessToken` — never
   reach for Studio's OIDC context.
 - **New shared singletons** with internal dynamic imports need `codeSplitting:
-  false` in Studio's vendor build; here you only add the name to `external`.
+  false` in Studio's vendor build; here you only add the name to the plugin
+  contract.

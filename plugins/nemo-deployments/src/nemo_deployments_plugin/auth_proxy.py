@@ -3,7 +3,7 @@
 
 """Auth-proxy sidecar compilation.
 
-Every deployment with platform auth enabled gets a loopback auth-proxy
+Except for invocation-only Docker plugin APIs, deployments with platform auth enabled get a loopback auth-proxy
 sidecar injected: the nhx-api image running ``nemo services run --sidecars
 auth-proxy``, which stamps ``X-NHX-Principal-Id: service:<identity>`` on the
 workload's platform calls. The workload targets the proxy on localhost.
@@ -26,6 +26,13 @@ from nemo_deployments_plugin.entities import (
     RestartPolicy,
 )
 from nemo_helix_plugin.auth import AuthContext, platform_auth_enabled
+from nemo_helix_plugin.community_plugins.callback_identity import (
+    PLUGIN_WORKLOAD_KIND,
+    REGISTRY_PRINCIPAL,
+    api_callback_principal,
+    canonical_installation_id,
+)
+from nemo_helix_plugin.community_plugins.invocation import INVOCATION_KIND
 from nemo_helix_plugin.config import LOOPBACK_ADDRESSES, get_nemo_config
 from nemo_helix_plugin.jobs.image import get_qualified_image
 
@@ -75,8 +82,8 @@ def build_auth_proxy_container(
 ) -> Container | None:
     """Return the auth-proxy sidecar Container for *config*, or None.
 
-    Returns None when platform auth is disabled. Every authenticated managed
-    deployment gets a proxy, regardless of persisted opt-in flags.
+    Returns None when platform auth is disabled or a registry-owned Docker API
+    uses invocation-only callbacks. Ordinary authenticated deployments always get a proxy.
     Pass ``docker=True`` so the sidecar's upstream is rewritten to a
     docker-reachable host.
 
@@ -86,6 +93,28 @@ def build_auth_proxy_container(
     if not platform_auth_enabled():
         return None
 
+    spec = config.workload_identity
+    registry_owned = auth_context is not None and REGISTRY_PRINCIPAL in (
+        auth_context.principal_id,
+        auth_context.principal_on_behalf_of,
+    )
+    if spec and spec.workload_kind == INVOCATION_KIND:
+        if (
+            not docker
+            or not auth_context
+            or auth_context.principal_id != REGISTRY_PRINCIPAL
+            or auth_context.principal_on_behalf_of
+            or not api_callback_principal(f"{config.workspace}/{config.name}")
+            or not canonical_installation_id(spec.workload_id)
+            or spec.enabled
+            or len(config.containers) != 1
+            or config.containers[0].name != "api"
+            or config.init_containers
+        ):
+            raise ValueError("Invocation mode requires a registry-owned Docker API without workload credentials")
+        return None
+    if registry_owned or (spec and spec.workload_kind == PLUGIN_WORKLOAD_KIND):
+        raise ValueError("Legacy plugin sidecars require uninstall and reinstall")
     deployments_config = get_nemo_config(DeploymentsConfig)
     identity = config.auth_proxy_sidecar_identity or "deployments"
     if auth_context is None:

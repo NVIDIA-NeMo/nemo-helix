@@ -357,6 +357,20 @@ def test_jwks_returns_empty_key_set_when_workload_exchange_and_access_keys_are_d
     assert response.json() == {"keys": []}
 
 
+def test_jwks_advertises_only_the_public_platform_key_in_auth_disabled_demo(
+    tmp_path: Path, exchange_service: exchange.WorkloadTokenExchangeService
+) -> None:
+    pem = tmp_path / "signer.pem"
+    pem.write_text(_private_key_pem(rsa.generate_private_key(public_exponent=65537, key_size=2048)))
+    config = AuthConfig(enabled=False, token_signing=TokenSigningConfig(key_id="demo", private_key_file=str(pem)))
+    response = _jwks_test_client(config, exchange_service).get("/jwks")
+    assert response.status_code == 200
+    (key,) = response.json()["keys"]
+    assert key["kid"] == "demo" and key["alg"] == "RS256"
+    assert key["kty"] == "RSA" and key["n"] and key["e"]
+    assert not {"d", "p", "q", "dp", "dq", "qi"}.intersection(key)
+
+
 def test_jwks_publishes_workload_key_when_broker_has_no_platform_signing_key(
     tmp_path: Path, exchange_service: exchange.WorkloadTokenExchangeService
 ) -> None:
@@ -1226,6 +1240,67 @@ def test_opaque_docker_proof_token_mints_delegated_access_token_for_deployment_r
     assert claims["sub"] == "creator@example.com"
     assert claims["act"] == {"sub": delegation.name}
     assert not [claim for claim in claims if claim.startswith("nhx_workload_")]  # not a Job
+
+
+_PLUGIN_INSTALL_ID = "aaaaaaaa-1111-4222-8333-444444444444"
+
+
+def _plugin_proxy_proof(entity_client: _FakeEntityClient, **overrides: Any) -> str:
+    scope = WorkloadDelegationScope(
+        workload_workspace="system",
+        workload_kind="community-plugin",
+        workload_instance_id="system/plugin-phoenix-api",
+        workload_claim_id=_PLUGIN_INSTALL_ID,
+    )
+    name = docker_workload_delegation_name(scope=scope, workload_generation="auth-proxy")
+    proof, hashed = create_opaque_docker_proof_token(name)
+    row = _deployment_delegation_entity(
+        workspace="system",
+        name=name,
+        workload_subject=name,
+        workload_workspace="system",
+        workload_kind="community-plugin",
+        workload_id=scope.workload_instance_id,
+        workload_claim_id=_PLUGIN_INSTALL_ID,
+        workload_generation="auth-proxy",
+        opaque_subject_token_hash=hashed,
+        auth_context=PluginAuthContext(principal_id="service:plugins"),
+    )
+    entity_client.entities[name] = row.model_copy(update=overrides)
+    return proof
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"workload_kind": "deployment"},
+        {"workload_generation": "server"},
+        {"workload_workspace": "default"},
+        {"workload_claim_id": "not-an-installation"},
+        {"workload_id": "system/other-deployment"},
+        {"job_id": "a-job"},
+        {"auth_context": PluginAuthContext(principal_id="a-user")},
+        {"auth_context": PluginAuthContext(principal_id="service:plugins", principal_on_behalf_of="an-admin")},
+    ],
+)
+def test_plugin_exchange_never_falls_back_to_creator_delegation(
+    client: TestClient, entity_client: _FakeEntityClient, overrides: dict
+) -> None:
+    proof = _plugin_proxy_proof(entity_client, **overrides)
+    response = client.post(
+        "/token", data=_exchange_form(proof, subject_token_type=DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE)
+    )
+    assert response.status_code == 400 and "access_token" not in response.json()
+
+
+def test_even_a_formerly_valid_plugin_proxy_proof_is_retired(
+    client: TestClient, entity_client: _FakeEntityClient
+) -> None:
+    proof = _plugin_proxy_proof(entity_client)
+    response = client.post(
+        "/token", data=_exchange_form(proof, subject_token_type=DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE)
+    )
+    assert response.status_code == 400 and "access_token" not in response.json()
 
 
 def test_a_deployment_token_carries_no_grant_its_record_holds(

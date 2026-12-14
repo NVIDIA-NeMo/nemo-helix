@@ -7,6 +7,9 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
+import jwt
+from nemo_helix_plugin.community_plugins.invocation import CAPABILITY_PREFIX
+from nemo_helix_plugin.community_plugins.token_contract import PLUGIN_TOKEN_TYPE
 from nhx.common.config import AuthConfig
 
 from .broker_tokens import EXCHANGED_TOKEN_SOURCE_CLAIM, is_broker_access_token_candidate, validate_broker_access_token
@@ -117,6 +120,14 @@ async def resolve_bearer_token(
     extra_resolvers: Sequence[ExtraBearerTokenResolver] = (),
     skip_access_key_check: bool = False,
 ) -> ResolvedBearerToken | None:
+    if token.startswith(CAPABILITY_PREFIX):
+        return None  # Local callback capability, never a platform or IdP credential.
+    # A plugin assertion is never a Helix API credential, including in permissive dev configurations.
+    try:
+        if jwt.get_unverified_header(token).get("typ") == PLUGIN_TOKEN_TYPE:
+            return None
+    except jwt.PyJWTError:
+        pass  # Other resolvers also accept opaque credentials.
     if is_broker_access_token_candidate(token):
         claims = await validate_broker_access_token(config, token)
         if claims is None:

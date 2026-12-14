@@ -256,6 +256,10 @@ allow_request if {
 # Default allow (deny_request overrides allow_request when true)
 default deny_request := false
 
+# Retired sidecar credentials never acquire the default service role or an
+# admin/no-match bypass. Interactive callbacks reach Intake as the caller.
+deny_request if data.common.plugin_identity_request
+
 # A selected branch must exist even for admins and permissionless routes.
 # Delegated requirements pass independently; no other branch supplies them.
 deny_request if {

@@ -219,9 +219,9 @@ paths:
     get:
       tags:
       - Workload Identity
-      summary: Workload identity token exchange JWKS
-      description: Return the public signing key for workload identity access tokens
-        minted by the NeMo auth service.
+      summary: Platform token signing keys
+      description: Return configured public signing keys for platform tokens, including
+        plugin request assertions and workload identity tokens.
       operationId: jwks_apis_auth_jwks_get
       responses:
         '200':
@@ -6856,11 +6856,15 @@ paths:
         required: true
         schema:
           type: string
-          description: Comma-separated span fields to group by, e.g. trace_id or session_id,trace_id.
+          description: 'Comma-separated span fields to group by: trace_id, session_id,
+            or project. Project grouping includes an empty-name bucket for unassigned
+            spans.'
           examples:
           - trace_id
           title: By
-        description: Comma-separated span fields to group by, e.g. trace_id or session_id,trace_id.
+        description: 'Comma-separated span fields to group by: trace_id, session_id,
+          or project. Project grouping includes an empty-name bucket for unassigned
+          spans.'
       - name: sort
         in: query
         required: false
@@ -11343,6 +11347,711 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /apis/plugins/-/callbacks/{name}/apis/intake/v2/workspaces/{workspace}/ingest/spans:
+    post:
+      tags:
+      - External Plugins
+      summary: Ingest
+      description: Ingest a DirectSpansIngestRequest for the invoking user. Requires
+        a write invocation and the manifest's intake.ingest.create permission.
+      operationId: plugin_invocation_ingest_spans
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/plugins/-/callbacks/{name}/apis/intake/v2/workspaces/{workspace}/spans:
+    get:
+      tags:
+      - External Plugins
+      summary: List Spans
+      description: List spans using a live invocation capability. Accepts Intake page,
+        page_size, sort and filter parameters; not a platform-bearer endpoint.
+      operationId: plugin_invocation_list_spans
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/plugins/-/callbacks/{name}/apis/intake/v2/workspaces/{workspace}/spans/groups:
+    get:
+      tags:
+      - External Plugins
+      summary: Groups
+      description: Group spans for the invoking user and workspace. Requires a live
+        invocation capability and the manifest's intake.spans.read permission.
+      operationId: plugin_invocation_list_span_groups
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/plugins/-/catalog:
+    get:
+      tags:
+      - External Plugins
+      summary: Catalog
+      operationId: catalog_apis_plugins___catalog_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogResponse'
+  /apis/plugins/-/installed:
+    get:
+      tags:
+      - External Plugins
+      summary: Installed
+      operationId: installed_apis_plugins___installed_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InstalledPlugins'
+    post:
+      tags:
+      - External Plugins
+      summary: Install Plugin
+      operationId: install_plugin_apis_plugins___installed_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InstallRequest'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InstallResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/plugins/-/installed/{name}:
+    patch:
+      tags:
+      - External Plugins
+      summary: Enable Plugin
+      operationId: enable_plugin_apis_plugins___installed__name__patch
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnableRequest'
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      x-codeSamples:
+      - lang: Python
+        source: 'import requests
+
+
+          url = "http://localhost:8080/apis/plugins/-/installed/my-installed"
+
+
+          response = requests.request("PATCH", url)
+
+          response.raise_for_status()
+
+          print(response.status_code)  # no response body
+
+          '
+      - lang: JavaScript
+        source: "const response = await fetch(\"http://localhost:8080/apis/plugins/-/installed/my-installed\"\
+          , {\n  method: \"PATCH\",\n});\nif (!response.ok) throw new Error(`HTTP\
+          \ ${response.status}`);\nconsole.log(response.status); // no response body\n"
+      x-fern-examples:
+      - code-samples:
+        - sdk: curl
+          code: "curl --fail-with-body \\\n  --request PATCH \\\n  http://localhost:8080/apis/plugins/-/installed/my-installed\n"
+        - sdk: python
+          code: 'import requests
+
+
+            url = "http://localhost:8080/apis/plugins/-/installed/my-installed"
+
+
+            response = requests.request("PATCH", url)
+
+            response.raise_for_status()
+
+            print(response.status_code)  # no response body
+
+            '
+        - sdk: javascript
+          code: "const response = await fetch(\"http://localhost:8080/apis/plugins/-/installed/my-installed\"\
+            , {\n  method: \"PATCH\",\n});\nif (!response.ok) throw new Error(`HTTP\
+            \ ${response.status}`);\nconsole.log(response.status); // no response\
+            \ body\n"
+    delete:
+      tags:
+      - External Plugins
+      summary: Uninstall Plugin
+      operationId: uninstall_plugin_apis_plugins___installed__name__delete
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      x-codeSamples:
+      - lang: Python
+        source: 'import requests
+
+
+          url = "http://localhost:8080/apis/plugins/-/installed/my-installed"
+
+
+          response = requests.request("DELETE", url)
+
+          response.raise_for_status()
+
+          print(response.status_code)  # no response body
+
+          '
+      - lang: JavaScript
+        source: "const response = await fetch(\"http://localhost:8080/apis/plugins/-/installed/my-installed\"\
+          , {\n  method: \"DELETE\",\n});\nif (!response.ok) throw new Error(`HTTP\
+          \ ${response.status}`);\nconsole.log(response.status); // no response body\n"
+      x-fern-examples:
+      - code-samples:
+        - sdk: curl
+          code: "curl --fail-with-body \\\n  --request DELETE \\\n  http://localhost:8080/apis/plugins/-/installed/my-installed\n"
+        - sdk: python
+          code: 'import requests
+
+
+            url = "http://localhost:8080/apis/plugins/-/installed/my-installed"
+
+
+            response = requests.request("DELETE", url)
+
+            response.raise_for_status()
+
+            print(response.status_code)  # no response body
+
+            '
+        - sdk: javascript
+          code: "const response = await fetch(\"http://localhost:8080/apis/plugins/-/installed/my-installed\"\
+            , {\n  method: \"DELETE\",\n});\nif (!response.ok) throw new Error(`HTTP\
+            \ ${response.status}`);\nconsole.log(response.status); // no response\
+            \ body\n"
+  /apis/plugins/-/preview:
+    post:
+      tags:
+      - External Plugins
+      summary: Preview Plugin
+      operationId: preview_plugin_apis_plugins___preview_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ManifestSource'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PreviewResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/plugins/{name}/v2/workspaces/{workspace}/{plugin_endpoint}:
+    get:
+      tags:
+      - External Plugins
+      summary: Read Workspace
+      operationId: plugins_proxy_workspace_get
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: plugin_endpoint
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Plugin Endpoint
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    head:
+      tags:
+      - External Plugins
+      summary: Read Workspace
+      operationId: plugins_proxy_workspace_head
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: plugin_endpoint
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Plugin Endpoint
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    post:
+      tags:
+      - External Plugins
+      summary: Write Workspace
+      operationId: plugins_proxy_workspace_post
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: plugin_endpoint
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Plugin Endpoint
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    put:
+      tags:
+      - External Plugins
+      summary: Write Workspace
+      operationId: plugins_proxy_workspace_put
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: plugin_endpoint
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Plugin Endpoint
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    patch:
+      tags:
+      - External Plugins
+      summary: Write Workspace
+      operationId: plugins_proxy_workspace_patch
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: plugin_endpoint
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Plugin Endpoint
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - External Plugins
+      summary: Write Workspace
+      operationId: plugins_proxy_workspace_delete
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: plugin_endpoint
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Plugin Endpoint
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/plugins/{name}/{plugin_endpoint}:
+    get:
+      tags:
+      - External Plugins
+      summary: Read Plugin
+      operationId: plugins_proxy_platform_get
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: plugin_endpoint
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Plugin Endpoint
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    head:
+      tags:
+      - External Plugins
+      summary: Read Plugin
+      operationId: plugins_proxy_platform_head
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: plugin_endpoint
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Plugin Endpoint
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    post:
+      tags:
+      - External Plugins
+      summary: Write Plugin
+      operationId: plugins_proxy_platform_post
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: plugin_endpoint
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Plugin Endpoint
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    put:
+      tags:
+      - External Plugins
+      summary: Write Plugin
+      operationId: plugins_proxy_platform_put
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: plugin_endpoint
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Plugin Endpoint
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    patch:
+      tags:
+      - External Plugins
+      summary: Write Plugin
+      operationId: plugins_proxy_platform_patch
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: plugin_endpoint
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Plugin Endpoint
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - External Plugins
+      summary: Write Plugin
+      operationId: plugins_proxy_platform_delete
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      - name: plugin_endpoint
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Plugin Endpoint
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /apis/secrets/v2/rotate-encryption-keys:
     post:
       tags:
@@ -12466,6 +13175,83 @@ components:
       required:
       - data
       title: AnnotationsPage
+    ApiComponent_EnvName_:
+      properties:
+        source:
+          anyOf:
+          - $ref: '#/components/schemas/ImageSource'
+          - $ref: '#/components/schemas/BuildSource'
+          - $ref: '#/components/schemas/BootSource'
+          title: Source
+        env:
+          items:
+            $ref: '#/components/schemas/EnvName'
+          type: array
+          maxItems: 128
+          title: Env
+          default: []
+        secrets:
+          items:
+            $ref: '#/components/schemas/SecretBinding'
+          type: array
+          maxItems: 128
+          title: Secrets
+          default: []
+        port:
+          type: integer
+          maximum: 65535.0
+          minimum: 1.0
+          title: Port
+        health:
+          type: string
+          title: Health
+        replicas:
+          type: integer
+          minimum: 1.0
+          title: Replicas
+          default: 1
+      additionalProperties: false
+      type: object
+      required:
+      - source
+      - port
+      - health
+      title: ApiComponent_EnvName_
+    ApiTarget:
+      properties:
+        component:
+          type: string
+          const: api
+          title: Component
+        path:
+          type: string
+          title: Path
+      additionalProperties: false
+      type: object
+      required:
+      - component
+      - path
+      title: ApiTarget
+    ArchiveContext:
+      properties:
+        url:
+          type: string
+          maxLength: 2048
+          title: Url
+        sha256:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          title: Sha256
+        dockerfile:
+          type: string
+          title: Dockerfile
+          default: Dockerfile
+      additionalProperties: false
+      type: object
+      required:
+      - url
+      - sha256
+      title: ArchiveContext
     AtifAgent:
       properties:
         name:
@@ -13168,6 +13954,46 @@ components:
       title: BackendFormat
       description: Inference backend API wire formats understood by IGW and middleware
         plugins.
+    BootSource:
+      properties:
+        boot:
+          $ref: '#/components/schemas/WheelInstall'
+      additionalProperties: false
+      type: object
+      required:
+      - boot
+      title: BootSource
+    BuildSource:
+      properties:
+        build:
+          anyOf:
+          - $ref: '#/components/schemas/FilesetContext'
+          - $ref: '#/components/schemas/ArchiveContext'
+          title: Build
+      additionalProperties: false
+      type: object
+      required:
+      - build
+      title: BuildSource
+    BundleSpec:
+      properties:
+        url:
+          type: string
+          maxLength: 2048
+          title: Url
+        sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Sha256
+        sidecar:
+          $ref: '#/components/schemas/StudioSidecar'
+      additionalProperties: false
+      type: object
+      required:
+      - url
+      - sha256
+      - sidecar
+      title: BundleSpec
     CPUExecutionProvider:
       properties:
         provider:
@@ -13272,6 +14098,41 @@ components:
       title: CapturedChatMessage
       description: A flexible message model that requires a valid role field but allows
         provider-specific fields.
+    CatalogEntry:
+      properties:
+        url:
+          type: string
+          maxLength: 2048
+          title: Url
+        name:
+          type: string
+          maxLength: 80
+          minLength: 2
+          title: Name
+        title:
+          type: string
+          maxLength: 160
+          minLength: 1
+          title: Title
+      additionalProperties: false
+      type: object
+      required:
+      - url
+      - name
+      - title
+      title: CatalogEntry
+    CatalogResponse:
+      properties:
+        entries:
+          items:
+            $ref: '#/components/schemas/CatalogEntry'
+          type: array
+          maxItems: 256
+          title: Entries
+          default: []
+      additionalProperties: false
+      type: object
+      title: CatalogResponse
     ChatCompletionAssistantMessageParam:
       properties:
         role:
@@ -13631,6 +14492,76 @@ components:
         \ is stored as the *hidden* ids rather than a map over every column, so a\
         \ column that\nappears later (a new evaluator, a new metadata key) shows up\
         \ by default."
+    ComponentBundle:
+      properties:
+        component:
+          type: string
+          const: api
+          title: Component
+        path:
+          type: string
+          title: Path
+        sha256:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          title: Sha256
+        sidecar:
+          $ref: '#/components/schemas/StudioSidecar'
+      additionalProperties: false
+      type: object
+      required:
+      - component
+      - path
+      - sha256
+      - sidecar
+      title: ComponentBundle
+    ComponentMapping:
+      properties:
+        method:
+          type: string
+          enum:
+          - GET
+          - HEAD
+          - POST
+          - PUT
+          - PATCH
+          - DELETE
+          title: Method
+        path:
+          type: string
+          title: Path
+        access:
+          type: string
+          enum:
+          - read
+          - write
+          title: Access
+        upstream:
+          $ref: '#/components/schemas/ApiTarget'
+      additionalProperties: false
+      type: object
+      required:
+      - method
+      - path
+      - access
+      - upstream
+      title: ComponentMapping
+    Components_EnvName_:
+      properties:
+        api:
+          $ref: '#/components/schemas/ApiComponent_EnvName_'
+        controller:
+          $ref: '#/components/schemas/ControllerComponent_EnvName_'
+        tasks:
+          items:
+            $ref: '#/components/schemas/PluginTask'
+          type: array
+          maxItems: 128
+          title: Tasks
+          default: []
+      additionalProperties: false
+      type: object
+      title: Components_EnvName_
     ComputeResourceSpec:
       properties:
         cpu:
@@ -13897,6 +14828,39 @@ components:
       type: object
       title: ContextBloatDetectionConfig
       description: Configuration for context bloat / context manipulation detection.
+    ControllerComponent_EnvName_:
+      properties:
+        source:
+          anyOf:
+          - $ref: '#/components/schemas/ImageSource'
+          - $ref: '#/components/schemas/BuildSource'
+          - $ref: '#/components/schemas/BootSource'
+          title: Source
+        env:
+          items:
+            $ref: '#/components/schemas/EnvName'
+          type: array
+          maxItems: 128
+          title: Env
+          default: []
+        secrets:
+          items:
+            $ref: '#/components/schemas/SecretBinding'
+          type: array
+          maxItems: 128
+          title: Secrets
+          default: []
+        replicas:
+          type: integer
+          maximum: 1.0
+          minimum: 1.0
+          title: Replicas
+          default: 1
+      additionalProperties: false
+      type: object
+      required:
+      - source
+      title: ControllerComponent_EnvName_
     CostRollupResponse:
       properties:
         sum:
@@ -14695,6 +15659,85 @@ components:
       required:
       - id
       title: DeleteResponse
+    DeployablePlugin_EnvName_:
+      properties:
+        name:
+          type: string
+          maxLength: 80
+          minLength: 2
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+          title: Name
+        title:
+          type: string
+          maxLength: 160
+          minLength: 1
+          title: Title
+        components:
+          $ref: '#/components/schemas/Components_EnvName_'
+        permissions:
+          items:
+            type: string
+            maxLength: 160
+            pattern: ^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$
+          type: array
+          maxItems: 128
+          title: Permissions
+          default: []
+        callback_workspaces:
+          items:
+            type: string
+            pattern: ^[a-z](?!.*--)[a-z0-9\-@.+_]{1,62}(?<!-)$
+          type: array
+          maxItems: 128
+          title: Callback Workspaces
+          description: Additional ceiling on invocation callbacks. Empty permits none.
+            The callback must also match the caller's workspace and permissions.
+          default: []
+        endpoints:
+          items:
+            anyOf:
+            - $ref: '#/components/schemas/EndpointMapping'
+            - $ref: '#/components/schemas/ComponentMapping'
+          type: array
+          maxItems: 256
+          title: Endpoints
+          default: []
+        bundle:
+          anyOf:
+          - $ref: '#/components/schemas/BundleSpec'
+          - $ref: '#/components/schemas/ComponentBundle'
+          title: Bundle
+        navigation:
+          items:
+            $ref: '#/components/schemas/NavigationItem'
+          type: array
+          maxItems: 32
+          title: Navigation
+          default: []
+        credential:
+          $ref: '#/components/schemas/WorkspaceSecretCredential'
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      - title
+      - components
+      title: DeployablePlugin_EnvName_
+    DeploymentManifest_EnvName_:
+      properties:
+        schema_version:
+          type: integer
+          maximum: 2.0
+          minimum: 2.0
+          title: Schema Version
+        plugin:
+          $ref: '#/components/schemas/DeployablePlugin_EnvName_'
+      additionalProperties: false
+      type: object
+      required:
+      - schema_version
+      - plugin
+      title: DeploymentManifest_EnvName_
     DialogRails:
       properties:
         single_call:
@@ -15013,6 +16056,48 @@ components:
         This backend auto-completes jobs without actually running containers,
 
         making tests fast and deterministic.'
+    EnableRequest:
+      properties:
+        enabled:
+          type: boolean
+          title: Enabled
+      additionalProperties: false
+      type: object
+      required:
+      - enabled
+      title: EnableRequest
+    EndpointMapping:
+      properties:
+        method:
+          type: string
+          enum:
+          - GET
+          - HEAD
+          - POST
+          - PUT
+          - PATCH
+          - DELETE
+          title: Method
+        path:
+          type: string
+          title: Path
+        access:
+          type: string
+          enum:
+          - read
+          - write
+          title: Access
+        upstream_url:
+          type: string
+          title: Upstream Url
+      additionalProperties: false
+      type: object
+      required:
+      - method
+      - path
+      - access
+      - upstream_url
+      title: EndpointMapping
     Engine:
       type: string
       enum:
@@ -15244,6 +16329,18 @@ components:
         Routes that write entities declare this for 422. Declaring any 422 model
 
         replaces FastAPI''s request-validation schema, so the union keeps both shapes.'
+    EnvName:
+      properties:
+        name:
+          type: string
+          maxLength: 128
+          pattern: ^[a-zA-Z_][a-zA-Z0-9_]*$
+          title: Name
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      title: EnvName
     EnvironmentMetadataContent:
       properties:
         format:
@@ -16562,6 +17659,50 @@ components:
       - name
       title: ExperimentUpdateRequest
       description: Request body for updating an Experiment.
+    ExternalPlugin:
+      properties:
+        name:
+          type: string
+          maxLength: 80
+          minLength: 2
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+          title: Name
+        title:
+          type: string
+          maxLength: 160
+          minLength: 1
+          title: Title
+        enabled:
+          type: boolean
+          title: Enabled
+          default: true
+        endpoints:
+          items:
+            $ref: '#/components/schemas/EndpointMapping'
+          type: array
+          maxItems: 256
+          minItems: 1
+          title: Endpoints
+        bundle:
+          $ref: '#/components/schemas/BundleSpec'
+        navigation:
+          items:
+            $ref: '#/components/schemas/NavigationItem'
+          type: array
+          maxItems: 32
+          title: Navigation
+          default: []
+        credential:
+          $ref: '#/components/schemas/WorkspaceSecretCredential'
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      - title
+      - endpoints
+      title: ExternalPlugin
+      description: Consented external endpoint/UI declaration; never a deployment
+        definition.
     F5GuardrailsRailConfig:
       properties:
         api_url:
@@ -16728,6 +17869,22 @@ components:
       enum:
       - fileset
       title: FileStorageType
+    FilesetContext:
+      properties:
+        fileset:
+          type: string
+          maxLength: 256
+          pattern: ^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$
+          title: Fileset
+        dockerfile:
+          type: string
+          title: Dockerfile
+          default: Dockerfile
+      additionalProperties: false
+      type: object
+      required:
+      - fileset
+      title: FilesetContext
     FilesetFileOutput:
       properties:
         file_ref:
@@ -19466,6 +20623,18 @@ components:
       - name
       title: ImagePullSecret
       description: Kubernetes image pull secret reference.
+    ImageSource:
+      properties:
+        image:
+          type: string
+          maxLength: 512
+          pattern: ^(?:[a-z0-9.-]+(?::[0-9]+)?/)?(?:[a-z0-9]+(?:[._-]+[a-z0-9]+)*/)*[a-z0-9]+(?:[._-]+[a-z0-9]+)*(?::[\w.-]+)?@sha256:[a-f0-9]{64}$
+          title: Image
+      additionalProperties: false
+      type: object
+      required:
+      - image
+      title: ImageSource
     ImageURL:
       properties:
         url:
@@ -19585,6 +20754,146 @@ components:
       type: object
       title: InputRails
       description: Configuration of input rails.
+    InstallRequest:
+      properties:
+        url:
+          type: string
+          maxLength: 2048
+          title: Url
+        manifest_sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Manifest Sha256
+        consent:
+          type: boolean
+          title: Consent
+      additionalProperties: false
+      type: object
+      required:
+      - url
+      - manifest_sha256
+      - consent
+      title: InstallRequest
+    InstallResponse:
+      properties:
+        name:
+          type: string
+          title: Name
+        manifest_sha256:
+          type: string
+          title: Manifest Sha256
+        bundleUrl:
+          title: Bundleurl
+          type: string
+      type: object
+      required:
+      - name
+      - manifest_sha256
+      - bundleUrl
+      title: InstallResponse
+    InstalledImagePlugin:
+      properties:
+        name:
+          type: string
+          maxLength: 80
+          minLength: 2
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+          title: Name
+        title:
+          type: string
+          maxLength: 160
+          minLength: 1
+          title: Title
+        components:
+          $ref: '#/components/schemas/Components_EnvName_'
+        permissions:
+          items:
+            type: string
+            maxLength: 160
+            pattern: ^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$
+          type: array
+          maxItems: 128
+          title: Permissions
+          default: []
+        callback_workspaces:
+          items:
+            type: string
+            pattern: ^[a-z](?!.*--)[a-z0-9\-@.+_]{1,62}(?<!-)$
+          type: array
+          maxItems: 128
+          title: Callback Workspaces
+          description: Additional ceiling on invocation callbacks. Empty permits none.
+            The callback must also match the caller's workspace and permissions.
+          default: []
+        endpoints:
+          items:
+            anyOf:
+            - $ref: '#/components/schemas/EndpointMapping'
+            - $ref: '#/components/schemas/ComponentMapping'
+          type: array
+          maxItems: 256
+          title: Endpoints
+          default: []
+        bundle:
+          anyOf:
+          - $ref: '#/components/schemas/BundleSpec'
+          - $ref: '#/components/schemas/ComponentBundle'
+          title: Bundle
+        navigation:
+          items:
+            $ref: '#/components/schemas/NavigationItem'
+          type: array
+          maxItems: 32
+          title: Navigation
+          default: []
+        credential:
+          $ref: '#/components/schemas/WorkspaceSecretCredential'
+        enabled:
+          type: boolean
+          title: Enabled
+        status:
+          type: string
+          enum:
+          - pending
+          - deploying
+          - ready
+          - failed
+          - stopping
+          - disabled
+          title: Status
+        manifest_sha256:
+          type: string
+          title: Manifest Sha256
+        bundle_url:
+          title: Bundle Url
+          type: string
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      - title
+      - components
+      - enabled
+      - status
+      - manifest_sha256
+      title: InstalledImagePlugin
+    InstalledPlugins:
+      properties:
+        schema_version:
+          type: integer
+          const: 1
+          title: Schema Version
+          default: 1
+        plugins:
+          items:
+            anyOf:
+            - $ref: '#/components/schemas/ExternalPlugin'
+            - $ref: '#/components/schemas/InstalledImagePlugin'
+          type: array
+          title: Plugins
+          default: []
+      type: object
+      title: InstalledPlugins
     Instruction:
       properties:
         type:
@@ -20602,6 +21911,17 @@ components:
       - num_mamba_layers
       title: MambaConfig
       description: Mamba/State Space Model configuration.
+    ManifestSource:
+      properties:
+        url:
+          type: string
+          maxLength: 2048
+          title: Url
+      additionalProperties: false
+      type: object
+      required:
+      - url
+      title: ManifestSource
     MessageTemplate:
       properties:
         type:
@@ -22281,6 +23601,30 @@ components:
       - target
       - api_key_secret
       title: NGCStorageConfig
+    NavigationItem:
+      properties:
+        label:
+          type: string
+          maxLength: 120
+          minLength: 1
+          title: Label
+        path:
+          type: string
+          maxLength: 256
+          pattern: ^/[a-zA-Z0-9_~./{}-]*$
+          title: Path
+        section:
+          type: string
+          maxLength: 120
+          minLength: 1
+          title: Section
+          default: Community
+      additionalProperties: false
+      type: object
+      required:
+      - label
+      - path
+      title: NavigationItem
     NoteAnnotation:
       properties:
         annotation_id:
@@ -22937,6 +24281,62 @@ components:
       type: object
       title: PatronusRailConfig
       description: Configuration data for the Patronus Evaluate API
+    PinnedAsset:
+      properties:
+        url:
+          type: string
+          maxLength: 2048
+          title: Url
+        sha256:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          title: Sha256
+      additionalProperties: false
+      type: object
+      required:
+      - url
+      - sha256
+      title: PinnedAsset
+    PluginManifest:
+      properties:
+        schema_version:
+          type: integer
+          maximum: 1.0
+          minimum: 1.0
+          title: Schema Version
+          default: 1
+        plugin:
+          $ref: '#/components/schemas/ExternalPlugin'
+      additionalProperties: false
+      type: object
+      required:
+      - plugin
+      title: PluginManifest
+    PluginTask:
+      properties:
+        name:
+          type: string
+          maxLength: 63
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+          title: Name
+        source:
+          $ref: '#/components/schemas/ImageSource'
+        command:
+          items:
+            type: string
+            maxLength: 4096
+            minLength: 1
+          type: array
+          maxItems: 128
+          minItems: 1
+          title: Command
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      - source
+      - command
+      title: PluginTask
     PolygrafDetection:
       properties:
         server_endpoint:
@@ -22973,6 +24373,28 @@ components:
       type: object
       title: PolygrafDetectionOptions
       description: Configuration options for Polygraf.
+    PreviewResponse:
+      properties:
+        manifest:
+          anyOf:
+          - $ref: '#/components/schemas/PluginManifest'
+          - $ref: '#/components/schemas/DeploymentManifest_EnvName_'
+          title: Manifest
+        manifest_sha256:
+          type: string
+          title: Manifest Sha256
+        warning:
+          type: string
+          title: Warning
+          default: Installing approves the declared external endpoints and workspace
+            secret use. A UI bundle runs with Studio-origin privileges inside Studio,
+            not in a sandbox. A pinned hash verifies identity/integrity, not safety.
+            UI assets are public; never embed secrets.
+      type: object
+      required:
+      - manifest
+      - manifest_sha256
+      title: PreviewResponse
     PrivateAIDetection:
       properties:
         server_endpoint:
@@ -24000,6 +25422,23 @@ components:
       required:
       - bucket
       title: S3StorageConfig
+    SecretBinding:
+      properties:
+        name:
+          type: string
+          maxLength: 128
+          pattern: ^[a-zA-Z_][a-zA-Z0-9_]*$
+          title: Name
+        secret_name:
+          type: string
+          pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$
+          title: Secret Name
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      - secret_name
+      title: SecretBinding
     SecretRef:
       type: string
       pattern: ^[a-z0-9_-]+(/[a-z0-9_-]+)?$
@@ -24347,7 +25786,7 @@ components:
           title: Trace Id
           type: string
         project:
-          description: Filter by project name.
+          description: Filter by project name; an empty name selects unassigned spans.
           title: Project
           type: string
         evaluation_name:
@@ -24442,6 +25881,7 @@ components:
       enum:
       - trace_id
       - session_id
+      - project
       title: SpanGroupBy
     SpanGroupSortField:
       type: string
@@ -24682,6 +26122,32 @@ components:
           type: array
       title: StringFilter
       type: object
+    StudioSidecar:
+      properties:
+        contractVersion:
+          type: string
+          maxLength: 80
+          minLength: 1
+          title: Contractversion
+        specifiers:
+          items:
+            type: string
+          type: array
+          maxItems: 128
+          title: Specifiers
+        builtAgainst:
+          additionalProperties:
+            type: string
+          type: object
+          maxProperties: 128
+          title: Builtagainst
+      additionalProperties: true
+      type: object
+      required:
+      - contractVersion
+      - specifiers
+      - builtAgainst
+      title: StudioSidecar
     SubprocessExecutionProvider:
       properties:
         provider:
@@ -26391,6 +27857,15 @@ components:
       - account_id
       - authz_aliases
       title: WebSessionResponse
+    WheelInstall:
+      properties:
+        wheel:
+          $ref: '#/components/schemas/PinnedAsset'
+      additionalProperties: false
+      type: object
+      required:
+      - wheel
+      title: WheelInstall
     WorkloadTokenExchangeErrorResponse:
       properties:
         error:
@@ -26641,6 +28116,22 @@ components:
       - roles
       title: WorkspaceMemberUpdate
       description: Schema for updating a workspace member's roles.
+    WorkspaceSecretCredential:
+      properties:
+        secret_name:
+          type: string
+          pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$
+          title: Secret Name
+        scheme:
+          type: string
+          const: bearer
+          title: Scheme
+          default: bearer
+      additionalProperties: false
+      type: object
+      required:
+      - secret_name
+      title: WorkspaceSecretCredential
     WorkspaceUpdate:
       properties:
         description:

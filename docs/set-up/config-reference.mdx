@@ -19,6 +19,8 @@ platform:
   runtime: docker
   # Connection endpoint for the NeMo Helix API. Used as the default endpoint for all services; supported transports include HTTP, HTTPS, and Unix domain sockets. | default: 'http://localhost:8080'
   base_url: http://localhost:8080
+  # Digest-pinned Helix plugin-wheel runtime image for isolated community API boot.
+  plugin_wheel_runtime_image:
   # Absolute HTTP or HTTPS base URL advertised to clients. Defaults to base_url when it is HTTP or HTTPS. Use this when services connect through an internal URL but clients reach a different gateway origin.
   advertised_base_url:
   # Optional loopback address override for job containers to reach Helix services. If not specified, automatically determined based on platform: macOS uses 'host.docker.internal', Docker containers use container hostname, Linux host network uses no override. Can be set via config file or NHX_LOOPBACK_ADDRESS env var.
@@ -1019,6 +1021,8 @@ studio:
   telemetry_enabled: false
   # Model Studio preselects when a registered agent config uses ${NEMO_DEFAULT_MODEL}, as a `workspace/name` model reference. Defaults to the NEMO_DEFAULT_MODEL environment variable.
   default_model: ''
+  # Accept plugin load-failure reports from Studio and write them to the platform log. When unset, reports are accepted only while platform auth is disabled (local use). Setting it to true while platform auth is enabled exposes an unauthenticated log-writing endpoint (everything under /studio bypasses the auth middleware). Auth enforced by a reverse proxy in front of a platform with auth.enabled: false counts as 'auth disabled': the endpoint turns on, still restricted to loopback browser origins and bounded.
+  plugin_error_reports_enabled:
   # Studio UI OpenTelemetry settings.
   otel:
     # Internal OTLP/HTTP collector base URL used by the Studio telemetry proxy. | default: ''

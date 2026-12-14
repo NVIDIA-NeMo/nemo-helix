@@ -14,8 +14,10 @@ from nemo_deployments_plugin.backends.docker.containers import (
     build_docker_plan,
     validate_config_for_docker,
 )
-from nemo_deployments_plugin.entities import Container, ContainerPort, DeploymentConfig
+from nemo_deployments_plugin.deployment_auth import resolve_deployment_auth_config
+from nemo_deployments_plugin.entities import Container, ContainerPort, DeploymentConfig, WorkloadIdentitySpec
 from nemo_helix_plugin.auth import AuthContext
+from nemo_helix_plugin.community_plugins.invocation import INVOCATION_KIND
 
 _AUTH_PROXY_MOD = "nemo_deployments_plugin.auth_proxy"
 
@@ -51,6 +53,29 @@ def test_auth_proxy_injected_as_docker_sidecar_when_auth_on(exchange: bool) -> N
     assert env["NHX_BASE_URL"] == "http://host.docker.internal:8080"
     # Sidecar must not declare ports (shares netns).
     assert proxy.ports == []
+
+
+def test_invocation_api_has_only_an_uncredentialed_primary() -> None:
+    cfg = DeploymentConfig(
+        workspace="system",
+        name="plugin-phoenix-api",
+        containers=[Container(name="api", image="example/phoenix")],
+        workload_identity=WorkloadIdentitySpec(
+            enabled=True, workload_kind=INVOCATION_KIND, workload_id="aaaaaaaa-1111-4222-8333-444444444444"
+        ),
+    )
+    with (
+        patch(f"{_AUTH_PROXY_MOD}.platform_auth_enabled", return_value=True),
+        patch("nemo_deployments_plugin.deployment_auth.platform_auth_enabled", return_value=True),
+    ):
+        plan = build_docker_plan(cfg, auth_context=AuthContext(principal_id="service:plugins"))
+        assert plan.primary.name == "api" and not plan.sidecars and not plan.init_containers
+        resolved = resolve_deployment_auth_config(cfg, allow_invocation_api=True)
+        assert not resolved.auth_proxy_sidecar and resolved.workload_identity and not resolved.workload_identity.enabled
+        with pytest.raises(ValueError, match="registry-owned"):
+            build_docker_plan(cfg, auth_context=AuthContext(principal_id="someone"))
+        with pytest.raises(ValueError, match="Docker executor"):
+            resolve_deployment_auth_config(cfg)
 
 
 def test_auth_proxy_not_injected_when_auth_off() -> None:

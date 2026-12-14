@@ -3,17 +3,33 @@
 
 """Additional authorization for core control entities and resolved references."""
 
+from collections.abc import AsyncIterator
+from contextvars import ContextVar
 from typing import Literal
 
-from fastapi import HTTPException, status
+from fastapi import HTTPException, Request, status
+from nemo_helix_plugin.auth.workload_delegations import SYSTEM_WORKSPACE
 from nhx.common.api.filter import FilterOperation, LogicalOperation
 from nhx.common.auth import ALL_WORKSPACES
 from nhx.common.auth.client import AuthClient
+from nhx.common.auth.plugin_local_admin import local_plugin_admin, local_plugin_peer
 from nhx.core.entities.app.repository import WorkspaceRepositoryInterface
 from nhx.core.entities.utils.filter import RelationshipFilterOperation
 
 CONTROL_ENTITY_TYPES = frozenset({"role_binding", "access_key"})
 EntityOperation = Literal["create", "read", "list", "update", "delete"]
+
+
+_local_registry_request: ContextVar[Request | None] = ContextVar("local_registry_request", default=None)
+
+
+async def registry_request_context(request: Request) -> AsyncIterator[None]:
+    # A service principal header alone is not authenticated in local demo mode.
+    token = _local_registry_request.set(request)
+    try:
+        yield
+    finally:
+        _local_registry_request.reset(token)
 
 
 async def require_control_entity_access(
@@ -22,6 +38,17 @@ async def require_control_entity_access(
     entity_type: str,
     operation: EntityOperation,
 ) -> None:
+    if entity_type == "plugins_installation":
+        request = _local_registry_request.get()
+        local_check = local_plugin_peer if operation in {"read", "list"} else local_plugin_admin
+        if (
+            workspace == SYSTEM_WORKSPACE
+            and auth_client.principal.id == "service:plugins"
+            and not auth_client.principal.on_behalf_of
+            and (auth_client.auth_enabled or (request is not None and local_check(request)))
+        ):
+            return
+        raise HTTPException(403, "Plugin installation records are private to the registry")
     if entity_type not in CONTROL_ENTITY_TYPES or not auth_client.auth_enabled:
         return
     permissions = {
@@ -50,6 +77,8 @@ async def get_control_entity_list_workspaces(
     accessible_workspaces: set[str] | None,
 ) -> set[str] | None:
     """Restrict control collections to real workspaces with the caller's IAM grant."""
+    if entity_type == "plugins_installation":
+        raise HTTPException(403, "Plugin installations cannot be listed across workspaces")
     if entity_type not in CONTROL_ENTITY_TYPES or not auth_client.auth_enabled:
         return accessible_workspaces
 

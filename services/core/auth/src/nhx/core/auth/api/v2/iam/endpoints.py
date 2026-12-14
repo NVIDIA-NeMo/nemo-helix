@@ -3,12 +3,12 @@
 
 """IAM endpoints for Auth Service."""
 
-import hashlib
 import logging
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
+from nemo_helix_plugin.iam.naming import role_binding_name
 from nhx.common.api.common import DeleteResponse, ErrorResponse, Page
 from nhx.common.api.filter import ComparisonOperation, FilterOperation, FilterOperator, LogicalOperation
 from nhx.common.api.parsed_filter import ParsedFilter, make_filter_dep
@@ -35,17 +35,6 @@ def require_service_principal_for_iam_role_bindings(auth_client: AuthClient) -> 
     if auth_client.principal.caller_kind == "service_principal":
         return
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
-
-
-def _generate_binding_name(principal: str, workspace: str, role: str) -> str:
-    """Generate a deterministic short name for a role binding.
-
-    Uses a hash of the composite key to ensure uniqueness while staying
-    within the 32-character limit for entity names.
-    """
-    composite_key = f"{principal}:{workspace}:{role}"
-    hash_digest = hashlib.sha256(composite_key.encode()).hexdigest()[:24]
-    return f"rb-{hash_digest}"  # rb- prefix + 24 hex chars = 27 chars
 
 
 async def _get_role_binding_by_name(
@@ -163,6 +152,8 @@ async def create_role_binding(
 
     # Check if there's already an active binding for this principal/workspace/role
     target_workspace = role_binding.workspace or "system"
+    if role_binding.role.startswith("PluginCallback:"):
+        raise HTTPException(422, "Interactive callbacks do not use IAM service-role bindings")
     existing_all = await entities_client.list(
         RoleBindingEntity,
         workspace=ALL_WORKSPACES,
@@ -183,7 +174,7 @@ async def create_role_binding(
 
     # The binding name is deterministic and revoke is a soft delete, so a previously revoked
     # binding still owns the name. Reactivate it instead of adding a row that would collide.
-    binding_name = _generate_binding_name(role_binding.principal, target_workspace, role_binding.role)
+    binding_name = role_binding_name(role_binding.principal, target_workspace, role_binding.role)
     revoked = next((b for b in existing_all.data if b.name == binding_name), None)
     if revoked is not None:
         revoked.revoked_at = None

@@ -1,0 +1,133 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Compile a consented image API into requests for the Deployments service."""
+
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+from uuid import UUID
+
+from nemo_helix_plugin.auth.workload_delegations import SYSTEM_WORKSPACE
+from nemo_helix_plugin.community_plugins.callback_identity import PLUGIN_CALLBACK_URL_ENV
+from nemo_helix_plugin.community_plugins.deployable import (
+    BootSource,
+    ComponentMapping,
+    DeploymentManifest,
+    EnvSetting,
+    ImageSource,
+)
+from nemo_helix_plugin.community_plugins.invocation import CALLBACK_PREFIX, INVOCATION_KIND
+from nemo_helix_plugin.community_plugins.token_contract import (
+    PLUGIN_AUDIENCE_ENV,
+    PLUGIN_ISSUER_ENV,
+    PLUGIN_JWKS_ENV,
+    plugin_audience,
+)
+from nemo_helix_plugin.deployments.types import (
+    ContainerPort,
+    CreateDeploymentConfigRequest,
+    CreateDeploymentRequest,
+    HTTPGetAction,
+    Probe,
+    RequestContainer,
+    RequestEnvVar,
+    SecretRef,
+    WorkloadIdentitySpec,
+)
+from nhx.common.auth.access_keys import ACCESS_KEY_JWKS_PATH, platform_token_issuer
+from nhx.common.config import get_auth_config, get_platform_config
+
+
+@dataclass(frozen=True)
+class ApiDeploymentPlan:
+    workspace: str
+    config: CreateDeploymentConfigRequest
+    deployment: CreateDeploymentRequest
+
+
+def validate_api(manifest: DeploymentManifest[EnvSetting], installation_id: UUID | None) -> None:
+    plugin = manifest.plugin
+    api = plugin.components.api
+    if not api:
+        raise ValueError("Local plugin deployment requires an API component")
+    if api.replicas != 1:
+        raise ValueError("Local plugin deployment supports exactly one API replica")
+    if plugin.components.controller or plugin.components.tasks:
+        raise ValueError("Controller and task installation is not supported yet")
+    if plugin.permissions and installation_id is None:
+        raise ValueError("Installation with plugin callback permissions requires authenticated workload exchange")
+    if plugin.permissions and not plugin.callback_workspaces:
+        raise ValueError("Callback permissions require consent to concrete callback_workspaces")
+    if plugin.credential and any(isinstance(endpoint, ComponentMapping) for endpoint in plugin.endpoints):
+        raise ValueError("Component endpoints use gateway JWTs, not workspace bearer credentials")
+    if any(item.name.startswith("NHX_PLUGIN_") for item in (*api.env, *api.secrets)):
+        raise ValueError("NHX_PLUGIN_* verifier settings are managed by Helix")
+
+
+def plan_image_api(
+    manifest: DeploymentManifest[EnvSetting],
+    *,
+    installation_id: UUID | None = None,
+    resolved_image: ImageSource | None = None,
+) -> ApiDeploymentPlan:
+    validate_api(manifest, installation_id)
+    plugin = manifest.plugin
+    api = plugin.components.api
+    assert api is not None
+    image = api.source if isinstance(api.source, ImageSource) else resolved_image
+    if image is None:
+        raise ValueError("Plugin API source requires a resolved digest-pinned image")
+    name = f"plugin-{plugin.name}-api"
+    env = [RequestEnvVar(name=item.name, value=item.value) for item in api.env]
+    env.extend(
+        RequestEnvVar(name=item.name, secretRef=SecretRef(workspace=SYSTEM_WORKSPACE, name=item.secret_name))
+        for item in api.secrets
+    )
+    origin = urlsplit(get_platform_config().effective_advertised_base_url)
+    if origin.hostname in {"localhost", "127.0.0.1", "::1"}:
+        authority = "host.docker.internal" + (f":{origin.port}" if origin.port else "")
+        origin = origin._replace(netloc=authority)
+    env.extend(
+        [
+            RequestEnvVar(name=PLUGIN_AUDIENCE_ENV, value=plugin_audience(plugin.name)),
+            RequestEnvVar(name=PLUGIN_ISSUER_ENV, value=platform_token_issuer(get_auth_config())),
+            RequestEnvVar(name=PLUGIN_JWKS_ENV, value=origin.geturl().rstrip("/") + ACCESS_KEY_JWKS_PATH),
+        ]
+    )
+    if installation_id is not None:
+        env.append(
+            RequestEnvVar(
+                name=PLUGIN_CALLBACK_URL_ENV, value=origin.geturl().rstrip("/") + CALLBACK_PREFIX + "/" + plugin.name
+            )
+        )
+    if isinstance(api.source, BootSource):
+        wheel = api.source.boot.wheel
+        env.extend(
+            [
+                RequestEnvVar(name="NHX_PLUGIN_WHEEL_URL", value=wheel.url),
+                RequestEnvVar(name="NHX_PLUGIN_WHEEL_SHA256", value=wheel.sha256),
+                RequestEnvVar(name="NHX_PLUGIN_PORT", value=str(api.port)),
+            ]
+        )
+    container = RequestContainer(
+        name="api",
+        image=image.image,
+        env=env,
+        ports=[ContainerPort(name="http", containerPort=api.port)],
+        readinessProbe=Probe(httpGet=HTTPGetAction(path=api.health, port=api.port)),
+    )
+    return ApiDeploymentPlan(
+        workspace=SYSTEM_WORKSPACE,
+        config=CreateDeploymentConfigRequest(
+            name=name,
+            containers=[container],
+            restartPolicy="Always",
+            workloadIdentity=WorkloadIdentitySpec(
+                enabled=False, workloadKind=INVOCATION_KIND, workloadId=str(installation_id)
+            )
+            if installation_id is not None
+            else None,
+            labels={"nhx.nvidia.com/plugin": plugin.name, "nhx.nvidia.com/plugin-component": "api"},
+        ),
+        deployment=CreateDeploymentRequest(name=name, deployment_config=name, desired_state="READY"),
+    )

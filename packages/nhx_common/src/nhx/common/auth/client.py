@@ -11,6 +11,9 @@ from typing import Any, List, Optional
 
 import httpx
 from nemo_helix_plugin.auth import SERVICE_ATTRIBUTES_CLAIM
+from nemo_helix_plugin.community_plugins.callback_identity import (
+    PLUGIN_PRINCIPAL_PREFIX,
+)
 from nhx.common.config import AuthConfig
 from nhx.common.platform_endpoint import parse_platform_endpoint, require_authorization_header_endpoint
 from pydantic import BaseModel, Field, JsonValue
@@ -535,6 +538,9 @@ class AuthClient(BaseModel):
         if not self.policy_decision_point_base_url:
             raise RuntimeError("Policy Decision Point URL not configured for role checks")
 
+        if self.principal.id.startswith(PLUGIN_PRINCIPAL_PREFIX):
+            # Do not turn a plugin actor into its effective subject for a role lookup.
+            return False
         effective_principal = self.principal.effective_principal
         auth_input = {
             "principal_id": effective_principal.id,
@@ -570,6 +576,8 @@ class AuthClient(BaseModel):
             logger.debug("Auth disabled, allowing all permissions on behalf of principal")
             return True
 
+        if self.principal.id.startswith(PLUGIN_PRINCIPAL_PREFIX):
+            return False
         delegated_auth_client = AuthClient(
             principal=self.principal.to_on_behalf_of(), config=self.config, http_client=self.http_client
         )

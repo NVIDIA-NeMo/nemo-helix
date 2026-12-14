@@ -120,6 +120,7 @@ describe('Routes', () => {
         ROUTES.workspace.baseModels,
         ROUTES.workspace.baseModelsNew,
         ROUTES.workspace.baseModelsModel,
+        ROUTES.workspace.communityPlugins,
         ROUTES.workspace.dataDesignerJobList,
         ROUTES.workspace.dataDesignerJobDetails,
         ROUTES.workspace.dataDesignerJobNew,
