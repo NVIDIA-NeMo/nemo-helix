@@ -38,6 +38,7 @@ from nemo_evals.jobs.metric_resolution import (
     resolve_metrics_to_inline,
     resolve_model_ref,
     to_runtime_bundle,
+    with_nested_metrics,
 )
 from nemo_evals.shared.metric_bundles.bundles import unbundle_metric
 from nemo_evals.source_authorization import SourceReadAuthorizer
@@ -372,7 +373,9 @@ async def _resolve_metrics(
         model_client=model_client,
     )
     runtime = [unbundle_metric(to_runtime_bundle(metric)) for metric in resolved]
-    model_backed = [metric for metric in runtime if isinstance(metric, MetricWithModels)]
+    # A metric that carries another model-backed metric, as a decision judge carries its fallback
+    # judge, can call both, so each one counts.
+    model_backed = [metric for metric in with_nested_metrics(runtime) if isinstance(metric, MetricWithModels)]
     if len(model_backed) > MAX_MODEL_BACKED_METRICS:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
