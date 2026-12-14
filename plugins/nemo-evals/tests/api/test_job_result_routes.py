@@ -511,7 +511,11 @@ async def test_a_stalled_write_from_an_attempt_that_never_registered_cant_take_t
 
 
 async def test_a_rerun_writes_its_record_and_the_earlier_attempts_token_cant(routes) -> None:
-    """User B reruns after attempt 1 failed before registering: the rerun's scores publish, not attempt 1's."""
+    """User B reruns after attempt 1 failed before registering: the rerun's scores publish, not attempt 1's.
+
+    This checks the attempt rule alone, so the rerun's token is given a grant. A rerun through the Jobs API has
+    none today: see ``test_a_rerun_or_an_edited_job_has_lost_its_grant_and_cant_publish``.
+    """
     job = routes.jobs.put("eval-7", _AGENT, attempt="att-2")
     routes.jobs.register(job, _AGENT)
     routes.as_job(job, attempt="att-1")
@@ -521,6 +525,22 @@ async def test_a_rerun_writes_its_record_and_the_earlier_attempts_token_cant(rou
     response = await routes.write(_AGENT, job.name, bundle_ref=own_ref(job, _AGENT), target_name="attempt-2")
     assert response.status_code == 200
     assert (await routes.stored(_AGENT, "eval-7")).target_name == "attempt-2"
+
+
+@_KINDS
+async def test_a_rerun_or_an_edited_job_has_lost_its_grant_and_cant_publish(routes, kind) -> None:
+    """Known gap: the Jobs service drops a service's attributes on a rerun and on any ``PATCH``, so the token of a
+    rerun, or of a Job whose description was edited before its step started, carries no grant.
+
+    The Job is still the one Evals submitted, registered and on its current attempt; only the grant is gone. Until
+    Evals has a trusted way to tell such a Job from one it never submitted, the write is refused.
+    """
+    job = routes.jobs.put("eval-7", kind, attempt="att-2")
+    routes.jobs.register(job, kind)
+    routes.as_job(job, grant=None)
+    response = await routes.write(kind, job.name, bundle_ref=own_ref(job, kind))
+    assert response.status_code == 403
+    assert routes.writes == 0
 
 
 # --- reserved run names ------------------------------------------------------------------------------------------------
