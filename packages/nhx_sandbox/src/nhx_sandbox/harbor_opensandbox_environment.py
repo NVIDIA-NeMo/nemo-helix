@@ -68,7 +68,7 @@ from nhx_sandbox.backends.opensandbox.termination import OpenSandboxTerminationD
 from nhx_sandbox.compose_env import expand_env
 from nhx_sandbox.core.termination import check_termination, write_termination
 from nhx_sandbox.egress import EgressAllowlist, EgressPolicy, build_egress_policy
-from nhx_sandbox.harbor_network_policy import egress_targets, uncovered_allowlist_hosts
+from nhx_sandbox.harbor_network_policy import egress_targets, network_capabilities, uncovered_allowlist_hosts
 from nhx_sandbox.harbor_opensandbox_cleanup import applied_egress_filename
 from nhx_sandbox.harbor_opensandbox_driver import (
     CREATE_ATTEMPT_METADATA_KEY,
@@ -355,16 +355,9 @@ class NemoOpenSandboxEnvironment(BaseEnvironment):
         """
         wanted = {
             "gpus": True,
-            "disable_internet": True,
             "mounted": False,
             "docker_compose": self._services is not None,
-            "network_allowlist": True,
-            "network_allowlist_hostnames": True,
-            "network_allowlist_wildcard_hostnames": True,
-            "network_allowlist_ipv4_addresses": True,
-            "network_allowlist_ipv6_addresses": True,
-            "network_allowlist_ipv4_cidrs": True,
-            "network_allowlist_ipv6_cidrs": True,
+            **network_capabilities(),
         }
         fields = EnvironmentCapabilities.model_fields
         return EnvironmentCapabilities(**{name: value for name, value in wanted.items() if name in fields})

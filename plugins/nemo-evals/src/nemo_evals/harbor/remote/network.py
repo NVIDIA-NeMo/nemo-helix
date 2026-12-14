@@ -22,7 +22,7 @@ from nemo_evals.harbor.remote.profile import ResolvedHarborSandboxPolicy
 from nhx_sandbox.harbor_network_policy import egress_targets
 from pydantic import BaseModel, ConfigDict
 
-NetworkPhase = Literal["environment", "agent", "verifier_environment", "verifier"]
+SandboxRole = Literal["agent", "verifier"]
 
 
 def trusted_hosts(policy: ResolvedHarborSandboxPolicy) -> list[str]:
@@ -55,39 +55,100 @@ def sandbox_egress_targets(
     return (*task_hosts, *agent_channel)
 
 
-class PhaseNetworkPolicy(BaseModel):
-    """The network policy ``task.toml`` gives one phase of a trial, before the sandbox profile is applied."""
+class SandboxNetworkPolicy(BaseModel):
+    """The network policy one sandbox of a task's trials is created with, before the sandbox profile is applied.
+
+    Attributes:
+        role: ``agent`` for the sandbox the agent runs in, ``verifier`` for a verifier's own sandbox.
+        steps: The steps whose verifier gets a sandbox with this policy, for a multi-step task; empty for
+            the agent sandbox, which every step shares, and for a task without steps.
+        policy: The policy the sandbox starts with and keeps.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    role: SandboxRole
+    steps: tuple[str, ...] = ()
+    policy: NetworkPolicy
+
+
+class PhaseNetworkChange(BaseModel):
+    """A phase whose ``task.toml`` policy differs from the policy the sandbox it runs in was created with.
+
+    Attributes:
+        step: The step that sets it, for a multi-step task.
+        role: Whose phase it is: the agent's run or the verifier's.
+        sandbox: The sandbox the phase runs in; a verifier runs in the agent's unless it has its own.
+        phase: The policy the phase asks for.
+        baseline: The policy that sandbox starts with.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     step: str | None
-    phase: NetworkPhase
-    policy: NetworkPolicy
+    role: SandboxRole
+    sandbox: SandboxRole
+    phase: NetworkPolicy
+    baseline: NetworkPolicy
 
 
-def task_network_phases(task: TaskConfig) -> list[PhaseNetworkPolicy]:
-    """Every network policy a task's trial runs under, in order: per step, sandbox start, agent run, verifier.
+class TaskNetworkPlan(BaseModel):
+    """The sandboxes a task's trials create, and the phases that ask a sandbox to change its network."""
 
-    ``environment`` is the policy the agent sandbox is created with, which also holds during agent setup.
-    ``verifier_environment`` is the policy a separate verifier sandbox is created with; a verifier that
-    shares the agent sandbox has none. ``verifier`` is the policy while the verifier runs, in the agent
-    sandbox or in its own. Resolved by Harbor's own trial planner with no run-level host additions, as task
-    Jobs run it.
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    sandboxes: tuple[SandboxNetworkPolicy, ...]
+    phase_changes: tuple[PhaseNetworkChange, ...]
+
+
+def task_network_plan(task: TaskConfig) -> TaskNetworkPlan:
+    """One network policy per sandbox of a task's trials, with every phase that asks for a different one.
+
+    Resolved by Harbor's own trial planner with no run-level host additions, as task Jobs run it, over
+    every step of a multi-step task.
+
+    - The agent sandbox comes first. Its policy is the task's ``[environment]`` baseline, which every step
+      shares and which also holds during agent setup.
+    - A verifier with its own environment gets its own sandbox, whose baseline may differ from the agent's.
+      Steps whose verifier sandboxes start with the same policy share one entry that names them all.
+    - A phase change is compared the way Harbor's trial does: the agent phase against the agent sandbox's
+      baseline, and the verifier phase against the baseline of the sandbox it runs in. An environment that
+      can't change a sandbox's network after it starts refuses a trial with any.
     """
-    phases: list[PhaseNetworkPolicy] = []
     steps: Sequence[StepConfig | None] = task.steps or [None]
+    agent_baseline: NetworkPolicy | None = None
+    verifier_steps: dict[tuple[str, tuple[str, ...]], tuple[NetworkPolicy, list[str]]] = {}
+    changes: list[PhaseNetworkChange] = []
     for step in steps:
         mode = resolve_step_verifier_mode(task, step) if step is not None else resolve_task_verifier_mode(task)
         plan = resolve_trial_network_plan(task, TrialAgentConfig(), TrialEnvironmentConfig(), step, verifier_mode=mode)
         name = step.name if step is not None else None
-        phases += [
-            PhaseNetworkPolicy(step=name, phase="environment", policy=plan.agent_env_baseline),
-            PhaseNetworkPolicy(step=name, phase="agent", policy=plan.agent_phase),
-        ]
-        if plan.verifier_env_baseline is not None:
-            # Harbor validates this policy when it starts the verifier's sandbox, whatever the verifier phase sets.
-            phases.append(
-                PhaseNetworkPolicy(step=name, phase="verifier_environment", policy=plan.verifier_env_baseline)
+        agent_baseline = plan.agent_env_baseline
+        if plan.agent_phase != plan.agent_env_baseline:
+            changes.append(
+                PhaseNetworkChange(
+                    step=name, role="agent", sandbox="agent", phase=plan.agent_phase, baseline=plan.agent_env_baseline
+                )
             )
-        phases.append(PhaseNetworkPolicy(step=name, phase="verifier", policy=plan.verifier_phase))
-    return phases
+        if plan.verifier_phase != plan.verifier_phase_baseline:
+            changes.append(
+                PhaseNetworkChange(
+                    step=name,
+                    role="verifier",
+                    sandbox="agent" if plan.verifier_env_baseline is None else "verifier",
+                    phase=plan.verifier_phase,
+                    baseline=plan.verifier_phase_baseline,
+                )
+            )
+        if plan.verifier_env_baseline is not None:
+            baseline = plan.verifier_env_baseline
+            key = (baseline.network_mode.value, tuple(baseline.allowed_hosts))
+            verifier_steps.setdefault(key, (baseline, []))[1].extend([name] if name is not None else [])
+    if agent_baseline is None:
+        raise ValueError("a task has at least one trial plan")
+    sandboxes = [SandboxNetworkPolicy(role="agent", policy=agent_baseline)]
+    sandboxes += [
+        SandboxNetworkPolicy(role="verifier", steps=tuple(names), policy=baseline)
+        for baseline, names in verifier_steps.values()
+    ]
+    return TaskNetworkPlan(sandboxes=tuple(sandboxes), phase_changes=tuple(changes))

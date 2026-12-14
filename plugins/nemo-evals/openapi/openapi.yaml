@@ -1311,47 +1311,29 @@ paths:
       tags:
       - Evals Plugin Sandbox Profile Routes
       summary: Preview Sandbox Network
-      description: 'Preview the network each task of a taskset would get under a sandbox
-        profile, before submitting a run.
-
-
-        A profile''s listing shows its configured rules. What one task''s sandbox
-        may reach also depends on the
-
-        network mode in its `task.toml`: a `public` task gets the profile''s `egress_allow`,
-        an `allowlist` task
-
-        its own hosts plus the profile''s `agent_channel`, and a `no-network` task
-        the `agent_channel` only.
-
-        This combines them with the code task Jobs build each sandbox''s policy with,
-        for the deployment''s
-
-        current configuration, and writes nothing.
-
-
-        Each task lists the phases of its trial: the policy its sandbox starts with,
-        the agent''s run and the
-
-        verifier''s, per step for a multi-step task. A phase with `uncovered_hosts`
-        asks for hosts the profile
-
-        doesn''t cover, which fails the task''s trials; the task is then marked `refused`.
-        A submit does not
-
-        check this: it is reported here so it can be fixed first.
-
-
-        Only host names are reported. The policy a sandbox is sent also denies private
-        address ranges. When
-
-        `enforced` is false the profile''s rules are never read back from the sandbox,
-        so treat the hosts as
-
-        unenforced.
-
-
-        The caller must be able to read the taskset and each of its tasks.'
+      description: "Preview the network each task of a taskset would get under a sandbox\
+        \ profile, before submitting a run.\n\nA profile's listing shows its configured\
+        \ rules. What one task's sandbox may reach also depends on the\nnetwork mode\
+        \ in its `task.toml`: a `public` task gets the profile's `egress_allow`, an\
+        \ `allowlist` task\nits own hosts plus the profile's `agent_channel`, and\
+        \ a `no-network` task the `agent_channel` only.\nThis combines them with the\
+        \ code task Jobs build each sandbox's policy with, for the deployment's\n\
+        current configuration, and writes nothing.\n\nEach task lists the sandboxes\
+        \ a trial creates, each with the one network it keeps: the agent's\nsandbox,\
+        \ and a verifier's own sandbox when the task gives its verifier a separate\
+        \ environment. A task\nis `refused`, with every reason in `refusals`, when\
+        \ its trials would fail:\n\n- a sandbox asks for allowlist hosts the profile\
+        \ doesn't cover (`uncovered_hosts`);\n- `task.toml` gives the agent's run\
+        \ or the verifier a network policy that differs from the one its\n  sandbox\
+        \ starts with. A sandbox's network can't change after it starts, so such a\
+        \ trial is refused\n  whichever step sets it.\n\nA submit does not check either:\
+        \ they are reported here so they can be fixed first.\n\nOnly host names are\
+        \ reported. The policy a sandbox is sent also denies private address ranges.\
+        \ When\n`enforced` is false the profile's rules are never read back from the\
+        \ sandbox, so treat the hosts as\nunenforced. With `egress_verification` `default_action`,\
+        \ a sandbox that allows more than the hosts\nlisted is only logged, so the\
+        \ list is what was requested, not a verified complete one.\n\nThe caller must\
+        \ be able to read the taskset and each of its tasks."
       operationId: preview_sandbox_profile_network_apis_evals_v2_workspaces__workspace__agent_evaluate_sandbox_profiles__profile__network_get
       parameters:
       - name: workspace
@@ -8471,6 +8453,47 @@ components:
       - format
       title: NemoAgentToolkitAgent
       description: NeMo Agent Toolkit target normalized to the shared streaming transport.
+    NetworkRefusal:
+      properties:
+        reason:
+          type: string
+          enum:
+          - uncovered_hosts
+          - unsupported_network_change
+          title: Reason
+          description: 'uncovered_hosts: a sandbox asks for allowlist hosts the profile
+            doesn''t cover. unsupported_network_change: task.toml gives the agent''s
+            run or the verifier a network policy that differs from the one its sandbox
+            starts with, and a sandbox''s network can''t change after it starts.'
+        step:
+          oneOf:
+          - type: string
+          - type: 'null'
+          title: Step
+          description: The step that sets the changed policy, for a multi-step task;
+            else null.
+        role:
+          type: string
+          enum:
+          - agent
+          - verifier
+          title: Role
+          description: 'For unsupported_network_change, whose phase asks for the change:
+            the agent''s run or the verifier. For uncovered_hosts, the sandbox that
+            asks for the hosts.'
+        detail:
+          type: string
+          title: Detail
+          description: The reason in words, with the modes or hosts involved.
+      additionalProperties: false
+      type: object
+      required:
+      - reason
+      - step
+      - role
+      - detail
+      title: NetworkRefusal
+      description: One reason a task's trials would be refused under the profile.
     PaginationData:
       properties:
         page:
@@ -9671,17 +9694,20 @@ components:
           type: boolean
           title: Enforced
           description: 'False when egress_verification is off: the rules are sent
-            to each sandbox but never read back, so nothing confirms the hosts listed
-            here are the only ones reachable.'
+            to each sandbox but never read back, so nothing confirms them. True otherwise:
+            each sandbox''s policy is read back and must deny by default. True does
+            not mean the listed hosts were verified as complete: only strict fails
+            a trial whose sandbox allows a host that wasn''t requested, and default_action
+            only logs it.'
         agent_setup_hosts:
           items:
             type: string
           type: array
           title: Agent Setup Hosts
-          description: Hosts opened on top of a phase's allowed_hosts only while the
-            agent installs itself, then removed. Empty when the profile configures
-            none or egress_verification is off. They also aren't opened in a trial
-            that runs on its agent layer, where the agent is already installed.
+          description: Hosts opened on top of the agent sandbox's allowed_hosts only
+            while the agent installs itself, then removed. Empty when the profile
+            configures none or egress_verification is off. They also aren't opened
+            in a trial that runs on its agent layer, where the agent is already installed.
         tasks:
           items:
             $ref: '#/components/schemas/TaskSandboxNetwork'
@@ -10000,63 +10026,6 @@ components:
 
         Additional task- or runtime-specific inputs, such as `gym_row` for Gym tasks,
         are also accepted fields.'
-    TaskPhaseNetwork:
-      properties:
-        step:
-          oneOf:
-          - type: string
-          - type: 'null'
-          title: Step
-          description: The task step, for a multi-step task; else null.
-        phase:
-          type: string
-          enum:
-          - environment
-          - agent
-          - verifier_environment
-          - verifier
-          title: Phase
-          description: 'environment: the policy the agent''s sandbox is created with,
-            which also holds during agent setup. agent: while the agent runs. verifier_environment:
-            the policy a separate verifier sandbox is created with; absent when the
-            verifier shares the agent''s sandbox. verifier: while the verifier runs,
-            in the agent''s sandbox or its own.'
-        network_mode:
-          type: string
-          enum:
-          - public
-          - allowlist
-          - no-network
-          title: Network Mode
-          description: The network mode task.toml gives this phase.
-        allowed_hosts:
-          items:
-            type: string
-          type: array
-          title: Allowed Hosts
-          description: 'The hosts the sandbox is allowed to reach in this phase, with
-            everything else denied: the profile''s egress_allow for a public task,
-            the task''s own hosts plus the profile''s agent_channel for an allowlist
-            task, and the agent_channel alone for a no-network task. Empty means no
-            host.'
-        uncovered_hosts:
-          items:
-            type: string
-          type: array
-          title: Uncovered Hosts
-          description: 'Hosts an allowlist task asks for that no egress_allow entry
-            of the profile covers. Any entry here fails the trial: a task may narrow
-            the profile''s hosts, never extend them.'
-      additionalProperties: false
-      type: object
-      required:
-      - step
-      - phase
-      - network_mode
-      - allowed_hosts
-      - uncovered_hosts
-      title: TaskPhaseNetwork
-      description: What one phase of a task's trial may reach under the profile.
     TaskProvenance:
       properties:
         entity_name:
@@ -10090,6 +10059,63 @@ components:
         \ It may name a tag or a content\ndigest. Anything **persisted** as a published\
         \ snapshot must carry a resolved digest: tags move,\nand a stored tag fragment\
         \ would silently re-point published membership."
+    TaskSandbox:
+      properties:
+        sandbox:
+          type: string
+          enum:
+          - agent
+          - verifier
+          title: Sandbox
+          description: 'agent: the sandbox the agent is set up and runs in, and the
+            verifier too unless it has its own. verifier: a verifier''s own sandbox,
+            for a task that gives its verifier a separate environment.'
+        steps:
+          items:
+            type: string
+          type: array
+          title: Steps
+          description: For a verifier sandbox of a multi-step task, the steps whose
+            verifier starts with this network. Empty for the agent sandbox, which
+            every step shares, and for a task without steps.
+        network_mode:
+          type: string
+          enum:
+          - public
+          - allowlist
+          - no-network
+          title: Network Mode
+          description: The network mode task.toml gives the sandbox's environment.
+        allowed_hosts:
+          items:
+            type: string
+          type: array
+          title: Allowed Hosts
+          description: 'The hosts requested for the sandbox, with everything else
+            denied: the profile''s egress_allow for a public task, the task''s own
+            hosts plus the profile''s agent_channel for an allowlist task, and the
+            agent_channel alone for a no-network task. Empty means no host. Whether
+            a sandbox is checked to allow exactly these is egress_verification: only
+            strict fails a trial whose sandbox allows more.'
+        uncovered_hosts:
+          items:
+            type: string
+          type: array
+          title: Uncovered Hosts
+          description: 'Hosts an allowlist task asks for that no egress_allow entry
+            of the profile covers. Any entry here fails the trial: a task may narrow
+            the profile''s hosts, never extend them.'
+      additionalProperties: false
+      type: object
+      required:
+      - sandbox
+      - steps
+      - network_mode
+      - allowed_hosts
+      - uncovered_hosts
+      title: TaskSandbox
+      description: What one sandbox of a task's trials may reach under the profile,
+        from creation to the end of the trial.
     TaskSandboxNetwork:
       properties:
         task:
@@ -10103,21 +10129,31 @@ components:
         refused:
           type: boolean
           title: Refused
-          description: True when some phase has uncovered_hosts, so the task's trials
-            would fail.
-        phases:
+          description: True when refusals isn't empty, so the task's trials would
+            fail.
+        refusals:
           items:
-            $ref: '#/components/schemas/TaskPhaseNetwork'
+            $ref: '#/components/schemas/NetworkRefusal'
           type: array
-          title: Phases
-          description: Each phase of the trial, per step, in the order it runs.
+          title: Refusals
+          description: Every reason the task's trials would be refused, over all its
+            steps. Empty when none.
+        sandboxes:
+          items:
+            $ref: '#/components/schemas/TaskSandbox'
+          type: array
+          title: Sandboxes
+          description: The sandboxes a trial of the task creates, the agent's first,
+            each with the one network it keeps. Steps whose verifier sandboxes start
+            with the same network share an entry.
       additionalProperties: false
       type: object
       required:
       - task
       - task_index
       - refused
-      - phases
+      - refusals
+      - sandboxes
       title: TaskSandboxNetwork
       description: The network one task of the taskset gets under the profile.
     TaskSort:

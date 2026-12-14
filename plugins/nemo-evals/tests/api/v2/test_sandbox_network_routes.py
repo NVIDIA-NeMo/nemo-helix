@@ -109,7 +109,11 @@ def by_task(response: httpx.Response) -> dict[str, dict]:
 
 
 def hosts(task: dict) -> dict[str, list[str]]:
-    return {phase["phase"]: phase["allowed_hosts"] for phase in task["phases"]}
+    return {sandbox["sandbox"]: sandbox["allowed_hosts"] for sandbox in task["sandboxes"]}
+
+
+def reasons(task: dict) -> list[str]:
+    return [refusal["reason"] for refusal in task["refusals"]]
 
 
 async def test_each_task_gets_the_profile_combined_with_its_own_mode(preview, taskset):
@@ -122,35 +126,44 @@ async def test_each_task_gets_the_profile_combined_with_its_own_mode(preview, ta
     assert [task["task_index"] for task in body["tasks"]] == list(range(len(TASKS)))
 
     tasks = by_task(response)
-    everywhere = ["environment", "agent", "verifier"]
     # public: the profile's egress_allow.
-    assert hosts(tasks["open"]) == dict.fromkeys(everywhere, [API, "*.wikipedia.org"])
+    assert hosts(tasks["open"]) == {"agent": [API, "*.wikipedia.org"]}
     # no-network: the agent channel only.
-    assert hosts(tasks["offline"]) == dict.fromkeys(everywhere, [API])
+    assert hosts(tasks["offline"]) == {"agent": [API]}
     # allowlist: the task's hosts plus the agent channel.
-    assert hosts(tasks["wiki"]) == dict.fromkeys(everywhere, ["en.wikipedia.org", API])
-    # Only the agent's run is closed.
-    assert hosts(tasks["quiet-agent"]) == {
-        "environment": [API, "*.wikipedia.org"],
-        "agent": [API],
-        "verifier": [API, "*.wikipedia.org"],
-    }
-    assert {phase["network_mode"] for phase in tasks["wiki"]["phases"]} == {"allowlist"}
-    assert all(phase["step"] is None for task in tasks.values() for phase in task["phases"])
+    assert hosts(tasks["wiki"]) == {"agent": ["en.wikipedia.org", API]}
+    assert [sandbox["network_mode"] for sandbox in tasks["wiki"]["sandboxes"]] == ["allowlist"]
+    # One sandbox each, with no steps: none of these tasks has a separate verifier.
+    assert all(len(task["sandboxes"]) == 1 and task["sandboxes"][0]["steps"] == [] for task in tasks.values())
 
 
 async def test_an_allowlist_host_the_profile_does_not_cover_is_reported_as_a_refusal(preview, taskset):
     tasks = by_task(await preview())
     assert tasks["pypi"]["refused"] is True
-    assert {tuple(phase["uncovered_hosts"]) for phase in tasks["pypi"]["phases"]} == {("pypi.org",)}
-    for name in ("open", "offline", "wiki", "quiet-agent"):
-        assert tasks[name]["refused"] is False
-        assert all(phase["uncovered_hosts"] == [] for phase in tasks[name]["phases"])
+    assert tasks["pypi"]["sandboxes"][0]["uncovered_hosts"] == ["pypi.org"]
+    (refusal,) = tasks["pypi"]["refusals"]
+    assert (refusal["reason"], refusal["role"], refusal["step"]) == ("uncovered_hosts", "agent", None)
+    assert refusal["detail"].endswith("pypi.org")
+    for name in ("open", "offline", "wiki"):
+        assert tasks[name]["refused"] is False and tasks[name]["refusals"] == []
+        assert all(sandbox["uncovered_hosts"] == [] for sandbox in tasks[name]["sandboxes"])
+
+
+async def test_a_phase_that_asks_its_sandbox_to_change_network_is_reported_as_a_refusal(preview, taskset):
+    """The agent's run is closed in task.toml, but its sandbox starts public and can't change afterwards."""
+    task = by_task(await preview())["quiet-agent"]
+    assert task["refused"] is True
+    # The sandbox is listed with the one network it keeps, not with a second one for the agent's run.
+    assert hosts(task) == {"agent": [API, "*.wikipedia.org"]}
+    (refusal,) = task["refusals"]
+    assert (refusal["reason"], refusal["role"], refusal["step"]) == ("unsupported_network_change", "agent", None)
+    assert "agent phase asks for network no-network" in refusal["detail"]
+    assert "agent sandbox it runs in starts with public" in refusal["detail"]
 
 
 async def test_a_narrower_profile_refuses_more_tasks(preview, taskset):
     tasks = by_task(await preview("harbor-standard"))
-    assert [name for name, task in tasks.items() if task["refused"]] == ["wiki", "pypi"]
+    assert [name for name, task in tasks.items() if task["refused"]] == ["wiki", "pypi", "quiet-agent"]
     assert hosts(tasks["open"])["agent"] == [API]
 
 
@@ -220,23 +233,67 @@ async def test_the_cross_workspace_path_is_refused(preview, taskset):
     assert response.status_code == 400
 
 
+def network(sandbox_platform, task: dict, profile: str = "harbor-web"):
+    policy = resolve_sandbox_policy(harbor(), sandbox_platform, SandboxSelection(profile=profile))
+    return task_sandbox_network("default/checked", 0, TaskConfig.model_validate(task), policy)
+
+
+def test_a_separate_verifier_with_a_baseline_of_its_own_is_a_second_sandbox(sandbox_platform):
+    """A verifier sandbox may start with a different network than the agent's: that is not a change."""
+    verifier = {"environment": {"network_mode": "allowlist", "allowed_hosts": ["en.wikipedia.org"]}}
+    result = network(sandbox_platform, {"verifier": verifier})
+
+    assert result.refused is False and result.refusals == []
+    assert [(sandbox.sandbox, sandbox.network_mode, sandbox.allowed_hosts) for sandbox in result.sandboxes] == [
+        ("agent", "public", [API, "*.wikipedia.org"]),
+        ("verifier", "allowlist", ["en.wikipedia.org", API]),
+    ]
+
+
 def test_a_separate_verifiers_startup_hosts_count_toward_the_refusal(sandbox_platform):
-    """The verifier phase is closed, but its sandbox starts with an allowlist the profile doesn't cover."""
-    policy = resolve_sandbox_policy(harbor(), sandbox_platform, SandboxSelection(profile="harbor-web"))
+    """Its sandbox starts with an allowlist the profile doesn't cover, and its phase asks to change it."""
     verifier = {
         "network_mode": "no-network",
         "environment": {"network_mode": "allowlist", "allowed_hosts": ["pypi.org"]},
     }
-    network = task_sandbox_network("default/checked", 0, TaskConfig.model_validate({"verifier": verifier}), policy)
+    result = network(sandbox_platform, {"verifier": verifier})
 
-    assert network.refused is True
-    assert [(phase.phase, phase.uncovered_hosts) for phase in network.phases] == [
-        ("environment", []),
-        ("agent", []),
-        ("verifier_environment", ["pypi.org"]),
-        ("verifier", []),
+    assert result.refused is True
+    assert result.sandboxes[1].uncovered_hosts == ["pypi.org"]
+    assert [(refusal.reason, refusal.role) for refusal in result.refusals] == [
+        ("uncovered_hosts", "verifier"),
+        ("unsupported_network_change", "verifier"),
     ]
-    assert network.phases[2].allowed_hosts == ["pypi.org", API]
+    assert "verifier sandbox it runs in starts with allowlist (pypi.org)" in result.refusals[1].detail
+
+
+def test_a_shared_verifiers_override_is_refused(sandbox_platform):
+    result = network(sandbox_platform, {"verifier": {"network_mode": "no-network"}})
+    assert [(refusal.reason, refusal.role) for refusal in result.refusals] == [
+        ("unsupported_network_change", "verifier")
+    ]
+    assert "agent sandbox it runs in starts with public" in result.refusals[0].detail
+    assert [sandbox.sandbox for sandbox in result.sandboxes] == ["agent"]
+
+
+def test_a_multi_step_override_names_the_step_and_shared_verifier_networks_name_every_step(sandbox_platform):
+    separate = {"environment": {"network_mode": "no-network"}}
+    task = {
+        "steps": [
+            {"name": "build", "verifier": separate},
+            {"name": "solve", "verifier": separate, "agent": {"network_mode": "no-network"}},
+            {"name": "report"},
+        ]
+    }
+    result = network(sandbox_platform, task)
+
+    assert [(sandbox.sandbox, sandbox.steps, sandbox.allowed_hosts) for sandbox in result.sandboxes] == [
+        ("agent", [], [API, "*.wikipedia.org"]),
+        ("verifier", ["build", "solve"], [API]),
+    ]
+    (refusal,) = result.refusals
+    assert (refusal.reason, refusal.step, refusal.role) == ("unsupported_network_change", "solve", "agent")
+    assert refusal.detail.startswith("step solve: the agent phase asks for network no-network")
 
 
 async def test_a_member_the_caller_cannot_read_is_refused_before_it_is_resolved(preview, entity_store, authorize):
@@ -258,3 +315,28 @@ async def test_a_member_the_caller_cannot_read_is_refused_before_it_is_resolved(
         "/apis/evals/v2/workspaces/default/tasksets/mixed",
         "/apis/evals/v2/workspaces/secret/tasks/hidden",
     ]
+
+
+async def test_a_member_that_no_longer_exists_is_a_422(preview, entity_store):
+    """A member deleted after the taskset was published is reported like any other unresolvable source."""
+    gone = TaskRef("default/gone#" + "c" * 64)
+    head = await entity_store.create(TasksetEntity(name="stale", workspace="default", tasks=[gone]))
+    await publish_revision(entity_store, entity_store, head, TasksetRevisionEntity)
+
+    response = await preview(taskset="default/stale")
+
+    assert response.status_code == 422
+
+
+async def test_the_taskset_is_read_once(preview, taskset, entity_store, monkeypatch):
+    """The pinned revision and its members come from one read, so a delete in between can't split them."""
+    reads: list[str] = []
+    get = entity_store.get
+
+    async def counting_get(entity_type, *args, **kwargs):
+        reads.append(entity_type.__name__)
+        return await get(entity_type, *args, **kwargs)
+
+    monkeypatch.setattr(entity_store, "get", counting_get)
+    assert (await preview()).status_code == 200
+    assert reads.count("TasksetEntity") == 1

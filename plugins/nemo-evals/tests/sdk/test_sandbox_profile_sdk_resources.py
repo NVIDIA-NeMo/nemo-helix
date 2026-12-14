@@ -150,10 +150,18 @@ PREVIEW = {
             "task": "team-a/task-1",
             "task_index": 0,
             "refused": True,
-            "phases": [
+            "refusals": [
                 {
+                    "reason": "uncovered_hosts",
                     "step": None,
-                    "phase": "agent",
+                    "role": "agent",
+                    "detail": "the agent sandbox asks for hosts the profile doesn't cover: pypi.org",
+                }
+            ],
+            "sandboxes": [
+                {
+                    "sandbox": "agent",
+                    "steps": [],
                     "network_mode": "allowlist",
                     "allowed_hosts": ["pypi.org", "api.svc"],
                     "uncovered_hosts": ["pypi.org"],

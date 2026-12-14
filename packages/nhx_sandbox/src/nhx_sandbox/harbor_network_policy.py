@@ -14,6 +14,27 @@ from harbor.models.task.config import NetworkMode, NetworkPolicy
 from nhx_sandbox.opensandbox_policy import egress_target_covers
 
 
+def network_capabilities() -> dict[str, bool]:
+    """The network capabilities the OpenSandbox environment declares to Harbor, by capability field name.
+
+    A pure declaration, so a caller without an environment reads the same one the environment advertises.
+    ``dynamic_network_policy`` is False: a sandbox's egress policy is set when it is created and can't be
+    replaced afterwards, so Harbor refuses a trial whose agent or verifier phase asks for a different
+    policy than its sandbox started with.
+    """
+    return {
+        "disable_internet": True,
+        "network_allowlist": True,
+        "network_allowlist_hostnames": True,
+        "network_allowlist_wildcard_hostnames": True,
+        "network_allowlist_ipv4_addresses": True,
+        "network_allowlist_ipv6_addresses": True,
+        "network_allowlist_ipv4_cidrs": True,
+        "network_allowlist_ipv6_cidrs": True,
+        "dynamic_network_policy": False,
+    }
+
+
 def uncovered_allowlist_hosts(policy: NetworkPolicy, trusted_hosts: Sequence[str]) -> list[str]:
     """The hosts an ``allowlist`` policy asks for that no trusted host covers, sorted; empty in any other mode.
 

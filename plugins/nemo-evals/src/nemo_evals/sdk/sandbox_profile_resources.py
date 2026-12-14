@@ -40,9 +40,10 @@ def preview_sandbox_network(
 _NETWORK_DOC = """The network each task of ``taskset`` would get under sandbox profile ``profile``, before a run.
 
         ``taskset`` is a stored Harbor taskset, ``name`` or ``workspace/name``, optionally with ``#revision``.
-        Each task lists the hosts its sandbox may reach in each phase of a trial, and ``refused`` is true
-        when a phase asks for hosts the profile doesn't cover, which fails the task's trials. Host names
-        only; when ``enforced`` is false the profile's rules are never read back from the sandbox.
+        Each task lists the hosts each of its sandboxes may reach. ``refused`` is true, with the reasons
+        in ``refusals``, when its trials would fail: a sandbox asks for hosts the profile doesn't cover,
+        or a phase asks for a different network than its sandbox starts with. Host names only; when
+        ``enforced`` is false the profile's rules are never read back from the sandbox.
         """
 
 

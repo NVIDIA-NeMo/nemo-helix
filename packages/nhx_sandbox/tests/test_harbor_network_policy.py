@@ -4,8 +4,9 @@
 """Which hosts a task's network policy allows, given the operator's trusted hosts."""
 
 import pytest
+from harbor.environments.capabilities import EnvironmentCapabilities
 from harbor.models.task.config import NetworkMode, NetworkPolicy
-from nhx_sandbox.harbor_network_policy import egress_targets, uncovered_allowlist_hosts
+from nhx_sandbox.harbor_network_policy import egress_targets, network_capabilities, uncovered_allowlist_hosts
 
 TRUSTED = ("api.svc", "*.wikipedia.org", "10.0.0.0/8")
 
@@ -43,3 +44,13 @@ def test_allowlist_hosts_outside_the_trusted_hosts_are_reported_sorted(hosts, un
 @pytest.mark.parametrize("mode", [NetworkMode.PUBLIC, NetworkMode.NO_NETWORK])
 def test_only_an_allowlist_policy_can_have_uncovered_hosts(mode):
     assert uncovered_allowlist_hosts(NetworkPolicy(network_mode=mode), ()) == []
+
+
+def test_the_declared_network_capabilities_rule_out_changing_a_sandboxes_network():
+    """Harbor refuses a phase policy that differs from its sandbox's baseline unless this is declared True."""
+    declared = network_capabilities()
+    assert declared["dynamic_network_policy"] is False
+    assert declared["network_allowlist"] is True and declared["disable_internet"] is True
+    # Every name the installed Harbor defines is a real capability field.
+    known = {name: value for name, value in declared.items() if name in EnvironmentCapabilities.model_fields}
+    assert EnvironmentCapabilities(**known).dynamic_network_policy is False

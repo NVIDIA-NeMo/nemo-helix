@@ -155,28 +155,32 @@ def list_public_profiles(
     )
 
 
-class TaskPhaseNetwork(BaseModel):
-    """What one phase of a task's trial may reach under the profile."""
+class TaskSandbox(BaseModel):
+    """What one sandbox of a task's trials may reach under the profile, from creation to the end of the trial."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    step: Annotated[str | None, NullInSpec()] = Field(description="The task step, for a multi-step task; else null.")
-    phase: Literal["environment", "agent", "verifier_environment", "verifier"] = Field(
+    sandbox: Literal["agent", "verifier"] = Field(
         description=(
-            "environment: the policy the agent's sandbox is created with, which also holds during agent setup. "
-            "agent: while the agent runs. verifier_environment: the policy a separate verifier sandbox is created "
-            "with; absent when the verifier shares the agent's sandbox. verifier: while the verifier runs, in the "
-            "agent's sandbox or its own."
+            "agent: the sandbox the agent is set up and runs in, and the verifier too unless it has its own. "
+            "verifier: a verifier's own sandbox, for a task that gives its verifier a separate environment."
+        )
+    )
+    steps: list[str] = Field(
+        description=(
+            "For a verifier sandbox of a multi-step task, the steps whose verifier starts with this network. "
+            "Empty for the agent sandbox, which every step shares, and for a task without steps."
         )
     )
     network_mode: Literal["public", "allowlist", "no-network"] = Field(
-        description="The network mode task.toml gives this phase."
+        description="The network mode task.toml gives the sandbox's environment."
     )
     allowed_hosts: list[str] = Field(
         description=(
-            "The hosts the sandbox is allowed to reach in this phase, with everything else denied: the profile's "
-            "egress_allow for a public task, the task's own hosts plus the profile's agent_channel for an "
-            "allowlist task, and the agent_channel alone for a no-network task. Empty means no host."
+            "The hosts requested for the sandbox, with everything else denied: the profile's egress_allow for "
+            "a public task, the task's own hosts plus the profile's agent_channel for an allowlist task, and "
+            "the agent_channel alone for a no-network task. Empty means no host. Whether a sandbox is checked "
+            "to allow exactly these is egress_verification: only strict fails a trial whose sandbox allows more."
         )
     )
     uncovered_hosts: list[str] = Field(
@@ -187,6 +191,30 @@ class TaskPhaseNetwork(BaseModel):
     )
 
 
+class NetworkRefusal(BaseModel):
+    """One reason a task's trials would be refused under the profile."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    reason: Literal["uncovered_hosts", "unsupported_network_change"] = Field(
+        description=(
+            "uncovered_hosts: a sandbox asks for allowlist hosts the profile doesn't cover. "
+            "unsupported_network_change: task.toml gives the agent's run or the verifier a network policy that "
+            "differs from the one its sandbox starts with, and a sandbox's network can't change after it starts."
+        )
+    )
+    step: Annotated[str | None, NullInSpec()] = Field(
+        description="The step that sets the changed policy, for a multi-step task; else null."
+    )
+    role: Literal["agent", "verifier"] = Field(
+        description=(
+            "For unsupported_network_change, whose phase asks for the change: the agent's run or the verifier. "
+            "For uncovered_hosts, the sandbox that asks for the hosts."
+        )
+    )
+    detail: str = Field(description="The reason in words, with the modes or hosts involved.")
+
+
 class TaskSandboxNetwork(BaseModel):
     """The network one task of the taskset gets under the profile."""
 
@@ -194,8 +222,16 @@ class TaskSandboxNetwork(BaseModel):
 
     task: str = Field(description="The stored task, as workspace/name.")
     task_index: int = Field(description="The task's position in the taskset, as a run numbers its tasks.")
-    refused: bool = Field(description="True when some phase has uncovered_hosts, so the task's trials would fail.")
-    phases: list[TaskPhaseNetwork] = Field(description="Each phase of the trial, per step, in the order it runs.")
+    refused: bool = Field(description="True when refusals isn't empty, so the task's trials would fail.")
+    refusals: list[NetworkRefusal] = Field(
+        description="Every reason the task's trials would be refused, over all its steps. Empty when none."
+    )
+    sandboxes: list[TaskSandbox] = Field(
+        description=(
+            "The sandboxes a trial of the task creates, the agent's first, each with the one network it keeps. "
+            "Steps whose verifier sandboxes start with the same network share an entry."
+        )
+    )
 
 
 class SandboxNetworkPreview(BaseModel):
@@ -215,12 +251,14 @@ class SandboxNetworkPreview(BaseModel):
     enforced: bool = Field(
         description=(
             "False when egress_verification is off: the rules are sent to each sandbox but never read back, so "
-            "nothing confirms the hosts listed here are the only ones reachable."
+            "nothing confirms them. True otherwise: each sandbox's policy is read back and must deny by default. "
+            "True does not mean the listed hosts were verified as complete: only strict fails a trial whose "
+            "sandbox allows a host that wasn't requested, and default_action only logs it."
         )
     )
     agent_setup_hosts: list[str] = Field(
         description=(
-            "Hosts opened on top of a phase's allowed_hosts only while the agent installs itself, then removed. "
+            "Hosts opened on top of the agent sandbox's allowed_hosts only while the agent installs itself, then removed. "
             "Empty when the profile configures none or egress_verification is off. They also aren't opened in a "
             "trial that runs on its agent layer, where the agent is already installed."
         )

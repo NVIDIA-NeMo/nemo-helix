@@ -129,14 +129,21 @@ async def preview_sandbox_profile_network(
     This combines them with the code task Jobs build each sandbox's policy with, for the deployment's
     current configuration, and writes nothing.
 
-    Each task lists the phases of its trial: the policy its sandbox starts with, the agent's run and the
-    verifier's, per step for a multi-step task. A phase with `uncovered_hosts` asks for hosts the profile
-    doesn't cover, which fails the task's trials; the task is then marked `refused`. A submit does not
-    check this: it is reported here so it can be fixed first.
+    Each task lists the sandboxes a trial creates, each with the one network it keeps: the agent's
+    sandbox, and a verifier's own sandbox when the task gives its verifier a separate environment. A task
+    is `refused`, with every reason in `refusals`, when its trials would fail:
+
+    - a sandbox asks for allowlist hosts the profile doesn't cover (`uncovered_hosts`);
+    - `task.toml` gives the agent's run or the verifier a network policy that differs from the one its
+      sandbox starts with. A sandbox's network can't change after it starts, so such a trial is refused
+      whichever step sets it.
+
+    A submit does not check either: they are reported here so they can be fixed first.
 
     Only host names are reported. The policy a sandbox is sent also denies private address ranges. When
     `enforced` is false the profile's rules are never read back from the sandbox, so treat the hosts as
-    unenforced.
+    unenforced. With `egress_verification` `default_action`, a sandbox that allows more than the hosts
+    listed is only logged, so the list is what was requested, not a verified complete one.
 
     The caller must be able to read the taskset and each of its tasks.
     """

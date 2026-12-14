@@ -18,7 +18,7 @@ import typer
 from nemo_evals.api.sandbox_profile_schemas import (
     HarborSandboxProfile,
     SandboxNetworkPreview,
-    TaskPhaseNetwork,
+    TaskSandbox,
     TaskSandboxNetwork,
 )
 from nemo_evals.sdk.resources import Evaluator
@@ -106,59 +106,81 @@ def table_rows(profiles: Sequence[HarborSandboxProfile]) -> list[dict[str, str]]
 _NETWORK_COLUMNS = [
     Column("tasks", "TASKS"),
     Column("task", "TASK"),
-    Column("phases", "PHASES"),
+    Column("sandbox", "SANDBOX"),
     Column("mode", "MODE"),
     Column("allowed", "ALLOWED HOSTS"),
     Column("uncovered", "NOT COVERED"),
+    Column("refused", "REFUSED"),
 ]
 
-_Outcome = tuple[str, str, tuple[str, ...], tuple[str, ...]]
-"""One table line of a task: its phases label, network mode, allowed hosts and uncovered hosts."""
+_REFUSAL_LABELS = {
+    "uncovered_hosts": "hosts not covered",
+    "unsupported_network_change": "network change",
+}
+_NAMED_TASKS = 5
+"""How many refused tasks a note names before it stops."""
+
+_SandboxLine = tuple[str, str, tuple[str, ...], tuple[str, ...]]
+"""One table line of a task: its sandbox label, network mode, allowed hosts and uncovered hosts."""
+_Outcome = tuple[tuple[_SandboxLine, ...], str]
+"""What groups tasks into a row set: every sandbox line, and the REFUSED cell."""
 
 
-def _phase_label(phase: TaskPhaseNetwork) -> str:
-    return phase.phase if phase.step is None else f"{phase.step}/{phase.phase}"
+def sandbox_label(sandbox: TaskSandbox) -> str:
+    """The SANDBOX cell: ``agent`` or ``verifier``, with every step a shared verifier network belongs to."""
+    return sandbox.sandbox + (f" ({', '.join(sandbox.steps)})" if sandbox.steps else "")
 
 
-def task_outcomes(task: TaskSandboxNetwork) -> tuple[_Outcome, ...]:
-    """The task's phases with the ones that get the same network merged; ``all`` when every phase does."""
-    merged: dict[tuple[str, tuple[str, ...], tuple[str, ...]], list[str]] = {}
-    for phase in task.phases:
-        key = (phase.network_mode, tuple(phase.allowed_hosts), tuple(phase.uncovered_hosts))
-        merged.setdefault(key, []).append(_phase_label(phase))
-    if len(merged) == 1:
-        return tuple(("all", *key) for key in merged)
-    return tuple((", ".join(labels), *key) for key, labels in merged.items())
+def refused_cell(task: TaskSandboxNetwork) -> str:
+    """The REFUSED cell: ``-``, or each kind of reason the task's trials would be refused for."""
+    labels = dict.fromkeys(_REFUSAL_LABELS[refusal.reason] for refusal in task.refusals)
+    return ", ".join(labels) or "-"
+
+
+def task_outcome(task: TaskSandboxNetwork) -> _Outcome:
+    """A task's sandbox lines and its REFUSED cell; tasks with the same outcome share table rows."""
+    lines = tuple(
+        (sandbox_label(sandbox), sandbox.network_mode, tuple(sandbox.allowed_hosts), tuple(sandbox.uncovered_hosts))
+        for sandbox in task.sandboxes
+    )
+    return lines, refused_cell(task)
 
 
 def network_rows(tasks: Sequence[TaskSandboxNetwork]) -> list[dict[str, str]]:
     """Table rows for a preview: tasks that get the same network share a row, in first-seen order.
 
-    TASK names the first such task and says how many more there are; a task whose phases differ takes
-    one row per distinct network.
+    TASK names the first such task and says how many more there are. A task with a separate verifier
+    sandbox takes one row per sandbox. Tasks whose sandboxes match but whose REFUSED cells differ stay
+    in separate rows, so a refused task never hides among ones that run.
     """
-    groups: dict[tuple[_Outcome, ...], list[TaskSandboxNetwork]] = {}
+    groups: dict[_Outcome, list[TaskSandboxNetwork]] = {}
     for task in tasks:
-        groups.setdefault(task_outcomes(task), []).append(task)
+        groups.setdefault(task_outcome(task), []).append(task)
     rows: list[dict[str, str]] = []
-    for outcomes, members in groups.items():
+    for (lines, refused), members in groups.items():
         more = f" (+{len(members) - 1} more)" if len(members) > 1 else ""
-        for phases, mode, allowed, uncovered in outcomes:
+        for sandbox, mode, allowed, uncovered in lines:
             rows.append(
                 {
                     "tasks": str(len(members)),
                     "task": f"{members[0].task}{more}",
-                    "phases": phases,
+                    "sandbox": sandbox,
                     "mode": mode,
                     "allowed": ", ".join(allowed) or "none",
                     "uncovered": ", ".join(uncovered) or "-",
+                    "refused": refused,
                 }
             )
     return rows
 
 
+def _named(tasks: Sequence[str]) -> str:
+    return ", ".join(tasks[:_NAMED_TASKS]) + (", ..." if len(tasks) > _NAMED_TASKS else "")
+
+
 def network_notes(preview: SandboxNetworkPreview, shown: Sequence[TaskSandboxNetwork]) -> list[str]:
-    """What the table can't show: the profile and revision, the setup hosts, and what would fail or isn't enforced."""
+    """What the table can't show: the profile and revision, the setup hosts, how far the rules are checked,
+    and why each refused task would fail."""
     notes = [f"Profile {preview.profile}, taskset {preview.taskset}, egress check {preview.egress_verification}."]
     if preview.agent_setup_hosts:
         notes.append(
@@ -169,13 +191,28 @@ def network_notes(preview: SandboxNetworkPreview, shown: Sequence[TaskSandboxNet
         notes.append(
             "Egress check is off: these rules are sent to each sandbox but never read back. Treat them as unenforced."
         )
-    refused = [task.task for task in shown if task.refused]
-    if refused:
+    elif preview.egress_verification == "default_action":
         notes.append(
-            f"{len(refused)} task(s) ask for hosts this profile doesn't cover (NOT COVERED) and would fail: "
-            + ", ".join(refused[:5])
-            + (", ..." if len(refused) > 5 else "")
+            "Egress check is default_action: a sandbox that allows more hosts than ALLOWED HOSTS is only logged, "
+            "so the list is what was requested, not a verified complete one."
         )
+    uncovered = [task.task for task in shown if any(r.reason == "uncovered_hosts" for r in task.refusals)]
+    if uncovered:
+        notes.append(
+            f"{len(uncovered)} task(s) ask for hosts this profile doesn't cover (NOT COVERED) and would fail: "
+            + _named(uncovered)
+        )
+    changed = [task for task in shown if any(r.reason == "unsupported_network_change" for r in task.refusals)]
+    if changed:
+        notes.append(
+            f"{len(changed)} task(s) ask a sandbox to change its network after it starts, which isn't "
+            "supported, and would fail:"
+        )
+        for task in changed[:_NAMED_TASKS]:
+            details = [r.detail for r in task.refusals if r.reason == "unsupported_network_change"]
+            notes.extend(f"  {task.task}: {detail}" for detail in details)
+        if len(changed) > _NAMED_TASKS:
+            notes.append(f"  ... and {len(changed) - _NAMED_TASKS} more; --output-format json lists them all.")
     return notes
 
 
@@ -271,14 +308,19 @@ def add_sandbox_profiles_commands(runs: typer.Typer, client_factory: Callable[[]
         plus the profile's agent channel, and a no-network task the agent channel only.
 
         Tasks that get the same network share a row: TASKS is how many, TASK names the first.
-        PHASES is all when the task's sandbox start, agent run and verifier get the same network;
-        otherwise each distinct one has its own row. ALLOWED HOSTS is everything the sandbox may
-        reach; none means no host. NOT COVERED lists hosts an allowlist task asks for that the
-        profile doesn't cover: such a task's trials fail, so pick another profile or ask your
-        operator to add the hosts. Submit does not check this.
+        SANDBOX is agent for the sandbox the agent and, usually, the verifier run in. A task whose
+        verifier has its own environment has a verifier row too, naming its steps for a multi-step
+        task. Each sandbox keeps one network from start to finish. ALLOWED HOSTS is everything
+        requested for the sandbox; none means no host.
+
+        REFUSED says why a task's trials would fail, and the lines above the table give the detail:
+        "hosts not covered" when an allowlist task asks for hosts the profile doesn't cover, which
+        NOT COVERED lists; "network change" when task.toml gives the agent's run or the verifier a
+        different network than its sandbox starts with, which a sandbox can't do after it starts.
+        Pick another profile, fix the task, or ask your operator. Submit does not check either.
 
         Host names only: each sandbox also denies private address ranges. The JSON and YAML outputs
-        list every task and phase separately.
+        list every task, sandbox and refusal separately.
         """
         state = cli_state(ctx)
         resolved_output_format = resolve_output_format(ctx, output_format)

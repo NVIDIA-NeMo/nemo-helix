@@ -67,26 +67,46 @@ WEB: dict[str, object] = {
 }
 
 
-def _phase(phase: str, mode: str, allowed: list[str], uncovered: list[str] | None = None) -> dict[str, object]:
+def _sandbox(
+    mode: str,
+    allowed: list[str],
+    uncovered: list[str] | None = None,
+    *,
+    sandbox: str = "agent",
+    steps: tuple[str, ...] = (),
+) -> dict[str, object]:
     return {
-        "step": None,
-        "phase": phase,
+        "sandbox": sandbox,
+        "steps": list(steps),
         "network_mode": mode,
         "allowed_hosts": allowed,
         "uncovered_hosts": uncovered or [],
     }
 
 
-def _task(name: str, index: int, *phases: dict[str, object]) -> dict[str, object]:
-    refused = any(phase["uncovered_hosts"] for phase in phases)
-    return {"task": f"default/{name}", "task_index": index, "refused": refused, "phases": list(phases)}
+def _uncovered(hosts: str, role: str = "agent") -> dict[str, object]:
+    detail = f"the {role} sandbox asks for hosts the profile doesn't cover: {hosts}"
+    return {"reason": "uncovered_hosts", "step": None, "role": role, "detail": detail}
 
 
-def _same(mode: str, allowed: list[str], uncovered: list[str] | None = None) -> list[dict[str, object]]:
-    return [_phase(phase, mode, allowed, uncovered) for phase in ("environment", "agent", "verifier")]
+def _change(role: str, detail: str, step: str | None = None) -> dict[str, object]:
+    return {"reason": "unsupported_network_change", "step": step, "role": role, "detail": detail}
+
+
+def _task(
+    name: str, index: int, *sandboxes: dict[str, object], refusals: tuple[dict[str, object], ...] = ()
+) -> dict[str, object]:
+    return {
+        "task": f"default/{name}",
+        "task_index": index,
+        "refused": bool(refusals),
+        "refusals": list(refusals),
+        "sandboxes": list(sandboxes),
+    }
 
 
 PUBLIC_HOSTS = [API_HOST, "*.wikipedia.org"]
+QUIET_AGENT = "the agent phase asks for network no-network, but the agent sandbox it runs in starts with public"
 PREVIEW: dict[str, object] = {
     "profile": "harbor-web",
     "taskset": "default/suite#" + "0" * 64,
@@ -94,16 +114,19 @@ PREVIEW: dict[str, object] = {
     "enforced": True,
     "agent_setup_hosts": ["pypi.org"],
     "tasks": [
-        _task("open-1", 0, *_same("public", PUBLIC_HOSTS)),
-        _task("open-2", 1, *_same("public", PUBLIC_HOSTS)),
-        _task("offline", 2, *_same("no-network", [API_HOST])),
-        _task("pypi", 3, *_same("allowlist", ["pypi.org", API_HOST], ["pypi.org"])),
+        _task("open-1", 0, _sandbox("public", PUBLIC_HOSTS)),
+        _task("open-2", 1, _sandbox("public", PUBLIC_HOSTS)),
+        _task("offline", 2, _sandbox("no-network", [API_HOST])),
         _task(
-            "quiet-agent",
-            4,
-            _phase("environment", "public", PUBLIC_HOSTS),
-            _phase("agent", "no-network", [API_HOST]),
-            _phase("verifier", "public", PUBLIC_HOSTS),
+            "pypi", 3, _sandbox("allowlist", ["pypi.org", API_HOST], ["pypi.org"]), refusals=(_uncovered("pypi.org"),)
+        ),
+        # The same sandbox as the open tasks, but its agent phase asks for a network change.
+        _task("quiet-agent", 4, _sandbox("public", PUBLIC_HOSTS), refusals=(_change("agent", QUIET_AGENT),)),
+        _task(
+            "checked",
+            5,
+            _sandbox("public", PUBLIC_HOSTS),
+            _sandbox("no-network", [API_HOST], sandbox="verifier", steps=("build", "solve")),
         ),
     ],
 }
@@ -401,61 +424,47 @@ def _preview(**overrides: object) -> SandboxNetworkPreview:
     return SandboxNetworkPreview.model_validate(PREVIEW | overrides)
 
 
+def _row(tasks: str, task: str, sandbox: str, mode: str, allowed: str, uncovered: str = "-", refused: str = "-"):
+    return {
+        "tasks": tasks,
+        "task": task,
+        "sandbox": sandbox,
+        "mode": mode,
+        "allowed": allowed,
+        "uncovered": uncovered,
+        "refused": refused,
+    }
+
+
 def test_network_rows_group_tasks_that_get_the_same_network() -> None:
+    public = f"{API_HOST}, *.wikipedia.org"
     assert network_rows(_preview().tasks) == [
-        {
-            "tasks": "2",
-            "task": "default/open-1 (+1 more)",
-            "phases": "all",
-            "mode": "public",
-            "allowed": f"{API_HOST}, *.wikipedia.org",
-            "uncovered": "-",
-        },
-        {
-            "tasks": "1",
-            "task": "default/offline",
-            "phases": "all",
-            "mode": "no-network",
-            "allowed": API_HOST,
-            "uncovered": "-",
-        },
-        {
-            "tasks": "1",
-            "task": "default/pypi",
-            "phases": "all",
-            "mode": "allowlist",
-            "allowed": f"pypi.org, {API_HOST}",
-            "uncovered": "pypi.org",
-        },
-        {
-            "tasks": "1",
-            "task": "default/quiet-agent",
-            "phases": "environment, verifier",
-            "mode": "public",
-            "allowed": f"{API_HOST}, *.wikipedia.org",
-            "uncovered": "-",
-        },
-        {
-            "tasks": "1",
-            "task": "default/quiet-agent",
-            "phases": "agent",
-            "mode": "no-network",
-            "allowed": API_HOST,
-            "uncovered": "-",
-        },
+        _row("2", "default/open-1 (+1 more)", "agent", "public", public),
+        _row("1", "default/offline", "agent", "no-network", API_HOST),
+        _row("1", "default/pypi", "agent", "allowlist", f"pypi.org, {API_HOST}", "pypi.org", "hosts not covered"),
+        # Not merged with the open tasks, whose sandbox is the same: it would be refused.
+        _row("1", "default/quiet-agent", "agent", "public", public, refused="network change"),
+        # One row per sandbox, the verifier's naming every step that shares its network.
+        _row("1", "default/checked", "agent", "public", public),
+        _row("1", "default/checked", "verifier (build, solve)", "no-network", API_HOST),
     ]
 
 
 def test_a_sandbox_that_reaches_nothing_says_none() -> None:
-    task = TaskSandboxNetwork.model_validate(_task("closed", 0, *_same("no-network", [])))
+    task = TaskSandboxNetwork.model_validate(_task("closed", 0, _sandbox("no-network", [])))
     assert [row["allowed"] for row in network_rows([task])] == ["none"]
 
 
-def test_a_multi_step_task_labels_its_phases_with_the_step() -> None:
-    build = _phase("agent", "public", PUBLIC_HOSTS) | {"step": "build"}
-    solve = _phase("agent", "no-network", [API_HOST]) | {"step": "solve"}
-    task = TaskSandboxNetwork.model_validate(_task("steps", 0, build, solve))
-    assert [row["phases"] for row in network_rows([task])] == ["build/agent", "solve/agent"]
+def test_a_task_refused_for_both_reasons_shows_both() -> None:
+    task = TaskSandboxNetwork.model_validate(
+        _task(
+            "both",
+            0,
+            _sandbox("allowlist", ["pypi.org", API_HOST], ["pypi.org"]),
+            refusals=(_uncovered("pypi.org"), _change("verifier", "the verifier phase asks for network public")),
+        )
+    )
+    assert [row["refused"] for row in network_rows([task])] == ["hosts not covered, network change"]
 
 
 def test_network_notes_name_the_setup_hosts_and_the_refused_tasks() -> None:
@@ -464,7 +473,14 @@ def test_network_notes_name_the_setup_hosts_and_the_refused_tasks() -> None:
     assert notes[0] == f"Profile harbor-web, taskset {PREVIEW['taskset']}, egress check strict."
     assert any("pypi.org" in note and "installs itself" in note for note in notes)
     assert any(note.startswith("1 task(s) ask for hosts") and "default/pypi" in note for note in notes)
-    assert not any("unenforced" in note for note in notes)
+    assert not any("unenforced" in note or "default_action" in note for note in notes)
+
+
+def test_network_notes_give_the_reason_for_each_unsupported_network_change() -> None:
+    preview = _preview()
+    notes = network_notes(preview, preview.tasks)
+    start = next(index for index, note in enumerate(notes) if note.startswith("1 task(s) ask a sandbox to change"))
+    assert notes[start + 1] == f"  default/quiet-agent: {QUIET_AGENT}"
 
 
 def test_network_notes_warn_when_the_egress_check_is_off() -> None:
@@ -472,6 +488,13 @@ def test_network_notes_warn_when_the_egress_check_is_off() -> None:
     notes = network_notes(preview, preview.tasks)
     assert any("unenforced" in note for note in notes)
     assert not any("installs itself" in note for note in notes)
+
+
+def test_network_notes_say_default_action_does_not_verify_the_hosts_are_complete() -> None:
+    preview = _preview(egress_verification="default_action")
+    notes = network_notes(preview, preview.tasks)
+    assert any("default_action" in note and "only logged" in note for note in notes)
+    assert not any("unenforced" in note for note in notes)
 
 
 def test_network_requests_the_profile_and_taskset(api: _Api) -> None:
@@ -488,7 +511,7 @@ def test_network_table_has_the_columns_and_one_row_per_distinct_network(api: _Ap
         api, "harbor-web", "--taskset", "default/suite", "--no-truncate", output_format="table", command="network"
     )
     assert result.exit_code == 0, result.output
-    for header in ("TASKS", "TASK", "PHASES", "MODE", "ALLOWED HOSTS", "NOT COVERED"):
+    for header in ("TASKS", "TASK", "SANDBOX", "MODE", "ALLOWED HOSTS", "NOT COVERED", "REFUSED"):
         assert header in result.stdout
     assert "default/open-1 (+1 more)" in result.stdout
     assert "default/open-2" not in result.stdout
