@@ -840,6 +840,46 @@ class TestLLMJudgeMetric:
         assert "max_tokens" not in request
         assert request["max_completion_tokens"] == 1024
 
+    @pytest.mark.parametrize("field", ["max_tokens", "max_completion_tokens"])
+    @pytest.mark.parametrize("source", ["inference", "template"])
+    @pytest.mark.asyncio
+    async def test_completion_limit_survives_retry_and_next_row(self, mocker: MockerFixture, field: str, source: str):
+        params = llm_judge_param_dict()
+        if source == "inference":
+            params["inference"] = {field: 8192}
+        else:
+            params["prompt_template"][field] = 8192
+        metric = LLMJudgeMetric.model_validate(params)
+        sent = []
+
+        async def infer(model, request, *args, **kwargs):
+            sent.append({k: v for k, v in request.items() if k in ("max_tokens", "max_completion_tokens")})
+            if "max_tokens" in request:
+                raise ClientInferenceError(
+                    mocker.Mock(
+                        status_code=400, response=mocker.Mock(text="'max_tokens' is not supported with this model")
+                    )
+                )
+            return {"choices": [{"message": {"content": "QUALITY: good"}}]}
+
+        metric.set_inference_fn(infer)
+        for _ in range(2):
+            await compute_scores(metric, {"prompt": "hello"}, {"output_text": "world"})
+        expected = [{"max_completion_tokens": 8192}] * 2
+        if field == "max_tokens":
+            expected.insert(0, {"max_tokens": 8192})
+        assert sent == expected
+
+    @pytest.mark.parametrize(
+        "setting, template_key", [("max_tokens", "max_completion_tokens"), ("max_completion_tokens", "max_tokens")]
+    )
+    def test_judge_inference_limit_overrides_template_alias(self, setting: str, template_key: str):
+        params = llm_judge_param_dict({"inference": {setting: 8192}})
+        params["prompt_template"][template_key] = 512
+        request = LLMJudgeMetric.model_validate(params)._render_request({}, {"output_text": "answer"})
+        assert request[setting] == 8192
+        assert template_key not in request
+
     @pytest.mark.asyncio
     async def test_metric_retries_with_max_completion_tokens(self, mocker: MockerFixture):
         metric = LLMJudgeMetric(

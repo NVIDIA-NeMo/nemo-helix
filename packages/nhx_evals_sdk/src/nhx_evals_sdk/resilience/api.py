@@ -13,7 +13,7 @@ from contextvars import ContextVar
 from typing import Any, ParamSpec, TypeVar, cast
 
 from nhx_evals_sdk.resilience.config import ResilienceConfig
-from nhx_evals_sdk.resilience.scheduler import ResilienceScheduler
+from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError, ResilienceScheduler
 
 _T = TypeVar("_T")
 _P = ParamSpec("_P")
@@ -76,14 +76,22 @@ async def run_with_resilience(
     """Execute an outbound attempt with scheduler-managed retries/admission."""
     scheduler = _active_scheduler()
     effective_attempts = max(1, max_attempts)
-    return await scheduler.run_with_resilience(
-        endpoint_key,
-        operation,
-        *args,
-        max_attempts=effective_attempts,
-        deadline_at=deadline_at,
-        **kwargs,
-    )
+    try:
+        return await scheduler.run_with_resilience(
+            endpoint_key,
+            operation,
+            *args,
+            max_attempts=effective_attempts,
+            deadline_at=deadline_at,
+            **kwargs,
+        )
+    except ResilienceCancelledError as exc:
+        # The scheduler records cancellation as a typed failure. Restore task
+        # cancellation before a row handler can turn it into a score or error.
+        task = asyncio.current_task()
+        if task is not None and task.cancelling() and isinstance(exc.__cause__, asyncio.CancelledError):
+            raise exc.__cause__ from None
+        raise
 
 
 async def run_indexed_tasks(

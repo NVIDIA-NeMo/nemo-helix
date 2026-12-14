@@ -1688,6 +1688,86 @@ class TestEvaluateMetricOnline:
         assert isinstance(error.__cause__, inference.TokenBudgetExhaustedError)
         judge.assert_awaited_once()
 
+    @pytest.mark.parametrize("public_run", [False, True])
+    @pytest.mark.parametrize("ignore", [False, True])
+    @pytest.mark.parametrize("failing_role", ["target", "judge"])
+    @pytest.mark.asyncio
+    async def test_budget_error_cancels_in_flight_inference(
+        self, mocker: MockerFixture, public_run: bool, ignore: bool, failing_role: str
+    ):
+        # Mock only HTTP so cancellation passes through OpenAI and the real scheduler.
+        started = asyncio.Event()
+        blocked: asyncio.Task | None = None
+        calls: list[str] = []
+
+        async def send(request: httpx.Request, **kwargs) -> httpx.Response:
+            nonlocal blocked
+            body = json.loads(request.content)
+            role = "judge" if body["model"] == "judge" else "target"
+            calls.append(role)
+            if len(calls) > 3:
+                pytest.fail("Dispatched another request after the budget failure")
+            message: dict[str, Any] = {"role": "assistant", "content": "answer"}
+            # Once row 0 has an answer, its judge and row 1's target overlap.
+            if len(calls) > 1:
+                if role == failing_role:
+                    await started.wait()
+                    message.update(content=None, reasoning="PRIVATE")
+                else:
+                    blocked = asyncio.current_task()
+                    started.set()
+                    await asyncio.Event().wait()
+            return httpx.Response(
+                200,
+                request=request,
+                json={
+                    "id": "mock",
+                    "created": 1,
+                    "object": "chat.completion",
+                    "model": body["model"],
+                    "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
+                },
+            )
+
+        mocker.patch.object(httpx.AsyncClient, "send", side_effect=send)
+        metric = RuntimeLLMJudgeMetric(
+            model=Model(url="https://judge.test/v1/chat/completions", name="judge"),
+            scores=[RangeScore(name="score", minimum=0, maximum=1, parser=RegexScoreParser(pattern="([01])"))],
+            ignore_request_failure=ignore,
+        )
+        params = RunConfigOnlineModel(parallelism=1, ignore_request_failure=ignore)
+        rows = [{"prompt": str(i)} for i in range(4)]
+        template = {"messages": [{"role": "user", "content": "{{item.prompt}}"}]}
+
+        async def run():
+            if public_run:
+                await Evaluator().run(
+                    metrics=[metric], dataset=rows, config=params, target=_make_model(), prompt_template=template
+                )
+            else:
+                await evaluate_metric(metric, rows=rows, target=_make_model(), params=params, prompt_template=template)
+
+        job = asyncio.create_task(run())
+        done, _ = await asyncio.wait([job], timeout=3)
+        if not done:
+            # A worker that swallowed cancellation can be stuck waiting for another queue item.
+            job.cancel()
+            if blocked is not None:
+                blocked.cancel()
+            await asyncio.gather(job, return_exceptions=True)
+            pytest.fail("Evaluation did not stop after token budget exhaustion")
+        with pytest.raises(EvaluationError) as exc_info:
+            await job
+        assert blocked is not None and blocked.cancelled()
+        assert sorted(calls) == ["judge", "target", "target"]
+        if failing_role == "target":
+            assert exc_info.value.phase is EvaluationPhase.SAMPLE_GENERATION
+            assert exc_info.value.index == 1
+        else:
+            assert exc_info.value.phase is EvaluationPhase.METRIC_SCORING
+            assert exc_info.value.index == 0
+        assert isinstance(exc_info.value.__cause__, inference.TokenBudgetExhaustedError)
+
     @pytest.mark.asyncio
     async def test_budget_error_stops_a_full_sample_queue(self, mocker: MockerFixture):
         # One scorer is busy on row 0, rows 1 and 2 fill the queue, and row 3 blocks on put.

@@ -301,13 +301,20 @@ class LLMJudgeMetric(JudgeModelMixin, HooksBase, LLMJudge):
             request["messages"] = [{"role": "user", "content": request.pop("prompt")}]
         _serialize_message_contents(request)
 
-        if "max_tokens" not in request:
-            request["max_tokens"] = 1024
-        if self._use_max_completion_tokens:
-            request["max_completion_tokens"] = request["max_tokens"]
-            del request["max_tokens"]
+        if "max_completion_tokens" not in request:
+            request.setdefault("max_tokens", 1024)
+        request = self._apply_preprocess_hooks(request)
 
-        return self._apply_preprocess_hooks(request)
+        # Inference settings take precedence over the template and default,
+        # even when they use different names for the same limit.
+        if "max_tokens" in request and "max_completion_tokens" in request:
+            if self.inference and self.inference.max_tokens is not None:
+                del request["max_completion_tokens"]
+            else:
+                del request["max_tokens"]
+        if self._use_max_completion_tokens and "max_tokens" in request:
+            request["max_completion_tokens"] = request.pop("max_tokens")
+        return request
 
     def _retry_with_max_completion_tokens(self, request: dict) -> dict:
         if not self._use_max_completion_tokens:
@@ -315,8 +322,7 @@ class LLMJudgeMetric(JudgeModelMixin, HooksBase, LLMJudge):
                 "Model does not support 'max_tokens' parameter. Switching to 'max_completion_tokens' for all future requests."
             )
             self._use_max_completion_tokens = True
-        request["max_completion_tokens"] = request["max_tokens"]
-        del request["max_tokens"]
+        request["max_completion_tokens"] = request.pop("max_tokens")
         return request
 
     async def compute_scores(self, input: MetricInput) -> MetricResult:
