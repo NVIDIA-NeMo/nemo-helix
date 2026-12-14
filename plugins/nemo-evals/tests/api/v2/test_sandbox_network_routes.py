@@ -143,7 +143,7 @@ async def test_an_allowlist_host_the_profile_does_not_cover_is_reported_as_a_ref
     assert tasks["pypi"]["sandboxes"][0]["uncovered_hosts"] == ["pypi.org"]
     (refusal,) = tasks["pypi"]["refusals"]
     assert (refusal["reason"], refusal["role"], refusal["step"]) == ("uncovered_hosts", "agent", None)
-    assert refusal["detail"].endswith("pypi.org")
+    assert refusal["detail"] == "the agent sandbox asks for hosts the profile doesn't cover: pypi.org"
     for name in ("open", "offline", "wiki"):
         assert tasks[name]["refused"] is False and tasks[name]["refusals"] == []
         assert all(sandbox["uncovered_hosts"] == [] for sandbox in tasks[name]["sandboxes"])
