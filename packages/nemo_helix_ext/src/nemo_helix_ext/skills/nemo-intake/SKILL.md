@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 name: nemo-intake
-description: Instrument agents, ingest telemetry into NeMo Intake, and query spans, traces, sessions, and evaluator results. Use when connecting agent code or existing telemetry to Intake, choosing among OTLP, chat-completions, or ATIF, checking Intake and ClickHouse readiness, inspecting agent runs, or attaching evaluation scores outside the Experiments leaderboard workflow.
+description: Instrument an agent or import historical telemetry into NeMo Intake. Ingest OpenInference or OTel GenAI spans via OTLP, captured OpenAI-compatible request/response logs, ATIF trajectories, or trace exports from MLflow, LangSmith, Phoenix, and Braintrust. Check Intake and ClickHouse readiness, query traces, or attach evaluator results to spans outside a named Experiments run.
 license: Apache-2.0
 preconditions:
   - nemo_setup_complete

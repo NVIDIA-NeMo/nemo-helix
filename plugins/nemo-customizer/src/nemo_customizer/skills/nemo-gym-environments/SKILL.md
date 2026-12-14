@@ -8,27 +8,6 @@ description: >-
   training: package your own reward code or a NeMo Gym server, convert a Prime
   Intellect or verifiers environment, and write the rollout-row dataset. Hand
   off to nemo-customizer to submit the GRPO job.
-triggers:
-  - nemo gym
-  - nemo-gym
-  - gym environment
-  - reward environment
-  - environment package
-  - environment fileset
-  - verifiers env
-  - prime intellect
-  - pi-to-gym-conversion
-  - native-v1
-  - wheels-v1
-  - adapter-wheels-v1
-  - rollout rows
-  - package an environment
-  - convert an environment
-  - vendor wheels
-  - environment spin-up
-not-for:
-  - nemo-customizer (submitting and monitoring the GRPO, DPO, SFT or LoRA job itself)
-  - nemo-evaluator-plugin (scoring a model or agent, not training against a reward)
 compatibility: >-
   Requires the `rl` customization backend on a Kubernetes-runtime platform with sandboxed
   Gym enabled. Converting a hub environment needs internet access on the host that runs

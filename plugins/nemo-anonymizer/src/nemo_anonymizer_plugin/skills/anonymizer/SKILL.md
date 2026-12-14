@@ -3,8 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 name: anonymizer
-description: Use when the user wants to detect and replace, hash, redact, annotate, or rewrite PII (names, emails, phone numbers, locations, ...) in a CSV or Parquet dataset using the NeMo Anonymizer plugin.
-argument-hint: [describe the dataset and how PII should be handled]
+description: Detect, replace, hash, redact, or annotate PII in an existing CSV or Parquet dataset with NeMo Anonymizer. Use when the user identifies a dataset and how names, emails, phone numbers, or other sensitive fields should be handled.
 allowed-tools: Bash Read
 metadata:
   author: NeMo Helix Team <nemo-helix@nvidia.com>
