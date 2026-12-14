@@ -93,6 +93,7 @@ With platform auth on, a model-calling agent also needs [Scoped Access Keys](/do
   - An empty list means taskset runs aren't enabled on the deployment. See the Note above.
 - **Network access:** `harbor-standard` lets the sandbox reach only the platform API.
   - The list shows each profile's rules. A task's own network policy can narrow them further, never widen them: a `no-network` task is allowed the profile's agent channel hosts and nothing else. See [how they combine](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles#network).
+  - To see what each task of a stored taskset would reach under a profile, see [Preview a taskset's network](#preview-a-tasksets-network).
   - If no listed profile matches your taskset's egress needs, ask a cluster admin to add one.
   - Symptoms of a blocked host:
     - During agent setup: the trial ends with an install error, before the agent runs.
@@ -103,6 +104,51 @@ With platform auth on, a model-calling agent also needs [Scoped Access Keys](/do
 Harbor task packages contain build, solution and verifier code that runs in your cluster. Submit only packages you trust.
 
 </Warning>
+
+### Preview a taskset's network
+
+The profile list shows each profile's rules. What one task's sandbox may reach also depends on the network mode in its `task.toml`. To see the result for every task of a stored taskset before you submit:
+
+```bash
+nemo evals runs sandbox-profiles network harbor-web --taskset default/sort-suite --no-truncate
+```
+
+```console
+Profile harbor-web, taskset default/sort-suite#3f9c…, egress check strict.
+Also open only while the agent installs itself (not on an agent layer, or for an agent that installs nothing): registry.npmjs.org, pypi.org
+1 task(s) ask for hosts this profile doesn't cover (NOT COVERED) and would fail: default/fetch-pypi
+1 task(s) ask a sandbox to change its network after it starts, which isn't supported, and would fail:
+  default/quiet-agent: the agent phase asks for network no-network, but the agent sandbox it runs in starts with public, and a sandbox's network can't change after it starts
+
+TASKS  TASK                          SANDBOX   MODE        ALLOWED HOSTS                                                  NOT COVERED  REFUSED
+12     default/sort-1 (+11 more)     agent     public      nemo-helix-api.nemo-helix.svc.cluster.local, *.wikipedia.org   -            -
+3      default/offline-1 (+2 more)   agent     no-network  nemo-helix-api.nemo-helix.svc.cluster.local                    -            -
+1      default/fetch-pypi            agent     allowlist   pypi.org, nemo-helix-api.nemo-helix.svc.cluster.local          pypi.org     hosts not covered
+1      default/quiet-agent           agent     public      nemo-helix-api.nemo-helix.svc.cluster.local, *.wikipedia.org   -            network change
+1      default/checked               agent     public      nemo-helix-api.nemo-helix.svc.cluster.local, *.wikipedia.org   -            -
+1      default/checked               verifier  no-network  nemo-helix-api.nemo-helix.svc.cluster.local                    -            -
+```
+
+- **Rows:** tasks that get the same network share a row. TASKS is how many, and TASK names the first. Add `--task <name>` to show one task.
+  - Tasks with the same sandboxes but a different REFUSED value stay in separate rows.
+- **SANDBOX:** each sandbox keeps one network from the moment it starts.
+  - `agent`: the sandbox the agent is set up and runs in. The verifier runs there too unless it has its own.
+  - `verifier`: a verifier's own sandbox, for a task that gives its verifier a separate environment. It may start with a different network than the agent's. For a multi-step task the row names the steps that share it, such as `verifier (build, solve)`.
+- **ALLOWED HOSTS:** everything requested for the sandbox. Everything else is denied. `none` means no host.
+  - `public` task: the profile's hosts.
+  - `allowlist` task: its own hosts plus the profile's agent channel.
+  - `no-network` task: the agent channel only.
+- **NOT COVERED:** hosts an `allowlist` task asks for that the profile doesn't cover.
+- **REFUSED:** why the task's trials would fail. Submit checks neither reason.
+  - `-` means the task passes these network checks, not that it can run. For example, a multi-step task whose verifier has its own environment still fails when its image is prepared, with `multi_step_separate_verifier_unsupported`.
+  - `hosts not covered`: the sandbox asks for the hosts in NOT COVERED, or the agent's or verifier's own network setting asks for hosts the profile doesn't cover. The lines above the table name those. Use a profile that covers them, or ask your operator to add them.
+  - `network change`: `task.toml` gives the agent's run or the verifier a different network than its sandbox starts with. A sandbox's network can't change after it starts, so the trial is refused. The lines above the table name the step and whether it is the agent's or the verifier's setting. Set the network on the task's `[environment]`, or give the verifier its own environment.
+- The lines above the table name the taskset revision, the hosts opened only while an agent installs itself, and the tasks that would fail.
+  - If the egress check is `off`, they also say the rules are unenforced.
+  - If it is `default_action`, they say a sandbox that allows more hosts than listed is only logged, so the list is what was requested, not a verified complete one.
+- The preview uses the deployment's current configuration. It lists host names only: each sandbox also denies private address ranges, except addresses the profile allows and the cluster's DNS resolver addresses, which aren't listed. So the preview doesn't show which private addresses a sandbox can reach. The one exception is a `no-network` task under a profile with no agent channel: its sandbox is denied everything.
+- `--output-format json` lists every task, sandbox and refusal separately. In Python, use `Evaluator.taskset_runs.sandbox_profiles.network("harbor-web", taskset="default/sort-suite")`.
+- You need read access to the taskset and every task in it. Without it the preview is refused before any task is read.
 
 ### Use a restricted sandbox profile
 

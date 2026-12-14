@@ -10047,6 +10047,7 @@ nemo evals runs sandbox-profiles [OPTIONS] COMMAND [ARGS]...
 **Commands:**
 
 * `list`: List the deployment's sandbox profiles: their network...
+* `network`: Show the network each task of a taskset would get under a...
 
 ###### nemo evals runs sandbox-profiles list
 
@@ -10090,6 +10091,60 @@ nemo evals runs sandbox-profiles list [OPTIONS]
 
 **Options:**
 
+* `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
+
+**Help:**
+
+* `--help, -h`: Show this message and exit.
+
+**Output Options:**
+
+* `--output-format, --output, -f <CHOICE>`: Output format for the list of results. [possible values: table, json, yaml, markdown, csv, raw]
+* `--no-truncate`: Don't truncate long values in table/markdown/csv output.
+
+###### nemo evals runs sandbox-profiles network
+
+Show the network each task of a taskset would get under a sandbox profile, before a run.
+
+`sandbox-profiles list` shows a profile's configured rules. What a task's sandbox may reach
+also depends on the network mode in its task.toml, and this command combines the two the
+way task Jobs do: a public task gets the profile's hosts, an allowlist task its own hosts
+plus the profile's agent channel, and a no-network task the agent channel only.
+
+Tasks that get the same network share a row: TASKS is how many, TASK names the first.
+SANDBOX is agent for the sandbox the agent and, usually, the verifier run in. A task whose
+verifier has its own environment has a verifier row too, naming its steps for a multi-step
+task. Each sandbox keeps one network from start to finish. ALLOWED HOSTS is everything
+requested for the sandbox; none means no host.
+
+REFUSED says why a task's trials would fail, and the lines above the table give the detail:
+"hosts not covered" when an allowlist task asks for hosts the profile doesn't cover, which
+NOT COVERED lists; "network change" when task.toml gives the agent's run or the verifier a
+different network than its sandbox starts with, which a sandbox can't do after it starts.
+Pick another profile, fix the task, or ask your operator. Submit does not check either.
+A task with - under REFUSED passes these network checks only: it can still fail to run for
+other reasons, such as its image build.
+
+Host names only: each sandbox also denies private address ranges, except addresses the
+profile allows and the cluster's DNS resolver addresses, which aren't listed, so the
+preview doesn't show which private addresses a sandbox can reach. The one exception is a no-network
+task under a profile with no agent channel: its sandbox is denied everything. The JSON
+and YAML outputs list every task, sandbox and refusal separately.
+
+**Usage:**
+
+```shell
+nemo evals runs sandbox-profiles network [OPTIONS] PROFILE
+```
+
+**Arguments:**
+
+* `<PROFILE>`: Sandbox profile name, from `sandbox-profiles list`.
+
+**Options:**
+
+* `--taskset`: Stored Harbor taskset: name or workspace/name, optionally #revision.
+* `--task`: Show only this task of the taskset: its name or workspace/name.
 * `--workspace, -w`: Target workspace. Resolution order: (1) this `--workspace` flag; (2) NHX_WORKSPACE; (3) the active CLI context's workspace (`nemo config use-context`); (4) 'default'.
 
 **Help:**
