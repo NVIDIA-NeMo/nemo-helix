@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from metrics.helpers import compute_scores, output_names
 from nhx_evals_sdk.enums import MetricType
+from nhx_evals_sdk.inference import TokenBudgetExhaustedError
 from nhx_evals_sdk.metrics.protocol import validate_metric_result
 from nhx_evals_sdk.metrics.tunable_rag_defaults import normalize_score_weights
 from nhx_evals_sdk.metrics.tunable_rag_evaluator import TunableRagEvaluatorMetric, _parse_json_object
@@ -224,6 +225,24 @@ async def test_custom_scoring_emits_average_score_only() -> None:
     values = {output.name: output.value for output in result.outputs}
     assert values["average_score"] == 0.75
     assert values["reasoning"] == "good answer"
+
+
+@pytest.mark.asyncio
+async def test_reasoning_only_judge_is_fatal_but_ordinary_empty_output_still_fails_scoring() -> None:
+    metric = TunableRagEvaluatorMetric(model=_make_model(), default_scoring=True)
+    message: dict[str, Any] = {"content": None, "reasoning_content": "PRIVATE"}
+
+    async def fake_inference(*args: Any, **kwargs: Any) -> dict:
+        return {"choices": [{"message": message}]}
+
+    metric.set_inference_fn(fake_inference)
+    row = {"inputs": {"instruction": "q"}, "reference": {"answer": "a"}}
+    with pytest.raises(TokenBudgetExhaustedError, match="inference.max_tokens"):
+        await compute_scores(metric, row, {"output_text": "a"})
+
+    del message["reasoning_content"]
+    result = await compute_scores(metric, row, {"output_text": "a"})
+    assert {output.name: output.value for output in result.outputs}["reasoning"] == "Judge returned empty output."
 
 
 @pytest.mark.asyncio

@@ -1139,11 +1139,12 @@ class TestLLMJudgeMetric:
         metric = LLMJudgeMetric.model_validate(llm_judge_param_dict({"ignore_request_failure": ignore}))
         request = mocker.AsyncMock(return_value=_empty_judge_response(reasoning_content="PRIVATE_JUDGE"))
         metric.set_inference_fn(request)
-        with pytest.raises(ValueError) as exc_info:
+        with pytest.raises(inference.TokenBudgetExhaustedError) as exc_info:
             await compute_scores(metric, {"question": "What is AI?"}, {"output_text": "AI is artificial intelligence"})
         assert "PRIVATE_JUDGE" not in str(exc_info.value)
+        assert "chatcmpl-9a4691b4bff51b26" in caplog.text
         assert "PRIVATE_JUDGE" not in caplog.text
-        assert isinstance(exc_info.value, inference.TokenBudgetExhaustedError)
+        assert not isinstance(exc_info.value, (ValueError, RuntimeError))
         assert "reasoning output but no final text content" in str(exc_info.value)
         assert "inference.max_tokens" in str(exc_info.value)
         assert "inference.extra_body.nvext.max_thinking_tokens" in str(exc_info.value)

@@ -357,8 +357,6 @@ class LLMJudgeMetric(JudgeModelMixin, HooksBase, LLMJudge):
             )
             if not isinstance(output_text, str):
                 raise ValueError("LLM judge returned no usable textual content for score parsing.")
-        except inference.TokenBudgetExhaustedError:
-            raise
         except ValueError as error:
             return self._handle_invalid_output(
                 error,

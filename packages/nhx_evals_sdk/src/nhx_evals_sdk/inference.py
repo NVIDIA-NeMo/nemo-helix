@@ -6,6 +6,7 @@ from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from copy import deepcopy
 from typing import Any, Dict, Literal, Optional, Protocol, runtime_checkable
 from urllib.parse import parse_qsl, urlparse, urlunparse
 
@@ -72,8 +73,8 @@ class StreamingNotSupportedError(ValueError):
     """The inference server returned a stream, which ``make_inference_request`` can't log or return."""
 
 
-class TokenBudgetExhaustedError(ValueError):
-    """A reasoning model returned reasoning without a final answer."""
+class TokenBudgetExhaustedError(Exception):
+    """The model spent its completion budget without returning a final answer."""
 
 
 class ClientInferenceError(RuntimeError):
@@ -155,6 +156,24 @@ class PostprocessResponse(ABC):
         pass
 
 
+def _has_reasoning(message: dict) -> bool:
+    return any(
+        isinstance(value, str) and value.strip()
+        for value in (message.get("reasoning"), message.get("reasoning_content"))
+    )
+
+
+def _has_non_text_output(message: dict) -> bool:
+    return any(message.get(key) for key in ("tool_calls", "function_call", "refusal", "audio"))
+
+
+def _has_reasoning_usage(response: dict) -> bool:
+    usage = response.get("usage")
+    details = usage.get("completion_tokens_details") if isinstance(usage, dict) else None
+    count = details.get("reasoning_tokens") if isinstance(details, dict) else None
+    return type(count) is int and count > 0
+
+
 class RejectReasoningOnly(PostprocessResponse):
     """Check the chat choice used for scoring after all response transformations."""
 
@@ -171,13 +190,16 @@ class RejectReasoningOnly(PostprocessResponse):
         content = message.get("content", choices[0].get("text"))
         if content is not None and (not isinstance(content, str) or content.strip()):
             return response
-        # A tool call, refusal or audio response can legitimately have no text.
-        if any(message.get(key) for key in ("tool_calls", "function_call", "refusal", "audio")):
+        if _has_non_text_output(message):
             return response
-        if not any(
-            isinstance(value, str) and value.strip()
-            for value in (message.get("reasoning"), message.get("reasoning_content"))
-        ):
+        if _has_reasoning(message) or _has_reasoning_usage(response):
+            problem = (
+                "returned reasoning output but no final text content. "
+                "Reasoning may have exhausted the completion token budget."
+            )
+        elif choices[0].get("finish_reason") == "length":
+            problem = "reached the token budget limit without returning final text content."
+        else:
             return response
 
         if self.role == "target":
@@ -187,8 +209,7 @@ class RejectReasoningOnly(PostprocessResponse):
             model = "The LLM judge"
             setting = "the judge metric's `inference.max_tokens`"
         raise TokenBudgetExhaustedError(
-            f"{model} returned reasoning output but no final text content. "
-            "Reasoning may have exhausted the completion token budget. "
+            f"{model} {problem} "
             f"Increase {setting} or the corresponding `max_completion_tokens` limit, whichever your model uses. "
             "For NIM endpoints, set `inference.extra_body.nvext.max_thinking_tokens` below the completion limit "
             "to reserve tokens for the final answer."
@@ -196,10 +217,11 @@ class RejectReasoningOnly(PostprocessResponse):
 
 
 class LogHook(PreprocessRequest, PostprocessResponse):
-    """Log the inference request and response metadata."""
+    """Log the inference request and a copy of the response with reasoning redacted."""
 
-    def __init__(self, logger: logging.Logger | None = None):
+    def __init__(self, logger: logging.Logger | None = None, *, end_token: str | None = None):
         self.logger = logger or logging.getLogger(__name__)
+        self.end_token = end_token
 
     def preprocess(self, request: Dict, id: Optional[str] = None) -> Dict:
         if id:
@@ -209,11 +231,30 @@ class LogHook(PreprocessRequest, PostprocessResponse):
         return request
 
     def postprocess(self, response: Dict, id: Optional[str] = None) -> Dict:
-        # This hook runs before reasoning can be separated from inline answer text.
-        choices = response.get("choices")
-        self.logger.debug(
-            "Received response (id=%r, choices=%s)", id, len(choices) if isinstance(choices, list) else None
-        )
+        if not self.logger.isEnabledFor(logging.DEBUG):
+            return response
+        # Logging runs before the inline reasoning transform. Never mutate the
+        # response consumed by later hooks or stored in the row request log.
+        body = deepcopy(response)
+        for choice in body.get("choices") or ():
+            if not isinstance(choice, dict):
+                continue
+            for part, key in ((choice, "text"), (choice.get("message"), "content")):
+                if not isinstance(part, dict):
+                    continue
+                content = part.get(key)
+                if isinstance(content, str):
+                    _, marker, answer = content.rpartition(self.end_token or "</think>")
+                    if marker:
+                        part[key] = "[REDACTED]" + answer
+                    elif "<think>" in content or (
+                        self.end_token and choice.get("finish_reason") == "length" and not _has_reasoning(part)
+                    ):
+                        part[key] = "[REDACTED]"
+                for field in ("reasoning", "reasoning_content"):
+                    if part.get(field) is not None:
+                        part[field] = "[REDACTED]"
+        self.logger.debug("Response (id=%r): %s", id, body)
         return response
 
 
@@ -275,7 +316,7 @@ class TransformReasoningOutput(PostprocessResponse):
         """
         for i, choice in enumerate(response.get("choices", [])):
             msg = choice.get("message")
-            if msg and msg.get("role") == "assistant":
+            if msg and msg.get("role", "assistant") == "assistant":
                 content = msg.get("content")
                 if not isinstance(content, str):
                     # Content can be None with function calling
@@ -286,6 +327,17 @@ class TransformReasoningOutput(PostprocessResponse):
                     # Add last token back after split
                     response["choices"][i]["message"]["reasoning_content"] = split_content[0] + self.end_reasoning_token
                     response["choices"][i]["message"]["content"] = split_content[1]
+                elif (
+                    self.end_reasoning_token
+                    and choice.get("finish_reason") == "length"
+                    and content.strip()
+                    and not _has_reasoning(msg)
+                    and not _has_non_text_output(msg)
+                ):
+                    # The configured inline reasoning block never ended. A provider
+                    # that reports reasoning separately may still have a partial answer.
+                    msg["reasoning_content"] = content
+                    msg["content"] = ""
             elif choice.get("text"):
                 split_content = choice["text"].rsplit(self.end_reasoning_token, 1)
                 if len(split_content) == 2:
@@ -308,7 +360,8 @@ def new_hooks(
 
     _ = model_format  # Deprecated: retained so existing callers keep working.
 
-    log_hook = LogHook(logger)
+    end_token = params.reasoning.end_token if params and params.reasoning else None
+    log_hook = LogHook(logger, end_token=end_token)
     preprocess_hooks: list[PreprocessRequest] = []
     postprocess_hooks: list[PostprocessResponse] = [log_hook]
 
@@ -332,8 +385,8 @@ def new_hooks(
 
     preprocess_hooks.append(log_hook)
 
-    if params and params.reasoning and params.reasoning.end_token:
-        postprocess_hooks.append(TransformReasoningOutput(params.reasoning.end_token))
+    if end_token:
+        postprocess_hooks.append(TransformReasoningOutput(end_token))
 
     return preprocess_hooks, postprocess_hooks
 

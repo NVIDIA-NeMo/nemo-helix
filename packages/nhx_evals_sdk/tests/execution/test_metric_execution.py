@@ -1574,6 +1574,33 @@ class TestSecretResolution:
 
 
 class TestEvaluateMetricOnline:
+    @pytest.mark.parametrize("content", [None, "PRIVATE_TARGET"])
+    @pytest.mark.asyncio
+    async def test_length_exhaustion_stops_before_scoring(self, mocker: MockerFixture, content: str | None, caplog):
+        caplog.set_level(logging.DEBUG, logger=inference.__name__)
+        metric = _make_test_metric()
+        message = {"role": "assistant", "content": content}
+        mocker.patch.object(
+            inference,
+            "make_inference_request",
+            new_callable=AsyncMock,
+            return_value={"choices": [{"message": message, "finish_reason": "length"}]},
+        )
+        with pytest.raises(EvaluationError) as error:
+            await evaluate_metric(
+                metric,
+                rows=[{"prompt": "hello"}],
+                target=_make_model(),
+                params=RunConfigOnlineModel(
+                    ignore_request_failure=True, reasoning=ReasoningParams(end_token="</think>")
+                ),
+            )
+        assert error.value.phase is EvaluationPhase.SAMPLE_GENERATION
+        assert isinstance(error.value.__cause__, inference.TokenBudgetExhaustedError)
+        assert "PRIVATE_TARGET" not in str(error.value)
+        assert "PRIVATE_TARGET" not in caplog.text
+        metric.compute_scores.assert_not_called()
+
     @pytest.mark.parametrize("ignore", [False, True])
     @pytest.mark.asyncio
     async def test_reasoning_only_target_aborts_before_scoring(self, mocker: MockerFixture, ignore: bool, caplog):
@@ -1602,6 +1629,7 @@ class TestEvaluateMetricOnline:
         assert "inference.extra_body.nvext.max_thinking_tokens" in error.message
         assert "ignore_request_failure" not in error.message
         assert "PRIVATE_TARGET" not in str(error)
+        assert "reasoning" in caplog.text
         assert "PRIVATE_TARGET" not in caplog.text
         assert isinstance(error.__cause__, inference.TokenBudgetExhaustedError)
         request.assert_awaited_once()

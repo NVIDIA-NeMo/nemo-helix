@@ -344,7 +344,7 @@ async def generate_online_sample(
     index: int,
     prompt_template: str | dict[str, Any],
     params: RunConfigOnlineModel | None = None,
-    _allow_reasoning_fallback: bool = False,
+    allow_reasoning_fallback: bool = False,
     inference_fn: inference.InferenceFn,
     client: AsyncOpenAI | None = None,
     preprocess_hooks: Sequence[inference.PreprocessRequest] | None = None,
@@ -378,7 +378,7 @@ async def generate_online_sample(
     index: int,
     prompt_template: str | dict[str, Any],
     params: RunConfigOnline | RunConfigOnlineModel | None = None,
-    _allow_reasoning_fallback: bool = False,
+    allow_reasoning_fallback: bool = False,
     inference_fn: inference.InferenceFn | AgentInferenceFn,
     client: AsyncOpenAI | httpx.AsyncClient | None = None,
     preprocess_hooks: Sequence[inference.PreprocessRequest] | None = None,
@@ -392,7 +392,8 @@ async def generate_online_sample(
 
     - ``target: Model`` pairs with ``inference_fn: InferenceFn``. Default
       max-token caps are applied and ``default_headers`` is forwarded
-      to the inference fn.
+      to the inference fn. Set ``allow_reasoning_fallback`` only for callers
+      such as AgentEvaluator that can use reasoning as trial output.
     - ``target: Agent`` pairs with ``inference_fn: AgentInferenceFn``.
       ``default_headers`` is forwarded to the inference fn.
     """
@@ -437,7 +438,7 @@ async def generate_online_sample(
     else:
         invocation = None
         response_payload = cast(dict[str, Any], response)
-    if isinstance(target, Model) and not _allow_reasoning_fallback:
+    if isinstance(target, Model) and not allow_reasoning_fallback:
         postprocess_hooks = [*(postprocess_hooks or ()), inference.RejectReasoningOnly("target")]
     processed_response, processed_output_text = _process_online_response(
         response_payload,

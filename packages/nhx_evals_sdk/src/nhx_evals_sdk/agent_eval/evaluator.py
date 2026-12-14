@@ -70,6 +70,8 @@ from nhx_evals_sdk.execution.metric_execution import (
 from nhx_evals_sdk.resilience.target_runtime import measure_target_runtime
 from nhx_evals_sdk.session import begin_evaluation_session
 from nhx_evals_sdk.execution.samples import build_metric_input
+from nhx_evals_sdk.execution.scoring import raise_for_token_budget_error
+from nhx_evals_sdk.execution.values import EvaluationPhase
 from nhx_evals_sdk.inference import InferenceFn
 from nhx_evals_sdk.metrics.protocol import Metric, MetricWithPreflight, validate_metric_result
 from nhx_evals_sdk.metrics.utils import metric_type_name
@@ -316,6 +318,9 @@ class AgentEvaluator:
                         row_index=row_index,
                     )
                 except Exception as exc:
+                    raise_for_token_budget_error(
+                        exc, index=row_index, phase=EvaluationPhase.METRIC_SCORING, metric_key=metric_type_name(metric)
+                    )
                     if config.fail_fast:
                         raise
                     log.warning(
@@ -334,13 +339,11 @@ class AgentEvaluator:
                         diagnostic=_exception_diagnostic(exc, metric_type_name(metric)),
                     )
 
-        return await asyncio.gather(
-            *[
-                guarded_score(task, trial, metric)
-                for task in tasks
-                for trial in trials_by_task.get(task.id, [])
-                for metric in task.metrics
-            ]
+        return await gather_or_cancel(
+            guarded_score(task, trial, metric)
+            for task in tasks
+            for trial in trials_by_task.get(task.id, [])
+            for metric in task.metrics
         )
 
     async def _generate_trials(
@@ -574,7 +577,7 @@ async def _generate_sample(
             params=model_params,
             inference_fn=model_inference_fn,
             # _trial_from_sample uses reasoning_content when final text is absent.
-            _allow_reasoning_fallback=True,
+            allow_reasoning_fallback=True,
             client=client if isinstance(client, AsyncOpenAI) else None,
             preprocess_hooks=preprocess_hooks,
             postprocess_hooks=postprocess_hooks,

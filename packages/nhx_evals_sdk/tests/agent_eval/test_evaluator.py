@@ -43,6 +43,8 @@ from nhx_evals_sdk.agent_eval.trials import (
 )
 from nhx_evals_sdk.agent_inference import AgentInferenceContext, AgentInvocationResult, AgentInvocationStatus
 from nhx_evals_sdk.enums import AgentFormat, ModelFormat
+from nhx_evals_sdk.execution.values import EvaluationError, EvaluationPhase
+from nhx_evals_sdk.inference import TokenBudgetExhaustedError
 from nhx_evals_sdk.metrics.protocol import (
     BooleanValue,
     Metric,
@@ -1160,6 +1162,42 @@ async def test_success_metric_diagnostics_are_persisted() -> None:
     assert diagnostic.message == "criterion C-001 passed"
     assert diagnostic.source == "diagnostic_metric"
     assert diagnostic.details == {"verdict": "pass", "id": "C-001"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail_fast", [False, True])
+async def test_judge_budget_error_aborts_agent_scoring(fail_fast: bool) -> None:
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    class BlockedMetric(_OtherMetric):
+        async def compute_scores(self, input: MetricInput) -> MetricResult:
+            started.set()
+            try:
+                await asyncio.wait_for(asyncio.Event().wait(), timeout=5)
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+            pytest.fail("Expected scoring to be cancelled")
+
+    class WrappedJudge(_ConstantMetric):
+        async def compute_scores(self, input: MetricInput) -> MetricResult:
+            await asyncio.wait_for(started.wait(), timeout=3)
+            raise ValueError("wrapper") from TokenBudgetExhaustedError("increase max_tokens")
+
+    task = _task(WrappedJudge())
+    task.metrics.append(BlockedMetric())
+    with pytest.raises(EvaluationError, match="increase max_tokens") as error:
+        await AgentEvaluator().run(
+            tasks=[task],
+            trials=[_candidate_trial()],
+            config=AgentEvalRunConfig(fail_fast=fail_fast, parallelism=2),
+        )
+    assert cancelled.is_set()
+    assert error.value.phase is EvaluationPhase.METRIC_SCORING
+    assert error.value.index == 0
+    assert error.value.metric_key == "constant_metric"
+    assert isinstance(error.value.__cause__, TokenBudgetExhaustedError)
 
 
 @pytest.mark.asyncio

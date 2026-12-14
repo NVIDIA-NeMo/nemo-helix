@@ -625,7 +625,13 @@ The default value for `max_tokens` for judge models is set to `1024`. It is high
 
 ### Reasoning Model Configuration
 
-If a target model or LLM judge returns reasoning without a final answer, the evaluator stops even when `ignore_request_failure=True`. Reasoning may have exhausted the completion token budget.
+One response without a final answer can stop the entire evaluation. If a target or judge returns only reasoning, or reaches the token limit with no final text, the evaluator raises `EvaluationError` and returns no partial results. This applies even with `ignore_request_failure=True`. Calling `LLMJudgeMetric.compute_scores` directly raises `TokenBudgetExhaustedError` in the same cases. The ignore setting still applies to ordinary request failures.
+
+The evaluator checks both reasoning fields and the provider's reported reasoning token count. If you configure `reasoning.end_token` for inline reasoning, a response cut off by the length limit before that token is treated as unfinished reasoning. Configure this token only for models that use it to separate reasoning from the answer.
+
+The standalone `AgentEvaluator` can use a target's `reasoning_content` as trial output when final text is missing. Its judges still stop scoring on token exhaustion, even with `fail_fast=False`.
+
+To leave room for a final answer, check the budget for the model that failed. The default judge limit is 1,024 tokens.
 
 - For a target generation error, increase `config.inference.max_tokens` in the SDK or `params.inference.max_tokens` in a job.
 - For a scoring error, increase `inference.max_tokens` on the judge metric.
@@ -770,7 +776,9 @@ The fallback must define one score for each question, with the same name, so tha
 
 A cascade adds one output, `escalated`, which is true for rows the LLM judge scored. Its mean in the aggregate scores is the escalation rate. `<name>.confidence` is always the decision model's confidence, including on escalated rows, and the diagnostics of an escalated row keep the decision model's original verdicts. A row whose decision request fails does not escalate.
 
-`ignore_request_failure=True` on the decision judge also covers the fallback: if the fallback request fails on an escalated row, the row's scores are `NaN` and `escalated` stays true. A fault in the fallback's own configuration, such as a prompt template that names a missing column, still raises. So does a fallback response with no usable text, for example from a reasoning model that spends its `max_tokens` on reasoning; set `ignore_request_failure=True` on the fallback as well to mark those rows `NaN`. The fallback's first escalated row also probes its endpoint for structured output support, so that row's requests include the probe calls along with the decision call and the fallback's scoring call.
+`ignore_request_failure=True` on the decision judge also covers ordinary fallback request failures. The row's scores are `NaN` and `escalated` stays true. A fault in the fallback's own configuration, such as a prompt template that names a missing column, still raises. If the fallback uses its token budget without producing an answer, the evaluation stops even when both judges ignore request failures.
+
+The fallback's first escalated row also probes its endpoint for structured output support, so that row's requests include the probe calls along with the decision call and the fallback's scoring call.
 
 Choose the threshold on labeled rows from your own workload: a higher threshold escalates more rows, which costs more and follows the LLM judge more closely.
 

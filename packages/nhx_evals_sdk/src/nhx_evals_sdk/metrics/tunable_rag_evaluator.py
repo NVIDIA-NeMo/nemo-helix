@@ -121,7 +121,9 @@ class TunableRagEvaluatorMetric(HooksBase, TunableRagEvaluator):
 
         try:
             response = await self.inference_fn(self._require_model(), request, max_retries, client=self.client)
-            output_text = inference.process_output(response, hooks=self._postprocess_hooks)
+            output_text = inference.process_output(
+                response, hooks=[*self._postprocess_hooks, inference.RejectReasoningOnly("judge")]
+            )
         except inference.ClientInferenceError as error:
             return self._failed_result(f"Inference failed: {error}")
 

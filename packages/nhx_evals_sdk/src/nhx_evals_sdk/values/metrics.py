@@ -299,8 +299,9 @@ class LLMJudge(MetricBase):
     )
     ignore_request_failure: bool = Field(
         default=False,
-        description="If True, request failures will be ignored and the result will be marked as NaN. "
-        "If False (default), request failures will raise an exception.",
+        description="If True, ordinary request failures return NaN. If False (default), they raise an exception. "
+        "A judge that exhausts its token budget without final text always raises TokenBudgetExhaustedError, "
+        "including when compute_scores is called directly.",
     )
 
     @model_validator(mode="after")

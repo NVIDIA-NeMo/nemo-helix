@@ -11,7 +11,7 @@ import respx
 from jinja2 import UndefinedError
 from metrics.helpers import compute_scores, output_names
 from nhx_evals_sdk.execution.evaluator import Evaluator
-from nhx_evals_sdk.inference import StreamingNotSupportedError
+from nhx_evals_sdk.inference import StreamingNotSupportedError, TokenBudgetExhaustedError
 from nhx_evals_sdk.metrics.aggregation import rubric_definitions_from_metric
 from nhx_evals_sdk.metrics.decision_judge import DecisionJudgeMetric
 from nhx_evals_sdk.metrics.llm_judge import LLMJudgeMetric
@@ -765,6 +765,17 @@ class TestDecisionJudgeCascade:
         judge_fn.side_effect = RuntimeError("judge down")
 
         with pytest.raises(RuntimeError, match="judge down"):
+            await compute_scores(metric, CASCADE_ITEM, SAMPLE)
+
+    async def test_fallback_hidden_reasoning_is_fatal_even_when_both_ignore_failures(self, mocker: MockerFixture):
+        metric, _, judge_fn = _cascade(
+            mocker, fallback=_fallback(ignore_request_failure=True), ignore_request_failure=True
+        )
+        judge_fn.return_value = {
+            "choices": [{"message": {"content": None}, "finish_reason": "stop"}],
+            "usage": {"completion_tokens_details": {"reasoning_tokens": 1024}},
+        }
+        with pytest.raises(TokenBudgetExhaustedError, match="inference.max_tokens"):
             await compute_scores(metric, CASCADE_ITEM, SAMPLE)
 
     async def test_fallback_failure_is_nan_and_escalated_when_ignored(self, mocker: MockerFixture):
