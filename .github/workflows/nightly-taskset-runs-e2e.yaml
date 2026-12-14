@@ -15,13 +15,15 @@
 #   through the exchange, so it has no exchange-off row.
 # Steps for the platform chart run when workload_token_exchange is false, the Authentik ones when it is true.
 
-name: Nightly taskset runs e2e
+name: "[TEST] Taskset cancellation alert"
 
 on:
-  schedule:
-    - cron: "0 10 * * *"  # 10:00 UTC (02:00 PST), ahead of the 16:00 America/Los_Angeles RC cut
   workflow_dispatch:
     inputs:
+      preview_alert:
+        description: "Inject one cancellation failure and post to #sw-nemo-helix-bot-testing."
+        type: boolean
+        default: false
       repeat:
         description: Copies to run, each on its own runner and kind cluster.
         required: false
@@ -56,6 +58,10 @@ env:
 jobs:
   plan:
     name: Plan
+    if: >-
+      github.ref == 'refs/heads/taskset-alert-smoke/ngoncharenko' &&
+      github.actor == 'ngoncharenko' && github.run_attempt == '1' && inputs.preview_alert &&
+      inputs.repeat == 1 && inputs.source_sha == '' && inputs.classify_for == ''
     runs-on: ubuntu-latest
     outputs:
       source_sha: ${{ steps.plan.outputs.source_sha }}
@@ -149,7 +155,8 @@ jobs:
         shell: bash
         env:
           GHCR_TOKEN: ${{ github.token }}
-          SOURCE_SHA: ${{ needs.plan.outputs.source_sha }}
+          # The test branch only changes reporting and tests. Reuse the merged main commit's service images.
+          SOURCE_SHA: "5e8351bd41f81214d33401a9f0223a8706f0a119"
         run: |
           set -euo pipefail
           registry="ghcr.io/${GITHUB_REPOSITORY,,}"
@@ -358,6 +365,7 @@ jobs:
       - name: Run taskset runs e2e
         shell: bash
         env:
+          NHX_TEST_CANCEL_ALERT: ${{ matrix.auth == 'on' && matrix.workload_token_exchange && 'true' || 'false' }}
           _TYPER_FORCE_DISABLE_TERMINAL: "1"
           AUTH: ${{ matrix.auth }}
           WORKLOAD_TOKEN_EXCHANGE: ${{ matrix.workload_token_exchange }}
@@ -410,17 +418,17 @@ jobs:
           services-log-dir: ${{ runner.temp }}/e2e-services-logs
 
   report:
-    name: Report
+    name: "[TEST] Verify the failure and send a testing alert"
     needs: [plan, find-images, build-images, kind-taskset-runs-e2e]
-    # Its own job: a job whose dependency failed is skipped, so an alert inside the e2e job would miss a failed build.
-    if: always() && (github.event_name == 'schedule' || inputs.classify_for != '')
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && needs.kind-taskset-runs-e2e.result == 'failure' &&
+      github.run_attempt == '1' && inputs.preview_alert && github.ref == 'refs/heads/taskset-alert-smoke/ngoncharenko'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      actions: write
+      actions: read
       contents: read
-      issues: write
-    steps: &report-steps
+    steps:
       - name: Checkout the report helper
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -439,18 +447,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NEEDS_JSON: ${{ toJson(needs) }}
           SOURCE_SHA: ${{ needs.plan.outputs.source_sha || github.sha }}
-          CLASSIFY_FOR: ${{ inputs.classify_for }}
-          SLACK_ALERTS_WEBHOOK: ${{ github.event_name == 'schedule' && secrets.SLACK_ALERTS_WEBHOOK || '' }}
+          SLACK_TESTING_WEBHOOK: ${{ secrets.SLACK_TESTING_WEBHOOK }}
           ARTIFACTS: ${{ runner.temp }}/artifacts
-        run: python3 .github/scripts/nightly_taskset_runs_report.py
-
-  summary:
-    name: Manual run summary
-    needs: [plan, find-images, build-images, kind-taskset-runs-e2e]
-    if: always() && github.event_name == 'workflow_dispatch' && inputs.classify_for == ''
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      actions: read
-      contents: read
-    steps: *report-steps
+        run: python3 .github/scripts/preview_taskset_alert.py

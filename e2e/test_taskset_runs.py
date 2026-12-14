@@ -320,6 +320,8 @@ def test_taskset_run_cancel_paths(driver: RunDriver) -> None:
     out = driver.cli("jobs", "cancel", hold_jobs[0], cap=30)
     assert out.returncode == 0, f"[cancel] `jobs cancel {hold_jobs[0]}` exited {out.returncode}: {out.stderr.strip()}"
     driver.evidence.record("c3", run_id=hold, cancelled_job=hold_jobs[0])
+    if os.environ.get("NHX_TEST_CANCEL_ALERT") == "true":
+        pytest.fail("[cancel] intentional taskset alert smoke test", pytrace=False)
     driver.wait("hold", hold, cap=SLOW_SECONDS + 300)
     results = driver.results(hold, stage="cancel")
     check_foreign_job_cancel(results, hold_jobs[0])
