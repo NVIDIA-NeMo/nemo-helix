@@ -1040,7 +1040,7 @@ describe('useStudioDataViewState', () => {
   });
 
   describe('tab URL sync', () => {
-    it('ignores the tab param without a defaultTab', () => {
+    it('ignores the tab param without a defaultTab but still clears selection on tab change', () => {
       const wrapper = createWrapper(['/?tab=traces']);
 
       const { rerender } = renderHook(() => useStudioDataViewState(), { wrapper });
@@ -1055,6 +1055,15 @@ describe('useStudioDataViewState', () => {
 
       expect(currentSearchParams.toString()).toBe('tab=traces');
       expect(mockTabSet).not.toHaveBeenCalled();
+      expect(mockRowSelectionSet).toHaveBeenCalledWith({});
+    });
+
+    it('passes the tab option through without a defaultTab', () => {
+      const wrapper = createWrapper(['/?tab=traces']);
+
+      renderHook(() => useStudioDataViewState({ tab: 'accepted' }), { wrapper });
+
+      expect(lastDataViewOptions).toEqual(expect.objectContaining({ tab: 'accepted' }));
     });
 
     it('uses the defaultTab when the URL has no tab param', () => {

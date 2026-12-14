@@ -12229,7 +12229,7 @@ type DataViewStateOptions = NonNullable<Parameters<typeof useDataViewState>[0]>;
  * Accepts the same options as DataView.useDataViewState, plus URL sync defaults.
  * Note: `pagination` and `sorting` are read from URL params, not from options.
  */
-interface UseStudioDataViewStateOptions extends Omit<DataViewStateOptions, 'pagination' | 'sorting' | 'tab'> {
+interface UseStudioDataViewStateOptions extends Omit<DataViewStateOptions, 'pagination' | 'sorting'> {
   /** Default page number (1-based) when not specified in URL. Defaults to 1. */
   defaultPage?: number;
   /** Default page size when not specified in URL. Defaults to 50. */

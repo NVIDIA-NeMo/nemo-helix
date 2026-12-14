@@ -30,7 +30,7 @@ type DataViewStateOptions = NonNullable<Parameters<typeof DataView.useDataViewSt
  */
 export interface UseStudioDataViewStateOptions extends Omit<
   DataViewStateOptions,
-  'pagination' | 'sorting' | 'tab'
+  'pagination' | 'sorting'
 > {
   /** Default page number (1-based) when not specified in URL. Defaults to 1. */
   defaultPage?: number;
@@ -302,7 +302,7 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
     sorting: urlSorting,
     searchBar: urlSearch,
     columnFilters: urlColumnFilters,
-    tab: urlTab,
+    tab: syncsTab ? urlTab : dataViewOptions.tab,
   });
 
   // Track previous DataView state to detect internal changes
@@ -516,11 +516,16 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
   const pendingTabRef = useRef<string | undefined>(undefined);
 
   useEffect(() => {
-    if (!syncsTab) {
-      return;
-    }
     const currentTab = dataViewState.tab.state;
     const dataViewChanged = currentTab !== prevTabRef.current;
+
+    if (!syncsTab) {
+      if (dataViewChanged) {
+        prevTabRef.current = currentTab;
+        dataViewState.rowSelection.set({});
+      }
+      return;
+    }
 
     if (dataViewChanged) {
       prevTabRef.current = currentTab;
