@@ -25,8 +25,8 @@ If gateway enforcement is not required, the gateway can forward bearer tokens un
 ## Direct bearer ingress (API monolith)
 
 For an API monolith running the auth service and configured for signed OIDC and
-workload token exchange, the API can enforce the bearer boundary itself. Add
-this override to your **existing bearer deployment**:
+workload token exchange, the API can enforce the authentication boundary itself.
+Add this override to your existing deployment:
 
 ```yaml
 platformConfig:
@@ -50,10 +50,17 @@ bearer request, and that requesting `/apis/auth/ext-authz` directly from the
 API returns `404`. Reverse the order when rolling back. If using API ingress
 NetworkPolicies, allow the actual ingress controller with a scoped rule.
 
+With OIDC server-side sessions configured, Studio can use the same listener.
+On protected API requests without an explicit credential, the API resolves the
+HttpOnly session cookie and uses a short-lived bearer internally for the PDP
+and downstream calls. It does not add the bearer to the browser response or
+incoming request headers. Session writes still require `X-Source: NeMo Studio`
+and an exact trusted `Origin`. Discovery, login, session management, and
+service-only PDP calls do not use this cookie fallback.
+
 This mode does not terminate TLS or protect a standalone plugin listener.
-Configure transport security separately. It does not support server-side web
-sessions or WebSockets. Keep a gateway for deployments that depend on those
-features, custom auth callouts, or IdP routing.
+Configure transport security separately. WebSockets are not supported. Keep a
+gateway for deployments that depend on custom auth callouts or IdP routing.
 
 ## Gateway Bearer-Auth Callout
 

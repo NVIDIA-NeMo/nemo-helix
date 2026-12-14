@@ -3,6 +3,7 @@
 
 import asyncio
 import contextlib
+import json
 import logging
 import threading
 import traceback
@@ -18,7 +19,7 @@ import pytest
 import respx
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from nhx.common.auth.jwt import JWTValidator
 from nhx.common.auth.token_claims import ActorClaims, TokenClaims
@@ -40,9 +41,12 @@ from nhx.core.auth.api.v2.workload_token_exchange import (
     get_workload_token_exchange_service,
 )
 from nhx.core.auth.app.access_keys import get_access_key_registry
+from nhx.core.auth.config import AuthServiceConfig
 from nhx.core.auth.oidc_broker.routes import _provider_binding, get_credential_store
 from nhx.core.auth.oidc_broker.web_session import principal_from_record
+from nhx.core.auth.service import AuthService
 from nhx.core.entities.app.repository import AccountCredentialRecord, AccountCredentialStore
+from nhx.platform_runner.server import create_app
 
 
 def _private_key_pem() -> bytes:
@@ -413,6 +417,65 @@ def _web_session_record() -> AccountCredentialRecord:
         encrypted_payload="encrypted",
         db_version=1,
     )
+
+
+def test_direct_studio_session_uses_policy_without_exposing_a_bearer(tmp_path, monkeypatch):
+    settings = _web_session_config(tmp_path).model_dump()
+    settings.update(direct_bearer_ingress=True, policy_decision_point_base_url="https://pdp.example")
+    settings["oidc"]["workload"] = {"client_id": "workload"}
+    (tmp_path / "private.pem").write_bytes(_private_key_pem())
+    store = AsyncMock(spec=AccountCredentialStore)
+    store.get_active.return_value = _web_session_record()
+    monkeypatch.setattr("nhx.core.auth.oidc_broker.session_auth.get_credential_store", AsyncMock(return_value=store))
+    monkeypatch.setattr(JWTValidator, "jwks_uri", AsyncMock(return_value="https://sso.example.com/jwks"))
+    monkeypatch.setattr(JWTValidator, "jwks", AsyncMock(return_value={"keys": []}))
+
+    decisions = []
+
+    def pdp(request: httpx.Request) -> httpx.Response:
+        inputs = json.loads(request.content)["input"]
+        decisions.append(inputs)
+        return httpx.Response(
+            200, json={"result": {"allowed": inputs["principal_id"] == "user-1" and inputs["method"] != "DELETE"}}
+        )
+
+    Configuration.set_override(HelixConfig(base_url="https://studio.example.com"))
+    Configuration.set_override(AuthConfig.model_validate(settings))
+    Configuration.set_override(AuthServiceConfig.model_validate(settings))
+    try:
+        app = create_app([AuthService()], http_client=httpx.AsyncClient(transport=httpx.MockTransport(pdp)))
+
+        @app.api_route("/apis/example", methods=["GET", "POST", "DELETE"])
+        async def echo(request: Request):
+            return {"authorization": request.headers.get("authorization")}
+
+        client = TestClient(app, base_url="https://studio.example.com")
+        client.cookies.set("nhx_session", "session-handle")
+        for method, headers, status in [
+            ("GET", {}, 200),
+            ("POST", {}, 403),
+            ("POST", {"Origin": "https://other.example", "X-Source": "NeMo Studio"}, 403),
+            ("POST", {"Origin": "https://studio.example.com", "X-Source": "NeMo Studio"}, 200),
+            ("DELETE", {"Origin": "https://studio.example.com", "X-Source": "NeMo Studio"}, 403),
+        ]:
+            response = client.request(method, "/apis/example", headers=headers)
+            assert response.status_code == status, response.text
+            assert "authorization" not in response.headers
+            _assert_no_principal_response_headers(response)
+            if status == 200:
+                assert response.json() == {"authorization": None}
+        assert [d["method"] for d in decisions] == ["GET", "POST", "DELETE"]
+        assert all(d["scopes"] == ["platform:read"] and d["principal_id"] == "user-1" for d in decisions)
+
+        store.get_active.reset_mock()
+        assert client.get("/apis/example", headers={"Authorization": "Bearer invalid"}).status_code == 401
+        assert client.get("/apis/auth/ext-authz").status_code == 404
+        assert client.get("/apis/auth/discovery").status_code == 200
+        store.get_active.assert_not_awaited()
+        store.get_active.return_value = None
+        assert client.get("/apis/example").status_code == 401
+    finally:
+        Configuration.clear_overrides()
 
 
 def test_web_session_without_session_version_is_rejected():

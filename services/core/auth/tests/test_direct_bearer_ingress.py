@@ -57,13 +57,14 @@ def direct_config(tmp_path: Path):
         {"allow_unsigned_jwt": True},
         {"oidc": {}},
         {
+            "token_signing": {"private_key_file": None},
             "oidc": {
                 "enabled": True,
                 "audience": "helix",
-                "workload": {"client_id": "workload"},
+                "workload": {"client_id": "workload", "token_private_key_file": "workload-only.pem"},
                 "public_client": {"client_id": "studio", "server_side_sessions": True},
                 "server_sessions": {"encryption_key_env_var": "SESSION_KEY"},
-            }
+            },
         },
     ],
 )
