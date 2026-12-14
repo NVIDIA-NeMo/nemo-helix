@@ -108,7 +108,7 @@ async def _count_experiments_by_insight(
 
 
 async def _fill_experiment_counts(client: AsyncNemoClient, *, workspace: str, items: list[InsightListItem]) -> None:
-    """Set ``experiment_group_count`` on each item, or leave every count unset if Intake cannot count."""
+    """Set ``experiment_count`` on each item, or leave every count unset if Intake cannot count."""
     try:
         counts = await _count_experiments_by_insight(
             client, workspace=workspace, insight_ids=[item.id for item in items]
@@ -126,7 +126,9 @@ async def _fill_experiment_counts(client: AsyncNemoClient, *, workspace: str, it
         logger.exception("Failed to count experiments for insights")
     else:
         for item in items:
-            item.experiment_group_count = counts.get(item.id, 0)
+            item.experiment_count = counts.get(item.id, 0)
+            # Same value under the pre-rename name, for older clients.
+            item.experiment_group_count = item.experiment_count
 
 
 class CompassService(NemoService):
@@ -286,7 +288,7 @@ def _build_insights_router() -> APIRouter:
         include_experiment_count: bool = Query(
             default=True,
             description=(
-                "Whether to fill in each insight's `experiment_group_count`. Counting makes one Intake request "
+                "Whether to fill in each insight's `experiment_count`. Counting makes one Intake request "
                 "per insight, so pass false when the counts are not needed. When false, the count is null."
             ),
         ),
