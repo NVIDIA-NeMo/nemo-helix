@@ -3,8 +3,10 @@
 
 import asyncio
 import json
+import socket
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -17,11 +19,14 @@ import jwt
 import jwt.algorithms
 import pytest
 import respx
+import uvicorn
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 from httpx2 import Response as Httpx2Response
+from nemo_helix_plugin.community_plugins.deployable import DeploymentManifest, EnvSetting, review_manifest
+from nemo_helix_plugin.community_plugins.verifier import PluginTokenVerifier
 from nemo_helix_plugin.config import Runtime
 from nhx.common.auth.access_keys import access_key_jwks_uri, get_platform_signing_key, platform_token_issuer
 from nhx.common.auth.broker_tokens import validate_broker_access_token
@@ -59,6 +64,9 @@ from nhx.core.entities.app.repository import (
 )
 from nhx.core.entities.app.repository.account_identity import AccountIdentityRecord
 from nhx.core.entities.app.repository.sqlalchemy.base import Base
+from nhx.platform_runner.community_plugins.gateway import ExternalPluginsService
+from nhx.platform_runner.community_plugins.registration import PluginInstallation
+from nhx.platform_runner.plugin_adapter import NemoServiceAdapter
 from nhx.platform_runner.server import create_app
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
@@ -909,6 +917,125 @@ def test_direct_login_to_protected_api_then_logout(profile, broker_app, broker_s
     )
     client.cookies.set("nhx_session", handle)
     assert client.get("/apis/example/whoami").status_code == 401
+
+
+@asynccontextmanager
+async def _listener(app: FastAPI):
+    # Separate sockets for the plugin listener and the platform JWKS endpoint.
+    # The synchronous verifier runs in FastAPI's worker pool and fetches the real JWKS.
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        server = uvicorn.Server(uvicorn.Config(app, lifespan="off", log_level="error"))
+        task = asyncio.create_task(server.serve(sockets=[sock]))
+        try:
+            async with asyncio.timeout(10):
+                while not server.started:
+                    if task.done():
+                        await task
+                    await asyncio.sleep(0.01)
+            yield f"http://127.0.0.1:{sock.getsockname()[1]}"
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(task, 10)
+
+
+@pytest.mark.asyncio
+async def test_studio_session_to_verified_managed_plugin(broker_app, broker_signing_key_file, monkeypatch):
+    broker, _, credentials = broker_app
+    settings = get_auth_config().model_dump()
+    settings.update(direct_bearer_ingress=True, policy_decision_point_base_url="https://pdp.example")
+    issuer = "https://nemo.example.com/apis/auth"
+    settings["token_signing"].update(private_key_file=str(broker_signing_key_file), issuer=issuer)
+    settings["oidc"]["workload"] = {"client_id": "workload"}
+    Configuration.set_override(AuthConfig.model_validate(settings))
+    Configuration.set_override(AuthServiceConfig.model_validate(settings))
+    monkeypatch.setattr(
+        "nhx.core.auth.oidc_broker.session_auth.get_credential_store", AsyncMock(return_value=credentials)
+    )
+    monkeypatch.setattr(JWTValidator, "jwks_uri", AsyncMock(return_value="https://idp.example.com/jwks"))
+    monkeypatch.setattr(JWTValidator, "jwks", AsyncMock(return_value={"keys": []}))
+    manifest = DeploymentManifest[EnvSetting].model_validate(
+        {
+            "schema_version": 2,
+            "plugin": {
+                "name": "demo",
+                "title": "Demo",
+                "endpoints": [
+                    {
+                        "method": "GET",
+                        "access": "read",
+                        "path": "/v2/workspaces/{workspace}/status",
+                        "upstream": {"component": "api", "path": "/status/{workspace}"},
+                    }
+                ],
+                "components": {
+                    "api": {"port": 8000, "health": "/health", "source": {"image": "example/demo@sha256:" + "a" * 64}}
+                },
+            },
+        }
+    )
+    installed = PluginInstallation(
+        name="demo",
+        workspace="system",
+        snapshot=manifest,
+        consent_sha256=review_manifest(manifest)[1],
+        approved_by="admin",
+        authenticated_workload=True,
+        invocation_callbacks=True,
+        phase="ready",
+    )
+    gateway = ExternalPluginsService()
+    path = "/apis/plugins/demo/v2/workspaces/alpha/status"
+
+    def pdp(request: httpx.Request) -> httpx.Response:
+        inputs = json.loads(request.content)["input"]
+        return httpx.Response(
+            200, json={"result": {"allowed": inputs["principal_id"] == "user-1" and inputs["path"] == path}}
+        )
+
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(pdp)) as policy,
+        httpx.AsyncClient(trust_env=False) as transport,
+    ):
+        gateway.http_client = transport
+        platform = create_app([AuthService(), NemoServiceAdapter(gateway)], http_client=policy)
+        platform.dependency_overrides.update(broker.app.dependency_overrides)
+        async with _listener(platform) as base:
+            verifier = PluginTokenVerifier(issuer=issuer, audience="nhx-plugin:demo", jwks_url=base + "/apis/auth/jwks")
+            backend = FastAPI()
+            accepted = []
+
+            @backend.get("/status/{workspace}")
+            def status(workspace: str, request: Request, claims: dict = Depends(verifier)):
+                assert "cookie" not in request.headers and "x-nhx-principal-id" not in request.headers
+                accepted.append(claims["jti"])
+                return {"subject": claims["sub"], "workspace": workspace, "access": claims["access"]}
+
+            async with (
+                _listener(backend) as destination,
+                httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=platform), base_url="https://nemo.example.com"
+                ) as browser,
+            ):
+                monkeypatch.setattr(gateway.runtime, "lookup", AsyncMock(return_value=(installed, destination)))
+                assert (await transport.get(destination + "/status/alpha")).status_code == 401
+                assert (await browser.get(path)).status_code == 401
+                with respx.mock:
+                    respx.post("https://idp.example.com/token").respond(200, json={"access_token": "provider-access"})
+                    redirect = await browser.get(
+                        "/apis/auth/v2/login", params={"client": "confidential", "return_to": "/studio"}
+                    )
+                    state = parse_qs(urlparse(redirect.headers["location"]).query)["state"][0]
+                    callback = await browser.get(
+                        "/apis/auth/v2/login/callback", params={"code": "auth-code", "state": state}
+                    )
+                    assert callback.status_code == 302 and "nhx_session" in browser.cookies
+                assert (await browser.get(path.replace("alpha", "beta"))).status_code == 403
+                response = await browser.get(path)
+                assert response.status_code == 200, response.text
+                assert response.json() == {"subject": "user-1", "workspace": "alpha", "access": "read"}
+                assert "authorization" not in response.headers and len(accepted) == 1
 
 
 def test_public_web_session_login_exchanges_without_client_secret(broker_app) -> None:
