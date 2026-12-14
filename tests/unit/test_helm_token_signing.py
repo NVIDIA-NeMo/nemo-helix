@@ -1,0 +1,468 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Unit tests for Helm-managed auth token signing key Secret provisioning and mounting."""
+
+import base64
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from nhx.common.auth.signing_keys import RSASigningKeyCache
+from nhx.common.config import AuthConfig
+
+HELM_DIR = Path(__file__).resolve().parents[2] / "k8s" / "helm"
+HELM_TIMEOUT_SECONDS = 60
+
+
+def _require_helm() -> None:
+    if shutil.which("helm") is None:
+        pytest.skip("helm is required to render the NeMo Helix chart")
+
+
+def _render_chart(*args: str, release: str = "customer") -> list[dict[str, Any]]:
+    _require_helm()
+    result = subprocess.run(
+        ["helm", "template", release, str(HELM_DIR), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=HELM_TIMEOUT_SECONDS,
+    )
+    return [doc for doc in yaml.safe_load_all(result.stdout) if doc]
+
+
+def _render_chart_failure(*args: str, release: str = "customer") -> str:
+    _require_helm()
+    result = subprocess.run(
+        ["helm", "template", release, str(HELM_DIR), *args],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=HELM_TIMEOUT_SECONDS,
+    )
+    assert result.returncode != 0, result.stdout
+    return result.stderr
+
+
+def _render_values(tmp_path: Path, values: dict[str, Any], *extra_args: str) -> list[dict[str, Any]]:
+    values_file = tmp_path / "values.yaml"
+    values_file.write_text(yaml.safe_dump(values))
+    return _render_chart("-f", str(values_file), *extra_args)
+
+
+def _render_values_failure(tmp_path: Path, values: dict[str, Any], *extra_args: str) -> str:
+    values_file = tmp_path / "values.yaml"
+    values_file.write_text(yaml.safe_dump(values))
+    return _render_chart_failure("-f", str(values_file), *extra_args)
+
+
+def _workload_values(**extra: Any) -> dict[str, Any]:
+    values: dict[str, Any] = {
+        "platformConfig": {
+            "platform": {"base_url": "https://helix.example.com"},
+            "auth": {
+                "enabled": True,
+                "oidc": {
+                    "workload": {"client_id": "helix-workload"},
+                },
+            },
+        }
+    }
+    values.update(extra)
+    return values
+
+
+def _pod_spec(documents: list[dict[str, Any]], kind: str, name: str) -> dict[str, Any]:
+    resource = next(doc for doc in documents if doc["kind"] == kind and doc["metadata"]["name"] == name)
+    return resource["spec"]["template"]["spec"]
+
+
+def _platform_config(documents: list[dict[str, Any]]) -> dict[str, Any]:
+    config_map = next(doc for doc in documents if doc["kind"] == "ConfigMap" and "config.yaml" in doc.get("data", {}))
+    return yaml.safe_load(config_map["data"]["config.yaml"])
+
+
+def _token_signing_secrets(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        doc
+        for doc in documents
+        if doc["kind"] == "Secret"
+        and doc.get("metadata", {}).get("labels", {}).get("app.kubernetes.io/component") == "token-signing"
+    ]
+
+
+def _token_signing_volume(pod_spec: dict[str, Any]) -> dict[str, Any] | None:
+    return next((v for v in pod_spec.get("volumes", []) if v["name"] == "token-signing-key"), None)
+
+
+def _token_signing_mount(pod_spec: dict[str, Any]) -> dict[str, Any] | None:
+    mounts = pod_spec["containers"][0].get("volumeMounts", [])
+    return next((m for m in mounts if m["name"] == "token-signing-key"), None)
+
+
+def test_workload_auth_auto_provisions_valid_rsa_key_and_mounts_all_signing_pods(tmp_path: Path) -> None:
+    documents = _render_chart("-f", str(HELM_DIR / "ci" / "35-workload-pod-reader.yaml"))
+
+    secrets = _token_signing_secrets(documents)
+    assert len(secrets) == 1
+    secret = secrets[0]
+    assert secret["metadata"]["name"] == "customer-nemo-helix-token-signing"
+    key_b64 = secret["data"]["private-key.pem"]
+    pem_bytes = base64.b64decode(key_b64)
+
+    # Confirm Python's RSASigningKeyCache accepts the Helm-generated PEM key and produces a valid RS256 JWK.
+    key_path = tmp_path / "private-key.pem"
+    key_path.write_bytes(pem_bytes)
+    signing_key = RSASigningKeyCache().get_from_file(
+        kid="nemo-helix-signing",
+        private_key_file=str(key_path),
+        missing_private_key_message="missing",
+        invalid_private_key_message="invalid",
+    )
+    assert signing_key.private_key.key_size == 4096
+    assert signing_key.public_jwk["kty"] == "RSA"
+    assert signing_key.public_jwk["alg"] == "RS256"
+    assert signing_key.public_jwk["use"] == "sig"
+
+    # Confirm calculated platform config wires auth.token_signing.private_key_file and passes AuthConfig validation.
+    platform_config = _platform_config(documents)
+    assert platform_config["auth"]["token_signing"]["private_key_file"] == "/etc/nhx/token-signing/private-key.pem"
+    validated = AuthConfig(**platform_config["auth"])
+    assert validated.token_signing.private_key_file == "/etc/nhx/token-signing/private-key.pem"
+
+    # Confirm API, core controller, and platform-seed Job all mount the generated Secret read-only.
+    expected_volume = {
+        "name": "token-signing-key",
+        "secret": {
+            "secretName": "customer-nemo-helix-token-signing",
+            "items": [{"key": "private-key.pem", "path": "private-key.pem"}],
+        },
+    }
+    expected_mount = {
+        "name": "token-signing-key",
+        "mountPath": "/etc/nhx/token-signing",
+        "readOnly": True,
+    }
+    for kind, name in (
+        ("Deployment", "customer-nemo-helix-api"),
+        ("Deployment", "customer-nemo-helix-core-controller"),
+        ("Job", "customer-nemo-helix-platform-seed"),
+    ):
+        pod_spec = _pod_spec(documents, kind, name)
+        assert _token_signing_volume(pod_spec) == expected_volume
+        assert _token_signing_mount(pod_spec) == expected_mount
+
+    # Two independent fresh installs generate distinct keys.
+    second_documents = _render_chart(
+        "-f",
+        str(HELM_DIR / "ci" / "35-workload-pod-reader.yaml"),
+        "--show-only",
+        "templates/token-signing-secret.yaml",
+    )
+    assert second_documents[0]["data"]["private-key.pem"] != key_b64
+
+
+def test_existing_secret_mounts_without_generating_secret_and_survives_upgrade() -> None:
+    documents = _render_chart(
+        "-f",
+        str(HELM_DIR / "ci" / "38-token-signing-existing-secret.yaml"),
+        "--is-upgrade",
+        "--set",
+        "envFromSecret=test-api-env",
+        "--set",
+        "postgresql.auth.existingSecret=test-pg",
+    )
+
+    assert _token_signing_secrets(documents) == []
+    assert (
+        _platform_config(documents)["auth"]["token_signing"]["private_key_file"]
+        == "/etc/nhx/token-signing/private-key.pem"
+    )
+    expected_volume = {
+        "name": "token-signing-key",
+        "secret": {
+            "secretName": "pre-existing-token-signing",
+            "items": [{"key": "signing.pem", "path": "private-key.pem"}],
+        },
+    }
+    for kind, name in (
+        ("Deployment", "customer-nemo-helix-api"),
+        ("Deployment", "customer-nemo-helix-core-controller"),
+        ("Job", "customer-nemo-helix-platform-seed"),
+    ):
+        pod_spec = _pod_spec(documents, kind, name)
+        assert _token_signing_volume(pod_spec) == expected_volume
+        assert _token_signing_mount(pod_spec) == {
+            "name": "token-signing-key",
+            "mountPath": "/etc/nhx/token-signing",
+            "readOnly": True,
+        }
+
+
+def test_custom_mount_path_is_wired_into_config_and_mounts(tmp_path: Path) -> None:
+    values = _workload_values(
+        secrets={
+            "tokenSigning": {
+                "existingSecret": {"name": "custom-secret"},
+                "mountPath": "/var/run/secrets/helix-signing/",
+            }
+        }
+    )
+    documents = _render_values(tmp_path, values)
+
+    assert (
+        _platform_config(documents)["auth"]["token_signing"]["private_key_file"]
+        == "/var/run/secrets/helix-signing/private-key.pem"
+    )
+    api_spec = _pod_spec(documents, "Deployment", "customer-nemo-helix-api")
+    assert _token_signing_mount(api_spec) == {
+        "name": "token-signing-key",
+        "mountPath": "/var/run/secrets/helix-signing",
+        "readOnly": True,
+    }
+
+
+def test_existing_secret_rejects_conflicting_private_key_file(tmp_path: Path) -> None:
+    values = _workload_values(
+        secrets={"tokenSigning": {"existingSecret": {"name": "custom-secret"}}},
+    )
+    values["platformConfig"]["auth"]["token_signing"] = {"private_key_file": "/other/path/key.pem"}
+
+    stderr = _render_values_failure(tmp_path, values)
+    assert "conflicts with secrets.tokenSigning.existingSecret.name" in stderr
+
+
+def test_existing_secret_accepts_matching_private_key_file(tmp_path: Path) -> None:
+    values = _workload_values(
+        secrets={"tokenSigning": {"existingSecret": {"name": "custom-secret"}}},
+    )
+    values["platformConfig"]["auth"]["token_signing"] = {
+        "private_key_file": "/etc/nhx/token-signing/private-key.pem",
+    }
+
+    documents = _render_values(tmp_path, values)
+    assert _token_signing_secrets(documents) == []
+    assert (
+        _platform_config(documents)["auth"]["token_signing"]["private_key_file"]
+        == "/etc/nhx/token-signing/private-key.pem"
+    )
+
+
+@pytest.mark.parametrize(
+    ("secret_values", "expected_error"),
+    [
+        ({"mountPath": "/"}, "secrets.tokenSigning.mountPath must be a non-root absolute path"),
+        ({"mountPath": "relative/path"}, "secrets.tokenSigning.mountPath must be a non-root absolute path"),
+        (
+            {"existingSecret": {"name": "my-secret", "key": "nested/key.pem"}},
+            "secrets.tokenSigning.existingSecret.key must be a non-empty Secret key name without '/'",
+        ),
+    ],
+)
+def test_token_signing_validation_rejects_invalid_paths(
+    tmp_path: Path, secret_values: dict[str, Any], expected_error: str
+) -> None:
+    values = _workload_values(secrets={"tokenSigning": secret_values})
+    stderr = _render_values_failure(tmp_path, values)
+    assert expected_error in stderr
+
+
+def test_manual_workload_private_key_file_stays_hands_off() -> None:
+    documents = _render_chart("-f", str(HELM_DIR / "ci" / "21-api-extra-volumes.yaml"))
+
+    assert _token_signing_secrets(documents) == []
+    assert "token_signing" not in _platform_config(documents)["auth"]
+    for kind, name in (
+        ("Deployment", "customer-nemo-helix-api"),
+        ("Deployment", "customer-nemo-helix-core-controller"),
+        ("Job", "customer-nemo-helix-platform-seed"),
+    ):
+        pod_spec = _pod_spec(documents, kind, name)
+        assert _token_signing_volume(pod_spec) is None
+        assert _token_signing_mount(pod_spec) is None
+
+
+def test_manual_platform_private_key_file_and_env_override_stay_hands_off(tmp_path: Path) -> None:
+    by_config = _workload_values()
+    by_config["platformConfig"]["auth"]["token_signing"] = {
+        "private_key_file": "/etc/nhx/workload-token/private-key.pem"
+    }
+    by_env = _workload_values(
+        api={"env": {"NHX_AUTH_TOKEN_SIGNING__PRIVATE_KEY_FILE": "/etc/nhx/workload-token/private-key.pem"}}
+    )
+
+    for values in (by_config, by_env):
+        documents = _render_values(tmp_path, values)
+        assert _token_signing_secrets(documents) == []
+        for kind, name in (
+            ("Deployment", "customer-nemo-helix-api"),
+            ("Deployment", "customer-nemo-helix-core-controller"),
+            ("Job", "customer-nemo-helix-platform-seed"),
+        ):
+            pod_spec = _pod_spec(documents, kind, name)
+            assert _token_signing_volume(pod_spec) is None
+            assert _token_signing_mount(pod_spec) is None
+
+
+def test_generated_disabled_renders_no_secret_or_mount(tmp_path: Path) -> None:
+    values = _workload_values(secrets={"tokenSigning": {"generated": {"enabled": False}}})
+    documents = _render_values(tmp_path, values)
+
+    assert _token_signing_secrets(documents) == []
+    assert "token_signing" not in _platform_config(documents)["auth"]
+    assert _token_signing_volume(_pod_spec(documents, "Deployment", "customer-nemo-helix-api")) is None
+
+
+def test_default_and_plain_auth_render_no_token_signing_secret(tmp_path: Path) -> None:
+    for values in (
+        {},
+        {"platformConfig": {"auth": {"enabled": True}}},
+    ):
+        documents = _render_values(tmp_path, values)
+        assert _token_signing_secrets(documents) == []
+        assert _token_signing_volume(_pod_spec(documents, "Deployment", "customer-nemo-helix-api")) is None
+
+
+@pytest.mark.parametrize(
+    "auth_override",
+    [
+        {"access_keys": {"enabled": True}},
+        {"oidc": {"confidential_client": {"client_id": "web"}}},
+        {"oidc": {"public_client": {"client_id": "cli", "server_side_sessions": True}}},
+        {"oidc": {"public_client": {"client_id": "cli", "token_exchange": True}}},
+    ],
+)
+def test_non_workload_token_signing_mounts_only_on_api(tmp_path: Path, auth_override: dict[str, Any]) -> None:
+    values = {
+        "platformConfig": {
+            "auth": {
+                "enabled": True,
+                **auth_override,
+            }
+        }
+    }
+    documents = _render_values(tmp_path, values)
+
+    assert len(_token_signing_secrets(documents)) == 1
+    assert (
+        _platform_config(documents)["auth"]["token_signing"]["private_key_file"]
+        == "/etc/nhx/token-signing/private-key.pem"
+    )
+    assert _token_signing_volume(_pod_spec(documents, "Deployment", "customer-nemo-helix-api")) is not None
+    assert _token_signing_volume(_pod_spec(documents, "Deployment", "customer-nemo-helix-core-controller")) is None
+    assert _token_signing_volume(_pod_spec(documents, "Job", "customer-nemo-helix-platform-seed")) is None
+
+
+def _run_token_signing_secret_with_mock_lookup(
+    tmp_path: Path,
+    *,
+    is_upgrade: bool,
+    secret_lookup: dict[str, Any],
+    configmap_lookup: dict[str, Any],
+) -> subprocess.CompletedProcess[str]:
+    _require_helm()
+    templates = tmp_path / "templates"
+    templates.mkdir()
+    (tmp_path / "Chart.yaml").write_text("apiVersion: v2\nname: token-signing-test\nversion: 0.0.0\n")
+    values = {
+        "secretLookup": secret_lookup,
+        "configMapLookup": configmap_lookup,
+    }
+    (tmp_path / "values.yaml").write_text(yaml.safe_dump(values))
+
+    source = (HELM_DIR / "templates/token-signing-secret.yaml").read_text()
+    secret_lookup_expr = 'lookup "v1" "Secret" .Release.Namespace $secretName'
+    cm_lookup_expr = 'lookup "v1" "ConfigMap" .Release.Namespace (include "nemo-helix.platform-configmap" .)'
+    assert source.count(secret_lookup_expr) == 1
+    assert source.count(cm_lookup_expr) == 1
+    patched = source.replace(secret_lookup_expr, ".Values.secretLookup").replace(
+        cm_lookup_expr, ".Values.configMapLookup"
+    )
+    (templates / "secret.yaml").write_text(patched)
+    (templates / "_helpers.tpl").write_text(
+        '{{- define "nemo-helix.tokenSigningGenerateSecret" -}}true{{- end -}}\n'
+        '{{- define "nemo-helix.tokenSigningSecretName" -}}test-token-signing{{- end -}}\n'
+        '{{- define "nemo-helix.tokenSigningSecretKey" -}}private-key.pem{{- end -}}\n'
+        '{{- define "nemo-helix.tokenSigningPrivateKeyFile" -}}/etc/nhx/token-signing/private-key.pem{{- end -}}\n'
+        '{{- define "nemo-helix.platform-configmap" -}}test-config{{- end -}}\n'
+        '{{- define "nemo-helix.labels" -}}app: test{{- end -}}\n'
+    )
+    args = ["helm", "template", "token-signing-test", str(tmp_path)]
+    if is_upgrade:
+        args.append("--is-upgrade")
+    return subprocess.run(args, capture_output=True, text=True, timeout=HELM_TIMEOUT_SECONDS, check=False)
+
+
+def test_upgrade_reuses_existing_secret_without_reprovisioning(tmp_path: Path) -> None:
+    stored_b64 = base64.b64encode(b"-----BEGIN RSA PRIVATE KEY-----\nstored\n-----END RSA PRIVATE KEY-----\n").decode()
+    result = _run_token_signing_secret_with_mock_lookup(
+        tmp_path,
+        is_upgrade=True,
+        secret_lookup={"metadata": {"name": "test-token-signing"}, "data": {"private-key.pem": stored_b64}},
+        configmap_lookup={},
+    )
+    assert result.returncode == 0, result.stderr
+    rendered = yaml.safe_load(result.stdout)
+    assert rendered["data"]["private-key.pem"] == stored_b64
+
+
+@pytest.mark.parametrize("secret_data", [None, {}, {"private-key.pem": ""}])
+def test_upgrade_rejects_existing_secret_missing_key_data(tmp_path: Path, secret_data: dict[str, str] | None) -> None:
+    result = _run_token_signing_secret_with_mock_lookup(
+        tmp_path,
+        is_upgrade=True,
+        secret_lookup={"metadata": {"name": "test-token-signing"}, "data": secret_data},
+        configmap_lookup={},
+    )
+    assert result.returncode != 0
+    assert "existing token signing Secret" in result.stderr
+    assert "must contain data.private-key.pem" in result.stderr
+
+
+def test_upgrade_enabling_workload_auth_first_time_generates_key(tmp_path: Path) -> None:
+    prior_config = yaml.safe_dump({"auth": {"enabled": False}})
+    result = _run_token_signing_secret_with_mock_lookup(
+        tmp_path,
+        is_upgrade=True,
+        secret_lookup={},
+        configmap_lookup={"metadata": {"name": "test-config"}, "data": {"config.yaml": prior_config}},
+    )
+    assert result.returncode == 0, result.stderr
+    rendered = yaml.safe_load(result.stdout)
+    pem = base64.b64decode(rendered["data"]["private-key.pem"]).decode()
+    assert pem.startswith("-----BEGIN RSA PRIVATE KEY-----")
+
+
+def test_upgrade_fails_when_previously_managed_secret_was_deleted(tmp_path: Path) -> None:
+    prior_config = yaml.safe_dump(
+        {
+            "auth": {
+                "enabled": True,
+                "token_signing": {"private_key_file": "/etc/nhx/token-signing/private-key.pem"},
+            }
+        }
+    )
+    result = _run_token_signing_secret_with_mock_lookup(
+        tmp_path,
+        is_upgrade=True,
+        secret_lookup={},
+        configmap_lookup={"metadata": {"name": "test-config"}, "data": {"config.yaml": prior_config}},
+    )
+    assert result.returncode != 0
+    assert "token signing Secret" in result.stderr
+    assert "not found on upgrade" in result.stderr
+
+
+def test_offline_upgrade_without_existing_secret_fails_safely(tmp_path: Path) -> None:
+    result = _run_token_signing_secret_with_mock_lookup(
+        tmp_path,
+        is_upgrade=True,
+        secret_lookup={},
+        configmap_lookup={},
+    )
+    assert result.returncode != 0
+    assert "not found on upgrade" in result.stderr

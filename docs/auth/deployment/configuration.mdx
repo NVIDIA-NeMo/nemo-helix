@@ -326,9 +326,13 @@ auth:
      scope: "openid email groups"
 ```
 
-Create the RSA signing key and mount it on the API before you add
-`auth.oidc.workload`. When the API, authentication and workload exchange are
-enabled, the Helm chart grants the API ServiceAccount permission to read
+On Helm deployments, the chart automatically provisions and mounts the shared
+RSA signing key (and preserves it across upgrades) when `auth.oidc.workload` is
+configured without an explicit `private_key_file`, or you can point
+`secrets.tokenSigning.existingSecret.name` at a pre-existing Kubernetes Secret.
+For non-Helm deployments, create the RSA signing key and mount it before you
+add `auth.oidc.workload`. When the API, authentication and workload exchange
+are enabled, the Helm chart grants the API ServiceAccount permission to read
 individual pods in the release namespace and in the build namespace when the
 builder is enabled. If a Kubernetes execution profile runs jobs in another
 namespace, grant the API ServiceAccount pod-read access there. See
