@@ -52,6 +52,7 @@ from nhx.core.auth.oidc_broker.web_session import (
 from nhx.core.entities.app.repository import AccountCredentialStore
 
 router = APIRouter(tags=["Authentication"])
+callout_router = APIRouter(tags=["Authentication"])  # Not registered on the direct bearer ingress.
 logger = logging.getLogger(__name__)
 
 
@@ -581,7 +582,7 @@ async def authenticate_bearer_token_post(
     )
 
 
-@router.api_route(
+@callout_router.api_route(
     "/ext-authz",
     methods=["DELETE", "GET", "HEAD", "PATCH", "POST", "PUT", "OPTIONS"],
     include_in_schema=False,
@@ -600,7 +601,7 @@ async def ext_authz_bearer_token(
     )
 
 
-@router.api_route(
+@callout_router.api_route(
     "/ext-authz/{original_path:path}",
     methods=["DELETE", "GET", "HEAD", "PATCH", "POST", "PUT", "OPTIONS"],
     include_in_schema=False,
