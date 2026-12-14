@@ -169,6 +169,11 @@ authz:
       members:
         create:
           description: "Create group-owned member Jobs"
+        update:
+          description: "Report JobGroup member state changes"
+      admissions:
+        reserve:
+          description: "Reserve JobGroup admission for an Attempt"
       attempts:
         prepare:
           description: "Prepare group-owned Job Attempts"
