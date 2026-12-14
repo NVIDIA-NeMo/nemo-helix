@@ -19,8 +19,14 @@ env: {}
 # When set, the chart does not create or generate the default api-env Secret; use your own Secret (for example, from Vault or sealed-secrets).
 envFromSecret: ""
 
-# -- Secrets service configuration.
+# -- Secret configuration.
 secrets:
+  tokenSigningKey:
+    existingSecret:
+      # -- Name of an existing Secret containing the platform token signing key. When set, the chart mounts only this key on the API container and configures auth.token_signing.private_key_file.
+      name: ""
+      # -- Key in the Secret containing the unencrypted RSA private key in PEM format.
+      key: private-key.pem
   defaultEncryptionKey:
     # -- Optional base64-encoded key for encrypting platform secrets. The decoded key must be at least 32 bytes. If empty and envFromSecret is not set, a pre-install hook generates a per-install key.
     value: ""

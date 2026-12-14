@@ -37,6 +37,8 @@ app.kubernetes.io/name: {{ include "nemo-helix.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
+{{- define "nemo-helix.tokenSigningKeyFile" -}}/etc/nhx/workload-token/private-key.pem{{- end -}}
+
 {{/*
 Calculate the config from structured and unrendered base platform, with overrides.
 
@@ -65,6 +67,16 @@ That covers its Jobs execution profiles (nemo-helix.chartExecutors) and its Open
 {{- $_ := set $config "deployments" $deployments -}}
 {{- end -}}
 {{- $auth := default (dict) $config.auth -}}
+{{- if .Values.secrets.tokenSigningKey.existingSecret.name -}}
+{{- $signing := default (dict) $auth.token_signing -}}
+{{- $file := include "nemo-helix.tokenSigningKeyFile" . -}}
+{{- if and $signing.private_key_file (ne $signing.private_key_file $file) -}}
+{{- fail "platformConfig.auth.token_signing.private_key_file conflicts with secrets.tokenSigningKey.existingSecret; remove the custom path or supply your own volume mount instead" -}}
+{{- end -}}
+{{- $_ := set $signing "private_key_file" $file -}}
+{{- $_ := set $auth "token_signing" $signing -}}
+{{- $_ := set $config "auth" $auth -}}
+{{- end -}}
 {{- /* Each role supplied in platformConfig replaces that role's entire base definition. */ -}}
 {{- $roleOverrides := get (default (dict) $platformConfig.auth) "roles" -}}
 {{- if kindIs "map" $roleOverrides -}}
