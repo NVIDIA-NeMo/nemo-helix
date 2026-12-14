@@ -477,8 +477,8 @@ platformConfig:
         backend: kubernetes_job
         config:
           resources:
-            requests: {cpu: "2", memory: 4Gi}
-            limits: {cpu: "8", memory: 8Gi}
+            requests: {cpu: "2", memory: 4Gi, ephemeral-storage: 10Gi}
+            limits: {cpu: "8", memory: 8Gi, ephemeral-storage: 16Gi}
   evals:
     gym_job_executor_profile: gym
 ```
@@ -487,9 +487,10 @@ A colocated Gym job submitted without a profile then runs on `gym`. A profile na
 still wins, and a sandboxed job keeps its submitted profile. `gym_job_executor_profile` must not be a
 profile that `sandboxed_gym_profiles` sandboxes.
 
-These values are a starting point. If Gym jobs fail with out-of-memory errors, or time out while the
-servers start, measure a run of your environment and size the profile from its peak. A tighter CPU
-limit slows startup, so raise `startup_timeout_s` if you lower it.
+These values are a starting point. If Gym jobs fail with out-of-memory errors, are evicted for using
+too much ephemeral storage, or time out while the servers start, measure a run of your environment and
+size the profile from its peak. A tighter CPU limit slows startup, so raise `startup_timeout_s` if
+you lower it. Only Kubernetes and Volcano executors apply `ephemeral-storage`.
 
 ## Run from a FileSet
 
