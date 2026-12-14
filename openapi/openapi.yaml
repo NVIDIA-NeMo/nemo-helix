@@ -7629,7 +7629,8 @@ paths:
       tags:
       - JobGroups
       summary: Delete Job Group
-      description: Request deletion of a settled JobGroup and its owned Jobs.
+      description: Request deletion, or finalize a deletion-pending group after member
+        cleanup.
       operationId: delete_job_group_apis_jobs_v2_workspaces__workspace__job_groups__identifier__delete
       parameters:
       - name: workspace
@@ -7644,6 +7645,15 @@ paths:
         schema:
           type: string
           title: Identifier
+      - name: finalize
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Service-only final cleanup, using the canonical group ID
+          default: false
+          title: Finalize
+        description: Service-only final cleanup, using the canonical group ID
       responses:
         '202':
           description: Successful Response
@@ -7651,6 +7661,50 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/JobGroupResponse'
+        '204':
+          description: Controller finalized deletion; no member Jobs remain
+        '403':
+          description: Finalization requires a service principal
+        '409':
+          description: Group changed or is not ready for deletion
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/jobs/v2/workspaces/{workspace}/job-groups/{identifier}/admissions/{attempt}:
+    put:
+      tags:
+      - JobGroups
+      summary: Admit Job Group Attempt
+      description: Hold a group slot, or return 409 so the scheduler waits.
+      operationId: admit_job_group_attempt_apis_jobs_v2_workspaces__workspace__job_groups__identifier__admissions__attempt__put
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: identifier
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Identifier
+      - name: attempt
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Attempt
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
         '422':
           description: Validation Error
           content:
@@ -7691,6 +7745,48 @@ paths:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
   /apis/jobs/v2/workspaces/{workspace}/job-groups/{identifier}/members:
+    patch:
+      tags:
+      - JobGroups
+      summary: Update Job Group Members
+      description: Apply a controller's ordered reports to the latest group, with
+        per-report refusals.
+      operationId: update_job_group_members_apis_jobs_v2_workspaces__workspace__job_groups__identifier__members_patch
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: identifier
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Identifier
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: '#/components/schemas/JobGroupMemberChange'
+              title: Changes
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobGroupMembersUpdateResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
     get:
       tags:
       - JobGroups
@@ -7739,6 +7835,70 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/JobGroupMemberResponsesPage'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/jobs/v2/workspaces/{workspace}/job-groups/{identifier}/members/{index}/job:
+    put:
+      tags:
+      - JobGroups
+      summary: Create Job Group Member
+      description: 'Ensure the member''s unpublished Job exists, acting for the saved
+        submitter.
+
+
+        The trusted controller supplies the canonical group ID, workspace and merged
+
+        submission. Only the Job is read here; this route does not resolve or validate
+
+        the group''s type or workspace. Its ID and member index determine the Job
+        name,
+
+        never the request body. Saved submitter IDs preserve quota accounting; runtime
+
+        account, email, aliases and groups come only from the authenticated request.
+
+        Saved metadata is discarded, including metadata for the original service actor.'
+      operationId: create_job_group_member_apis_jobs_v2_workspaces__workspace__job_groups__identifier__members__index__job_put
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[\w\-\+.@:]+$
+          title: Workspace
+      - name: identifier
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[\w\-\+.@:]+$
+          title: Identifier
+      - name: index
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 0
+          exclusiveMaximum: 5000
+          title: Index
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateJobGroupMemberRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HelixJobResponse'
         '422':
           description: Validation Error
           content:
@@ -8004,6 +8164,140 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HelixJobAttemptResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    put:
+      tags:
+      - Jobs
+      summary: Prepare Job Attempt
+      description: Ensure an unstarted, named Attempt exists on a group-owned Job.
+      operationId: prepare_job_attempt_apis_jobs_v2_workspaces__workspace__jobs__job__attempts__attempt__put
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: job
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Job
+      - name: attempt
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[\w\-\+.@:]+$
+          title: Attempt
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HelixJobAttemptResponse'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttemptOperationConflictResponse'
+          description: Conflict
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/jobs/v2/workspaces/{workspace}/jobs/{job}/attempts/{attempt}/cancel:
+    post:
+      tags:
+      - Jobs
+      summary: Cancel Job Attempt
+      description: Cancel exactly this Attempt, including one that was never published.
+      operationId: cancel_job_attempt_apis_jobs_v2_workspaces__workspace__jobs__job__attempts__attempt__cancel_post
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: job
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Job
+      - name: attempt
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Attempt
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttemptOperationConflictResponse'
+          description: Conflict
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /apis/jobs/v2/workspaces/{workspace}/jobs/{job}/attempts/{attempt}/publish:
+    post:
+      tags:
+      - Jobs
+      summary: Publish Job Attempt
+      description: Publish the recorded Attempt and start its first Step, safely on
+        repetition.
+      operationId: publish_job_attempt_apis_jobs_v2_workspaces__workspace__jobs__job__attempts__attempt__publish_post
+      parameters:
+      - name: workspace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workspace
+      - name: job
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Job
+      - name: attempt
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Attempt
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttemptOperationConflictResponse'
+          description: Conflict
         '422':
           description: Validation Error
           content:
@@ -13275,7 +13569,31 @@ components:
       required:
       - agent
       title: AtifTrajectory
-    AuthContext:
+    AttemptOperationConflictDetail:
+      properties:
+        code:
+          type: string
+          enum:
+          - operation_conflict
+          - concurrent_update
+          title: Code
+        message:
+          type: string
+          title: Message
+      type: object
+      required:
+      - code
+      - message
+      title: AttemptOperationConflictDetail
+    AttemptOperationConflictResponse:
+      properties:
+        detail:
+          $ref: '#/components/schemas/AttemptOperationConflictDetail'
+      type: object
+      required:
+      - detail
+      title: AttemptOperationConflictResponse
+    AuthContextInput:
       properties:
         principal_id:
           type: string
@@ -13338,7 +13656,84 @@ components:
       type: object
       required:
       - principal_id
-      title: AuthContext
+      title: AuthContextInput
+      description: 'Auth context captured at resource creation for delegated access.
+
+
+        Stores a snapshot of the creating principal''s identity so that controllers
+
+        can later act on their behalf (e.g., accessing secrets).
+
+
+        This is the wire/data shape.  The server''s ``nhx.common.auth.AuthContext``
+
+        adds ``from_principal`` / ``to_principal`` behaviour on top of the same
+
+        fields.'
+    AuthContextOutput:
+      properties:
+        principal_id:
+          type: string
+          title: Principal Id
+          description: The principal's unique identifier
+        principal_account_id:
+          title: Principal Account Id
+          description: Stable NeMo account identifier for the principal
+          type: string
+        principal_email:
+          title: Principal Email
+          description: The principal's email address
+          type: string
+        principal_groups:
+          items:
+            type: string
+          type: array
+          title: Principal Groups
+          description: Groups the principal belongs to
+        principal_authz_aliases:
+          items:
+            type: string
+          type: array
+          title: Principal Authz Aliases
+          description: Alternate trusted identifiers for the principal
+        principal_on_behalf_of:
+          title: Principal On Behalf Of
+          description: If acting on behalf of another principal, their principal ID
+          type: string
+        principal_on_behalf_of_groups:
+          title: Principal On Behalf Of Groups
+          description: Groups the on-behalf-of principal belongs to
+          items:
+            type: string
+          type: array
+        principal_on_behalf_of_email:
+          title: Principal On Behalf Of Email
+          description: The on-behalf-of principal's email address
+          type: string
+        principal_on_behalf_of_account_id:
+          title: Principal On Behalf Of Account Id
+          description: Stable NeMo account identifier for the on-behalf-of principal
+          type: string
+        principal_on_behalf_of_authz_aliases:
+          items:
+            type: string
+          type: array
+          title: Principal On Behalf Of Authz Aliases
+          description: Alternate trusted identifiers for the on-behalf-of principal
+        service_attributes:
+          additionalProperties:
+            additionalProperties:
+              $ref: '#/components/schemas/JsonValue'
+            type: object
+          type: object
+          title: Service Attributes
+          description: Attributes the creating platform service set, by service name.
+            Signed into the workload access tokens of the Job it created, in the nhx_service_attributes
+            claim
+      type: object
+      required:
+      - principal_id
+      title: AuthContextOutput
       description: 'Auth context captured at resource creation for delegated access.
 
 
@@ -14419,6 +14814,27 @@ components:
             name: run
         source: api-reference
         spec: {}
+    CreateJobGroupMemberRequest:
+      properties:
+        job:
+          $ref: '#/components/schemas/CreateHelixJobRequest'
+        submitter:
+          $ref: '#/components/schemas/AuthContextInput'
+      additionalProperties: false
+      type: object
+      required:
+      - job
+      - submitter
+      title: CreateJobGroupMemberRequest
+      description: 'Member definition and original identity supplied by the trusted
+        controller.
+
+
+        Submitter IDs preserve accounting provenance. The API replaces all other
+
+        identity metadata with the authenticated effective principal''s metadata;
+
+        saved actor metadata is discarded. Saved groups and service grants are refused.'
     CreateJobGroupRequest:
       properties:
         source:
@@ -19372,7 +19788,7 @@ components:
           type: object
         auth_context:
           allOf:
-          - $ref: '#/components/schemas/AuthContext'
+          - $ref: '#/components/schemas/AuthContextOutput'
           description: Auth context for task execution
         created_at:
           type: string
@@ -20130,6 +20546,81 @@ components:
       additionalProperties: false
       type: object
       title: JobGroupMember
+    JobGroupMemberChange:
+      properties:
+        retry_revision:
+          type: integer
+          minimum: 0.0
+          title: Retry Revision
+          description: Group retry revision observed by the controller.
+        index:
+          title: Index
+          type: integer
+          minimum: 0.0
+        job_id:
+          title: Job Id
+          type: string
+        job_name:
+          title: Job Name
+          type: string
+        phase:
+          title: Phase
+          type: string
+          const: preparing
+        attempt_name:
+          title: Attempt Name
+          type: string
+        attempt_id:
+          title: Attempt Id
+          type: string
+        outcome:
+          title: Outcome
+          type: string
+          enum:
+          - completed
+          - error
+          - cancelled
+        reason:
+          title: Reason
+          type: string
+        missing_job:
+          type: boolean
+          title: Missing Job
+          description: Finish a missing pre-Attempt Job and clear its identity.
+          default: false
+        abandoned_creation:
+          type: boolean
+          title: Abandoned Creation
+          description: Record failed setup without finishing the member.
+          default: false
+        cancel_on_failure:
+          type: boolean
+          title: Cancel On Failure
+          description: Controller requests fail-fast after this error report.
+          default: false
+      additionalProperties: false
+      type: object
+      required:
+      - retry_revision
+      title: JobGroupMemberChange
+    JobGroupMemberChangeResult:
+      properties:
+        index:
+          title: Index
+          type: integer
+        job_id:
+          title: Job Id
+          type: string
+        accepted:
+          type: boolean
+          title: Accepted
+        reason:
+          title: Reason
+          type: string
+      type: object
+      required:
+      - accepted
+      title: JobGroupMemberChangeResult
     JobGroupMemberResponse:
       properties:
         index:
@@ -20189,6 +20680,25 @@ components:
       required:
       - data
       title: JobGroupMemberResponsesPage
+    JobGroupMembersUpdateResponse:
+      properties:
+        status:
+          type: string
+          title: Status
+        retry_revision:
+          type: integer
+          title: Retry Revision
+        results:
+          items:
+            $ref: '#/components/schemas/JobGroupMemberChangeResult'
+          type: array
+          title: Results
+      type: object
+      required:
+      - status
+      - retry_revision
+      - results
+      title: JobGroupMembersUpdateResponse
     JobGroupResponse:
       properties:
         id:
@@ -20240,6 +20750,11 @@ components:
           title: Default Timeout Seconds
         status:
           $ref: '#/components/schemas/JobGroupStatus'
+        status_details:
+          additionalProperties:
+            type: string
+          type: object
+          title: Status Details
         member_count:
           type: integer
           title: Member Count
@@ -20308,8 +20823,9 @@ components:
       - pending
       - active
       - cancelling
-      - complete
-      - incomplete
+      - completed
+      - error
+      - cancelled
       - deletion_pending
       title: JobGroupStatus
     JsonValue:
@@ -21538,7 +22054,7 @@ components:
           maxLength: 255
         auth_context:
           allOf:
-          - $ref: '#/components/schemas/AuthContext'
+          - $ref: '#/components/schemas/AuthContextOutput'
           description: 'Auth context captured at deployment creation. '
       type: object
       required:
@@ -22405,7 +22921,7 @@ components:
           maxLength: 255
         auth_context:
           allOf:
-          - $ref: '#/components/schemas/AuthContext'
+          - $ref: '#/components/schemas/AuthContextOutput'
           description: Auth context captured at provider creation.
         auth_header_format:
           title: Auth Header Format

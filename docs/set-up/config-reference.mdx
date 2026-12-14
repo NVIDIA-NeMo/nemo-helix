@@ -535,6 +535,10 @@ jobs:
       graceful_shutdown_timeout_seconds: 10
   # Interval in seconds for the job reconciler to run | default: 2
   reconcile_interval_seconds: 2
+  # Interval in seconds for the independent JobGroup reconciliation loop. | default: 2
+  group_reconcile_interval_seconds: 2.0
+  # Time budget for listing and reconciling one page of JobGroups. At most 16 groups run concurrently; interrupted groups get up to 5 additional seconds to report acknowledged work. | default: 10
+  group_reconcile_budget_seconds: 10.0
   # Minimum seconds between reconciler housekeeping scans (unstarted-rerun recovery and delegation grant sweep). Set to 0 to run on every reconcile tick. | default: 30
   housekeeping_interval_seconds: 30
   # Interval in seconds for the job scheduler to run | default: 5
