@@ -75,3 +75,42 @@ def test_default_envoy_still_forwards_other_paths_to_the_api() -> None:
 
     catch_all = next(route for route in routes if route["match"].get("prefix") == "/")
     assert catch_all["route"]["cluster"] == "backend_cluster"
+
+
+@pytest.mark.parametrize("route", [False, True], ids=["ingress", "http-route"])
+def test_direct_bearer_profile_routes_to_hardened_api_without_envoy(route: bool) -> None:
+    if shutil.which("helm") is None:
+        pytest.skip("helm is required to render the chart")
+    overrides = (
+        ["--set", "ingress.enabled=false,httpRoute.enabled=true,httpRoute.parentRefs[0].name=edge"] if route else []
+    )
+    rendered = subprocess.run(
+        [
+            "helm",
+            "template",
+            "direct",
+            str(HELM_DIR),
+            "-f",
+            str(HELM_DIR / "ci/38-direct-bearer-ingress.yaml"),
+            *overrides,
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    objects = [obj for obj in yaml.safe_load_all(rendered.stdout) if obj]
+    assert not any(
+        obj["metadata"].get("labels", {}).get("app.kubernetes.io/component") == "nhx-envoy" for obj in objects
+    )
+    config = next(obj["data"]["config.yaml"] for obj in objects if "config.yaml" in obj.get("data", {}))
+    auth = yaml.safe_load(config)["auth"]
+    assert auth["enabled"] is True and auth["direct_bearer_ingress"] is True
+    if route:
+        rules = next(obj for obj in objects if obj["kind"] == "HTTPRoute")["spec"]["rules"]
+        targets = {(ref["name"], ref["port"]) for rule in rules for ref in rule["backendRefs"]}
+    else:
+        rules = next(obj for obj in objects if obj["kind"] == "Ingress")["spec"]["rules"]
+        backends = [p["backend"]["service"] for rule in rules for p in rule["http"]["paths"]]
+        targets = {(backend["name"], backend["port"]["number"]) for backend in backends}
+    assert targets == {("direct-nemo-helix-api", 8080)}
