@@ -8,6 +8,8 @@ import type { ReactNode } from 'react';
 export const PAGE_COMMAND_PREFIX = 'page.';
 /** Ids of the "Switch to" commands, one per recent workspace that still exists. */
 export const WORKSPACE_COMMAND_PREFIX = 'workspace.';
+/** Ids of the palette's own Recent rows; reserved, so no registered command may start with it. */
+export const RECENT_COMMAND_PREFIX = 'recent.';
 
 /**
  * Sections commands register into, in display order. The palette adds two of its own

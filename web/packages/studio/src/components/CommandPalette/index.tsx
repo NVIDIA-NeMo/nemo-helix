@@ -18,7 +18,7 @@ export const CommandPaletteRoot: FC<Props> = ({ children, workspaceNav = true })
   <CommandRegistry>
     {children}
     <CoreCommands workspaceNav={workspaceNav} />
-    <CommandPalette workspaceNav={workspaceNav} />
+    <CommandPalette showRecent={workspaceNav} />
     <ShortcutsHelpModal />
   </CommandRegistry>
 );

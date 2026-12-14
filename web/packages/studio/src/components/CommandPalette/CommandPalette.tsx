@@ -18,6 +18,7 @@ import { ariaKeyShortcut, isShortcutActive } from '@studio/components/CommandPal
 import {
   COMMAND_SECTIONS,
   PAGE_COMMAND_PREFIX,
+  RECENT_COMMAND_PREFIX,
   WORKSPACE_COMMAND_PREFIX,
   type ResolvedCommand,
 } from '@studio/components/CommandPalette/types';
@@ -33,7 +34,6 @@ import { iconColorClass } from '@studio/routes/constants';
 import { useCallback, useMemo, useState, type FC, type KeyboardEvent, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
 
-const RECENT_PREFIX = 'recent.';
 /** Typing this first switches the palette from commands to choosing a resource type. */
 const RESOURCE_PREFIX = '/';
 /** `/agents sup` (type word, space, term) jumps straight into a scoped search for "sup". */
@@ -77,7 +77,7 @@ const isRecordable = (id: string) => !id.startsWith(PAGE_COMMAND_PREFIX);
 
 interface Props {
   /** False while access to the workspace is unconfirmed or denied; Recent is hidden then. */
-  workspaceNav?: boolean;
+  showRecent?: boolean;
 }
 
 /**
@@ -86,7 +86,7 @@ interface Props {
  * - picking a type: the input starts with `/`, and the list shows resource types to scope to;
  * - scoped: one resource type is searched by name on the server as the user types.
  */
-export const CommandPalette: FC<Props> = ({ workspaceNav = true }) => {
+export const CommandPalette: FC<Props> = ({ showRecent = true }) => {
   const { commands, paletteOpen, isMac, singleKeyShortcutsEnabled } = useCommandRegistryState();
   const actions = useCommandRegistryActions();
   const navigate = useNavigate();
@@ -159,7 +159,7 @@ export const CommandPalette: FC<Props> = ({ workspaceNav = true }) => {
   );
 
   const recentRows = useMemo<Row[]>(() => {
-    if (query !== '' || scope || !workspaceNav) {
+    if (query !== '' || scope || !showRecent) {
       return [];
     }
     const byId = new Map(visible.map((command) => [command.id, command]));
@@ -170,7 +170,9 @@ export const CommandPalette: FC<Props> = ({ workspaceNav = true }) => {
       const live = byId.get(entry.id);
       // Recent never shows icons: its rows mix kinds, and a section is all-icons or none.
       if (live) {
-        return [{ ...fromCommand(live), id: `${RECENT_PREFIX}${live.id}`, icon: undefined }];
+        return [
+          { ...fromCommand(live), id: `${RECENT_COMMAND_PREFIX}${live.id}`, icon: undefined },
+        ];
       }
       // A switch only exists while the workspace does, and must go through switching, not a link.
       if (!entry.path || entry.id.startsWith(WORKSPACE_COMMAND_PREFIX)) {
@@ -179,14 +181,14 @@ export const CommandPalette: FC<Props> = ({ workspaceNav = true }) => {
       const { path } = entry;
       return [
         {
-          id: `${RECENT_PREFIX}${entry.id}`,
+          id: `${RECENT_COMMAND_PREFIX}${entry.id}`,
           title: entry.title,
           path,
           perform: () => navigate(path),
         },
       ];
     });
-  }, [query, scope, workspaceNav, visible, recents, navigate]);
+  }, [query, scope, showRecent, visible, recents, navigate]);
 
   const modeSections = useMemo<Section[]>(() => {
     if (scope) {
@@ -235,13 +237,15 @@ export const CommandPalette: FC<Props> = ({ workspaceNav = true }) => {
   const select = useCallback(
     (row: Row) => {
       // Recent rows keep the underlying id, so picking one moves it back to the top.
-      const id = row.id.startsWith(RECENT_PREFIX) ? row.id.slice(RECENT_PREFIX.length) : row.id;
-      if (!row.keepOpen && workspaceNav && isRecordable(id)) {
+      const id = row.id.startsWith(RECENT_COMMAND_PREFIX)
+        ? row.id.slice(RECENT_COMMAND_PREFIX.length)
+        : row.id;
+      if (!row.keepOpen && showRecent && isRecordable(id)) {
         addRecent({ id, title: row.title, path: row.path });
       }
       row.perform();
     },
-    [addRecent, workspaceNav]
+    [addRecent, showRecent]
   );
 
   const items = useMemo<CommandEntry[]>(
