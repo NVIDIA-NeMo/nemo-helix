@@ -1008,15 +1008,13 @@ async def _evaluate_metric_in_session(
                 postprocess_hooks=merged_postprocess_hooks,
             )
 
-    try:
-        completed = await run_generated_sample_scoring_pipeline(pipeline)
-    except Exception as e:
-        evaluation_error = get_evaluation_error(e)
-        if isinstance(evaluation_error, EvaluationError) and evaluation_error.__cause__ is not None:
-            raise evaluation_error from evaluation_error.__cause__
-        raise evaluation_error from e
-    finally:
-        if client_close_fn:
-            await client_close_fn()
+    async with inference.closing_inference_client(client_close_fn):
+        try:
+            completed = await run_generated_sample_scoring_pipeline(pipeline)
+        except Exception as e:
+            evaluation_error = get_evaluation_error(e)
+            if isinstance(evaluation_error, EvaluationError) and evaluation_error.__cause__ is not None:
+                raise evaluation_error from evaluation_error.__cause__
+            raise evaluation_error from e
 
     return await finalize_evaluation_result(metric, completed)

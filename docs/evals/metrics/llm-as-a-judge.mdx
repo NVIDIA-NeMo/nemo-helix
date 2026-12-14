@@ -629,6 +629,7 @@ If a target model or LLM judge returns reasoning without a final answer, the eva
 
 - For a target generation error, increase `config.inference.max_tokens` in the SDK or `params.inference.max_tokens` in a job.
 - For a scoring error, increase `inference.max_tokens` on the judge metric.
+- If your model uses `max_completion_tokens`, increase that field in the same inference settings. Configure only one of `max_tokens` and `max_completion_tokens`.
 - On NIM endpoints that support reasoning controls, set `inference.extra_body.nvext.max_thinking_tokens` below the completion budget to leave room for the final answer.
 
 For reasoning-enabled models (like Nemotron), configure reasoning parameters:

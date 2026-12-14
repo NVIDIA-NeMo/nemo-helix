@@ -25,7 +25,6 @@ from nhx_evals_sdk.metrics.protocol import (
     validate_metric_result,
 )
 from nhx_evals_sdk.metrics.utils import metric_type_name
-from nhx_evals_sdk.resilience.errors import iter_leaf_causes
 from nhx_evals_sdk.values import (
     EvaluationResult,
     RowScore,
@@ -43,14 +42,16 @@ def raise_for_token_budget_error(
     pending: list[BaseException] = [error]
     seen: set[int] = set()
     while pending:
-        for cause in iter_leaf_causes(pending.pop()):
-            if id(cause) in seen:
-                continue
-            seen.add(id(cause))
-            if isinstance(cause, TokenBudgetExhaustedError):
-                raise EvaluationError(index, str(cause), phase=phase, metric_key=metric_key) from cause
-            if cause.__cause__ is not None:
-                pending.append(cause.__cause__)
+        cause = pending.pop()
+        if id(cause) in seen:
+            continue
+        seen.add(id(cause))
+        if isinstance(cause, TokenBudgetExhaustedError):
+            raise EvaluationError(index, str(cause), phase=phase, metric_key=metric_key) from cause
+        if cause.__cause__ is not None:
+            pending.append(cause.__cause__)
+        if isinstance(cause, BaseExceptionGroup):
+            pending.extend(reversed(cause.exceptions))
 
 
 def nan_metric_result(outputs: Iterable[MetricOutputSpec]) -> MetricResult:

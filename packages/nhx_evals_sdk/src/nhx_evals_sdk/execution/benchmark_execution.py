@@ -13,16 +13,14 @@ Pipeline shape:
 3. The orchestrator awaits one failure-propagating ``asyncio.TaskGroup`` and
    assembles a :class:`BenchmarkEvaluationResult`.
 
-Shutdown signaling for metric workers flows through ``_put_pipeline_sentinels``
-with a cancellation-safe ``put_nowait`` fallback so that task-group cancellation
-does not deadlock on a full per-metric queue.
+Producers signal normal completion with queue sentinels. On failure the task
+group cancels the remaining workers without waiting for queue space.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from asyncio import current_task
 from collections.abc import Sequence
 from dataclasses import dataclass
 from logging import getLogger
@@ -47,6 +45,7 @@ from nhx_evals_sdk.inference import (
     InferenceFn,
     PostprocessResponse,
     PreprocessRequest,
+    closing_inference_client,
     make_inference_request,
     new_inference_client,
     requests_log_var,
@@ -264,30 +263,6 @@ async def _finalize_benchmark_metric_result(
     return EvaluationResult(row_scores=row_scores, aggregate_scores=aggregated)
 
 
-async def _put_pipeline_sentinels(
-    *,
-    pipelines: list[_MetricPipeline],
-    worker_count: int,
-) -> None:
-    """Signal metric workers to stop by pushing one sentinel per worker.
-
-    During TaskGroup cancellation, awaiting on a full queue can deadlock
-    shutdown. Best-effort sentinel insertion is sufficient because sibling
-    tasks are being cancelled anyway.
-    """
-    current = current_task()
-    cancelling = current is not None and current.cancelling() > 0
-    for pipeline in pipelines:
-        for _ in range(worker_count):
-            if cancelling:
-                try:
-                    pipeline.queue.put_nowait(_QUEUE_END)
-                except asyncio.QueueFull:
-                    pass
-            else:
-                await pipeline.queue.put(_QUEUE_END)
-
-
 async def _run_producer_workers(
     *,
     items: list[dict],
@@ -309,8 +284,7 @@ async def _run_producer_workers(
     Each worker pops a row index, runs inference for that row, writes the
     row's sample and request log into ``row_scores``, then pushes the resulting
     event onto every metric pipeline queue. The only backpressure point is the
-    per-metric queues, whose shutdown path is cancellation-safe via
-    :func:`_put_pipeline_sentinels`.
+    per-metric queues.
     """
     index_queue: asyncio.Queue[int] = asyncio.Queue()
     for idx in range(len(items)):
@@ -498,32 +472,9 @@ async def _run_streaming_pipeline(
 ) -> None:
     """Run producer + metric consumers under one failure-propagating task group.
 
-    Producers broadcast directly to every per-metric queue, so the only
-    shutdown-signaling path goes through :func:`_put_pipeline_sentinels`, which
-    is cancellation-safe. A producer only blocks on ``pipeline.queue.put`` when
-    that specific metric queue is full, which surfaces backpressure one stage
-    earlier than a buffered intermediate queue would.
+    Producers broadcast directly to every per-metric queue. A producer only
+    blocks on ``pipeline.queue.put`` when that specific metric queue is full.
     """
-
-    async def _produce_and_signal() -> None:
-        try:
-            await _run_producer_workers(
-                items=items,
-                target=target,
-                inference_fn=inference_fn,
-                client=client,
-                params=params,
-                prompt_template=prompt_template,
-                row_scores=row_scores,
-                pipelines=pipelines,
-                worker_count=worker_count,
-                default_headers=default_headers,
-                preprocess_hooks=preprocess_hooks,
-                postprocess_hooks=postprocess_hooks,
-                logger=logger,
-            )
-        finally:
-            await _put_pipeline_sentinels(pipelines=pipelines, worker_count=worker_count)
 
     try:
         async with asyncio.TaskGroup() as tg:
@@ -539,7 +490,26 @@ async def _run_streaming_pipeline(
                             progress=progress,
                         )
                     )
-            tg.create_task(_produce_and_signal())
+            await _run_producer_workers(
+                items=items,
+                target=target,
+                inference_fn=inference_fn,
+                client=client,
+                params=params,
+                prompt_template=prompt_template,
+                row_scores=row_scores,
+                pipelines=pipelines,
+                worker_count=worker_count,
+                default_headers=default_headers,
+                preprocess_hooks=preprocess_hooks,
+                postprocess_hooks=postprocess_hooks,
+                logger=logger,
+            )
+            # A failed producer must reach TaskGroup immediately, even if a scorer
+            # is stalled and its queue has no room for a sentinel.
+            for pipeline in pipelines:
+                for _ in range(worker_count):
+                    await pipeline.queue.put(_QUEUE_END)
     except BaseException as exc:
         root = first_failure_cause(exc)
         logger.error(
@@ -610,8 +580,7 @@ async def evaluate_benchmark(
 
     Raises:
         ValueError: If ``metrics`` is empty.
-        EvaluationError: If a row fails during strict benchmark
-            execution (``fail_fast=True``).
+        EvaluationError: On token budget exhaustion or a failure in strict mode.
         RuntimeError: If any metric result slot is missing after pipeline
             completion (an internal invariant check).
     """
@@ -635,7 +604,7 @@ async def evaluate_benchmark(
         client = new_agent_inference_client()
         client_close_fn = client.aclose
 
-    async with use_resilience_session():
+    async with use_resilience_session(), closing_inference_client(client_close_fn):
         try:
             await _run_streaming_pipeline(
                 items=rows,
@@ -661,9 +630,6 @@ async def evaluate_benchmark(
                 # the original row-level failure as its cause.
                 raise benchmark_error from benchmark_error.__cause__
             raise
-        finally:
-            if client_close_fn:
-                await client_close_fn()
 
     row_generation_requests = [list(row.requests) for row in row_scores]
 

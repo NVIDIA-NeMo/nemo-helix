@@ -3,7 +3,8 @@
 
 import logging
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import Any, Dict, Literal, Optional, Protocol, runtime_checkable
 from urllib.parse import parse_qsl, urlparse, urlunparse
@@ -188,15 +189,14 @@ class RejectReasoningOnly(PostprocessResponse):
         raise TokenBudgetExhaustedError(
             f"{model} returned reasoning output but no final text content. "
             "Reasoning may have exhausted the completion token budget. "
-            f"Increase {setting}. For NIM endpoints, set `inference.extra_body.nvext.max_thinking_tokens` "
+            f"Increase {setting} or the corresponding `max_completion_tokens` limit, whichever your model uses. "
+            "For NIM endpoints, set `inference.extra_body.nvext.max_thinking_tokens` below the completion limit "
             "to reserve tokens for the final answer."
         )
 
 
 class LogHook(PreprocessRequest, PostprocessResponse):
-    """
-    Log the inference request and response
-    """
+    """Log the inference request and response metadata."""
 
     def __init__(self, logger: logging.Logger | None = None):
         self.logger = logger or logging.getLogger(__name__)
@@ -209,10 +209,11 @@ class LogHook(PreprocessRequest, PostprocessResponse):
         return request
 
     def postprocess(self, response: Dict, id: Optional[str] = None) -> Dict:
-        if id:
-            self.logger.debug("Response %s: %s", id, response)
-        else:
-            self.logger.debug("Response: %s", response)
+        # This hook runs before reasoning can be separated from inline answer text.
+        choices = response.get("choices")
+        self.logger.debug(
+            "Received response (id=%r, choices=%s)", id, len(choices) if isinstance(choices, list) else None
+        )
         return response
 
 
@@ -335,6 +336,23 @@ def new_hooks(
         postprocess_hooks.append(TransformReasoningOutput(params.reasoning.end_token))
 
     return preprocess_hooks, postprocess_hooks
+
+
+@asynccontextmanager
+async def closing_inference_client(close: Callable[[], Awaitable[None]] | None) -> AsyncGenerator[None, None]:
+    """Close the target client without masking a pipeline failure or cancellation."""
+    completed = False
+    try:
+        yield
+        completed = True
+    finally:
+        if close is not None:
+            try:
+                await close()
+            except Exception as exc:
+                if completed:
+                    raise
+                get_logger().warning("Inference client cleanup also failed (%s)", type(exc).__name__)
 
 
 def new_inference_client(model: Model, api_key: str | None = None) -> AsyncOpenAI:

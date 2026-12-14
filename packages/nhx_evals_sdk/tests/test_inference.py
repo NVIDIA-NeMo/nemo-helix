@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import logging
 from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
@@ -423,6 +424,16 @@ def test_transform_reasoning_output_only_end_token():
 
 
 class TestRejectReasoningOnly:
+    def test_debug_log_omits_inline_reasoning_before_transform(self, caplog):
+        caplog.set_level(logging.DEBUG, logger="nhx_evals_sdk.inference")
+        response = {"choices": [{"message": {"role": "assistant", "content": "PRIVATE</think>"}}]}
+        with pytest.raises(TokenBudgetExhaustedError):
+            process_output(
+                response, hooks=[LogHook(), TransformReasoningOutput("</think>"), RejectReasoningOnly("target")]
+            )
+        assert "PRIVATE" not in caplog.text
+        assert response["choices"][0]["message"]["reasoning_content"] == "PRIVATE</think>"
+
     @pytest.mark.parametrize("field", ["reasoning", "reasoning_content"])
     @pytest.mark.parametrize("message", [{}, {"content": None}, {"content": ""}, {"content": " \t\n"}])
     def test_raises_before_text_extraction(self, field: str, message: dict):

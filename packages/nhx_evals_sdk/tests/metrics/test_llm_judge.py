@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+import logging
 import math
 from copy import deepcopy
 from types import SimpleNamespace
@@ -1094,6 +1095,7 @@ class TestLLMJudgeMetric:
     @pytest.mark.parametrize("ignore", [False, True])
     @pytest.mark.asyncio
     async def test_reasoning_only_judge_always_raises(self, mocker: MockerFixture, ignore: bool, caplog):
+        caplog.set_level(logging.DEBUG, logger=inference.__name__)
         metric = LLMJudgeMetric.model_validate(llm_judge_param_dict({"ignore_request_failure": ignore}))
         request = mocker.AsyncMock(return_value=_empty_judge_response(reasoning_content="PRIVATE_JUDGE"))
         metric.set_inference_fn(request)
@@ -1115,8 +1117,9 @@ class TestLLMJudgeMetric:
         )
         request = mocker.AsyncMock(side_effect=[error, _empty_judge_response(reasoning_content="PRIVATE")])
         metric.set_inference_fn(request)
-        with pytest.raises(ValueError, match="max_thinking_tokens"):
+        with pytest.raises(inference.TokenBudgetExhaustedError, match="max_thinking_tokens") as exc_info:
             await compute_scores(metric, {"prompt": "hello"}, {"output_text": "world"})
+        assert "max_completion_tokens" in str(exc_info.value)
         assert request.await_count == 2
         assert "max_completion_tokens" in request.await_args.args[1]
 

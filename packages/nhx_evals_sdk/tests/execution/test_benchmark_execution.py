@@ -21,7 +21,6 @@ from nhx_evals_sdk.execution.benchmark_execution import (
     _metric_worker,
     _MetricPipeline,
     _normalize_metric_result,
-    _put_pipeline_sentinels,
     evaluate_benchmark,
 )
 from nhx_evals_sdk.execution.values import EvaluationError, EvaluationPhase
@@ -154,12 +153,18 @@ def online_params() -> RunConfigOnlineModel:
 class TestEvaluateBenchmarkOnline:
     """Coverage for online benchmark execution across multiple metrics."""
 
+    @pytest.mark.parametrize("cause_on_group", [False, True])
     @pytest.mark.asyncio
-    async def test_wrapped_budget_error_keeps_safe_cause_when_ignored(self, mocker: MockerFixture):
+    async def test_wrapped_budget_error_keeps_safe_cause_when_ignored(
+        self, mocker: MockerFixture, cause_on_group: bool
+    ):
         budget = inference.TokenBudgetExhaustedError("reasoning exhausted max_tokens")
         wrapper = RuntimeError("PRIVATE wrapper details")
-        wrapper.__cause__ = budget
         group = ExceptionGroup("metrics", [ValueError("unrelated"), wrapper])
+        if cause_on_group:
+            group.__cause__ = budget
+        else:
+            wrapper.__cause__ = budget
         with pytest.raises(EvaluationError) as exc_info:
             await evaluate_benchmark(
                 metrics=[("nested", _RaisingMetric("nested", group))],
@@ -178,11 +183,62 @@ class TestEvaluateBenchmarkOnline:
 
     @pytest.mark.parametrize("ignore", [False, True])
     @pytest.mark.asyncio
-    async def test_reasoning_only_target_never_reaches_metric_queues(self, mocker: MockerFixture, ignore: bool):
+    async def test_target_budget_error_cancels_blocked_scorer_with_full_queue(self, ignore: bool):
+        # Row 0 blocks the scorer, rows 1 and 2 fill its queue, then row 3 fails generation.
+        blocked = asyncio.get_running_loop().create_future()
+
+        class SlowMetric(_ScriptedMetric):
+            async def compute_scores(self, input: MetricInput) -> MetricResult:
+                await blocked
+                return await super().compute_scores(input)
+
+        async def generate(model: Model, request: dict, *args, **kwargs):
+            if request["prompt"] == "3":
+                return {"choices": [{"message": {"content": None, "reasoning": "PRIVATE"}}]}
+            return {"choices": [{"message": {"content": "answer"}}]}
+
+        deadline = asyncio.timeout(3)
+        with pytest.raises(EvaluationError) as exc_info:
+            async with deadline:
+                await evaluate_benchmark(
+                    metrics=[("slow", SlowMetric("slow", lambda item, sample: 1.0))],
+                    rows=[{"prompt": str(i)} for i in range(4)],
+                    target=_make_model(),
+                    inference_fn=generate,
+                    params=RunConfigOnlineModel(parallelism=1, ignore_request_failure=ignore),
+                    prompt_template="{{item.prompt}}",
+                )
+        assert not deadline.expired()
+        assert blocked.cancelled()
+        assert exc_info.value.index == 3
+        assert exc_info.value.phase is EvaluationPhase.SAMPLE_GENERATION
+        assert isinstance(exc_info.value.__cause__, inference.TokenBudgetExhaustedError)
+
+    @pytest.mark.asyncio
+    async def test_close_error_surfaces_after_successful_run(self, mocker: MockerFixture):
+        client = mocker.patch("nhx_evals_sdk.execution.benchmark_execution.new_inference_client").return_value
+        client.close = mocker.AsyncMock(side_effect=OSError("close failed"))
+        with pytest.raises(OSError, match="close failed"):
+            await evaluate_benchmark(
+                metrics=[("first", _ScriptedMetric("first", lambda item, sample: 1.0))],
+                rows=[{"prompt": "hello"}],
+                target=_make_model(),
+                inference_fn=mocker.AsyncMock(return_value={"choices": [{"message": {"content": "answer"}}]}),
+                params=RunConfigOnlineModel(),
+                prompt_template="{{item.prompt}}",
+            )
+        client.close.assert_awaited_once()
+
+    @pytest.mark.parametrize("ignore", [False, True])
+    @pytest.mark.parametrize("close_fails", [False, True])
+    @pytest.mark.asyncio
+    async def test_reasoning_only_target_never_reaches_metric_queues(
+        self, mocker: MockerFixture, ignore: bool, close_fails: bool
+    ):
         first = _ScriptedMetric("first", lambda item, sample: 1.0)
         second = _ScriptedMetric("second", lambda item, sample: 1.0)
         client = mocker.patch("nhx_evals_sdk.execution.benchmark_execution.new_inference_client").return_value
-        client.close = mocker.AsyncMock()
+        client.close = mocker.AsyncMock(side_effect=OSError("PRIVATE close error") if close_fails else None)
         request = mocker.AsyncMock(
             return_value={"choices": [{"message": {"content": None, "reasoning_content": "PRIVATE"}}]}
         )
@@ -1008,43 +1064,6 @@ class TestMetricWorker:
                 row_metric_requests=[{}],
                 logger=logging.getLogger(__name__),
             )
-
-
-class TestPutPipelineSentinelsCancellation:
-    """Verify cancellation-safe sentinel signaling does not deadlock."""
-
-    @pytest.mark.asyncio
-    async def test_put_pipeline_sentinels_uses_put_nowait_when_cancelling(self, mocker: MockerFixture) -> None:
-        """When the running task has pending cancellations, sentinel insertion must not await."""
-        queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=1)
-        queue.put_nowait("filler")  # Saturate the queue so a blocking put would deadlock.
-        pipeline = _MetricPipeline(
-            metric_ref="a",
-            metric=_ScriptedMetric("a", lambda item, sample: 1.0),
-            output_spec=[MetricOutputSpec.continuous_score("score")],
-            queue=queue,
-            results=[None],
-        )
-
-        # Stub current_task so cancelling() > 0 is observable without actually
-        # sending a cancellation through the event loop (which would re-raise
-        # at the next await point and mask the behavior under test).
-        fake_task = mocker.Mock()
-        fake_task.cancelling.return_value = 1
-        mocker.patch(
-            "nhx_evals_sdk.execution.benchmark_execution.current_task",
-            return_value=fake_task,
-        )
-
-        await asyncio.wait_for(
-            _put_pipeline_sentinels(pipelines=[pipeline], worker_count=1),
-            timeout=0.5,
-        )
-
-        # Queue was already full; put_nowait raised QueueFull (swallowed), so
-        # the filler item stays put and no sentinel ends up enqueued.
-        assert queue.qsize() == 1
-        assert queue.get_nowait() == "filler"
 
 
 @pytest.mark.asyncio

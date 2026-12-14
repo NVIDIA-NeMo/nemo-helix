@@ -1576,7 +1576,8 @@ class TestSecretResolution:
 class TestEvaluateMetricOnline:
     @pytest.mark.parametrize("ignore", [False, True])
     @pytest.mark.asyncio
-    async def test_reasoning_only_target_aborts_before_scoring(self, mocker: MockerFixture, ignore: bool):
+    async def test_reasoning_only_target_aborts_before_scoring(self, mocker: MockerFixture, ignore: bool, caplog):
+        caplog.set_level(logging.DEBUG, logger=inference.__name__)
         metric = _make_test_metric()
         request = mocker.patch.object(
             inference,
@@ -1601,10 +1602,37 @@ class TestEvaluateMetricOnline:
         assert "inference.extra_body.nvext.max_thinking_tokens" in error.message
         assert "ignore_request_failure" not in error.message
         assert "PRIVATE_TARGET" not in str(error)
+        assert "PRIVATE_TARGET" not in caplog.text
         assert isinstance(error.__cause__, inference.TokenBudgetExhaustedError)
         request.assert_awaited_once()
         metric.compute_scores.assert_not_called()
         metric.compute_scores.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_budget_hint_for_max_completion_tokens_survives_close_failure(self, mocker: MockerFixture):
+        client = mocker.patch.object(inference, "new_inference_client").return_value
+        client.close = AsyncMock(side_effect=OSError("PRIVATE close error"))
+        request = mocker.patch.object(
+            inference,
+            "make_inference_request",
+            new_callable=AsyncMock,
+            return_value={"choices": [{"message": {"content": None, "reasoning": "PRIVATE"}}]},
+        )
+        with pytest.raises(EvaluationError) as exc_info:
+            await evaluate_metric(
+                _make_test_metric(),
+                rows=[{"prompt": "hello"}],
+                target=_make_model(),
+                params=RunConfigOnlineModel(inference=InferenceParams(max_completion_tokens=12)),
+            )
+        assert request.await_args is not None
+        sent = request.await_args.args[1]
+        assert sent["max_completion_tokens"] == 12
+        assert "max_tokens" not in sent
+        assert "max_completion_tokens" in exc_info.value.message
+        assert "PRIVATE" not in str(exc_info.value)
+        assert isinstance(exc_info.value.__cause__, inference.TokenBudgetExhaustedError)
+        client.close.assert_awaited_once()
 
     @pytest.mark.parametrize("public_run", [False, True])
     @pytest.mark.parametrize("ignore_run", [False, True])
