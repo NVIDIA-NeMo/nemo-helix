@@ -28,9 +28,8 @@ from nhx.intake.repository.clickhouse.evaluation_lifetime import (
     require_created_after_entries,
 )
 from nhx.intake.repository.clickhouse.evaluation_session import (
-    RESULT_OWNER_SQL,
+    EVAL_SESSION_JOIN_CTES_SQL,
     SESSION_USAGE,
-    eval_session_join_ctes_sql,
     usage_by_session_sql,
 )
 from nhx.intake.repository.clickhouse.executor import ClickHouseExecutor, ClickHouseQuery
@@ -62,15 +61,10 @@ class ClickHouseEvaluationCompareRepository(EvaluationCompareRepository):
         # since its own creation, matching the session list and the rollups.
         created_after_sql, created_after_parameters = created_after_bound_sql(evaluation_names, created_after_by_name)
         parameters: dict[str, Any] = {"workspace": workspace, **evaluation_parameters, **created_after_parameters}
-        trace_index_table = self._executor.table(ClickHouseTable.TRACE_INDEX)
-        spans_table = self._executor.table(ClickHouseTable.SPANS)
-        span_after_sql = joined_lifetime_sql(SPAN_INGESTED_AFTER, evaluation_names, created_after_by_name)
         scoped_sessions = _scoped_sessions_sql(
-            trace_index_table=trace_index_table,
-            spans_table=spans_table,
+            trace_index_table=self._executor.table(ClickHouseTable.TRACE_INDEX),
             evaluation_names_sql=evaluation_names_sql,
             created_after_sql=created_after_sql,
-            span_after_sql=span_after_sql,
         )
 
         evaluator_name = metric.evaluator_name
@@ -98,8 +92,8 @@ class ClickHouseEvaluationCompareRepository(EvaluationCompareRepository):
             statement, query_name = (
                 _usage_sessions_sql(
                     scoped_sessions_sql=scoped_sessions,
-                    spans_table=spans_table,
-                    span_after_sql=span_after_sql,
+                    spans_table=self._executor.table(ClickHouseTable.SPANS),
+                    span_after_sql=joined_lifetime_sql(SPAN_INGESTED_AFTER, evaluation_names, created_after_by_name),
                     metric=metric,
                 ),
                 "evaluation_compare.usage_sessions",
@@ -115,14 +109,7 @@ class ClickHouseEvaluationCompareRepository(EvaluationCompareRepository):
         return [_session(record) for record in rows]
 
 
-def _scoped_sessions_sql(
-    *,
-    trace_index_table: str,
-    spans_table: str,
-    evaluation_names_sql: str,
-    created_after_sql: str,
-    span_after_sql: str,
-) -> str:
+def _scoped_sessions_sql(*, trace_index_table: str, evaluation_names_sql: str, created_after_sql: str) -> str:
     # Every session of both evaluations' current lifetimes, deduped like the session reads, then
     # joined to the agent traces like the session list and the rollups (``displayed_sessions``).
     # No LIMIT: the comparison needs every attempt, not one 1,000-row page.
@@ -133,7 +120,9 @@ def _scoped_sessions_sql(
                 evaluation_name,
                 session_id,
                 test_case_name,
-                latency_ms
+                latency_ms,
+                eval_session_id,
+                root_started_at AS start_time
             FROM {trace_index_table} FINAL
             WHERE workspace = %(workspace)s
                 AND is_deleted = 0
@@ -141,7 +130,7 @@ def _scoped_sessions_sql(
             ORDER BY root_started_at ASC, root_span_id ASC
             LIMIT 1 BY workspace, session_id, evaluation_name
         ),
-        {eval_session_join_ctes_sql(spans_table=spans_table, span_after_sql=span_after_sql)}
+        {EVAL_SESSION_JOIN_CTES_SQL}
     """
 
 
@@ -178,30 +167,25 @@ def _evaluator_sessions_sql(
             avgIf(results.value, isNotNull(results.value)) AS value,
             max(results.status = 'FAILED') AS failed
         FROM displayed_sessions AS sessions
+        INNER JOIN session_owners AS owners
+            ON sessions.evaluation_name = owners.evaluation_name
+            AND sessions.session_id = owners.owner_session_id
         INNER JOIN (
-            SELECT
-                results.workspace AS workspace,
-                {RESULT_OWNER_SQL} AS owner_session_id,
-                results.value AS value,
-                results.status AS status
-            FROM (
-                SELECT workspace, session_id, value, status
-                FROM {evaluator_results_table} FINAL
-                WHERE workspace = %(workspace)s
-                    AND (workspace, session_id) IN (
-                        SELECT DISTINCT workspace, session_id
-                        FROM scoped_sessions
-                    ){result_after_sql}
-                    AND name = %(evaluator_name)s
-                    AND (
-                        (data_type IN ('NUMERIC', 'BOOLEAN') AND value IS NOT NULL)
-                        OR status = 'FAILED'
-                    )
-            ) AS results
-            LEFT JOIN session_owners AS owners ON results.session_id = owners.session_id
+            SELECT workspace, session_id, value, status
+            FROM {evaluator_results_table} FINAL
+            WHERE workspace = %(workspace)s
+                AND (workspace, session_id) IN (
+                    SELECT DISTINCT workspace, session_id
+                    FROM scoped_sessions
+                ){result_after_sql}
+                AND name = %(evaluator_name)s
+                AND (
+                    (data_type IN ('NUMERIC', 'BOOLEAN') AND value IS NOT NULL)
+                    OR status = 'FAILED'
+                )
         ) AS results
             ON sessions.workspace = results.workspace
-            AND sessions.session_id = results.owner_session_id
+            AND owners.session_id = results.session_id
         GROUP BY
             sessions.workspace,
             sessions.session_id,

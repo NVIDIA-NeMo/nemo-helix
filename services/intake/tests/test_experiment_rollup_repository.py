@@ -151,8 +151,8 @@ async def test_evaluation_rollups_anchor_on_root_session_membership():
     assert "sum(failed_sessions) AS failed_count" in statements[1]
     assert statements[1].count("FROM evaluator_results FINAL") == 2
     assert "AND (workspace, session_id) IN (" in statements[1]
-    # A result counts for the session that owns it: a row's agent trace owns the scores on the row's copy.
-    assert "sessions.session_id = results.owner_session_id" in statements[1]
+    # A result counts for the displayed session that owns it: a row's agent trace owns the scores on the row's copy.
+    assert "owners.session_id = results.session_id" in statements[1]
     # Scores are reduced to one value per (session, evaluator), then averaged per test case before the
     # distribution rollup, so the mean is test-case-weighted and count tracks test cases.
     assert (
@@ -208,11 +208,11 @@ async def test_evaluation_rollups_bound_sessions_to_created_after():
         assert "event_ts >= fromUnixTimestamp64Micro(%(created_after_0)s)" in query.statement
         assert "evaluation_name !=" not in query.statement
         assert query.parameters["created_after_0"] == _CREATED_AFTER_US
-    # Scores, span metrics and the agent-tag lookup join by session id, so they repeat the bound on the joined rows.
+    # Scores and span metrics join by session id, so they repeat the bound on the joined rows.
     assert (
         "ingested_at >= toDateTime64(fromUnixTimestamp64Micro(%(created_after_0)s), 3)" in executor.queries[1].statement
     )
-    assert executor.queries[2].statement.count("event_ts >= fromUnixTimestamp64Micro(%(created_after_0)s)") == 3
+    assert executor.queries[2].statement.count("event_ts >= fromUnixTimestamp64Micro(%(created_after_0)s)") == 2
 
 
 @pytest.mark.asyncio

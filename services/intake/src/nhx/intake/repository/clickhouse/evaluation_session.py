@@ -14,7 +14,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from nemo_helix_plugin.intake.span_attributes import EVAL_SESSION_ATTRIBUTE
 from nhx.intake.repository.clickhouse.executor import ClickHouseExecutor, ClickHouseQuery
 from nhx.intake.repository.clickhouse.tables import ClickHouseTable
 from nhx.intake.repository.clickhouse.trace import current_spans_sql
@@ -133,7 +132,6 @@ class ClickHouseEvaluationSessionRepository(EvaluationSessionRepository):
 
         count_sql = _count_sql(
             trace_index_table=trace_index_table,
-            spans_table=spans_table,
             scoped_filter_sql=scoped_filter_sql,
             created_after_sql=created_after_sql,
         )
@@ -168,7 +166,6 @@ class ClickHouseEvaluationSessionRepository(EvaluationSessionRepository):
         else:
             page_refs_sql = _page_refs_sql(
                 trace_index_table=trace_index_table,
-                spans_table=spans_table,
                 scoped_filter_sql=scoped_filter_sql,
                 created_after_sql=created_after_sql,
                 sort_keys=sort_keys or [],
@@ -232,7 +229,6 @@ def _scoped_filter(*, test_case_name: str | None, status: SpanStatus | None) -> 
 def _scoped_sessions_sql(
     trace_index_table: str,
     *,
-    spans_table: str,
     scoped_filter_sql: str,
     created_after_sql: str,
     mode: IntakeResponseMode,
@@ -249,6 +245,7 @@ def _scoped_sessions_sql(
         "root_ended_at AS end_time",
         "latency_ms",
         "root_status AS root_span_status",
+        "eval_session_id",
     ]
     select_columns.extend(
         (
@@ -269,7 +266,7 @@ def _scoped_sessions_sql(
             ORDER BY root_started_at ASC, root_span_id ASC
             LIMIT 1 BY workspace, session_id, evaluation_name
         ),
-        {eval_session_join_ctes_sql(spans_table=spans_table, span_after_sql=created_after_sql)},
+        {EVAL_SESSION_JOIN_CTES_SQL},
         current_sessions AS (
             SELECT *
             FROM displayed_sessions
@@ -278,61 +275,56 @@ def _scoped_sessions_sql(
     """
 
 
-def eval_session_join_ctes_sql(*, spans_table: str, span_after_sql: str) -> str:
-    """CTEs that show each dataset row once, as the agent's own trace when the agent tagged one.
-
-    They follow a ``scoped_sessions`` CTE exposing ``session_id``. An agent tags its trace with the row's eval session
-    id, which is also the session id of the eval job's copy of the row, and the copy holds the row's scores.
-    ``session_owners`` maps the copy and every agent trace of a row to the row's newest agent trace, which owns their
-    scores; ``displayed_sessions`` leaves out each session that another one owns. ``span_after_sql`` keeps the tags to
-    the Evaluation's lifetime; it may refer to ``scoped_sessions``.
-    """
-    return f"""
+# CTEs that show each dataset row once, as the agent's own trace when the agent tagged one. They follow a
+# ``scoped_sessions`` CTE of one session per (evaluation_name, session_id), exposing ``eval_session_id`` and
+# ``start_time``. An agent tags its root with the row's eval session id, which is also the session id of the eval
+# job's copy of the row, and the copy holds the row's scores. ``session_owners`` maps every scoped session to the
+# session that owns its results within its Evaluation: the newest session tagged for a row owns the row's copy and
+# the row's other tagged sessions; any other session owns itself. ``displayed_sessions`` keeps the owners.
+EVAL_SESSION_JOIN_CTES_SQL = """
         session_owners AS (
             SELECT
-                arrayJoin(arrayPushBack(tagged_session_ids, eval_session_id)) AS session_id,
-                owner_session_id
-            FROM (
+                scoped.evaluation_name AS evaluation_name,
+                scoped.session_id AS session_id,
+                if(row_groups.owner_session_id = '', scoped.session_id, row_groups.owner_session_id) AS owner_session_id
+            FROM scoped_sessions AS scoped
+            LEFT JOIN (
                 SELECT
-                    eval_session_id,
-                    argMax(session_id, (started_at, session_id)) AS owner_session_id,
-                    groupArray(session_id) AS tagged_session_ids
+                    evaluation_name,
+                    arrayJoin(arrayDistinct(arrayPushBack(tagged_session_ids, eval_session_id))) AS session_id,
+                    owner_session_id
                 FROM (
                     SELECT
-                        session_id,
-                        any(attributes_string['{EVAL_SESSION_ATTRIBUTE}']) AS eval_session_id,
-                        max(start_time) AS started_at
-                    FROM {spans_table}
-                    WHERE workspace = %(workspace)s
-                        AND session_id IN (SELECT session_id FROM scoped_sessions)
-                        AND mapContains(attributes_string, '{EVAL_SESSION_ATTRIBUTE}'){span_after_sql}
-                    GROUP BY session_id
+                        evaluation_name,
+                        eval_session_id,
+                        argMax(session_id, (start_time, session_id)) AS owner_session_id,
+                        groupArray(session_id) AS tagged_session_ids
+                    FROM scoped_sessions
+                    WHERE eval_session_id != ''
+                    GROUP BY evaluation_name, eval_session_id
                 )
-                GROUP BY eval_session_id
-            )
+            ) AS row_groups
+                ON scoped.evaluation_name = row_groups.evaluation_name
+                AND scoped.session_id = row_groups.session_id
         ),
         displayed_sessions AS (
             SELECT *
             FROM scoped_sessions
-            WHERE session_id NOT IN (SELECT session_id FROM session_owners WHERE session_id != owner_session_id)
+            WHERE (evaluation_name, session_id) IN (
+                SELECT evaluation_name, session_id FROM session_owners WHERE session_id = owner_session_id
+            )
         )
-    """
-
-
-# The session that owns a result row joined to ``session_owners AS owners``; a result no row owns stays its own.
-RESULT_OWNER_SQL = "coalesce(nullIf(owners.owner_session_id, ''), results.session_id)"
+"""
 
 
 def _count_sql(
     *,
     trace_index_table: str,
-    spans_table: str,
     scoped_filter_sql: str,
     created_after_sql: str,
 ) -> str:
     scoped_sessions_ctes = _scoped_sessions_sql(
         trace_index_table,
-        spans_table=spans_table,
         scoped_filter_sql=scoped_filter_sql,
         created_after_sql=created_after_sql,
         mode="summary",
@@ -361,7 +353,6 @@ def _build_order_by(sort_keys: list[tuple[str, bool]], expr_map: dict[str, str],
 def _page_refs_sql(
     *,
     trace_index_table: str,
-    spans_table: str,
     scoped_filter_sql: str,
     created_after_sql: str,
     sort_keys: list[tuple[str, bool]],
@@ -370,7 +361,6 @@ def _page_refs_sql(
 
     scoped_sessions_ctes = _scoped_sessions_sql(
         trace_index_table,
-        spans_table=spans_table,
         scoped_filter_sql=scoped_filter_sql,
         created_after_sql=created_after_sql,
         mode="summary",
@@ -416,7 +406,6 @@ def _metric_sort_page_refs_sql(
     # summary mode: text payloads are not needed for sorting
     scoped_sessions_ctes = _scoped_sessions_sql(
         trace_index_table,
-        spans_table=spans_table,
         scoped_filter_sql=scoped_filter_sql,
         created_after_sql=created_after_sql,
         mode="summary",
@@ -518,9 +507,15 @@ def _hydrate_by_refs_sql(
             LIMIT 1 BY workspace, session_id, evaluation_name
         ),
         scoped_sessions AS (
-            SELECT session_id FROM page_sessions
+            SELECT evaluation_name, session_id, eval_session_id, root_started_at AS start_time
+            FROM {trace_index_table} FINAL
+            WHERE workspace = %(workspace)s
+                AND is_deleted = 0
+                AND evaluation_name = %(evaluation_name)s{created_after_sql}
+            ORDER BY root_started_at ASC, root_span_id ASC
+            LIMIT 1 BY workspace, session_id, evaluation_name
         ),
-        {eval_session_join_ctes_sql(spans_table=spans_table, span_after_sql=created_after_sql)},
+        {EVAL_SESSION_JOIN_CTES_SQL},
         current_page_spans AS (
             {page_spans}
         ),
@@ -548,7 +543,7 @@ def _hydrate_by_refs_sql(
             FROM (
                 SELECT
                     results.workspace AS workspace,
-                    {RESULT_OWNER_SQL} AS session_id,
+                    owners.owner_session_id AS session_id,
                     results.name AS evaluator_name,
                     avg(results.value) AS mean_score,
                     max(results.status = 'FAILED') AS failed
@@ -556,14 +551,14 @@ def _hydrate_by_refs_sql(
                     SELECT workspace, session_id, name, value, status
                     FROM {evaluator_results_table} FINAL
                     WHERE workspace = %(workspace)s
-                        AND (
-                            session_id IN %(page_session_ids)s
-                            OR session_id IN (SELECT session_id FROM session_owners)
+                        AND session_id IN (
+                            SELECT session_id FROM session_owners WHERE owner_session_id IN %(page_session_ids)s
                         ){result_after_sql}
                         AND ((data_type IN ('NUMERIC', 'BOOLEAN') AND value IS NOT NULL) OR status = 'FAILED')
                 ) AS results
-                LEFT JOIN session_owners AS owners ON results.session_id = owners.session_id
-                GROUP BY results.workspace, {RESULT_OWNER_SQL}, results.name
+                INNER JOIN session_owners AS owners ON results.session_id = owners.session_id
+                WHERE owners.owner_session_id IN %(page_session_ids)s
+                GROUP BY results.workspace, owners.owner_session_id, results.name
             )
             GROUP BY workspace, session_id
         )

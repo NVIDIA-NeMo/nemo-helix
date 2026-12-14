@@ -16,7 +16,7 @@ from nhx.intake.repository.clickhouse.evaluation_lifetime import (
     joined_lifetime_sql,
     require_created_after_entries,
 )
-from nhx.intake.repository.clickhouse.evaluation_session import RESULT_OWNER_SQL, eval_session_join_ctes_sql
+from nhx.intake.repository.clickhouse.evaluation_session import EVAL_SESSION_JOIN_CTES_SQL
 from nhx.intake.repository.clickhouse.executor import ClickHouseExecutor, ClickHouseQuery
 from nhx.intake.repository.clickhouse.tables import ClickHouseTable
 from nhx.intake.repository.evaluation_rollup import (
@@ -54,13 +54,11 @@ class ClickHouseEvaluationRollupRepository(EvaluationRollupRepository):
         result_after_sql = joined_lifetime_sql(RESULT_INGESTED_AFTER, evaluation_names, created_after_by_name)
         parameters = {"workspace": workspace, **evaluation_parameters, **created_after_parameters}
         trace_index_table = self._executor.table(ClickHouseTable.TRACE_INDEX)
-        spans_table = self._executor.table(ClickHouseTable.SPANS)
-        join_ctes_sql = eval_session_join_ctes_sql(spans_table=spans_table, span_after_sql=span_after_sql)
 
         for row in await self._executor.fetch_all(
             ClickHouseQuery(
                 name="evaluation_rollups.run_counts",
-                statement=_run_counts_sql(trace_index_table, evaluation_names_sql, created_after_sql, join_ctes_sql),
+                statement=_run_counts_sql(trace_index_table, evaluation_names_sql, created_after_sql),
                 parameters=parameters,
             )
         ):
@@ -75,7 +73,6 @@ class ClickHouseEvaluationRollupRepository(EvaluationRollupRepository):
                     evaluator_results_table=self._executor.table(ClickHouseTable.EVALUATOR_RESULTS),
                     evaluation_names_sql=evaluation_names_sql,
                     created_after_sql=created_after_sql,
-                    join_ctes_sql=join_ctes_sql,
                     joined_after_sql=result_after_sql,
                 ),
                 parameters=parameters,
@@ -97,10 +94,9 @@ class ClickHouseEvaluationRollupRepository(EvaluationRollupRepository):
                 name="evaluation_rollups.metrics",
                 statement=_metric_rollups_sql(
                     trace_index_table=trace_index_table,
-                    spans_table=spans_table,
+                    spans_table=self._executor.table(ClickHouseTable.SPANS),
                     evaluation_names_sql=evaluation_names_sql,
                     created_after_sql=created_after_sql,
-                    join_ctes_sql=join_ctes_sql,
                     joined_after_sql=span_after_sql,
                 ),
                 parameters={
@@ -132,7 +128,9 @@ def _scoped_sessions_sql(trace_index_table: str, evaluation_names_sql: str, crea
             evaluation_name,
             session_id,
             test_case_name,
-            latency_ms
+            latency_ms,
+            eval_session_id,
+            root_started_at AS start_time
         FROM {trace_index_table} FINAL
         WHERE workspace = %(workspace)s
             AND is_deleted = 0
@@ -142,9 +140,7 @@ def _scoped_sessions_sql(trace_index_table: str, evaluation_names_sql: str, crea
     """
 
 
-def _run_counts_sql(
-    trace_index_table: str, evaluation_names_sql: str, created_after_sql: str, join_ctes_sql: str
-) -> str:
+def _run_counts_sql(trace_index_table: str, evaluation_names_sql: str, created_after_sql: str) -> str:
     # run_count is every ingested session; test_case_count is the distinct test cases those sessions
     # belong to. Sessions with no test_case_name aren't attributable to a test case, so they don't count
     # toward test_case_count (and are excluded from the test-case-weighted rollups below).
@@ -152,7 +148,7 @@ def _run_counts_sql(
         WITH scoped_sessions AS (
             {_scoped_sessions_sql(trace_index_table, evaluation_names_sql, created_after_sql)}
         ),
-        {join_ctes_sql}
+        {EVAL_SESSION_JOIN_CTES_SQL}
         SELECT
             evaluation_name,
             count() AS run_count,
@@ -207,14 +203,13 @@ def _score_rollups_sql(
     evaluator_results_table: str,
     evaluation_names_sql: str,
     created_after_sql: str,
-    join_ctes_sql: str,
     joined_after_sql: str = "",
 ) -> str:
     """Test-case-weighted score distribution per (evaluation, evaluator).
 
     A pipeline of CTEs, each built by its own helper below — read top to bottom:
       scoped_sessions    — the in-scope sessions (deduped)
-      join CTEs          — session_owners and displayed_sessions (see eval_session_join_ctes_sql)
+      session_owners     — each session's owner; displayed_sessions keeps the owners (EVAL_SESSION_JOIN_CTES_SQL)
       session_scores     — stage 1: one value per (session, evaluator)
       test_case_sessions — attempts per test case (the fixed denominator)
       evaluators         — the evaluator axis of the per-test-case grid
@@ -228,7 +223,7 @@ def _score_rollups_sql(
         scoped_sessions AS (
             {_scoped_sessions_sql(trace_index_table, evaluation_names_sql, created_after_sql)}
         ),
-        {join_ctes_sql},
+        {EVAL_SESSION_JOIN_CTES_SQL},
         session_scores AS (
             {_session_scores_cte(evaluator_results_table, joined_after_sql)}
         ),
@@ -259,11 +254,10 @@ _FAILED_RESULT_PREDICATE = "status = 'FAILED'"
 def _sessions_join_scored_results(
     evaluator_results_table: str, *, columns: str, include_failed: bool = False, joined_after_sql: str = ""
 ) -> str:
-    """Join the displayed ``sessions`` to their scored evaluator_results (NUMERIC/BOOLEAN, non-null values).
+    """Join displayed ``sessions`` to the scored evaluator_results of the sessions they own (NUMERIC/BOOLEAN, non-null values).
 
-    A result belongs to the session ``session_owners`` maps its session id to. ``columns`` is the
-    projection taken from evaluator_results ("name, value" or "name"). The inner subquery
-    pre-filters to scoped sessions so ClickHouse prunes evaluator_results before the join, and
+    ``columns`` is the projection taken from evaluator_results ("name, value" or "name"). The inner
+    subquery pre-filters to scoped sessions so ClickHouse prunes evaluator_results before the join, and
     the trailing WHERE keeps only sessions that carry a test_case_name — the ones the rollup is over.
     ``include_failed`` also admits FAILED results, which carry no value, so a session whose evaluator
     only failed still joins: as a zero in the score pipeline and as a counted failure.
@@ -271,24 +265,22 @@ def _sessions_join_scored_results(
     predicate = (
         f"(({_SCORED_RESULT_PREDICATE}) OR {_FAILED_RESULT_PREDICATE})" if include_failed else _SCORED_RESULT_PREDICATE
     )
-    owned_columns = ", ".join(f"results.{column} AS {column}" for column in columns.split(", "))
     return f"""FROM displayed_sessions AS sessions
+            INNER JOIN session_owners AS owners
+                ON sessions.evaluation_name = owners.evaluation_name
+                AND sessions.session_id = owners.owner_session_id
             INNER JOIN (
-                SELECT results.workspace AS workspace, {RESULT_OWNER_SQL} AS owner_session_id, {owned_columns}
-                FROM (
-                    SELECT workspace, session_id, {columns}
-                    FROM {evaluator_results_table} FINAL
-                    WHERE workspace = %(workspace)s
-                        AND (workspace, session_id) IN (
-                            SELECT DISTINCT workspace, session_id
-                            FROM scoped_sessions
-                        ){joined_after_sql}
-                        AND {predicate}
-                ) AS results
-                LEFT JOIN session_owners AS owners ON results.session_id = owners.session_id
+                SELECT workspace, session_id, {columns}
+                FROM {evaluator_results_table} FINAL
+                WHERE workspace = %(workspace)s
+                    AND (workspace, session_id) IN (
+                        SELECT DISTINCT workspace, session_id
+                        FROM scoped_sessions
+                    ){joined_after_sql}
+                    AND {predicate}
             ) AS results
                 ON sessions.workspace = results.workspace
-                AND sessions.session_id = results.owner_session_id
+                AND owners.session_id = results.session_id
             WHERE sessions.test_case_name != ''"""
 
 
@@ -414,19 +406,20 @@ def _metric_rollups_sql(
     spans_table: str,
     evaluation_names_sql: str,
     created_after_sql: str,
-    join_ctes_sql: str,
     joined_after_sql: str = "",
 ) -> str:
     # Two-level rollup: per-attempt cost/latency, then averaged per test case (avg per attempt — the
     # number must not scale with k), then the distribution across test cases (test-case-weighted).
     # Attempts with no cost/latency are excluded from a test case's average rather than counted as zero;
-    # sessions with no test_case_name aren't attributable to a test case, so they're dropped.
+    # sessions with no test_case_name aren't attributable to a test case, so they're dropped. Metrics follow the
+    # displayed sessions; agent/model names cover every session that ran, so the stored name facets don't depend on
+    # which session of a row is displayed.
     return f"""
         WITH
         scoped_sessions AS (
             {_scoped_sessions_sql(trace_index_table, evaluation_names_sql, created_after_sql)}
         ),
-        {join_ctes_sql},
+        {EVAL_SESSION_JOIN_CTES_SQL},
         current_session_spans AS {_current_session_span_metrics_sql(spans_table, joined_after_sql)},
         span_tiers AS (
             SELECT
@@ -474,8 +467,11 @@ def _metric_rollups_sql(
                 ) AS tokens,
                 arrayDistinct(arrayFlatten(groupArray(spans.model_names))) AS model_names,
                 arrayDistinct(arrayFlatten(groupArray(spans.agent_names))) AS agent_names,
-                arrayDistinct(arrayFlatten(groupArray(spans.agent_versions))) AS agent_versions
-            FROM displayed_sessions AS sessions
+                arrayDistinct(arrayFlatten(groupArray(spans.agent_versions))) AS agent_versions,
+                (sessions.evaluation_name, sessions.session_id) IN (
+                    SELECT evaluation_name, session_id FROM displayed_sessions
+                ) AS displayed
+            FROM scoped_sessions AS sessions
             LEFT JOIN trace_usage AS spans
                 ON sessions.workspace = spans.workspace
                 AND sessions.session_id = spans.dedup_session_id
@@ -486,9 +482,11 @@ def _metric_rollups_sql(
             SELECT
                 evaluation_name,
                 test_case_key,
-                if(countIf(isNotNull(cost_usd)) = 0, NULL, avgIf(cost_usd, isNotNull(cost_usd))) AS cost_usd,
-                if(countIf(isNotNull(latency_ms)) = 0, NULL, avgIf(latency_ms, isNotNull(latency_ms))) AS latency_ms,
-                if(countIf(isNotNull(tokens)) = 0, NULL, avgIf(tokens, isNotNull(tokens))) AS tokens,
+                if(countIf(displayed AND isNotNull(cost_usd)) = 0, NULL, avgIf(cost_usd, displayed AND isNotNull(cost_usd))) AS cost_usd,
+                if(
+                    countIf(displayed AND isNotNull(latency_ms)) = 0, NULL, avgIf(latency_ms, displayed AND isNotNull(latency_ms))
+                ) AS latency_ms,
+                if(countIf(displayed AND isNotNull(tokens)) = 0, NULL, avgIf(tokens, displayed AND isNotNull(tokens))) AS tokens,
                 arrayDistinct(arrayFlatten(groupArray(model_names))) AS model_names,
                 arrayDistinct(arrayFlatten(groupArray(agent_names))) AS agent_names,
                 arrayDistinct(arrayFlatten(groupArray(agent_versions))) AS agent_versions

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Protocol
 from urllib.parse import urlparse
 
+from nemo_helix_plugin.intake.span_attributes import EVAL_SESSION_ATTRIBUTE
 from nhx.intake.config import DEFAULT_SPAN_RETENTION_DAYS
 from nhx.intake.spans.span_attribute_catalog import SpanAttributeField, bag_keys, spec_for_field
 
@@ -295,6 +296,7 @@ def _create_trace_index_schema(client, settings: ClickHouseMigrationSettings) ->
 
             agent_name String DEFAULT '',
             agent_version String DEFAULT '',
+            eval_session_id String DEFAULT '',
 
             root_started_at DateTime64(6) CODEC(Delta(8), ZSTD(1)),
             root_ended_at Nullable(DateTime64(6)) CODEC(Delta(8), ZSTD(1)),
@@ -337,6 +339,7 @@ def _create_trace_index_schema(client, settings: ClickHouseMigrationSettings) ->
             {test_case_name_expr} AS test_case_name,
             attributes_string['{agent_name_key}'] AS agent_name,
             attributes_string['{agent_version_key}'] AS agent_version,
+            attributes_string['{EVAL_SESSION_ATTRIBUTE}'] AS eval_session_id,
             start_time AS root_started_at,
             nullIf(end_time, toDateTime64(0, 6)) AS root_ended_at,
             if(end_time = toDateTime64(0, 6), NULL, dateDiff('millisecond', start_time, end_time)) AS latency_ms,
@@ -394,6 +397,9 @@ _MIGRATIONS: list[tuple[str, Callable[..., None]]] = [
     # map. Rebuild backfills them from ``spans``, which shares trace_index's retention window, so
     # no retained history is lost. A separate revision because 0007 already shipped.
     ("ch_trace_index_0008_agent", _create_trace_index_schema),
+    # trace_index gained ``eval_session_id``, the eval session an agent tagged its root with, so
+    # Evaluation reads join a row's agent trace to the eval job's copy from the current root alone.
+    ("ch_trace_index_0009_eval_session", _create_trace_index_schema),
     # A failed evaluator attempt used to be representable only as a missing row, which rollups read
     # as an implicit zero. ``status`` makes it an explicit, countable row; existing rows default to
     # SCORED, and fresh installs get the column from the CREATE above.
