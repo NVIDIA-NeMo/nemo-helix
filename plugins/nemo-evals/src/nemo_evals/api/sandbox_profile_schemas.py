@@ -153,3 +153,129 @@ def list_public_profiles(
             for name, profile in sorted(harbor.sandbox_profiles.items())
         ]
     )
+
+
+class TaskSandbox(BaseModel):
+    """What one sandbox of a task's trials may reach under the profile, from creation to the end of the trial."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    sandbox: Literal["agent", "verifier"] = Field(
+        description=(
+            "agent: the sandbox the agent is set up and runs in, and the verifier too unless it has its own. "
+            "verifier: a verifier's own sandbox, for a task that gives its verifier a separate environment."
+        )
+    )
+    steps: list[str] = Field(
+        description=(
+            "For a verifier sandbox of a multi-step task, the steps whose verifier starts with this network. "
+            "Empty for the agent sandbox, which every step shares, and for a task without steps."
+        )
+    )
+    network_mode: Literal["public", "allowlist", "no-network"] = Field(
+        description="The network mode task.toml gives the sandbox's environment."
+    )
+    allowed_hosts: list[str] = Field(
+        description=(
+            "The hosts requested for the sandbox, with everything else denied: the profile's egress_allow for "
+            "a public task, the task's own hosts plus the profile's agent_channel for an allowlist task, and "
+            "the agent_channel alone for a no-network task. Empty means no host. Not listed: the cluster's DNS "
+            "resolver addresses, which a sandbox may also reach in every case but one: a no-network task under "
+            "a profile with no agent_channel is denied everything, the resolvers included. Whether a sandbox is checked to allow "
+            "exactly what was requested is egress_verification: only strict fails a trial whose sandbox allows more."
+        )
+    )
+    uncovered_hosts: list[str] = Field(
+        description=(
+            "Hosts an allowlist task asks for that no egress_allow entry of the profile covers. Any entry here "
+            "fails the trial: a task may narrow the profile's hosts, never extend them."
+        )
+    )
+
+
+class NetworkRefusal(BaseModel):
+    """One reason a task's trials would be refused under the profile."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    reason: Literal["uncovered_hosts", "unsupported_network_change"] = Field(
+        description=(
+            "uncovered_hosts: a sandbox, or a phase that overrides its sandbox's policy, asks for allowlist hosts "
+            "the profile doesn't cover. "
+            "unsupported_network_change: task.toml gives the agent's run or the verifier a network policy that "
+            "differs from the one its sandbox starts with, and a sandbox's network can't change after it starts."
+        )
+    )
+    step: Annotated[str | None, NullInSpec()] = Field(
+        description=(
+            "The step whose phase sets the policy, for a multi-step task. Null for a sandbox's own policy, and "
+            "for a phase override of a task without steps."
+        )
+    )
+    role: Literal["agent", "verifier"] = Field(
+        description=(
+            "Whose policy it is: the agent's or the verifier's. For unsupported_network_change it is the phase "
+            "that asks for the change. For uncovered_hosts it is either that role's sandbox or that role's "
+            "phase override, and detail says which: a verifier phase that overrides the agent's sandbox, which "
+            "it shares, is reported as verifier."
+        )
+    )
+    detail: str = Field(description="The reason in words, with the modes or hosts involved.")
+
+
+class TaskSandboxNetwork(BaseModel):
+    """The network one task of the taskset gets under the profile."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    task: str = Field(description="The stored task, as workspace/name.")
+    task_index: int = Field(description="The task's position in the taskset, as a run numbers its tasks.")
+    refused: bool = Field(
+        description=(
+            "True when refusals isn't empty, so the task's trials would fail. False means only that these "
+            "network checks pass: a task can still fail to run for other reasons, such as its image build."
+        )
+    )
+    refusals: list[NetworkRefusal] = Field(
+        description="Every reason the task's trials would be refused, over all its steps. Empty when none."
+    )
+    sandboxes: list[TaskSandbox] = Field(
+        description=(
+            "The sandboxes a trial of the task creates, the agent's first, each with the one network it keeps. "
+            "Steps whose verifier sandboxes start with the same network share an entry."
+        )
+    )
+
+
+class SandboxNetworkPreview(BaseModel):
+    """The network each task of a taskset would get under one sandbox profile, as the deployment is configured now.
+
+    Host names only: the policy a sandbox is sent also denies private address ranges, except addresses the
+    profile allows. Those rules depend on DNS answers inside the task Job and aren't reproduced here, so the
+    preview doesn't show which private addresses a sandbox can reach.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    profile: str = Field(description="The sandbox profile the preview is for.")
+    taskset: str = Field(description="The taskset revision previewed, pinned as workspace/name#digest.")
+    egress_verification: Literal["strict", "default_action", "off"] = Field(
+        description="How the profile's rules are checked on each sandbox; see the profile listing."
+    )
+    enforced: bool = Field(
+        description=(
+            "False when egress_verification is off: the rules are sent to each sandbox but never read back, so "
+            "nothing confirms them. True otherwise: each sandbox's policy is read back and must deny by default. "
+            "True does not mean the listed hosts were verified as complete: only strict fails a trial whose "
+            "sandbox allows a host that wasn't requested, and default_action only logs it."
+        )
+    )
+    agent_setup_hosts: list[str] = Field(
+        description=(
+            "Hosts opened on top of the agent sandbox's allowed_hosts only while the agent installs itself, then removed. "
+            "Empty when the profile configures none or egress_verification is off. The preview doesn't know the "
+            "run's agent, so the hosts are listed even when a trial wouldn't open them: on an agent layer, for an "
+            "agent loaded from agent_dir, or for an agent that installs nothing, such as oracle."
+        )
+    )
+    tasks: list[TaskSandboxNetwork] = Field(description="Every task of the taskset, in taskset order.")
