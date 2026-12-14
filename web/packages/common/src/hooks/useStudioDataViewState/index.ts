@@ -8,7 +8,7 @@ import {
   decodeColumnFiltersParam,
   encodeColumnFiltersParam,
 } from '@nemo/common/src/hooks/useStudioDataViewState/columnFiltersParam';
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router';
 
 const DEFAULT_COLUMN_PINNING = {
@@ -141,8 +141,7 @@ const putParam = (params: URLSearchParams, key: string, value: string | null, df
  * Derives DataView table state (pagination, sorting, search, column filters, tab) from the URL
  * search params. Setters write the URL; there are no Effects mirroring DataView state.
  *
- * Sort, search and filter changes reset the page in the same write. react-router's functional
- * `setSearchParams` reads render-time params, so a handler must write once, not twice in a tick.
+ * Sort, search and filter changes reset the page in the same write.
  */
 export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
   options?: UseStudioDataViewStateOptions
@@ -182,16 +181,16 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
   }, [sortParam, defaultSortEntries, multiSort]);
   const columnFiltersState = useMemo(() => decodeColumnFiltersParam(filtersParam), [filtersParam]);
 
+  // setSearchParams reads render-time params, so writes in one tick build on this instead.
+  const latestParams = useRef(searchParams);
+  latestParams.current = searchParams;
   const write = useCallback(
-    (mutate: (next: URLSearchParams) => void) =>
-      setSearchParams(
-        (prev) => {
-          const next = new URLSearchParams(prev);
-          mutate(next);
-          return next;
-        },
-        { replace: true }
-      ),
+    (mutate: (next: URLSearchParams) => void) => {
+      const next = new URLSearchParams(latestParams.current);
+      mutate(next);
+      latestParams.current = next;
+      setSearchParams(next, { replace: true });
+    },
     [setSearchParams]
   );
   const setPage = useCallback(
