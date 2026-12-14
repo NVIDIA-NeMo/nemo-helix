@@ -24,7 +24,11 @@ from nemo_helix_plugin.api.filters import make_filter_obj_dep
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.auth import current_auth_context
 from nemo_helix_plugin.authz import CallerKind, path_rule
-from nemo_helix_plugin.community_plugins.callback_identity import REGISTRY_PRINCIPAL, api_callback_principal
+from nemo_helix_plugin.community_plugins.callback_identity import (
+    CONTROLLER_KIND,
+    REGISTRY_PRINCIPAL,
+    registry_component_name,
+)
 from nemo_helix_plugin.community_plugins.invocation import INVOCATION_KIND
 from nemo_helix_plugin.entity_client import (
     NemoEntitiesClient,
@@ -56,15 +60,16 @@ async def create_deployment_config(
     body: CreateDeploymentConfigRequest,
     entity_client: NemoEntitiesClient = Depends(get_entity_client),
 ) -> DeploymentConfig:
-    if body.workload_identity and body.workload_identity.workload_kind == INVOCATION_KIND:
+    if body.workload_identity and body.workload_identity.workload_kind in (INVOCATION_KIND, CONTROLLER_KIND):
+        component = "controller" if body.workload_identity.workload_kind == CONTROLLER_KIND else "api"
         creator = current_auth_context()
         if (
             not creator
             or creator.principal_id != REGISTRY_PRINCIPAL
             or creator.principal_on_behalf_of
-            or not api_callback_principal(f"{workspace}/{body.name}")
+            or not registry_component_name(f"{workspace}/{body.name}", component)
         ):
-            raise HTTPException(403, "Invocation-only configs are reserved for the plugin registry")
+            raise HTTPException(403, "Credentialless community workload configs are reserved for the plugin registry")
     payload = body.model_dump(exclude={"name", "containers", "init_containers"}, exclude_none=True)
     config = DeploymentConfig(
         name=body.name,

@@ -33,7 +33,10 @@ For Phoenix, build the Studio bundle first, then `uv build --wheel plugins/phoen
 Phoenix requires authenticated invocation callbacks. For `build`, a configured Builder must be able
 to publish an image that Docker can pull. The installation records the output digest before rollout;
 re-enabling the same installation does not rebuild. Builder artifacts are retained after uninstall.
-Controller, task and multi-replica installs are not supported yet. Use v1 for external services.
+An API install may include one digest-pinned controller. It runs its own entrypoint in a separate
+Deployment, without a published port, user credential, auth proxy or workload proof. The registry
+waits for both components before serving the API. Disable stops both; uninstall removes both configs.
+Controller-only installs, task installs and multiple replicas are not supported yet. Use v1 for external services.
 
 With authenticated Docker workload exchange and the embedded PDP, `plugin.callback_workspaces` lists the concrete, non-system
 workspaces where the gateway may broker the listed operations during a user invocation.

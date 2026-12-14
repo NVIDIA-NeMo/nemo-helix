@@ -66,6 +66,10 @@ async def test_installed_phoenix_callbacks(tmp_path: Path) -> None:
             ],
         },
     }
+    controller_name = f"plugin-{name}-controller"
+    controller_image = os.environ.get("NHX_TEST_PHOENIX_CONTROLLER_IMAGE")
+    if controller_image:
+        manifest["plugin"]["components"]["controller"] = {"source": {"image": controller_image}}
     (tmp_path / "manifest.json").write_text(json.dumps(manifest))
     base = "http://127.0.0.1:8080"
     token = os.environ["NHX_ACCESS_TOKEN"]
@@ -116,6 +120,24 @@ async def test_installed_phoenix_callbacks(tmp_path: Path) -> None:
                         assert not container.command and not container.args
                         env = {item.name: item.value for item in container.env}
                         assert env["NHX_PLUGIN_WHEEL_SHA256"] == os.environ["NHX_TEST_PHOENIX_WHEEL_SHA256"]
+                    controller_id = None
+                    if controller_image:
+                        worker = (
+                            await deployments_client.get_deployment(workspace="system", name=controller_name)
+                        ).data()
+                        controller_id = worker.id
+                        assert controller_id and worker.status == "READY" and not worker.endpoints
+                        with closing(docker.from_env()) as dc:
+                            workers = dc.containers.list(
+                                filters={"label": f"nemo.nvidia.com/deployment-name={controller_name}"}
+                            )
+                            assert len(workers) == 1
+                            attrs = workers[0].attrs
+                            assert attrs["Config"]["Image"] == controller_image and not attrs["Mounts"]
+                            assert not any(
+                                v.startswith(("NHX_PLUGIN_", "NHX_WORKLOAD_IDENTITY_TOKEN_FILE="))
+                                for v in attrs["Config"]["Env"]
+                            )
                     with closing(docker.from_env()) as docker_client:
                         containers = docker_client.containers.list(
                             filters={
@@ -152,21 +174,29 @@ async def test_installed_phoenix_callbacks(tmp_path: Path) -> None:
                     await plugins_client.set_plugin_enabled(name=name, body=EnableRequest(enabled=False))
                     assert (await caller.get(prefix + "/projects")).status_code == 404
                     await wait("disabled")
+                    if controller_image:
+                        with pytest.raises(NotFoundError):
+                            await deployments_client.get_deployment(workspace="system", name=controller_name)
                     await plugins_client.set_plugin_enabled(name=name, body=EnableRequest(enabled=True))
                     await wait("ready")
+                    if controller_image:
+                        worker = (
+                            await deployments_client.get_deployment(workspace="system", name=controller_name)
+                        ).data()
+                        assert worker.id != controller_id and worker.status == "READY"
                     assert (await caller.get(prefix + "/projects")).status_code == 200
                 finally:
                     await plugins_client.uninstall_plugin(name=name)
                     assert (await caller.get(prefix + "/projects")).status_code == 404
+                    names = [f"plugin-{name}-api", controller_name] if controller_image else [f"plugin-{name}-api"]
                     async with asyncio.timeout(180):
-                        while True:
-                            try:
-                                await deployments_client.get_deployment_config(
-                                    workspace="system", name=f"plugin-{name}-api"
-                                )
-                            except NotFoundError:
-                                break
-                            await asyncio.sleep(1)
+                        for config_name in names:
+                            while True:
+                                try:
+                                    await deployments_client.get_deployment_config(workspace="system", name=config_name)
+                                except NotFoundError:
+                                    break
+                                await asyncio.sleep(1)
         finally:
             publisher.shutdown()
             thread.join(timeout=5)

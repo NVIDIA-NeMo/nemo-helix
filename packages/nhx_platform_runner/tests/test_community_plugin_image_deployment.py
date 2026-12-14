@@ -77,10 +77,13 @@ def test_compile_image_api_to_deployments_requests(monkeypatch: pytest.MonkeyPat
             "managed by Helix",
         ),
         ({"components": {"api": API | {"source": {"build": {"fileset": "system/context"}}}}}, "pinned image"),
-        ({"components": {"api": API, "controller": {"source": IMAGE}}}, "Controller and task"),
+        (
+            {"components": {"api": API, "controller": {"source": {"build": {"fileset": "system/context"}}}}},
+            "digest-pinned",
+        ),
         (
             {"components": {"api": API, "tasks": [{"name": "rebuild", "source": IMAGE, "command": ["rebuild"]}]}},
-            "Controller and task",
+            "Task installation",
         ),
         ({"components": {"api": API}, "permissions": ["intake.read"]}, "permissions"),
     ],

@@ -27,10 +27,11 @@ from nemo_deployments_plugin.entities import (
 )
 from nemo_helix_plugin.auth import AuthContext, platform_auth_enabled
 from nemo_helix_plugin.community_plugins.callback_identity import (
+    CONTROLLER_KIND,
     PLUGIN_WORKLOAD_KIND,
     REGISTRY_PRINCIPAL,
-    api_callback_principal,
     canonical_installation_id,
+    registry_component_name,
 )
 from nemo_helix_plugin.community_plugins.invocation import INVOCATION_KIND
 from nemo_helix_plugin.config import LOOPBACK_ADDRESSES, get_nemo_config
@@ -98,20 +99,22 @@ def build_auth_proxy_container(
         auth_context.principal_id,
         auth_context.principal_on_behalf_of,
     )
-    if spec and spec.workload_kind == INVOCATION_KIND:
+    if spec and spec.workload_kind in (INVOCATION_KIND, CONTROLLER_KIND):
+        component = "controller" if spec.workload_kind == CONTROLLER_KIND else "api"
         if (
             not docker
             or not auth_context
             or auth_context.principal_id != REGISTRY_PRINCIPAL
             or auth_context.principal_on_behalf_of
-            or not api_callback_principal(f"{config.workspace}/{config.name}")
+            or not registry_component_name(f"{config.workspace}/{config.name}", component)
             or not canonical_installation_id(spec.workload_id)
             or spec.enabled
             or len(config.containers) != 1
-            or config.containers[0].name != "api"
+            or config.containers[0].name != component
+            or (component == "controller" and config.containers[0].ports)
             or config.init_containers
         ):
-            raise ValueError("Invocation mode requires a registry-owned Docker API without workload credentials")
+            raise ValueError("Plugin mode requires a registry-owned Docker component without workload credentials")
         return None
     if registry_owned or (spec and spec.workload_kind == PLUGIN_WORKLOAD_KIND):
         raise ValueError("Legacy plugin sidecars require uninstall and reinstall")
