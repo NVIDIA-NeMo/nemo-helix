@@ -9,7 +9,13 @@ from typing import Literal, Self
 from uuid import uuid4
 
 from nemo_helix_plugin.auth.workload_delegations import SYSTEM_WORKSPACE
-from nemo_helix_plugin.community_plugins.deployable import DeploymentManifest, EnvSetting, review_manifest
+from nemo_helix_plugin.community_plugins.deployable import (
+    BuildSource,
+    DeploymentManifest,
+    EnvSetting,
+    ImageSource,
+    review_manifest,
+)
 from nemo_helix_plugin.community_plugins.types import PluginManifest
 from nemo_helix_plugin.deployments.client import AsyncDeploymentsClient
 from nemo_helix_plugin.entity import NemoEntity
@@ -24,6 +30,7 @@ class PluginInstallation(NemoEntity, entity_type="plugins_installation"):
 
     snapshot: PluginManifest | DeploymentManifest[EnvSetting]
     consent_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    resolved_image: ImageSource | None = None
     approved_by: str = Field(min_length=1)
     authenticated_workload: bool = Field(default=False, strict=True)
     invocation_callbacks: bool = Field(default=False, strict=True)
@@ -83,6 +90,7 @@ async def reconcile_registration(
     deployments_client: AsyncDeploymentsClient,
     name: str,
     *,
+    resolve_source: Callable[[PluginInstallation, BuildSource], Awaitable[ImageSource | None]] | None = None,
     verify_ready: Callable[[PluginInstallation], Awaitable[None]] | None = None,
     sync_bindings: Callable[[PluginInstallation], Awaitable[None]] | None = None,
 ) -> PluginInstallation | None:
@@ -97,8 +105,28 @@ async def reconcile_registration(
             return record
         record.phase = external_phase
         return await entities_client.update(record)
+    api = record.snapshot.plugin.components.api
+    if api and isinstance(api.source, BuildSource) and not record.resolved_image:
+        # No deployment or config is created until the output digest is durable.
+        if record.desired == "removed":
+            await entities_client.delete_by_id(PluginInstallation, record.id, expected_db_version=record.db_version)
+            return None
+        if record.desired == "disabled":
+            if record.phase != "disabled":
+                record.phase = "disabled"
+                return await entities_client.update(record)
+            return record
+        if resolve_source is None:
+            raise ValueError("Plugin build requires a configured builder")
+        resolved = await resolve_source(record, api.source)
+        if resolved is None:
+            return record
+        record.resolved_image = resolved
+        return await entities_client.update(record)
     plan = plan_image_api(
-        record.snapshot, installation_id=record.resources.installation_id if record.authenticated_workload else None
+        record.snapshot,
+        installation_id=record.resources.installation_id if record.authenticated_workload else None,
+        resolved_image=record.resolved_image,
     )
     provisioned = record.callback_bindings_provisioned
     if record.authenticated_workload and not record.invocation_callbacks and record.desired == "enabled":

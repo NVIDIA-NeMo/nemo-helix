@@ -9,7 +9,13 @@ from uuid import UUID
 
 from nemo_helix_plugin.auth.workload_delegations import SYSTEM_WORKSPACE
 from nemo_helix_plugin.community_plugins.callback_identity import PLUGIN_CALLBACK_URL_ENV
-from nemo_helix_plugin.community_plugins.deployable import ComponentMapping, DeploymentManifest, EnvSetting, ImageSource
+from nemo_helix_plugin.community_plugins.deployable import (
+    BootSource,
+    ComponentMapping,
+    DeploymentManifest,
+    EnvSetting,
+    ImageSource,
+)
 from nemo_helix_plugin.community_plugins.invocation import CALLBACK_PREFIX, INVOCATION_KIND
 from nemo_helix_plugin.community_plugins.token_contract import (
     PLUGIN_AUDIENCE_ENV,
@@ -39,14 +45,11 @@ class ApiDeploymentPlan:
     deployment: CreateDeploymentRequest
 
 
-def plan_image_api(
-    manifest: DeploymentManifest[EnvSetting], *, installation_id: UUID | None = None
-) -> ApiDeploymentPlan:
-    """Do not silently drop unsupported declarations, start tasks, or resolve secrets here."""
+def validate_api(manifest: DeploymentManifest[EnvSetting], installation_id: UUID | None) -> None:
     plugin = manifest.plugin
     api = plugin.components.api
-    if not api or not isinstance(api.source, ImageSource):
-        raise ValueError("Local plugin deployment requires an API component with a digest-pinned image")
+    if not api:
+        raise ValueError("Local plugin deployment requires an API component")
     if api.replicas != 1:
         raise ValueError("Local plugin deployment supports exactly one API replica")
     if plugin.components.controller or plugin.components.tasks:
@@ -59,6 +62,21 @@ def plan_image_api(
         raise ValueError("Component endpoints use gateway JWTs, not workspace bearer credentials")
     if any(item.name.startswith("NHX_PLUGIN_") for item in (*api.env, *api.secrets)):
         raise ValueError("NHX_PLUGIN_* verifier settings are managed by Helix")
+
+
+def plan_image_api(
+    manifest: DeploymentManifest[EnvSetting],
+    *,
+    installation_id: UUID | None = None,
+    resolved_image: ImageSource | None = None,
+) -> ApiDeploymentPlan:
+    validate_api(manifest, installation_id)
+    plugin = manifest.plugin
+    api = plugin.components.api
+    assert api is not None
+    image = api.source if isinstance(api.source, ImageSource) else resolved_image
+    if image is None:
+        raise ValueError("Plugin API source requires a resolved digest-pinned image")
     name = f"plugin-{plugin.name}-api"
     env = [RequestEnvVar(name=item.name, value=item.value) for item in api.env]
     env.extend(
@@ -82,9 +100,18 @@ def plan_image_api(
                 name=PLUGIN_CALLBACK_URL_ENV, value=origin.geturl().rstrip("/") + CALLBACK_PREFIX + "/" + plugin.name
             )
         )
+    if isinstance(api.source, BootSource):
+        wheel = api.source.boot.wheel
+        env.extend(
+            [
+                RequestEnvVar(name="NHX_PLUGIN_WHEEL_URL", value=wheel.url),
+                RequestEnvVar(name="NHX_PLUGIN_WHEEL_SHA256", value=wheel.sha256),
+                RequestEnvVar(name="NHX_PLUGIN_PORT", value=str(api.port)),
+            ]
+        )
     container = RequestContainer(
         name="api",
-        image=api.source.image,
+        image=image.image,
         env=env,
         ports=[ContainerPort(name="http", containerPort=api.port)],
         readinessProbe=Probe(httpGet=HTTPGetAction(path=api.health, port=api.port)),

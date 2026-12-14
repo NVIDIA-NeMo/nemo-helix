@@ -1,7 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Opt-in against a disposable signed, auth-enabled localhost Helix (not an auth mock)."""
+"""Live test: start auth, entities, plugins, deployments, secrets and intake plus the deployments controller.
+
+Use a signed human token for the seeded HelixAdmin (the principal ID, not just its
+email claim, must match the binding) with platform:read and platform:write scopes.
+For wheel boot, the publisher's HTTPS certificate must be trusted inside the runtime.
+"""
 
 import asyncio
 import json
@@ -32,18 +37,22 @@ import docker
 
 
 @pytest.mark.skipif(
-    not os.environ.get("NHX_TEST_PHOENIX_IMAGE"),
-    reason="requires an auth-enabled local Helix, a trusted Phoenix image and a test HelixAdmin token",
+    not (os.environ.get("NHX_TEST_PHOENIX_IMAGE") or os.environ.get("NHX_TEST_PHOENIX_WHEEL_URL")),
+    reason="requires an auth-enabled local Helix, a pinned Phoenix image or wheel, and a test HelixAdmin token",
 )
 async def test_installed_phoenix_callbacks(tmp_path: Path) -> None:
-    image = os.environ["NHX_TEST_PHOENIX_IMAGE"]
+    api_source = (
+        {"boot": {"wheel": {"url": wheel, "sha256": os.environ["NHX_TEST_PHOENIX_WHEEL_SHA256"]}}}
+        if (wheel := os.environ.get("NHX_TEST_PHOENIX_WHEEL_URL"))
+        else {"image": os.environ["NHX_TEST_PHOENIX_IMAGE"]}
+    )
     name = f"phoenix-{uuid4().hex[:12]}"
     manifest = {
         "schema_version": 2,
         "plugin": {
             "name": name,
             "title": "Callback verification",
-            "components": {"api": {"source": {"image": image}, "port": 6007, "health": "/health"}},
+            "components": {"api": {"source": api_source, "port": 6007, "health": "/health"}},
             "permissions": ["workspaces.read", "intake.spans.list", "intake.spans.read"],
             "callback_workspaces": ["default"],
             "endpoints": [
@@ -101,6 +110,12 @@ async def test_installed_phoenix_callbacks(tmp_path: Path) -> None:
                         await deployments_client.get_deployment_config(workspace="system", name=f"plugin-{name}-api")
                     ).data()
                     assert not cfg.auth_proxy_sidecar and cfg.workload_identity and not cfg.workload_identity.enabled
+                    if wheel:
+                        container = cfg.containers[0]
+                        assert container.image == os.environ["NHX_PLUGIN_WHEEL_RUNTIME_IMAGE"]
+                        assert not container.command and not container.args
+                        env = {item.name: item.value for item in container.env}
+                        assert env["NHX_PLUGIN_WHEEL_SHA256"] == os.environ["NHX_TEST_PHOENIX_WHEEL_SHA256"]
                     with closing(docker.from_env()) as docker_client:
                         containers = docker_client.containers.list(
                             filters={

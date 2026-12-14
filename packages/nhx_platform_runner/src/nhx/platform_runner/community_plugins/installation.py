@@ -131,7 +131,7 @@ async def review_snapshot(client: httpx.AsyncClient, source: ManifestSource) -> 
             sources = [c.source for c in (components.api, components.controller) if c is not None]
             warning = (
                 TRUST_WARNING
-                + " Deployable plugins run publisher code with the approved secrets and permissions. Local Docker supports one digest-pinned API image and requires a platform signing key published by the Auth service. Other artifact sources are preview-only. Interactive callbacks require an authenticated user invocation."
+                + " Deployable plugins run publisher code with the approved secrets and permissions. Local Docker supports one API replica and requires a platform signing key published by the Auth service. Controller and task declarations are preview-only. Interactive callbacks require an authenticated user invocation."
             )
             if authored.plugin.permissions:
                 if authored.plugin.callback_workspaces:
@@ -139,11 +139,9 @@ async def review_snapshot(client: httpx.AsyncClient, source: ManifestSource) -> 
                 else:
                     warning += " No callback workspaces were requested; no callback access can be granted."
             if any(isinstance(source, BootSource) for source in sources):
-                warning += " Boot pins the wheel, not its dependencies; resolution at startup may change."
+                warning += " Boot downloads and verifies the wheel on each start inside a pinned Helix runtime. No dependencies are fetched; dependencies must already be present in that runtime."
             if any(isinstance(source, BuildSource) for source in sources):
-                warning += (
-                    " Builds require a configured builder; preview does not build an image or establish its digest."
-                )
+                warning += " Builds require a configured builder; preview does not build an image or establish its digest. A fileset can change before the build. Builder jobs, staged archives and published images are retained after uninstall."
             return authored, PreviewResponse(manifest=public, manifest_sha256=digest, warning=warning)
         manifest = PluginManifest.model_validate(document)
     except ValueError as exc:

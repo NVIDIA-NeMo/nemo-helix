@@ -16,9 +16,12 @@ from nemo_helix_plugin.auth.workload_delegations import SYSTEM_WORKSPACE
 from nemo_helix_plugin.client.errors import NemoClientError, NotFoundError
 from nemo_helix_plugin.community_plugins.assets import MAX_BUNDLE_BYTES, AssetStore
 from nemo_helix_plugin.community_plugins.deployable import (
+    BootSource,
+    BuildSource,
     ComponentBundle,
     DeploymentManifest,
     EnvSetting,
+    ImageSource,
     review_manifest,
 )
 from nemo_helix_plugin.community_plugins.invocation import SUPPORTED_CALLBACK_PERMISSIONS
@@ -32,8 +35,9 @@ from nemo_helix_plugin.iam.client import AsyncIAMClient
 from nhx.common.auth.access_keys import access_key_jwks_uri, get_platform_signing_key
 from nhx.common.client_factory import get_async_nemo_client
 from nhx.common.config import get_auth_config, get_platform_config
+from nhx.platform_runner.community_plugins.build_source import resolve_build
 from nhx.platform_runner.community_plugins.callback_bindings import sync_callback_bindings
-from nhx.platform_runner.community_plugins.image_deployment import plan_image_api
+from nhx.platform_runner.community_plugins.image_deployment import validate_api
 from nhx.platform_runner.community_plugins.image_lifecycle import ResourceCollision
 from nhx.platform_runner.community_plugins.registration import (
     PluginInstallation,
@@ -232,7 +236,15 @@ class CommunityRuntime:
                 )
             check_executor()
             try:
-                plan_image_api(snapshot, installation_id=record.resources.installation_id if authenticated else None)
+                validate_api(snapshot, record.resources.installation_id if authenticated else None)
+                api = snapshot.plugin.components.api
+                if api and isinstance(api.source, BootSource):
+                    runtime_image = get_platform_config().plugin_wheel_runtime_image
+                    if not runtime_image:
+                        raise ValueError(
+                            "Configure platform.plugin_wheel_runtime_image with a digest-pinned wheel runtime"
+                        )
+                    record.resolved_image = ImageSource(image=runtime_image)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
             await self._check_plugin_signer()
@@ -270,6 +282,20 @@ class CommunityRuntime:
     async def _advance(
         self, client: NemoEntitiesClient, deployments_client: AsyncDeploymentsClient, record: PluginInstallation
     ) -> None:
+        async def resolve_source(current: PluginInstallation, source: BuildSource) -> ImageSource | None:
+            async with get_async_nemo_client(
+                as_service="plugins",
+                internal=True,
+                retry=None,
+                on_behalf_of=current.approved_by if current.authenticated_workload else None,
+            ) as builder_client:
+                try:
+                    return await resolve_build(builder_client, source, current.resources.installation_id, self.download)
+                except NemoClientError as exc:
+                    raise HTTPException(
+                        503, "Plugin build requires a working builder and authorized build profiles"
+                    ) from exc
+
         async def verify_bundle(current: PluginInstallation) -> None:
             bundle = current.snapshot.plugin.bundle
             if not bundle:
@@ -300,6 +326,7 @@ class CommunityRuntime:
                 client,
                 deployments_client,
                 record.name,
+                resolve_source=resolve_source,
                 verify_ready=verify_bundle,
                 sync_bindings=lambda current: sync_callback_bindings(
                     AsyncIAMClient.from_client(deployments_client), current
