@@ -51,7 +51,7 @@ compatibility: >-
 maturity: active
 license: Apache-2.0
 user-invocable: true
-allowed-tools: Bash, Read, Grep
+allowed-tools: Bash Read Grep
 permissions:
   - env
   - network
