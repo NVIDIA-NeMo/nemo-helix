@@ -437,10 +437,7 @@ async def step_secret_refs(
     workspace: str,
     async_sdk: object,
 ) -> list[str]:
-    """Every Secret a war-game or synth task reads while it runs: its step's ``secret_refs``.
-
-    The provisioned inference key is optional, so it is listed only when it exists.
-    """
+    """Every Secret a war-game or synth task reads while it runs: its step's ``secret_refs``."""
     refs = set(model_key_secrets(models).values())
     if manifest is not None:
         refs |= {*manifest.deployed_secret_refs.values(), *manifest.secret_refs.values()}

@@ -125,13 +125,7 @@ def test_controller_secret_fetch_and_child_get_distinct_tokens(tmp_path):
         # Production order (SubprocessBackend._prepare_runtime): secrets first, then the child's token file.
         updated_env = inject_secret_env_vars(env)
         inject_subprocess_task_auth(
-            updated_env,
-            token_file,
-            grant,
-            task_id="task-123",
-            job_id="job-id",
-            attempt_id="att-2",
-            declared_secrets=["default/hf-token"],
+            updated_env, token_file, grant, task_id="task-123", job_id="job-id", attempt_id="att-2"
         )
 
     assert updated_env["HF_TOKEN"] == "secret-value"
@@ -147,7 +141,6 @@ def test_controller_secret_fetch_and_child_get_distinct_tokens(tmp_path):
         job_id="job-id",
         attempt_id="att-2",
         service_attributes=grant,
-        declared_secrets=["default/hf-token"],
     )
     provider_cls.assert_called_once_with(auth_config, "jobs", principal)
     request = mock_urlopen.call_args.args[0]
@@ -183,9 +176,7 @@ def test_inject_subprocess_task_auth_withholds_token_without_delegable_principal
             "nhx.core.jobs.controllers.backends.subprocess_runtime.issue_subprocess_job_access_token"
         ) as issue_child_token,
     ):
-        inject_subprocess_task_auth(
-            env, token_file, {}, task_id="task-123", job_id=None, attempt_id=None, declared_secrets=[]
-        )
+        inject_subprocess_task_auth(env, token_file, {}, task_id="task-123", job_id=None, attempt_id=None)
 
     issue_child_token.assert_not_called()
     assert "NHX_ACCESS_TOKEN" not in env
@@ -222,18 +213,12 @@ def test_refresh_subprocess_task_auth_rotates_token_file(tmp_path):
     ):
         assert (
             refresh_subprocess_task_auth(
-                env,
-                token_file,
-                grant,
-                task_id="task-123",
-                job_id="job-id",
-                attempt_id="att-2",
-                declared_secrets=["team/shared"],
+                env, token_file, grant, task_id="task-123", job_id="job-id", attempt_id="att-2"
             )
             is True
         )
 
-    # Every refresh signs the same grant, Job, attempt and declared Secrets snapshot.
+    # Every refresh signs the same grant, Job and attempt snapshot.
     issue_child_token.assert_called_once_with(
         auth_config,
         task_id="task-123",
@@ -241,7 +226,6 @@ def test_refresh_subprocess_task_auth_rotates_token_file(tmp_path):
         job_id="job-id",
         attempt_id="att-2",
         service_attributes=grant,
-        declared_secrets=["team/shared"],
     )
 
     assert token_file.read_text(encoding="utf-8") == "new-token"
@@ -254,10 +238,7 @@ def test_refresh_subprocess_task_auth_reports_when_nothing_could_be_minted(tmp_p
 
     with patch("nhx.core.jobs.controllers.backends.subprocess_runtime.get_auth_config", return_value=auth_config):
         assert (
-            refresh_subprocess_task_auth(
-                env, token_file, {}, task_id="task-123", job_id=None, attempt_id=None, declared_secrets=[]
-            )
-            is False
+            refresh_subprocess_task_auth(env, token_file, {}, task_id="task-123", job_id=None, attempt_id=None) is False
         )
 
     assert not token_file.exists()

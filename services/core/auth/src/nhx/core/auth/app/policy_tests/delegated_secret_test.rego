@@ -11,8 +11,8 @@ secret_contracts := {
 }
 
 secret_roles := {"DelegatedService": {"permissions": ["secrets.access"]}, "Reader": {"permissions": ["secrets.read"]}, "Restricted": {"permissions": ["jobs.read"]}, "HelixAdmin": {"permissions": ["*"]}}
-secret_principals := {"readers": {"workspaces": {"ws": ["Reader"], "team": ["Reader"]}}, "service:restricted": {"workspaces": {"ws": ["Restricted"]}}, "creator-admin": {"workspaces": {"system": ["HelixAdmin"]}}}
-secret_input := {"principal_id": "docker-runtime", "on_behalf_of_principal_id": "creator", "principal_groups": ["readers"], "method": "GET", "path": secret_path, "verified_workload_delegation": true, "scopes": ["secrets:read"], "nhx_workload_workspace": "ws", "nhx_workload_secrets": ["ws/key", "team/shared"]}
+secret_principals := {"readers": {"workspaces": {"ws": ["Reader"]}}, "service:restricted": {"workspaces": {"ws": ["Restricted"]}}, "creator-admin": {"workspaces": {"system": ["HelixAdmin"]}}}
+secret_input := {"principal_id": "docker-runtime", "on_behalf_of_principal_id": "creator", "principal_groups": ["readers"], "method": "GET", "path": secret_path, "verified_workload_delegation": true, "scopes": ["secrets:read"]}
 
 test_verified_secret_authority_matrix if {
 	cases := [
@@ -27,14 +27,6 @@ test_verified_secret_authority_matrix if {
 		{"change": {"method": "POST"}, "allowed": false},
 		{"change": {"scopes": ["jobs:read"]}, "allowed": false},
 		{"change": {"verified_workload_delegation": false, "on_behalf_of_principal_id": "creator-admin"}, "allowed": false},
-		{"change": {"path": "/apis/secrets/v2/workspaces/team/secrets/shared/access"}, "allowed": true},
-		{"change": {"path": "/apis/secrets/v2/workspaces/ws/secrets/undeclared/access"}, "allowed": false},
-		{"change": {"path": "/apis/secrets/v2/workspaces/team/secrets/undeclared/access"}, "allowed": false},
-		{"change": {"path": "/apis/secrets/v2/workspaces/team/secrets/key/access"}, "allowed": false},
-		{"change": {"path": "/apis/secrets/v2/workspaces/ws/secrets/key/access?x=team/shared"}, "allowed": true},
-		{"change": {"nhx_workload_secrets": []}, "allowed": false},
-		{"change": {"nhx_workload_secrets": "ws/key"}, "allowed": false},
-		{"change": {"nhx_workload_secrets": ["ws/key/extra"]}, "allowed": false},
 	]
 	every case in cases {
 		request := object.union(secret_input, case.change)
@@ -42,7 +34,7 @@ test_verified_secret_authority_matrix if {
 			with data.authz.scope_families as {"secrets": true, "jobs": true, "platform": true}
 			with data.authz.roles as secret_roles
 			with data.authz.principals as secret_principals
-			with data.authz.workspaces as {"ws": {}, "team": {}, "other": {}, "system": {}}
+			with data.authz.workspaces as {"ws": {}, "other": {}, "system": {}}
 			with data.authz.endpoints as secret_contracts
 		result.allowed == case.allowed
 	}
@@ -97,15 +89,4 @@ test_verified_fact_does_not_expand_other_operations if {
 			with data.authz.principals as secret_principals
 		result.allowed == false
 	}
-}
-
-# A Deployment's delegation, or any token minted before declared Secrets existed, names none.
-test_verified_secret_without_declared_list_is_denied if {
-	result := authz.allow with input as object.remove(secret_input, ["nhx_workload_secrets"])
-		with data.authz.scope_families as {"secrets": true}
-		with data.authz.roles as secret_roles
-		with data.authz.principals as secret_principals
-		with data.authz.workspaces as {"ws": {}}
-		with data.authz.endpoints as secret_contracts
-	result.allowed == false
 }

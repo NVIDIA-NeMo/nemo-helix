@@ -9,6 +9,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Path, status
 from fastapi.responses import JSONResponse
 from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.entities.base import ID_PATTERN
+from nemo_helix_plugin.secrets.grants import SECRETS_SERVICE, ReadableSecretsGrant
 from nhx.common.api.common import ErrorResponse, Page, PaginationData
 from nhx.common.auth import AuthClient, get_auth_client
 from nhx.common.config import HelixConfig
@@ -308,6 +309,16 @@ async def access_secret(
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Forbidden",
+            )
+        workload = (
+            auth_client.principal.verified_workload_delegation and auth_client.principal.caller_kind == "principal"
+        )
+        if workload and not ReadableSecretsGrant.from_service_attributes(
+            auth_client.workload_service_attributes(SECRETS_SERVICE)
+        ).allows(workspace, name):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="A Job can read only the Secrets its step declares, through from_secret or secret_refs.",
             )
 
         # If the secret is the default NGC API key secret, return its value directly

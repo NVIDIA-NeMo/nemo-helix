@@ -7,7 +7,7 @@ import json
 import logging
 import os
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -203,7 +203,6 @@ def _mint_task_access_token(
     *,
     job_id: str | None,
     attempt_id: str | None,
-    declared_secrets: Sequence[str],
 ) -> str | None:
     """The child's own credential: its task as the actor, its submitter as the subject, the Job's grant.
 
@@ -223,7 +222,6 @@ def _mint_task_access_token(
         job_id=job_id,
         attempt_id=attempt_id,
         service_attributes=service_attributes,
-        declared_secrets=declared_secrets,
     )
 
 
@@ -247,22 +245,17 @@ def inject_subprocess_task_auth(
     task_id: str,
     job_id: str | None,
     attempt_id: str | None,
-    declared_secrets: Sequence[str],
 ) -> dict[str, str]:
     """Give the child a short-lived bearer token delegated from its job principal, via a rotatable file.
 
     The token identifies the task as the caller and the submitter as the delegated subject. It carries
-    *service_attributes*, the step's grant, when it has one, names the step's Job and attempt when
-    it has both, and names the Secrets the step declared.
+    *service_attributes*, the step's grant, when it has one, and names the step's Job and attempt when
+    it has both.
     Without workload token exchange or a submitter, the child gets no token.
     """
     env.pop(ACCESS_TOKEN_ENVVAR, None)
     env.pop(ACCESS_TOKEN_FILE_ENVVAR, None)
-    if not (
-        token := _mint_task_access_token(
-            env, task_id, service_attributes, job_id=job_id, attempt_id=attempt_id, declared_secrets=declared_secrets
-        )
-    ):
+    if not (token := _mint_task_access_token(env, task_id, service_attributes, job_id=job_id, attempt_id=attempt_id)):
         return env
     write_task_access_token(token_file, token)
     env[ACCESS_TOKEN_FILE_ENVVAR] = str(token_file)
@@ -283,20 +276,15 @@ def refresh_subprocess_task_auth(
     task_id: str,
     job_id: str | None,
     attempt_id: str | None,
-    declared_secrets: Sequence[str],
 ) -> bool:
     """Re-mint the child's delegated token into *token_file*; the child re-reads it on each request.
 
-    *service_attributes*, *job_id*, *attempt_id* and *declared_secrets* are the controller's snapshot from
-    step start, so a refresh signs the same grant, Job, attempt and Secrets.
+    *service_attributes*, *job_id* and *attempt_id* are the controller's snapshot from step start, so a
+    refresh signs the same grant, Job and attempt.
 
     ``False`` when there was nothing to mint, so the caller keeps retrying instead of treating it as rotated.
     """
-    if not (
-        token := _mint_task_access_token(
-            env, task_id, service_attributes, job_id=job_id, attempt_id=attempt_id, declared_secrets=declared_secrets
-        )
-    ):
+    if not (token := _mint_task_access_token(env, task_id, service_attributes, job_id=job_id, attempt_id=attempt_id)):
         return False
     write_task_access_token(token_file, token)
     return True

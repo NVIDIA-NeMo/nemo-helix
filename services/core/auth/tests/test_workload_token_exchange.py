@@ -23,7 +23,6 @@ from jwt.algorithms import ECAlgorithm, RSAAlgorithm
 from nemo_helix_plugin.auth import AuthContext as PluginAuthContext
 from nhx.common.auth import Principal
 from nhx.common.auth.signing_keys import RSASigningKeyCache
-from nhx.common.auth.token_claims import DECLARED_SECRETS_CLAIM
 from nhx.common.auth.token_resolver import resolve_bearer_token
 from nhx.common.auth.workload_delegations import (
     DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE,
@@ -1439,40 +1438,6 @@ def test_kubernetes_reference_row_mints_delegated_access_token(
         "sub": "system:serviceaccount:nemo-runs:job-runner",
         "groups": "system:serviceaccounts",
     }
-
-
-@pytest.mark.parametrize("declared", [["default/key", "team/shared"], []])
-def test_a_jobs_token_names_the_secrets_its_step_declared(
-    declared: list[str],
-    client: TestClient,
-    exchange_config: AuthConfig,
-    exchange_service: exchange.WorkloadTokenExchangeService,
-    entity_client: _FakeEntityClient,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The policy lets a Job's token read only the Secrets in this claim, on Kubernetes and Docker alike."""
-    docker_token, token_hash = create_opaque_docker_proof_token(_docker_delegation_name())
-    docker_row = _delegation_entity(opaque_subject_token_hash=token_hash, declared_secrets=declared)
-    kubernetes_row = _reference_delegation_entity(declared_secrets=declared)
-    entity_client.entities[docker_row.name] = docker_row
-    entity_client.entities[kubernetes_row.name] = kubernetes_row
-
-    async def decode_subject_token(
-        config: AuthConfig, subject_token: str, audience: str
-    ) -> exchange.DecodedSubjectToken:
-        return _decoded_subject_token(
-            {"sub": "system:serviceaccount:nemo-runs:job-runner"}, bound_reference=_pod_uid_bound_reference()
-        )
-
-    monkeypatch.setattr(exchange_service, "decode_subject_token", decode_subject_token)
-    for form in (
-        _exchange_form(docker_token, subject_token_type=DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE),
-        _exchange_form("kubernetes-token"),
-    ):
-        response = client.post("/token", data=form)
-        assert response.status_code == 200
-        claims = _decode_access_token(response.json()["access_token"], exchange_config, exchange_service)
-        assert claims[DECLARED_SECRETS_CLAIM] == declared
 
 
 def test_kubernetes_reference_row_mints_delegated_access_token_for_deployment_row(

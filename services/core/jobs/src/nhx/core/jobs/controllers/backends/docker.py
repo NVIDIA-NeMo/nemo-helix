@@ -139,6 +139,7 @@ from nhx.core.jobs.controllers.backends.exceptions import (
 from nhx.core.jobs.controllers.backends.workload_tokens import (
     build_token_archive,
     create_authenticated_workload_delegation_store,
+    step_service_attributes,
 )
 from opentelemetry import trace
 from pydantic import Field
@@ -342,6 +343,7 @@ class DockerJobBackend(JobBackend[ProviderT, DockerJobExecutionProfileConfig], G
             raise JobStorageError("Docker workload identity requires a job auth_context for on-behalf-of delegation")
 
         auth_context = PluginAuthContext.model_validate(step.auth_context.model_dump(mode="python", exclude_none=True))
+        auth_context.service_attributes = step_service_attributes(step)
         delegation, proof_token = build_docker_opaque_workload_delegation(
             scope=WorkloadDelegationScope(
                 workload_workspace=step.workspace,
@@ -354,7 +356,6 @@ class DockerJobBackend(JobBackend[ProviderT, DockerJobExecutionProfileConfig], G
             job_uid=step.job_id,  # as the Kubernetes backend sets it
             attempt_id=step.attempt_id,
             step_id=step.id,
-            declared_secrets=self._require_step_spec(step).declared_secrets(step.workspace),
             auth_context=auth_context,
             ttl_seconds_active=step_ttl_seconds_active(step, self._execution_profile_config.ttl_seconds_active),
         )

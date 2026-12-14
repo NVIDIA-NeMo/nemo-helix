@@ -375,15 +375,6 @@ verified_delegated_secret_request if {
 	endpoint_scan == "/apis/secrets/v2/workspaces/{workspace}/secrets/{name}/access"
 	selected_route_contract.actor_perms == ["secrets.access"]
 	selected_route_contract.subject_perms == ["secrets.read"]
-	declared_secret_requested
-}
-
-# A workload reads only the Secrets its Job step declared, as "workspace/name".
-declared_secret_requested if {
-	declared := input.nhx_workload_secrets
-	is_array(declared)
-	parts := split(split(extract_path, "?")[0], "/")
-	concat("/", [parts[5], parts[7]]) in declared
 }
 
 selected_actor_permissions_satisfied(workspace) if {

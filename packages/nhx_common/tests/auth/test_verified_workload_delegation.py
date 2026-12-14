@@ -9,7 +9,7 @@ from nemo_helix_plugin.auth import AuthContext
 from nhx.common.auth.client import AuthClient
 from nhx.common.auth.models import AuthContext as CapturedAuthContext
 from nhx.common.auth.models import Principal
-from nhx.common.auth.token_claims import DECLARED_SECRETS_CLAIM, SUBJECT_ALIASES_CLAIM, ActorClaims, TokenClaims
+from nhx.common.auth.token_claims import SUBJECT_ALIASES_CLAIM, ActorClaims, TokenClaims
 from nhx.common.auth.token_resolver import ResolvedBearerToken, ResolvedTokenKind
 from nhx.common.config import AuthConfig
 
@@ -27,7 +27,6 @@ async def test_delegation_fact_is_bound_to_verified_credential(credential: str, 
             SUBJECT_ALIASES_CLAIM: ["creator-alias", 7, "creator"],
             "nhx_workload_job": "task-image-build-ad2465ec926c415d-5",
             "nhx_workload_workspace": "ws",
-            DECLARED_SECRETS_CLAIM: ["ws/key"],
         },
         actor=ActorClaims(subject="docker-runtime", groups=[]),
     )
@@ -71,39 +70,8 @@ async def test_delegation_fact_is_bound_to_verified_credential(credential: str, 
     auth_input = json.loads(requests[0].content)["input"]
     verified = credential == "workload_access_token" and substitute == "none"
     assert auth_input.get("verified_workload_delegation", False) is verified
-    for name in ("nhx_workload_job", "nhx_workload_workspace", DECLARED_SECRETS_CLAIM):
+    for name in ("nhx_workload_job", "nhx_workload_workspace"):
         assert auth_input.get(name) == (claims.raw_claims[name] if verified else None)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("declared", ["ws/key", ["ws/key", 7], {"ws/key": True}])
-async def test_a_malformed_declared_secrets_claim_reaches_no_decision(declared: object) -> None:
-    """Only a list of strings is passed to the policy, so a malformed claim can't match a Secret path."""
-    claims = TokenClaims(
-        subject="creator",
-        email=None,
-        groups=[],
-        scopes=[],
-        raw_claims={DECLARED_SECRETS_CLAIM: declared},
-        actor=ActorClaims(subject="docker-runtime", groups=[]),
-    )
-    workload = ResolvedBearerToken(claims=claims, token_kind=ResolvedTokenKind.WORKLOAD_ACCESS_TOKEN)
-    requests: list[httpx.Request] = []
-
-    def handle(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        return httpx.Response(200, json={"result": {"allowed": False}})
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
-        auth = AuthClient(
-            principal=workload.principal,
-            resolved_bearer_token=workload,
-            http_client=http,
-            service_name="secrets",
-            config=AuthConfig(enabled=True, policy_decision_point_base_url="http://localhost"),
-        )
-        await auth.authorize_request("GET", "/apis/secrets/v2/workspaces/ws/secrets/key/access")
-    assert DECLARED_SECRETS_CLAIM not in json.loads(requests[0].content)["input"]
 
 
 @pytest.mark.parametrize("token_kind", [ResolvedTokenKind.OIDC_ACCESS_TOKEN, ResolvedTokenKind.ACCESS_KEY])

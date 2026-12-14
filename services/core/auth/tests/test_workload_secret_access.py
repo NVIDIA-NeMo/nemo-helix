@@ -22,6 +22,7 @@ from fastapi import HTTPException
 from nemo_helix_plugin.auth import AuthContext
 from nemo_helix_plugin.entities.client import AsyncEntitiesClient
 from nemo_helix_plugin.secrets.client import SecretsClient
+from nemo_helix_plugin.secrets.grants import ReadableSecretsGrant
 from nemo_helix_plugin.secrets.types import HelixSecretCreateRequest
 from nemo_helix_plugin.workspaces.client import WorkspacesClient
 from nemo_helix_plugin.workspaces.types import (
@@ -41,6 +42,7 @@ from nhx.common.auth.workload_delegations import (
 )
 from nhx.common.auth.workload_tokens import (
     issue_service_workload_access_token,
+    issue_subprocess_job_access_token,
     resolve_workload_access_token,
 )
 from nhx.common.config import AuthConfig
@@ -96,7 +98,13 @@ def launcher_binary(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 @pytest.mark.parametrize(
     "proof_kind,kind",
-    [("docker", "job"), ("docker", "deployment"), ("kubernetes", "job"), ("kubernetes", "deployment")],
+    [
+        ("docker", "job"),
+        ("docker", "deployment"),
+        ("kubernetes", "job"),
+        ("kubernetes", "deployment"),
+        ("subprocess", "job"),
+    ],
 )
 @pytest.mark.parametrize(
     "outcome",
@@ -119,9 +127,12 @@ def test_signed_workload_reads_persisted_secret(
     monkeypatch: pytest.MonkeyPatch,
     request: pytest.FixtureRequest,
 ) -> None:
+    if proof_kind == "subprocess" and outcome == "scope-denied":
+        pytest.skip("The subprocess backend mints its token with the workload scope; nothing requests one")
     # Build (or wait for) the launcher before the platform starts, so the build does not
-    # compete with it for CPU. Only the allowed case runs the launcher.
-    launcher_binary = request.getfixturevalue("launcher_binary") if outcome == "allowed" else None
+    # compete with it for CPU. Only the allowed case runs the launcher, and only with an exchange proof.
+    runs_launcher = outcome == "allowed" and proof_kind != "subprocess"
+    launcher_binary = request.getfixturevalue("launcher_binary") if runs_launcher else None
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     key_file = tmp_path / "workload.pem"
     key_file.write_bytes(
@@ -259,6 +270,18 @@ def test_signed_workload_reads_persisted_secret(
                 )
 
             monkeypatch.setattr(WorkloadTokenExchangeService, "decode_subject_token", review_subject)
+        auth_context = AuthContext.from_principal(creator)
+        # Auth signs a delegation's service attributes only for a Job's step.
+        job_fields = {"job_id": "runtime-job", "attempt_id": "attempt-1", "step_id": "step-1"} if kind == "job" else {}
+        if kind == "job":
+            # The Jobs controller grants a step's token the Secrets the step declared.
+            readable = [f"{other}/credential"]
+            if outcome != "undeclared":
+                readable.append(f"{workspace}/credential")
+            auth_context.service_attributes = {
+                "evals": {"build": "b-1"},
+                **ReadableSecretsGrant(readable=readable).service_attributes(),
+            }
         delegation = WorkloadDelegationEntity(
             name=name,
             workspace="system",
@@ -268,40 +291,26 @@ def test_signed_workload_reads_persisted_secret(
             workload_kind=kind,
             workload_id="runtime-instance",
             workload_generation="generation-1",
-            **(
-                {
-                    "job_id": "runtime-job",
-                    "attempt_id": "attempt-1",
-                    "step_id": "step-1",
-                    "declared_secrets": [f"{other}/credential"]
-                    if outcome == "undeclared"
-                    else [f"{workspace}/credential", f"{other}/credential"],
-                }
-                if kind == "job"
-                else {}
-            ),
-            auth_context=AuthContext.from_principal(creator),
+            **job_fields,
+            auth_context=auth_context,
             opaque_subject_token_hash=proof_hash,
             bound_reference_name=bound_reference_name,
             bound_reference_value=bound_reference_value,
             expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
         )
         portal.call(partial(auth_entities.create, delegation))
-        exchanged = ctx.test_client.post(
-            "/apis/auth/token",
-            data={
-                "grant_type": TOKEN_EXCHANGE_GRANT_TYPE,
-                "client_id": "nemo-helix-workload",
-                "subject_token": proof,
-                "subject_token_type": DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE
-                if proof_kind == "docker"
-                else "urn:ietf:params:oauth:token-type:jwt",
-                "scope": "jobs:read" if outcome == "scope-denied" else "secrets:read",
-            },
-        )
-        print("exchange", outcome, exchanged.status_code, flush=True)
-        assert exchanged.status_code == 200, exchanged.text
-        token = exchanged.json()["access_token"]
+        if proof_kind == "subprocess":
+            # The subprocess backend signs its child's token itself, with the same grants, and no exchange.
+            token = issue_subprocess_job_access_token(
+                config,
+                task_id="task-1",
+                submitter=creator,
+                job_id="runtime-job",
+                attempt_id="attempt-1",
+                service_attributes=auth_context.service_attributes,
+            )
+        else:
+            token = _exchange(ctx, proof, proof_kind, outcome)
         if outcome == "tampered":
             parts = token.split(".")
             parts[2] = ("A" if parts[2][0] != "A" else "B") + parts[2][1:]
@@ -349,14 +358,33 @@ def test_signed_workload_reads_persisted_secret(
             response.text if response.status_code != 200 else "value retrieved",
             flush=True,
         )
-        # Only a Job's token reads Secret values, and only those its step declared.
+        # Only a token whose grant lists the Secret reads its value: a Deployment's has no grant.
         allowed = kind == "job" and outcome in {"allowed", "cross-workspace-allowed", "alias-grant"}
         assert response.status_code == (200 if allowed else 401 if outcome == "tampered" else 403), response.text
         if allowed:
             assert response.json()["value"] == secret_values[target]
-        if allowed and outcome == "allowed":
+        if allowed and runs_launcher:
             assert launcher_binary is not None
             _run_launcher_against_service(ctx, launcher_binary, proof, workspace, tmp_path, creator)
+
+
+def _exchange(ctx: ClientContext, proof: str, proof_kind: str, outcome: str) -> str:
+    """The access token the exchange gives a Docker or Kubernetes workload for *proof*."""
+    exchanged = ctx.test_client.post(
+        "/apis/auth/token",
+        data={
+            "grant_type": TOKEN_EXCHANGE_GRANT_TYPE,
+            "client_id": "nemo-helix-workload",
+            "subject_token": proof,
+            "subject_token_type": DOCKER_OPAQUE_WORKLOAD_PROOF_TOKEN_TYPE
+            if proof_kind == "docker"
+            else "urn:ietf:params:oauth:token-type:jwt",
+            "scope": "jobs:read" if outcome == "scope-denied" else "secrets:read",
+        },
+    )
+    print("exchange", outcome, exchanged.status_code, flush=True)
+    assert exchanged.status_code == 200, exchanged.text
+    return exchanged.json()["access_token"]
 
 
 def _run_launcher_against_service(

@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import copy
 import datetime
 import json
 import logging
@@ -63,6 +62,7 @@ from nhx.core.jobs.controllers.backends.subprocess_runtime import (
     start_log_capture,
     task_access_token_refresh_interval,
 )
+from nhx.core.jobs.controllers.backends.workload_tokens import step_service_attributes
 from pydantic import Field
 
 logger = logging.getLogger(__name__)
@@ -150,7 +150,6 @@ class SubprocessProcessMetadata:
     # The step's Job and attempt at start; every refresh signs these, never values from the env.
     task_auth_job_id: str | None = None
     task_auth_attempt_id: str | None = None
-    task_auth_declared_secrets: list[str] = field(default_factory=list)
     task_auth_refreshed_at: float = field(default_factory=time.monotonic)
 
 
@@ -228,7 +227,7 @@ class SubprocessJobBackend(JobBackend[SubprocessExecutionProvider, SubprocessJob
             )
 
         # One copy of the step's grant for the first mint and every refresh.
-        service_attributes = _service_attributes(step)
+        service_attributes = step_service_attributes(step)
         env, task_id, work_dir, log_path, persistent_dir = self._prepare_runtime(step, service_attributes)
         command = self._build_command(executor_config, env.get("VIRTUAL_ENV"))
         log_extra = {
@@ -299,7 +298,6 @@ class SubprocessJobBackend(JobBackend[SubprocessExecutionProvider, SubprocessJob
             task_auth_service_attributes=service_attributes,
             task_auth_job_id=step.job_id,
             task_auth_attempt_id=str(step.attempt_id),
-            task_auth_declared_secrets=_declared_secrets(step),
         )
         self._process_registry.set(key, metadata)
 
@@ -450,7 +448,6 @@ class SubprocessJobBackend(JobBackend[SubprocessExecutionProvider, SubprocessJob
                 task_id=metadata.task_id,
                 job_id=metadata.task_auth_job_id,
                 attempt_id=metadata.task_auth_attempt_id,
-                declared_secrets=metadata.task_auth_declared_secrets,
             )
         except Exception:
             # Keep the stale token: the old one stays valid until it expires and the next tick retries.
@@ -669,7 +666,6 @@ class SubprocessJobBackend(JobBackend[SubprocessExecutionProvider, SubprocessJob
             task_id=task_id,
             job_id=step.job_id,
             attempt_id=str(step.attempt_id),
-            declared_secrets=_declared_secrets(step),
         )
         return env, task_id, work_dir, log_path, persistent_dir
 
@@ -864,12 +860,3 @@ class SubprocessJobBackend(JobBackend[SubprocessExecutionProvider, SubprocessJob
         if len(text) <= max_chars:
             return text
         return text[-max_chars:]
-
-
-def _declared_secrets(step: HelixJobStepWithContext) -> list[str]:
-    return step.step_spec.declared_secrets(step.workspace) if step.step_spec else []
-
-
-def _service_attributes(step: HelixJobStepWithContext) -> ServiceAttributes:
-    """The step's grant, from the auth context the controller built the step with."""
-    return copy.deepcopy(step.auth_context.service_attributes) if step.auth_context is not None else {}

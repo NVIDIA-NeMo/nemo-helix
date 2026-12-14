@@ -1292,6 +1292,7 @@ def test_docker_job_injects_workload_identity_volume_when_token_exchange_enabled
         HelixJobEnvironmentVariable(name="KEY", from_secret=HelixJobSecretEnvironmentVariableRef(name="team/shared"))
     ]
     test_job_step_with_auth_context.step_spec.secret_refs = ["key"]
+    test_job_step_with_auth_context.auth_context.service_attributes = {"secrets": {"readable": ["other/forged"]}}
 
     with (
         patch("nhx.common.config.get_auth_config", return_value=auth_config),
@@ -1319,7 +1320,7 @@ def test_docker_job_injects_workload_identity_volume_when_token_exchange_enabled
     )
     assert delegation.job_id == test_job_step_with_auth_context.job
     assert delegation.job_uid == test_job_step_with_auth_context.job_id  # the Job's immutable ID, as on Kubernetes
-    assert delegation.declared_secrets == ["default/key", "team/shared"]
+    assert delegation.auth_context.service_attributes == {"secrets": {"readable": ["default/key", "team/shared"]}}
     assert delegation.attempt_id == test_job_step_with_auth_context.attempt_id
     assert delegation.step_id == test_job_step_with_auth_context.id
     assert delegation.auth_context.principal_id == "creator@example.com"

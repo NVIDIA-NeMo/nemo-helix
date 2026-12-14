@@ -19,7 +19,7 @@ from .authz_format import validate_permission_strings
 from .exceptions import InvalidPermissionFormatError
 from .models import Principal
 from .principal_identifier import parse_principal_identifier
-from .token_claims import DECLARED_SECRETS_CLAIM, RESERVED_SERVICE_ATTRIBUTE_NAMESPACES
+from .token_claims import RESERVED_SERVICE_ATTRIBUTE_NAMESPACES
 from .token_resolver import ResolvedBearerToken, ResolvedTokenKind
 
 logger = logging.getLogger(__name__)
@@ -302,9 +302,6 @@ class AuthClient(BaseModel):
                 value = delegation.claims.raw_claims.get(claim)
                 if isinstance(value, str):
                     auth_input[claim] = value
-            declared = delegation.claims.raw_claims.get(DECLARED_SECRETS_CLAIM)
-            if isinstance(declared, list) and all(isinstance(ref, str) for ref in declared):
-                auth_input[DECLARED_SECRETS_CLAIM] = declared
 
         auth_url = self.config.get_pdp_url("allow")
 

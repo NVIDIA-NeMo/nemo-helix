@@ -14,8 +14,6 @@ from nhx.common.config import AuthConfig
 from .json_payload import JsonObject
 
 SUBJECT_ALIASES_CLAIM = "nhx_subject_aliases"
-#: The ``workspace/name`` Secrets a Job step declared: the only ones its workload token may read the value of.
-DECLARED_SECRETS_CLAIM = "nhx_workload_secrets"
 #: Namespaces no Job grant may use: ``auth`` holds the exchange's own metadata (``auth.delegation_id``), and
 #: ``jobs`` is the controller's own identity, which no service creating a Job for a user may vouch as.
 RESERVED_SERVICE_ATTRIBUTE_NAMESPACES = frozenset({"auth", "jobs"})

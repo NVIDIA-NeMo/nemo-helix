@@ -33,7 +33,6 @@ from nhx.common.auth.jwt import JWTValidator
 from nhx.common.auth.principal_identifier import is_service_principal
 from nhx.common.auth.signing_keys import RSASigningKey, RSASigningKeyCache
 from nhx.common.auth.token_claims import (
-    DECLARED_SECRETS_CLAIM,
     SUBJECT_ALIASES_CLAIM,
     groups_from_claim,
     is_unverified_email_subject,
@@ -938,8 +937,6 @@ def _build_delegated_claims(
         # A Docker proof is bound to the delegation the Jobs controller made for this attempt by its hash, not to a
         # pod. Only the claims a Job's own-attempt check reads: no Job name or workspace, which other checks trust.
         claims.update(_job_attempt_claims(delegation))
-    if delegation.job_id is not None:
-        claims[DECLARED_SECRETS_CLAIM] = list(delegation.declared_secrets)
 
     actor_claims: dict[str, Any] = {"sub": verified_subject.subject}
     if verified_subject.groups:
