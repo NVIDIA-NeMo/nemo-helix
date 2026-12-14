@@ -44,7 +44,7 @@ runs. See
 [Add an Evaluation to an Existing Experiment](/documentation/evaluate-models/experiments#add-an-evaluation-to-an-existing-experiment).
 
 If you run candidates as agent evaluation jobs, the job publishes each run and its scores to the
-Evaluation named by `publication.intake.evaluation_id`, which covers the next two steps. The job
+Evaluation named by `publication.intake.evaluation_name`, which covers the next two steps. The job
 derives the recorded agent name from the target. When candidates are separate targets and the job
 publishes an ATIF trajectory because the trial has no OTLP trace, set
 `publication.intake.agent_name` to the shared agent name. That field is written onto the ATIF
@@ -146,7 +146,7 @@ To rank candidates through the API instead, see
 | ATIF or chat-completions ingest returns `400` with `Evaluation '<name>' must be created before it can be logged.` | The Evaluation does not exist in this workspace, or it was deleted. Create it first, or create a new Evaluation with a new name. |
 | OTLP traces for a candidate are missing | OTLP ingest drops spans whose `nemo.evaluation.name` names an Evaluation that does not exist, and still returns success. The response body's `errors` list carries the same message. Create the Evaluation, then send the traces again. |
 | A candidate's leaderboard row shows zero metrics | Its runs were ingested without `test_case_name`. See [Experiments Troubleshooting](/documentation/evaluate-models/experiments#troubleshooting). |
-| Compass reports `Analyzed 0 traces` | The run's `agent` does not match the traces' `agent_name`, or its `evaluation_id` is not the Evaluation name used at ingest. |
+| Compass reports `Analyzed 0 traces` | The run's `agent` does not match the traces' `agent_name`, or the `--evaluation-id` you passed is not the Evaluation name used at ingest. |
 
 ## Related Topics
 

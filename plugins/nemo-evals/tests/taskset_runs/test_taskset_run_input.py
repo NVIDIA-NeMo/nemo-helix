@@ -526,7 +526,7 @@ def test_to_task_preserves_stored_fields_without_internal_metadata(phase, with_d
         error="verifier exited 1\nfull diagnostic" if with_details else None,
         bundle_ref="default/run-selected-task-10#results" if with_details else None,
         create_sent_at=datetime(2026, 10, 12, tzinfo=timezone.utc) if with_details else None,
-        publication=PublicationOutcome(status=HelixJobStatus.COMPLETED, evaluation_id="e", trial_count=2)
+        publication=PublicationOutcome(status=HelixJobStatus.COMPLETED, evaluation_name="e", trial_count=2)
         if with_details
         else None,
         trial_counts=(
@@ -553,7 +553,7 @@ def test_to_task_preserves_stored_fields_without_internal_metadata(phase, with_d
         "error": "verifier exited 1\nfull diagnostic" if with_details else None,
         "publication": {
             "status": HelixJobStatus.COMPLETED,
-            "evaluation_id": "e",
+            "evaluation_name": "e",
             "trial_count": 2,
             "evaluator_result_count": 0,
             "skipped": [],

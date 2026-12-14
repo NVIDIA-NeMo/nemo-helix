@@ -120,7 +120,7 @@ describe('EvaluationResultsDataView experiments', () => {
     pagination: { page: 1, page_size: 50, current_page_size: 0, total_pages: 1, total_results: 0 },
   };
   const publishedTo = (evaluationName: string) => ({
-    spec: { publication: { intake: { evaluation_id: evaluationName } } },
+    spec: { publication: { intake: { evaluation_name: evaluationName } } },
   });
   const experimentFilterSearch = `?${FILTERS_SEARCH_PARAM}=${encodeColumnFiltersParam([
     { id: 'experiment', value: 'exp-1' },
@@ -227,7 +227,12 @@ describe('EvaluationResultsDataView experiments', () => {
     expect(JSON.parse(sentJobFilters[0] as string)).toEqual({
       $and: [
         NOT_AGENT_TRIGGERED,
-        { 'spec.publication.intake.evaluation_id': { $in: ['eval-a', 'eval-b'] } },
+        {
+          $or: [
+            { 'spec.publication.intake.evaluation_name': { $in: ['eval-a', 'eval-b'] } },
+            { 'spec.publication.intake.evaluation_id': { $in: ['eval-a', 'eval-b'] } },
+          ],
+        },
       ],
     });
   });

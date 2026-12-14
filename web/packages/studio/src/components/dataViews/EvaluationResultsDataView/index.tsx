@@ -53,7 +53,10 @@ const MAX_EXPERIMENT_EVALUATIONS = 200;
 type EvaluationResultsFilter = EvaluateJobsListFilter & { experiment?: string };
 
 /** Ties a job to the Intake evaluation it published under, and through it to its Experiment. */
-const PUBLISHED_EVALUATION_FIELD = 'spec.publication.intake.evaluation_id';
+// Jobs submitted before `evaluation_id` was renamed still carry the old key in their stored spec,
+// so a published-evaluation filter has to match either.
+const PUBLISHED_EVALUATION_FIELD = 'spec.publication.intake.evaluation_name';
+const LEGACY_PUBLISHED_EVALUATION_FIELD = 'spec.publication.intake.evaluation_id';
 
 /** Experiment cell: links to the Experiment(s) the run belongs to, or a dash for a run with none. */
 const ExperimentCell = ({ workspace, job }: { workspace: string; job: EvaluateJob }) => {
@@ -91,7 +94,12 @@ const buildFilter = (
     conditions.push({ 'spec.target.name': { $eq: targetModelName } });
   }
   if (experimentEvaluationNames?.length) {
-    conditions.push({ [PUBLISHED_EVALUATION_FIELD]: { $in: experimentEvaluationNames } });
+    conditions.push({
+      $or: [
+        { [PUBLISHED_EVALUATION_FIELD]: { $in: experimentEvaluationNames } },
+        { [LEGACY_PUBLISHED_EVALUATION_FIELD]: { $in: experimentEvaluationNames } },
+      ],
+    });
   }
   // `experiment` is handled above (via the evaluation names); it is not a jobs-API field.
   const jobFilterEntries = Object.entries(apiFilter.filter ?? {}).filter(
