@@ -475,6 +475,7 @@ authz:
     # Browser telemetry is a direct, authenticated Studio write (no workspace resource).
     /apis/studio/v2/telemetry/v1/{signal}:
       post:
+        x-not-in-openapi: true
         direct:
           actor_perms: []
         scopes: ["studio:write", "platform:write"]

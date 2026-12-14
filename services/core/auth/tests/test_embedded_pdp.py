@@ -1169,6 +1169,7 @@ class TestPerAreaScopes:
         "/apis/models/": "models",
         "/apis/safe-synthesizer/": "safe-synthesizer",
         "/apis/secrets/": "secrets",
+        "/apis/studio/": "studio",
     }
 
     READ_METHODS: ClassVar[set[str]] = {"get", "head"}
