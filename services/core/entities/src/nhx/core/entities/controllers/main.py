@@ -9,6 +9,7 @@ import threading
 from nhx.common.client_factory import get_async_nemo_client
 from nhx.common.config import get_platform_config, get_service_config
 from nhx.common.controller import ControllerManager, Loop, TimedLoopWaiter, TrackLastExecutionTime
+from nhx.common.observability.otel import settings
 from nhx.common.service.api.health import wait_for_service_ready
 from nhx.core.entities.app.repository import (
     SQLAlchemyWorkspaceRepository,
@@ -17,6 +18,7 @@ from nhx.core.entities.app.repository import (
     initialize_async_engine,
 )
 from nhx.core.entities.config import EntitiesConfig
+from nhx.core.entities.controllers.entity_inventory import run_entity_inventory
 from nhx.core.entities.controllers.workspace_cleanup import WorkspaceCleanup
 
 logger = logging.getLogger(__name__)
@@ -52,6 +54,7 @@ def run(parent_stop_signal: threading.Event | None = None):
     workspace_repository = SQLAlchemyWorkspaceRepository(session_maker)
 
     cleanup_loop: Loop | None = None
+    inventory_thread: threading.Thread | None = None
     try:
         if not wait_for_service_ready(platform_config, "entities", local_stop_signal):
             if local_stop_signal.is_set():
@@ -77,6 +80,19 @@ def run(parent_stop_signal: threading.Event | None = None):
         controller_manager.register("workspace_cleanup", cleanup_loop)
 
         cleanup_loop.start()
+        if not settings.otel_sdk_disabled and settings.otel_metrics_exporter in ("prometheus", "otlp"):
+            thread = threading.Thread(
+                name="entity-inventory",
+                target=run_entity_inventory,
+                args=(entities_config, local_stop_signal),
+                daemon=True,
+            )
+            try:
+                thread.start()
+            except RuntimeError:
+                logger.warning("Could not start the Entity Store inventory thread", exc_info=True)
+            else:
+                inventory_thread = thread
         logger.info("Entities controller started successfully")
 
         while not local_stop_signal.is_set():
@@ -87,6 +103,8 @@ def run(parent_stop_signal: threading.Event | None = None):
         if cleanup_loop is not None:
             cleanup_loop.stop()
             cleanup_loop.join(timeout=10)
+        if inventory_thread is not None:
+            inventory_thread.join(timeout=10)
         if cleanup_loop is not None and cleanup_loop.is_alive():
             # The cleanup thread is still running on `loop`; disposing or closing it here would race it.
             logger.warning("Workspace cleanup loop did not stop in time; leaving its event loop open")
