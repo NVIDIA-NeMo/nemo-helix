@@ -186,6 +186,7 @@ async def test_lists_every_profile_in_name_order_with_unset_ceilings_null():
 
 
 async def test_a_backend_profile_names_its_backend_and_has_no_egress_check():
+    """The listing names a backend profile's backend, shows no egress check, and hides its options."""
     config = harbor(
         sandbox_profiles={
             "harbor-standard": {"egress_allow": [API_HOST]},

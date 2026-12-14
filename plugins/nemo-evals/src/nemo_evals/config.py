@@ -187,23 +187,37 @@ class HarborSandboxProfileConfig(BaseModel):
 
     @model_validator(mode="after")
     def _backend_settings_fit_the_backend(self) -> Self:
+        """Refuse settings that would be silently ignored where the profile's sandboxes run.
+
+        Checked when the deployment starts, so a mistake fails once there rather than in every run.
+
+        Raises:
+            ValueError: An OpenSandbox profile sets backend settings, or a backend profile sets hosts its platform's
+                rules wouldn't apply, sets OpenSandbox-only settings, or holds something shaped like a credential.
+        """
+        # An OpenSandbox profile: the backend settings mean nothing there.
         if self.backend is None:
             if self.backend_options or self.platform_egress:
                 raise ValueError(
                     "backend_options and platform_egress need a backend: OpenSandbox profiles take neither"
                 )
             return self
+
+        # Under the platform's network rules, the profile's own hosts would never be applied.
         if self.platform_egress and (self.egress_allow or self.agent_channel):
             raise ValueError(
                 "platform_egress uses the platform's network rules, so the profile can't also list egress_allow or "
                 "agent_channel hosts: nothing would apply them"
             )
+
+        # Settings only the OpenSandbox environment reads.
         if ignored := [name for name in self.OPENSANDBOX_ONLY_FIELDS if name in self.model_fields_set]:
             raise ValueError(
                 f"{', '.join(ignored)} only apply to OpenSandbox; a profile on the {self.backend!r} backend can't "
                 "use them"
             )
-        # The same rule the dispatcher's Harbor config applies later, checked here so a deployment that breaks it
+
+        # The same rule the task Job's Harbor config applies later, checked here so a deployment that breaks it
         # fails at startup rather than in every run's task Jobs.
         if secrets := credential_shaped_settings(self.backend_options):
             raise ValueError(

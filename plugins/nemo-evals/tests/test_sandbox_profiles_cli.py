@@ -370,12 +370,14 @@ def test_table_output_has_the_columns_and_one_row_per_profile(api: _Api) -> None
 
 
 def test_a_backend_profile_runs_on_its_backend_with_no_egress_check() -> None:
+    """The table shows a backend profile's backend under RUNS ON and - under EGRESS CHECK."""
     on_backend = HarborSandboxProfile.model_validate(WEB | {"backend": "test-backend", "egress_verification": None})
     (row,) = table_rows([on_backend])
     assert (row["runs_on"], row["egress_check"]) == ("test-backend", "-")
 
 
 def test_a_platform_egress_profile_shows_platform_rules() -> None:
+    """The NETWORK cell says platform rules when the profile's sandboxes use their platform's rules."""
     profile = HarborSandboxProfile.model_validate(
         WEB | {"backend": "test-backend", "platform_egress": True, "egress_allow": [], "egress_verification": None}
     )

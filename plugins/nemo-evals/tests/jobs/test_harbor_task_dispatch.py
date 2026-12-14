@@ -768,6 +768,7 @@ def _on_backend(spec: HarborTaskJobSpec, **policy: Any) -> HarborTaskJobSpec:
 
 
 def test_a_backend_profile_runs_on_the_backend_with_the_runs_limits(task_spec, tmp_path):
+    """A backend run's trials get the backend environment with the same limits, network rules and labels as an OpenSandbox run."""
     configured = configure_runtime(HarborRuntimeConfig(jobs_dir=tmp_path), _ctx(), _on_backend(task_spec))
 
     assert configured.environment is not None and configured.environment.import_path == BACKEND_ENVIRONMENT
@@ -796,6 +797,7 @@ def test_a_backend_profile_runs_on_the_backend_with_the_runs_limits(task_spec, t
 
 
 def test_a_backend_gets_each_recorded_images_workdir(harbor_plan, harbor_run, tmp_path):
+    """Each image's recorded WORKDIR reaches the backend; an image with none recorded is left out."""
     agent = AGENT.model_copy(update={"runtime_config": ImageRuntimeConfig(working_dir="/app")})
     verifier = VERIFIER.model_copy(update={"runtime_config": ImageRuntimeConfig(entrypoint=["/bin/sh"])})
     environment = ENVIRONMENT.model_copy(update={"agent": agent, "verifier": verifier})
@@ -810,6 +812,7 @@ def test_a_backend_gets_each_recorded_images_workdir(harbor_plan, harbor_run, tm
 
 
 def test_a_backend_asks_for_the_skills_directory_only_when_the_run_gives_skills(task_spec, tmp_path):
+    """A run with skills asks the backend to make the skills directory writable."""
     spec = _on_backend(task_spec)
     with_skills = configure_runtime(HarborRuntimeConfig(jobs_dir=tmp_path, skills=[tmp_path]), _ctx(), spec)
     assert with_skills.environment is not None and with_skills.environment.kwargs["inject_skills"] is True
@@ -828,6 +831,7 @@ def test_an_agent_on_a_backend_installs_under_the_sandboxs_own_network(task_spec
 
 
 def test_a_backend_run_checks_no_opensandbox_server(task_spec, monkeypatch):
+    """A backend run uses no OpenSandbox server, so a different one on the platform doesn't stop it."""
     monkeypatch.setenv("OPEN_SANDBOX_DOMAIN", "other.svc")
     check_sandbox_server(_on_backend(task_spec))
 
@@ -870,6 +874,7 @@ def _sweeping_job(spec: HarborTaskJobSpec, monkeypatch: pytest.MonkeyPatch, even
 
 
 def _live_backend_spec(task_spec: HarborTaskJobSpec) -> HarborTaskJobSpec:
+    """``task_spec`` on a backend, with a deadline still ahead so the Job gets past its checks."""
     return _on_backend(task_spec).model_copy(
         update={"execution_deadline_at": datetime.now(timezone.utc) + timedelta(hours=1)}
     )
@@ -899,6 +904,7 @@ def test_a_backend_task_job_sweeps_its_attempt_when_harbor_fails_or_the_job_is_t
     events: list[str] = []
 
     def harbor() -> dict:
+        """Stand in for Harbor stopping, by an error or by the Job being told to stop."""
         raise stopped
 
     _sweeping_job(spec, monkeypatch, events, harbor)
@@ -909,6 +915,7 @@ def test_a_backend_task_job_sweeps_its_attempt_when_harbor_fails_or_the_job_is_t
 
 
 def test_an_opensandbox_task_job_sweeps_nothing(task_spec, monkeypatch):
+    """Sweeping by label is for backend runs only; an OpenSandbox run never calls it."""
     spec = task_spec.model_copy(update={"execution_deadline_at": datetime.now(timezone.utc) + timedelta(hours=1)})
     monkeypatch.setenv("OPEN_SANDBOX_DOMAIN", _opensandbox_domain(task_spec))
     monkeypatch.setattr(harbor_task_dispatch, "delete_labelled_sandboxes", lambda *args: pytest.fail("swept"))

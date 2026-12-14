@@ -152,7 +152,11 @@ class HarborTaskAgentEvalJob(AsyncAgentEvalJob):
     _compose_services: dict[str, Any] | None = None
 
     def run(self, config: dict, *, ctx: JobContext, async_client: AsyncNemoClient) -> dict:
-        """Run the task Job's one task and persist its result bundle."""
+        """Run the task Job's one task and persist its result bundle.
+
+        Before any sandbox exists, it checks the run's deadline, the OpenSandbox server, and that a closed task's
+        agent can reach its model.
+        """
         spec = HarborTaskJobSpec.model_validate(config)
         check_execution_deadline(spec)
         check_sandbox_server(spec)
@@ -162,24 +166,38 @@ class HarborTaskAgentEvalJob(AsyncAgentEvalJob):
             spec.sandbox_policy.agent_channel,
         )
         self._task_spec = spec
-        policy = spec.sandbox_policy
-        if policy.backend is None:
+
+        backend = spec.sandbox_policy.backend
+        if backend is None:
             return self._run_with_client(
                 spec.spec.model_dump(mode="json"), ctx=ctx, platform_client=async_client, async_client=async_client
             )
-        # By run and task, not by Job: a task's earlier attempt may have been another Job. This attempt has created
-        # nothing yet, so this only deletes what an earlier attempt left when its pod was killed.
+
+        return self._run_on_backend(spec, backend, ctx=ctx, async_client=async_client)
+
+    def _run_on_backend(
+        self, spec: HarborTaskJobSpec, backend: str, *, ctx: JobContext, async_client: AsyncNemoClient
+    ) -> dict:
+        """Run the task on its sandbox backend, deleting leftover sandboxes before and after.
+
+        A pod that's killed can't delete its own sandboxes, so the Job sweeps them by label:
+
+        - Before Harbor starts, every sandbox of the task, by run and task (not by Job, since an earlier attempt may
+          have been another Job). This attempt hasn't created any yet, so only earlier attempts' leftovers go.
+        - After Harbor ends, only this attempt's: a rerun of the task may already be running its own. This also runs
+          when the Job is told to stop, because the task runner turns SIGTERM into ``SystemExit``.
+        """
+        options = spec.sandbox_policy.backend_options
         task = task_sandbox_labels(spec)
-        delete_labelled_sandboxes(policy.backend, policy.backend_options, task)
+        delete_labelled_sandboxes(backend, options, task)
+
         try:
             return self._run_with_client(
                 spec.spec.model_dump(mode="json"), ctx=ctx, platform_client=async_client, async_client=async_client
             )
         finally:
-            # Only this attempt's: a rerun of the task may already be running its own. Also runs when the Job is
-            # told to stop, since the task runner turns SIGTERM into SystemExit.
-            labels = {**task, ATTEMPT_LABEL: sandbox_attempt(ctx, spec)}
-            delete_labelled_sandboxes(policy.backend, policy.backend_options, labels)
+            this_attempt = {**task, ATTEMPT_LABEL: sandbox_attempt(ctx, spec)}
+            delete_labelled_sandboxes(backend, options, this_attempt)
 
     def _run_id(self) -> str | None:
         return task_job_name(self._task_spec.run_id, self._task_spec.task_index)
@@ -235,6 +253,7 @@ def check_sandbox_server(spec: HarborTaskJobSpec) -> None:
     connection = spec.sandbox_policy.connection
     if connection is None:
         return
+
     live = os.environ.get("OPEN_SANDBOX_DOMAIN") or os.environ.get("OPENSANDBOX_DOMAIN")
     planned = connection.domain
     if live != planned:
@@ -318,6 +337,7 @@ def image_workdirs(environment: PreparedHarborEnvironment) -> dict[str, str]:
     can make this directory writable. An image with no ``WORKDIR``, or one Builder didn't record, is left out.
     """
     images = [environment.agent, *([environment.verifier] if environment.verifier is not None else [])]
+
     return {
         image.image_ref: image.runtime_config.working_dir
         for image in images
@@ -352,9 +372,12 @@ def configure_runtime(
     deadline = spec.execution_deadline_at
     if deadline.utcoffset() is None:
         deadline = deadline.replace(tzinfo=timezone.utc)
+
+    # A backend run has no OpenSandbox connection, and everything below is OpenSandbox's.
     connection = policy.connection
     if connection is None:
         return _backend_runtime(config, ctx, spec, deadline)
+
     # The profile's operator turned the egress check off: this cluster's sandboxes have no sidecar to ask.
     unenforced = policy.egress_verification == "off"
     if unenforced:
@@ -420,28 +443,39 @@ def configure_runtime(
 def _backend_runtime(
     config: HarborRuntimeConfig, ctx: JobContext, spec: HarborTaskJobSpec, deadline: datetime
 ) -> HarborRuntimeConfig:
-    """Select ``AgentChannelBackendEnvironment`` on the policy's backend, with the run's limits and one trial at a time.
+    """Run the task's trials in ``AgentChannelBackendEnvironment`` on the policy's backend, one at a time.
 
-    The backend gets the same lifetime, deadline, labels, trusted hosts, agent channel, resource sizing and disk caps
-    as an OpenSandbox run, plus this attempt's label for the sweeps, and each image's ``WORKDIR``, so a task whose
-    working directory the backend can't make writable is refused before its sandbox exists. The agent's setup runs
-    under the sandbox's own network rules: a backend profile has no setup hosts to open. Skills are asked for only
-    when the run gives the agent some, since a backend that limits writes refuses a skills directory nothing will use.
+    The sandboxes get what an OpenSandbox run's get: the same lifetime and deadline, labels, network rules, agent
+    channel, sizing and disk caps. Three things differ:
+
+    - Each sandbox also carries this attempt's label, so the Job's sweeps can tell attempts apart.
+    - Each image's recorded ``WORKDIR`` is passed on, so a backend that can't make it writable refuses the task
+      before creating its sandbox.
+    - There's no setup window opening extra hosts while the agent installs: the agent installs under the sandbox's
+      own rules.
+
+    The skills directory is asked for only when the run gives the agent skills, because a backend that limits
+    writes refuses a directory nothing will use.
     """
     policy = spec.sandbox_policy
     kwargs: dict[str, Any] = {
+        # Where the sandboxes run.
         "backend": policy.backend,
         "backend_options": dict(policy.backend_options),
+        # How long they may live.
         "ready_timeout_sec": SANDBOX_READY_TIMEOUT_S,
         "sandbox_timeout_sec": policy.max_sandbox_lifetime_s,
         "sandbox_expires_at": deadline.isoformat(),
+        # What they may reach.
         "trusted_allowed_hosts": [*policy.egress_allow, *policy.request_egress_allow],
         AGENT_CHANNEL_HOSTS_KWARG: list(policy.agent_channel),
         "platform_egress": policy.platform_egress,
+        # How big they are.
         "enforce_disk_limit": policy.enforce_disk_limit,
         "max_disk_mb": policy.max_disk_mb,
         "agent_resource_overrides": policy.resource_overrides.model_dump(exclude_none=True),
         "sandbox_resource_defaults": resource_defaults(policy),
+        # How the Job finds them again to clean up.
         "metadata": {
             **task_sandbox_labels(spec),
             "nemo-job": ctx.job_id or spec.run_id,
@@ -451,6 +485,7 @@ def _backend_runtime(
     }
     if workdirs := image_workdirs(spec.environment):
         kwargs["image_workdirs"] = workdirs
+
     environment = HarborEnvironmentConfig(import_path=BACKEND_ENVIRONMENT, kwargs=kwargs)
     return config.model_copy(update={"environment": environment, "n_concurrent_trials": 1})
 

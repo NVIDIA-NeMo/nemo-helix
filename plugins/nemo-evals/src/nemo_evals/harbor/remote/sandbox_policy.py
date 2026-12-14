@@ -58,12 +58,16 @@ def resolve_sandbox_policy(
         raise SandboxPolicyError(f"unknown execution.sandbox.profile {profile_name!r}; this deployment offers: {names}")
     overrides = ResourceOverrides.model_validate(selection.model_dump(exclude={"profile"}))
     _check_overrides(overrides, profile, profile_name)
+
+    # A backend profile runs wherever its backend does, so the platform's OpenSandbox server plays no part.
     if profile.backend is not None:
         return ResolvedHarborSandboxPolicy(
             **profile.model_dump(exclude={"connection", "egress_verification"}),
             profile=profile_name,
             resource_overrides=overrides,
         )
+
+    # Any other profile runs on the platform's OpenSandbox server, whose address the plan keeps.
     if not platform.sandbox_cluster_capable or not platform.sandbox_server_domain:
         raise SandboxPolicyError("OpenSandbox isn't configured on this platform")
     protocol = platform.sandbox_server_protocol or "http"
@@ -169,12 +173,14 @@ def task_gpus_violation(task_config: TaskConfig, policy: ResolvedHarborSandboxPo
 def task_network_violation(task_config: TaskConfig, policy: ResolvedHarborSandboxPolicy) -> str | None:
     """Why a profile on its platform's network rules can't run the task as ``task.toml`` asks, or None.
 
-    Under ``platform_egress`` the sandbox service, not the profile, decides every sandbox's network, so a task
-    runs as it asks only when it's public everywhere: its environment, a separate verifier's environment, and each
-    agent and verifier phase. Refused at submit, before any image is built, rather than in each of its trials.
+    Under ``platform_egress`` the sandbox service, not the profile, decides every sandbox's network. A task runs as
+    it asks only when it's public everywhere: its environment, a separate verifier's environment, and each agent and
+    verifier phase. Refusing at submit, before any image is built, beats failing each of its trials.
     """
     if not policy.platform_egress:
         return None
+
+    # Every place task.toml can set a network mode: the environments' baselines and each phase's override.
     steps = task_config.steps or []
     phases = [task_config.agent, task_config.verifier]
     phases += [phase for step in steps for phase in (step.agent, step.verifier)]
@@ -184,9 +190,12 @@ def task_network_violation(task_config: TaskConfig, policy: ResolvedHarborSandbo
         *(environment.resolve_baseline().network_mode for environment in environments),
         *(phase.network_mode for phase in phases),
     }
+
+    # A phase that sets no mode is None and keeps its environment's.
     narrower = sorted(mode.value for mode in modes if mode not in (None, NetworkMode.PUBLIC))
     if not narrower:
         return None
+
     return (
         f"sandbox profile {policy.profile!r} uses its platform's network rules (platform_egress), which can't "
         f"enforce this task's {', '.join(narrower)} network mode"

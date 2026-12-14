@@ -301,6 +301,7 @@ def _check_compose(task: ComposeTask, policy: ResolvedHarborSandboxPolicy) -> Pr
                 "single-container tasks only; this task has a compose file"
             ),
         )
+
     try:
         services = check_compose_task(task)
     except ComposeError as exc:

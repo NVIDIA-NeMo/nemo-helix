@@ -552,6 +552,7 @@ async def test_check_counts_a_services_shm_size_against_the_memory_ceiling(clien
 async def test_a_backend_profile_refuses_every_compose_task_before_any_build(
     clients, sandbox_policy, compose_task, jobs, compose
 ):
+    """A backend runs single-container tasks only, so any compose file is refused before an image is built."""
     compose_task(compose)
     on_backend = ResolvedHarborSandboxPolicy.model_validate(
         sandbox_policy.model_dump() | {"connection": None, "egress_verification": None, "backend": "test-backend"}
@@ -565,6 +566,7 @@ async def test_a_backend_profile_refuses_every_compose_task_before_any_build(
 
 
 def _platform_egress(sandbox_policy: ResolvedHarborSandboxPolicy) -> ResolvedHarborSandboxPolicy:
+    """``sandbox_policy`` moved to a backend that runs under its platform's network rules."""
     return ResolvedHarborSandboxPolicy.model_validate(
         sandbox_policy.model_dump()
         | {
@@ -603,10 +605,12 @@ async def test_a_platform_egress_profile_refuses_a_task_narrower_than_public(
 
 
 async def test_a_platform_egress_profile_takes_a_public_task(clients, archive, sandbox_policy):
+    """A public task runs as it asks under the platform's rules, so it's accepted."""
     assert await check(clients, _platform_egress(sandbox_policy), {"environment": {"network_mode": "public"}}) is None
 
 
 async def test_a_closed_task_runs_on_a_profile_that_sets_its_own_egress(clients, archive, sandbox_policy):
+    """Without platform_egress, a no-network task is accepted as before."""
     assert await check(clients, sandbox_policy, {"environment": {"network_mode": "no-network"}}) is None
 
 

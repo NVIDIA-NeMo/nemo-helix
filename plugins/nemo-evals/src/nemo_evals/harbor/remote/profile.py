@@ -145,13 +145,23 @@ class ResolvedHarborSandboxPolicy(BaseModel):
 
     @model_validator(mode="after")
     def _one_place_to_run(self) -> Self:
-        # Plans frozen before backends existed name only the OpenSandbox server, so they still load.
+        """Check the policy says exactly one place the run's sandboxes go, with only that place's settings.
+
+        Plans frozen before backends existed name only an OpenSandbox connection, so they still load.
+
+        Raises:
+            ValueError: The policy names both an OpenSandbox connection and a backend, or neither, or carries
+                settings for the other one.
+        """
         if (self.backend is None) == (self.connection is None):
             raise ValueError(
                 "a sandbox policy names either an OpenSandbox connection or a backend, not both or neither"
             )
+
         if self.backend is None and (self.backend_options or self.platform_egress):
             raise ValueError("backend_options and platform_egress need a backend")
+
+        # Only OpenSandbox reads a sandbox's egress back, so only an OpenSandbox plan says how it does.
         if (self.backend is None) != (self.egress_verification is not None):
             raise ValueError("egress_verification is set for an OpenSandbox connection, and only for one")
         return self

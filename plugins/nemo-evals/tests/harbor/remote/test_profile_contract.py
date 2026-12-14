@@ -287,6 +287,7 @@ def on_backend(**settings: object) -> HarborTaskJobsConfig:
 
 
 def test_a_backend_profile_freezes_its_backend_and_needs_no_opensandbox_server(sandbox_platform):
+    """A backend profile resolves on a platform with no OpenSandbox server, and its plan names no OpenSandbox check."""
     platform = sandbox_platform.model_copy(update={"sandbox_cluster_capable": False, "sandbox_server_domain": None})
 
     policy = resolve_sandbox_policy(on_backend(), platform)
@@ -302,12 +303,14 @@ def test_a_backend_profile_freezes_its_backend_and_needs_no_opensandbox_server(s
 
 
 def test_a_profile_without_a_backend_still_runs_on_opensandbox(sandbox_platform):
+    """A profile with no backend still resolves to the platform's OpenSandbox server."""
     policy = resolve_sandbox_policy(on_backend(), sandbox_platform, SandboxSelection(profile="harbor-standard"))
     assert policy.backend is None and policy.backend_options == {}
     assert policy.connection is not None and policy.connection.domain == sandbox_platform.sandbox_server_domain
 
 
 def test_a_plan_frozen_before_backends_still_loads(sandbox_policy):
+    """A plan saved before backend settings existed loads unchanged."""
     earlier = sandbox_policy.model_dump(mode="json", exclude={"backend", "backend_options", "platform_egress"})
     assert ResolvedHarborSandboxPolicy.model_validate(earlier) == sandbox_policy
 
@@ -320,6 +323,7 @@ def test_an_opensandbox_plan_reads_as_it_did_before_backends(sandbox_policy):
 
 
 def test_a_backend_plan_keeps_its_backend_settings(sandbox_platform):
+    """A backend run's plan keeps its backend settings through a save and load."""
     policy = resolve_sandbox_policy(on_backend(platform_egress=True, egress_allow=[]), sandbox_platform)
     dumped = policy.model_dump(mode="json")
     assert (dumped["backend"], dumped["platform_egress"]) == ("test-backend", True)
@@ -340,6 +344,7 @@ def test_a_backend_plan_keeps_its_backend_settings(sandbox_platform):
     ids=["both", "neither", "options", "platform-egress", "backend-egress-check", "no-egress-check"],
 )
 def test_a_policy_names_one_place_to_run(sandbox_policy, update):
+    """A plan must name exactly one place to run, with only that place's settings."""
     with pytest.raises(ValidationError):
         ResolvedHarborSandboxPolicy.model_validate(sandbox_policy.model_dump() | update)
 
@@ -354,6 +359,7 @@ def test_a_policy_names_one_place_to_run(sandbox_policy, update):
     ],
 )
 def test_a_backend_profile_refuses_settings_only_opensandbox_reads(setting):
+    """Each OpenSandbox-only setting is refused on a backend profile, rather than silently ignored."""
     (name,) = setting
     with pytest.raises(ValidationError, match=rf"{name} only apply to OpenSandbox"):
         on_backend(**setting)
@@ -369,16 +375,19 @@ def test_a_backend_profile_refuses_settings_only_opensandbox_reads(setting):
     ],
 )
 def test_backend_options_name_credentials_by_their_files(options, named):
+    """Backend options that hold a credential, rather than its file's path, fail when the deployment starts."""
     with pytest.raises(ValidationError, match=rf"backend_options {named} look like credentials"):
         on_backend(backend_options=options)
 
 
 def test_backend_options_need_a_backend():
+    """Backend options on an OpenSandbox profile would be ignored, so they're refused."""
     with pytest.raises(ValidationError, match="backend_options and platform_egress need a backend"):
         HarborTaskJobsConfig.model_validate({"sandbox_profiles": {"harbor-standard": {"backend_options": {"a": 1}}}})
 
 
 def test_a_platform_egress_profile_freezes_it_and_lists_no_hosts(sandbox_platform):
+    """A platform_egress profile's plan records it and carries no hosts of its own."""
     config = on_backend(platform_egress=True, egress_allow=[])
     policy = resolve_sandbox_policy(config, sandbox_platform)
     assert policy.platform_egress is True and policy.egress_allow == ()
@@ -386,10 +395,12 @@ def test_a_platform_egress_profile_freezes_it_and_lists_no_hosts(sandbox_platfor
 
 @pytest.mark.parametrize("hosts", [{"egress_allow": ["igw.svc.cluster.local"]}, {"agent_channel": ["igw.svc"]}])
 def test_platform_egress_refuses_hosts_nothing_would_apply(hosts):
+    """Under the platform's rules the profile's own hosts would never apply, so listing any is refused."""
     with pytest.raises(ValidationError, match="can't also list egress_allow or agent_channel"):
         on_backend(platform_egress=True, **({"egress_allow": []} | hosts))
 
 
 def test_platform_egress_needs_a_backend():
+    """platform_egress on an OpenSandbox profile would be ignored, so it's refused."""
     with pytest.raises(ValidationError, match="platform_egress need a backend"):
         HarborTaskJobsConfig.model_validate({"sandbox_profiles": {"harbor-standard": {"platform_egress": True}}})

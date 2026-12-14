@@ -61,9 +61,13 @@ _TABLE_FORMATS = frozenset({"table", "markdown", "csv"})
 
 
 def network_cell(profile: HarborSandboxProfile) -> str:
-    """The NETWORK cell: ``egress_allow``, the rule for public tasks, or ``none``; ``platform rules`` with platform_egress."""
+    """The NETWORK cell: the hosts a public task may reach, ``none``, or ``platform rules``.
+
+    A profile on its platform's network rules has no hosts of its own to show, so it says whose rules apply.
+    """
     if profile.platform_egress:
         return "platform rules"
+
     return ", ".join(profile.egress_allow) or "none"
 
 
