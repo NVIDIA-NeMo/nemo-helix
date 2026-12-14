@@ -8,7 +8,7 @@ import {
   decodeColumnFiltersParam,
   encodeColumnFiltersParam,
 } from '@nemo/common/src/hooks/useStudioDataViewState/columnFiltersParam';
-import { useCallback, useMemo, useRef } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 
 const DEFAULT_COLUMN_PINNING = {
@@ -177,13 +177,19 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
   const paginationState = useMemo(() => ({ pageIndex, pageSize }), [pageIndex, pageSize]);
   const sortingState = useMemo(() => {
     const decoded = decodeSorting(sortParam, multiSort);
-    return decoded.length ? decoded : defaultSortEntries;
-  }, [sortParam, defaultSortEntries, multiSort]);
+    return decoded.length ? decoded : decodeSorting(defaultSortString, multiSort);
+  }, [sortParam, defaultSortString, multiSort]);
   const columnFiltersState = useMemo(() => decodeColumnFiltersParam(filtersParam), [filtersParam]);
 
-  // setSearchParams reads render-time params, so writes in one tick build on this instead.
+  // setSearchParams reads render-time params, so writes in one tick build on this instead. It only
+  // follows the router once the URL actually changes: an urgent render can run before a pending
+  // write commits and must not reset it.
   const latestParams = useRef(searchParams);
-  latestParams.current = searchParams;
+  const committedUrl = useRef(searchParams.toString());
+  if (committedUrl.current !== searchParams.toString()) {
+    committedUrl.current = searchParams.toString();
+    latestParams.current = searchParams;
+  }
   const write = useCallback(
     (mutate: (next: URLSearchParams) => void) => {
       const next = new URLSearchParams(latestParams.current);
@@ -206,6 +212,14 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
       setRowSelection({});
     }
   }, [hasSelection, setRowSelection]);
+
+  // Selection belongs to one search/filter/tab combination, however the URL came to change.
+  const selectionScope = `${search}\n${filtersParam}\n${urlTab}`;
+  const [clearedScope, setClearedScope] = useState(selectionScope);
+  if (clearedScope !== selectionScope) {
+    setClearedScope(selectionScope);
+    clearSelection();
+  }
 
   const setPagination = useCallback(
     (next: Updater<DataView.TanstackTable.PaginationState>) =>
@@ -243,9 +257,8 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
         putParam(params, PARAMS.search, resolve(next, params.get(PARAMS.search) ?? '') || null);
         setPage(params, 0);
       });
-      clearSelection();
     },
-    [write, setPage, clearSelection]
+    [write, setPage]
   );
   const setColumnFilters = useCallback(
     (next: Updater<DataView.TanstackTable.ColumnFiltersState>) => {
@@ -254,9 +267,8 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
         putParam(params, PARAMS.filters, value.length ? encodeColumnFiltersParam(value) : null);
         setPage(params, 0);
       });
-      clearSelection();
     },
-    [write, setPage, clearSelection]
+    [write, setPage]
   );
 
   const { set: setBaseTab } = base.tab;
@@ -270,8 +282,8 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
         });
       } else {
         setBaseTab(next);
+        clearSelection();
       }
-      clearSelection();
     },
     [syncsTab, defaultTab, write, setPage, setBaseTab, clearSelection]
   );
@@ -287,8 +299,7 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
       params.delete(PARAMS.filters);
       setPage(params, 0);
     });
-    clearSelection();
-  }, [write, setPage, clearSelection]);
+  }, [write, setPage]);
 
   const pagination = useMemo(
     () => ({

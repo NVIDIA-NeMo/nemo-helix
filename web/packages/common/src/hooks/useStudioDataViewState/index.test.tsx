@@ -347,6 +347,45 @@ describe('useStudioDataViewState (URL-owned)', () => {
     expect(result.current.apiFilter).toEqual({});
   });
 
+  it('clears selection when search, filters or tab change from outside the hook', () => {
+    const { result } = setup({ page: '3' }, { defaultTab: 'all' });
+
+    const changes: Record<string, string>[] = [
+      { s: 'llama' },
+      { tab: 'accepted' },
+      filtersParam([{ id: 'a', value: 1 }]),
+    ];
+    for (const change of changes) {
+      act(() => result.current.rowSelection.set({ r1: true }));
+      act(() =>
+        setUrlParams((prev) => new URLSearchParams({ ...Object.fromEntries(prev), ...change }))
+      );
+      expect(result.current.rowSelection.state).toEqual({});
+    }
+
+    act(() => result.current.rowSelection.set({ r1: true }));
+    act(() =>
+      setUrlParams((prev) => new URLSearchParams({ ...Object.fromEntries(prev), page: '4' }))
+    );
+    expect(result.current.rowSelection.state).toEqual({ r1: true });
+  });
+
+  it('keeps sorting.state stable across renders when defaultSort is an inline array', () => {
+    const { result, rerender } = renderHook(
+      () => useStudioDataViewState({ defaultSort: [{ id: 'name', desc: false }] }),
+      {
+        wrapper: ({ children }) => (
+          <MemoryRouter>
+            <UrlCapture>{children}</UrlCapture>
+          </MemoryRouter>
+        ),
+      }
+    );
+    const first = result.current.sorting.state;
+    rerender();
+    expect(result.current.sorting.state).toBe(first);
+  });
+
   it('without defaultTab the tab stays local and the URL tab param is ignored', () => {
     const { result } = setup({ tab: 'traces', page: '3' }, { tab: 'accepted' });
     expect(result.current.tab.state).toBe('accepted');
