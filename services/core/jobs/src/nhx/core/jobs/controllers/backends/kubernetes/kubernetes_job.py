@@ -205,6 +205,11 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
     ) -> JobUpdate:
         """Schedule a job as a Kubernetes Job."""
 
+        # A suspended Job resumes without rebuilding its pod template. Validate before
+        # unsuspending it or creating a ConfigMap and NetworkPolicy for a new Job.
+        environment = step.step_spec.environment if step.step_spec else None
+        validate_step_environment(environment or [], source="Job step environment keys")
+
         job_name = name_for_step(step)
 
         # A paused step normally has no Kubernetes Job: the Job is deleted when the step
@@ -235,11 +240,6 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
                 "Kubernetes job not found for step, creating a new Kubernetes job",
                 extra={"job_name": job_name, "namespace": self.namespace},
             )
-
-        # Refuse a bad step before creating anything: if it failed later, no Job would exist
-        # to adopt and clean up its ConfigMap and NetworkPolicy.
-        environment = step.step_spec.environment if step.step_spec else None
-        validate_step_environment(environment or [], source="Job step environment keys")
 
         # Create a configmap storing the job's step config
         configmap_name = create_configmap(

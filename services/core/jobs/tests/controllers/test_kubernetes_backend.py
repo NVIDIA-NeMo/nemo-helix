@@ -1438,6 +1438,21 @@ def test_schedule_from_resuming_existing_job(kubernetes_job, cpu_execution_provi
     assert kubernetes_job._batch_v1.patch_namespaced_job.call_args.kwargs["body"] == {"spec": {"suspend": False}}
 
 
+def test_resume_rejects_reserved_step_env_before_unsuspending_job(
+    kubernetes_job, cpu_execution_provider, test_step_resuming
+):
+    kubernetes_job._batch_v1.read_namespaced_job.return_value.spec.suspend = True
+    test_step_resuming.step_spec.environment.append(
+        HelixJobEnvironmentVariable(name="NEMO_JOB_ATTEMPT_ID", value="other-attempt")
+    )
+
+    with pytest.raises(ValueError, match="NEMO_JOB_ATTEMPT_ID"):
+        kubernetes_job.schedule(cpu_execution_provider, test_step_resuming)
+
+    kubernetes_job._batch_v1.patch_namespaced_job.assert_not_called()
+    kubernetes_job._batch_v1.create_namespaced_job.assert_not_called()
+
+
 def test_schedule_from_resuming_finished_job_is_replaced(kubernetes_job, cpu_execution_provider, test_step_resuming):
     """A finished Job is deleted, and the new same-name Job is created only once the old one is gone."""
     existing = MagicMock()
