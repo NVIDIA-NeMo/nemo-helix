@@ -436,7 +436,9 @@ class TestRejectReasoningOnly:
         assert message["reasoning"] == message["reasoning_content"] == "PRIVATE"
         assert response["choices"][1]["reasoning_content"] == "PRIVATE"
 
-    @pytest.mark.parametrize("content", ["<think>PRIVATE", "PRIVATE without an opening marker"])
+    @pytest.mark.parametrize(
+        "content", ["<analysis>PRIVATE", "  <analysis>PRIVATE", "step</analysis><analysis>PRIVATE"]
+    )
     def test_truncated_inline_reasoning_is_not_an_answer(self, content, caplog):
         caplog.set_level(logging.DEBUG, logger="nhx_evals_sdk.inference")
         _, hooks = new_hooks(RunConfigOnlineModel(reasoning=ReasoningParams(end_token="</analysis>")))
@@ -451,6 +453,7 @@ class TestRejectReasoningOnly:
         [
             ({"content": "PRIVATE</analysis>visible answer"}, "length"),
             ({"content": "visible answer", "reasoning": "PRIVATE"}, "length"),
+            ({"content": "visible answer"}, "length"),
             ({"content": "visible answer"}, "stop"),
         ],
     )
@@ -461,6 +464,19 @@ class TestRejectReasoningOnly:
         assert process_output(response, hooks=[*hooks, RejectReasoningOnly("judge")]) == "visible answer"
         assert "visible answer" in caplog.text
         assert "PRIVATE" not in caplog.text
+
+    @pytest.mark.parametrize("end_token", ["</think>", "<|end_of_thought|>"])
+    def test_usage_does_not_turn_partial_final_text_into_reasoning(self, end_token):
+        message = {"role": "assistant", "content": "An example of <think> in text"}
+        response = {
+            "choices": [{"message": message, "finish_reason": "length"}],
+            "usage": {"completion_tokens_details": {"reasoning_tokens": 10}},
+        }
+        assert (
+            process_output(response, hooks=[TransformReasoningOutput(end_token), RejectReasoningOnly("target")])
+            == "An example of <think> in text"
+        )
+        assert "reasoning_content" not in message
 
     @pytest.mark.parametrize(
         "message", [{"content": None}, {"content": ""}, {"content": "  "}, {"content": None, "reasoning": 42}]

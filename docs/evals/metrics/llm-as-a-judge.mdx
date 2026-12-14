@@ -627,7 +627,7 @@ The default value for `max_tokens` for judge models is set to `1024`. It is high
 
 One response without a final answer can stop the entire evaluation. If a target or judge returns only reasoning, or reaches the token limit with no final text, the evaluator raises `EvaluationError` and returns no partial results. This applies even with `ignore_request_failure=True`. Calling `LLMJudgeMetric.compute_scores` directly raises `TokenBudgetExhaustedError` in the same cases. The ignore setting still applies to ordinary request failures.
 
-The evaluator checks both reasoning fields and the provider's reported reasoning token count. If you configure `reasoning.end_token` for inline reasoning, a response cut off by the length limit before that token is treated as unfinished reasoning. Configure this token only for models that use it to separate reasoning from the answer.
+For empty chat answers, the evaluator checks reasoning fields, the provider's reported reasoning token count, and whether the response hit the length limit. For inline reasoning, configure `reasoning.end_token` with a closing tag such as `</think>`. If the reply starts with the matching opening tag and hits the length limit before closing it, the evaluator treats the reply as unfinished reasoning. A partial answer without an opening tag still goes to the score parser. For example, incomplete judge JSON can yield `NaN`.
 
 The standalone `AgentEvaluator` can use a target's `reasoning_content` as trial output when final text is missing. Its judges still stop scoring on token exhaustion, even with `fail_fast=False`.
 

@@ -1574,7 +1574,7 @@ class TestSecretResolution:
 
 
 class TestEvaluateMetricOnline:
-    @pytest.mark.parametrize("content", [None, "PRIVATE_TARGET"])
+    @pytest.mark.parametrize("content", [None, "<think>PRIVATE_TARGET"])
     @pytest.mark.asyncio
     async def test_length_exhaustion_stops_before_scoring(self, mocker: MockerFixture, content: str | None, caplog):
         caplog.set_level(logging.DEBUG, logger=inference.__name__)

@@ -33,7 +33,7 @@ from nhx_evals_sdk.metrics.llm_judge import (
 from nhx_evals_sdk.metrics.protocol import MetricOutput, MetricResult
 from nhx_evals_sdk.structured_output import InferenceStructuredOutput, StructuredOutputMode
 from nhx_evals_sdk.values.common import SecretRef, SupportedJobTypes
-from nhx_evals_sdk.values.models import Model, ModelRef
+from nhx_evals_sdk.values.models import Model, ModelRef, ReasoningParams
 from nhx_evals_sdk.values.params import InferenceParams, RunConfig
 from nhx_evals_sdk.values.protocol import validate_metric_result
 from nhx_evals_sdk.values.scores import (
@@ -921,6 +921,22 @@ class TestLLMJudgeMetric:
         )
 
         assert (await compute_scores(metric, {"prompt": "hello"}, {"output_text": "world"})).outputs[0].value == 3
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("ignore", [False, True])
+    async def test_truncated_judge_json_remains_a_parse_failure(self, mocker: MockerFixture, ignore: bool):
+        metric = LLMJudgeMetric(
+            model=_make_model(),
+            scores=[_make_metric_score()],
+            reasoning=ReasoningParams(end_token="</think>"),
+            ignore_request_failure=ignore,
+        )
+        message = {"role": "assistant", "content": '{"helpfulness": '}
+        metric.set_inference_fn(
+            mocker.AsyncMock(return_value={"choices": [{"message": message, "finish_reason": "length"}]})
+        )
+        result = await compute_scores(metric, {"prompt": "hello"}, {"output_text": "world"})
+        assert math.isnan(result.outputs[0].value)
 
     @pytest.mark.asyncio
     async def test_metric_invalid_output_returns_nan_when_ignore_enabled(self, mocker: MockerFixture):

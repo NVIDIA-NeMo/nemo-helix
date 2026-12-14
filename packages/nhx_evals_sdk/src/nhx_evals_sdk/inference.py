@@ -174,6 +174,18 @@ def _has_reasoning_usage(response: dict) -> bool:
     return type(count) is int and count > 0
 
 
+def _split_inline_reasoning(content: str, end_token: str, *, include_unclosed: bool) -> tuple[str, str]:
+    """Return the reasoning prefix and remaining answer, including any complete delimiters in the prefix."""
+    prefix, marker, answer = content.rpartition(end_token)
+    # A missing delimiter by itself says nothing about whether thinking started.
+    # Only a leading, matching opening tag identifies an unfinished block.
+    if include_unclosed and end_token.startswith("</") and end_token.endswith(">"):
+        opening_tag = "<" + end_token[2:]
+        if answer.lstrip().startswith(opening_tag):
+            return content, ""
+    return prefix + marker, answer
+
+
 class RejectReasoningOnly(PostprocessResponse):
     """Check the chat choice used for scoring after all response transformations."""
 
@@ -244,13 +256,12 @@ class LogHook(PreprocessRequest, PostprocessResponse):
                     continue
                 content = part.get(key)
                 if isinstance(content, str):
-                    _, marker, answer = content.rpartition(self.end_token or "</think>")
-                    if marker:
+                    # Also protect standard think tags when inline parsing is disabled.
+                    reasoning, answer = _split_inline_reasoning(
+                        content, self.end_token or "</think>", include_unclosed=True
+                    )
+                    if reasoning:
                         part[key] = "[REDACTED]" + answer
-                    elif "<think>" in content or (
-                        self.end_token and choice.get("finish_reason") == "length" and not _has_reasoning(part)
-                    ):
-                        part[key] = "[REDACTED]"
                 for field in ("reasoning", "reasoning_content"):
                     if part.get(field) is not None:
                         part[field] = "[REDACTED]"
@@ -314,7 +325,9 @@ class TransformReasoningOutput(PostprocessResponse):
         """
         Move reasoning tokens from output to a new field
         """
-        for i, choice in enumerate(response.get("choices", [])):
+        if not self.end_reasoning_token:
+            return response
+        for choice in response.get("choices", []):
             msg = choice.get("message")
             if msg and msg.get("role", "assistant") == "assistant":
                 content = msg.get("content")
@@ -322,22 +335,16 @@ class TransformReasoningOutput(PostprocessResponse):
                     # Content can be None with function calling
                     continue
 
-                split_content = content.rsplit(self.end_reasoning_token, 1)
-                if len(split_content) == 2:
-                    # Add last token back after split
-                    response["choices"][i]["message"]["reasoning_content"] = split_content[0] + self.end_reasoning_token
-                    response["choices"][i]["message"]["content"] = split_content[1]
-                elif (
-                    self.end_reasoning_token
-                    and choice.get("finish_reason") == "length"
-                    and content.strip()
+                reasoning, answer = _split_inline_reasoning(
+                    content,
+                    self.end_reasoning_token,
+                    include_unclosed=choice.get("finish_reason") == "length"
                     and not _has_reasoning(msg)
-                    and not _has_non_text_output(msg)
-                ):
-                    # The configured inline reasoning block never ended. A provider
-                    # that reports reasoning separately may still have a partial answer.
-                    msg["reasoning_content"] = content
-                    msg["content"] = ""
+                    and not _has_non_text_output(msg),
+                )
+                if reasoning:
+                    msg["reasoning_content"] = reasoning
+                    msg["content"] = answer
             elif choice.get("text"):
                 split_content = choice["text"].rsplit(self.end_reasoning_token, 1)
                 if len(split_content) == 2:
