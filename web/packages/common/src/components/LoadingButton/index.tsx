@@ -27,15 +27,7 @@ export const LoadingButton: FC<PropsWithChildren<Props>> = ({
     <Button color="brand" {...includeDisabled}>
       <Flex gap="density-md" align="center">
         {children}
-        {loading && (
-          <Spinner
-            aria-label="Loading..."
-            size="small"
-            /* eslint-disable-next-line no-restricted-syntax */
-            style={{ height: height / 2 }}
-            className="[&_div]:h-full"
-          />
-        )}
+        {loading && <Spinner aria-label="Loading..." kind="ring" />}
       </Flex>
     </Button>
   );

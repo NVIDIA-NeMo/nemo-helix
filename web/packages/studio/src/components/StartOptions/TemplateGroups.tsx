@@ -78,7 +78,7 @@ export const TemplateGroups: FC<TemplateGroupsProps> = ({
                       }
                       icon={
                         template.id === pendingId ? (
-                          <Spinner size="small" aria-label={pendingLabel ?? 'Setting up'} />
+                          <Spinner kind="ring" aria-label={pendingLabel ?? 'Setting up'} />
                         ) : (
                           <template.icon size="16" color={group.accent} aria-hidden />
                         )

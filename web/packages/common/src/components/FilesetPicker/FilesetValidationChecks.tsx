@@ -118,7 +118,7 @@ export const FilesetValidationChecks: FC<FilesetValidationChecksProps> = ({ stat
     // The Spinner is itself the `role="status"` element, so don't wrap it in a second one.
     return (
       <TitledList>
-        <Spinner size="small" description="Checking…" />
+        <Spinner kind="ring" description="Checking…" />
       </TitledList>
     );
   }
