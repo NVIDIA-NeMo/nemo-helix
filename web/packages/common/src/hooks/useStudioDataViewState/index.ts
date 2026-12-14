@@ -4,7 +4,7 @@
 import * as DataView from '@nemo/common/src/components/DataView/internal';
 import { DEFAULT_PAGE, DEFAULT_PAGE_SIZE } from '@nemo/common/src/constants/pagination';
 import {
-  DATA_VIEW_SEARCH_PARAMS as P,
+  DATA_VIEW_SEARCH_PARAMS as PARAMS,
   decodeColumnFiltersParam,
   encodeColumnFiltersParam,
 } from '@nemo/common/src/hooks/useStudioDataViewState/columnFiltersParam';
@@ -167,13 +167,13 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
   const defaultSortEntries = defaultSort ?? EMPTY_SORT;
   const defaultSortString = encodeSorting(defaultSortEntries, multiSort);
 
-  const pageIndex = parsePositive(searchParams.get(P.page), defaultPage) - 1;
-  const pageSize = parsePositive(searchParams.get(P.pageSize), defaultPageSize);
-  const sortParam = searchParams.get(P.sort);
-  const search = searchParams.get(P.search) ?? '';
-  const filtersParam = searchParams.get(P.filters);
+  const pageIndex = parsePositive(searchParams.get(PARAMS.page), defaultPage) - 1;
+  const pageSize = parsePositive(searchParams.get(PARAMS.pageSize), defaultPageSize);
+  const sortParam = searchParams.get(PARAMS.sort);
+  const search = searchParams.get(PARAMS.search) ?? '';
+  const filtersParam = searchParams.get(PARAMS.filters);
   const syncsTab = defaultTab !== undefined;
-  const urlTab = syncsTab ? (searchParams.get(P.tab) ?? defaultTab) : undefined;
+  const urlTab = syncsTab ? (searchParams.get(PARAMS.tab) ?? defaultTab) : undefined;
 
   const paginationState = useMemo(() => ({ pageIndex, pageSize }), [pageIndex, pageSize]);
   const sortingState = useMemo(() => {
@@ -196,7 +196,7 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
   );
   const setPage = useCallback(
     (params: URLSearchParams, index: number) =>
-      putParam(params, P.page, String(index + 1), String(defaultPage)),
+      putParam(params, PARAMS.page, String(index + 1), String(defaultPage)),
     [defaultPage]
   );
   // No-op when nothing is selected, to avoid re-rendering every DataView child.
@@ -212,12 +212,12 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
     (next: Updater<DataView.TanstackTable.PaginationState>) =>
       write((params) => {
         const prev = {
-          pageIndex: parsePositive(params.get(P.page), defaultPage) - 1,
-          pageSize: parsePositive(params.get(P.pageSize), defaultPageSize),
+          pageIndex: parsePositive(params.get(PARAMS.page), defaultPage) - 1,
+          pageSize: parsePositive(params.get(PARAMS.pageSize), defaultPageSize),
         };
         const value = resolve(next, prev);
         setPage(params, value.pageIndex);
-        putParam(params, P.pageSize, String(value.pageSize), String(defaultPageSize));
+        putParam(params, PARAMS.pageSize, String(value.pageSize), String(defaultPageSize));
       }),
     [write, setPage, defaultPage, defaultPageSize]
   );
@@ -226,9 +226,14 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
   const setSorting = useCallback(
     (next: Updater<SortEntry[]>) =>
       write((params) => {
-        const decoded = decodeSorting(params.get(P.sort), multiSort);
+        const decoded = decodeSorting(params.get(PARAMS.sort), multiSort);
         const value = resolve(next, decoded.length ? decoded : defaultSortEntries);
-        putParam(params, P.sort, encodeSorting(value, multiSort), defaultSortString ?? undefined);
+        putParam(
+          params,
+          PARAMS.sort,
+          encodeSorting(value, multiSort),
+          defaultSortString ?? undefined
+        );
         setPage(params, 0);
       }),
     [write, setPage, multiSort, defaultSortEntries, defaultSortString]
@@ -236,7 +241,7 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
   const setSearch = useCallback(
     (next: Updater<string>) => {
       write((params) => {
-        putParam(params, P.search, resolve(next, params.get(P.search) ?? '') || null);
+        putParam(params, PARAMS.search, resolve(next, params.get(PARAMS.search) ?? '') || null);
         setPage(params, 0);
       });
       clearSelection();
@@ -246,8 +251,8 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
   const setColumnFilters = useCallback(
     (next: Updater<DataView.TanstackTable.ColumnFiltersState>) => {
       write((params) => {
-        const value = resolve(next, decodeColumnFiltersParam(params.get(P.filters)));
-        putParam(params, P.filters, value.length ? encodeColumnFiltersParam(value) : null);
+        const value = resolve(next, decodeColumnFiltersParam(params.get(PARAMS.filters)));
+        putParam(params, PARAMS.filters, value.length ? encodeColumnFiltersParam(value) : null);
         setPage(params, 0);
       });
       clearSelection();
@@ -260,8 +265,8 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
     (next: Updater<string | undefined>) => {
       if (syncsTab) {
         write((params) => {
-          const value = resolve(next, params.get(P.tab) ?? defaultTab);
-          putParam(params, P.tab, value ?? null, defaultTab);
+          const value = resolve(next, params.get(PARAMS.tab) ?? defaultTab);
+          putParam(params, PARAMS.tab, value ?? null, defaultTab);
           setPage(params, 0);
         });
       } else {
@@ -279,8 +284,8 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
 
   const resetFilters = useCallback(() => {
     write((params) => {
-      params.delete(P.search);
-      params.delete(P.filters);
+      params.delete(PARAMS.search);
+      params.delete(PARAMS.filters);
       setPage(params, 0);
     });
     clearSelection();
