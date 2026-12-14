@@ -9,42 +9,6 @@ description: >-
   learning. Picks the backend, prepares the dataset, submits and monitors the job,
   and reports results. For embedding or reranking retrieval models, use
   nemo-retrieval-recipes.
-triggers:
-  - nemo-customizer
-  - nemo customizer
-  - fine-tune
-  - fine tune
-  - finetune
-  - train a model
-  - train on my data
-  - customize a model
-  - sft
-  - lora
-  - dpo
-  - grpo
-  - grpo job
-  - rlhf
-  - reinforcement learning
-  - direct preference optimization
-  - preference optimization
-  - preference tuning
-  - automodel
-  - unsloth
-  - nemo-rl
-  - nemo rl
-  - nemo customization
-  - nemo-customization
-  - customizer
-  - customization training
-  - automodel --job-json
-  - unsloth --job-json
-  - rl --job-json
-not-for:
-  - nemo-gym-environments (building, converting or validating a GRPO reward environment and its rollout rows)
-  - nemo-build-agent (agent scaffold/deploy, not weight training)
-  - nemo-setup (platform install; route here when CLI resolution fails)
-  - safe-synthesizer (tabular synthetic data training)
-  - nemo-retrieval-recipes (domain embed/rerank SDG → train → retrieve-eval conductor)
 compatibility: >-
   Requires nemo-customizer-plugin and a customization contributor (`nemo.customization.contributors`).
   Platform must expose jobs, files, and models APIs.

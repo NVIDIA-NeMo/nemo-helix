@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ from nhx.rl.schemas.environment import (
     VerifiersAgentInstanceConfig,
 )
 from nhx.rl.tasks.environment.allowlist import DEFAULT_ADAPTER_AGENT, IMAGE_ADAPTER_ALLOWLIST
+from nhx.rl.tasks.environment.server_locks import SERVER_WHEELS_SUBDIR
 from nhx.rl.tasks.environment.validate import validate_package_layout
 
 
@@ -104,6 +106,7 @@ def write_adapter_wheels_package(
     adapter_agent: str = DEFAULT_ADAPTER_AGENT,
     description: str | None = None,
     wheels_src: Path | None = None,
+    server_wheels_src: Path | None = None,
 ) -> AdapterWheelsV1Manifest:
     """Materialize adapter-wheels-v1 tree under out_dir."""
     vf_env_id = vf_env_id or hub_id_to_vf_env_id(hub_id)
@@ -146,6 +149,11 @@ def write_adapter_wheels_package(
             stale.unlink()
         for whl in wheels_src.glob("*.whl"):
             (wheels_dir / whl.name).write_bytes(whl.read_bytes())
+
+    # Not installed: a --find-links pool. Cleared first so a stale pin from an earlier run cannot survive.
+    shutil.rmtree(out_dir / SERVER_WHEELS_SUBDIR, ignore_errors=True)
+    if server_wheels_src is not None:
+        shutil.copytree(server_wheels_src, out_dir / SERVER_WHEELS_SUBDIR)
 
     agent_yaml = build_verifiers_agent_yaml(vf_env_id, vf_env_args)
     (out_dir / "configs" / "verifiers_agent.yaml").write_text(
