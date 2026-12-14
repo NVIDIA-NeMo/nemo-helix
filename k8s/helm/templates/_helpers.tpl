@@ -50,6 +50,17 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 {{- end -}}
 
+{{- define "nemo-helix.sessionEncryptionSecretName" -}}
+{{- $key := .Values.secrets.sessionEncryptionKey -}}
+{{- if and $key.generate $key.existingSecret.name -}}
+{{- fail "set only one of secrets.sessionEncryptionKey.generate and secrets.sessionEncryptionKey.existingSecret.name" -}}
+{{- else if and $key.generate .Values.api.enabled -}}
+{{- printf "%s-web-key" .Release.Name -}}
+{{- else -}}
+{{- $key.existingSecret.name -}}
+{{- end -}}
+{{- end -}}
+
 {{/*
 Calculate the config from structured and unrendered base platform, with overrides.
 
@@ -86,6 +97,25 @@ That covers its Jobs execution profiles (nemo-helix.chartExecutors) and its Open
 {{- end -}}
 {{- $_ := set $signing "private_key_file" $file -}}
 {{- $_ := set $auth "token_signing" $signing -}}
+{{- $_ := set $config "auth" $auth -}}
+{{- end -}}
+{{- if include "nemo-helix.sessionEncryptionSecretName" . -}}
+{{- $env := "NHX_AUTH_SESSION_ENCRYPTION_KEY" -}}
+{{- $oidc := default (dict) $auth.oidc -}}
+{{- $sessions := default (dict) $oidc.server_sessions -}}
+{{- if and $sessions.encryption_key_env_var (ne $sessions.encryption_key_env_var $env) -}}
+{{- fail "auth.oidc.server_sessions.encryption_key_env_var conflicts with secrets.sessionEncryptionKey" -}}
+{{- end -}}
+{{- range $vars := list .Values.env .Values.api.env -}}
+{{- range $k, $v := $vars -}}
+{{- if or (eq (toString $k) $env) (and (kindIs "slice" $vars) (eq $v.name $env)) -}}
+{{- fail "remove the manual NHX_AUTH_SESSION_ENCRYPTION_KEY env entry before using secrets.sessionEncryptionKey" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set $sessions "encryption_key_env_var" $env -}}
+{{- $_ := set $oidc "server_sessions" $sessions -}}
+{{- $_ := set $auth "oidc" $oidc -}}
 {{- $_ := set $config "auth" $auth -}}
 {{- end -}}
 {{- /* Each role supplied in platformConfig replaces that role's entire base definition. */ -}}

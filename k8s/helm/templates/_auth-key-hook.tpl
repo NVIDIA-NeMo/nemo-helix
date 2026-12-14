@@ -3,8 +3,10 @@ SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All 
 SPDX-License-Identifier: Apache-2.0
 */}}
 
-{{- if and .Values.api.enabled .Values.secrets.tokenSigningKey.generate }}
-{{- $name := include "nemo-helix.tokenSigningSecretName" . }}
+{{- define "nemo-helix.authKeyHook" -}}
+{{- $name := .name }}
+{{- $kind := .kind }}
+{{- with .root }}
 {{- $annotations := dict "helm.sh/hook" "pre-install,pre-upgrade" "helm.sh/hook-weight" "-10" "helm.sh/hook-delete-policy" "before-hook-creation,hook-succeeded" }}
 apiVersion: v1
 kind: ServiceAccount
@@ -54,7 +56,7 @@ spec:
   template:
     metadata:
       labels:
-        app.kubernetes.io/component: token-signing-keygen
+        app.kubernetes.io/component: {{ $kind }}-keygen
         {{- include "nemo-helix.selectorLabels" . | nindent 8 }}
     spec:
       restartPolicy: Never
@@ -74,8 +76,10 @@ spec:
           command: ["python", "-c"]
           args:
             - |
-              {{- .Files.Get "files/token_signing_key.py" | nindent 14 }}
+              {{- .Files.Get "files/auth_key.py" | nindent 14 }}
             - {{ .Release.Namespace | quote }}
             - {{ $name | quote }}
             - {{ ternary "install" "verify" .Release.IsInstall | quote }}
+            - {{ $kind | quote }}
+{{- end }}
 {{- end }}

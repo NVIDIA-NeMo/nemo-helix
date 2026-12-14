@@ -29,6 +29,14 @@ secrets:
       name: ""
       # -- Key in the Secret containing the unencrypted RSA private key in PEM format.
       key: private-key.pem
+  sessionEncryptionKey:
+    # -- Generate a separate, persistent OIDC session encryption key on first install. Upgrades verify rather than rotate the key. Mutually exclusive with existingSecret.name.
+    generate: false
+    existingSecret:
+      # -- Existing Secret containing the session encryption key. Only the API container receives the selected key.
+      name: ""
+      # -- Key containing the high-entropy text value read by the OIDC session broker.
+      key: session-encryption-key
   defaultEncryptionKey:
     # -- Optional base64-encoded key for encrypting platform secrets. The decoded key must be at least 32 bytes. If empty and envFromSecret is not set, a pre-install hook generates a per-install key.
     value: ""

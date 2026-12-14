@@ -1,0 +1,11 @@
+{{/*
+SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+*/}}
+{{- if and .Values.api.enabled .Values.secrets.tokenSigningKey.generate }}
+{{ include "nemo-helix.authKeyHook" (dict "root" . "kind" "signing" "name" (include "nemo-helix.tokenSigningSecretName" .)) }}
+{{- end }}
+{{- if and .Values.api.enabled .Values.secrets.sessionEncryptionKey.generate }}
+---
+{{ include "nemo-helix.authKeyHook" (dict "root" . "kind" "session" "name" (include "nemo-helix.sessionEncryptionSecretName" .)) }}
+{{- end }}
