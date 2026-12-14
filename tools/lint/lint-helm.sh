@@ -172,6 +172,16 @@ done
 diff -u "${postgres_claim_tmp}/claim-1.yaml" "${postgres_claim_tmp}/claim-2.yaml"
 diff -u "${postgres_claim_tmp}/claim-custom-1.yaml" "${postgres_claim_tmp}/claim-custom-2.yaml"
 
+# Even explicit null retains the removed key; migration requires omitting it.
+for puller in legacy-image null; do
+  if output=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
+    --set "platformConfig.models.huggingface_model_puller=${puller}" 2>&1); then
+    echo "Helm accepted the removed models.huggingface_model_puller key" >&2
+    exit 1
+  fi
+  grep -Fq "models.huggingface_model_puller was removed. Delete it to use the platform's nhx-api image." <<<"${output}"
+done
+
 # Utilization-based autoscaling must reject missing CPU requests.
 api_autoscaling_output=$(helm template "${HELM_RELEASE_NAME}" "${HELM_FOLDER}" \
   --set api.autoscaling.enabled=true 2>&1) && {

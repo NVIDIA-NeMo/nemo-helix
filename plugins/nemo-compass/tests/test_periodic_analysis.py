@@ -423,6 +423,20 @@ async def test_local_backend_list_preserves_entity_metadata(tmp_path: Path) -> N
 
 
 @pytest.mark.asyncio
+async def test_remote_backend_listing_skips_the_experiment_counts():
+    # Deduping findings never reads the counts, and each costs an Intake request per insight.
+    backend = RemoteCompassBackend(MagicMock())
+    list_insights = AsyncMock(return_value=MagicMock(data=[]))
+    backend.client.compass.insights.list_insights = list_insights
+
+    await backend.list_insights(workspace="default", page=1, page_size=100, agent="research-agent", status=None)
+
+    list_insights.assert_awaited_once()
+    assert list_insights.await_args is not None
+    assert list_insights.await_args.kwargs["include_experiment_count"] is False
+
+
+@pytest.mark.asyncio
 async def test_local_persistence_converts_legacy_evidence(tmp_path):
     backend = LocalCompassBackend(client=MagicMock(), path=tmp_path / "insights.yaml")
     backend.store.write_records(

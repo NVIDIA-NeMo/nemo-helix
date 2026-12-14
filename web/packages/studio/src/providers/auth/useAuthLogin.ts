@@ -10,8 +10,10 @@ import {
 } from '@studio/constants/environment';
 import { useIdTokenStatus } from '@studio/providers/auth/IdTokenStatusContext';
 import {
-  clearExplicitLogoutAutoLoginSuppression,
-  isExplicitLogoutAutoLoginSuppressed,
+  clearAutoLoginSuppression,
+  readAutoLoginSuppression,
+  SIGN_OUT_REQUESTED,
+  suppressAutoLogin,
   useWebSession,
 } from '@studio/providers/auth/useWebSession';
 import { useCallback, useEffect, useState } from 'react';
@@ -26,6 +28,8 @@ import { useLocation } from 'react-router';
  * @returns auth state for blocking pending auth, visible auth errors, explicit sign-out, and manual sign-in
  */
 export interface AuthAutoLoginState {
+  canSignIn: boolean;
+  canSignOut: boolean;
   isAuthError: boolean;
   isAuthPending: boolean;
   isSignedOut: boolean;
@@ -82,9 +86,7 @@ export const useAuthAutoLogin = (): AuthAutoLoginState => {
   const [hasAttemptedLogin, setHasAttemptedLogin] = useState(false);
   const [hasRecentServerSessionLoginAttemptState, setHasRecentServerSessionLoginAttemptState] =
     useState(hasRecentServerSessionLoginAttempt);
-  const [isExplicitLogoutSuppressed, setIsExplicitLogoutSuppressed] = useState(
-    isExplicitLogoutAutoLoginSuppressed
-  );
+  const autoLoginSuppression = readAutoLoginSuppression();
   const location = useLocation();
   const webSession = useWebSession();
   const idTokenStatus = useIdTokenStatus();
@@ -99,7 +101,14 @@ export const useAuthAutoLogin = (): AuthAutoLoginState => {
     : (idTokenStatus?.isActive ?? auth.isAuthenticated);
   const isAuthenticationLoading =
     webSession.isLoading || (!webSession.isServerSession && auth.isLoading);
-  const shouldSuppressServerSessionLogin = webSession.isServerSession && isExplicitLogoutSuppressed;
+  const shouldSuppressServerSessionLogin =
+    webSession.isServerSession &&
+    !hasOidcAuthParams &&
+    (webSession.requiresSignIn ||
+      (autoLoginSuppression !== null &&
+        !isAuthenticated &&
+        !isAuthenticationLoading &&
+        !webSession.isError));
   const requiresIdTokenSignIn =
     isDirectPublicAuthEnabled &&
     idTokenStatus?.isActive === false &&
@@ -145,8 +154,7 @@ export const useAuthAutoLogin = (): AuthAutoLoginState => {
   );
 
   const signIn = useCallback(() => {
-    clearExplicitLogoutAutoLoginSuppression();
-    setIsExplicitLogoutSuppressed(false);
+    clearAutoLoginSuppression();
 
     if (webSession.serverSessionClient) {
       redirectToServerSessionLogin(webSession.serverSessionClient);
@@ -210,19 +218,24 @@ export const useAuthAutoLogin = (): AuthAutoLoginState => {
   ]);
 
   useEffect(() => {
+    if (webSession.requiresSignIn) {
+      suppressAutoLogin();
+    }
+  }, [webSession.requiresSignIn]);
+
+  useEffect(() => {
     if (
-      isExplicitLogoutSuppressed &&
+      autoLoginSuppression !== null &&
       (hasOidcAuthParams ||
-        isAuthenticated ||
+        (isAuthenticated && autoLoginSuppression !== SIGN_OUT_REQUESTED) ||
         (!webSession.isLoading && !webSession.isServerSession))
     ) {
-      clearExplicitLogoutAutoLoginSuppression();
-      setIsExplicitLogoutSuppressed(false);
+      clearAutoLoginSuppression();
     }
   }, [
     hasOidcAuthParams,
     isAuthenticated,
-    isExplicitLogoutSuppressed,
+    autoLoginSuppression,
     webSession.isLoading,
     webSession.isServerSession,
   ]);
@@ -237,5 +250,12 @@ export const useAuthAutoLogin = (): AuthAutoLoginState => {
     !isAuthError &&
     (webSession.isLoading || (isAuthEnabled && !isAuthenticated));
 
-  return { isAuthError, isAuthPending, isSignedOut, signIn };
+  return {
+    canSignIn: isAuthEnabled,
+    canSignOut: webSession.isServerSession,
+    isAuthError,
+    isAuthPending,
+    isSignedOut,
+    signIn,
+  };
 };

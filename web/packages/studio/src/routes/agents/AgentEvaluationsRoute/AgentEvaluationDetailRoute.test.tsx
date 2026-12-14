@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { downloadPayload } from '@nemo/common/src/utils/download';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
 import { workspace1 } from '@studio/mocks/entity-store/projects';
@@ -8,8 +10,21 @@ import { server } from '@studio/mocks/node';
 import { AgentEvaluationDetailRoute } from '@studio/routes/agents/AgentEvaluationsRoute';
 import { getAgentEvaluationDetailRoute } from '@studio/routes/utils';
 import { renderRoute, screen, waitFor, within } from '@studio/tests/util/render';
+import { act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
+
+vi.mock('@studio/components/CommandPalette/pageCommands', () => ({ usePageCommands: vi.fn() }));
+vi.mock('@nemo/common/src/utils/download', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@nemo/common/src/utils/download')>()),
+  downloadPayload: vi.fn(() => true),
+}));
+
+const pageActions = () => vi.mocked(usePageCommands).mock.lastCall?.[0] ?? [];
+const enabledCommandIds = () =>
+  pageActions()
+    .filter((action) => action.enabled !== false)
+    .map((action) => action.id);
 
 const workspace = workspace1.workspace;
 const JOB_NAME = 'eval-gym-run';
@@ -267,6 +282,20 @@ describe('AgentEvaluationDetailRoute', () => {
       expect(posts).toBe(1);
     });
 
+    it('offers cancelling in the command palette while the job runs', async () => {
+      server.use(http.get(jobUrl, () => HttpResponse.json({ ...completedJob, status: 'active' })));
+      renderDetail();
+      await screen.findByRole('button', { name: 'Cancel Job' });
+
+      expect(enabledCommandIds()).toEqual(['evaluation.cancel']);
+      act(() =>
+        pageActions()
+          .find((action) => action.id === 'evaluation.cancel')!
+          .perform()
+      );
+      expect(await screen.findByText(`Cancel evaluation job '${JOB_NAME}'?`)).toBeInTheDocument();
+    });
+
     it('closes and shows the API detail as an error toast when cancelling fails', async () => {
       server.use(
         http.post(`${jobUrl}/cancel`, () =>
@@ -282,5 +311,49 @@ describe('AgentEvaluationDetailRoute', () => {
       );
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     });
+  });
+
+  it('offers the header downloads in the command palette once the scores load', async () => {
+    server.use(
+      http.get(
+        `${PLATFORM_BASE_URL}/apis/evals/v2/workspaces/${workspace}/agent-evaluate/jobs/${JOB_NAME}`,
+        () => HttpResponse.json(completedJob)
+      ),
+      http.get(
+        `${PLATFORM_BASE_URL}/apis/evals/v2/workspaces/${workspace}/agent-eval-results/${JOB_NAME}`,
+        () =>
+          HttpResponse.json({
+            name: JOB_NAME,
+            workspace,
+            id: 'r1',
+            job_id: JOB_NAME,
+            created_at: '2026-08-01T00:05:00Z',
+            updated_at: '2026-08-01T00:05:00Z',
+            scores: {
+              scores: [{ name: 'exact_match.exact_match', score_type: 'range', mean: 0.6 }],
+            },
+          })
+      )
+    );
+    renderDetail();
+
+    expect(await screen.findByText('exact_match')).toBeInTheDocument();
+    expect(enabledCommandIds()).toEqual([
+      'evaluation.download-json',
+      'evaluation.download-jsonl',
+      'evaluation.download-csv',
+    ]);
+    act(() =>
+      pageActions()
+        .find((action) => action.id === 'evaluation.download-json')!
+        .perform()
+    );
+    await waitFor(() =>
+      expect(downloadPayload).toHaveBeenCalledWith(
+        expect.objectContaining({ json: expect.anything() }),
+        `${JOB_NAME}-results`,
+        'json'
+      )
+    );
   });
 });

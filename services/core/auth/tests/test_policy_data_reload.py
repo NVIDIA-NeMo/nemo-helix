@@ -43,7 +43,7 @@ async def policy_store(tmp_path, monkeypatch):
         session.add(DBWorkspace(id="workspace-default", name="default"))
         await session.commit()
     # Installed third-party plugins are not part of this core-policy regression.
-    monkeypatch.setattr("nhx.core.auth.app.bundle.merge_plugin_authz_contributions", lambda data: data)
+    monkeypatch.setattr("nhx.core.auth.app.bundle._merge_plugin_authz_contributions", lambda data: (data, set()))
     Configuration.set_override(AuthServiceConfig(enabled=True, bundle_cache_seconds=0))
     _reset_policy_state_for_testing()
     try:

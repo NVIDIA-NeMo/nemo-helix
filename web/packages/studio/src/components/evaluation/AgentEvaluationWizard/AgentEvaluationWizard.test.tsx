@@ -243,7 +243,9 @@ describe('AgentEvaluationWizard', () => {
       screen.getByLabelText('Eval configuration file'),
       new File([EVAL_CONFIG], 'eval-config.yaml', { type: 'application/yaml' })
     );
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Next' })).not.toHaveAttribute('aria-disabled')
+    );
     await user.click(screen.getByRole('button', { name: 'Next' }));
     // A borrowed name would say this run is a repeat of some other experiment's run.
     expect((await screen.findByLabelText<HTMLInputElement>('Evaluation Run Name')).value).toMatch(
@@ -353,11 +355,16 @@ describe('AgentEvaluationWizard', () => {
     await user.clear(name);
     await user.type(name, 'baseline-rerun');
     expect(await screen.findByText('Checking the saved eval config...')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Run Evaluation' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Run Evaluation' })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
 
     finishCheck(null);
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Run Evaluation' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Run Evaluation' })).not.toHaveAttribute(
+        'aria-disabled'
+      )
     );
   });
 
@@ -375,7 +382,10 @@ describe('AgentEvaluationWizard', () => {
         `The dataset this evaluation read, ${SNAPSHOT_REF}, no longer exists. Pick another evaluation.`
       )
     ).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Run Evaluation' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Run Evaluation' })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
   });
 
   it('warns about a re-run whose dataset changed, and still lets it run', async () => {
@@ -391,7 +401,9 @@ describe('AgentEvaluationWizard', () => {
       await screen.findByText(/The dataset has changed since baseline ran/)
     ).toBeInTheDocument();
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Run Evaluation' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Run Evaluation' })).not.toHaveAttribute(
+        'aria-disabled'
+      )
     );
   });
 
@@ -402,7 +414,10 @@ describe('AgentEvaluationWizard', () => {
     // The re-run proposes the source's own name, which is taken.
     expect(await screen.findByText(/named baseline already exists/)).toBeInTheDocument();
     expect(screen.getAllByText(/named baseline already exists/)).toHaveLength(1);
-    expect(screen.getByRole('button', { name: 'Run Evaluation' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Run Evaluation' })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
   });
 
   it('waits for the evaluation list before a handed-in source can run', async () => {
@@ -411,7 +426,10 @@ describe('AgentEvaluationWizard', () => {
     renderWizard({ sourceEvaluation: 'baseline' });
 
     expect(await screen.findByText('Loading evaluations...')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Run Evaluation' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Run Evaluation' })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
 
     releaseList();
     await waitFor(() =>
@@ -428,7 +446,10 @@ describe('AgentEvaluationWizard', () => {
     await user.click(await screen.findByRole('radio', { name: /Re-run an existing evaluation/ }));
     await user.click(screen.getByRole('button', { name: 'Next' }));
     expect(await screen.findByText('Loading evaluations...')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Run Evaluation' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Run Evaluation' })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
 
     releaseList();
     await waitFor(() =>
@@ -443,7 +464,10 @@ describe('AgentEvaluationWizard', () => {
     expect(
       await screen.findByText('Evaluation deleted-run no longer exists. Pick another.')
     ).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Run Evaluation' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Run Evaluation' })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
   });
 
   it('lets Back walk out of a handed-in source so the choice stays reviewable', async () => {

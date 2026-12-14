@@ -7,7 +7,11 @@ from typing import Annotated, Any, Dict, Literal, Optional, Self, Union
 
 from nemo_helix_plugin.deployment import DeploymentParams
 from nemo_helix_plugin.integrations import IntegrationsSpec
-from nhx.automodel.entities.validators import require_fused_adam, validate_fileset_uri
+from nhx.automodel.entities.validators import (
+    require_bf16_for_param_remainders,
+    require_fused_adam,
+    validate_fileset_uri,
+)
 from nhx.automodel.entities.values import (
     CheckpointSelection,
     FinetuningType,
@@ -622,6 +626,7 @@ class _TrainingBase(BaseModel):
     @model_validator(mode="after")
     def _fused_adam_options_need_fused_adam(self) -> Self:
         require_fused_adam(self.optimizer, self.fused_adam)
+        require_bf16_for_param_remainders(self.precision, self.fused_adam)
         return self
 
     @model_validator(mode="after")

@@ -12,7 +12,7 @@ from nemo_helix_plugin.deployment import (
     reject_lora_without_lora_enabled,
 )
 from nemo_helix_plugin.integrations import IntegrationsSpec
-from nhx.automodel.entities.validators import require_fused_adam
+from nhx.automodel.entities.validators import require_bf16_for_param_remainders, require_fused_adam
 from nhx.automodel.entities.values import FusedAdamOptions, TrainingType
 from nhx.customization_common.schema import (
     LearningRateDefault,
@@ -603,6 +603,11 @@ class AutomodelJobInput(AutomodelSchema):
         """
         lora = self.training.lora
         return self.training.finetuning_type == "lora" and lora is not None and not lora.merge
+
+    @model_validator(mode="after")
+    def _param_remainders_need_bf16(self) -> Self:
+        require_bf16_for_param_remainders(self.training.precision, self.optimizer.fused_adam)
+        return self
 
     @model_validator(mode="after")
     def _reject_lora_without_lora_enabled(self) -> Self:

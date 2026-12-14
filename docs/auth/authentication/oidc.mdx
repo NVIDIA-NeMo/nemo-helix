@@ -133,8 +133,27 @@ grant checks were added require a new sign-in.
 With `server_side_sessions: false`, Helix accepts the configured provider token
 directly. In `access_token` mode, Helix validates the token against the configured
 provider and API audience. Client ID claims do not determine acceptance, including
-when both public and confidential profiles are configured. In `id_token` mode,
-the signed ID token must name the configured public client in its audience.
+when both public and confidential profiles are configured.
+
+In direct `id_token` mode, the signed ID token must name the configured public
+client, or a client listed in `additional_audiences`, in its audience. Helix uses
+role bindings to grant permissions.
+
+Listing another client of the same provider in `additional_audiences` lets
+users who signed in to that client call Helix with its ID tokens, for example a
+service that signs users in itself and calls Helix for them. List every `aud`
+value the client's ID tokens carry. Helix accepts such a token only if:
+
+- its `iss` matches `issuer` or an entry in `additional_issuers`, and its
+  signature verifies against the configured provider's signing keys.
+- every `aud` value is the public client, `audience` or one of
+  `additional_audiences`;
+- any `azp`, `client_id` or `appid` claim names the client that `aud` names;
+- it carries no `scope` or `scp` claim.
+
+Helix keys provider accounts by issuer and subject. Sign-ins with the same
+issuer and subject resolve to the same account. With `server_side_sessions: true`,
+the broker supplies the Helix credential used for API calls.
 
 Discovery advertises the configured source for direct public clients and
 `access_token` for brokered profiles. Brokered clients receive a Helix-issued

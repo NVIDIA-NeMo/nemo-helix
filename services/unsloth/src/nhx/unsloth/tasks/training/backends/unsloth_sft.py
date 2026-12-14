@@ -388,7 +388,11 @@ def train_sft(
             )
 
             # Resume, or a rerun after a crash, continues from the newest complete checkpoint.
-            paused_step = take_pause_marker(pause_marker_path(checkpoint_dir))
+            marker_path = pause_marker_path(checkpoint_dir)
+            metadata_path = marker_path.with_suffix(".json")  # what else the pause tells the resume
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8")) if metadata_path.exists() else {}
+            metadata_path.unlink(missing_ok=True)
+            paused_step = take_pause_marker(marker_path)
             resume = newest_complete_checkpoint(checkpoint_dir)
             resume_step = 0
             if resume is not None:
@@ -399,8 +403,11 @@ def train_sft(
             # A rerun can restore an earlier step than the last one reported.
             progress.rewind_to(resume_step)
 
+            # The pause skipped its step's validation; do it once restored, unless an earlier step was restored.
+            validate_on_resume = metadata.get("validation_skipped") and paused_step == resume_step
+
             with PausePoller(job_ctx, SERVICE_NAME) as poller:
-                pause = create_pause_callback(poller.requested)
+                pause = create_pause_callback(poller.requested, validate_on_resume)
                 trainer = SFTTrainer(
                     model=model,
                     processing_class=tokenizer,
@@ -409,11 +416,13 @@ def train_sft(
                     args=args,
                     callbacks=[create_hf_trainer_progress_callback(progress), pause],
                 )
+                pause.trainer = trainer
                 train_result = trainer.train(resume_from_checkpoint=str(resume[0]) if resume is not None else None)
 
         if pause.stopped:
-            # Tells the resumed run that it must restore a checkpoint.
-            write_pause_marker(pause_marker_path(checkpoint_dir), trainer.state.global_step)
+            # Tells the resumed run that it must restore a checkpoint; the metadata goes first.
+            metadata_path.write_text(json.dumps({"validation_skipped": pause.validation_skipped}), encoding="utf-8")
+            write_pause_marker(marker_path, trainer.state.global_step)
             logger.info(f"Training paused at step {trainer.state.global_step}; checkpoint saved, nothing published")
             return {
                 "paused": True,

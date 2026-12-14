@@ -89,8 +89,9 @@ Jobs can select an execution profile. Enable sandboxing on every profile availab
 | `sandboxed_gym_profiles` | `{}` | Override the deployment default by execution profile name, for example `{"isolated": true}`. An omitted profile uses `default`; unlisted profiles inherit `sandboxed_gym_default`. |
 | `sandbox_cluster_capable` | `false` | Confirm that this Evaluator deployment can provision sandbox hosts. |
 | `sandbox_runtime_image` | unset | Fully qualified `nhx-gym-host` image containing NeMo Gym and the host runtime. |
-| `sandbox_job_storage_pvc_claim` | unset | Shared claim for staged environments and Gym workspaces. With the direct Docker host provider, you can leave this unset to use job-local directories. |
-| `sandbox_host_provider` | `opensandbox` | Host provider. `docker` is for local debugging and is not an isolation boundary. |
+| `sandbox_job_storage_pvc_claim` | unset | Shared claim for staged environments and Gym workspaces. With the direct Docker host provider, you can leave this unset to use job-local directories. The `sandbox-backend` provider doesn't use it. |
+| `sandbox_host_provider` | `opensandbox` | Host provider. `docker` is for local debugging and is not an isolation boundary. `sandbox-backend` runs the host on a registered sandbox backend. See [Sandbox backend provider](#sandbox-backend-provider). |
+| `sandbox_job_mount_root` | `/job` | Directory in the Gym host's sandbox that holds the job's `environment`, `dataset` and `work` directories, for every provider. An absolute path other than `/`. |
 | `sandbox_host_provider_options` | `{}` | Provider-specific connection options. Helm supplies the OpenSandbox protocol separately. |
 | `sandbox_environment_sub_path` | `environment` | Read-only environment location within job storage. |
 | `sandbox_workspace_sub_path` | `workspace` | Read-write Gym workspace location within job storage. |
@@ -103,7 +104,7 @@ Jobs can select an execution profile. Enable sandboxing on every profile availab
 | `sandbox_docker_profile` | unset | Image, settings and extra egress for Gym jobs that set `docker: true`. Unset refuses those jobs. See [Run Docker in Gym servers](#run-docker-in-gym-servers). |
 
 Evaluator requires at least one entry across `sandbox_policy_base_urls` and
-`sandbox_egress_allow`. The OpenSandbox provider applies a deny-by-default policy and adds the
+`sandbox_egress_allow`, except for the `sandbox-backend` provider with `platform_egress: true`. The OpenSandbox provider applies a deny-by-default policy and adds the
 trusted episode broker automatically.
 
 ## Configure model egress
@@ -133,12 +134,17 @@ install, and the package's `wheels/` directory supplies everything their `requir
 add. Only `native-v1` custom environments install from an index at job start; for those, allow
 `pypi.org:443` and `files.pythonhosted.org:443`, or whichever index mirror the cluster uses.
 
-When `sandbox_egress_allow` is empty and the job runs a `wheels-v1` environment on the OpenSandbox
-provider, Evaluator starts the host in offline mode: `uv` never consults an index and the Hugging Face libraries read only
+When `sandbox_egress_allow` is empty and the job runs a `wheels-v1` environment on the OpenSandbox or
+`sandbox-backend` provider, Evaluator starts the host in offline mode: `uv` never consults an index and the Hugging Face libraries read only
 from the cache the package vendored. A dependency or dataset the package forgot then fails with a
 named error at startup instead of a blocked connection later. Any entry in `sandbox_egress_allow`,
-or for a `docker: true` job in the Docker profile's `egress_allow`, leaves the host online. The run records the decision as `environment_offline` in its runner
-provenance.
+or for a `docker: true` job in the Docker profile's `egress_allow`, turns offline mode off, and that only lets
+the Hugging Face libraries download. A `wheels-v1` environment's packages stay offline either way: its wheels
+install from the package's own `wheels/` directory with no index, and `uv` stays offline for its servers unless
+`allow_internet` is on. The run records the decision as `environment_offline` in its runner
+provenance. The `sandbox-backend` provider follows the same rule, even with `platform_egress: true`, where
+the allowlist doesn't otherwise apply: an empty list runs a `wheels-v1` host offline, and any entry turns offline
+mode off.
 
 Submitters cannot extend these lists from `GymRunnerTarget`. This prevents an environment from
 widening its own network access.
@@ -390,6 +396,37 @@ subprocess.run(
 
 The login is stored for the Gym host's container user, so every Gym server in the host can pull
 with it.
+
+## Sandbox backend provider
+
+Set `sandbox_host_provider: sandbox-backend` to run the Gym host on any sandbox service that has a
+registered `nhx_sandbox` backend. The service's backend package must be installed in the evaluation job's
+image, and reads its own endpoint and credentials from operator configuration.
+
+```yaml
+platformConfig:
+  evals:
+    sandboxed_gym_default: true
+    sandbox_cluster_capable: true
+    sandbox_host_provider: sandbox-backend
+    sandbox_host_provider_options:
+      backend: my-sandbox-service
+      # Use the service's own network rules for the host, for a service that can't set egress per sandbox.
+      platform_egress: true
+    # Copied in rather than mounted, so this must be writable in the host's image.
+    sandbox_job_mount_root: /workspace/job
+```
+
+This provider doesn't need `sandbox_job_storage_pvc_claim`, the claim other providers mount into the Gym host:
+the job copies its staged environment into the sandbox from the job's own storage instead. The execution
+profile still needs its persistent job storage, because the job's steps stage the environment there, and Jobs
+refuses a Kubernetes or Volcano profile without it. The job reaches the host through commands and files rather
+than a network port. It doesn't yet
+support nested episode sandboxes or agent bundles.
+
+With `platform_egress: true`, the sandbox service's own network rules decide what the host can reach.
+`sandbox_policy_base_urls` and `sandbox_egress_allow` aren't applied, so Evaluator doesn't require them.
+Without it, the backend must be able to apply them to each sandbox.
 
 ## Local Docker provider
 

@@ -22,7 +22,7 @@ from nemo_helix_plugin.jobs.execution_profiles import (
     KubernetesVolumeMount as PluginKubernetesVolumeMount,
 )
 from nhx.core.jobs.app.schemas import BaseExecutionProfile
-from pydantic import ConfigDict, Field
+from pydantic import AnyHttpUrl, ConfigDict, Field
 
 # Must not import the ``kubernetes`` client: platform startup loads these models; conversions live in ``common``.
 
@@ -74,6 +74,11 @@ class BaseKubernetesExecutionProfileConfig(PluginBaseKubernetesExecutionProfileC
 
     storage: KubernetesJobStorageConfig = Field(
         default_factory=KubernetesJobStorageConfig, description="Storage configuration for the Kubernetes job pods."
+    )
+    task_io_otlp_logs_endpoint: AnyHttpUrl | None = Field(
+        default=None,
+        exclude=True,
+        description="Platform-managed OTLP/HTTP logs endpoint for launcher task I/O observations.",
     )
 
 

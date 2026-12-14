@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
+import { DisabledReasonTooltip } from '@nemo/common/src/components/DisabledReasonTooltip';
 import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { ListCheckmark, Add } from '@nemo/icons/icons';
@@ -163,17 +164,18 @@ export const GuardrailTestCasesEditor: FC<GuardrailTestCasesEditorProps> = ({
               { value: 'saved', children: 'Saved' },
             ]}
           />
-          <LoadingButton
-            kind="primary"
-            height={32}
-            loading={isRunning}
-            disabled={!checks.length || isRunning || !hasMainModel}
-            title={runBlockedReason}
-            onClick={() => void handleRunAll()}
-          >
-            <ListCheckmark size="16" />
-            Run {checks.length} {checks.length === 1 ? 'Test' : 'Tests'}
-          </LoadingButton>
+          <DisabledReasonTooltip reason={runBlockedReason}>
+            <LoadingButton
+              kind="primary"
+              height={32}
+              loading={isRunning}
+              disabled={!checks.length || isRunning || (!hasMainModel && 'focusable')}
+              onClick={() => void handleRunAll()}
+            >
+              <ListCheckmark size="16" />
+              Run {checks.length} {checks.length === 1 ? 'Test' : 'Tests'}
+            </LoadingButton>
+          </DisabledReasonTooltip>
         </Flex>
       </Flex>
 

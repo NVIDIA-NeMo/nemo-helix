@@ -255,6 +255,9 @@ export interface EvaluationFormValues {
   fieldMapping: Record<CanonicalField, string>;
   /** Model under test. Always chosen per run, overriding any saved config. */
   model: string;
+  /** Name of the experiment this run's results are published to. Empty to publish nowhere, which is
+   *  also what every run did before the field existed. Chosen per run, never part of a saved config. */
+  experiment: string;
   body: {
     /** Which metrics are scored. At least one must be selected. */
     metrics: Record<SelectableMetric, boolean>;
@@ -309,6 +312,7 @@ export const EVALUATION_FORM_DEFAULTS: EvaluationFormValues = {
   dataset: null,
   fieldMapping: EMPTY_FIELD_MAPPING,
   model: '',
+  experiment: '',
   body: {
     metrics: {
       'llm-judge': true,
@@ -351,6 +355,7 @@ export const evaluationSchema = z
     configSource: z.string(),
     name: entityNameField(),
     model: z.string().min(1, 'Select a model to evaluate.'),
+    experiment: z.string(),
     dataset: z.string().min(1, 'Select an input file.').nullable(),
     // Explicit rather than `z.record(z.enum(...))`, which zod infers as
     // `Partial<Record<...>>` and so cannot satisfy the form type's required keys.

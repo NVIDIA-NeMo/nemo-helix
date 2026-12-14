@@ -428,6 +428,19 @@ paths:
           description: Filter by lifecycle status.
           title: Status
         description: Filter by lifecycle status.
+      - name: include_experiment_count
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Whether to fill in each insight's `experiment_group_count`.
+            Counting makes one Intake request per insight, so pass false when the
+            counts are not needed. When false, the count is null.
+          default: true
+          title: Include Experiment Count
+        description: Whether to fill in each insight's `experiment_group_count`. Counting
+          makes one Intake request per insight, so pass false when the counts are
+          not needed. When false, the count is null.
       - name: page
         in: query
         required: false

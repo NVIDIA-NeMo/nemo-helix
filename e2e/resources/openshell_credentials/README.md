@@ -3,7 +3,7 @@
 
 # OpenShell credential flow E2E
 
-`e2e/test_openshell_credentials.py` sends synthetic credentials through real Helix Secrets, workload controllers, the credential driver and OpenShell 0.1.6. The receiver checks the Authorization header it receives. The sandbox probe keeps its original placeholder in one process throughout renewal and rotation.
+`e2e/test_openshell_credentials.py` sends synthetic credentials through real Helix Secrets, workload controllers, the credential driver and OpenShell 0.1.12. The receiver checks the Authorization header it receives. The sandbox probe keeps its original placeholder in one process throughout renewal and rotation.
 
 The scenarios exercise auth-disabled Jobs and Deployments: uninterrupted requests beyond two credential lifetimes, rotation, blocked direct Secrets access, preserved external-service rules, provider removal after secret deletion, and continued denial when the secret is recreated. A heartbeat over the allowed health route confirms the original probe remains active. Before recreating the secret, the test requires a completed denied request within the credential lifetime plus ten seconds for request completion.
 
@@ -39,7 +39,7 @@ uv run --frozen pytest e2e/test_openshell_credentials.py --run-e2e -v
   "deployment_executor": "credential-e2e",
   "provider_profile": "credential-e2e-service",
   "cache_lifetime_seconds": 30,
-  "version": "0.1.6",
+  "version": "0.1.12",
   "auth_enabled": false
 }
 ```

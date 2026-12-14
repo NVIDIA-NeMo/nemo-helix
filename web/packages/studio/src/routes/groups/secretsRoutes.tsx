@@ -3,10 +3,10 @@
 
 import { RouteErrorPanel } from '@nemo/common/src/components/ErrorPanel';
 import { ROUTES } from '@studio/constants/routes';
-import { lazy } from 'react';
+import { lazyRoute } from '@studio/routes/lazyRoute';
 import type { RouteObject } from 'react-router';
 
-const SecretsListRoute = lazy(() =>
+const SecretsListRoute = lazyRoute(() =>
   import('@studio/routes/SecretsListRoute').then((module) => ({ default: module.SecretsListRoute }))
 );
 

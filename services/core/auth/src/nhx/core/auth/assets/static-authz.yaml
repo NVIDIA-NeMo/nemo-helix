@@ -451,6 +451,13 @@ authz:
     TaskImageBuildRunner:
       description: "Scoped entity access for Kubernetes task-image-build workers"
       permissions: []
+    ModelMetadataController:
+      description: "List models and providers and refresh model metadata"
+      permissions:
+      - models.list
+      - models.read
+      - models.update
+      - inference.providers.list
     ServiceSystem:
       description: >-
         Internal Helix service principal (principal IDs matching service:*). Used when no
@@ -458,6 +465,10 @@ authz:
         Wildcard permission grants every API permission for known endpoints.
       permissions:
       - "*"
+
+  # These service principals have a fixed role and need an explicit grant on each method.
+  restricted_service_roles:
+    service:model-metadata: ModelMetadataController
 
   # Explicit direct/delegated endpoint requirements. Missing branches deny that call type.
   endpoints:
@@ -2648,6 +2659,7 @@ authz:
         - platform:read
     /apis/models/v2/workspaces/{workspace}/models:
       get:
+        allowed_restricted_services: [service:model-metadata]
         direct:
           actor_perms:
           - models.list
@@ -2701,6 +2713,29 @@ authz:
           actor_perms: []
           subject_perms:
           - models.adapters.update
+        scopes:
+        - models:write
+        - platform:write
+    /apis/models/v2/workspaces/{workspace}/models/{model_id}/metadata:
+      get:
+        x-not-in-openapi: true
+        restricted_services_only: true
+        allowed_restricted_services: [service:model-metadata]
+        callers: [service_principal]
+        direct:
+          actor_perms:
+          - models.read
+        scopes:
+        - models:read
+        - platform:read
+      patch:
+        x-not-in-openapi: true
+        restricted_services_only: true
+        allowed_restricted_services: [service:model-metadata]
+        callers: [service_principal]
+        direct:
+          actor_perms:
+          - models.update
         scopes:
         - models:write
         - platform:write
@@ -2795,8 +2830,21 @@ authz:
         scopes:
         - models:write
         - platform:write
+    /apis/models/v2/workspaces/{workspace}/models/{model_id}/metadata/lookup:
+      post:
+        x-not-in-openapi: true
+        restricted_services_only: true
+        allowed_restricted_services: [service:model-metadata]
+        callers: [service_principal]
+        direct:
+          actor_perms:
+          - models.update
+        scopes:
+        - models:write
+        - platform:write
     /apis/models/v2/workspaces/{workspace}/providers:
       get:
+        allowed_restricted_services: [service:model-metadata]
         direct:
           actor_perms:
           - inference.providers.list

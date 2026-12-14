@@ -245,6 +245,12 @@ func runExecWithStdin(args []string) (exitCode int, err error) {
 
 // runExec runs the specified command with arguments, injecting secrets as environment variables if specified
 func runExec(ctx context.Context, args []string, stdinReader io.Reader) (int, error) {
+	taskIO, closeTaskIO := setupTaskIOTracker(ctx)
+	defer closeTaskIO()
+	return runTask(ctx, args, stdinReader, taskIO)
+}
+
+func runTask(ctx context.Context, args []string, stdinReader io.Reader, taskIO *taskIOTracker) (int, error) {
 	ctx = withLauncherSession(ctx)
 	// Command and arguments
 	cmdName := args[0]
@@ -327,9 +333,16 @@ func runExec(ctx context.Context, args []string, stdinReader io.Reader) (int, er
 		logger.Printf("Terminated before starting main process: %v\n", ctx.Err())
 		return 1, ctx.Err()
 	}
+	if taskIO != nil {
+		taskIO.beforeStart()
+	}
 	if err := cmd.Start(); err != nil {
 		logger.Printf("Error starting command: %v\n", err)
 		return 1, err
+	}
+	var stopTaskIO func()
+	if taskIO != nil {
+		stopTaskIO = taskIO.startPolling(cmd.Process.Pid)
 	}
 
 	// WaitGroup to ensure all output is processed before returning
@@ -375,6 +388,10 @@ func runExec(ctx context.Context, args []string, stdinReader io.Reader) (int, er
 
 	// Now that all output has been read, wait for the process to finish.
 	err = cmd.Wait()
+	if taskIO != nil {
+		stopTaskIO()
+		taskIO.afterWait(cmd.ProcessState != nil)
+	}
 
 	exitCode := cmd.ProcessState.ExitCode()
 	if err != nil {

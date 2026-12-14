@@ -2098,6 +2098,7 @@ def test_execute_job_create_route_stores_canonical_step_config() -> None:
         return response
 
     fake_jobs = SimpleNamespace(create_job=_create_job)
+    fake_jobs.with_retry = lambda _policy: fake_jobs
     with (
         patch("nemo_helix_plugin.jobs.api_factory.AsyncJobsClient.from_client", return_value=fake_jobs),
         patch("nemo_agents_plugin.jobs.execute.AsyncFilesClient.from_client", return_value=sdk.files),

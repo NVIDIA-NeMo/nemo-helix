@@ -9,6 +9,7 @@ import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { useQueryParams } from '@nemo/common/src/hooks/useQueryParams';
 import { useEvalsGetTaskset } from '@nemo/sdk/generated/evals/evals-plugin-tasksets-routes';
 import { Anchor, Block, Flex, PageHeader, Stack, Tabs } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { FeatureFlagBadge } from '@studio/components/FeatureFlagBadge';
 import { Loading } from '@studio/components/Layouts/Loading';
 import { ROUTE_PARAMS } from '@studio/constants/routes';
@@ -52,6 +53,28 @@ export const TasksetDetailRoute: FC = () => {
   });
 
   const { data: taskset, isPending, error } = useEvalsGetTaskset(workspace, tasksetName);
+
+  // Same gates as the header menu and tabs, which render only once the taskset loads.
+  usePageCommands([
+    {
+      id: 'taskset.edit',
+      title: 'Edit taskset',
+      keywords: ['update', 'modify', 'tasks'],
+      enabled: !!taskset,
+      perform: () => {
+        if (taskset) {
+          setActionRequest({ action: 'edit', taskset });
+        }
+      },
+    },
+    ...TASKSET_DETAIL_TABS.map(({ value, label }) => ({
+      id: `tab.${value}`,
+      title: `Go to ${label} tab`,
+      keywords: [tasksetName, 'tab'],
+      enabled: !!taskset && value !== tab,
+      perform: () => navigate(getTasksetDetailRoute(workspace, tasksetName, { tab: value })),
+    })),
+  ]);
 
   if (!isTasksetDetailTab(tab)) {
     return <Navigate to={getTasksetDetailRoute(workspace, tasksetName)} replace />;

@@ -12,6 +12,7 @@ from nemo_helix_plugin.client.errors import NotFoundError, PermissionDeniedError
 from nemo_helix_plugin.files.client import AsyncFilesClient
 from nemo_helix_plugin.files.storage_config import HuggingfaceStorageConfig, NGCStorageConfig
 from nemo_helix_plugin.files.types import FilesetFileOutput, FilesetOutput
+from nemo_helix_plugin.models.types import UpdateModelMetadataRequest
 from nhx.common.api.common import Page, PaginationData
 from nhx.common.api.filter import ComparisonOperation, FilterOperation, FilterOperator, LogicalOperation
 from nhx.common.api.parsed_filter import ParsedFilter
@@ -20,6 +21,7 @@ from nhx.common.entities import ALL_WORKSPACES, ListResponse
 from nhx.common.entities.client import EntityClient, EntityConflictError, EntityNotFoundError
 from nhx.core.models.api.permissions import can_set_tool_call_plugin, check_fileset_access
 from nhx.core.models.config import config
+from nhx.core.models.constants import MODEL_METADATA_TARGET_NOT_FOUND
 from nhx.core.models.entities import Adapter, Model, ModelDeploymentConfig
 from nhx.core.models.schemas import Adapter as AdapterSchema
 from nhx.core.models.schemas import (
@@ -628,6 +630,27 @@ class ModelEntityService:
         updated: Model = await self.entity_client.update(model)
         logger.info(f"Successfully updated model entity: {workspace}/{name}")
         return _model_to_model_entity(updated, adapters_map, verbose)
+
+    async def get_model_by_id(self, workspace: str, model_id: str) -> Model:
+        try:
+            model: Model = await self.entity_client.get_by_id(Model, model_id)
+        except EntityNotFoundError as exc:
+            raise EntityNotFoundError("Model not found", code=MODEL_METADATA_TARGET_NOT_FOUND) from exc
+        if model.workspace != workspace:
+            raise EntityNotFoundError("Model not found", code=MODEL_METADATA_TARGET_NOT_FOUND)
+        return model
+
+    async def update_model_metadata(self, workspace: str, model_id: str, request: UpdateModelMetadataRequest) -> None:
+        model = await self.get_model_by_id(workspace, model_id)
+        if model.db_version != request.expected_db_version:
+            raise EntityConflictError("Model changed since it was read")
+
+        model.metadata = request.metadata
+        # The entity update checks this model's ID and database version again at write time.
+        try:
+            await self.entity_client.update(model)
+        except EntityNotFoundError as exc:
+            raise EntityNotFoundError("Model not found", code=MODEL_METADATA_TARGET_NOT_FOUND) from exc
 
     async def delete_model_entity(self, workspace: str, name: str) -> bool:
         """Delete a model entity by workspace and name."""

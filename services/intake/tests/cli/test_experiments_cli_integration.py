@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Iterator
+from concurrent.futures import ProcessPoolExecutor
 from unittest.mock import AsyncMock
 
 import pytest
@@ -28,11 +29,17 @@ from typer.testing import CliRunner
 app = ExperimentsCLI().get_cli()
 
 
+def _skip_atif_ingest_warm_up(self: IntakeService, executor: ProcessPoolExecutor, workers: int) -> None:
+    return None
+
+
 @pytest.fixture(scope="module")
 def asgi_client() -> Iterator[NemoClient]:
     """Typed client whose transport is the in-process Intake ASGI app."""
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(IntakeService, "is_ready", AsyncMock(return_value=True))
+        # Module scope starts before the conftest's per-test cold-pool fixture, so skip the warm-up here too.
+        mp.setattr(IntakeService, "_warm_atif_ingest_executor", _skip_atif_ingest_warm_up)
         intake_config = IntakeConfig(clickhouse_config=ClickHouseConfig(url="http://127.0.0.1:1"))
         with create_test_client(
             IntakeService,

@@ -194,13 +194,17 @@ describe('AgentEvaluationWizard parallel requests', () => {
     );
     await setParallelism(user, '2');
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Next' })).not.toHaveAttribute('aria-disabled')
+    );
     await user.click(screen.getByRole('button', { name: 'Next' }));
     const runName = await screen.findByLabelText('Evaluation Run Name');
     await user.clear(runName);
     await user.type(runName, 'run-1');
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Run Evaluation' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Run Evaluation' })).not.toHaveAttribute(
+        'aria-disabled'
+      )
     );
     await user.click(screen.getByRole('button', { name: 'Run Evaluation' }));
 
@@ -222,7 +226,9 @@ describe('AgentEvaluationWizard parallel requests', () => {
     await setParallelism(user, '2');
 
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Run Evaluation' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Run Evaluation' })).not.toHaveAttribute(
+        'aria-disabled'
+      )
     );
     await user.click(screen.getByRole('button', { name: 'Run Evaluation' }));
 

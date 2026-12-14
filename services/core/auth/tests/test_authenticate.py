@@ -353,6 +353,7 @@ def test_ext_authz_reads_x_api_key_only_for_model_routes(tmp_path, path: str, ac
     if accepted:
         assert response.status_code == 200
         assert response.headers["X-NHX-Principal-Id"] == "writer@example.com"
+        assert resolver.await_args is not None
         assert resolver.await_args.args[1] == "signed.jwt.token"
     else:
         assert response.status_code == 401
@@ -422,8 +423,12 @@ def test_web_session_without_session_version_is_rejected():
 
 @pytest.mark.parametrize("method", ["GET", "HEAD"])
 @pytest.mark.parametrize("path", ["/ext-authz", "/ext-authz/apis/entities/v2/workspaces/default"])
-def test_ext_authz_resolves_web_session_to_principal_headers(tmp_path, method: str, path: str):
+@pytest.mark.parametrize("with_external_exchange", [False, True])
+def test_ext_authz_resolves_web_session_to_principal_headers(
+    tmp_path, method: str, path: str, with_external_exchange: bool
+):
     config = _web_session_config(tmp_path)
+    config.oidc.public_client = OIDCPublicClientConfig(client_id="public", token_exchange=with_external_exchange)
     (tmp_path / "private.pem").write_bytes(_private_key_pem())
     credential_store = AsyncMock(spec=AccountCredentialStore)
     credential_store.get_active.return_value = _web_session_record()
@@ -436,6 +441,7 @@ def test_ext_authz_resolves_web_session_to_principal_headers(tmp_path, method: s
         )
 
     assert response.status_code == 200
+    assert "Authorization" not in response.headers
     assert response.content == b""
     assert response.headers["X-NHX-Principal-Id"] == "user-1"
     assert response.headers["X-NHX-Actor-Account-Id"] == "account-1"

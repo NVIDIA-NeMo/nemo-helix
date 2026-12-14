@@ -264,15 +264,14 @@ class GymAgentTaskRunner:
         except TimeoutError:
             await terminate(proc, grace_s=self._config.shutdown_grace_s)
             raise RuntimeError(
-                f"`gym env validate` did not finish within {VALIDATE_TIMEOUT_S}s for resources-server "
-                f"{self._config.resources_server!r}"
+                f"`gym env validate` did not finish within {VALIDATE_TIMEOUT_S}s for {self._config.selection_label}"
             ) from None
 
         report = stdout.decode("utf-8", errors="replace").strip()
         (work_dir / "gym_validate.log").write_text(report, encoding="utf-8")
         if proc.returncode != 0:
             raise RuntimeError(
-                f"Gym rejected the composed config for resources-server {self._config.resources_server!r} "
+                f"Gym rejected the composed config for {self._config.selection_label} "
                 f"before any server started. `gym env validate` said:\n\n{report}"
             )
         logger.debug("gym env validate: %s", report)
@@ -484,7 +483,7 @@ class GymAgentTaskRunner:
                 "that emitted it."
             )
         return (
-            f"Gym servers for resources-server {cfg.resources_server!r} were not ready within "
+            f"Gym servers for {cfg.selection_label} were not ready within "
             f"startup_timeout_s={cfg.startup_timeout_s}s. {detail}\n"
             f"Full startup output: {env_log}\n"
             "If the environment installs heavy dependencies or builds a container image on first run, "
@@ -500,7 +499,7 @@ class GymAgentTaskRunner:
         exception has to carry the reason itself.
         """
         return (
-            f"`gym env start` for resources-server {self._config.resources_server!r} exited early "
+            f"`gym env start` for {self._config.selection_label} exited early "
             f"(rc={returncode}) before all servers were ready.\n"
             f"Full startup output: {env_log}\n"
             f"{startup_output_excerpt(env_log_text)}"

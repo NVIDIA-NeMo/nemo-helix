@@ -83,8 +83,7 @@ jobs:
     - provider: cpu
       profile: garak
       backend: docker
-      config:
-        launcher_tool_path: ./services/core/jobs/jobs-launcher/jobs-launcher
+      config: {}
     # Customizer (automodel / unsloth) GPU jobs. The unsloth backend stamps the
     # profile name "gpu" onto all 4 steps, so both cpu/gpu and gpu/gpu must
     # exist. `profile` is a name, not a resource claim — `provider` governs
@@ -92,21 +91,16 @@ jobs:
     - provider: cpu
       profile: gpu
       backend: docker
-      config:
-        launcher_tool_path: ./services/core/jobs/jobs-launcher/jobs-launcher
+      config: {}
     - provider: gpu
       profile: gpu
       backend: docker
-      config:
-        launcher_tool_path: ./services/core/jobs/jobs-launcher/jobs-launcher
+      config: {}
 
-  # Local path to the jobs-launcher binary used by the Docker job backend
   executor_defaults:
     docker:
       # Allow inspecting job containers regardless of completion status
       cleanup_completed_jobs_immediately: false
-      # Path to the jobs-launcher binary on the local filesystem
-      launcher_tool_path: ./services/core/jobs/jobs-launcher/jobs-launcher
       ttl_seconds_before_active: 60
       ttl_seconds_active: 3600
       ttl_seconds_after_finished: 300

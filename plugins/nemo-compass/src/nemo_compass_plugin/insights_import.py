@@ -83,7 +83,9 @@ def import_insights(client: CompassClient, *, workspace: str, agent: str, record
     if not records:
         return []
     response = client.list_insights(
-        workspace=workspace, query_params={"agent": agent, "page_size": 100, "sort": "created_at"}
+        workspace=workspace,
+        # Matching records to insights never reads the counts, and each costs an Intake request per insight.
+        query_params={"agent": agent, "page_size": 100, "sort": "created_at", "include_experiment_count": False},
     )
     # Read every page, including resolved/deleted insights, before choosing identities.
     existing: list[Insight] = [item for item in response.items() if item.agent == agent and item.workspace == workspace]

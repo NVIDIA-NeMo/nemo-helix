@@ -14,7 +14,7 @@ import { copyFilesetToLocal } from '@studio/api/files/copyFilesetToLocal';
 import {
   filesetCreateFormSchema,
   type FilesetCreateFormData,
-} from '@studio/components/FilesetCreateModal/constants';
+} from '@studio/components/filesets/CopyFilesetModal/schema';
 import { FilesetNameField } from '@studio/components/filesets/FilesetNameField';
 import { filesetNameTakenMessage } from '@studio/components/filesets/filesetNames';
 import { invalidateFilesetNameCheck } from '@studio/components/filesets/hooks/useFilesetNameStatus';

@@ -6,8 +6,10 @@
  * Generates types for all OpenAPI specs in the NeMo Helix repository.
  *
  * The generated tree under `./generated/` is gitignored. To keep `pnpm install`
- * cheap, this script writes a content-hash sentinel after a successful run and
- * skips regeneration when the inputs haven't changed. Pass `--force` to bypass.
+ * cheap, this script writes content-hash sentinels after a successful run and
+ * skips regeneration when the inputs haven't changed. Each service has its own
+ * sentinel, so a tree restored from an older cache only regenerates the services
+ * whose spec or generator changed. Pass `--force` to bypass.
  */
 
 import crypto from 'crypto';
@@ -16,16 +18,30 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { serviceConfigs } from './orval/constants';
+import { COMPLETE_MARKER } from './orval/generate-schema-extensions';
+import {
+  assertDistinctServicePaths,
+  clearServiceOutput,
+  hasOutput,
+  listGeneratorSources,
+  markServiceFresh,
+  planGeneration,
+  type ServiceExpectation,
+} from './orval/generationCache';
 
 const FORCE = process.argv.includes('--force');
 const GENERATED_DIR = path.join(__dirname, 'generated');
-const HASH_FILE = path.join(GENERATED_DIR, '.input-hash');
+const CAPABILITIES_REGISTRY = path.join(GENERATED_DIR, 'capabilities', 'registry.ts');
+const SCHEMA_EXTENSIONS_DIR = path.join(GENERATED_DIR, 'schema-extensions');
 const ORVAL_DIR = path.join(__dirname, 'orval');
 const MIN_SERVICE_PIPELINES = 4;
 const MAX_PROCESSES_ENV = 'WEB_SDK_GEN_MAX_PROCESSES';
 const MAX_PROCESSES_PATTERN = /^(\d+)(%)?$/;
 
 const services = Object.keys(serviceConfigs) as Array<keyof typeof serviceConfigs>;
+const USES_SCHEMA_EXTENSIONS = services.some(
+  (service) => (serviceConfigs[service].schemaExtensions?.length ?? 0) > 0
+);
 
 const availableParallelism = (): number =>
   typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
@@ -84,117 +100,134 @@ const readOrvalVersion = (): string => {
 };
 
 /**
- * Hash inputs to generation: all spec YAMLs, the orval version, and the
- * generator source files. Any of these changing invalidates the cache.
+ * Hash the inputs every service shares: the orval version and every generator
+ * source file (see listGeneratorSources). Any of these changing invalidates
+ * every service.
  */
-const computeInputHash = (): string => {
+const computeSharedHash = (): string => {
   const hash = crypto.createHash('sha256');
-
-  for (const [service, config] of Object.entries(serviceConfigs)) {
-    hash.update(`service:${service}\n`);
-    if (config.url.startsWith('http')) {
-      // Remote specs aren't cacheable here; including the URL still lets the
-      // hash invalidate when the URL itself changes.
-      hash.update(`url:${config.url}\n`);
-      continue;
-    }
-    const filePath = path.resolve(ORVAL_DIR, config.url);
-    hash.update(fs.readFileSync(filePath));
+  hash.update(`orval:${readOrvalVersion()}\n`);
+  for (const file of listGeneratorSources(__dirname)) {
+    hash.update(`file:${path.relative(__dirname, file)}\n`);
+    hash.update(fs.readFileSync(file));
     hash.update('\n');
   }
-
-  hash.update(`orval:${readOrvalVersion()}\n`);
-
-  const generatorSources = [
-    path.join(__dirname, 'orval.config.ts'),
-    path.join(ORVAL_DIR, 'generate.ts'),
-    path.join(ORVAL_DIR, 'constants.ts'),
-    path.join(ORVAL_DIR, 'format-generated.ts'),
-    path.join(ORVAL_DIR, 'generateCustomFetcher.ts'),
-    path.join(ORVAL_DIR, 'operationNameOverride.ts'),
-    path.join(ORVAL_DIR, 'generate-capabilities.ts'),
-    path.join(ORVAL_DIR, 'generate-schema-extensions.ts'),
-    path.join(__dirname, 'generateAll.ts'),
-    path.join(__dirname, 'package.json'),
-  ];
-  for (const file of generatorSources) {
-    if (fs.existsSync(file)) {
-      hash.update(fs.readFileSync(file));
-      hash.update('\n');
-    }
-  }
-
   return hash.digest('hex');
 };
 
 /**
- * The cache is valid only when (1) the hash file exists and matches the
- * current input hash, and (2) the generated tree actually has content beyond
- * the sentinel — protects against partially-deleted output.
+ * Each service's expected state, keyed by output path: a hash of the shared hash plus its spec,
+ * and the outputs its generation always writes.
  */
-const isCacheValid = (currentHash: string): boolean => {
-  if (!fs.existsSync(HASH_FILE)) {
-    return false;
-  }
-  if (!fs.existsSync(GENERATED_DIR)) {
-    return false;
-  }
-  const entries = fs.readdirSync(GENERATED_DIR).filter((name) => name !== '.input-hash');
-  if (entries.length === 0) {
-    return false;
-  }
-  const stored = fs.readFileSync(HASH_FILE, 'utf8').trim();
-  return stored === currentHash;
-};
-
-const writeHash = (hash: string) => {
-  fs.mkdirSync(GENERATED_DIR, { recursive: true });
-  fs.writeFileSync(HASH_FILE, hash);
+const computeServiceExpectations = (sharedHash: string): Record<string, ServiceExpectation> => {
+  assertDistinctServicePaths(generationConfigs.map(({ service }) => serviceConfigs[service].path));
+  return Object.fromEntries(
+    generationConfigs.map(({ service }) => {
+      const config = serviceConfigs[service];
+      const hash = crypto.createHash('sha256');
+      hash.update(`shared:${sharedHash}\nservice:${service}\n`);
+      if (config.url.startsWith('http')) {
+        // Remote specs aren't cacheable here; including the URL still lets the
+        // hash invalidate when the URL itself changes.
+        hash.update(`url:${config.url}\n`);
+      } else {
+        hash.update(fs.readFileSync(path.resolve(ORVAL_DIR, config.url)));
+      }
+      const outputs = ['index.ts', 'schema', ...(config.zod ? ['zod'] : [])];
+      return [config.path, { hash: hash.digest('hex'), outputs }];
+    })
+  );
 };
 
 const main = async () => {
-  const currentHash = computeInputHash();
+  const expectations = computeServiceExpectations(computeSharedHash());
+  const { stale, orphaned } = planGeneration(GENERATED_DIR, expectations, FORCE);
+  // Shared outputs: a service's own pipeline writes these, so a fresh service doesn't rebuild them.
+  const missingSchemaExtensions = () =>
+    USES_SCHEMA_EXTENSIONS && !fs.existsSync(path.join(SCHEMA_EXTENSIONS_DIR, COMPLETE_MARKER));
 
-  if (!FORCE && isCacheValid(currentHash)) {
-    console.log('✓ SDK is up to date (input hash matches). Skipping generation.');
+  if (
+    stale.length === 0 &&
+    orphaned.length === 0 &&
+    hasOutput(CAPABILITIES_REGISTRY) &&
+    !missingSchemaExtensions()
+  ) {
+    console.log('✓ SDK is up to date (input hashes match). Skipping generation.');
     console.log('  Pass --force to regenerate anyway.');
     return;
+  }
+
+  // The schema-extension modules merge every opted-in service, and their generator never deletes a
+  // module it no longer writes. Rebuild them from scratch whenever anything is regenerated.
+  fs.rmSync(SCHEMA_EXTENSIONS_DIR, { recursive: true, force: true });
+
+  for (const servicePath of orphaned) {
+    console.log(`🧹 Removing output of unconfigured service: ${servicePath}`);
+    clearServiceOutput(GENERATED_DIR, servicePath);
   }
 
   if (FORCE) {
     console.log('🔁 --force passed; regenerating regardless of input hash.\n');
   } else {
-    console.log('🚀 Inputs changed (or no cached hash). Regenerating SDK...\n');
+    const reused = generationConfigs.length - stale.length;
+    console.log(
+      `🚀 Inputs changed (or no cached hash). Regenerating ${stale.length} service(s), reusing ${reused}...\n`
+    );
   }
 
-  const commands = generationConfigs.map(generateCommands);
-  const serviceNames = generationConfigs.map((config) => config.service);
-  const maxServicePipelines = maxProcesses();
-  const colors = ['red', 'blue', 'green', 'yellow', 'magenta', 'cyan', 'purple', 'white', 'gray'];
-
-  const concurrentlyArgs = [
-    '--max-processes',
-    maxServicePipelines,
-    '--names',
-    serviceNames.join(','),
-    '-c',
-    colors.slice(0, serviceNames.length).join(','),
-    ...commands.map((cmd) => `"${cmd}"`),
-  ];
-
-  const concurrentlyCommand = `pnpm exec concurrently ${concurrentlyArgs.join(' ')}`;
-
-  console.log(`Executing commands in parallel (max ${maxServicePipelines} service pipelines):`);
-  commands.forEach((cmd, index) => {
-    console.log(`  ${index + 1}. ${cmd}`);
-  });
-  console.log('');
+  const staleConfigs = generationConfigs.filter(({ service }) =>
+    stale.includes(serviceConfigs[service].path)
+  );
+  for (const servicePath of stale) {
+    clearServiceOutput(GENERATED_DIR, servicePath);
+  }
 
   try {
-    execSync(concurrentlyCommand, { stdio: 'inherit' });
+    if (staleConfigs.length > 0) {
+      const commands = staleConfigs.map(generateCommands);
+      const serviceNames = staleConfigs.map((config) => config.service);
+      const maxServicePipelines = maxProcesses();
+      const colors = [
+        'red',
+        'blue',
+        'green',
+        'yellow',
+        'magenta',
+        'cyan',
+        'purple',
+        'white',
+        'gray',
+      ];
+
+      const concurrentlyArgs = [
+        '--max-processes',
+        maxServicePipelines,
+        '--names',
+        serviceNames.join(','),
+        '-c',
+        colors.slice(0, serviceNames.length).join(','),
+        ...commands.map((cmd) => `"${cmd}"`),
+      ];
+
+      const concurrentlyCommand = `pnpm exec concurrently ${concurrentlyArgs.join(' ')}`;
+
+      console.log(`Executing commands in parallel (max ${maxServicePipelines} service pipelines):`);
+      commands.forEach((cmd, index) => {
+        console.log(`  ${index + 1}. ${cmd}`);
+      });
+      console.log('');
+
+      execSync(concurrentlyCommand, { stdio: 'inherit' });
+    }
+    if (missingSchemaExtensions()) {
+      console.log('\n🧩 Generating schema extension modules...');
+      execSync('pnpm run gen:schema-extensions', { stdio: 'inherit' });
+    }
     console.log('\n🧰 Generating LLM capability registry...');
     execSync('pnpm run gen:capabilities', { stdio: 'inherit' });
-    writeHash(currentHash);
+    for (const servicePath of stale) {
+      markServiceFresh(GENERATED_DIR, servicePath, expectations[servicePath].hash);
+    }
     console.log('\n🎉 All type generation completed successfully!');
   } catch {
     console.error('\n💥 Some type generation failed. Check the output above for details.');

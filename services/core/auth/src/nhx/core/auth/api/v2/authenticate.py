@@ -114,8 +114,8 @@ class _IssuerBoundary:
         # The background recheck in progress, kept so it is not garbage-collected mid-flight.
         self._recheck_task: asyncio.Task[None] | None = None
 
-    async def check(self, workload_token_exchange_service: WorkloadTokenExchangeService) -> None:
-        """Raise if IdP and NeMo-issued tokens could be confused, reusing a recent verdict."""
+    async def check(self, workload_token_exchange_service: WorkloadTokenExchangeService) -> bool:
+        """Raise on issuer overlap and return whether the boundary was verified."""
         if self._verdict is None:
             # With no verdict yet, the first check decides before any request is answered, so a
             # misconfiguration fails closed from the first request. Concurrent first requests
@@ -132,6 +132,8 @@ class _IssuerBoundary:
             # A new exception each time: re-raising one instance would grow its traceback, and keep
             # every failed request's frames alive, for as long as the verdict is reused.
             raise TokenIssuerBoundaryMisconfigurationError(self._misconfiguration_reason)
+
+        return self._verdict is _Verdict.CONSISTENT
 
     async def _recheck(self, workload_token_exchange_service: WorkloadTokenExchangeService) -> None:
         # A recheck reads the IdP as it is now. The validator caches discovery and JWKS for an
