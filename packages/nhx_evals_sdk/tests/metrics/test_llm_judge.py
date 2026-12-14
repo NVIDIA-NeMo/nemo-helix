@@ -888,12 +888,11 @@ class TestLLMJudgeMetric:
 
         metric.set_inference_fn(inference_fn)
 
-        score = compute_scores(metric, {"prompt": "hello"}, {"output_text": "world"})
+        result = await compute_scores(metric, {"prompt": "hello"}, {"output_text": "world"})
         if second_fails:
-            with pytest.raises(ClientInferenceError):
-                await score
+            assert math.isnan(result.outputs[0].value)
         else:
-            assert (await score).outputs[0].value == 3
+            assert result.outputs[0].value == 3
         assert len(captured_requests) == 2
         first_request = captured_requests[0]
         second_request = captured_requests[1]
@@ -994,6 +993,7 @@ class TestLLMJudgeMetric:
             return_value=StructuredOutputMode.ROOT_GUIDED_JSON,
         )
 
+        await metric.preflight()
         await metric.preflight()
 
         detect.assert_awaited_once()
@@ -1836,10 +1836,7 @@ async def test_judge_deadline_stops_stalled_inference(phase):
     async def inference_fn(model, request, max_retries, **kwargs):
         if _is_structured_output_probe(request) and phase == "scoring":
             return {"choices": [{"message": {"content": '{"__nhx_probe_score": 1}'}}]}
-        try:
-            await asyncio.sleep(5)
-        except asyncio.CancelledError as error:
-            raise RuntimeError("inference interrupted") from error
+        await asyncio.sleep(5)
         pytest.fail("Judge deadline did not interrupt inference")
 
     metric.set_inference_fn(inference_fn)

@@ -27,7 +27,6 @@ from nhx_evals_sdk.metrics.template_rendering import (
     build_template_context,
     sample_template_payload,
 )
-from nhx_evals_sdk.resilience.api import await_with_cancellation
 from nhx_evals_sdk.resilience.policy import use_retry_backoff
 from nhx_evals_sdk.resolver_protocols import ModelResolver, SecretResolver
 from nhx_evals_sdk.structured_output import (
@@ -238,16 +237,15 @@ class LLMJudgeMetric(JudgeModelMixin, HooksBase, LLMJudge):
 
     async def preflight(self) -> None:
         """Resolve structured-output mode once before parallel inference starts."""
-        was_unresolved = self._has_unresolved_structured_output_hook()
         async with self._request_budget("probe", self.probe_timeout_seconds), self._require_preflight_lock():
             model = self._require_model()
             if not self.structured_output:
                 return
             hook = next((h for h in self._preprocess_hooks if isinstance(h, InferenceStructuredOutput)), None)
-            if hook is None or (was_unresolved and hook.resolved):
+            if hook is None or hook.resolved:
                 return
             mode = await detect_structured_output_mode(
-                model=model, inference_fn=self._infer, api_key=self._api_key, max_retries=self.probe_max_retries
+                model=model, inference_fn=self.inference_fn, api_key=self._api_key, max_retries=self.probe_max_retries
             )
             hook.set_mode(mode)
             _logger.info("Structured output mode selected for %s: %s", model.name, mode.value)
@@ -361,9 +359,6 @@ class LLMJudgeMetric(JudgeModelMixin, HooksBase, LLMJudge):
         del request["max_tokens"]
         return request
 
-    async def _infer(self, model: Model, request: dict, max_retries: int | None, **kwargs: Any) -> dict:
-        return await await_with_cancellation(self.inference_fn(model, request, max_retries, **kwargs))
-
     def _failed_score(self, error: Exception) -> MetricResult:
         return self._handle_invalid_output(error, self._nan_result(), "Inference failed with LLM judge, marking as NaN")
 
@@ -383,13 +378,13 @@ class LLMJudgeMetric(JudgeModelMixin, HooksBase, LLMJudge):
         try:
             async with self._request_budget("scoring", self.scoring_timeout_seconds):
                 try:
-                    response = await self._infer(model, request, self.scoring_max_retries, client=self.client)
+                    response = await self.inference_fn(model, request, self.scoring_max_retries, client=self.client)
                 except inference.ClientInferenceError as error:
                     if "max_tokens" not in request or "'max_tokens' is not supported with this model" not in str(error):
-                        return self._failed_score(error)
+                        raise
                     request = self._retry_with_max_completion_tokens(request)
-                    response = await self._infer(model, request, self.scoring_max_retries, client=self.client)
-        except _JudgeDeadlineExceeded as error:
+                    response = await self.inference_fn(model, request, self.scoring_max_retries, client=self.client)
+        except (inference.ClientInferenceError, _JudgeDeadlineExceeded) as error:
             return self._failed_score(error)
 
         try:

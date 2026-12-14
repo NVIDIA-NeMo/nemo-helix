@@ -49,7 +49,8 @@ from nhx_evals_sdk.metrics.protocol import (
     MetricResult,
 )
 from nhx_evals_sdk.metrics.utils import metric_type_name
-from nhx_evals_sdk.resilience.api import await_with_cancellation, run_indexed_tasks, use_resilience_session
+from nhx_evals_sdk.resilience.api import run_indexed_tasks, use_resilience_session
+from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
 from nhx_evals_sdk.resilience.target_runtime import measure_target_runtime, timed_target_call, untimed
 from nhx_evals_sdk.resilience.errors import get_evaluation_error
 from nhx_evals_sdk.session import begin_evaluation_session
@@ -410,7 +411,7 @@ async def generate_online_sample(
     with timed_target_call():
         if isinstance(target, Model):
             model_fn = cast(inference.InferenceFn, inference_fn)
-            pending_response = model_fn(
+            response = await model_fn(
                 target,
                 request,
                 max_retries,
@@ -420,7 +421,7 @@ async def generate_online_sample(
             )
         else:
             agent_fn = cast(AgentInferenceFn, inference_fn)
-            pending_response = agent_fn(
+            response = await agent_fn(
                 target,
                 request,
                 client=cast(httpx.AsyncClient | None, client),
@@ -428,8 +429,6 @@ async def generate_online_sample(
                 default_headers=default_headers,
                 timeout=timeout,
             )
-
-        response = await await_with_cancellation(pending_response)
 
     if isinstance(response, AgentInvocationResult):
         invocation = response
@@ -736,7 +735,7 @@ class ComputeMetricPipeline:
                 f"Row {index} failed inference: {_format_exception_summary(error)}. {_INFERENCE_FAILURE_HINT}"
             )
 
-        if fail_fast_from_params(self.params):
+        if fail_fast_from_params(self.params) or isinstance(error, ResilienceCancelledError):
             raise EvaluationError(
                 index,
                 error_message,
@@ -798,7 +797,7 @@ async def _generate_pipeline_item(index: int, runtime: PipelineRuntime) -> None:
 
     with measure_target_runtime() as target_runtime:
         try:
-            sample = await await_with_cancellation(runtime.pipeline.generate_sample(index, row))
+            sample = await runtime.pipeline.generate_sample(index, row)
         except Exception as error:
             runtime.results[index] = runtime.pipeline.handle_generation_error(
                 index, row, error, generation_requests, target_runtime.seconds
@@ -829,14 +828,13 @@ async def _score_pipeline_samples(runtime: PipelineRuntime) -> None:
 
         event = queued
         try:
-            score = runtime.pipeline.score_row(
+            runtime.results[event.row_index] = await runtime.pipeline.score_row(
                 event.row_index,
                 dict(event.item),
                 dict(event.sample),
                 event.requests_log,
                 event.runtime_sec,
             )
-            runtime.results[event.row_index] = await await_with_cancellation(score)
         finally:
             runtime.sample_queue.task_done()
 

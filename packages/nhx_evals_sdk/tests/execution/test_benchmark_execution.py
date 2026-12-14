@@ -12,7 +12,7 @@ from collections import Counter
 from typing import Any
 
 import pytest
-from nhx_evals_sdk import inference
+from nhx_evals_sdk import LLMJudgeMetric, RangeScore, inference
 from nhx_evals_sdk.enums import AgentFormat
 from nhx_evals_sdk.execution.benchmark_execution import (
     ProgressReporter,
@@ -25,6 +25,7 @@ from nhx_evals_sdk.execution.benchmark_execution import (
 )
 from nhx_evals_sdk.execution.values import EvaluationError, EvaluationPhase
 from nhx_evals_sdk.metrics.protocol import MetricInput, MetricOutput, MetricOutputSpec, MetricResult
+from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
 from nhx_evals_sdk.values import Agent, GenericAgent
 from nhx_evals_sdk.values.models import Model
 from nhx_evals_sdk.values.params import RunConfig, RunConfigOnlineModel
@@ -537,6 +538,24 @@ class TestEvaluateBenchmarkFailurePolicy:
     Online params with ``ignore_request_failure=True`` should map row failures
     to NaN, while offline params should fail fast by default.
     """
+
+    @pytest.mark.asyncio
+    async def test_scheduler_shutdown_aborts_tolerant_judge_scoring(self, mocker: MockerFixture):
+        judge = LLMJudgeMetric(
+            model=_make_model(), scores=[RangeScore(name="quality", minimum=1, maximum=5)], ignore_request_failure=True
+        )
+        shutdown = ResilienceCancelledError("Scheduler is shutting down", endpoint_key="judge", attempt=0)
+        infer = mocker.AsyncMock(side_effect=shutdown)
+        judge.set_inference_fn(infer)
+
+        with pytest.raises(EvaluationError, match="Scheduler is shutting down") as exc:
+            await evaluate_benchmark(
+                metrics=[("judge", judge)],
+                rows=[{"output": "sample"}],
+                params=RunConfigOnlineModel(ignore_request_failure=True),
+            )
+        assert exc.value.__cause__ is shutdown
+        infer.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_online_metric_failure_maps_to_nan_with_ignore_request_failure(self, mocker: MockerFixture) -> None:

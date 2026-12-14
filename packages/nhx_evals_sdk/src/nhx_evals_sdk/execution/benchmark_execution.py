@@ -58,8 +58,9 @@ from nhx_evals_sdk.metrics.protocol import (
     MetricResult,
     validate_metric_result,
 )
-from nhx_evals_sdk.resilience.api import await_with_cancellation, use_resilience_session
+from nhx_evals_sdk.resilience.api import use_resilience_session
 from nhx_evals_sdk.resilience.errors import first_failure_cause, iter_leaf_causes
+from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
 from nhx_evals_sdk.resilience.target_runtime import measure_target_runtime
 from nhx_evals_sdk.values import (
     Agent,
@@ -339,7 +340,7 @@ async def _run_producer_workers(
                         # offline postprocess hooks after reconciling service
                         # progress tracking so sample hooks do not double count.
             except Exception as e:
-                if not tolerate_failure:
+                if not tolerate_failure or isinstance(e, ResilienceCancelledError):
                     raise EvaluationError(
                         index=idx,
                         message=str(e),
@@ -398,10 +399,10 @@ async def _metric_worker(
         try:
             metric_input = build_metric_input(dict(event.item), dict(event.sample), event.row_index)
             metric_result = _normalize_metric_result(
-                await await_with_cancellation(pipeline.metric.compute_scores(metric_input)), pipeline.output_spec
+                await pipeline.metric.compute_scores(metric_input), pipeline.output_spec
             )
         except Exception as e:
-            if not tolerate_failure:
+            if not tolerate_failure or isinstance(e, ResilienceCancelledError):
                 raise EvaluationError(
                     index=event.row_index,
                     message=str(e),
