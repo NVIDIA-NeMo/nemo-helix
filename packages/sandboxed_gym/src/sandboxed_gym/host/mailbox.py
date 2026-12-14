@@ -28,7 +28,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from nhx_sandbox.core.backend import ExecRequest, SandboxBackend, SandboxRef
 from nhx_sandbox.core.errors import SandboxLost, SandboxNotFound
@@ -87,6 +87,18 @@ class MailboxResponse:
     status: int
     headers: list[tuple[str, str]]
     body: bytes
+
+
+class HostCarrier(Protocol):
+    """What :class:`LoopbackShim` needs: something that sends one request to the host and returns its response.
+
+    :class:`SandboxMailbox` is one. A carrier raises :class:`HostUnreachable`, :class:`HostExited` or
+    :class:`MailboxError` for a request it couldn't complete, which the shim turns into an HTTP error.
+    """
+
+    async def request(
+        self, method: str, path: str, headers: Mapping[str, str] | None = None, body: bytes = b""
+    ) -> MailboxResponse: ...
 
 
 @dataclass(frozen=True)
@@ -176,6 +188,17 @@ class SandboxMailbox:
             LOGGER.debug("could not read the Gym host's log", exc_info=True)
             return []
         return [str(line) for line in result.get("host", {}).get("log_tail") or []]
+
+    async def host_exited(self) -> HostExited | None:
+        """Whether the host's process has exited, asked with one round; None while it runs.
+
+        For a caller that reaches the host another way, to tell "not listening yet" from "gone for good".
+
+        Raises:
+            Exception: The round itself failed, so the host's state is unknown.
+        """
+        result = await self._round({"submit": [], "wait": [], "ack": [], "wait_s": 0, "with_log": True})
+        return _exited_from(result.get("host") or {})
 
     async def aclose(self) -> None:
         """Stop carrying requests, and fail the ones still waiting."""
@@ -270,11 +293,7 @@ class SandboxMailbox:
         self._acks = [request_id for request_id in self._acks if request_id not in order["ack"]]
 
         # Checked before delivering: a forward that failed because the host died is the host's failure.
-        host = result.get("host") or {}
-        exited: HostExited | None = None
-        if not host.get("alive", True):
-            started = " before it ever started" if not host.get("started") else ""
-            exited = HostExited(f"the Gym host exited{started}", [str(line) for line in host.get("log_tail") or []])
+        exited = _exited_from(result.get("host") or {})
 
         await self._deliver(result.get("done") or {}, exited)
 
@@ -354,6 +373,14 @@ class SandboxMailbox:
         self._pending.clear()
 
 
+def _exited_from(host: Mapping[str, Any]) -> HostExited | None:
+    """A ``HostExited`` from the guest's report on the host's process, or None while it's alive."""
+    if host.get("alive", True):
+        return None
+    started = " before it ever started" if not host.get("started") else ""
+    return HostExited(f"the Gym host exited{started}", [str(line) for line in host.get("log_tail") or []])
+
+
 def _submit_item(
     request_id: str, method: str, path: str, headers: Mapping[str, str] | None, body: bytes
 ) -> dict[str, Any]:
@@ -388,14 +415,15 @@ def error_response(exc: BaseException) -> tuple[int, dict[str, Any]]:
 
 
 class LoopbackShim:
-    """Serves the Gym host's URLs on the job's loopback, carrying each request through a mailbox.
+    """Serves the Gym host's URLs on the job's loopback, carrying each request with ``carrier``.
 
-    The orchestrator and readiness checks talk HTTP to it exactly as they would to the host. It runs on its own
+    The carrier is the mailbox, or anything else with its ``request``, such as a backend's port requests. The
+    orchestrator and readiness checks talk HTTP to the shim exactly as they would to the host. It runs on its own
     thread, because the orchestrator makes blocking HTTP calls.
     """
 
-    def __init__(self, mailbox: SandboxMailbox, loop: asyncio.AbstractEventLoop) -> None:
-        handler = type("_MailboxHandler", (_MailboxHandler,), {"mailbox": mailbox, "loop": loop})
+    def __init__(self, carrier: HostCarrier, loop: asyncio.AbstractEventLoop) -> None:
+        handler = type("_MailboxHandler", (_MailboxHandler,), {"carrier": carrier, "loop": loop})
         # Port 0: the OS picks a free port.
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
         self._server.daemon_threads = True
@@ -416,9 +444,9 @@ class LoopbackShim:
 
 
 class _MailboxHandler(BaseHTTPRequestHandler):
-    """Handles one HTTP request to the shim by sending it through the mailbox."""
+    """Handles one HTTP request to the shim by sending it with the shim's carrier."""
 
-    mailbox: SandboxMailbox
+    carrier: HostCarrier
     loop: asyncio.AbstractEventLoop
     protocol_version = "HTTP/1.1"
 
@@ -431,13 +459,13 @@ class _MailboxHandler(BaseHTTPRequestHandler):
         self._carry()
 
     def _carry(self) -> None:
-        """Send this request through the mailbox and write back the host's response, or an error."""
+        """Send this request with the carrier and write back the host's response, or an error."""
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length) if length else b""
         headers = {name: value for name, value in self.headers.items() if name.lower() not in _HOP_BY_HOP}
 
-        # The mailbox lives on the provider's event loop; this handler runs on a server thread.
-        call = asyncio.run_coroutine_threadsafe(self.mailbox.request(self.command, self.path, headers, body), self.loop)
+        # The carrier lives on the provider's event loop; this handler runs on a server thread.
+        call = asyncio.run_coroutine_threadsafe(self.carrier.request(self.command, self.path, headers, body), self.loop)
         try:
             response = call.result()
         except Exception as exc:  # noqa: BLE001 - every failure has to reach the caller as a response.

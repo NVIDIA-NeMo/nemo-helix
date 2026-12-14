@@ -26,7 +26,7 @@ from typing import Any
 
 import pytest
 from nhx_sandbox.backends.local import LocalProcessBackend
-from nhx_sandbox.core.backend import ExecRequest, ExecResult, SandboxRef, SandboxSpec, WorkloadNeeds
+from nhx_sandbox.core.backend import ExecRequest, ExecResult, PortLimits, SandboxRef, SandboxSpec, WorkloadNeeds
 from nhx_sandbox.core.errors import UnsupportedOperation
 from nhx_sandbox.egress import EgressPolicy
 from sandboxed_gym.config import JOB_ID_METADATA_KEY
@@ -251,7 +251,7 @@ async def test_a_host_that_cant_be_connected_to_leaves_no_sandbox(
     """The orchestrator gets no handle to destroy, so the provider must delete the sandbox itself."""
     provider = _provider(tmp_path)
 
-    def no_loopback_port(*args: Any) -> None:
+    def no_loopback_port(*args: Any, **kwargs: Any) -> None:
         raise OSError("no free port")
 
     monkeypatch.setattr(provider, "_connect", no_loopback_port)
@@ -423,3 +423,81 @@ async def test_the_preflight_asks_about_the_longest_command(tmp_path: Path, back
     # The provider's preflight comes first; the local backend's create checks again with the spec alone.
     # The launch command's timeout, which is longer than a round's at the provider's 2 s wait.
     assert backend.needs[0].longest_command_s == sandbox_backend._START_TIMEOUT_S
+
+
+# --- Port requests -------------------------------------------------------------------------------------------------
+
+
+def _port_provider(tmp_path: Path) -> SandboxBackendGymHostProvider:
+    """A provider that sends requests with the backend's port requests; the local backend offers them."""
+    return SandboxBackendGymHostProvider(
+        backend="local-test",
+        root_dir=str(tmp_path / "storage"),
+        state_dir=str(tmp_path / "in-sandbox" / "state"),
+        python=sys.executable,
+        mailbox_wait_s=2.0,
+        port_requests=True,
+    )
+
+
+def _exchanges(backend: RecordingBackend) -> int:
+    """How many mailbox rounds the backend has run."""
+    return sum(" exchange " in request.command for request in backend.requests)
+
+
+async def test_port_requests_carry_rollouts_without_the_mailbox(
+    tmp_path: Path, backend: RecordingBackend, state_dir: Path
+) -> None:
+    provider = _port_provider(tmp_path)
+    async with _running_host(provider, _spec(tmp_path)) as handle:
+        await provider.wait_ready(handle, timeout_s=60)
+        rounds = _exchanges(backend)
+
+        reply = await asyncio.to_thread(_post, handle, [{"task": 1}])
+
+        assert reply["results"] == [{"echo": {"task": 1}}]
+        assert _exchanges(backend) == rounds, "a rollout ran a mailbox round"
+
+
+async def test_port_requests_still_report_a_host_that_exited(
+    tmp_path: Path, backend: RecordingBackend, state_dir: Path
+) -> None:
+    """Nothing listening is normal while the host starts; only the mailbox can tell that it never will."""
+    provider = _port_provider(tmp_path)
+    spec = _spec(tmp_path)
+    spec = spec.model_copy(update={"bootstrap_env": {**spec.bootstrap_env, "FAKE_HOST_MODE": "crash"}})
+    async with _running_host(provider, spec) as handle:
+        with pytest.raises(GymHostBootstrapFailed, match="bootstrap exploded"):
+            await provider.wait_ready(handle, timeout_s=60)
+
+
+async def test_a_sandbox_without_port_requests_falls_back_to_the_mailbox(
+    tmp_path: Path, backend: RecordingBackend, state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def not_offered(*args: Any, **kwargs: Any) -> None:
+        raise UnsupportedOperation("this profile takes no port requests")
+
+    monkeypatch.setattr(backend, "port_request", not_offered)
+    provider = _port_provider(tmp_path)
+    async with _running_host(provider, _spec(tmp_path)) as handle:
+        await provider.wait_ready(handle, timeout_s=60)
+        reply = await asyncio.to_thread(_post, handle, [{"task": 1}])
+
+    assert reply["results"] == [{"echo": {"task": 1}}]
+    assert _exchanges(backend) > 0
+
+
+def test_port_requests_hold_the_host_within_the_backends_limits(tmp_path: Path) -> None:
+    """A batch longer than one request can carry ends with the host's own error instead of a lost answer."""
+    limits = PortLimits(max_timeout_s=300, max_request_bytes=1 << 20, max_response_bytes=8 << 20)
+    spec = _spec(tmp_path)
+    long = spec.model_copy(update={"bootstrap_env": {**spec.bootstrap_env, ROLLOUT_DEADLINE_ENV_KEY: "14400"}})
+    short = spec.model_copy(update={"bootstrap_env": {**spec.bootstrap_env, ROLLOUT_DEADLINE_ENV_KEY: "60"}})
+
+    held = sandbox_backend._host_env(long, "/state", limits)
+    kept = sandbox_backend._host_env(short, "/state", limits)
+
+    assert held[ROLLOUT_DEADLINE_ENV_KEY] == "270"
+    assert int(held["NHX_MAX_RESPONSE_BYTES"]) < limits.max_response_bytes
+    assert kept[ROLLOUT_DEADLINE_ENV_KEY] == "60"
+    assert sandbox_backend._host_env(long, "/state")[ROLLOUT_DEADLINE_ENV_KEY] == "14400"

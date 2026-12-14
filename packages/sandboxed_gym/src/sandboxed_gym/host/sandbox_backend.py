@@ -22,7 +22,8 @@ reading files, uploading a directory, and finding sandboxes by label. It doesn't
 is why it works on a managed service that offers no more than that:
 
 - **No route into the sandbox.** Requests reach the host through a mailbox of files (``mailbox.py``), which
-  the orchestrator sees as a server on the job's loopback.
+  the orchestrator sees as a server on the job's loopback. With ``port_requests``, a backend that can reach a
+  port in the sandbox (``PortAccess``) carries them instead (``port_carrier.py``), which is much faster.
 - **No volumes.** The job's staged environment and dataset are copied in at create, from the job's storage
   under ``root_dir``. Nothing is read back: results come back in the rollout responses.
 - **Works with one command at a time.** A managed service may run only one command per sandbox at once, so
@@ -55,6 +56,8 @@ from nhx_sandbox.core.archive import upload_dir
 from nhx_sandbox.core.backend import (
     ExecRequest,
     PlatformEgress,
+    PortAccess,
+    PortLimits,
     Resources,
     SandboxBackend,
     SandboxRef,
@@ -67,6 +70,7 @@ from nhx_sandbox.egress import EgressAllowlist, EgressPolicy, build_egress_polic
 from sandboxed_gym.config import JOB_ID_METADATA_KEY
 from sandboxed_gym.host.mailbox import (
     GUEST_SOURCE,
+    HostCarrier,
     HostExited,
     HostUnreachable,
     LoopbackShim,
@@ -81,8 +85,14 @@ from sandboxed_gym.host.models import (
     GymHostVolumeMount,
     render_host_error,
 )
+from sandboxed_gym.host.port_carrier import PortCarrier
 from sandboxed_gym.quantity import quantity_bytes
-from sandboxed_gym.runtime.gym_host_runtime import JOB_ENV_ENV_KEY, decode_job_env, secret_values
+from sandboxed_gym.runtime.gym_host_runtime import (
+    JOB_ENV_ENV_KEY,
+    ROLLOUT_DEADLINE_ENV_KEY,
+    decode_job_env,
+    secret_values,
+)
 from sandboxed_gym.wire import BROKER_TOKEN_ENV, BROKER_URL_ENV
 
 LOGGER = logging.getLogger(__name__)
@@ -100,6 +110,13 @@ _STOP_TIMEOUT_S = 30.0
 _LOG_TAIL_WAIT_S = 10.0
 #: What a mailbox round may take beyond its wait in the sandbox, as ``SandboxMailbox`` allows it.
 _ROUND_OVERHEAD_S = 60.0
+#: With port requests, the host gives up on a batch this long before the backend would cut the request off, so a
+#: slow batch ends as the host's own ``deadline_exceeded`` rather than an answer lost in transit.
+_PORT_DEADLINE_MARGIN_S = 30.0
+#: Room under the backend's response limit for the heartbeat spaces the host writes before a batch's body.
+_PORT_RESPONSE_SLACK_BYTES = 64 * 1024
+#: The host's response limit, as the bootstrap environment sets it.
+_MAX_RESPONSE_ENV_KEY = "NHX_MAX_RESPONSE_BYTES"
 #: The broker address the host gets. ``.invalid`` never resolves, so an episode request fails at once.
 NO_EPISODES_BROKER_URL = "http://episode-sandboxes-unavailable-on-sandbox-backend.invalid"
 #: Replaces the job's broker settings in the host's environment, under both names the host and Gym read.
@@ -114,10 +131,14 @@ _NO_EPISODES_ENV = {
 
 @dataclass
 class _Host:
-    """A running host: its sandbox, the mailbox that carries requests to it, and the loopback server in front."""
+    """A running host: its sandbox, what carries requests to it, and the loopback server in front.
+
+    ``carrier`` is the mailbox, or a ``PortCarrier`` that uses the mailbox for what only commands can do.
+    """
 
     ref: SandboxRef
     mailbox: SandboxMailbox
+    carrier: HostCarrier
     shim: LoopbackShim
 
 
@@ -140,6 +161,9 @@ class SandboxBackendGymHostProvider:
             Required on a backend that can't set egress per sandbox.
         python: The image's Python, which runs the mailbox's helper program.
         mailbox_wait_s: How long one mailbox round waits in the sandbox for a response.
+        port_requests: Send requests to the host with the backend's port requests when it offers them, instead of
+            through the mailbox. The host's batch deadline and response size are then held within the backend's
+            port limits, so a batch must finish within them.
     """
 
     name = PROVIDER_NAME
@@ -153,6 +177,7 @@ class SandboxBackendGymHostProvider:
         platform_egress: bool = False,
         python: str = "python3",
         mailbox_wait_s: float = 20.0,
+        port_requests: bool = False,
     ) -> None:
         if not state_dir.startswith("/"):
             raise ValueError(f"state_dir must be absolute, got {state_dir!r}")
@@ -165,6 +190,7 @@ class SandboxBackendGymHostProvider:
         self._platform_egress = platform_egress
         self._python = python
         self._mailbox_wait_s = mailbox_wait_s
+        self._port_requests = port_requests
 
         # Created on first use, on the orchestrator's loop (see _sandbox_backend).
         self._backend: SandboxBackend | None = None
@@ -226,11 +252,14 @@ class SandboxBackendGymHostProvider:
                 f"the Gym host can't run on the {self._backend_name} backend: {'; '.join(reasons)}"
             )
 
+        # Decided before the host starts, because the host's limits depend on it (see _host_env).
+        port_limits = backend.port_limits if self._port_requests and isinstance(backend, PortAccess) else None
+
         ref = await backend.create(sandbox_spec)
         try:
             await self._upload_inputs(backend, ref, spec)
-            await self._launch_host(backend, ref, spec)
-            return self._connect(backend, ref, spec.runtime_http_port)
+            await self._launch_host(backend, ref, spec, port_limits)
+            return self._connect(backend, ref, spec.runtime_http_port, use_ports=port_limits is not None)
         except BaseException:
             # Includes cancellation: don't leave a sandbox behind for a host the orchestrator will never get a
             # handle to.
@@ -330,7 +359,9 @@ class SandboxBackendGymHostProvider:
 
         await upload_dir(backend, ref, source, mount.mount_path)
 
-    async def _launch_host(self, backend: SandboxBackend, ref: SandboxRef, spec: GymHostSpec) -> None:
+    async def _launch_host(
+        self, backend: SandboxBackend, ref: SandboxRef, spec: GymHostSpec, port_limits: PortLimits | None
+    ) -> None:
         """Start the Gym host in the background, with its environment passed as a file.
 
         The environment holds the job's secrets, such as the model API key, and a backend may log a command's
@@ -343,7 +374,7 @@ class SandboxBackendGymHostProvider:
             GymHostBootstrapFailed: ``start`` failed, such as when the image has no usable Python.
         """
         env_file = f"{self._state_dir}/host-env.json"
-        env = _host_env(spec, self._state_dir)
+        env = _host_env(spec, self._state_dir, port_limits)
         payload = {"env": env, "mask": _masked_values(env)}
         await backend.write_file(ref, env_file, json.dumps(payload).encode(), mode=0o600)
 
@@ -367,11 +398,12 @@ class SandboxBackendGymHostProvider:
             detail = (result.stderr or result.stdout).strip()[-2000:]
             raise GymHostBootstrapFailed(f"the Gym host in sandbox {ref.name} didn't start: {detail}")
 
-    def _connect(self, backend: SandboxBackend, ref: SandboxRef, port: int) -> _Host:
+    def _connect(self, backend: SandboxBackend, ref: SandboxRef, port: int, *, use_ports: bool = False) -> _Host:
         """Open the mailbox to a started host, and the loopback server the orchestrator will call instead of it.
 
-        The loopback server runs on its own thread but hands each request to this event loop, which owns the
-        backend's client.
+        With ``use_ports``, requests go through the backend's port requests, and the mailbox keeps what only
+        commands can do. The loopback server runs on its own thread but hands each request to this event loop,
+        which owns the backend's client.
         """
         mailbox = SandboxMailbox(
             backend,
@@ -382,7 +414,10 @@ class SandboxBackendGymHostProvider:
             python=self._python,
             wait_s=self._mailbox_wait_s,
         )
-        return _Host(ref=ref, mailbox=mailbox, shim=LoopbackShim(mailbox, asyncio.get_running_loop()))
+        carrier: HostCarrier = mailbox
+        if use_ports and isinstance(backend, PortAccess):
+            carrier = PortCarrier(backend, ref, port, mailbox)
+        return _Host(ref=ref, mailbox=mailbox, carrier=carrier, shim=LoopbackShim(carrier, asyncio.get_running_loop()))
 
     # --- Readiness ---------------------------------------------------------------------------------------------
 
@@ -437,7 +472,7 @@ class SandboxBackendGymHostProvider:
             TimeoutError: ``timeout_s`` passed without an answer.
         """
         try:
-            response = await asyncio.wait_for(host.mailbox.request("GET", "/health"), timeout=timeout_s)
+            response = await asyncio.wait_for(host.carrier.request("GET", "/health"), timeout=timeout_s)
         except HostExited as exc:
             message = f"the Gym host in sandbox {host.ref.name} exited"
             raise GymHostBootstrapFailed(_with_tail(message, exc.log_tail)) from None
@@ -578,7 +613,7 @@ class SandboxBackendGymHostProvider:
         return host
 
 
-def _host_env(spec: GymHostSpec, state_dir: str) -> dict[str, str]:
+def _host_env(spec: GymHostSpec, state_dir: str, port_limits: PortLimits | None = None) -> dict[str, str]:
     """The Gym host's environment: the job's own, with these changes.
 
     - The episode broker's address and token are replaced, because the host can't reach the job's broker.
@@ -589,13 +624,34 @@ def _host_env(spec: GymHostSpec, state_dir: str) -> dict[str, str]:
 
     The host keeps the job's deadline for a batch, as on other providers. The time the mailbox adds goes on the
     caller's side instead, through the handle's ``transit_s``.
+
+    With ``port_limits``, the host's batch deadline and response size are held within them. A batch that would
+    outlast the backend's request then ends with the host's own error, rather than being cut off in transit with
+    its result lost.
     """
-    return {
+    env = {
         **spec.bootstrap_env,
         **_NO_EPISODES_ENV,
         "HOME": f"{state_dir}/home",
         "TMPDIR": f"{state_dir}/tmp",
     }
+    if port_limits is None:
+        return env
+
+    deadline_cap = max(1.0, port_limits.max_timeout_s - _PORT_DEADLINE_MARGIN_S)
+    response_cap = max(1, port_limits.max_response_bytes - _PORT_RESPONSE_SLACK_BYTES)
+    deadline = float(env.get(ROLLOUT_DEADLINE_ENV_KEY) or deadline_cap)
+    response = int(env.get(_MAX_RESPONSE_ENV_KEY) or response_cap)
+    if deadline > deadline_cap or response > response_cap:
+        LOGGER.info(
+            "the Gym host's batches are held to %gs and %d bytes, the most one port request carries",
+            min(deadline, deadline_cap),
+            min(response, response_cap),
+        )
+
+    env[ROLLOUT_DEADLINE_ENV_KEY] = f"{min(deadline, deadline_cap):g}"
+    env[_MAX_RESPONSE_ENV_KEY] = str(min(response, response_cap))
+    return env
 
 
 def _masked_values(env: Mapping[str, str]) -> list[str]:
