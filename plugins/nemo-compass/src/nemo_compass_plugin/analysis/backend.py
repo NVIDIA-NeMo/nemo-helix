@@ -452,6 +452,8 @@ class RemoteCompassBackend(CompassBackend):
             page_size=page_size,
             agent=agent,
             status=status,
+            # Deduping findings never reads the counts, and each costs an Intake request per insight.
+            include_experiment_count=False,
         )
 
     async def persist_result(self, *, workspace: str, agent: str, result: CompassResult) -> str:

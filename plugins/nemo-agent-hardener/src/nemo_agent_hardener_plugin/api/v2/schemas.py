@@ -24,6 +24,7 @@ from nemo_helix_plugin.agent_hardener.types import (
     ManifestInit,
     ManifestUpdate,
     RunFilter,
+    RunRecord,
     ValidateModelRequest,
     ValidateModelResponse,
 )
@@ -42,6 +43,7 @@ __all__ = [
     "ManifestInit",
     "ManifestUpdate",
     "RunFilter",
+    "RunRecord",
     "ValidateModelRequest",
     "ValidateModelResponse",
 ]

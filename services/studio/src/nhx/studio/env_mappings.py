@@ -126,6 +126,11 @@ ENV_MAPPINGS: list[EnvMapping] = [
         default="true",
     ),
     EnvMapping(
+        key="VITE_FF_DATA_VIEW_LAYOUT_TOGGLE_ENABLED",
+        config_path="studio.feature_flags.data_view_layout_toggle_enabled",
+        default="false",
+    ),
+    EnvMapping(
         key="VITE_FF_EVALS_BENCHMARKS_ENABLED",
         config_path="studio.feature_flags.evals_benchmarks_enabled",
         default="false",

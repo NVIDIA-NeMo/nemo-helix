@@ -92,8 +92,8 @@ class AuthClient(BaseModel):
     bearer_token: Optional[str] = Field(
         default=None,
         description=(
-            "Raw bearer token that authenticated this request. Used only for forwarding auth to downstream "
-            "services in workload token-exchange mode, where trusted identity headers are rejected."
+            "Raw bearer token that authenticated this request. Forwarded when downstream services need "
+            "to validate the credential or enforce its scopes."
         ),
     )
     identity_resolution: Optional[dict[str, Any]] = Field(
@@ -143,12 +143,22 @@ class AuthClient(BaseModel):
         return None
 
     @property
-    def workload_job_uid(self) -> Optional[str]:
-        """Implements ``RuntimeAuthClient.workload_job_uid``: the ``nhx_workload_job_uid`` claim of a verified
+    def workload_job_id(self) -> Optional[str]:
+        """Implements ``RuntimeAuthClient.workload_job_id``: the ``nhx_workload_job_id`` claim of a verified
         delegated workload access token, else ``None``."""
         resolved = self._verified_workload_delegation_token()
-        job_uid = resolved.claims.raw_claims.get("nhx_workload_job_uid") if resolved is not None else None
-        return job_uid if isinstance(job_uid, str) and job_uid else None
+        job_id = resolved.claims.raw_claims.get("nhx_workload_job_id") if resolved is not None else None
+        return job_id if isinstance(job_id, str) and job_id else None
+
+    @property
+    def workload_attempt_id(self) -> Optional[str]:
+        """Implements ``RuntimeAuthClient.workload_attempt_id``: the ``nhx_workload_attempt_id`` claim of a
+        verified delegated workload access token that also names its Job, else ``None``."""
+        if self.workload_job_id is None:
+            return None
+        resolved = self._verified_workload_delegation_token()
+        attempt_id = resolved.claims.raw_claims.get("nhx_workload_attempt_id") if resolved is not None else None
+        return attempt_id if isinstance(attempt_id, str) and attempt_id else None
 
     def workload_service_attributes(self, service: str) -> Optional[dict[str, JsonValue]]:
         """The attributes ``service`` set on the Job this request's workload access token was issued to.
@@ -286,10 +296,10 @@ class AuthClient(BaseModel):
         self._add_principal_context(auth_input, principal=self.principal, include_identity_resolution=True)
 
         # This fact belongs to the verified credential, never a caller-supplied snapshot.
-        if (resolved := self._verified_workload_delegation_token()) is not None:
+        if (delegation := self._verified_workload_delegation_token()) is not None:
             auth_input["verified_workload_delegation"] = True
             for claim in ("nhx_workload_job", "nhx_workload_workspace"):
-                value = resolved.claims.raw_claims.get(claim)
+                value = delegation.claims.raw_claims.get(claim)
                 if isinstance(value, str):
                     auth_input[claim] = value
 

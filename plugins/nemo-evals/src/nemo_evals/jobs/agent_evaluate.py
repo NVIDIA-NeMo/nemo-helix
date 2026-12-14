@@ -133,6 +133,7 @@ from nemo_evals.task_refs import (
     validate_execution_support,
     validate_scoring,
 )
+from nemo_evals.taskset_runs.identifiers import is_run_name
 from nemo_evals.taskset_runs.plan_storage import PlanStoragePermissionDeniedError
 from nemo_helix_plugin.client.adapter import AsyncHelixClient, client_from_platform
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
@@ -494,10 +495,16 @@ class _AgentEvalJobBase(NemoJob):
         execution profile the deployment lacks, a sandbox requirement the FileSet or registered agent
         cannot meet) therefore leaves no job to own the files snapshot resolution took, so it is deleted
         here, as ``to_spec`` does for its own failures.
+
+        A name shaped like a taskset run's is refused, create and dry run alike: the run's merged record holds that
+        name, so the Job's own record would be refused after it ran. Only a caller's name can match; Jobs prefixes
+        the names it generates with the Job's source.
         """
-        del entity_client, job_name, options
+        del entity_client, options
         canonical_spec = spec if isinstance(spec, AgentEvalSpec) else AgentEvalSpec.model_validate(spec.model_dump())
         try:
+            if job_name and is_run_name(job_name):
+                raise HelixJobCompilationError(f"{job_name} is reserved for a taskset run; choose another Job name")
             return await cls._compile(canonical_spec, async_sdk=async_sdk, profile=profile)
         except Exception:
             await _discard_resolved_agent_files(canonical_spec.target, async_sdk)

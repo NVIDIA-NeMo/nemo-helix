@@ -11,6 +11,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from nhx.studio.static_files import (
+    BUILD_ID_SETTING,
     DEFAULT_CSP,
     IMMUTABLE_CACHE_CONTROL,
     REVALIDATE_CACHE_CONTROL,
@@ -18,6 +19,7 @@ from nhx.studio.static_files import (
     SPAStaticFiles,
     build_csp,
     cache_control_for,
+    compute_build_id,
     inject_runtime_config,
     render_runtime_config,
 )
@@ -255,10 +257,12 @@ class TestRuntimeConfig:
         return TestClient(app)
 
     @pytest.mark.parametrize("path", ["/studio/", "/studio/index.html", "/studio/workspaces/default/jobs"])
-    def test_every_page_carries_the_config(self, config_client: TestClient, path: str):
+    def test_every_page_carries_the_config(self, config_client: TestClient, config_dir: Path, path: str):
         response = config_client.get(path)
         assert response.status_code == 200
-        assert _runtime_config_from(response.text) == self.SETTINGS
+        config = _runtime_config_from(response.text)
+        assert config == {**self.SETTINGS, BUILD_ID_SETTING: config[BUILD_ID_SETTING]}
+        assert config[BUILD_ID_SETTING] == compute_build_id((config_dir / "index.html").read_bytes())
 
     def test_config_precedes_every_script(self, config_client: TestClient):
         html = config_client.get("/studio/").text
@@ -480,3 +484,65 @@ class TestCacheControlHeaders:
         response = cache_client.get("/studio/reports", follow_redirects=False)
         assert response.status_code == 307
         assert "cache-control" not in response.headers
+
+
+class TestVersionEndpoint:
+    """version.json names the build being served, so a tab left open across an upgrade can tell."""
+
+    SETTINGS = {"VITE_VERSION_SHA": "abc123"}
+
+    @staticmethod
+    def _mount(directory: Path, runtime_config: dict[str, str] | None = None) -> TestClient:
+        app = FastAPI()
+        app.mount(
+            "/studio",
+            SPAStaticFiles(directory=str(directory), html=True, runtime_config=runtime_config),
+            name="studio-static",
+        )
+        return TestClient(app)
+
+    @staticmethod
+    def _write_build(directory: Path, entry: str) -> None:
+        directory.mkdir()
+        (directory / "index.html").write_text(
+            f'<html><head><script type="module" src="{entry}"></script></head><body></body></html>',
+            encoding="utf-8",
+        )
+
+    def test_reports_the_build_and_revision(self, static_dir: Path):
+        response = self._mount(static_dir, self.SETTINGS).get("/studio/version.json")
+        assert response.status_code == 200
+        assert response.json() == {
+            "build": compute_build_id((static_dir / "index.html").read_bytes()),
+            "revision": "abc123",
+        }
+
+    def test_is_never_cached(self, static_dir: Path):
+        response = self._mount(static_dir, self.SETTINGS).get("/studio/version.json")
+        assert response.headers["cache-control"] == "no-store"
+
+    def test_page_names_the_build_it_belongs_to(self, static_dir: Path):
+        client = self._mount(static_dir, self.SETTINGS)
+        page_build = _runtime_config_from(client.get("/studio/").text)[BUILD_ID_SETTING]
+        assert page_build == client.get("/studio/version.json").json()["build"]
+
+    def test_a_new_build_changes_the_id(self, tmp_path: Path):
+        old, new = tmp_path / "old", tmp_path / "new"
+        self._write_build(old, "/studio/assets/index-AAAA.js")
+        self._write_build(new, "/studio/assets/index-BBBB.js")
+        old_build = self._mount(old).get("/studio/version.json").json()["build"]
+        new_build = self._mount(new).get("/studio/version.json").json()["build"]
+        assert old_build != new_build
+
+    def test_runtime_config_alone_does_not_change_the_id(self, static_dir: Path):
+        first = self._mount(static_dir, {"VITE_VERSION_SHA": "abc"})
+        second = self._mount(static_dir, {"VITE_VERSION_SHA": "def", "VITE_FF_EVALS_ENABLED": "false"})
+        assert first.get("/studio/version.json").json()["build"] == second.get("/studio/version.json").json()["build"]
+
+    def test_revision_is_empty_without_runtime_config(self, static_dir: Path):
+        assert self._mount(static_dir).get("/studio/version.json").json()["revision"] == ""
+
+    def test_missing_entry_page_is_not_found(self, tmp_path: Path):
+        response = self._mount(tmp_path).get("/studio/version.json")
+        assert response.status_code == 404
+        assert response.headers["cache-control"] == "no-store"

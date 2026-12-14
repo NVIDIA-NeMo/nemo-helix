@@ -120,14 +120,14 @@ variable "BASE_TAG_PYTHON" {
 
 # Pin for nhx-automodel-base.
 variable "BASE_TAG_AUTOMODEL" {
-  default = "b21df1016a5c64310101b0eb448a486ec220f81b"
+  default = "958640e03ca6cc987f66e19f3c5f7c9316745244"
 }
 
 # Pin for nhx-rl-base (prebuilt-base tag) + the NeMo-RL / NeMo-Gym source the base builds from.
 # Defaults point at the soluwalana/{RL,Gym} forks. If the RL fork's uv.lock and the Gym ref drift,
 # build with UV_SYNC_MODE= to relock.
 variable "BASE_TAG_RL" {
-  default = "b21df1016a5c64310101b0eb448a486ec220f81b"
+  default = "958640e03ca6cc987f66e19f3c5f7c9316745244"
 }
 variable "NEMO_RL_REPO" {
   default = "https://github.com/soluwalana/RL.git"
@@ -141,7 +141,7 @@ variable "NEMO_RL_REPO" {
 # RL pins Gym as a git submodule (-> soluwalana/Gym over https), so Gym rides in with the RL git ADD
 # - no separate Gym pin needed.
 variable "NEMO_RL_REF" {
-  default = "60fde028a8aba4162389710139d4e5ecb325444d" # soluwalana/RL nhx/rl-20261110
+  default = "a302cf6df854f69e9eeb770a21942a32e09d4f3c" # soluwalana/RL nhx/rl-20261110
 }
 variable "RL_BASE_CONTEXT" {
   default = ""

@@ -15,6 +15,7 @@ import {
   TabsRoot,
   TabsTrigger,
 } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { SafeSynthesizerNavigation } from '@studio/components/SafeSynthesizerNavigation';
 import { ROUTE_PARAMS } from '@studio/constants/routes';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
@@ -81,6 +82,16 @@ export const GenerateJobReportRoute: FC = () => {
       { replace: true }
     );
   };
+
+  usePageCommands(
+    tabs.map((tab) => ({
+      id: `tab.${tab}`,
+      title: `Go to ${REPORT_TABS[tab].label} tab`,
+      keywords: ['Safe Synthesizer Job Report', 'tab'],
+      enabled: tab !== activeTab,
+      perform: () => selectTab(tab),
+    }))
+  );
 
   const sqsScore =
     reportData?.scores.synthetic_quality?.score ?? reportSummary?.synthetic_data_quality_score;

@@ -1260,6 +1260,7 @@ def results_platform(*, run=None, rows=None, taskset_status=200):
                 "phase": "succeeded",
                 "job": f"{RUN_ID}-task-0",
                 "job_status": "completed",
+                "bundle_ref": f"default/{RUN_ID}-task-0#bundle",
             },
             {
                 "task": "task-1",
@@ -1550,10 +1551,17 @@ def completed_task(name: str = "a") -> TaskResult:
     return TaskResult(index=task.index, name=task.name, task=task.task)
 
 
-def test_completed_job_without_a_record_is_flagged():
+def test_a_succeeded_task_without_a_record_is_flagged():
     assert _results_table(results_of(completed_task()))[-2] == (
-        "warning: completed without a result record: run-x-task-0"
+        "warning: succeeded without a result record: run-x-task-0"
     )
+
+
+def test_a_refused_task_whose_job_completed_is_not_flagged():
+    """A task refused at settle (``stale_result``) failed: it has no result to miss, though its Job completed."""
+    task = named(0, "a", "failed", "run-x-task-0", job_status="completed")
+    refused = TaskResult(index=task.index, name=task.name, task=task.task)
+    assert not any(line.startswith("warning:") for line in _results_table(results_of(refused)))
 
 
 def test_results_use_the_runs_own_record_when_ready():

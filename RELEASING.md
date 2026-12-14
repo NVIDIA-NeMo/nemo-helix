@@ -145,6 +145,14 @@ America/Los_Angeles.
    deployment signal to the configured internal release repository. The
    downstream workflow creates a pending GitHub Deployment, and the deployment
    controller completes it independently. Releases without Helm skip this step.
+9. A full stable or RC release runs the post-release smoke checks
+   (`release-smoke.yaml`): it installs the published wheel on macOS and checks
+   its default job images, and installs the published chart and images in Kind.
+   It also dispatches a GPU smoke check (`release-smoke-gpu`) to the internal
+   release repository. On a GPU runner, that check installs the same published wheel
+   with no image overrides, starts the platform from it, and trains, serves and
+   queries an Automodel LoRA adapter for a few steps. It reports its result on
+   its own run and does not block the release yet.
 
 ## Publication destinations
 
@@ -180,7 +188,7 @@ Dry-runs do not poll or send the delayed or final notification.
 | Secret | Used for |
 | --- | --- |
 | `CI_DISPATCH_REPO` | `owner/repo` of the internal release repository that receives release dispatches. |
-| `CI_DISPATCH_TOKEN` | Authenticating those cross-repository dispatches. |
+| `CI_DISPATCH_TOKEN` | Authenticating those cross-repository dispatches, including the GPU smoke check. |
 | `AIRE_NVCR_GITHUB` | Staging stable Helm charts in NGC. |
 | `AIRE_NGC_GITHUB_PLATFORM_RW` | Optional NGC metadata synchronization. |
 | `SLACK_ALERTS_WEBHOOK` | Release starts, delay alerts, and failed final statuses. |

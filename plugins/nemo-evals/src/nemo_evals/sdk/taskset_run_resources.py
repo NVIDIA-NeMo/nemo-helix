@@ -29,6 +29,10 @@ from nemo_evals.api.taskset_run_schemas import (
 )
 from nemo_evals.sdk import taskset_run_endpoints as endpoints
 from nemo_evals.sdk.result_resources import AsyncEvaluatorAgentEvalResultsResource, EvaluatorAgentEvalResultsResource
+from nemo_evals.sdk.sandbox_profile_resources import (
+    AsyncEvaluatorSandboxProfilesResource,
+    EvaluatorSandboxProfilesResource,
+)
 from nemo_evals.sdk.taskset_resources import AsyncEvaluatorTasksetsResource, EvaluatorTasksetsResource
 from nemo_evals.taskset_runs.entities import MemberPhase
 from nemo_helix_plugin.client.errors import NemoClientError, NemoHTTPError, NotFoundError, PermissionDeniedError
@@ -75,7 +79,7 @@ class TaskResult(NamedTask):
     """One task of a run with its result record."""
 
     result: AgentEvalResult | None = None
-    """Set when the task's Job completed and wrote a result record."""
+    """Set when the task succeeded and its Job's record is for the task's own bundle."""
 
 
 class TasksetRunResults(BaseModel):
@@ -145,12 +149,25 @@ def _named_tasks(names: dict[int, str], rows: builtins.list[TasksetRunTask]) -> 
     ]
 
 
-def _completed_job(named: NamedTask) -> str | None:
-    """The task's Job name once that Job completed; None before then, or when the task has no row."""
+def _succeeded_job(named: NamedTask) -> str | None:
+    """The task's Job name once the task succeeded with a result bundle; None before then, or without a row."""
     row = named.task
-    if row is None or row.job_status != "completed":
+    if row is None or row.phase != "succeeded" or row.job is None or row.bundle_ref is None:
         return None
     return row.job
+
+
+def _record_for_bundle(named: NamedTask, found: builtins.list[AgentEvalResult]) -> AgentEvalResult | None:
+    """The record found for the task's Job, if it's for the task's own bundle.
+
+    Records are keyed by Job name: another record under it, such as a deleted run's under a reused name, isn't
+    this task's. A trailing ``/`` doesn't count: the run stores the bundle's ref without it, the record as the Job
+    registered it.
+    """
+    result = found[0] if found else None
+    if result is None or named.task is None or named.task.bundle_ref is None:
+        return None
+    return result if result.bundle_ref.rstrip("/") == named.task.bundle_ref.rstrip("/") else None
 
 
 def _with_result(named: NamedTask, result: AgentEvalResult | None) -> TaskResult:
@@ -181,6 +198,7 @@ class EvaluatorTasksetRunsResource:
     def __init__(self, client: EvaluatorClient) -> None:
         self._client = client
         self._tasksets = EvaluatorTasksetsResource(client)
+        self.sandbox_profiles = EvaluatorSandboxProfilesResource(client)
         self._results = EvaluatorAgentEvalResultsResource(client)
         self._taskset_cache: dict[_TasksetKey, Taskset] = {}
 
@@ -282,7 +300,7 @@ class EvaluatorTasksetRunsResource:
     def results(self, run_id: str, *, workspace: str | None = None) -> TasksetRunResults:
         """The run, each task with its result record, and the run's merged record once it's ready.
 
-        Makes one result lookup per completed task, sequentially. The first failed lookup is raised and nothing
+        Makes one result lookup per succeeded task, sequentially. The first failed lookup is raised and nothing
         partial is returned; the client's retry policy is what absorbs transient errors.
         """
         run = self.retrieve(run_id, workspace=workspace)
@@ -290,9 +308,10 @@ class EvaluatorTasksetRunsResource:
         for named in self._iter_tasks(run):
             result = None
             # Result records carry the Job's name as job_id (NEMO_JOB_ID), not its platform id.
-            if (job := _completed_job(named)) is not None:
-                found = self._results.list(workspace=run.workspace, job_id=job, page_size=1).data
-                result = found[0] if found else None
+            if (job := _succeeded_job(named)) is not None:
+                result = _record_for_bundle(
+                    named, self._results.list(workspace=run.workspace, job_id=job, page_size=1).data
+                )
             tasks.append(_with_result(named, result))
         record = self._results.retrieve(run.run_id, workspace=run.workspace) if run.result_state == "ready" else None
         return TasksetRunResults(run=run, tasks=tasks, result=record)
@@ -349,6 +368,7 @@ class AsyncEvaluatorTasksetRunsResource:
     def __init__(self, client: AsyncEvaluatorClient) -> None:
         self._client = client
         self._tasksets = AsyncEvaluatorTasksetsResource(client)
+        self.sandbox_profiles = AsyncEvaluatorSandboxProfilesResource(client)
         self._results = AsyncEvaluatorAgentEvalResultsResource(client)
         self._taskset_cache: dict[_TasksetKey, Taskset] = {}
 
@@ -454,7 +474,7 @@ class AsyncEvaluatorTasksetRunsResource:
     async def results(self, run_id: str, *, workspace: str | None = None) -> TasksetRunResults:
         """The run, each task with its result record, and the run's merged record once it's ready.
 
-        Makes one result lookup per completed task, sequentially. The first failed lookup is raised and nothing
+        Makes one result lookup per succeeded task, sequentially. The first failed lookup is raised and nothing
         partial is returned; the client's retry policy is what absorbs transient errors.
         """
         run = await self.retrieve(run_id, workspace=workspace)
@@ -462,9 +482,9 @@ class AsyncEvaluatorTasksetRunsResource:
         for named in await self._iter_tasks(run):
             result = None
             # Result records carry the Job's name as job_id (NEMO_JOB_ID), not its platform id.
-            if (job := _completed_job(named)) is not None:
+            if (job := _succeeded_job(named)) is not None:
                 found = (await self._results.list(workspace=run.workspace, job_id=job, page_size=1)).data
-                result = found[0] if found else None
+                result = _record_for_bundle(named, found)
             tasks.append(_with_result(named, result))
         record = (
             await self._results.retrieve(run.run_id, workspace=run.workspace) if run.result_state == "ready" else None

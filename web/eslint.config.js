@@ -48,12 +48,20 @@ const baseRestrictedSyntax = [
     selector: "JSXAttribute[name.name='style']",
     message: "Avoid inline 'style'; use Tailwind utility classes or KUI component props.",
   },
-  {
-    // Any use at all (member access, destructuring, aliasing, dynamic keys), not just VITE_* reads.
-    selector: "MemberExpression[object.type='MetaProperty'][property.name='env']",
+  // import.meta.env in any form, not just VITE_* reads. Named members such as import.meta.url and
+  // import.meta.glob stay allowed.
+  ...[
+    // import.meta.env
+    "MemberExpression[object.type='MetaProperty'][property.name='env']",
+    // import.meta['env'], import.meta[key]
+    "MemberExpression[object.type='MetaProperty'][computed=true]",
+    // import.meta on its own: const { env } = import.meta, const meta = import.meta
+    "MetaProperty[meta.name='import']:not(MemberExpression > MetaProperty)",
+  ].map((selector) => ({
+    selector,
     message:
       "Don't use import.meta.env; read settings through '@nemo/runtime-config' (readEnv, readBaseUrl), adding an explicit helper there for any other value. import.meta.env only sees the build env, not the deployment's settings.",
-  },
+  })),
 ];
 
 const dangerMenuItemMessage =

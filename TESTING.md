@@ -157,6 +157,11 @@ Write E2E tests when you need to:
 
 **Location**: `e2e/` (root-level)
 
+**Customizer GPU e2e**: `e2e/customizer/tests/` trains, serves and scores models on GPUs. These tests
+run in the CI repository: a nightly `smoke` suite checks that each path works, and a weekly `uplift`
+suite also checks that the tuned model beats its base and stops generating. A failed test in either
+suite fails the run. See [e2e/README.md](e2e/README.md) for the suites, schedule and test assets.
+
 ### 4. Infrastructure Tests
 
 **Objective**: Ensure services are compatible with a variety of customer infrastructure.

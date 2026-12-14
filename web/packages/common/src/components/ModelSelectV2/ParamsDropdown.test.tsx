@@ -47,6 +47,22 @@ describe('ParamsDropdown', () => {
     expect(screen.queryByText('Top P')).not.toBeInTheDocument();
   });
 
+  it('leaves out the reasoning choice unless the caller asks for it', async () => {
+    render(<ParamsDropdown open />);
+    await screen.findByText('Temperature');
+    expect(screen.queryByRole('combobox', { name: /Reasoning/ })).not.toBeInTheDocument();
+  });
+
+  it('shows the reasoning choice when the caller asks for it', async () => {
+    render(
+      <ParamsDropdown
+        open
+        reasoning={{ controls: { effort_levels: ['low'] }, onChange: vi.fn() }}
+      />
+    );
+    expect(await screen.findByRole('combobox', { name: /Reasoning/ })).toBeEnabled();
+  });
+
   describe('when open', () => {
     it('renders temperature, max tokens, and top p sliders', async () => {
       renderOpen();

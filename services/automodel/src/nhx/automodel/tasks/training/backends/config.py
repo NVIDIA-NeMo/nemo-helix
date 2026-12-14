@@ -398,7 +398,7 @@ def _compile_vlm_config(
         customizer_config.training.mtp is not None
         and customizer_config.training.mtp.num_nextn_predict_layers is not None
     )
-    if traits.declares_nextn_predict_layers and not caller_set_nextn:
+    if traits.has_mtp_layers and not caller_set_nextn:
         cfg["model"]["num_nextn_predict_layers"] = 0
 
     cfg["processor"] = {
@@ -1071,8 +1071,21 @@ def _expert_count_from_config(root: Any) -> int | None:
     return None
 
 
+def _read_config_dict(model_path: str) -> dict[str, Any]:
+    """The checkpoint's config file as written, without the config class's defaults.
+
+    ``AutoConfig`` fills in class defaults: transformers' own ``NemotronHConfig`` reports
+    ``n_routed_experts=8`` for a dense Nemotron-H checkpoint that sets no experts.
+    """
+    # Import here so test collection does not require transformers.
+    from transformers import PretrainedConfig
+
+    config, _ = PretrainedConfig.get_config_dict(model_path)
+    return config
+
+
 def _recorded_or_loaded_moe_traits(customizer_config: TrainingStepConfig) -> tuple[str | None, int | None]:
-    """Architecture class and expert count. A class name plus an expert count skips AutoConfig.
+    """Architecture class and expert count. A class name plus an expert count skips the config read.
 
     A hub id or path contains ``/`` and is not a class, so the loaded architecture replaces it.
     A failed load leaves the recorded values in place.
@@ -1084,13 +1097,7 @@ def _recorded_or_loaded_moe_traits(customizer_config: TrainingStepConfig) -> tup
         return architecture, num_experts
 
     try:
-        # Import here so test collection does not require transformers.
-        from transformers import AutoConfig
-
-        hf_config = AutoConfig.from_pretrained(
-            customizer_config.model.path,
-            trust_remote_code=customizer_config.model.trust_remote_code,
-        )
+        hf_config = _read_config_dict(customizer_config.model.path)
     except Exception as exc:
         logger.warning(
             "Failed to check for custom model implementation: %s. Using standard HuggingFace model implementation.",
@@ -1098,7 +1105,7 @@ def _recorded_or_loaded_moe_traits(customizer_config: TrainingStepConfig) -> tup
         )
         return architecture, num_experts
 
-    architectures = getattr(hf_config, "architectures", None)
+    architectures = hf_config.get("architectures")
     loaded_architecture = architectures[0] if isinstance(architectures, (list, tuple)) and architectures else None
     if not isinstance(loaded_architecture, str):
         loaded_architecture = None

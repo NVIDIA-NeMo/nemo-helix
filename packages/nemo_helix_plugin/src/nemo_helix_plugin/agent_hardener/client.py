@@ -40,6 +40,8 @@ class _AgentHardenerMethods:
 
     get_run = method(endpoints.get_run)
     list_runs = method(endpoints.list_runs)
+    create_run = method(endpoints.create_run)
+    update_run = method(endpoints.update_run)
     delete_run = method(endpoints.delete_run)
     apply_mitigation = method(endpoints.apply_mitigation)
     compose_defense = method(endpoints.compose_defense)

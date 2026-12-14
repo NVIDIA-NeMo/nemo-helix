@@ -18,6 +18,7 @@ import {
   TabsTrigger,
   Text,
 } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { CustomizationFilesetDetailsPanel } from '@studio/components/CustomizationFilesetDetailsPanel';
 import { CustomizationOverview } from '@studio/components/CustomizationOverview';
 import { Loading } from '@studio/components/Layouts/Loading';
@@ -81,6 +82,23 @@ export const CustomizationJobDetailsRoute: FC = () => {
 
   // Chat unmounts once the job is no longer completed; fall back to a tab that always renders.
   const selectedTab = activeTab === 'chat' && !showChat ? 'overview' : activeTab;
+
+  const tabs = [
+    { value: 'overview', label: 'Overview' },
+    { value: 'logs', label: 'Logs' },
+    ...(showChat ? [{ value: 'chat', label: 'Chat with your Model' }] : []),
+  ];
+  const pageTitle = job?.name ?? customizationJobName;
+
+  usePageCommands(
+    tabs.map((tab) => ({
+      id: `tab.${tab.value}`,
+      title: `Go to ${tab.label} tab`,
+      keywords: [pageTitle, 'tab'],
+      enabled: tab.value !== selectedTab,
+      perform: () => setActiveTab(tab.value),
+    }))
+  );
 
   // Fetch the output model entity so we can check deployment status
   const { data: outputModelEntity } = useModelsGetModel(workspace, output_model ?? '', undefined, {

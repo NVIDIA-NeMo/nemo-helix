@@ -4,12 +4,13 @@
 import json
 import logging
 import uuid
-from typing import Annotated
+from typing import Annotated, Any
 
 from aiohttp import ClientSession
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response, status
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.inference_middleware import InferenceAccessRequest
+from nemo_helix_plugin.models.reasoning import REASONING_FIELD
 from nhx.common.service.dependencies import get_nemo_client
 from nhx.core.inference_gateway.api.authz import (
     PROVIDER_EXEC_PERMISSION,
@@ -30,19 +31,22 @@ from nhx.core.inference_gateway.api.mock_provider import (
     is_mock_provider,
     is_mock_request,
 )
-from nhx.core.inference_gateway.api.model_cache import ModelCache
+from nhx.core.inference_gateway.api.model_cache import ModelCache, ModelProviderInfo
 from nhx.core.inference_gateway.api.proxy import (
     PROXY_OPENAPI_EXTRA,
     UpstreamProviderContext,
     build_next_request,
     proxy_request,
 )
+from nhx.core.inference_gateway.api.reasoning import reasoning_note_headers, translate_reasoning
 from nhx.core.inference_gateway.api.request_metrics_middleware import RAW_PROVIDER_PASSTHROUGH
 from nhx.core.inference_gateway.api.validation import validate_workspace_and_name
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+_REASONING_KEY = f'"{REASONING_FIELD}"'.encode()
 
 
 @router.get(
@@ -177,16 +181,21 @@ async def provider_proxy(
             default_extra_headers=model_info.model_provider.default_extra_headers,
         )
 
-    # The body is forwarded as sent, except that fileset image references are inlined, as on the
-    # model routes. Only bodies that mention one are parsed.
+    # The body is forwarded as sent, except that fileset image references are inlined and a unified
+    # reasoning setting is translated, as on the model routes. Only bodies that mention one are parsed.
     body = None
-    if request.method in ("POST", "PUT", "PATCH") and FILESET_URL_PREFIX.encode() in await request.body():
+    reasoning_notes: list[str] = []
+    raw_body = await request.body() if request.method in ("POST", "PUT", "PATCH") else b""
+    mentions_fileset = FILESET_URL_PREFIX.encode() in raw_body
+    if mentions_fileset or _REASONING_KEY in raw_body:
         try:
-            parsed = json.loads(await request.body())
+            parsed = json.loads(raw_body)
         except json.JSONDecodeError:
             parsed = None  # Not JSON: forwarded unchanged.
         if isinstance(parsed, dict):
-            await resolve_fileset_images(parsed, workspace=workspace, request_nemo_client=nemo_client)
+            if mentions_fileset:
+                await resolve_fileset_images(parsed, workspace=workspace, request_nemo_client=nemo_client)
+            reasoning_notes = _translate_provider_reasoning(parsed, trailing_uri, model_info, model_cache)
             body = parsed
 
     next_request_info = await build_next_request(
@@ -214,4 +223,25 @@ async def provider_proxy(
         ),
     )
     request.scope.setdefault("state", {})[RAW_PROVIDER_PASSTHROUGH] = True
+    response.headers.update(reasoning_note_headers(reasoning_notes))
     return response
+
+
+def _translate_provider_reasoning(
+    body: dict[str, Any], trailing_uri: str, model_info: ModelProviderInfo, model_cache: ModelCache
+) -> list[str]:
+    provider = model_info.model_provider
+    served_model_name = body.get("model")
+    metadata = (
+        model_cache.metadata_for_served_model(provider, served_model_name)
+        if isinstance(served_model_name, str)
+        else None
+    )
+    return translate_reasoning(
+        body,
+        trailing_uri,
+        metadata,
+        f"{provider.workspace}/{provider.name}:{served_model_name}",
+        provider.default_extra_body,
+        provider.host_url,
+    )

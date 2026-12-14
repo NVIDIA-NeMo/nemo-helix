@@ -161,7 +161,7 @@ So `num_repeats=2` over a 5-row dataset yields 5 tasks and 10 trials.
 |---|---|---|
 | `agent` | yes | agent name to collect rollouts with, e.g. `simple_agent` |
 | `agent_config` | yes | agent config passed to `gym env start`, resolved relative to the Gym install, e.g. `responses_api_agents/simple_agent/configs/simple_agent.yaml` |
-| `resources_server` | yes | resources-server (environment) name, e.g. `mcqa` |
+| `resources_server` | no | resources server to select, e.g. `mcqa`. Omit for a Gym agent that scores its own rollouts; registered platform agents require one. |
 | `model_type` | no | `inference_provider` for OpenAI-compatible **chat** endpoints; `openai_model` uses the OpenAI **Responses API** and fails against chat-only endpoints |
 | `bind_resources_server` | no | auto-bind the agent's `resources_server.name` via a Hydra override, for a composable agent whose config leaves it unset (`simple_agent`). Set `False` for a self-contained agent that already binds its own |
 | `num_repeats` | no | attempts per row; each attempt becomes one trial |
@@ -197,6 +197,13 @@ On the target these arrive as one field: `source` holds the agent as `{"componen
 They live on the placement because the local `gym` CLI has no equivalent of either — it stages
 no packages and resolves its agent from Hydra config — so a runner carrying them would hold fields
 that do nothing wherever it actually runs.
+For example, if a FileSet declares a `self_scoring` agent that returns its own reward, the target
+needs neither `resources_server` nor `bind_resources_server`:
+
+```json
+{"kind": "gym", "environment": "default/my-gym-environment", "source": {"component": "self_scoring"}}
+```
+
 See [Run a Custom Gym Environment](/documentation/evaluate-models/agent-eval/gym-custom-environment).
 
 ## Attempts and concurrency

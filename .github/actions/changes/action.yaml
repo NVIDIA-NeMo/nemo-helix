@@ -265,6 +265,10 @@ runs:
             - 'packages/nemo_helix_ext/**'
             - 'packages/nemo_helix_plugin/**'
             - 'packages/nhx_common/**'
+            - 'packages/nhx_evals_sdk/src/nhx_evals_sdk/agent_eval/runtimes/gym/**'
+            - 'plugins/nemo-evals/src/nemo_evals/jobs/agent_spec.py'
+            - 'plugins/nemo-evals/src/nemo_evals/shared/metric_bundles/bundles.py'
+            - 'plugins/nemo-evals/src/nemo_evals/shared/metric_bundles/inline.py'
           web-studio:
             - 'web/**'
             - '.nvmrc'

@@ -101,6 +101,14 @@ class RuntimeAuthClient(Protocol):
     @property
     def principal(self) -> RuntimeAuthPrincipal: ...
 
+    async def has_permissions(self, workspace_id: str, permissions: list[str]) -> bool:
+        """Whether the caller holds every one of ``permissions`` in the workspace.
+
+        Checks the subject a delegated call acts for, else the actor. With auth off it allows
+        everything, so a check that must fail closed reads ``auth_enabled`` first.
+        """
+        ...
+
     @property
     def trusted_header_identity(self) -> bool:
         """Whether auth is on, token exchange is off, and trusted headers, not a bearer token, set the caller."""
@@ -112,10 +120,20 @@ class RuntimeAuthClient(Protocol):
         ...
 
     @property
-    def workload_job_uid(self) -> str | None:
-        """The immutable ID of the Job a verified delegated workload access token was exchanged for.
+    def workload_job_id(self) -> str | None:
+        """The immutable ID of the Job a verified delegated workload access token was exchanged or minted for.
 
-        ``None`` for any other credential, and for a token that doesn't name its Job, such as a subprocess Job's.
+        ``None`` for any other credential, and for a token that doesn't name its Job, such as one the subprocess
+        backend minted for a step without a Job ID.
+        """
+        ...
+
+    @property
+    def workload_attempt_id(self) -> str | None:
+        """The Job attempt a verified delegated workload access token was exchanged for.
+
+        Comes from the same delegation as :attr:`workload_job_id`, so it is ``None`` whenever that is.
+        Also ``None`` for a token minted before Auth started recording the attempt.
         """
         ...
 

@@ -14,7 +14,8 @@ from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 from typing import Any, Literal, NamedTuple, Protocol
 
-from nemo_evals.jobs.harbor_task_dispatch import TASK_JOB_SOURCE, HarborTaskDispatchJob
+from nemo_evals.job_sources import TASK_JOB_SOURCE
+from nemo_evals.jobs.harbor_task_dispatch import HarborTaskDispatchJob
 from nemo_evals.jobs.harbor_task_spec import PreparedHarborEnvironment, build_task_job_input
 from nemo_evals.taskset_runs.entities import MemberPhase, TasksetRunEntity, TasksetRunMemberEntity
 from nemo_evals.taskset_runs.identifiers import task_job_name
@@ -104,15 +105,17 @@ def member_environment(plan: TasksetRunPlan, member: TasksetRunMemberEntity) -> 
 
 
 def runs_request(job: HelixJobResponse, body: CreateHelixJobRequest) -> bool:
-    """True when ``job`` has ``body``'s ``source``, ``spec`` and ``platform_spec``: it runs what ``body`` asks for.
+    """True when ``job`` has ``body``'s ``source``, ``spec``, ``platform_spec`` and ``output_location``.
 
-    Jobs copies all three from the create request, so a Job someone else made under the same name differs
-    in at least one of them unless it runs exactly this work.
+    Jobs copies all four from the create request, so a Job someone else made under the same name differs
+    in at least one of them unless it runs exactly this work. ``output_location`` decides where the Job's
+    results go: a Job writing them to a fileset of its creator's choosing isn't ours.
     """
     return (
         job.source == body.source
         and job.spec == body.spec
         and job.platform_spec.model_dump(mode="json") == body.platform_spec.model_dump(mode="json")
+        and job.output_location == body.output_location
     )
 
 

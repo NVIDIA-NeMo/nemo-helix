@@ -486,6 +486,9 @@ class TasksetRunTask(BaseModel):
             "as pending until the Job reports."
         ),
     )
+    bundle_ref: str | None = Field(
+        default=None, description="The task's result bundle, accepted from its Job when the task succeeded."
+    )
 
 
 class TasksetRunTaskDetail(TasksetRunTask):
@@ -520,6 +523,7 @@ def to_task(member: TasksetRunMemberEntity) -> TasksetRunTask:
         error=member.error,
         publication=member.publication,
         trial_counts=member.trial_counts,
+        bundle_ref=member.bundle_ref,
     )
 
 

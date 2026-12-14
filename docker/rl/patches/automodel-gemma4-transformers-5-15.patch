@@ -1,0 +1,97 @@
+diff --git a/3rdparty/Automodel-workspace/Automodel/nemo_automodel/components/models/gemma4_moe/model.py b/3rdparty/Automodel-workspace/Automodel/nemo_automodel/components/models/gemma4_moe/model.py
+--- a/3rdparty/Automodel-workspace/Automodel/nemo_automodel/components/models/gemma4_moe/model.py
++++ b/3rdparty/Automodel-workspace/Automodel/nemo_automodel/components/models/gemma4_moe/model.py
+@@ -131,6 +131,11 @@ class _Gemma4KVShareHolder:
+         # (kv_length, kv_offset): no cache -> kv spans the current query, zero offset.
+         return query_length, 0
+ 
++    def get_query_offset(self, layer_idx=None) -> int:
++        # No cache -> queries start at position 0. transformers >=5.15 calls this
++        # unguarded from _preprocess_mask_arguments (is_sliding stays hasattr-guarded).
++        return 0
++
+     def update(self, key_states, value_states, layer_idx, *args, **kwargs):
+         return key_states, value_states
+ 
+@@ -793,13 +798,14 @@ class Gemma4MoETextModelBackend(nn.Module):
+             # local-query/global-key Gemma4 mask from model metadata.
+             causal_mask_mapping = {"full_attention": None, "sliding_attention": None}
+         elif use_vision_bidirectional_mask and packed_seq_ids is not None:
++            full_attention_head_dim = self.config.per_layer_config["full_attention"].head_dim
+             causal_mask_mapping = _build_packed_gemma4_causal_mask_mapping(
+                 packed_seq_ids.to(device=inputs_embeds.device),
+                 mm_token_type_ids.to(device=inputs_embeds.device),
+                 dtype=inputs_embeds.dtype,
+                 sliding_window=getattr(self.config, "sliding_window", None),
+                 as_block_mask=getattr(self.config, "_attn_implementation", None) == "flex_attention",
+-                flex_block_size=(32, 32) if getattr(self.config, "head_dim", 0) > 256 else 128,
++                flex_block_size=(32, 32) if full_attention_head_dim > 256 else 128,
+             )
+         elif use_vision_bidirectional_mask:
+             causal_mask_mapping = _build_unpacked_gemma4_causal_mask_mapping(
+@@ -1376,6 +1382,10 @@ class Gemma4ForConditionalGeneration(HFCheckpointingMixin, HFGemma4ForConditiona
+                 image_features = self.model.get_image_features(
+                     pixel_values, image_position_ids=image_position_ids, return_dict=True
+                 ).pooler_output
++                # transformers >=5.15 returns one tensor per image; earlier versions
++                # return them already stacked.
++                if not torch.is_tensor(image_features):
++                    image_features = torch.cat(image_features, dim=0)
+                 image_features = image_features.to(inputs_embeds.device, inputs_embeds.dtype)
+ 
+                 if mm_token_type_ids is not None:
+@@ -1576,6 +1586,10 @@ class Gemma4ForConditionalGeneration(HFCheckpointingMixin, HFGemma4ForConditiona
+             image_features = self.model.get_image_features(
+                 pixel_values, image_position_ids=image_position_ids, return_dict=True
+             ).pooler_output
++            # transformers >=5.15 returns one tensor per image; earlier versions
++            # return them already stacked.
++            if not torch.is_tensor(image_features):
++                image_features = torch.cat(image_features, dim=0)
+             image_features = image_features.to(inputs_embeds.device, inputs_embeds.dtype)
+             image_mask = special_image_mask.unsqueeze(-1).expand_as(inputs_embeds).to(inputs_embeds.device)
+             inputs_embeds = inputs_embeds.masked_scatter(image_mask, image_features)
+diff --git a/3rdparty/Automodel-workspace/Automodel/nemo_automodel/components/models/gemma4_moe/parallelization.py b/3rdparty/Automodel-workspace/Automodel/nemo_automodel/components/models/gemma4_moe/parallelization.py
+--- a/3rdparty/Automodel-workspace/Automodel/nemo_automodel/components/models/gemma4_moe/parallelization.py
++++ b/3rdparty/Automodel-workspace/Automodel/nemo_automodel/components/models/gemma4_moe/parallelization.py
+@@ -243,6 +243,17 @@ def _gemma4_tp_plan(model: nn.Module, sequence_parallel: bool = False) -> dict[s
+     return plan
+ 
+ 
++def _get_attention_head_counts(text_config) -> set[tuple[int, int]]:
++    """Return every per-layer attention-head shape used by a Gemma4 config."""
++    return {
++        (
++            int(layer_config.num_attention_heads),
++            int(layer_config.num_key_value_heads),
++        )
++        for layer_config in text_config.per_layer_config
++    }
++
++
+ def register_gemma4_parallel_strategy() -> None:
+     """Register Gemma4's model-owned FSDP2 strategy once."""
+     from nemo_automodel.components.distributed.parallelizer import (
+@@ -278,13 +289,16 @@ def register_gemma4_parallel_strategy() -> None:
+             if tp_size > 1:
+                 if text_config.enable_moe_block:
+                     raise ValueError("Gemma4 MoE does not support tensor parallelism; use expert parallelism instead.")
+-                num_attention_heads = int(text_config.num_attention_heads)
+-                num_key_value_heads = int(text_config.num_key_value_heads)
+-                if num_attention_heads % tp_size != 0 or num_key_value_heads % tp_size != 0:
++                attention_head_counts = _get_attention_head_counts(text_config)
++                incompatible_head_counts = {
++                    head_counts
++                    for head_counts in attention_head_counts
++                    if head_counts[0] % tp_size != 0 or head_counts[1] % tp_size != 0
++                }
++                if incompatible_head_counts:
+                     raise ValueError(
+-                        "Gemma4 TP requires both attention head counts to be divisible by tp_size; "
+-                        f"got num_attention_heads={num_attention_heads}, "
+-                        f"num_key_value_heads={num_key_value_heads}, tp_size={tp_size}."
++                        "Gemma4 TP requires every layer attention head count to be divisible by tp_size; "
++                        f"got incompatible_head_counts={sorted(incompatible_head_counts)}, tp_size={tp_size}."
+                     )
+                 model._gemma4_tp_enabled = True
+                 model._gemma4_tp_size = tp_size

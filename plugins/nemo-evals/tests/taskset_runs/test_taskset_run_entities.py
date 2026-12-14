@@ -205,6 +205,7 @@ def test_frozen_plan_roundtrip(plan: TasksetRunPlan) -> None:
     """
     assert TasksetRunPlan.model_validate_json(plan.model_dump_json()) == plan
     assert set(TasksetRunPlan.model_fields) == {
+        "submitted_by",
         "run_id",
         "workspace",
         "taskset_ref",

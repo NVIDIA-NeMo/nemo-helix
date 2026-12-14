@@ -1,0 +1,59 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+import { clampBudget, reasoningOptions } from '@nemo/common/src/components/ReasoningSelect/utils';
+
+const labels = (controls: Parameters<typeof reasoningOptions>[0]) =>
+  reasoningOptions(controls).map((option) => option.label);
+
+describe('reasoningOptions', () => {
+  it('offers the effort levels and flags once each, with none folded into Off', () => {
+    expect(
+      labels({
+        effort_levels: ['none', 'low', 'high'],
+        effort_flags: { low: 'low_effort', max: null },
+      })
+    ).toEqual(['Model default', 'Off', 'low', 'high', 'max']);
+  });
+
+  it('offers On and Off for a model with only a toggle', () => {
+    expect(labels({ thinking_toggle: 'enable_thinking' })).toEqual(['Model default', 'Off', 'On']);
+  });
+
+  it('does not offer Off for a model that always reasons', () => {
+    expect(labels({ always_on: true, effort_levels: ['low', 'high'] })).toEqual([
+      'Model default',
+      'low',
+      'high',
+    ]);
+  });
+
+  it('does not offer Off for effort levels that have no off level or switch', () => {
+    expect(labels({ effort_levels: ['low', 'high'] })).toEqual(['Model default', 'low', 'high']);
+  });
+
+  it('offers Off when the provider checks effort itself and lists no levels', () => {
+    expect(labels({ upstream_validates: true })).toEqual(['Model default', 'Off']);
+  });
+
+  it('maps each option to the gateway reasoning setting', () => {
+    expect(
+      reasoningOptions({ effort_levels: ['none', 'low'] }).map((option) => option.setting)
+    ).toEqual([undefined, { enabled: false }, { effort: 'low' }]);
+  });
+});
+
+describe('clampBudget', () => {
+  it('raises a value to the minimum when the budget has no maximum', () => {
+    expect(clampBudget(20, { field: 'thinking_budget', minimum: 1024 })).toBe(1024);
+  });
+
+  it('keeps a value within the bounds', () => {
+    expect(clampBudget(2048, { field: 'thinking_budget', minimum: 1024, maximum: 4096 })).toBe(
+      2048
+    );
+    expect(clampBudget(9000, { field: 'thinking_budget', minimum: 1024, maximum: 4096 })).toBe(
+      4096
+    );
+  });
+});

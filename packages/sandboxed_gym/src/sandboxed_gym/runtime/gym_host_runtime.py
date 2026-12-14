@@ -1154,12 +1154,11 @@ def _compose_gym_config_with_environment_package(
     if not isinstance(selection, dict):
         raise RuntimeError("A mounted environment package requires Gym component selection metadata")
 
-    required_string_fields = (
-        "agent_instance",
-        "resources_server_instance",
-        "resources_server_config",
-        "model_config",
-    )
+    required_string_fields = ["agent_instance", "model_config"]
+    # A self-scoring agent has neither field. If a server is selected, its instance and
+    # fallback path must travel together, just as they did before selection became optional.
+    if "resources_server_instance" in selection or "resources_server_config" in selection:
+        required_string_fields.extend(["resources_server_instance", "resources_server_config"])
     for field in required_string_fields:
         if not isinstance(selection.get(field), str) or not selection[field]:
             raise RuntimeError(f"Gym component selection requires a non-empty {field!r}")
@@ -1193,10 +1192,10 @@ def _compose_gym_config_with_environment_package(
 
     # Custom models are not allowed. Always load the image's model YAML.
     config_paths.append(str(selection["model_config"]))
-    resources_server_instance = str(selection["resources_server_instance"])
+    resources_server_instance = selection.get("resources_server_instance")
 
     # Resources servers use the same package-first fallback rule as agents.
-    if resources_server_instance not in components.resources_servers:
+    if resources_server_instance is not None and resources_server_instance not in components.resources_servers:
         config_paths.append(str(selection["resources_server_config"]))
 
     # Preserve package-first ordering while removing a fallback already named by

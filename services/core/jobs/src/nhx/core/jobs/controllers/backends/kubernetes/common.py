@@ -86,6 +86,7 @@ from nhx.core.jobs.controllers.backends.base import (
     get_workload_identity_token_audience,
     is_workload_identity_token_exchange_enabled,
     resolve_gpu_job_shm_size,
+    resolve_launcher_image,
     resolve_task_image,
     step_ttl_seconds_active,
     validate_step_environment,
@@ -1660,7 +1661,9 @@ def create_pod_template_spec(
         )
 
     # Prepare init containers
-    init_containers = [build_launcher_init_container(config.launcher_image, config.launcher_tool_path)]
+    init_containers = [
+        build_launcher_init_container(resolve_launcher_image(config.launcher_image), config.launcher_tool_path)
+    ]
 
     # If job storage is requested, add the volume, volume mount and the permissions init container for job storage.
     if job_storage_mount != "":

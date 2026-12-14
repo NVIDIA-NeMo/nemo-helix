@@ -1120,11 +1120,14 @@ def test_router_aux_loss_coef_becomes_an_hf_config_override(
     assert compile_grpo_config(step, job_ctx)["policy"]["hf_config_overrides"] == {"router_aux_loss_coef": 0.0}
 
 
+# 0: Nemotron 3 Nano 4B records a depth of 0. Its remote NemotronHForCausalLM has no such
+# kwarg, so sending num_nextn_predict_layers=0 failed GRPO model init with a TypeError.
+@pytest.mark.parametrize("num_nextn_predict_layers", [None, 0])
 def test_hf_config_overrides_omitted_when_router_coef_unset(
-    tmp_path: Path, job_ctx: NHXJobContext, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, job_ctx: NHXJobContext, monkeypatch: pytest.MonkeyPatch, num_nextn_predict_layers: int | None
 ) -> None:
     monkeypatch.setenv("NHX_JOB_STORAGE_PVC_CLAIM", "nhx-job-storage")
-    step, _ = _prepared_step(tmp_path)
+    step, _ = _prepared_step(tmp_path, num_nextn_predict_layers=num_nextn_predict_layers)
 
     assert "hf_config_overrides" not in compile_grpo_config(step, job_ctx)["policy"]
 

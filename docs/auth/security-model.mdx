@@ -259,7 +259,7 @@ The following are explicitly out of scope for the current implementation:
 - **Multi-tenancy with database isolation.** Workspaces provide logical isolation, not separate databases or schemas per tenant.
 - **Service mesh mTLS.** Service-to-service encryption and mutual authentication are delegated to the customer's infrastructure (e.g., Istio, Linkerd).
 - **Built-in audit logging.** The embedded PDP does not produce a dedicated audit trail. If you need structured decision logs, use [External OPA](/documentation/access-control/authorization/policy-engine#external-opa) — OPA's [decision logging](https://www.openpolicyagent.org/docs/latest/management-decision-logs/) can export every authorization decision to your log aggregator.
-- **Custom RBAC at runtime.** Custom roles can be defined at deployment time via YAML configuration, but cannot be created or modified at runtime through the API.
+- **Custom RBAC at runtime.** Workspace role definitions are managed through [deployment configuration](/documentation/access-control/deployment/configuration#workspace-roles). The API manages role bindings.
 
 ## Related
 
