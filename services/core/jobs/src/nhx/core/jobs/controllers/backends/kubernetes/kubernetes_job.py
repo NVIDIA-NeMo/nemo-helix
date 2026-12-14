@@ -462,7 +462,7 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
                 )
             ):
                 return result
-            if k8s_job is not None and not _kubernetes_job_has_finished(k8s_job) and self.check_step_is_stale(step):
+            if k8s_job is not None and not _step_workload_has_finished(k8s_job) and self.check_step_is_stale(step):
                 update_all_tasks(self._nemo_client, self._core_v1, self.namespace, step)
                 self.terminate_job(k8s_job)
                 message = staleness_error_message(require_staleness_timeout_seconds(step))
@@ -646,10 +646,10 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
         )
         if not ttl_exceeded:
             return None
-        if _kubernetes_job_has_finished(k8s_job):
-            # The reconciler can reach a step long after Kubernetes finished its Job. Timing it out now
-            # would delete the Job and replace its real outcome with a false timeout, so let the normal
-            # sync record whether it completed or failed.
+        if _step_workload_has_finished(k8s_job):
+            # The reconciler can reach a step long after Kubernetes finished its Job, or after the leader of a
+            # multi-node Job succeeded. Timing it out now would delete the Job and replace its real outcome with
+            # a false timeout, so let the normal sync record whether it completed or failed.
             logger.info(
                 "Skipping TTL timeout for a Kubernetes Job that already finished",
                 extra={
@@ -856,7 +856,7 @@ class KubernetesJobBackend(JobBackend[ProviderT, KubernetesJobExecutionProfileCo
             # Workers wait on the leader, so when it finishes they keep the Job open. Treat that Job as completed:
             # it is deleted only once the step is stored as terminal, so a failed status write is retried while the
             # Job is still there.
-            leader_done = _job_num_nodes(job) > 1 and job.status.succeeded and not _kubernetes_job_has_finished(job)
+            leader_done = _leader_completed(job) and not _kubernetes_job_has_finished(job)
             # Cleanup completed jobs immediately if the config says to. Otherwise rely on k8s job TTL.
             if leader_done or (cleanup_immediately and job.status.completion_time is not None):
                 # Extract job_id and step_name from labels
@@ -1043,6 +1043,30 @@ def _job_num_nodes(job: V1Job) -> int:
     return spec.completions if spec and spec.completion_mode == "Indexed" else 1
 
 
+def _leader_completed(job: V1Job) -> bool:
+    """Whether the leader (index 0) of an indexed multi-node Job has succeeded.
+
+    Workers wait on the leader, so the Job itself stays open until they are stopped. Only index 0 counts: a
+    successful worker does not end the step. Kubernetes records finished indexes as ranges, like ``0,2-3``.
+    """
+    status = job.status
+    if _job_num_nodes(job) <= 1 or status is None or not status.completed_indexes:
+        return False
+    for part in status.completed_indexes.split(","):
+        first, _, last = part.strip().partition("-")
+        if first.isdigit() and int(first) <= 0 <= int(last or first):
+            return True
+    return False
+
+
+def _step_workload_has_finished(job: V1Job) -> bool:
+    """Whether the step's outcome is already decided: the Job finished, or a multi-node leader succeeded.
+
+    The TTL and staleness timeouts must skip such a workload, or they would replace the real outcome with an error.
+    """
+    return _kubernetes_job_has_finished(job) or _leader_completed(job)
+
+
 def _status_details_message(status_details: KubernetesStatusDetails, default: str) -> str:
     message = status_details.get("message")
     if isinstance(message, str):
@@ -1164,7 +1188,7 @@ def map_kubernetes_job_status_to_step_status(
         return HelixJobStatus.ERROR, {"message": "Job has errored pods, check tasks for error details"}
 
     if (num_nodes := _job_num_nodes(job)) > 1:
-        if any(pod.index == 0 and pod.phase == "Succeeded" for pod in pods):
+        if _leader_completed(job) or any(pod.index == 0 and pod.phase == "Succeeded" for pod in pods):
             # Workers that wait on the leader would keep the Job open, so the step completes now.
             return HelixJobStatus.COMPLETED, {"message": "Leader pod completed; stopping the remaining pods"}
         started = sum(pod.phase in ("Running", "Succeeded") for pod in pods)

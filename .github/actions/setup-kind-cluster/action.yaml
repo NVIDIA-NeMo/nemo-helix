@@ -253,7 +253,21 @@ runs:
           oci://ghcr.io/kai-scheduler/kai-scheduler/kai-scheduler \
           --kube-context "${KUBE_CONTEXT}" -n kai-scheduler --create-namespace \
           --version v0.18.9 --wait --timeout 5m
-        # --wait returns once the operator is up. It then starts the scheduler, binder and admission pods.
+        # --wait returns once the operator is up. The operator then creates the scheduler, binder and admission
+        # Deployments from its Config, so wait for them to exist before waiting for them to become Available.
+        # `kubectl wait --all` only sees what exists when it runs and can pass with none of them created.
+        for component in scheduler binder admission; do
+          deadline=$((SECONDS + 300))
+          until kubectl --context "${KUBE_CONTEXT}" get deployment -n kai-scheduler -o name | grep -q "/.*${component}"; do
+            if (( SECONDS >= deadline )); then
+              echo "::error::The KAI operator did not create the ${component} Deployment within 300s"
+              kubectl --context "${KUBE_CONTEXT}" get deployments,pods -n kai-scheduler || true
+              exit 1
+            fi
+            sleep 5
+          done
+        done
+        kubectl --context "${KUBE_CONTEXT}" wait --for=condition=Available deployment --all -n kai-scheduler --timeout=300s
         kubectl --context "${KUBE_CONTEXT}" wait --for=condition=Ready pod --all -n kai-scheduler --timeout=300s
 
     - name: Pre-pull GHCR images into kind

@@ -26,6 +26,7 @@ from nhx.core.jobs.controllers.backends.kubernetes.common import (
 )
 from nhx.core.jobs.controllers.backends.kubernetes.kubernetes_job import (
     DistributedGPUKubernetesJobBackend,
+    _leader_completed,
 )
 from nhx.core.jobs.controllers.backends.registry import BACKEND_LOADERS, BackendKey
 
@@ -224,6 +225,70 @@ def test_step_status_follows_every_node(cluster, test_step_active, pods, expecte
     assert cluster.sync(test_step_active, pods).status == expected
 
 
+@pytest.mark.parametrize(
+    ("completed_indexes", "expected"),
+    [
+        ("0", True),
+        ("0-2", True),
+        ("0,2-3", True),
+        ("1-3", False),  # workers only
+        ("2", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_only_the_leader_index_counts_as_leader_completion(test_step_active, completed_indexes, expected):
+    job = _indexed_job(test_step_active)
+    job.status = client.V1JobStatus(active=NODES - 1, completed_indexes=completed_indexes)
+
+    assert _leader_completed(job) is expected
+
+
+def test_single_node_job_is_never_a_finished_leader(test_step_active):
+    job = _indexed_job(test_step_active)
+    job.spec.completions, job.spec.completion_mode = 1, "NonIndexed"
+    job.status = client.V1JobStatus(succeeded=1, completed_indexes="0")
+
+    assert _leader_completed(job) is False
+
+
+@pytest.mark.parametrize("deadline", ["active_ttl", "staleness"])
+def test_a_step_whose_leader_succeeded_completes_even_after_a_timeout_passed(
+    kai_backend, cluster, test_step_active, deadline
+):
+    """The reconciler can reach the step after its deadline. The leader's success must not become a timeout error."""
+    step = test_step_active.model_copy(deep=True)
+    step.created_at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=2)
+    step.updated_at = step.created_at
+    if deadline == "active_ttl":
+        kai_backend._execution_profile_config = kai_backend._execution_profile_config.model_copy(
+            update={"ttl_seconds_active": 60}
+        )
+    else:
+        step.step_spec.lifecycle = StepLifecycle(staleness_timeout_seconds=60)
+    job = _indexed_job(step)
+    job.status = client.V1JobStatus(active=NODES - 1, succeeded=1, completed_indexes="0")
+    pods = [_pod(0, "Succeeded")] + [_pod(i, "Running") for i in range(1, NODES)]
+
+    with patch.object(kai_backend, "check_step_is_stale", return_value=True):
+        update = cluster.sync(step, pods, job)
+
+    assert update.status == HelixJobStatus.COMPLETED
+
+
+def test_a_step_with_only_a_succeeded_worker_still_times_out(kai_backend, cluster, test_step_active):
+    step = test_step_active.model_copy(deep=True)
+    step.created_at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=2)
+    kai_backend._execution_profile_config = kai_backend._execution_profile_config.model_copy(
+        update={"ttl_seconds_active": 60}
+    )
+    job = _indexed_job(step)
+    job.status = client.V1JobStatus(active=NODES - 1, succeeded=1, completed_indexes="1")
+    pods = [_pod(0, "Running"), _pod(1, "Succeeded")] + [_pod(i, "Running") for i in range(2, NODES)]
+
+    assert cluster.sync(step, pods, job).status == HelixJobStatus.ERROR
+
+
 def test_pause_is_recognized_from_the_one_pod_left_after_the_siblings_were_stopped(cluster, test_step_pausing):
     """When a rank exits 75 the Job controller stops and deletes the others, so only one failed pod remains."""
     step = test_step_pausing.model_copy(deep=True)
@@ -239,18 +304,19 @@ def test_pause_is_recognized_from_the_one_pod_left_after_the_siblings_were_stopp
 
 
 @pytest.mark.parametrize(
-    ("succeeded", "step_is_terminal", "deleted"),
+    ("succeeded", "completed_indexes", "step_is_terminal", "deleted"),
     [
-        (1, True, True),  # the leader finished and COMPLETED is stored: stop the waiting workers
-        (1, False, False),  # the status write has not landed: keep the Job so the next sync retries it
-        (None, True, False),  # nothing finished: not even a lookup
+        (1, "0", True, True),  # the leader finished and COMPLETED is stored: stop the waiting workers
+        (1, "0", False, False),  # the status write has not landed: keep the Job so the next sync retries it
+        (None, None, True, False),  # nothing finished: not even a lookup
+        (1, "2", True, False),  # a worker finished, not the leader: the step is still running
     ],
 )
 def test_job_with_waiting_workers_is_deleted_only_after_the_step_is_stored_as_terminal(
-    kai_backend, test_step_active, succeeded, step_is_terminal, deleted
+    kai_backend, test_step_active, succeeded, completed_indexes, step_is_terminal, deleted
 ):
     job = _indexed_job(test_step_active)
-    job.status = client.V1JobStatus(active=NODES - 1, succeeded=succeeded)
+    job.status = client.V1JobStatus(active=NODES - 1, succeeded=succeeded, completed_indexes=completed_indexes)
 
     with (
         patch.object(kai_backend, "get_kubernetes_job_list_by_labels", return_value=[job]),
@@ -261,7 +327,7 @@ def test_job_with_waiting_workers_is_deleted_only_after_the_step_is_stored_as_te
         kai_backend.cleanup_steps()
 
     assert terminate.called == deleted
-    assert terminal.called == (succeeded is not None)
+    assert terminal.called == (completed_indexes is not None and "0" in completed_indexes.split(","))
 
 
 def test_finished_leader_job_gets_its_storage_cleaned_and_one_failed_lookup_does_not_stop_the_pass(
@@ -271,8 +337,9 @@ def test_finished_leader_job_gets_its_storage_cleaned_and_one_failed_lookup_does
         update={"cleanup_completed_jobs_immediately": True}
     )
     broken, done = _indexed_job(test_step_active), _indexed_job(test_step_active)
-    broken.metadata.name, broken.status = "broken", client.V1JobStatus(active=NODES - 1, succeeded=1)
-    done.status = client.V1JobStatus(active=NODES - 1, succeeded=1)
+    broken.metadata.name = "broken"
+    broken.status = client.V1JobStatus(active=NODES - 1, succeeded=1, completed_indexes="0")
+    done.status = client.V1JobStatus(active=NODES - 1, succeeded=1, completed_indexes="0")
     calls: list[str] = []
 
     with (
