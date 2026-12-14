@@ -144,7 +144,8 @@ async def preview_sandbox_profile_network(
     image build.
 
     Only host names are reported. The policy a sandbox is sent also denies private address ranges, and
-    lets the sandbox reach the cluster's DNS resolver addresses, which aren't listed. When
+    lets a sandbox with any allowed host reach the cluster's DNS resolver addresses, which aren't listed;
+    a sandbox with no allowed host is denied everything. When
     `enforced` is false the profile's rules are never read back from the sandbox, so treat the hosts as
     unenforced. With `egress_verification` `default_action`, a sandbox that allows more than the hosts
     listed is only logged, so the list is what was requested, not a verified complete one.

@@ -180,7 +180,8 @@ class TaskSandbox(BaseModel):
             "The hosts requested for the sandbox, with everything else denied: the profile's egress_allow for "
             "a public task, the task's own hosts plus the profile's agent_channel for an allowlist task, and "
             "the agent_channel alone for a no-network task. Empty means no host. Not listed: the cluster's DNS "
-            "resolver addresses, which every sandbox may also reach. Whether a sandbox is checked to allow "
+            "resolver addresses, which a sandbox with any allowed host may also reach; a sandbox with none is "
+            "denied everything, the resolvers included. Whether a sandbox is checked to allow "
             "exactly what was requested is egress_verification: only strict fails a trial whose sandbox allows more."
         )
     )
@@ -206,12 +207,17 @@ class NetworkRefusal(BaseModel):
         )
     )
     step: Annotated[str | None, NullInSpec()] = Field(
-        description="The step whose phase sets the policy, for a multi-step task; null for a sandbox's own policy."
+        description=(
+            "The step whose phase sets the policy, for a multi-step task. Null for a sandbox's own policy, and "
+            "for a phase override of a task without steps."
+        )
     )
     role: Literal["agent", "verifier"] = Field(
         description=(
-            "Whose policy it is: the agent's or the verifier's. With a step, or for unsupported_network_change, "
-            "the phase that asks; otherwise the sandbox that starts with the policy."
+            "Whose policy it is: the agent's or the verifier's. For unsupported_network_change it is the phase "
+            "that asks for the change. For uncovered_hosts it is either that role's sandbox or that role's "
+            "phase override, and detail says which: a verifier phase that overrides the agent's sandbox, which "
+            "it shares, is reported as verifier."
         )
     )
     detail: str = Field(description="The reason in words, with the modes or hosts involved.")
