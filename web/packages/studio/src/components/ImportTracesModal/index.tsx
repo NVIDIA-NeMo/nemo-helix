@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import {
   Button,
   Flex,
@@ -90,14 +89,14 @@ export const ImportTracesModal: FC<ImportTracesModalProps> = ({
             {results || method === 'skill' ? 'Close' : 'Cancel'}
           </Button>
           {method === 'files' && (
-            <LoadingButton
+            <Button
               color="brand"
               onClick={handleImport}
               disabled={!traceImport.canImport}
               loading={isImporting}
             >
               {isImporting ? IMPORTING_LABEL : 'Import'}
-            </LoadingButton>
+            </Button>
           )}
         </Flex>
       }

@@ -1,9 +1,15 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { WorldOff } from '@nemo/icons/icons';
-import { Anchor, CodeSnippet, Stack, StatusMessage, Text } from '@nvidia/foundations-react-core';
+import {
+  Anchor,
+  CodeSnippet,
+  Stack,
+  StatusMessage,
+  Text,
+  Button,
+} from '@nvidia/foundations-react-core';
 import type { FC } from 'react';
 
 interface PlatformUnavailableProps {
@@ -33,9 +39,9 @@ export const PlatformUnavailable: FC<PlatformUnavailableProps> = ({
           </>
         }
         slotFooter={
-          <LoadingButton color="brand" onClick={onRetry} loading={isRetrying} disabled={isRetrying}>
+          <Button color="brand" onClick={onRetry} loading={isRetrying} disabled={isRetrying}>
             Retry connection
-          </LoadingButton>
+          </Button>
         }
       />
       <Stack

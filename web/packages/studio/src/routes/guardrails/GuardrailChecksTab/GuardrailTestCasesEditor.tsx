@@ -3,11 +3,10 @@
 
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { DisabledReasonTooltip } from '@nemo/common/src/components/DisabledReasonTooltip';
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
 import { ListCheckmark, Add } from '@nemo/icons/icons';
 import type { RailsConfig } from '@nemo/sdk/generated/platform/schema';
-import { Flex, SegmentedControl, Stack, Tabs, Text } from '@nvidia/foundations-react-core';
+import { Flex, SegmentedControl, Stack, Tabs, Text, Button } from '@nvidia/foundations-react-core';
 import { useCreateGuardrailCheck, useRunGuardrailChecks } from '@studio/api/guardrail-checks/hooks';
 import type { GuardrailCheckEntity } from '@studio/api/guardrail-checks/types';
 import { GuardrailChecksDataView } from '@studio/components/dataViews/GuardrailChecksDataView';
@@ -165,16 +164,16 @@ export const GuardrailTestCasesEditor: FC<GuardrailTestCasesEditorProps> = ({
             ]}
           />
           <DisabledReasonTooltip reason={runBlockedReason}>
-            <LoadingButton
+            <Button
+              color="brand"
               kind="primary"
-              height={32}
               loading={isRunning}
               disabled={!checks.length || isRunning || (!hasMainModel && 'focusable')}
               onClick={() => void handleRunAll()}
             >
               <ListCheckmark size="16" />
               Run {checks.length} {checks.length === 1 ? 'Test' : 'Tests'}
-            </LoadingButton>
+            </Button>
           </DisabledReasonTooltip>
         </Flex>
       </Flex>
@@ -218,9 +217,9 @@ export const GuardrailTestCasesEditor: FC<GuardrailTestCasesEditorProps> = ({
               registerFlush={registerFlush}
             />
           ))}
-          <LoadingButton
+          <Button
+            color="brand"
             kind="secondary"
-            height={32}
             loading={createMutation.isPending}
             disabled={createMutation.isPending}
             onClick={handleAddTest}
@@ -228,7 +227,7 @@ export const GuardrailTestCasesEditor: FC<GuardrailTestCasesEditorProps> = ({
           >
             <Add size="16" />
             Add Another Test
-          </LoadingButton>
+          </Button>
         </Stack>
       ) : (
         /* Test Results tab — summary + table over the loaded checks */
