@@ -691,6 +691,22 @@ ENTITIES_GET = "/apis/entities/v2/workspaces/-/entities/example"
         ("user", {}, ["service:fake"], "GET", MODELS_LIST, False),
         ("user", {}, ["service:fake"], "HEAD", FILES_HEAD, False),
         ("user", {"team-a": {"workspaces": {"system": ["Viewer"]}}}, ["team-a"], "GET", MODELS_LIST, True),
+        (
+            "user",
+            {"service:team": {"workspaces": {"system": ["Viewer"]}}},
+            ["service:team"],
+            "GET",
+            MODELS_LIST,
+            True,
+        ),
+        (
+            "user",
+            {"service:team": {"workspaces": {"system": ["Viewer"]}}},
+            ["service:team"],
+            "HEAD",
+            FILES_HEAD,
+            True,
+        ),
     ],
     ids=[
         "seeded-viewer-get",
@@ -706,6 +722,8 @@ ENTITIES_GET = "/apis/entities/v2/workspaces/-/entities/example"
         "service-shaped-group-get",
         "service-shaped-group-head",
         "group-with-system-viewer",
+        "service-shaped-group-with-binding-get",
+        "service-shaped-group-with-binding-head",
     ],
 )
 def test_direct_wildcard_reads_require_route_permission_in_system(

@@ -460,12 +460,14 @@ test_wildcard_get_delegated_request_unchanged if {
 
 # A verified group is not an internal service: a service-shaped group name must not pick up the
 # implicit ServiceSystem role.
-wildcard_group_get_allowed(groups, principals) := result.allowed if {
+wildcard_group_get_allowed(groups, principals) := wildcard_group_allowed(groups, "GET", principals)
+
+wildcard_group_allowed(groups, method, principals) := result.allowed if {
     result := data.authz.allow
         with input as {
             "principal_id": "user@test.com",
             "principal_groups": groups,
-            "method": "GET",
+            "method": method,
             "path": "/apis/models/v2/workspaces/-/models"
         }
         with data.authz.roles as wildcard_enforcement_roles
@@ -481,4 +483,10 @@ test_wildcard_get_denied_for_service_shaped_group_without_binding if {
 test_wildcard_get_allowed_for_group_with_list_permission_in_system if {
     principals := object.union(wildcard_enforcement_principals, {"team-a": {"workspaces": {"system": ["Viewer"]}}})
     wildcard_group_get_allowed(["team-a"], principals) == true
+}
+
+test_wildcard_get_and_head_allowed_for_service_shaped_group_with_explicit_binding if {
+    principals := object.union(wildcard_enforcement_principals, {"service:team": {"workspaces": {"system": ["Viewer"]}}})
+    wildcard_group_allowed(["service:team"], "GET", principals) == true
+    wildcard_group_allowed(["service:team"], "HEAD", principals) == true
 }
