@@ -435,9 +435,11 @@ class Summary:
     total: int
     failed_test: tuple[str, str] | None = None
     timings_complete: bool = False
+    unknown_count: int = 0
 
 
 PENDING = "**Classification:** Pending — rerunning the same commit."
+UNKNOWN_JOB = "**Unknown job:** "
 NO_TEST_FAILURE = "no failed taskset test in this attempt's JUnit results"
 
 
@@ -453,9 +455,12 @@ def summarize(run: Run, rows: Mapping[str, Row], *, scheduled: bool) -> Summary:
     ]
     repeated = any(not key.endswith("-1") for key in rows)
     failures = []
+    unknown = []
     failed_test = None
     for key, row in sorted(rows.items()):
-        if not green and not blocked and row.stage:
+        if green or blocked:
+            continue
+        if row.stage:
             if not failures:
                 stage = row.stage
             detail = row.failed_step.get("name") or row.stage
@@ -464,18 +469,24 @@ def summarize(run: Run, rows: Mapping[str, Row], *, scheduled: bool) -> Summary:
             # Setup can fail in one configuration while a real assertion fails in another.
             if run.classify_for and failed_test is None and row.has_test_failure:
                 failed_test = failure
+        elif not row.job.get("conclusion") and not any(taskset_cases(row.junit)):
+            unknown.append(row_title(key, repeated))
     if scheduled and not run.classify_for and not green:
         sections.append(PENDING)
     slow, timings_complete = step_timings(rows) if green else ([], False)
     if slow:
         sections.append(f"Steps over {SLOW_SHARE:.0%} of their caps:\n" + "\n".join(f"- {item}" for item in slow))
-    total = len(rows) if failures else 0  # no count for prerequisites or an unidentified failure
+    total = len(rows) if failures or unknown else 0
     if not green:
-        if not failures:
+        if not total:
             failures.append((stage, url))
-        sections.append("**Failure:** " + " · ".join(f"[{html.escape(name)}]({link})" for name, link in failures))
+        links = " · ".join(f"[{html.escape(name)}]({link})" for name, link in failures)
+        sections.append("**Failure:** " + (links or "Failed job unidentified."))
+        sections.extend(UNKNOWN_JOB + name for name in unknown)
     sections.extend(render_row(run, row_title(key, repeated), row, blocked) for key, row in sorted(rows.items()))
-    return Summary("\n\n".join(sections), stage, failures, slow, total, failed_test, timings_complete)
+    return Summary(
+        "\n\n".join(sections), stage, failures, slow, total, failed_test, timings_complete, unknown_count=len(unknown)
+    )
 
 
 def pages(github: GitHub, path: str) -> Iterator[dict[str, Any]]:
@@ -600,7 +611,14 @@ def classify(github: GitHub, run: Run, summary: Summary) -> tuple[str, str]:
 
 def slack_message(run: Run, summary: Summary, issue_url: str) -> str:
     title = "Nightly E2E Evals taskset run failed"
-    if summary.total:
+    if summary.unknown_count:
+        count = len(summary.failures)
+        confirmed = "failed job unidentified"
+        if count:
+            confirmed = "1 confirmed failure" if count == 1 else f"{count} confirmed failures"
+        jobs = "job" if summary.total == 1 else "jobs"
+        title += f" — {confirmed}, {summary.unknown_count} unknown ({summary.total} {jobs})"
+    elif summary.total:
         title += f" — {len(summary.failures)} of {summary.total} jobs"
     lines = [f":rotating_light: *{title}*", f"{html.escape(run.repo)} · <{run.commit_url}|{run.source_sha[:7]}>"]
     for name, link in summary.failures:
@@ -635,8 +653,11 @@ def saved_failure(run: Run, body: str, stage: str) -> Summary:
         for name, link in re.findall(r"\[(.*?)\]\(([^)]*)\)", line[1]):
             if link == url or re.fullmatch(rf"{re.escape(url)}/job/\d+(?:#step:\d+:1)?", link):
                 failures.append((html.unescape(name), link))
-    total = body.count("\n### Auth ") if failures and failures[0][0] != stage else 0
-    return Summary("", stage, failures or [(stage, url)], [], total)
+    unknown = body.count(f"\n{UNKNOWN_JOB}")
+    total = body.count("\n### Auth ") if unknown or (failures and failures[0][0] != stage) else 0
+    if not failures and not unknown:
+        failures.append((stage, url))
+    return Summary("", stage, failures, [], total, unknown_count=unknown)
 
 
 def deliver_failure(

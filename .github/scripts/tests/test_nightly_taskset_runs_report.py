@@ -941,20 +941,65 @@ def test_read_artifacts_keeps_row_xml_separate_and_preserves_rows_without_junit(
     assert rows["auth-on-exchange-true-2"].junit == JUNIT_IMAGE_BUILD
 
 
-def test_a_failed_jobs_lookup_still_files_the_red_report() -> None:
-    """Listing the jobs only adds detail: its failure must not suppress the alert."""
-
+def test_failed_jobs_lookup_separates_unknown_rows_and_preserves_counts_on_retry(tmp_path: Path) -> None:
     class JobsDown(FakeGitHub):
         def __call__(self, method: str, path: str, body: Mapping[str, Any] | None = None) -> Any:
-            if "/actions/runs/" in path:
+            if "/jobs?" in path:
                 raise RuntimeError("gh api GET .../jobs exited 1: HTTP 502")
             return super().__call__(method, path, body)
 
     github = JobsDown()
+    for key, filename, contents in [
+        (OFF, XML, JUNIT_DISPATCH),
+        (ON, XML, JUNIT_GREEN),
+        (EXCHANGE, "setup.log", "cluster logs"),
+    ]:
+        folder = tmp_path / artifact_name(key)
+        folder.mkdir()
+        (folder / filename).write_text(contents)
 
-    assert publish(github, RED_TEST, {OFF: report_module.Row(junit=JUNIT_DISPATCH)}) == "reported"
-    assert "[dispatch]" in github.alerts[0] and "runs/100" in github.alerts[0]
-    assert ("POST", f"repos/{REPO}/issues") in github.writes()
+    rejected = []
+
+    def reject(webhook: str, text: str) -> None:
+        rejected.append(text)
+        raise report_module.Rejected("HTTP 429")
+
+    with pytest.raises(report_module.Rejected):
+        report_module.main(environment(RED_TEST, ARTIFACTS=str(tmp_path)), github, reject)
+    body = github.issues[7]["body"]
+    assert "**Unknown job:** Auth ON · Token exchange ON" in body
+    assert "Token exchange ON" not in next(line for line in body.splitlines() if line.startswith("**Failure:**"))
+    assert "1 confirmed failure, 1 unknown (3 jobs)" in rejected[0]
+    assert rejected[0].count("Failed job:") == 1 and "[dispatch]" in rejected[0] and "runs/100" in rejected[0]
+
+    report_module.main(environment(GREEN, GITHUB_RUN_ATTEMPT="2"), github, github.slack)
+    assert github.alerts == rejected
+
+
+def test_unknown_jobs_alone_do_not_identify_a_failure_or_prove_regression() -> None:
+    github = FakeGitHub()
+    rows = {OFF: report_module.Row(), ON: report_module.Row(EVIDENCE)}
+    publish(github, RED_TEST, rows)
+    assert "2 unknown (2 jobs)" in github.alerts[0] and "Failed job:" not in github.alerts[0]
+    saved = report_module.saved_failure(make_run(RED_TEST), github.issues[7]["body"], "setup")
+    assert saved.unknown_count == saved.total == 2 and not saved.failures
+    run = make_run(RED_TEST, classify_for="100")
+    summary = report_module.summarize(run, rows, scheduled=False)
+    assert report_module.classify(github, run, summary)[0] == "unmatched"
+    assert report_module.PENDING in github.issues[7]["body"]
+
+
+def test_unknown_jobs_exclude_blocked_skipped_and_successful_jobs() -> None:
+    rows = {
+        OFF: report_module.Row(job={"conclusion": "success"}),
+        ON: report_module.Row(job={"conclusion": "skipped"}),
+        EXCHANGE: report_module.Row(),
+    }
+    for needs in (GREEN, RED_BUILD):
+        summary = report_module.summarize(make_run(needs), rows, scheduled=True)
+        assert "**Unknown job:**" not in summary.markdown
+    summary = report_module.summarize(make_run(RED_TEST), rows, scheduled=True)
+    assert summary.markdown.count("**Unknown job:**") == 1
 
 
 def test_a_failed_job_with_passing_junit_is_listed() -> None:
@@ -1021,7 +1066,11 @@ def test_slack_alert_for_authentik_setup_uses_short_name_and_preserves_links() -
     run = make_run(RED_TEST)
     step = {"name": "Set up the Authentik demo with taskset runs", "number": 2, "conclusion": "failure"}
     job = {"conclusion": "failure", "html_url": "https://example.org/job/7", "steps": [step]}
-    rows = {OFF: report_module.Row(), ON: report_module.Row(), EXCHANGE: report_module.Row(job=job)}
+    rows = {
+        OFF: report_module.Row(junit=JUNIT_GREEN),
+        ON: report_module.Row(junit=JUNIT_GREEN),
+        EXCHANGE: report_module.Row(job=job),
+    }
     summary = report_module.summarize(run, rows, scheduled=True)
     assert report_module.slack_message(run, summary, "https://example.org/issue").splitlines() == [
         ":rotating_light: *Nightly E2E Evals taskset run failed — 1 of 3 jobs*",
