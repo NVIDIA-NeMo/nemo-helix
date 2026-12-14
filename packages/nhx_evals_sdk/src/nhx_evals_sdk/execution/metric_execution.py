@@ -32,6 +32,7 @@ from nhx_evals_sdk.execution.pipeline import (
     GeneratedSampleEvent,
     GeneratedSampleScoringPipeline,
     PipelineRuntime,
+    run_pipeline_workers,
 )
 from nhx_evals_sdk.execution.samples import build_offline_sample, build_retrieval_sample
 from nhx_evals_sdk.execution.scoring import (
@@ -48,7 +49,7 @@ from nhx_evals_sdk.metrics.protocol import (
     MetricResult,
 )
 from nhx_evals_sdk.metrics.utils import metric_type_name
-from nhx_evals_sdk.resilience.api import run_indexed_tasks, use_resilience_session
+from nhx_evals_sdk.resilience.api import await_with_cancellation, run_indexed_tasks, use_resilience_session
 from nhx_evals_sdk.resilience.target_runtime import measure_target_runtime, timed_target_call, untimed
 from nhx_evals_sdk.resilience.errors import get_evaluation_error
 from nhx_evals_sdk.session import begin_evaluation_session
@@ -409,7 +410,7 @@ async def generate_online_sample(
     with timed_target_call():
         if isinstance(target, Model):
             model_fn = cast(inference.InferenceFn, inference_fn)
-            response = await model_fn(
+            pending_response = model_fn(
                 target,
                 request,
                 max_retries,
@@ -419,7 +420,7 @@ async def generate_online_sample(
             )
         else:
             agent_fn = cast(AgentInferenceFn, inference_fn)
-            response = await agent_fn(
+            pending_response = agent_fn(
                 target,
                 request,
                 client=cast(httpx.AsyncClient | None, client),
@@ -427,6 +428,8 @@ async def generate_online_sample(
                 default_headers=default_headers,
                 timeout=timeout,
             )
+
+        response = await await_with_cancellation(pending_response)
 
     if isinstance(response, AgentInvocationResult):
         invocation = response
@@ -795,7 +798,7 @@ async def _generate_pipeline_item(index: int, runtime: PipelineRuntime) -> None:
 
     with measure_target_runtime() as target_runtime:
         try:
-            sample = await runtime.pipeline.generate_sample(index, row)
+            sample = await await_with_cancellation(runtime.pipeline.generate_sample(index, row))
         except Exception as error:
             runtime.results[index] = runtime.pipeline.handle_generation_error(
                 index, row, error, generation_requests, target_runtime.seconds
@@ -826,13 +829,14 @@ async def _score_pipeline_samples(runtime: PipelineRuntime) -> None:
 
         event = queued
         try:
-            runtime.results[event.row_index] = await runtime.pipeline.score_row(
+            score = runtime.pipeline.score_row(
                 event.row_index,
                 dict(event.item),
                 dict(event.sample),
                 event.requests_log,
                 event.runtime_sec,
             )
+            runtime.results[event.row_index] = await await_with_cancellation(score)
         finally:
             runtime.sample_queue.task_done()
 
@@ -852,19 +856,16 @@ async def run_generated_sample_scoring_pipeline(
         results=[None] * len(pipeline.rows),
     )
 
+    async def produce() -> None:
+        await run_indexed_tasks(
+            list(range(len(pipeline.rows))), partial(_generate_pipeline_item, runtime=runtime), parallelism=worker_count
+        )
+        for _ in range(worker_count):
+            await runtime.sample_queue.put(_QUEUE_END)
+
     async with use_resilience_session():
-        async with asyncio.TaskGroup() as tg:
-            for _ in range(worker_count):
-                tg.create_task(_score_pipeline_samples(runtime))
-            try:
-                await run_indexed_tasks(
-                    list(range(len(pipeline.rows))),
-                    partial(_generate_pipeline_item, runtime=runtime),
-                    parallelism=worker_count,
-                )
-            finally:
-                for _ in range(worker_count):
-                    await runtime.sample_queue.put(_QUEUE_END)
+        consumers = [_score_pipeline_samples(runtime) for _ in range(worker_count)]
+        await run_pipeline_workers([*consumers, produce()])
 
     if any(result is None for result in runtime.results):
         raise RuntimeError("Internal error: missing row evaluation result after online execution")

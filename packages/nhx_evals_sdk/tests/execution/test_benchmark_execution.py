@@ -21,7 +21,6 @@ from nhx_evals_sdk.execution.benchmark_execution import (
     _metric_worker,
     _MetricPipeline,
     _normalize_metric_result,
-    _put_pipeline_sentinels,
     evaluate_benchmark,
 )
 from nhx_evals_sdk.execution.values import EvaluationError, EvaluationPhase
@@ -958,41 +957,34 @@ class TestMetricWorker:
             )
 
 
-class TestPutPipelineSentinelsCancellation:
-    """Verify cancellation-safe sentinel signaling does not deadlock."""
+@pytest.mark.asyncio
+async def test_cancelled_producer_stops_stalled_benchmark_scorer(mocker):
+    model = _make_model()
+    client = mocker.patch("nhx_evals_sdk.execution.benchmark_execution.new_inference_client").return_value
+    client.close = mocker.AsyncMock()
+    metric = _ScriptedMetric("a", lambda item, sample: 1.0)
 
-    @pytest.mark.asyncio
-    async def test_put_pipeline_sentinels_uses_put_nowait_when_cancelling(self, mocker: MockerFixture) -> None:
-        """When the running task has pending cancellations, sentinel insertion must not await."""
-        queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=1)
-        queue.put_nowait("filler")  # Saturate the queue so a blocking put would deadlock.
-        pipeline = _MetricPipeline(
-            metric_ref="a",
-            metric=_ScriptedMetric("a", lambda item, sample: 1.0),
-            output_spec=[MetricOutputSpec.continuous_score("score")],
-            queue=queue,
-            results=[None],
-        )
+    async def stall(_input):
+        await asyncio.Event().wait()
 
-        # Stub current_task so cancelling() > 0 is observable without actually
-        # sending a cancellation through the event loop (which would re-raise
-        # at the next await point and mask the behavior under test).
-        fake_task = mocker.Mock()
-        fake_task.cancelling.return_value = 1
-        mocker.patch(
-            "nhx_evals_sdk.execution.benchmark_execution.current_task",
-            return_value=fake_task,
-        )
-
+    mocker.patch.object(metric, "compute_scores", side_effect=stall)
+    # One row is scoring and two are queued when the producer is cancelled.
+    mocker.patch(
+        "nhx_evals_sdk.execution.benchmark_execution.generate_online_sample",
+        side_effect=[{"output_text": "ok"}] * 3 + [asyncio.CancelledError()],
+    )
+    with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(
-            _put_pipeline_sentinels(pipelines=[pipeline], worker_count=1),
-            timeout=0.5,
+            evaluate_benchmark(
+                metrics=[("a", metric)],
+                rows=[{}] * 4,
+                target=model,
+                params=RunConfigOnlineModel(parallelism=1),
+                prompt_template="hello",
+            ),
+            timeout=2,
         )
-
-        # Queue was already full; put_nowait raised QueueFull (swallowed), so
-        # the filler item stays put and no sentinel ends up enqueued.
-        assert queue.qsize() == 1
-        assert queue.get_nowait() == "filler"
+    client.close.assert_awaited_once()
 
 
 @pytest.mark.asyncio

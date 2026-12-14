@@ -51,6 +51,12 @@ The `model` field accepts both inline model definitions and model references (fo
 </Tip>
 Live evaluation is designed for rapid iteration when developing and refining your evaluation metrics. Use it to quickly test different judge prompts, scoring criteria, and data formats before committing to a full evaluation job. Results return immediately, making it easy to experiment and debug.
 
+The judge allows 60 seconds for preflight, including time spent waiting for a shared probe, and 120 seconds for each scoring request. Set `probe_timeout_seconds` and `scoring_timeout_seconds` to change these limits. Both include retries and backoff.
+
+Each probe format has its own retry budget (`probe_max_retries`, default 1). If a format fails, the judge tries the next one within the same deadline. Each scoring request allows three retries by default (`scoring_max_retries`). If the model requires a different token parameter, the revised request gets its own retries within the original scoring deadline.
+
+The SDK manages retries and honors `Retry-After`. Exponential backoff uses `backoff_initial_ms` (default 250) and `backoff_cap_ms` (default 15,000) before jitter and endpoint adjustments. Custom inference functions must honor the supplied retry count and propagate cancellation.
+
 ### Basic Example with Range Scores
 
 Evaluate responses using numerical range scores, such as a 1-5 scale:
