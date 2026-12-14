@@ -31,20 +31,21 @@ import {
 import { CUSTOMIZER_ENABLED, MODEL_DETAILS_ENABLED } from '@studio/constants/environment';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
-import {
-  BASE_MODELS_PANEL_TAB_SEARCH_PARAM,
-  getWorkspaceBaseModelsRoute,
-} from '@studio/routes/utils';
+import { ModelDetailTab } from '@studio/routes/ModelDetailRoute/constants';
+import { getWorkspaceBaseModelsRoute } from '@studio/routes/utils';
 import { useEffect, useMemo, useState, type FC } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 
 export const WorkspaceBaseModelsRoute: FC = () => {
   const workspace = useWorkspaceFromPath();
   const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const { modelName: modelNameParam } = useParams<{ modelName?: string }>();
-  const tabFromUrl = (searchParams.get(BASE_MODELS_PANEL_TAB_SEARCH_PARAM) ??
-    'model-details') as ModelPanelTab;
+  const [searchParams] = useSearchParams();
+  const { modelName: modelNameParam, modelTab } = useParams<{
+    modelName?: string;
+    modelTab?: string;
+  }>();
+  const tabFromUrl: ModelPanelTab =
+    modelTab === ModelDetailTab.Chat ? 'chat-playground' : 'model-details';
 
   useBreadcrumbs({
     items: [{ slotLabel: 'Model Catalog' }],
@@ -67,6 +68,21 @@ export const WorkspaceBaseModelsRoute: FC = () => {
 
   // `useParams()` already returns decoded values; route helpers handle encoding.
   const modelNameFromPath = modelNameParam ?? '';
+  const hasPanelTab = modelTab === ModelDetailTab.Details || modelTab === ModelDetailTab.Chat;
+
+  useEffect(() => {
+    if (!modelNameFromPath || hasPanelTab) {
+      return;
+    }
+    navigate(
+      getWorkspaceBaseModelsRoute(workspace, {
+        model: modelNameFromPath,
+        tab: ModelDetailTab.Details,
+        searchParams,
+      }),
+      { replace: true }
+    );
+  }, [hasPanelTab, modelNameFromPath, navigate, searchParams, workspace]);
 
   const nameSearch = dataViewState.apiFilter.searchText;
   const allColumnFilters = dataViewState.apiFilter.filter;
@@ -126,17 +142,19 @@ export const WorkspaceBaseModelsRoute: FC = () => {
       return;
     }
     setSelectedModel(model);
-    navigate(getWorkspaceBaseModelsRoute(workspace, { model: model.name, searchParams }), {
-      replace: true,
-    });
+    navigate(
+      getWorkspaceBaseModelsRoute(workspace, {
+        model: model.name,
+        tab: ModelDetailTab.Details,
+        searchParams,
+      }),
+      { replace: true }
+    );
   };
 
   const handleClosePanel = () => {
-    const listSearchParams = new URLSearchParams(searchParams);
-    listSearchParams.delete(BASE_MODELS_PANEL_TAB_SEARCH_PARAM);
-
     setSelectedModel(null);
-    navigate(getWorkspaceBaseModelsRoute(workspace, { searchParams: listSearchParams }), {
+    navigate(getWorkspaceBaseModelsRoute(workspace, { searchParams }), {
       replace: true,
     });
   };
@@ -169,12 +187,12 @@ export const WorkspaceBaseModelsRoute: FC = () => {
         showCustomizationDetails={CUSTOMIZER_ENABLED}
         defaultTab={tabFromUrl}
         onTabChange={(tab) =>
-          setSearchParams(
-            (prev) => {
-              const next = new URLSearchParams(prev);
-              next.set(BASE_MODELS_PANEL_TAB_SEARCH_PARAM, tab);
-              return next;
-            },
+          navigate(
+            getWorkspaceBaseModelsRoute(workspace, {
+              model: modelNameFromPath,
+              tab: tab === 'chat-playground' ? ModelDetailTab.Chat : ModelDetailTab.Details,
+              searchParams,
+            }),
             { replace: true }
           )
         }

@@ -130,13 +130,22 @@ describe('getWorkspaceBaseModelsRoute (deep linking)', () => {
     );
   });
 
-  it('appends tab query param when both model and tab are provided', () => {
+  it('appends the tab path segment when both model and tab are provided', () => {
     expect(
       getWorkspaceBaseModelsRoute(workspace, {
         model: 'my-model',
-        tab: 'chat-playground',
+        tab: ModelDetailTab.Chat,
       })
-    ).toBe('/workspaces/my-workspace/base-models/my-model?panel=chat-playground');
+    ).toBe('/workspaces/my-workspace/base-models/my-model/chat');
+  });
+
+  it('keeps the details path segment when the details tab is provided', () => {
+    expect(
+      getWorkspaceBaseModelsRoute(workspace, {
+        model: 'my-model',
+        tab: ModelDetailTab.Details,
+      })
+    ).toBe('/workspaces/my-workspace/base-models/my-model/details');
   });
 
   it('preserves provided query params on model detail paths', () => {
@@ -151,16 +160,16 @@ describe('getWorkspaceBaseModelsRoute (deep linking)', () => {
     );
   });
 
-  it('combines provided query params with tab query param', () => {
+  it('combines provided query params with the tab path segment', () => {
     const searchParams = new URLSearchParams({ s: 'llama' });
 
     expect(
       getWorkspaceBaseModelsRoute(workspace, {
         model: 'my-model',
-        tab: 'chat-playground',
+        tab: ModelDetailTab.Chat,
         searchParams,
       })
-    ).toBe('/workspaces/my-workspace/base-models/my-model?s=llama&panel=chat-playground');
+    ).toBe('/workspaces/my-workspace/base-models/my-model/chat?s=llama');
   });
 
   it('preserves provided query params on base models list paths', () => {

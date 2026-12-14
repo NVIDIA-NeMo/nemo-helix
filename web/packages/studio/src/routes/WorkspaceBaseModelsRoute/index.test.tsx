@@ -163,6 +163,7 @@ vi.mock('@studio/components/sidePanels/ModelPanels/ModelPanel', () => ({
     defaultTab,
     model,
     overviewProps,
+    onTabChange,
     onOpenChange,
   }: {
     open?: boolean;
@@ -171,6 +172,7 @@ vi.mock('@studio/components/sidePanels/ModelPanels/ModelPanel', () => ({
     overviewProps?: {
       slotActions?: React.ReactNode;
     };
+    onTabChange?: (tab: string) => void;
     onOpenChange?: (open: boolean) => void;
   }) => (
     <div
@@ -184,6 +186,9 @@ vi.mock('@studio/components/sidePanels/ModelPanels/ModelPanel', () => ({
           {overviewProps?.slotActions}
           <button type="button" onClick={() => onOpenChange?.(false)}>
             Close panel
+          </button>
+          <button type="button" onClick={() => onTabChange?.('chat-playground')}>
+            Open chat tab
           </button>
         </>
       )}
@@ -227,9 +232,9 @@ describe('WorkspaceBaseModelsRoute deep linking', () => {
     suppressConsoleError('was not wrapped in act');
   });
 
-  it('opens model panel with model from path and passes defaultTab from tab query param', async () => {
+  it('opens model panel with model from path and passes defaultTab from the tab path segment', async () => {
     render(
-      <TestWrapper initialEntry="/workspaces/ws1/base-models/my-model?panel=chat-playground">
+      <TestWrapper initialEntry="/workspaces/ws1/base-models/my-model/chat">
         <WorkspaceBaseModelsRoute />
       </TestWrapper>
     );
@@ -243,9 +248,9 @@ describe('WorkspaceBaseModelsRoute deep linking', () => {
     expect(panel).toHaveAttribute('data-default-tab', 'chat-playground');
   });
 
-  it('opens model panel with model-details tab when tab param is model-details', async () => {
+  it('opens model panel with model-details tab when the tab segment is details', async () => {
     render(
-      <TestWrapper initialEntry="/workspaces/ws1/base-models/my-model?panel=model-details">
+      <TestWrapper initialEntry="/workspaces/ws1/base-models/my-model/details">
         <WorkspaceBaseModelsRoute />
       </TestWrapper>
     );
@@ -258,7 +263,7 @@ describe('WorkspaceBaseModelsRoute deep linking', () => {
     expect(panel).toHaveAttribute('data-default-tab', 'model-details');
   });
 
-  it('opens model panel with model-details tab when no tab query param (default)', async () => {
+  it('redirects a model path without a tab segment to /details', async () => {
     render(
       <TestWrapper initialEntry="/workspaces/ws1/base-models/my-model">
         <WorkspaceBaseModelsRoute />
@@ -269,8 +274,40 @@ describe('WorkspaceBaseModelsRoute deep linking', () => {
     await waitFor(() => {
       expect(panel).toHaveAttribute('data-open', 'true');
     });
-    expect(panel).toHaveAttribute('data-model-name', 'my-model');
     expect(panel).toHaveAttribute('data-default-tab', 'model-details');
+    expect(mockNavigate).toHaveBeenCalledWith('/workspaces/ws1/base-models/my-model/details', {
+      replace: true,
+    });
+  });
+
+  it('redirects an unknown tab segment to /details and keeps list query params', async () => {
+    const listQueryParams = new URLSearchParams({ s: 'llama' }).toString();
+
+    render(
+      <TestWrapper initialEntry={`/workspaces/ws1/base-models/my-model/unknown?${listQueryParams}`}>
+        <WorkspaceBaseModelsRoute />
+      </TestWrapper>
+    );
+
+    await waitFor(() => {
+      expect(mockNavigate).toHaveBeenCalledWith(
+        `/workspaces/ws1/base-models/my-model/details?${listQueryParams}`,
+        { replace: true }
+      );
+    });
+  });
+
+  it.each(['details', 'chat'])('does not redirect when the tab segment is %s', async (tab) => {
+    render(
+      <TestWrapper initialEntry={`/workspaces/ws1/base-models/my-model/${tab}`}>
+        <WorkspaceBaseModelsRoute />
+      </TestWrapper>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('model-panel')).toHaveAttribute('data-open', 'true');
+    });
+    expect(mockNavigate).not.toHaveBeenCalled();
   });
 
   it('does not render the dead evaluate action in the base model drawer', async () => {
@@ -317,7 +354,7 @@ describe('WorkspaceBaseModelsRoute deep linking', () => {
     fireEvent.click(await screen.findByTestId('base-model-card'));
 
     expect(mockNavigate).toHaveBeenCalledWith(
-      `/workspaces/ws1/base-models/my-model?${queryParams}`,
+      `/workspaces/ws1/base-models/my-model/details?${queryParams}`,
       { replace: true }
     );
   });
@@ -339,7 +376,7 @@ describe('WorkspaceBaseModelsRoute deep linking', () => {
     }
   });
 
-  it('preserves list query params and removes tab when closing a model panel', async () => {
+  it('preserves list query params and drops the tab segment when closing a model panel', async () => {
     const listQueryParams = new URLSearchParams({
       s: 'llama',
       filters: JSON.stringify([{ id: 'customizable', value: { fine_tunable: true } }]),
@@ -347,9 +384,7 @@ describe('WorkspaceBaseModelsRoute deep linking', () => {
     }).toString();
 
     render(
-      <TestWrapper
-        initialEntry={`/workspaces/ws1/base-models/my-model?${listQueryParams}&panel=chat-playground`}
-      >
+      <TestWrapper initialEntry={`/workspaces/ws1/base-models/my-model/chat?${listQueryParams}`}>
         <WorkspaceBaseModelsRoute />
       </TestWrapper>
     );
@@ -362,6 +397,26 @@ describe('WorkspaceBaseModelsRoute deep linking', () => {
     expect(mockNavigate).toHaveBeenCalledWith(`/workspaces/ws1/base-models?${listQueryParams}`, {
       replace: true,
     });
+  });
+
+  it('writes the selected panel tab to the path and keeps list query params', async () => {
+    const listQueryParams = new URLSearchParams({ s: 'llama' }).toString();
+
+    render(
+      <TestWrapper initialEntry={`/workspaces/ws1/base-models/my-model?${listQueryParams}`}>
+        <WorkspaceBaseModelsRoute />
+      </TestWrapper>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('model-panel')).toHaveAttribute('data-open', 'true');
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Open chat tab' }));
+
+    expect(mockNavigate).toHaveBeenCalledWith(
+      `/workspaces/ws1/base-models/my-model/chat?${listQueryParams}`,
+      { replace: true }
+    );
   });
 });
 

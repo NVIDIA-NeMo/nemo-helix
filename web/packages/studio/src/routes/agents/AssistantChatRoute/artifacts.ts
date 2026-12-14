@@ -54,7 +54,7 @@ const STUDIO_LINK_PATH_TEMPLATES: Record<string, string> = {
   agent_monitor: '/workspaces/{workspace}/agents/monitor',
   base_models: '/workspaces/{workspace}/base-models',
   base_model: '/workspaces/{workspace}/base-models/{name}',
-  base_model_chat: '/workspaces/{workspace}/base-models/{name}?panel=chat-playground',
+  base_model_chat: '/workspaces/{workspace}/base-models/{name}/chat',
   evaluation: '/workspaces/{workspace}/evaluation',
   evaluation_metrics: '/workspaces/{workspace}/evaluation/metrics',
   evaluation_metric_new: '/workspaces/{workspace}/evaluation/metrics/new',

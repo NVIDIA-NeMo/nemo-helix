@@ -133,29 +133,19 @@ export const getWorkspaceJobDetailRoute = (workspace: string, jobName: string) =
   return generatePath(ROUTES.workspace.jobDetail, { workspace, jobName });
 };
 
-export type BaseModelsPanelTab = 'model-details' | 'chat-playground';
-
-export const BASE_MODELS_PANEL_TAB_SEARCH_PARAM = 'panel';
-
 export const getWorkspaceBaseModelsRoute = (
   workspace: string,
-  options?: { model?: string; tab?: BaseModelsPanelTab; searchParams?: URLSearchParams }
+  options?: { model?: string; tab?: ModelDetailTab; searchParams?: URLSearchParams }
 ): string => {
-  let path: string;
-  const searchParams = new URLSearchParams(options?.searchParams);
-  if (options?.model) {
-    path = generatePath(ROUTES.workspace.baseModelsModel, {
-      workspace,
-      modelName: options.model,
-    });
-    if (options?.tab) {
-      searchParams.set(BASE_MODELS_PANEL_TAB_SEARCH_PARAM, options.tab);
-    }
-  } else {
-    path = generatePath(ROUTES.workspace.baseModels, { workspace });
-  }
+  const path = options?.model
+    ? generatePath(ROUTES.workspace.baseModelsModel, {
+        workspace,
+        modelName: options.model,
+        modelTab: options.tab,
+      })
+    : generatePath(ROUTES.workspace.baseModels, { workspace });
 
-  const query = searchParams.toString();
+  const query = options?.searchParams?.toString();
   return query ? `${path}?${query}` : path;
 };
 
