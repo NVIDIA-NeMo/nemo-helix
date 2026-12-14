@@ -10,6 +10,7 @@ PLUGIN_CALLBACK_URL_ENV = "NHX_PLUGIN_CALLBACK_URL"
 REGISTRY_PRINCIPAL = "service:plugins"
 PLUGIN_PRINCIPAL_PREFIX = "service:plugin-"
 PLUGIN_WORKLOAD_KIND = "community-plugin"
+CONTROLLER_KIND = "community-plugin-controller"
 
 
 def callback_role_name(principal: str, installation_id: str, workspace: str) -> str:
@@ -25,11 +26,14 @@ def canonical_installation_id(value: object) -> str | None:
         return None
 
 
+def registry_component_name(workload_id: str | None, component: str) -> str | None:
+    """Validate the physical name, never infer workload authority from it alone."""
+    if not workload_id or component not in {"api", "controller"}:
+        return None
+    match = re.fullmatch(rf"system/plugin-([a-z][a-z0-9]*(?:-[a-z0-9]+)*)-{component}", workload_id)
+    return match[1] if match is not None and 2 <= len(match[1]) <= 80 else None
+
+
 def api_callback_principal(workload_id: str | None) -> str | None:
-    """Only the registry's v2 system API deployment has this physical name."""
-    if not workload_id:
-        return None
-    match = re.fullmatch(r"system/plugin-([a-z][a-z0-9]*(?:-[a-z0-9]+)*)-api", workload_id)
-    if match is None or not 2 <= len(match[1]) <= 80:
-        return None
-    return PLUGIN_PRINCIPAL_PREFIX + match[1]
+    name = registry_component_name(workload_id, "api")
+    return PLUGIN_PRINCIPAL_PREFIX + name if name else None

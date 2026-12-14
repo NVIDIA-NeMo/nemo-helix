@@ -123,6 +123,9 @@ async def reconcile_image_api(
     if deployment.status in {"FAILED", "SUCCEEDED"}:
         return observe("failed")
     if deployment.status == "READY" and deployment.desired_state == "READY":
+        if plan.config.labels.get("nhx.nvidia.com/plugin-component") == "controller":
+            # Background workloads publish no endpoint, even when READY.
+            return observe("failed" if deployment.endpoints else "ready")
         endpoints = [endpoint for endpoint in deployment.endpoints if endpoint.protocol in {"http", "https"}]
         # This component publishes precisely one port. Never choose an arbitrary
         # endpoint if a backend returns an ambiguous or incomplete observation.

@@ -20,7 +20,7 @@ from nemo_helix_plugin.community_plugins.types import PluginManifest
 from nemo_helix_plugin.deployments.client import AsyncDeploymentsClient
 from nemo_helix_plugin.entity import NemoEntity
 from nemo_helix_plugin.entity_client import NemoEntitiesClient
-from nhx.platform_runner.community_plugins.image_deployment import plan_image_api
+from nhx.platform_runner.community_plugins.image_deployment import plan_image_api, plan_image_controller
 from nhx.platform_runner.community_plugins.image_lifecycle import ComponentResources, reconcile_image_api
 from pydantic import Field, model_validator
 
@@ -37,6 +37,7 @@ class PluginInstallation(NemoEntity, entity_type="plugins_installation"):
     callback_bindings_provisioned: bool = False
     desired: Literal["enabled", "disabled", "removed"] = "enabled"
     resources: ComponentResources = Field(default_factory=lambda: ComponentResources(installation_id=uuid4()))
+    controller_resources: ComponentResources | None = None
     phase: Literal["pending", "deploying", "ready", "failed", "stopping", "disabled"] = "pending"
 
     @model_validator(mode="after")
@@ -143,18 +144,40 @@ async def reconcile_registration(
         await sync_bindings(record)
         record.callback_bindings_provisioned = False
     observation = await reconcile_image_api(deployments_client, plan, record.desired, record.resources)
-    if observation.phase == "removed":
+    phase = observation.phase
+    controller_resources = record.controller_resources
+    if record.snapshot.plugin.components.controller:
+        controller = await reconcile_image_api(
+            deployments_client,
+            plan_image_controller(
+                record.snapshot,
+                installation_id=record.resources.installation_id if record.authenticated_workload else None,
+            ),
+            record.desired,
+            controller_resources or ComponentResources(installation_id=record.resources.installation_id),
+        )
+        controller_resources = controller.resources
+        if controller.phase != phase:
+            if record.desired != "enabled" or "stopping" in (controller.phase, phase):
+                phase = "stopping"
+            elif "failed" in (controller.phase, phase):
+                phase = "failed"
+            else:
+                phase = "deploying"
+    if phase == "removed":
         await entities_client.delete_by_id(PluginInstallation, record.id, expected_db_version=record.db_version)
         return None
     unchanged = (
         record.resources == observation.resources
-        and record.phase == observation.phase
+        and record.controller_resources == controller_resources
+        and record.phase == phase
         and record.callback_bindings_provisioned == provisioned
     )
     record.resources = observation.resources
-    if observation.phase == "ready" and verify_ready is not None:
+    record.controller_resources = controller_resources
+    if phase == "ready" and verify_ready is not None:
         await verify_ready(record)
     if unchanged:
         return record
-    record.phase = observation.phase
+    record.phase = phase
     return await entities_client.update(record)

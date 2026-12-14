@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from nemo_helix_plugin.auth.workload_delegations import SYSTEM_WORKSPACE
-from nemo_helix_plugin.community_plugins.callback_identity import PLUGIN_CALLBACK_URL_ENV
+from nemo_helix_plugin.community_plugins.callback_identity import CONTROLLER_KIND, PLUGIN_CALLBACK_URL_ENV
 from nemo_helix_plugin.community_plugins.deployable import (
     BootSource,
     ComponentMapping,
@@ -52,8 +52,13 @@ def validate_api(manifest: DeploymentManifest[EnvSetting], installation_id: UUID
         raise ValueError("Local plugin deployment requires an API component")
     if api.replicas != 1:
         raise ValueError("Local plugin deployment supports exactly one API replica")
-    if plugin.components.controller or plugin.components.tasks:
-        raise ValueError("Controller and task installation is not supported yet")
+    if plugin.components.tasks:
+        raise ValueError("Task installation is not supported yet")
+    controller = plugin.components.controller
+    if controller and not isinstance(controller.source, ImageSource):
+        raise ValueError("Controller installation requires a digest-pinned image")
+    if controller and any(item.name.startswith("NHX_PLUGIN_") for item in (*controller.env, *controller.secrets)):
+        raise ValueError("NHX_PLUGIN_* settings are reserved; controllers have no invocation credentials")
     if plugin.permissions and installation_id is None:
         raise ValueError("Installation with plugin callback permissions requires authenticated workload exchange")
     if plugin.permissions and not plugin.callback_workspaces:
@@ -62,6 +67,36 @@ def validate_api(manifest: DeploymentManifest[EnvSetting], installation_id: UUID
         raise ValueError("Component endpoints use gateway JWTs, not workspace bearer credentials")
     if any(item.name.startswith("NHX_PLUGIN_") for item in (*api.env, *api.secrets)):
         raise ValueError("NHX_PLUGIN_* verifier settings are managed by Helix")
+
+
+def plan_image_controller(
+    manifest: DeploymentManifest[EnvSetting], *, installation_id: UUID | None
+) -> ApiDeploymentPlan:
+    validate_api(manifest, installation_id)
+    controller = manifest.plugin.components.controller
+    if not controller or not isinstance(controller.source, ImageSource):
+        raise ValueError("Expected a digest-pinned controller")
+    name = f"plugin-{manifest.plugin.name}-controller"
+    env = [RequestEnvVar(name=item.name, value=item.value) for item in controller.env]
+    env.extend(
+        RequestEnvVar(name=item.name, secretRef=SecretRef(workspace=SYSTEM_WORKSPACE, name=item.secret_name))
+        for item in controller.secrets
+    )
+    return ApiDeploymentPlan(
+        workspace=SYSTEM_WORKSPACE,
+        config=CreateDeploymentConfigRequest(
+            name=name,
+            containers=[RequestContainer(name="controller", image=controller.source.image, env=env)],
+            restartPolicy="Always",
+            labels={"nhx.nvidia.com/plugin": manifest.plugin.name, "nhx.nvidia.com/plugin-component": "controller"},
+            workloadIdentity=WorkloadIdentitySpec(
+                enabled=False, workloadKind=CONTROLLER_KIND, workloadId=str(installation_id)
+            )
+            if installation_id is not None
+            else None,
+        ),
+        deployment=CreateDeploymentRequest(name=name, deployment_config=name, desired_state="READY"),
+    )
 
 
 def plan_image_api(

@@ -15,7 +15,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.community_plugins.assets import AssetStore
-from nemo_helix_plugin.community_plugins.deployable import DeploymentManifest, EnvSetting, review_manifest
+from nemo_helix_plugin.community_plugins.deployable import DeploymentManifest, EnvSetting, ImageSource, review_manifest
 from nemo_helix_plugin.community_plugins.registry import RegistryStore
 from nemo_helix_plugin.dependencies import get_nemo_client
 from nemo_helix_plugin.deployments.client import AsyncDeploymentsClient
@@ -66,6 +66,38 @@ def installed() -> PluginInstallation:
     )
     result.resources = result.resources.model_copy(update={"deployment_id": "dep-id"})
     return result
+
+
+async def test_build_pin_survives_restart_and_reenable(
+    installed: PluginInstallation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    doc = installed.snapshot.model_dump(mode="json", by_alias=True)
+    doc["plugin"]["components"]["api"]["source"] = {"build": {"fileset": "system/phoenix-source"}}
+    snapshot = DeploymentManifest[EnvSetting].model_validate(doc)
+    record = PluginInstallation(
+        name="demo",
+        workspace="system",
+        snapshot=snapshot,
+        consent_sha256=review_manifest(snapshot)[1],
+        approved_by="admin",
+    )
+    entities = AsyncMock()
+    entities.get.return_value = record
+    image = ImageSource(image="example/phoenix@sha256:" + "b" * 64)
+    resolver = AsyncMock(return_value=image)
+    deploy = AsyncMock()
+    monkeypatch.setattr(registration, "reconcile_image_api", deploy)
+    await registration.reconcile_registration(entities, AsyncMock(), "demo", resolve_source=resolver)
+    deploy.assert_not_awaited()
+    record = PluginInstallation.model_validate_json(entities.update.await_args.args[0].model_dump_json())
+    assert record.resolved_image == image
+    entities.get.return_value = record
+    for enabled in (True, False, True):
+        await registration.set_desired_state(entities, "demo", "enabled" if enabled else "disabled")
+        deploy.return_value = ComponentObservation(resources=record.resources, phase="ready" if enabled else "disabled")
+        await registration.reconcile_registration(entities, AsyncMock(), "demo", resolve_source=resolver)
+        assert deploy.await_args is not None and deploy.await_args.args[1].config.containers[0].image == image.image
+    resolver.assert_awaited_once()
 
 
 @pytest.mark.parametrize("valid", [True, False])
