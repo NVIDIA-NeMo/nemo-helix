@@ -18,6 +18,7 @@ from nemo_evals.taskset_runs.trials import (
     TrialPhase,
     TrialProgress,
 )
+from nhx_evals_sdk.agent_eval.runtimes.gym.config import GymScoring
 from nhx_evals_sdk.agent_eval.runtimes.gym.records import NG_ATTEMPT_INDEX, NG_TASK_INDEX
 from nhx_evals_sdk.agent_eval.runtimes.gym.results import rollout_failure
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentEvalTrialStatus
@@ -114,10 +115,12 @@ class GymTrialCounter(_CountReporter):
         publish: Callable[[dict[str, Any]], Awaitable[None]],
         *,
         reward_key: str,
+        scoring: GymScoring = "helix",
         publish_timeout: float = PUBLISH_TIMEOUT_SEC,
     ) -> None:
         super().__init__(publish, publish_timeout=publish_timeout)
         self._reward_key = reward_key
+        self._scoring: GymScoring = scoring
 
     async def finished(self, records: Sequence[Mapping[str, Any]]) -> None:
         attributed = [record for record in records if _task_index(record) is not None]
@@ -127,10 +130,11 @@ class GymTrialCounter(_CountReporter):
         )
 
     def _trial(self, record: Mapping[str, Any]) -> TrialProgress:
-        failure = rollout_failure(record)
+        failure = rollout_failure(record, scoring=self._scoring)
         if failure is not None:
             return TrialProgress(trial="", phase=TrialPhase.ERRORED, error_type=failure)
-        return TrialProgress(trial="", phase=TrialPhase.SUCCEEDED, reward=_reward(record.get(self._reward_key)))
+        reward = None if self._scoring == "external" else _reward(record.get(self._reward_key))
+        return TrialProgress(trial="", phase=TrialPhase.SUCCEEDED, reward=reward)
 
 
 def _progress_of(trial: AgentEvalTrial) -> TrialProgress:

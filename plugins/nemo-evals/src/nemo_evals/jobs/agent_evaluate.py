@@ -849,7 +849,11 @@ class _AgentEvalJobBase(NemoJob):
                 trial_issuer=trial_issuer,
                 trial_progress=lambda harbor_config: self._trial_progress_scope(harbor_config, ctx, async_client),
                 gym_progress=(
-                    GymTrialCounter(status_details_writer(ctx, async_client), reward_key=spec.target.reward_key)
+                    GymTrialCounter(
+                        status_details_writer(ctx, async_client),
+                        reward_key=spec.target.reward_key,
+                        scoring=spec.target.scoring,
+                    )
                     if isinstance(spec.target, GymRunnerTarget)
                     else None
                 ),

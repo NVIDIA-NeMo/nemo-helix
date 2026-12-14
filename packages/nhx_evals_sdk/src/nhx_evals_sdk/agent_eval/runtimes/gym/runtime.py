@@ -216,7 +216,7 @@ class GymAgentTaskRunner:
         finally:
             if self._progress is not None:
                 await tell(self._progress.stopped())
-        self._run_aggregations = read_run_aggregations(rollouts_path)
+        self._run_aggregations = None if cfg.scoring == "external" else read_run_aggregations(rollouts_path)
         trials = trials_from_rollouts(
             rollouts_path,
             tasks,
@@ -224,6 +224,7 @@ class GymAgentTaskRunner:
             run_id=run_id,
             reward_key=cfg.reward_key,
             capture_dir=model_call_capture_dir(work_dir),
+            scoring=cfg.scoring,
         )
         require_full_coverage(tasks, covered_task_ids={trial.task_id for trial in trials}, rollouts_path=rollouts_path)
         self._component_names = natively_scored_components(tasks, trials)

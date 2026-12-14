@@ -24,6 +24,7 @@ from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.job_context import JobContext
 from nemo_helix_plugin.jobs.client import AsyncJobsClient
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult
+from nhx_evals_sdk.agent_eval.runtimes.gym.results import SCORED_OUTSIDE_HELIX
 from nhx_evals_sdk.agent_eval.scores import AgentEvalScoreStatus
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrialStatus
 from nhx_evals_sdk.values.multi_metric_results import BenchmarkEvaluationResult
@@ -50,11 +51,14 @@ class RunOutcome(BaseModel):
     total: int = Field(ge=0, description="Units the run produced.")
     errored: int = Field(ge=0, description="Units that reported an error while being produced or scored.")
     scored: int = Field(ge=0, description="Units with at least one usable (non-failed, non-NaN) metric value.")
+    captured: int = Field(
+        default=0, ge=0, description="Units recorded without error for grading outside Helix, so never scored."
+    )
 
     @property
     def failed(self) -> bool:
-        """True when the run produced units but none of them scored."""
-        return self.total > 0 and self.scored == 0
+        """True when the run produced units but none of them scored or was captured."""
+        return self.total > 0 and self.scored == 0 and self.captured == 0
 
     @property
     def message(self) -> str:
@@ -62,6 +66,11 @@ class RunOutcome(BaseModel):
             return (
                 f"No usable scores across {self.total} {self.unit} ({self.errored} reported errors). "
                 "See the job logs for the underlying request or metric failures."
+            )
+        if self.captured:
+            return (
+                f"{self.captured} of {self.total} {self.unit} captured; scored outside Helix; "
+                f"{self.errored} reported errors."
             )
         return f"{self.scored} of {self.total} {self.unit} scored; {self.errored} reported errors."
 
@@ -87,7 +96,14 @@ def agent_eval_outcome(result: AgentEvalResult) -> RunOutcome:
     )
     trials_by_id = Counter(trial.id for trial in result.trials)
     scored = sum(min(count, usable_scores_by_id[trial_id]) for trial_id, count in trials_by_id.items())
-    return RunOutcome(unit="trials", total=len(result.trials), errored=errored, scored=scored)
+    captured = sum(
+        1
+        for trial in result.trials
+        if trial.metadata.get(SCORED_OUTSIDE_HELIX)
+        and trial.status is not AgentEvalTrialStatus.FAILED
+        and trial.error is None
+    )
+    return RunOutcome(unit="trials", total=len(result.trials), errored=errored, scored=scored, captured=captured)
 
 
 def row_eval_outcome(result: EvaluationResult | BenchmarkEvaluationResult) -> RunOutcome:

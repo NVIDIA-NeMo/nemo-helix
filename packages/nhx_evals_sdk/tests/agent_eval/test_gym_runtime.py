@@ -57,6 +57,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.results import (
     _TOKEN_USAGE_KEYS,
     AGENT_NEVER_RAN_ERROR_TYPE,
     GYM_FAILURE_RECORD,
+    SCORED_OUTSIDE_HELIX,
     _agent_never_ran,
     _aggregate_metrics_path_for,
     _usage_measurements,
@@ -64,6 +65,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.results import (
     ensure_fresh_output,
     read_run_aggregations,
     require_full_coverage,
+    rollout_failure,
     trials_from_rollouts,
 )
 from nhx_evals_sdk.agent_eval.runtimes.gym.runtime import FIRST_ERROR_CONTEXT_LINES, FIRST_ERROR_LINE_MAX_CHARS
@@ -1983,6 +1985,41 @@ def test_empty_rollouts_alongside_a_sidecar_failure_do_not_raise(tmp_path: Path)
     # The sidecar's own diagnosis survives rather than being replaced by the empty-rollout message.
     sidecar = next(trial for trial in trials if trial.task_id == tasks[1].id)
     assert sidecar.metadata["gym_failure"] == "verifier timeout"
+
+
+def test_external_scoring_captures_masked_rollouts_and_reports_no_reward(tmp_path: Path) -> None:
+    tasks, index_map = _two_tasks_and_map(tmp_path)
+    rows = [
+        (0, 0, {"response": _REAL_RESPONSE, "reward": 0.0, "mask_sample": True}),
+        (0, 1, {"response": _REAL_RESPONSE, "reward": 0.0, "mask_sample": True, "failure_kind": "session_lost"}),
+        (1, 0, {"response": _EMPTY_RESPONSE, "reward": 0.0, "mask_sample": True}),
+        (1, 1, {"response": _REAL_RESPONSE, "reward": 1.0, "reward_components": {"exact": 1.0}}),
+    ]
+    (bundle := tmp_path / "rollouts.jsonl").write_text(
+        "".join(json.dumps({NG_TASK_INDEX: t, NG_ROLLOUT_INDEX: r, **row}) + "\n" for t, r, row in rows)
+    )
+
+    trials = trials_from_rollouts(bundle, tasks, index_map, run_id="default", scoring="external")
+
+    assert [(trial.status, trial.error.type if trial.error else None) for trial in trials] == [
+        (AgentEvalTrialStatus.COMPLETED, None),
+        (AgentEvalTrialStatus.PARTIAL, "session_lost"),
+        (AgentEvalTrialStatus.FAILED, AGENT_NEVER_RAN_ERROR_TYPE),
+        (AgentEvalTrialStatus.COMPLETED, None),
+    ]
+    assert all(trial.metadata["reward"] is None for trial in trials)
+    assert all(trial.metadata[SCORED_OUTSIDE_HELIX] is True for trial in trials)
+    assert "reward_components" not in trials[3].metadata
+    assert [rollout_failure(json.loads(line), scoring="external") for line in bundle.read_text().splitlines()] == [
+        None,
+        "session_lost",
+        AGENT_NEVER_RAN_ERROR_TYPE,
+        None,
+    ]
+    # Without the setting, the same masked rollout is an error, as before.
+    default = trials_from_rollouts(bundle, tasks, index_map, run_id="default")[0]
+    assert default.error == TrialError(type=UNKNOWN_ERROR_TYPE, message=None)
+    assert SCORED_OUTSIDE_HELIX not in default.metadata
 
 
 @pytest.mark.parametrize("masked", [False, True])

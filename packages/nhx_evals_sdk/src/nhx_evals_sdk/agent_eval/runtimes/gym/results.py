@@ -19,7 +19,7 @@ from typing import Any
 
 from google.protobuf.json_format import MessageToDict
 from nhx_evals_sdk.agent_eval.reward_keys import GYM_REWARD_COMPONENTS_KEY, reward_key_rejection
-from nhx_evals_sdk.agent_eval.runtimes.gym.config import DEFAULT_REWARD_KEY, model_call_capture_dir
+from nhx_evals_sdk.agent_eval.runtimes.gym.config import DEFAULT_REWARD_KEY, GymScoring, model_call_capture_dir
 from nhx_evals_sdk.agent_eval.runtimes.gym.records import (
     ENV_LOG_NAME,
     FABRIC_RESULT_KEY,
@@ -77,6 +77,8 @@ NG_TRAJECTORY_EVIDENCE = "ng_trajectory"
 AGENT_NEVER_RAN_ERROR_TYPE = "agent_never_ran"
 #: Trial metadata key holding every diagnostic a failures-sidecar record carries, verbatim.
 GYM_FAILURE_RECORD = "gym_failure_record"
+#: Trial metadata key set on every rollout of a run with ``scoring="external"``.
+SCORED_OUTSIDE_HELIX = "scored_outside_helix"
 
 
 _TOKEN_USAGE_KEYS = ("total_tokens", "input_tokens", "output_tokens", "prompt_tokens", "completion_tokens")
@@ -146,18 +148,22 @@ def _failure_message(record: Mapping[str, Any]) -> str | None:
     return "\n".join(parts) or None
 
 
-def _possible_masked_failure(record: Mapping[str, Any]) -> str | None:
+def _possible_masked_failure(record: Mapping[str, Any], *, scoring: GymScoring = "helix") -> str | None:
     if record.get("mask_sample") is True:
-        return _first_text(record, ("failure_kind", *_FAILURE_TYPE_KEYS)) or UNKNOWN_ERROR_TYPE
+        failure = _first_text(record, ("failure_kind", *_FAILURE_TYPE_KEYS))
+        if failure is None and scoring == "external":
+            # Held back for grading outside Helix: the rollout was captured, not failed.
+            return None
+        return failure or UNKNOWN_ERROR_TYPE
     return None
 
 
-def rollout_failure(record: Mapping[str, Any]) -> str | None:
+def rollout_failure(record: Mapping[str, Any], *, scoring: GymScoring = "helix") -> str | None:
     """The failure a rollout record reports, as its trial will: Gym's failure class, or that the agent never ran."""
     failure = record.get(NG_FAILURE_CLASS)
     if failure is not None:
         return str(failure)
-    return AGENT_NEVER_RAN_ERROR_TYPE if _agent_never_ran(record) else _possible_masked_failure(record)
+    return AGENT_NEVER_RAN_ERROR_TYPE if _agent_never_ran(record) else _possible_masked_failure(record, scoring=scoring)
 
 
 def _agent_never_ran(record: Mapping[str, Any]) -> bool:
@@ -817,6 +823,7 @@ def trials_from_rollouts(
     run_id: str,
     reward_key: str = DEFAULT_REWARD_KEY,
     capture_dir: Path | None = None,
+    scoring: GymScoring = "helix",
 ) -> list[AgentEvalTrial]:
     """Fan Gym's rollout records out into one :class:`AgentEvalTrial` per attempt.
 
@@ -873,8 +880,9 @@ def trials_from_rollouts(
             continue
         raw_rollout_index = record.get(NG_ROLLOUT_INDEX)
         # A masked reward is not a measurement; retain existing failure classifications.
-        masked_failure = _possible_masked_failure(record)
+        masked_failure = _possible_masked_failure(record, scoring=scoring)
         reward = _coerce_reward(record.get(reward_key))
+        external = scoring == "external"
         # An agent that never ran did not earn its reward — reporting 0.0 as a completed trial would
         # let a broken environment read as a poorly-performing one.
         never_ran = _agent_never_ran(record)
@@ -882,21 +890,23 @@ def trials_from_rollouts(
             empty_output_count += 1
             empty_output_task_ids.add(task_id)
             status = AgentEvalTrialStatus.FAILED
-        elif reward is not None and masked_failure is None:
+        elif masked_failure is None and (external or reward is not None):
             status = AgentEvalTrialStatus.COMPLETED
         else:
             status = AgentEvalTrialStatus.PARTIAL
         metadata: dict[str, Any] = {
-            "reward": None if never_ran or masked_failure is not None else reward,
+            "reward": None if external or never_ran or masked_failure is not None else reward,
             "gym_run_id": run_id,
             NG_TASK_INDEX: record.get(NG_TASK_INDEX),
             NG_ROLLOUT_INDEX: raw_rollout_index,
         }
         # Per-objective scores from a multi-reward resources-server. Like the reward, they don't count for
         # a masked sample or an agent that never ran.
-        components = {} if never_ran or masked_failure is not None else _reward_components(record)
+        components = {} if external or never_ran or masked_failure is not None else _reward_components(record)
         if components:
             metadata[GYM_REWARD_COMPONENTS_KEY] = components
+        if external:
+            metadata[SCORED_OUTSIDE_HELIX] = True
         error: TrialError | None = None
         if never_ran:
             # Kept alongside the reward Gym reported, so the discarded value is still auditable.

@@ -806,6 +806,7 @@ class SessionBackedGymRunner:
                     agent_ref_name=self._target.agent_ref_name or self._target.agent,
                     num_repeats=self._target.num_repeats,
                     reward_key=self._target.reward_key,
+                    scoring=self._target.scoring,
                 ),
                 collect=functools.partial(
                     collect_reporting,
