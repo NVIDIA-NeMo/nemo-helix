@@ -83,7 +83,7 @@ async def test_get_metric_sessions_reads_one_evaluator_across_both_evaluations()
 
     (query,) = executor.queries
     assert query.name == "evaluation_compare.evaluator_sessions"
-    assert executor.tables == [ClickHouseTable.TRACE_INDEX, ClickHouseTable.EVALUATOR_RESULTS]
+    assert executor.tables == [ClickHouseTable.TRACE_INDEX, ClickHouseTable.SPANS, ClickHouseTable.EVALUATOR_RESULTS]
     assert query.parameters["evaluator_name"] == "accuracy"
     assert "name = %(evaluator_name)s" in query.statement
     assert sessions[0].value == 0.5

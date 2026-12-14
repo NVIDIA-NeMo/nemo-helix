@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, NamedTuple
 
-from nemo_helix_plugin.intake.span_attributes import USAGE_SUPERSEDED_ATTRIBUTE
+from nemo_helix_plugin.intake.span_attributes import EVAL_SESSION_ATTRIBUTE, USAGE_SUPERSEDED_ATTRIBUTE
 from nhx.intake.config import DEFAULT_ATIF_MAX_SUBAGENT_DEPTH, MAX_ATIF_MAX_SUBAGENT_DEPTH
 from nhx.intake.spans.domain import (
     NEMO_INPUT_SOURCE_AGENT_NAME_ATTRIBUTE,
@@ -331,6 +331,14 @@ def _trajectory_to_span(
                 trajectory_identity=(*trajectory_identity, *source.identity),
             )
             attribute_bags.string[agent_name_key] = source.trajectory.agent.name
+    eval_session_id = (trajectory.agent.extra or {}).get(EVAL_SESSION_ATTRIBUTE)
+    if (
+        include_evaluation_context
+        and trajectory.evaluation_context is not None
+        and isinstance(eval_session_id, str)
+        and eval_session_id
+    ):
+        attribute_bags.string[EVAL_SESSION_ATTRIBUTE] = eval_session_id
     trajectory_started_at = _trajectory_started_at(trajectory, ingested_at)
     # ATIF has no standard trajectory-level outcome field. Intake recognizes the
     # root ``extra.error`` convention; tool failures remain on their TOOL spans.

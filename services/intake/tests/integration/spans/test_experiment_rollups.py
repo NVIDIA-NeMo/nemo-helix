@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
@@ -271,6 +272,37 @@ def test_atif_ingest_rejects_unknown_evaluation_context(client: TestClient) -> N
     assert "must be created before it can be logged" in response.json()["detail"]
 
 
+def test_atif_ingest_keeps_an_agent_tagged_trace_whose_evaluation_is_unknown(
+    client: TestClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    body = _atif_body(
+        started_at=SESSION_STARTED_AT,
+        evaluation_id="missing-agent-exp\nFORGED evaluation line",
+        run_id=f"run-{uuid4().hex[:8]}",
+        test_case_id="case-1",
+        score=None,
+        cost_usd=0.01,
+        latency_ms=100,
+        offset_seconds=0,
+    )
+    tag = body.pop("evaluation_context")
+    body["agent"]["extra"] = {"evaluation_context": tag, "nemo.eval.session_id": "job-1:case-1"}
+    body["session_id"] += "\r\nFORGED session line"
+
+    response = client.post(ATIF_INGEST, json=body)
+
+    assert response.status_code == 201, response.text
+    (warning,) = [record.getMessage() for record in caplog.records if "evaluation tag" in record.getMessage()]
+    assert "FORGED session line" in warning and "FORGED evaluation line" in warning
+    assert "\n" not in warning and "\r" not in warning
+    traces = client.get(
+        "/apis/intake/v2/workspaces/default/traces",
+        params={"filter": json.dumps({"session_id": body["session_id"]})},
+    ).json()["data"]
+    assert len(traces) == 1
+    assert traces[0].get("evaluation_context") is None
+
+
 def test_deprecated_evaluation_context_hydrates_evaluation_rollups(client: TestClient) -> None:
     evaluation_id = "legacy-eval-context-exp"
     group_id = _ensure_group(client)
@@ -441,6 +473,123 @@ def test_recreated_evaluation_does_not_inherit_deleted_namesake_results(client: 
     assert session["test_case_name"] == "old-case"
     assert session["evaluator_scores"] == {"reward": pytest.approx(1.0)}
     assert session["cost_total_usd"] == pytest.approx(0.10)
+
+
+def test_a_session_list_filter_applies_to_the_agent_trace_that_shows_a_row(client: TestClient) -> None:
+    """Filtering by status or test case does not bring back a row's copy that its agent trace hides."""
+    evaluation_id = f"filtered-join-{uuid4().hex[:8]}"
+    _create_named_evaluation(client, evaluation_id)
+    copy_of_case_1 = f"{evaluation_id}-fallback-case-1"
+
+    # (run, test case, score, errored, the eval session id the agent tagged its trace with)
+    seeds: list[tuple[str, str, float | None, bool, str | None]] = [
+        ("fallback", "case-1", 1.0, False, None),
+        ("agent", "case-1", None, True, copy_of_case_1),
+        ("run", "case-2", 0.0, True, None),
+        ("self", "case-3", 0.0, False, f"{evaluation_id}-self-case-3"),
+    ]
+    for index, (run_id, test_case_id, score, errored, eval_session_id) in enumerate(seeds):
+        body = _atif_body(
+            started_at=SESSION_STARTED_AT,
+            evaluation_id=evaluation_id,
+            run_id=run_id,
+            test_case_id=test_case_id,
+            score=score,
+            cost_usd=0.10,
+            latency_ms=1000,
+            offset_seconds=index * 10,
+        )
+        if errored:
+            body["extra"]["error"] = {"type": "AgentError", "message": "the agent failed"}
+        if eval_session_id is not None:
+            body["agent"]["extra"] = {"nemo.eval.session_id": eval_session_id}
+        response = _post_atif(client, body)
+        assert response.status_code == 201, response.text
+
+    def listed(params: dict[str, str]) -> tuple[int, set[str]]:
+        page = client.get(f"{EVALUATIONS}/{evaluation_id}/sessions", params=params).json()
+        return page["pagination"]["total_results"], {row["session_id"] for row in page["data"]}
+
+    agent_of_case_1, run_of_case_2 = f"{evaluation_id}-agent-case-1", f"{evaluation_id}-run-case-2"
+    # A trace tagged with its own session id is not a copy that it hides.
+    tagged_itself = f"{evaluation_id}-self-case-3"
+    assert listed({}) == (3, {agent_of_case_1, run_of_case_2, tagged_itself})
+    assert listed({"filter[status]": "error"}) == (2, {agent_of_case_1, run_of_case_2})
+    assert listed({"filter[status]": "success"}) == (1, {tagged_itself})
+    assert listed({"filter[test_case_name]": "case-1"}) == (1, {agent_of_case_1})
+
+
+def test_a_recreated_evaluation_joins_agent_traces_on_its_own_lifetime_alone(client: TestClient) -> None:
+    """A deleted namesake's tag or score under a reused session id neither hides a copy nor scores an agent trace."""
+    suffix = uuid4().hex[:8]
+    baseline, candidate = f"lifetime-join-base-{suffix}", f"lifetime-join-cand-{suffix}"
+    _create_named_evaluation(client, baseline)
+    _create_named_evaluation(client, candidate)
+
+    # (evaluation, run, test case, score, cost, trajectory, the eval session id the agent tagged its trace with)
+    def ingest(seeds: list[tuple[str, str, str, float | None, float, str, str | None]]) -> None:
+        for index, (evaluation_id, run_id, test_case_id, score, cost_usd, trajectory_id, eval_session_id) in enumerate(
+            seeds
+        ):
+            body = _atif_body(
+                started_at=SESSION_STARTED_AT,
+                evaluation_id=evaluation_id,
+                run_id=run_id,
+                test_case_id=test_case_id,
+                score=score,
+                cost_usd=cost_usd,
+                latency_ms=1000,
+                offset_seconds=index * 10,
+            )
+            body["trajectory_id"] = trajectory_id
+            if eval_session_id is not None:
+                body["agent"]["extra"] = {"nemo.eval.session_id": eval_session_id}
+            response = _post_atif(client, body)
+            assert response.status_code == 201, response.text
+
+    copy_of_case_1, copy_of_case_2 = f"{candidate}-fallback-case-1", f"{candidate}-fallback-case-2"
+    agent_of_case_1 = f"{candidate}-agent-case-1"
+    ingest(
+        [
+            (candidate, "agent", "case-1", 0.4, 0.50, "old", None),
+            (candidate, "current", "case-2", None, 0.50, "old", copy_of_case_2),
+        ]
+    )
+    deleted = client.delete(f"{EVALUATIONS}/{candidate}")
+    assert deleted.status_code == 204, deleted.text
+    _create_named_evaluation(client, candidate)
+
+    ingest(
+        [
+            (baseline, "run", "case-1", 1.0, 0.10, "new", None),
+            (baseline, "run", "case-2", 0.5, 0.20, "new", None),
+            (candidate, "fallback", "case-1", 1.0, 0.10, "new", None),
+            (candidate, "agent", "case-1", None, 0.90, "new", copy_of_case_1),
+            (candidate, "fallback", "case-2", 0.5, 0.10, "new", None),
+            (candidate, "current", "case-2", None, 0.30, "new", None),
+        ]
+    )
+
+    evaluation = client.get(f"{EVALUATIONS}/{candidate}").json()
+    assert evaluation["run_count"] == 3
+    # Per test case: case-1 is the agent trace alone; case-2 averages its copy with its other session.
+    assert evaluation["cost_usd"]["sum"] == pytest.approx(0.90 + 0.20)
+    assert evaluation["aggregate_scores"]["reward"]["mean"] == pytest.approx((1.0 + 0.25) / 2)
+    sessions = client.get(f"{EVALUATIONS}/{candidate}/sessions").json()
+    assert {row["session_id"]: row["evaluator_scores"] for row in sessions["data"]} == {
+        agent_of_case_1: {"reward": 1.0},
+        copy_of_case_2: {"reward": 0.5},
+        f"{candidate}-current-case-2": {},
+    }
+
+    def compare(metric: str) -> tuple[int, int, int, int]:
+        compared = client.get(
+            f"{EVALUATIONS}/compare", params={"baseline": baseline, "candidate": candidate, "metric": metric}
+        ).json()
+        return compared["n_pairs"], compared["better"], compared["same"], compared["worse"]
+
+    assert compare("evaluators.reward") == (2, 0, 2, 0)
+    assert compare("cost_usd") == (2, 0, 1, 1)
 
 
 def _atif_body(
@@ -741,3 +890,80 @@ def test_non_object_extra_evaluation_context_is_rejected(client: TestClient) -> 
 
     response = _post_atif(client, body)
     assert response.status_code == 422, response.text
+
+
+def test_an_agent_trace_shows_its_row_with_the_scores_of_the_rows_copy(client: TestClient) -> None:
+    """A row shows once: as the newest agent trace tagged with the row's copy's session id, scored by the copy."""
+    suffix = uuid4().hex[:8]
+    baseline, candidate = f"agent-join-base-{suffix}", f"agent-join-cand-{suffix}"
+    _create_named_evaluation(client, baseline)
+    _create_named_evaluation(client, candidate)
+    copy_of_case_1, copy_of_case_4 = f"{candidate}-fallback-case-1", f"{candidate}-fallback-case-4"
+
+    # (evaluation, run, test case, score, cost, the eval session id the agent tagged its trace with)
+    seeds: list[tuple[str, str, str, float | None, float, str | None]] = [
+        (baseline, "run", "case-1", 0.0, 0.10, None),
+        (baseline, "run", "case-2", 1.0, 0.10, None),
+        (baseline, "run", "case-3", 0.0, 0.10, None),
+        (baseline, "run", "case-4", 1.0, 0.10, None),
+        (baseline, "run", "case-5", 1.0, 0.10, None),
+        (candidate, "fallback", "case-1", 1.0, 0.10, None),
+        (candidate, "agent", "case-1", None, 0.90, copy_of_case_1),
+        (candidate, "agent", "case-2", None, 0.20, "job-1:case-2"),
+        (candidate, "fallback", "case-3", 0.0, 0.30, None),
+        (candidate, "fallback", "case-4", 0.5, 0.10, None),
+        (candidate, "first", "case-4", None, 0.40, copy_of_case_4),
+        (candidate, "retry", "case-4", None, 0.60, copy_of_case_4),
+        (candidate, "run", "case-5", 1.0, 0.05, None),
+    ]
+    for index, (evaluation_id, run_id, test_case_id, score, cost_usd, eval_session_id) in enumerate(seeds):
+        body = _atif_body(
+            started_at=SESSION_STARTED_AT,
+            evaluation_id=evaluation_id,
+            run_id=run_id,
+            test_case_id=test_case_id,
+            score=score,
+            cost_usd=cost_usd,
+            latency_ms=1000,
+            offset_seconds=index * 10,
+        )
+        if eval_session_id is not None:
+            body["agent"]["extra"] = {"nemo.eval.session_id": eval_session_id}
+        response = _post_atif(client, body)
+        assert response.status_code == 201, response.text
+    posted = client.post(
+        "/apis/intake/v2/workspaces/default/evaluator-results",
+        json={
+            "span_id": "root-span-unknown",
+            "session_id": copy_of_case_1,
+            "name": "judge",
+            "data_type": "NUMERIC",
+            "status": "FAILED",
+        },
+    )
+    assert posted.status_code == 201, posted.text
+
+    evaluation = client.get(f"{EVALUATIONS}/{candidate}").json()
+    assert evaluation["run_count"] == 5
+    assert evaluation["cost_usd"]["sum"] == pytest.approx(2.05)
+    assert evaluation["aggregate_scores"]["reward"]["mean"] == pytest.approx(0.5)
+    assert evaluation["aggregate_scores"]["judge"]["failed_count"] == 1
+
+    sessions = client.get(f"{EVALUATIONS}/{candidate}/sessions").json()
+    assert sessions["pagination"]["total_results"] == 5
+    assert {
+        row["session_id"]: (row["evaluator_scores"], row["failed_evaluators"], row["cost_total_usd"])
+        for row in sessions["data"]
+    } == {
+        f"{candidate}-agent-case-1": ({"reward": 1.0}, ["judge"], pytest.approx(0.90)),
+        f"{candidate}-agent-case-2": ({}, [], pytest.approx(0.20)),
+        f"{candidate}-fallback-case-3": ({"reward": 0.0}, [], pytest.approx(0.30)),
+        f"{candidate}-retry-case-4": ({"reward": 0.5}, [], pytest.approx(0.60)),
+        f"{candidate}-run-case-5": ({"reward": 1.0}, [], pytest.approx(0.05)),
+    }
+
+    # case-2 has no score and is left out; case-1 gains on the copy's score, case-4 loses.
+    compared = client.get(
+        f"{EVALUATIONS}/compare", params={"baseline": baseline, "candidate": candidate, "metric": "evaluators.reward"}
+    ).json()
+    assert (compared["n_pairs"], compared["better"], compared["same"], compared["worse"]) == (4, 1, 2, 1)
