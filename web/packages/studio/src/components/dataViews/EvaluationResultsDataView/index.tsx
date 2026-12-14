@@ -309,7 +309,7 @@ export const EvaluationResultsDataView = ({
   ];
 
   const hasActiveFilters =
-    !!dataViewState.debouncedSearchBar || dataViewState.debouncedColumnFilters.length > 0;
+    !!dataViewState.searchBar.state || dataViewState.columnFiltering.state.length > 0;
   const isInitialEmpty = jobs.length === 0 && !isLoading && !error && !hasActiveFilters;
 
   // A failed experiment lookup is reported inside the table so its filter stays reachable and can
