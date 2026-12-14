@@ -64,7 +64,9 @@ export const CloneAgentModal: FC<CloneAgentModalProps> = ({
         toast.success(`Agent "${agent.name}" created`);
         void queryClient.invalidateQueries({ queryKey: getAgentsListAgentsQueryKey(workspace) });
         resetAndClose();
-        if (agent.name) navigate(getAgentDetailRoute(workspace, agent.name));
+        if (agent.name) {
+          navigate(getAgentDetailRoute(workspace, agent.name));
+        }
       },
     },
   });
@@ -89,7 +91,9 @@ export const CloneAgentModal: FC<CloneAgentModalProps> = ({
       resetForm({ name: '', modelName: '' });
       return;
     }
-    if (seededRef.current) return;
+    if (seededRef.current) {
+      return;
+    }
     const optionValues = new Set(modelOptions.map((o) => o.value));
     const currentModel = getPrimaryModelName(sourceAgent?.config);
     const seededModel =
@@ -115,7 +119,9 @@ export const CloneAgentModal: FC<CloneAgentModalProps> = ({
   };
 
   const onSubmit: SubmitHandler<CloneAgentFormData> = async (formData) => {
-    if (!sourceAgent) return;
+    if (!sourceAgent) {
+      return;
+    }
     const trimmed = formData.name.trim();
     const name = trimmed || buildClonedAgentName(sourceAgent.name);
     try {

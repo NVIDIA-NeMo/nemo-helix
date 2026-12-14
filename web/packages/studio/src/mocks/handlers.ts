@@ -13,6 +13,7 @@ import { TraceMetricBucketParam } from '@nemo/sdk/generated/platform/schema/Trac
 import { PLATFORM_BASE_URL } from '@studio/constants/environment';
 import { agentDeploymentCapabilitiesHandlers } from '@studio/mocks/handlers/agentDeploymentCapabilities';
 import { agentOptimizeJobsHandlers } from '@studio/mocks/handlers/agentOptimizeJobs';
+import { agentSessionsHandlers } from '@studio/mocks/handlers/agentSessions';
 import { customizerHandlers } from '@studio/mocks/handlers/customizer';
 import { deploymentsHandlers } from '@studio/mocks/handlers/deployments';
 import { evaluatorHandlers } from '@studio/mocks/handlers/evaluator';
@@ -55,7 +56,9 @@ const rejectLegacySearchParam = (request: Request) => {
   const hasSearch = Array.from(params.keys()).some(
     (key) => key === 'search' || key.startsWith('search[')
   );
-  if (!hasSearch) return undefined;
+  if (!hasSearch) {
+    return undefined;
+  }
   return HttpResponse.json(
     { detail: "'search' query parameter is no longer supported; use 'filter' instead" },
     { status: 400 }
@@ -123,7 +126,9 @@ export const handlers = [
     `${PLATFORM_BASE_URL}/apis/evals/v2/workspaces/:workspace/evaluate/jobs`,
     async ({ request }) => {
       const rejection = rejectLegacySearchParam(request);
-      if (rejection) return rejection;
+      if (rejection) {
+        return rejection;
+      }
       const { metricEvaluationJobsPage } = await import('@studio/mocks/evaluation/v1/evaluations');
       return HttpResponse.json(metricEvaluationJobsPage);
     }
@@ -719,6 +724,7 @@ export const handlers = [
     HttpResponse.json({ data: [], total: 0 })
   ),
   ...agentDeploymentCapabilitiesHandlers,
+  ...agentSessionsHandlers,
   http.get(`${PLATFORM_BASE_URL}/apis/agents/v2/workspaces/:workspace/deployments`, () =>
     HttpResponse.json({
       data: [

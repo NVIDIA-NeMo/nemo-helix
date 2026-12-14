@@ -53,6 +53,12 @@ class RegexScoreParser(BaseModel):
         return self
 
 
+def check_range(minimum: float | int, maximum: float | int) -> None:
+    """Raise unless `minimum` is less than `maximum`."""
+    if minimum >= maximum:
+        raise ValueError(f"minimum must be less than maximum: {minimum} >= {maximum}")
+
+
 class _Score(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(
@@ -100,8 +106,7 @@ class RangeScore(_Score):
 
     @model_validator(mode="after")
     def valid_range(self) -> Self:
-        if self.minimum >= self.maximum:
-            raise ValueError(f"minimum must be less than maximum: {self.minimum} < {self.maximum}")
+        check_range(self.minimum, self.maximum)
         return self
 
 
@@ -129,8 +134,7 @@ class RemoteScore(_Score):
     def valid_range(self) -> Self:
         """Validate that minimum < maximum when both are configured."""
         if self.minimum is not None and self.maximum is not None:
-            if self.minimum >= self.maximum:
-                raise ValueError(f"minimum must be less than maximum: {self.minimum} >= {self.maximum}")
+            check_range(self.minimum, self.maximum)
         return self
 
 

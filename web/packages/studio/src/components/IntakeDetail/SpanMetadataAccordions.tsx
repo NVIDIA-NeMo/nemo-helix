@@ -293,7 +293,9 @@ export const SpanMetadataAccordions: FC<SpanMetadataAccordionsProps> = ({
   const annotationsValue = SECTIONS.annotations.value;
   const prevFocusNote = useRef<number | undefined>(undefined);
   useEffect(() => {
-    if (focusNoteNonce === undefined || focusNoteNonce === prevFocusNote.current) return;
+    if (focusNoteNonce === undefined || focusNoteNonce === prevFocusNote.current) {
+      return;
+    }
     prevFocusNote.current = focusNoteNonce;
     if (allValues.includes(annotationsValue)) {
       openSection(annotationsValue);

@@ -4,6 +4,7 @@
 import json
 import pathlib
 import sys
+import types
 from typing import Callable, List, Union
 
 with open(f"{pathlib.Path(__file__).parent}/resources/VERSION") as fd:
@@ -67,3 +68,7 @@ def plugin_info(plugin: Union[Callable, str]) -> dict:
 # Necessary to cover `from garak.* import *` cases
 sys.modules["garak._plugins"] = _plugins
 sys.modules["garak._config"] = _config
+
+# _selections.py loads garak.data but it is never called from
+# any of the helix paths.
+sys.modules["garak.data"] = types.ModuleType("data")

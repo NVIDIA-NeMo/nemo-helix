@@ -147,14 +147,18 @@ export const createEmptyAssistantChatArtifacts = (): AssistantChatArtifacts => (
 export const cleanAssistantArtifactText = (value: string): string => {
   const trimmed = value.trim();
   const inlineCodeMatch = trimmed.match(/(`+)([\s\S]*?)\1/);
-  if (!inlineCodeMatch) return trimmed;
+  if (!inlineCodeMatch) {
+    return trimmed;
+  }
 
   const unwrapped = inlineCodeMatch[2]?.trim();
   return unwrapped || trimmed;
 };
 
 const getString = (value: unknown): string | undefined => {
-  if (typeof value !== 'string') return undefined;
+  if (typeof value !== 'string') {
+    return undefined;
+  }
   const trimmed = value.trim();
   return trimmed || undefined;
 };
@@ -181,7 +185,9 @@ const getStudioLinkArgument = (
 ): string | undefined => {
   for (const key of [argumentName, ...STUDIO_LINK_ARGUMENT_ALIASES[argumentName]]) {
     const value = getString(input[key]);
-    if (!value) continue;
+    if (!value) {
+      continue;
+    }
     if (
       argumentName === 'file_path' &&
       (key === 'file_path_encoded' || key === 'filePathEncoded')
@@ -199,14 +205,18 @@ const buildStudioLinkHrefFromInput = (
   workspace: string | undefined
 ): string | undefined => {
   const explicitHref = getString(input.href) ?? getString(input.url);
-  if (explicitHref) return explicitHref;
+  if (explicitHref) {
+    return explicitHref;
+  }
 
   const destination = normalizeStudioLinkDestination(
     getString(input.destination) ?? getString(input.page) ?? getString(input.resource_type)
   );
   const template = destination ? STUDIO_LINK_PATH_TEMPLATES[destination] : undefined;
   const workspaceValue = getString(input.workspace) ?? workspace;
-  if (!template || !workspaceValue) return undefined;
+  if (!template || !workspaceValue) {
+    return undefined;
+  }
 
   const values: Record<string, string> = {
     workspace: encodeURIComponent(workspaceValue),
@@ -220,10 +230,14 @@ const buildStudioLinkHrefFromInput = (
     'trace_id',
     'span_id',
   ] as const) {
-    if (!template.includes(`{${argumentName}}`)) continue;
+    if (!template.includes(`{${argumentName}}`)) {
+      continue;
+    }
 
     const value = getStudioLinkArgument(input, argumentName);
-    if (!value) return undefined;
+    if (!value) {
+      return undefined;
+    }
 
     values[argumentName] = encodeURIComponent(value);
   }
@@ -248,7 +262,9 @@ const cloneArtifacts = (artifacts: AssistantChatArtifacts): AssistantChatArtifac
 });
 
 const pushUnique = (items: string[], value: string) => {
-  if (!items.includes(value)) items.push(value);
+  if (!items.includes(value)) {
+    items.push(value);
+  }
 };
 
 const isAgentSelectionQuestion = (question: string): boolean => {
@@ -262,12 +278,24 @@ const isAgentSelectionQuestion = (question: string): boolean => {
 
 const inferSelectionLabel = (question: string, header?: string): string => {
   const combined = `${header ?? ''} ${question}`.toLowerCase();
-  if (isAgentSelectionQuestion(question)) return 'Agent';
-  if (combined.includes('model')) return 'Model';
-  if (combined.includes('deployment')) return 'Deployment';
-  if (combined.includes('fileset')) return 'Fileset';
-  if (combined.includes('dataset')) return 'Dataset';
-  if (combined.includes('provider')) return 'Provider';
+  if (isAgentSelectionQuestion(question)) {
+    return 'Agent';
+  }
+  if (combined.includes('model')) {
+    return 'Model';
+  }
+  if (combined.includes('deployment')) {
+    return 'Deployment';
+  }
+  if (combined.includes('fileset')) {
+    return 'Fileset';
+  }
+  if (combined.includes('dataset')) {
+    return 'Dataset';
+  }
+  if (combined.includes('provider')) {
+    return 'Provider';
+  }
 
   const headerLabel = header?.trim();
   const label =
@@ -339,7 +367,9 @@ const upsertJob = (artifacts: AssistantChatArtifacts, job: AssistantChatJobArtif
   const existingIndex = artifacts.jobs.findIndex((item) => item.name === job.name);
   if (existingIndex >= 0) {
     const existingJob = artifacts.jobs[existingIndex];
-    if (!existingJob) return;
+    if (!existingJob) {
+      return;
+    }
 
     artifacts.jobs[existingIndex] = {
       ...existingJob,
@@ -359,8 +389,12 @@ const buildJobHref = (
   workspace: string | undefined
 ): string | undefined => {
   const explicitHref = getString(input.href) ?? getString(input.url);
-  if (explicitHref) return explicitHref;
-  if (!workspace) return undefined;
+  if (explicitHref) {
+    return explicitHref;
+  }
+  if (!workspace) {
+    return undefined;
+  }
 
   return getJobProgressDetailRoute({
     jobName,
@@ -372,7 +406,9 @@ const buildJobHref = (
 
 const recordJobArtifact = (artifacts: AssistantChatArtifacts, input: Record<string, unknown>) => {
   const name = getString(input.job_name) ?? getString(input.name);
-  if (!name) return;
+  if (!name) {
+    return;
+  }
 
   upsertJob(artifacts, {
     name,
@@ -398,7 +434,9 @@ const getInlineSpecValue = (text: string, label: string): string | undefined => 
 
   for (const line of text.split('\n')) {
     const normalized = normalizeSpecLine(line);
-    if (!normalized.toLowerCase().startsWith(prefix)) continue;
+    if (!normalized.toLowerCase().startsWith(prefix)) {
+      continue;
+    }
 
     return getString(normalized.slice(prefix.length));
   }
@@ -417,12 +455,18 @@ const getSectionSpecValue = (text: string, heading: string): string | undefined 
   const targetHeading = heading.toLowerCase();
 
   for (let index = 0; index < lines.length; index += 1) {
-    if (normalizeHeading(lines[index] ?? '') !== targetHeading) continue;
+    if (normalizeHeading(lines[index] ?? '') !== targetHeading) {
+      continue;
+    }
 
     for (let valueIndex = index + 1; valueIndex < lines.length; valueIndex += 1) {
       const normalized = normalizeSpecLine(lines[valueIndex] ?? '');
-      if (!normalized) continue;
-      if (SPEC_HEADINGS.has(normalizeHeading(normalized))) return undefined;
+      if (!normalized) {
+        continue;
+      }
+      if (SPEC_HEADINGS.has(normalizeHeading(normalized))) {
+        return undefined;
+      }
       return cleanSpecValue(normalized);
     }
   }
@@ -432,10 +476,14 @@ const getSectionSpecValue = (text: string, heading: string): string | undefined 
 
 const recordSpecTextArtifacts = (artifacts: AssistantChatArtifacts, text: string) => {
   const agentName = getInlineSpecValue(text, 'Name') ?? getInlineSpecValue(text, 'Draft Spec');
-  if (agentName) artifacts.agent = cleanSpecValue(agentName);
+  if (agentName) {
+    artifacts.agent = cleanSpecValue(agentName);
+  }
 
   const specModel = getSectionSpecValue(text, 'Model') ?? getInlineSpecValue(text, 'Model');
-  if (specModel) setSpecModel(artifacts, cleanSpecValue(specModel));
+  if (specModel) {
+    setSpecModel(artifacts, cleanSpecValue(specModel));
+  }
 };
 
 const recordToolArtifacts = (
@@ -448,15 +496,21 @@ const recordToolArtifacts = (
   const action = FILE_CHANGE_TOOL_ACTIONS.get(toolName);
   if (action && isPlainObject(input)) {
     const path = getString(input.file_path) ?? getString(input.path);
-    if (path) upsertFile(artifacts, { action, path });
+    if (path) {
+      upsertFile(artifacts, { action, path });
+    }
   }
 
   if ((toolName === 'studio_link' || toolName.endsWith('__studio_link')) && isPlainObject(input)) {
     const destination = getString(input.destination);
     const label = getString(input.label) ?? destination;
     const href = buildStudioLinkHrefFromInput(input, artifacts.workspace);
-    if (label) appendLink(artifacts, { label, destination, href });
-    if (destination === 'job') recordJobArtifact(artifacts, input);
+    if (label) {
+      appendLink(artifacts, { label, destination, href });
+    }
+    if (destination === 'job') {
+      recordJobArtifact(artifacts, input);
+    }
   }
 
   if (
@@ -471,26 +525,38 @@ export const updateAssistantChatArtifactsFromEvent = (
   current: AssistantChatArtifacts,
   event: unknown
 ): AssistantChatArtifacts => {
-  if (!isPlainObject(event)) return current;
+  if (!isPlainObject(event)) {
+    return current;
+  }
 
   const next = cloneArtifacts(current);
   const message = isPlainObject(event.message) ? event.message : undefined;
   const model = getString(message?.model);
-  if (model) setAssistantModel(next, model);
+  if (model) {
+    setAssistantModel(next, model);
+  }
 
   const content = message?.content;
-  if (!Array.isArray(content)) return next;
+  if (!Array.isArray(content)) {
+    return next;
+  }
 
   for (const part of content) {
-    if (!isPlainObject(part)) continue;
-
-    if (part.type === 'text') {
-      const text = getString(part.text);
-      if (text) recordSpecTextArtifacts(next, text);
+    if (!isPlainObject(part)) {
       continue;
     }
 
-    if (part.type !== 'tool_use') continue;
+    if (part.type === 'text') {
+      const text = getString(part.text);
+      if (text) {
+        recordSpecTextArtifacts(next, text);
+      }
+      continue;
+    }
+
+    if (part.type !== 'tool_use') {
+      continue;
+    }
     const toolName = getString(part.name) ?? 'tool';
     recordToolArtifacts(next, toolName, part.input);
   }
@@ -507,7 +573,9 @@ export const updateAssistantChatArtifactsFromSelections = (
 
   for (const question of questions) {
     const answer = getString(answers[question.question]);
-    if (!answer) continue;
+    if (!answer) {
+      continue;
+    }
     setSelection(next, {
       label: inferSelectionLabel(question.question, question.header),
       value: answer,
@@ -527,22 +595,32 @@ export const updateAssistantChatArtifactsFromInputSelection = (
 
   if (request.kind === 'agent') {
     const agent = getString(value.agent);
-    if (agent) selection = { label: 'Agent', value: agent };
+    if (agent) {
+      selection = { label: 'Agent', value: agent };
+    }
   } else if (request.kind === 'model') {
     const outputKey = getString(request.input.output_key) ?? 'model';
     const model = getString(value[outputKey]);
-    if (model) selection = { label: 'Model', value: model };
+    if (model) {
+      selection = { label: 'Model', value: model };
+    }
   } else if (request.kind === 'dataset_file') {
     const fileset = getString(value.dataset_fileset);
     const path = getString(value.dataset_path);
-    if (fileset && path) selection = { label: 'Dataset', value: `${fileset}/${path}` };
+    if (fileset && path) {
+      selection = { label: 'Dataset', value: `${fileset}/${path}` };
+    }
   } else if (request.kind === 'eval_config') {
     const fileset = getString(value.eval_config_fileset);
     const path = getString(value.eval_config);
-    if (fileset && path) selection = { label: 'Eval config', value: `${fileset}/${path}` };
+    if (fileset && path) {
+      selection = { label: 'Eval config', value: `${fileset}/${path}` };
+    }
   }
 
-  if (selection) setSelection(next, selection);
+  if (selection) {
+    setSelection(next, selection);
+  }
   return next;
 };
 
@@ -552,7 +630,9 @@ export const updateAssistantChatArtifactsFromUserText = (
 ): AssistantChatArtifacts => {
   const next = cloneArtifacts(current);
   const workspace = text.match(STUDIO_CONTEXT_WORKSPACE_RE)?.groups?.workspace?.trim();
-  if (workspace && !next.workspace) next.workspace = workspace;
+  if (workspace && !next.workspace) {
+    next.workspace = workspace;
+  }
   return next;
 };
 

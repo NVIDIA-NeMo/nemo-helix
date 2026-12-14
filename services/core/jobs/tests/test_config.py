@@ -40,7 +40,7 @@ from nhx.core.jobs.controllers.backends.kubernetes import (
     VolcanoJobExecutionProfile,
     VolcanoJobExecutionProfileConfig,
 )
-from nhx.core.jobs.controllers.backends.registry import BackendKey, BackendRegistry, backend_registry
+from nhx.core.jobs.controllers.backends.registry import BACKEND_LOADERS, BackendKey, BackendRegistry
 from nhx.core.jobs.controllers.backends.subprocess import (
     SubprocessJobExecutionProfile,
     SubprocessJobExecutionProfileConfig,
@@ -339,6 +339,43 @@ def test_kubernetes_job_secret_volume_from_executor_defaults():
     assert storage.additional_volume_mounts[0].read_only is True
 
 
+@pytest.mark.parametrize("disable_for_profile", [False, True])
+def test_task_io_otlp_logs_endpoint_inherits_from_executor_defaults(disable_for_profile):
+    endpoint = "http://collector.example:4318/v1/logs"
+    global_settings = {
+        "jobs": {
+            "executor_defaults": {
+                "kubernetes_job": {"task_io_otlp_logs_endpoint": endpoint},
+                "volcano_job": {"task_io_otlp_logs_endpoint": endpoint},
+            },
+        }
+    }
+    jobs = Configuration.global_settings_to_service_config(global_settings, JobsServiceConfig)
+    defaults = get_default_executor_profiles_for_runtime(Runtime.KUBERNETES, jobs.executor_defaults)
+    assert all(str(profile.config.task_io_otlp_logs_endpoint) == endpoint for profile in defaults)
+
+    custom_config: dict[str, str | None] = {"namespace": "jobs"}
+    if disable_for_profile:
+        custom_config["task_io_otlp_logs_endpoint"] = None
+    profile = KubernetesJobExecutionProfile(
+        provider="cpu",
+        profile="default",
+        config=KubernetesJobExecutionProfileConfig.model_validate(custom_config),
+    )
+    merged = next(
+        item
+        for item in merge_executor_profiles([profile], defaults)
+        if item.provider == "cpu" and item.profile == "default"
+    )
+
+    assert isinstance(merged, KubernetesJobExecutionProfile)
+    assert merged.config.namespace == "jobs"
+    assert merged.config.task_io_otlp_logs_endpoint == (
+        None if disable_for_profile else jobs.executor_defaults.kubernetes_job.task_io_otlp_logs_endpoint
+    )
+    assert "task_io_otlp_logs_endpoint" not in merged.model_dump(mode="json")["config"]
+
+
 def test_volcano_job_service_account_name_default():
     """VolcanoJobExecutionProfileConfig defaults service_account_name to 'default'."""
     config = VolcanoJobExecutionProfileConfig()
@@ -415,7 +452,7 @@ def test_backend_registry_resolves_subprocess_default(mock_nemo_client):
     registry = BackendRegistry.from_config(
         nemo_client=mock_nemo_client,
         profiles=profiles,
-        backends={BackendKey("subprocess", "subprocess"): DummyBackend},
+        backends={BackendKey("subprocess", "subprocess"): lambda: DummyBackend},
     )
 
     assert registry.get_backend(provider="subprocess", profile="default") is not None
@@ -455,8 +492,8 @@ def test_backend_registry_skips_docker_when_unavailable(mock_nemo_client, caplog
             nemo_client=mock_nemo_client,
             profiles=profiles,
             backends={
-                BackendKey("cpu", "docker"): ExplodingDockerBackend,
-                BackendKey("subprocess", "subprocess"): DummyBackend,
+                BackendKey("cpu", "docker"): lambda: ExplodingDockerBackend,
+                BackendKey("subprocess", "subprocess"): lambda: DummyBackend,
             },
         )
 
@@ -494,7 +531,7 @@ def test_backend_registry_boot_probe_clears_poisoned_cache(mock_nemo_client):
         registry = BackendRegistry.from_config(
             nemo_client=mock_nemo_client,
             profiles=profiles,
-            backends={BackendKey("cpu", "docker"): DummyBackend},
+            backends={BackendKey("cpu", "docker"): lambda: DummyBackend},
         )
 
     reset_cache.assert_called_once_with()
@@ -531,8 +568,8 @@ def test_backend_registry_registered_profile_keys_match_constructed_backends(moc
             nemo_client=mock_nemo_client,
             profiles=profiles,
             backends={
-                BackendKey("cpu", "docker"): DummyBackend,
-                BackendKey("subprocess", "subprocess"): DummyBackend,
+                BackendKey("cpu", "docker"): lambda: DummyBackend,
+                BackendKey("subprocess", "subprocess"): lambda: DummyBackend,
             },
         )
 
@@ -570,8 +607,8 @@ def test_backend_registry_skips_docker_init_connection_errors(mock_nemo_client, 
             nemo_client=mock_nemo_client,
             profiles=profiles,
             backends={
-                BackendKey("cpu", "docker"): FailingDockerBackend,
-                BackendKey("subprocess", "subprocess"): DummyBackend,
+                BackendKey("cpu", "docker"): lambda: FailingDockerBackend,
+                BackendKey("subprocess", "subprocess"): lambda: DummyBackend,
             },
         )
 
@@ -601,7 +638,7 @@ def test_backend_registry_skips_capability_unavailable(mock_nemo_client, caplog,
         registry = BackendRegistry.from_config(
             nemo_client=mock_nemo_client,
             profiles=[profile],
-            backends={BackendKey("cpu", profile.backend): UnavailableBackend},
+            backends={BackendKey("cpu", profile.backend): lambda: UnavailableBackend},
         )
 
     assert registry.registered_profile_keys() == frozenset()
@@ -629,7 +666,7 @@ def test_backend_registry_propagates_non_connection_errors_for_docker(mock_nemo_
         BackendRegistry.from_config(
             nemo_client=mock_nemo_client,
             profiles=profiles,
-            backends={BackendKey("cpu", "docker"): BrokenConfigDockerBackend},
+            backends={BackendKey("cpu", "docker"): lambda: BrokenConfigDockerBackend},
         )
 
 
@@ -661,8 +698,8 @@ def test_from_config_prunes_skipped_docker_from_mutable_profiles(mock_nemo_clien
             nemo_client=mock_nemo_client,
             profiles=advertised,
             backends={
-                BackendKey("cpu", "docker"): DummyBackend,
-                BackendKey("subprocess", "subprocess"): DummyBackend,
+                BackendKey("cpu", "docker"): lambda: DummyBackend,
+                BackendKey("subprocess", "subprocess"): lambda: DummyBackend,
             },
         )
 
@@ -812,7 +849,7 @@ def test_merge_executor_profiles_keeps_docker_executor_for_none_runtime_when_doc
 
 
 def test_backend_registry_supports_gpu_distributed_kubernetes_job_override():
-    assert BackendKey("gpu_distributed", "kubernetes_job") in backend_registry
+    assert BackendKey("gpu_distributed", "kubernetes_job") in BACKEND_LOADERS
 
 
 def test_merged_profiles():
@@ -1083,3 +1120,13 @@ def test_jobs_concurrency_rejects_non_positive(value: int):
         Configuration.global_settings_to_service_config(
             {"jobs": {"max_active_jobs_per_user": value}}, JobsServiceConfig
         )
+
+
+def test_jobs_reconciler_defaults_keep_serial_sync_and_bounded_concurrency_knob():
+    config = JobsServiceConfig()
+
+    assert config.housekeeping_interval_seconds == 30
+    assert config.max_concurrent_step_syncs == 1
+    assert JobsServiceConfig(max_concurrent_step_syncs=16).max_concurrent_step_syncs == 16
+    with pytest.raises(ValidationError):
+        JobsServiceConfig(max_concurrent_step_syncs=17)

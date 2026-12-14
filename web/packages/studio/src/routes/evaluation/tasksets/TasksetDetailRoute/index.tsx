@@ -9,6 +9,7 @@ import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { useQueryParams } from '@nemo/common/src/hooks/useQueryParams';
 import { useEvalsGetTaskset } from '@nemo/sdk/generated/evals/evals-plugin-tasksets-routes';
 import { Anchor, Block, Flex, PageHeader, Stack, Tabs } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { FeatureFlagBadge } from '@studio/components/FeatureFlagBadge';
 import { Loading } from '@studio/components/Layouts/Loading';
 import { ROUTE_PARAMS } from '@studio/constants/routes';
@@ -17,20 +18,23 @@ import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
 import { QUERY_PARAMETERS } from '@studio/routes/constants';
 import { parseFilesRef, tagNames } from '@studio/routes/evaluation/tasksets/helpers';
 import { TaskDetailDrawer } from '@studio/routes/evaluation/tasksets/TaskDetailDrawer';
+import { TasksetActionsMenu } from '@studio/routes/evaluation/tasksets/TasksetActions';
+import { TasksetActionModals } from '@studio/routes/evaluation/tasksets/TasksetActions/TasksetActionModals';
 import { RevisionHistory } from '@studio/routes/evaluation/tasksets/TasksetDetailRoute/RevisionHistory';
 import {
   isTasksetDetailTab,
   TASKSET_DETAIL_TABS,
 } from '@studio/routes/evaluation/tasksets/TasksetDetailRoute/tabs';
 import { TaskTable } from '@studio/routes/evaluation/tasksets/TasksetDetailRoute/TaskTable';
+import type { TasksetActionRequest } from '@studio/routes/evaluation/tasksets/types';
 import {
   getFilesetDetailRoute,
   getTasksetDetailRoute,
   getTasksetsRoute,
 } from '@studio/routes/utils';
 import { useRequiredPathParams } from '@studio/util/hooks/useRequiredPathParams';
-import type { FC } from 'react';
-import { Link, Navigate, useParams } from 'react-router';
+import { type FC, useState } from 'react';
+import { Link, Navigate, useNavigate, useParams } from 'react-router';
 
 export const TasksetDetailRoute: FC = () => {
   const workspace = useWorkspaceFromPath();
@@ -38,6 +42,8 @@ export const TasksetDetailRoute: FC = () => {
   const { [ROUTE_PARAMS.tasksetTab]: tabParam } = useParams();
   const tab = tabParam ?? TASKSET_DETAIL_TABS[0].value;
   const { getQueryParam, setQueryParam } = useQueryParams();
+  const navigate = useNavigate();
+  const [actionRequest, setActionRequest] = useState<TasksetActionRequest>();
 
   useBreadcrumbs({
     items: [
@@ -48,10 +54,34 @@ export const TasksetDetailRoute: FC = () => {
 
   const { data: taskset, isPending, error } = useEvalsGetTaskset(workspace, tasksetName);
 
+  // Same gates as the header menu and tabs, which render only once the taskset loads.
+  usePageCommands([
+    {
+      id: 'taskset.edit',
+      title: 'Edit taskset',
+      keywords: ['update', 'modify', 'tasks'],
+      enabled: !!taskset,
+      perform: () => {
+        if (taskset) {
+          setActionRequest({ action: 'edit', taskset });
+        }
+      },
+    },
+    ...TASKSET_DETAIL_TABS.map(({ value, label }) => ({
+      id: `tab.${value}`,
+      title: `Go to ${label} tab`,
+      keywords: [tasksetName, 'tab'],
+      enabled: !!taskset && value !== tab,
+      perform: () => navigate(getTasksetDetailRoute(workspace, tasksetName, { tab: value })),
+    })),
+  ]);
+
   if (!isTasksetDetailTab(tab)) {
     return <Navigate to={getTasksetDetailRoute(workspace, tasksetName)} replace />;
   }
-  if (isPending) return <Loading description="Loading taskset..." />;
+  if (isPending) {
+    return <Loading description="Loading taskset..." />;
+  }
   if (error || !taskset) {
     return (
       <AccessibleTitle title={`Taskset ${tasksetName}`}>
@@ -76,6 +106,7 @@ export const TasksetDetailRoute: FC = () => {
             </Flex>
           }
           slotDescription={taskset.description}
+          slotActions={<TasksetActionsMenu taskset={taskset} onRequest={setActionRequest} />}
         />
         <KeyValueGrid
           items={[
@@ -130,6 +161,11 @@ export const TasksetDetailRoute: FC = () => {
         taskRef={getQueryParam(QUERY_PARAMETERS.task) || undefined}
         workspace={taskset.workspace}
         onClose={() => setQueryParam(QUERY_PARAMETERS.task, '')}
+      />
+      <TasksetActionModals
+        request={actionRequest}
+        onClose={() => setActionRequest(undefined)}
+        onDeleted={() => navigate(getTasksetsRoute(workspace))}
       />
     </AccessibleTitle>
   );

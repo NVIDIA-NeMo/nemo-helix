@@ -4,6 +4,10 @@
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { AccordionPanel } from '@nemo/common/src/components/AccordionPanel';
 import { DownloadMenu } from '@nemo/common/src/components/DownloadMenu';
+import {
+  DOWNLOAD_FORMATS,
+  useDownloadPayload,
+} from '@nemo/common/src/components/DownloadMenu/useDownloadPayload';
 import { HelixJobTerminalStatuses } from '@nemo/common/src/constants/query';
 import { Beaker, IconDocument } from '@nemo/icons/icons';
 import { useEvalsGetEvaluateJob } from '@nemo/sdk/generated/evals/evals-plugin-jobs-routes';
@@ -18,6 +22,7 @@ import {
   Spinner,
   Stack,
 } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { EvalAggregateScoresTable } from '@studio/components/evaluation/EvalAggregateScoresTable';
 import { DatasetEvalRowResultsPanel } from '@studio/components/evaluation/Jobs/datasetEval/DatasetEvalRowResultsPanel';
 import { useDatasetEvalResults } from '@studio/components/evaluation/Jobs/datasetEval/useDatasetEvalResults';
@@ -76,6 +81,33 @@ export const EvaluationResultDetailsRoute: FC = () => {
     ],
   });
 
+  const downloadFileName = `${job?.name ?? id}-results`;
+  const downloadDisabled =
+    isPending ||
+    hasFailed ||
+    isLoadingScores ||
+    isLoadingRows ||
+    // A failed load would otherwise export a partial file, e.g. aggregate scores in
+    // place of rows, with nothing to show that anything is missing.
+    !!scoresError ||
+    !!rowsError ||
+    (scores.length === 0 && rows.length === 0);
+  const { download, isDownloading } = useDownloadPayload();
+
+  usePageCommands(
+    DOWNLOAD_FORMATS.map(({ format, label }) => ({
+      id: `evaluation.download-${format}`,
+      title: `Download results as ${label}`,
+      keywords: ['export', 'results', format],
+      enabled: !!job && !downloadDisabled && !isDownloading,
+      perform: () => {
+        if (job) {
+          void download(() => datasetEvalExport(job, scores, rows), downloadFileName, format);
+        }
+      },
+    }))
+  );
+
   if (isJobPending) {
     return (
       <AccessibleTitle title={`Evaluation ${id}`}>
@@ -98,18 +130,8 @@ export const EvaluationResultDetailsRoute: FC = () => {
       slotActions={
         job && (
           <DownloadMenu
-            fileName={`${job.name ?? id}-results`}
-            disabled={
-              isPending ||
-              hasFailed ||
-              isLoadingScores ||
-              isLoadingRows ||
-              // A failed load would otherwise export a partial file, e.g. aggregate scores in
-              // place of rows, with nothing to show that anything is missing.
-              !!scoresError ||
-              !!rowsError ||
-              (scores.length === 0 && rows.length === 0)
-            }
+            fileName={downloadFileName}
+            disabled={downloadDisabled}
             getData={() => datasetEvalExport(job, scores, rows)}
           />
         )

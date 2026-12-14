@@ -23,6 +23,8 @@ export {
   groupAgentsByFormat,
   matchesAgentSearch,
 } from '@nemo/common/src/components/AgentSelect/utils';
+export { CancelConfirmationModal } from '@nemo/common/src/components/CancelConfirmationModal';
+export { CANCEL_JOB_DESCRIPTION } from '@nemo/common/src/components/CancelConfirmationModal/constants';
 // CancelJobButton is deliberately NOT exported
 export { ConfirmationModal } from '@nemo/common/src/components/ConfirmationModal';
 export { CreateSecretModal } from '@nemo/common/src/components/CreateSecretModal';
@@ -41,7 +43,12 @@ export type { FileUploadProps, RenderFileTagFn } from '@nemo/common/src/componen
 export { InputErrorText } from '@nemo/common/src/components/InputErrorText';
 export { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
 export type { QuickActionItem } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
-export type { DeleteAction, DeleteActionLabel } from '@nemo/common/src/components/ActionsMenu';
+export type {
+  CancelAction,
+  CancelActionLabel,
+  DeleteAction,
+  DeleteActionLabel,
+} from '@nemo/common/src/components/ActionsMenu';
 
 export {
   StudioDataView,

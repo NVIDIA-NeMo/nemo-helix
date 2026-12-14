@@ -1,13 +1,16 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { getErrorMessage } from '@nemo/common/src/api/common/utils';
+import { CancelConfirmationModal } from '@nemo/common/src/components/CancelConfirmationModal';
+import { CANCEL_JOB_DESCRIPTION } from '@nemo/common/src/components/CancelConfirmationModal/constants';
 import { DownloadMenu } from '@nemo/common/src/components/DownloadMenu';
+import {
+  DOWNLOAD_FORMATS,
+  useDownloadPayload,
+} from '@nemo/common/src/components/DownloadMenu/useDownloadPayload';
 import { QuickActionsMenuRoot } from '@nemo/common/src/components/QuickActionsMenu/QuickActionsMenuRoot';
 import { CJobCancellableStatuses } from '@nemo/common/src/constants/query';
 import { useToast } from '@nemo/common/src/providers/toast/useToast';
-import { toError } from '@nemo/common/src/utils/logger';
-import { Cancel, Bookmark, CopyGeneric } from '@nemo/icons/icons';
 import { useCustomizationCancelAutomodelJob } from '@nemo/sdk/generated/customizer/automodel-jobs';
 import { useCustomizationCancelRlJob } from '@nemo/sdk/generated/customizer/rl-jobs';
 import { useCustomizationCancelUnslothJob } from '@nemo/sdk/generated/customizer/unsloth-jobs';
@@ -15,6 +18,7 @@ import { getJobsGetJobQueryKey } from '@nemo/sdk/generated/platform/jobs';
 import type { HelixJobResponse } from '@nemo/sdk/generated/platform/schema';
 import { HelixJobStatus } from '@nemo/sdk/generated/platform/schema/HelixJobStatus';
 import { Flex } from '@nvidia/foundations-react-core';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { getCustomizationJobStatusQueryKey } from '@studio/hooks/useCustomizationJobStatus';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { SaveTemplateModal } from '@studio/routes/CustomizationJobDetailsRoute/SaveTemplateModal';
@@ -40,6 +44,7 @@ export const DetailActions: FC<DetailActionsProps> = ({ status, backend, name, j
   const queryClient = useQueryClient();
   const workspace = useWorkspaceFromPath();
   const [savingTemplate, setSavingTemplate] = useState(false);
+  const [showCancelModal, setShowCancelModal] = useState(false);
 
   const cancelMutation = {
     onSuccess: () => {
@@ -47,7 +52,9 @@ export const DetailActions: FC<DetailActionsProps> = ({ status, backend, name, j
       queryClient.setQueryData(
         getJobsGetJobQueryKey(workspace, name),
         (oldData: HelixJobResponse | undefined) => {
-          if (!oldData) return oldData;
+          if (!oldData) {
+            return oldData;
+          }
           return { ...oldData, status: HelixJobStatus.cancelled };
         }
       );
@@ -63,7 +70,6 @@ export const DetailActions: FC<DetailActionsProps> = ({ status, backend, name, j
   const automodelCancel = useCustomizationCancelAutomodelJob({ mutation: cancelMutation });
   const unslothCancel = useCustomizationCancelUnslothJob({ mutation: cancelMutation });
   const rlCancel = useCustomizationCancelRlJob({ mutation: cancelMutation });
-  const isPending = automodelCancel.isPending || unslothCancel.isPending || rlCancel.isPending;
 
   type CancelJob = (vars: { workspace: string; name: string }) => Promise<unknown>;
   const cancelByBackend: Record<CustomizationBackend, CancelJob> = {
@@ -74,66 +80,98 @@ export const DetailActions: FC<DetailActionsProps> = ({ status, backend, name, j
 
   const cancelJob = async () => {
     if (!backend) {
-      toast.error('Unable to determine the training backend for this job.');
-      return;
+      throw new Error('Unable to determine the training backend for this job.');
     }
-    const cancel = cancelByBackend[backend];
-    try {
-      await cancel({ workspace, name });
-    } catch (e) {
-      toast.error(`Failed to cancel job: ${getErrorMessage(toError(e))}`);
-    }
+    await cancelByBackend[backend]({ workspace, name });
   };
 
   const isCancellable = status !== undefined && CJobCancellableStatuses.includes(status);
-  const isCancelling = isPending || status === HelixJobStatus.cancelling;
 
   const statusDetails = job?.status_details;
   const metrics = hasMetrics(statusDetails) ? statusDetails.metrics : undefined;
+  const metricsFileName = `${name}-metrics`;
+  const noMetrics = !Object.values(metrics ?? {}).some((series) => series?.length);
+  const getMetrics = () => customizationMetricsExport({ name, status }, metrics);
+  const { download, isDownloading } = useDownloadPayload();
+
+  const cloneJob = () =>
+    navigate(getNewCustomizationFormRoute(workspace), { state: { cloneFromJob: job } });
+
+  usePageCommands([
+    {
+      id: 'customization.clone',
+      title: 'Clone customization job',
+      keywords: ['copy', 'duplicate', 'rerun', 'fine-tune'],
+      perform: cloneJob,
+    },
+    {
+      id: 'customization.save-template',
+      title: 'Save as template',
+      keywords: ['template', 'reuse', 'preset'],
+      enabled: !!job,
+      perform: () => setSavingTemplate(true),
+    },
+    {
+      id: 'customization.cancel',
+      title: 'Cancel customization job',
+      keywords: ['stop', 'abort', 'job'],
+      enabled: isCancellable && !!backend,
+      perform: () => setShowCancelModal(true),
+    },
+    ...DOWNLOAD_FORMATS.map(({ format, label }) => ({
+      id: `customization.download-${format}`,
+      title: `Download metrics as ${label}`,
+      keywords: ['export', 'metrics', format],
+      enabled: !noMetrics && !isDownloading,
+      perform: () => void download(getMetrics, metricsFileName, format),
+    })),
+  ]);
 
   return (
     <Flex gap="density-sm" align="center">
       <DownloadMenu
         label="Download metrics"
-        fileName={`${name}-metrics`}
-        disabled={!Object.values(metrics ?? {}).some((series) => series?.length)}
+        fileName={metricsFileName}
+        disabled={noMetrics}
         descriptions={{
           json: 'Job details with every metric series',
           jsonl: 'One training step per line',
           csv: 'Training steps as a table, for spreadsheets',
         }}
-        getData={() => customizationMetricsExport({ name, status }, metrics)}
+        getData={getMetrics}
       />
       <QuickActionsMenuRoot
         actions={[
           {
             label: 'Clone',
-            icon: <CopyGeneric />,
-            onSelect: () =>
-              navigate(getNewCustomizationFormRoute(workspace), { state: { cloneFromJob: job } }),
+            onSelect: cloneJob,
           },
           // With Clone: both start a new job from this one.
           ...(job
             ? [
                 {
                   label: 'Save as template',
-                  icon: <Bookmark />,
                   onSelect: () => setSavingTemplate(true),
                 },
               ]
             : []),
-          ...(isCancellable || isCancelling
-            ? [
-                {
-                  label: isCancelling ? 'Cancelling…' : 'Cancel Job',
-                  icon: <Cancel />,
-                  disabled: isCancelling || !backend,
-                  onSelect: cancelJob,
-                },
-              ]
-            : []),
         ]}
+        cancelAction={
+          isCancellable
+            ? { label: 'Cancel Job', disabled: !backend, onSelect: () => setShowCancelModal(true) }
+            : undefined
+        }
       />
+      {showCancelModal && (
+        <CancelConfirmationModal
+          open
+          entity="customization job"
+          id={name}
+          description={CANCEL_JOB_DESCRIPTION}
+          onCancel={cancelJob}
+          onClose={() => setShowCancelModal(false)}
+        />
+      )}
 
       {/* Mounted only while open, or it reopens holding the last name typed into it. */}
       {job && savingTemplate ? (

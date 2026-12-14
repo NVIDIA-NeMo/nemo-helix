@@ -12,10 +12,10 @@ import { getAgentsListAgentsQueryKey, useAgentsGetAgent } from '@nemo/sdk/genera
 import type { RegisterAgentRequestConfig } from '@nemo/sdk/generated/agents/schema/RegisterAgentRequestConfig';
 import { Banner, Flex, Stack, Text } from '@nvidia/foundations-react-core';
 import { AgentSpecFilesetOrphanError } from '@studio/api/agents/agentSpecFileset';
+import type { DeploymentPlan } from '@studio/api/agents/deploymentTarget';
 import { useCreateAgentFromTrial } from '@studio/api/agents/useCreateAgentFromTrial';
 import {
   DEPLOY_ON_CREATE_FORM_DEFAULTS,
-  type DeployOnCreatePlan,
   deployOnCreateFormSchema,
   useDeployOnCreate,
 } from '@studio/api/agents/useDeployOnCreate';
@@ -51,7 +51,9 @@ const resolveAgentRef = (
   agentRef: string | undefined,
   workspace: string
 ): { workspace: string; name: string } | undefined => {
-  if (!agentRef) return undefined;
+  if (!agentRef) {
+    return undefined;
+  }
   const [first, ...rest] = agentRef.split('/');
   return rest.length ? { workspace: first!, name: rest.join('/') } : { workspace, name: first! };
 };
@@ -77,7 +79,7 @@ export const DeployRouteModal: FC<DeployRouteModalProps> = ({
   const sourceRef = resolveAgentRef(results.agent || job.spec.agent, results.workspace);
   const [replaceArmedFor, setReplaceArmedFor] = useState<string | null>(null);
   // Set on submit, so the choice made for this agent is the one that runs once it exists.
-  const deployAfterCreate = useRef<DeployOnCreatePlan | null>(null);
+  const deployAfterCreate = useRef<DeploymentPlan | null>(null);
   const deployOnCreate = useDeployOnCreate(workspace, { enabled: open });
 
   const {
@@ -137,6 +139,10 @@ export const DeployRouteModal: FC<DeployRouteModalProps> = ({
     mode: 'onTouched',
   });
   const watchedName = useWatch({ control, name: 'name' });
+  const [deploymentMode, imageSource, image, registry] = useWatch({
+    control,
+    name: ['deploymentMode', 'imageSource', 'image', 'registry'],
+  });
   const replaceOrphan = replaceArmedFor !== null && replaceArmedFor === watchedName?.trim();
 
   // The VirtualModel is already named `<agent>-<digest>`, unique per routing setup.
@@ -158,7 +164,9 @@ export const DeployRouteModal: FC<DeployRouteModalProps> = ({
 
   const onSubmit: SubmitHandler<DeployRouteFormData> = async (formData) => {
     const { name } = formData;
-    if (!sourceAgent || !sourceRef || !routeConfig) return;
+    if (!sourceAgent || !sourceRef || !routeConfig) {
+      return;
+    }
     deployAfterCreate.current = deployOnCreate.plan(formData);
     try {
       await createAgent({
@@ -179,17 +187,27 @@ export const DeployRouteModal: FC<DeployRouteModalProps> = ({
   };
 
   const getLoadError = (): string | undefined => {
-    if (!sourceRef) return 'This run has no source agent, so its routes cannot be deployed.';
-    if (route && !configPath)
+    if (!sourceRef) {
+      return 'This run has no source agent, so its routes cannot be deployed.';
+    }
+    if (route && !configPath) {
       return 'This run did not save an agent config for this virtual model.';
+    }
     if (agentError) {
       return getErrorMessage(agentError as Error, `Could not load agent "${sourceRef.name}"`);
     }
-    if (configError) return getErrorMessage(configError, 'Could not load the routed agent config');
+    if (configError) {
+      return getErrorMessage(configError, 'Could not load the routed agent config');
+    }
     return undefined;
   };
   const loadError = getLoadError();
-  const awaitingDeployModes = deployOnCreate.isLoading;
+  const awaitingDeployModes = deployOnCreate.blocksSubmit({
+    deploymentMode,
+    imageSource,
+    image,
+    registry,
+  });
   const errorText =
     loadError ?? (createError ? getErrorMessage(createError, 'Failed to create agent') : undefined);
 
@@ -250,10 +268,7 @@ export const DeployRouteModal: FC<DeployRouteModalProps> = ({
           </Stack>
         </Stack>
       )}
-      <DeployOnCreateFields
-        deployOnCreate={deployOnCreate}
-        modeControllerProps={{ control, name: 'deploymentMode' }}
-      />
+      <DeployOnCreateFields deployOnCreate={deployOnCreate} control={control} />
     </FormModal>
   );
 };

@@ -10,6 +10,7 @@ import {
 import { queryClient } from '@studio/api/queryClient';
 import {
   AUTH_AUTHORITY,
+  AUTH_BEARER_TOKEN_SOURCE,
   AUTH_CLIENT_ID,
   AUTH_SCOPE_PREFIX,
   AUTH_SCOPES,
@@ -17,6 +18,7 @@ import {
   OTEL_SERVICE_NAME,
 } from '@studio/constants/environment';
 import { ROUTES } from '@studio/constants/routes';
+import { IdTokenLifecycleProvider } from '@studio/providers/auth/IdTokenLifecycleProvider';
 import { routes } from '@studio/routes';
 import { useLocalStorage } from '@studio/util/hooks/useLocalStorage';
 import { UI_THEME } from '@studio/util/localStorage';
@@ -36,7 +38,9 @@ import { RouterProvider } from 'react-router/dom';
  * This matches the logic in the CLI (sdk/.../cli/commands/auth.py).
  */
 const expandScopes = (scopes: string, scopePrefix?: string): string => {
-  if (!scopePrefix) return scopes;
+  if (!scopePrefix) {
+    return scopes;
+  }
   const prefix = scopePrefix.endsWith('/') ? scopePrefix : `${scopePrefix}/`;
 
   return scopes
@@ -93,10 +97,17 @@ export const App = () => {
             authority={AUTH_AUTHORITY}
             scope={effectiveScope}
             userStore={userStore}
-            automaticSilentRenew
+            loadUserInfo={false}
+            automaticSilentRenew={AUTH_BEARER_TOKEN_SOURCE !== 'id_token'}
           >
             <TooltipProvider>
-              <RouterProvider router={router} />
+              {AUTH_BEARER_TOKEN_SOURCE === 'id_token' ? (
+                <IdTokenLifecycleProvider>
+                  <RouterProvider router={router} />
+                </IdTokenLifecycleProvider>
+              ) : (
+                <RouterProvider router={router} />
+              )}
             </TooltipProvider>
           </AuthProvider>
         </QueryClientProvider>

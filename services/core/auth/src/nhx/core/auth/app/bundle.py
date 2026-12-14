@@ -19,6 +19,7 @@ from nhx.common.auth import ALL_WORKSPACES
 from nhx.common.auth.authz_format import validate_static_authz_data
 from nhx.common.config import get_service_config
 from nhx.common.entities import EntityClient
+from nhx.core.auth.app.roles import apply_configured_workspace_roles
 from nhx.core.auth.app.scope_families import with_scope_families
 from nhx.core.auth.config import AuthServiceConfig
 from nhx.core.auth.entities import RoleBindingEntity
@@ -30,7 +31,7 @@ _bundle_cache: Optional[Tuple[bytes, str, float]] = None  # (bundle_bytes, etag,
 _bundle_lock = asyncio.Lock()
 
 
-def get_bundle_cache_seconds() -> int:
+def get_bundle_cache_seconds() -> float:
     """Get bundle cache seconds from config."""
     return get_service_config(AuthServiceConfig).bundle_cache_seconds
 
@@ -106,7 +107,7 @@ def _quarantine_contribution(contribution_dict: dict) -> dict:
     }
 
 
-def merge_plugin_authz_contributions(static_data: dict) -> dict:
+def _merge_plugin_authz_contributions(static_data: dict) -> tuple[dict, set[str]]:
     """Overlay authorization rules from installed NeMo Helix plugins.
 
     Applies the configured fail-mode (``authz.on_invalid_plugin``) to any plugin with
@@ -129,7 +130,7 @@ def merge_plugin_authz_contributions(static_data: dict) -> dict:
     except ImportError:
         logger.debug("Plugin authz discovery unavailable; using static authz only")
         _degraded_plugins = {}
-        return static_data
+        return static_data, set()
 
     results = discover_plugin_authz()
     on_invalid = get_service_config(AuthServiceConfig).on_invalid_plugin
@@ -137,6 +138,7 @@ def merge_plugin_authz_contributions(static_data: dict) -> dict:
     contributions: list[dict] = []
 
     denied_prefixes: list[str] = []
+    quarantined_permissions: set[str] = set()
     for result in results:
         contribution_dict = result.contribution.to_dict()
         if result.problems:
@@ -164,6 +166,7 @@ def merge_plugin_authz_contributions(static_data: dict) -> dict:
             # enforced, so fence both the entry-point key and the declared mount name.
             no_endpoints = not contribution_dict.get("endpoints")
             if on_invalid == "quarantine":
+                quarantined_permissions.update(result.contribution.permissions)
                 contribution_dict = _quarantine_contribution(contribution_dict)
             if no_endpoints or on_invalid == "quarantine":
                 denied_prefixes.append(f"/apis/{result.key}")
@@ -190,10 +193,20 @@ def merge_plugin_authz_contributions(static_data: dict) -> dict:
         existing = config.get("denied_plugin_prefixes") or []
         existing_prefixes = existing if isinstance(existing, list) else []
         config["denied_plugin_prefixes"] = sorted(set(existing_prefixes) | set(denied_prefixes))
+    return merged, quarantined_permissions
+
+
+def merge_plugin_authz_contributions(static_data: dict) -> dict:
+    """Merge plugin authorization data for callers that do not apply configured roles."""
+    merged, _ = _merge_plugin_authz_contributions(static_data)
     return merged
 
 
-async def _build_authorization_data_internal(entities_client: Optional[EntityClient] = None) -> dict:
+async def _build_authorization_data_internal(
+    entities_client: Optional[EntityClient] = None,
+    *,
+    role_bindings: list[RoleBindingEntity] | None = None,
+) -> dict:
     """Build authorization data for NeMo Helix.
 
     This function builds the authorization data structure containing:
@@ -215,7 +228,23 @@ async def _build_authorization_data_internal(entities_client: Optional[EntityCli
     with open(static_data_path, "r") as f:
         static_data = yaml.safe_load(f)
 
-    static_data = merge_plugin_authz_contributions(static_data)
+    bundled_roles = static_data["authz"]["roles"]
+    static_data, quarantined_permissions = _merge_plugin_authz_contributions(static_data)
+    configured_roles = get_service_config(AuthServiceConfig).roles
+    if configured_roles:
+        merged_roles = static_data["authz"]["roles"]
+        plugin_role_grants = {
+            name: set(merged_roles.get(name, {}).get("permissions", []))
+            - set(bundled_roles.get(name, {}).get("permissions", []))
+            for name in configured_roles
+        }
+        apply_configured_workspace_roles(
+            static_data["authz"],
+            configured_roles,
+            bundled_role_names=bundled_roles.keys(),
+            plugin_role_grants=plugin_role_grants,
+            quarantined_permissions=quarantined_permissions,
+        )
     validate_static_authz_data(static_data)
 
     # Initialize workspaces and principals if not present
@@ -224,8 +253,10 @@ async def _build_authorization_data_internal(entities_client: Optional[EntityCli
     if "principals" not in static_data["authz"]:
         static_data["authz"]["principals"] = {}
 
-    # Fetch dynamic data from EntityClient if available
-    if entities_client:
+    # Embedded PDP supplies complete authoritative bindings directly. Bundle HTTP
+    # clients retain their existing fetch path.
+    all_bindings = role_bindings
+    if all_bindings is None and entities_client:
         # Fetch all role bindings across ALL workspaces with pagination
         # (role bindings are stored in the workspace they grant access to)
         # Entity store API limits page_size to 1000, so we paginate through all results
@@ -245,6 +276,7 @@ async def _build_authorization_data_internal(entities_client: Optional[EntityCli
                 break
             page += 1
 
+    if all_bindings is not None:
         # Filter to only active bindings (revoked_at is None)
         active_bindings = [b for b in all_bindings if b.revoked_at is None]
 
@@ -272,7 +304,11 @@ async def _build_authorization_data_internal(entities_client: Optional[EntityCli
     return with_scope_families(static_data)
 
 
-async def build_authorization_data(entities_client: Optional[EntityClient] = None) -> dict:
+async def build_authorization_data(
+    entities_client: Optional[EntityClient] = None,
+    *,
+    role_bindings: list[RoleBindingEntity] | None = None,
+) -> dict:
     """Build authorization data for the policy engine.
 
     This extracts just the data building logic from the bundle generation,
@@ -280,11 +316,14 @@ async def build_authorization_data(entities_client: Optional[EntityClient] = Non
 
     Args:
         entities_client: Optional EntityClient for fetching dynamic data
+        role_bindings: Complete validated bindings supplied by the embedded PDP's
+            authoritative reader. When supplied (including an empty list), no HTTP
+            fetch is performed.
 
     Returns:
         dict: Authorization data with authz.principals, authz.roles, etc.
     """
-    static_data = await _build_authorization_data_internal(entities_client)
+    static_data = await _build_authorization_data_internal(entities_client, role_bindings=role_bindings)
     return static_data
 
 

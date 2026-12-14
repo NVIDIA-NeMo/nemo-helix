@@ -22,10 +22,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 def test_python_files_excludes_local_environments(tmp_path: Path) -> None:
     source = tmp_path / "test_example.py"
     source.write_text("import example\n", encoding="utf-8")
-    for directory in (".venv", ".flox"):
-        cached = tmp_path / "nested" / directory / "cache" / "dependency.py"
-        cached.parent.mkdir(parents=True)
-        cached.write_bytes(b"\xff")
+    cached = tmp_path / "nested" / ".venv" / "cache" / "dependency.py"
+    cached.parent.mkdir(parents=True)
+    cached.write_bytes(b"\xff")
 
     assert _python_files(tmp_path) == (source,)
 

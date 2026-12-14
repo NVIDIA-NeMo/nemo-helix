@@ -46,7 +46,9 @@ export const readSeries = (
   name: string
 ): CustomizationMetricValue[] | undefined => {
   const raw: unknown = statusDetails?.metrics?.[name];
-  if (!Array.isArray(raw)) return undefined;
+  if (!Array.isArray(raw)) {
+    return undefined;
+  }
   const points = raw.filter(isMetricPoint).sort((a, b) => a.step - b.step);
   return points.length > 0 ? points : undefined;
 };
@@ -56,7 +58,9 @@ export const readSeries = (
  * straggler rollout doubles a single step — and an outlier moves a mean but not a median.
  */
 export const medianValue = (series: CustomizationMetricValue[] | undefined): number | undefined => {
-  if (!series?.length) return undefined;
+  if (!series?.length) {
+    return undefined;
+  }
   const sorted = series.map((point) => point.value).sort((a, b) => a - b);
   const middle = Math.floor(sorted.length / 2);
   return sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle];
@@ -88,7 +92,9 @@ export const buildRewardChartData = (
 ): RewardChartData | undefined => {
   const training = readSeries(statusDetails, GRPO_METRIC.trainReward);
   const validation = readSeries(statusDetails, GRPO_METRIC.validationReward);
-  if (!training && !validation) return undefined;
+  if (!training && !validation) {
+    return undefined;
+  }
 
   const trainingByStep = byStep(training);
   const validationByStep = byStep(validation);
@@ -180,7 +186,9 @@ export const thresholdAxisBounds = (
   series: CustomizationMetricValue[]
 ): ThresholdAxisBounds => {
   const thresholds = diagnostic.referenceLines?.map((line) => line.y) ?? [];
-  if (thresholds.length === 0 || series.length === 0) return {};
+  if (thresholds.length === 0 || series.length === 0) {
+    return {};
+  }
 
   const values = series.map((point) => point.value);
   const dataMin = Math.min(...values);
@@ -231,8 +239,12 @@ export const GRPO_DIAGNOSTICS: GrpoDiagnostic[] = [
     formatValue: (value) => `${(Math.abs(value - 1) * 100).toFixed(1)}%`,
     evaluate: (series) => {
       const drift = Math.abs(latest(series) - 1);
-      if (drift > LOGPROB_DRIFT_ALERT) return { status: 'error', label: 'high' };
-      if (drift > LOGPROB_DRIFT_WATCH) return { status: 'warning', label: 'elevated' };
+      if (drift > LOGPROB_DRIFT_ALERT) {
+        return { status: 'error', label: 'high' };
+      }
+      if (drift > LOGPROB_DRIFT_WATCH) {
+        return { status: 'warning', label: 'elevated' };
+      }
       return OK;
     },
     tile: true,
@@ -247,8 +259,12 @@ export const GRPO_DIAGNOSTICS: GrpoDiagnostic[] = [
     formatValue: (value) => value.toFixed(3),
     evaluate: (series) => {
       const drift = Math.abs(latest(series) - 1);
-      if (drift > IMPORTANCE_RATIO_ALERT) return { status: 'error', label: 'diverged' };
-      if (drift > IMPORTANCE_RATIO_WATCH) return { status: 'warning', label: 'drifting' };
+      if (drift > IMPORTANCE_RATIO_ALERT) {
+        return { status: 'error', label: 'diverged' };
+      }
+      if (drift > IMPORTANCE_RATIO_WATCH) {
+        return { status: 'warning', label: 'drifting' };
+      }
       return OK;
     },
     tile: true,
@@ -261,7 +277,9 @@ export const GRPO_DIAGNOSTICS: GrpoDiagnostic[] = [
     formatValue: (value) => value.toFixed(2),
     evaluate: (series) => {
       const start = series[0].value;
-      if (start === 0) return OK;
+      if (start === 0) {
+        return OK;
+      }
       const drop = (start - latest(series)) / Math.abs(start);
       return drop > ENTROPY_COLLAPSE_DROP ? { status: 'warning', label: 'falling' } : OK;
     },

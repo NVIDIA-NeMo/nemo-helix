@@ -88,7 +88,9 @@ export const AnalysisConfigPanel: FC<AnalysisConfigPanelProps> = ({ workspace, a
   };
 
   const handleSave = async () => {
-    if (!agent) return;
+    if (!agent) {
+      return;
+    }
     setSaving(true);
     try {
       await saveAnalysisConfig(workspace, agent, { enabled, defaultModel, fastModel }, config);
@@ -120,7 +122,9 @@ export const AnalysisConfigPanel: FC<AnalysisConfigPanelProps> = ({ workspace, a
     });
   };
 
-  if (!agent) return null;
+  if (!agent) {
+    return null;
+  }
 
   return (
     <DetailPanel

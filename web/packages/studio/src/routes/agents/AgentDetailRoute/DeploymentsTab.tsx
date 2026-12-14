@@ -5,12 +5,10 @@ import type { AgentDeployment } from '@nemo/sdk/generated/agents/schema/AgentDep
 import { Stack } from '@nvidia/foundations-react-core';
 import type { AgentSpecSource } from '@studio/api/agents/useAgentSpecFileset';
 import { DetailPanel } from '@studio/components/DetailPanel';
-import { AGENT_CONTAINER_DEPLOYMENTS_ENABLED } from '@studio/constants/environment';
 import type { PendingImageBuild } from '@studio/routes/agents/AgentDetailRoute/BuildThenDeploy';
 import { DeploymentRow } from '@studio/routes/agents/AgentDetailRoute/components/DeploymentRow';
 import { PendingImageBuildRow } from '@studio/routes/agents/AgentDetailRoute/components/PendingImageBuildRow';
 import { NoHealthyDeploymentsBanner } from '@studio/routes/agents/AgentDetailRoute/NoHealthyDeploymentsBanner';
-import { PackageAgentControl } from '@studio/routes/agents/AgentDetailRoute/PackageAgentControl';
 import type { FC } from 'react';
 
 interface DeploymentsTabProps {
@@ -28,12 +26,6 @@ interface DeploymentsTabProps {
   /** Where the agent's files come from, to link each staged commit and mark stale ones. */
   specSource?: AgentSpecSource;
   workspace: string;
-  /** Packaging is Fabric-only, a narrower gate than `canDeploy`. */
-  canPackage: boolean;
-  /** Still resolving whether this agent can be packaged, which is not the same as "no". */
-  isAgentLoading?: boolean;
-  onImageBuilt?: (image: string) => void;
-  onImageAvailable?: (image: string) => void;
   /** An image being built for a deployment that does not exist yet. */
   pendingBuild?: PendingImageBuild;
 }
@@ -52,32 +44,10 @@ export const DeploymentsTab: FC<DeploymentsTabProps> = ({
   isAgentPending,
   specSource,
   workspace,
-  canPackage,
-  isAgentLoading,
-  onImageBuilt,
-  onImageAvailable,
   pendingBuild,
 }) => (
   <Stack gap="5" className="w-full">
-    <DetailPanel
-      title="Deployments"
-      flush
-      slotAction={
-        agentName && AGENT_CONTAINER_DEPLOYMENTS_ENABLED ? (
-          <PackageAgentControl
-            // The route is reused across agents; without this the control would
-            // report the previous agent's build.
-            key={agentName}
-            workspace={workspace}
-            agentName={agentName}
-            canPackage={canPackage}
-            isAgentLoading={isAgentLoading}
-            onImageBuilt={onImageBuilt}
-            onImageAvailable={onImageAvailable}
-          />
-        ) : null
-      }
-    >
+    <DetailPanel title="Deployments" flush>
       {pendingBuild ? <PendingImageBuildRow workspace={workspace} build={pendingBuild} /> : null}
       {!isDeploymentsLoading && deployments.length === 0 ? (
         pendingBuild ? null : (

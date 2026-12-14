@@ -43,7 +43,14 @@ async def test_planned_rollouts_start_pending() -> None:
     reports = Reports()
     await GymTrialCounter(reports, reward_key="reward").planned(6)
 
-    assert (await reports.last()) == {"total": 6, "phases": {"pending": 6}, "rewarded": 0, "reward": None, "errors": {}}
+    assert (await reports.last()) == {
+        "total": 6,
+        "completed": 0,
+        "phases": {"pending": 6},
+        "rewarded": 0,
+        "reward": None,
+        "errors": {},
+    }
 
 
 async def test_finished_rollouts_count_as_succeeded_or_errored_with_their_reward() -> None:
@@ -56,11 +63,25 @@ async def test_finished_rollouts_count_as_succeeded_or_errored_with_their_reward
 
     assert (await reports.last()) == {
         "total": 4,
+        "completed": 3,
         "phases": {"succeeded": 2, "errored": 1, "pending": 1},
         "rewarded": 2,
         "reward": 0.5,
         "errors": {"agent_error": 1},
     }
+
+
+async def test_masked_rollout_is_excluded_from_live_rewards() -> None:
+    reports = Reports()
+    counter = GymTrialCounter(reports, reward_key="score")
+    await counter.finished(
+        [_rollout(0, 0, score=1.0, mask_sample=True, failure_kind="session_lost"), _rollout(1, 0, score=0.0)]
+    )
+
+    report = await reports.last()
+    assert report["rewarded"] == 1
+    assert report["reward"] == 0.0
+    assert report["errors"] == {"session_lost": 1}
 
 
 async def test_a_rollout_whose_agent_never_ran_counts_as_failed_like_its_final_trial() -> None:
@@ -224,6 +245,7 @@ async def test_a_runner_trial_fails_when_it_reports_an_error_or_failed_status_li
 
     assert await reports.last() == {
         "total": 4,
+        "completed": 3,
         "phases": {"succeeded": 1, "errored": 2, "pending": 1},
         "rewarded": 0,
         "reward": None,

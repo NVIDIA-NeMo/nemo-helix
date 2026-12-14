@@ -18,9 +18,8 @@ export const MODE_EXPERIMENT = 'experiment';
  *  `description` is the only tag the fileset API can filter on. */
 export const MODEL_EVAL_CONFIG_DESCRIPTION = 'Model Evaluation Config';
 
-/** The fileset that stores an experiment's eval config and data artifacts. */
-export const filesetNameForExperiment = (experimentName: string): string =>
-  `${experimentName}-data`;
+export const filesetNameForEvaluation = (evaluationName: string): string =>
+  `${evaluationName}-data`;
 
 /** Default parallelism for a submitted eval (Studio default; the config value is a hint). */
 export const DEFAULT_MAX_CONCURRENT_TASKS = 1;
@@ -293,9 +292,13 @@ export const serializeEvalConfig = (spec: EvalSpec, format: EvalConfigFormat): s
  *  fileset already exists, so the mismatch is caught here instead. llm-judge only: other metric
  *  types derive their outputs by different rules. */
 const assertJudgeOutputsMatchScores = (metric: InlineMetricBundle, where: string): void => {
-  if (metric.metric_type !== 'llm-judge') return;
+  if (metric.metric_type !== 'llm-judge') {
+    return;
+  }
   const scores = metric.payload.metric.scores;
-  if (!Array.isArray(scores) || !Array.isArray(metric.outputs)) return;
+  if (!Array.isArray(scores) || !Array.isArray(metric.outputs)) {
+    return;
+  }
 
   const scoreNames = scores
     .map((score) => (score as { name?: unknown })?.name)

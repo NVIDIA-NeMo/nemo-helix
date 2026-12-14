@@ -530,6 +530,9 @@ class RowScore(BaseModel):
     sample: dict[str, Any] = Field(description="Sample output payload for the evaluated row.")
     metrics: dict[str, list[MetricOutput]] = Field(description="Metric-level row outputs by metric key.")
     requests: list[dict[str, Any]] = Field(description="Request details captured during evaluation.")
+    generation_request_count: int | None = Field(
+        default=None, ge=0, description="Number of leading generation calls in requests; unknown for older results."
+    )
     runtime_sec: float | None = Field(
         default=None,
         ge=0,

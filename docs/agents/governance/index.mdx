@@ -137,11 +137,11 @@ already carries the Agent Hardener and garak virtual environments and the
 `nemo agent-hardener setup`. Studio submits these jobs. The CLI's `run` and
 `synth-benign` still run on your own machine, with its Docker and OpenShell.
 
-A job there cannot build the victim, and OpenShell creates a sandbox only from
-an image the cluster can pull. So each manifest needs a victim image that you
-build yourself, the same way you build an agent image for a Kubernetes
-deployment. Until a manifest has one, submitting a job for it fails right away
-with the steps below.
+OpenShell creates a sandbox only from an image the cluster can pull, so each
+manifest needs a victim image. Build it in the cluster with the builder plugin,
+as described below, or build and push it yourself, the same way you build an
+agent image for a Kubernetes deployment. Until a manifest has one, submitting a
+job for it fails right away with the steps below.
 
 Instead of the host prerequisites above, you need:
 
@@ -150,7 +150,7 @@ Instead of the host prerequisites above, you need:
 1. Agent Hardener jobs turned on and pointed at the gateway. Apply
    `k8s/helm/examples/openshell/agent-hardener-values.yaml` after your platform
    values and change the endpoint to your gateway's Service address. It sets
-   `container_jobs`, `openshell_gateway_endpoint` and `events_dir`, and, when
+   `container_jobs` and `openshell_gateway_endpoint`, and, when
    `networkPolicies.enabled` is set, lets job pods reach the gateway. Each job
    registers the gateway with the `openshell` CLI before it starts.
 1. For an `https` endpoint, the gateway's mTLS client bundle stored as three NeMo
@@ -163,7 +163,21 @@ Instead of the host prerequisites above, you need:
    configure OpenShell's `sandboxImagePullSecrets`; the platform chart's image-pull
    credentials do not reach the gateway.
 
-To give a manifest its victim image:
+To give a manifest its victim image, build it in the cluster with the builder
+plugin. In Studio, open the manifest and select **Build in Cluster**. From the CLI:
+
+```bash
+nemo agent-hardener stage --manifest-id <manifest> --build
+```
+
+The job stages the build context, builds it, and records the image's
+digest-pinned reference on the manifest. This needs the builder enabled
+(`builder.enabled`), its registry set (`platformConfig.builder.registry`), and the
+`builder-registry-username`, `builder-registry-password` and
+`builder-signing-key` Secrets in the workspace. The gateway must be able to pull
+from that registry.
+
+To build the image yourself instead:
 
 1. Stage the victim's build context. In Studio, open the manifest and select
    **Stage Build Context**, then download the archive. From the CLI, on a machine
@@ -185,6 +199,26 @@ To give a manifest its victim image:
 A run checks that the image was built from the context it stages, and fails if
 it was not. Stage and build again after you refresh the manifest or upgrade
 Agent Hardener.
+
+#### Cluster notes
+
+- **Node architecture.** The builder builds for `linux/amd64` unless told
+  otherwise. On arm64 nodes, such as kind on Apple silicon, set
+  `platformConfig.builder.default_platform: linux/arm64`. An image for the wrong
+  architecture is pulled, but its sandbox never becomes ready.
+- **OpenShell version.** Agent Hardener needs OpenShell 0.1.6 or newer, and the
+  task image ships a 0.1.6 CLI. Run a gateway of that version or newer.
+- **File storage.** Agent Hardener reads and writes through filesets and keeps
+  live run events in the Entity Store, so it works with either
+  [Files backend](/documentation/kubernetes-deployment/setup/helm/file-storage).
+  Use S3-compatible storage on a multi-node cluster. The default PVC suits a
+  single-node cluster such as kind. If you upgrade a release whose API ran as
+  root and the files API then returns HTTP 500, set `api.fixVolumeOwnership=true`
+  for one upgrade.
+- **Values files.** Set the OpenShell gateway with `openshell.gatewayEndpoint`
+  (as `k8s/helm/examples/openshell/values.yaml` does) rather than restating
+  `platformConfig.deployments.executors`, so your other values files keep their
+  executors.
 
 ## Scope
 

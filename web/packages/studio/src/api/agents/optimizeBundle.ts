@@ -62,7 +62,9 @@ export const looksLikeOptimizeConfig = (config: ConfigMapping | undefined): bool
   isMapping(config?.optimizer);
 
 const agentProblems = (config: ConfigMapping, agent: string | undefined): string[] => {
-  if (config.schema_version === FABRIC_AGENT_SCHEMA_VERSION || agent) return [];
+  if (config.schema_version === FABRIC_AGENT_SCHEMA_VERSION || agent) {
+    return [];
+  }
   if (NAT_TOP_LEVEL_KEYS.some((key) => key in config)) {
     return [
       `the config looks like legacy NAT workflow YAML; optimize requires a Fabric-native package (schema_version: ${FABRIC_AGENT_SCHEMA_VERSION})`,
@@ -75,7 +77,9 @@ const agentProblems = (config: ConfigMapping, agent: string | undefined): string
 
 const optimizerProblems = (config: ConfigMapping): string[] => {
   const optimizer = config.optimizer;
-  if (!isMapping(optimizer)) return ['optimizer section is missing or is not a mapping'];
+  if (!isMapping(optimizer)) {
+    return ['optimizer section is missing or is not a mapping'];
+  }
 
   const enabled = ['numeric', 'prompt'].filter((name) => {
     const section = optimizer[name];
@@ -117,10 +121,14 @@ const looksLikeBundleScript = (value: string): boolean => {
 const mcpServerReferences = (config: ConfigMapping): PathReference[] => {
   const mcp = config.mcp;
   const servers = isMapping(mcp) ? mcp.servers : undefined;
-  if (!isMapping(servers)) return [];
+  if (!isMapping(servers)) {
+    return [];
+  }
 
   return Object.entries(servers).flatMap(([name, server]) => {
-    if (!isMapping(server) || server.transport !== 'stdio') return [];
+    if (!isMapping(server) || server.transport !== 'stdio') {
+      return [];
+    }
     const references: PathReference[] = [];
     const { url, args } = server;
     if (typeof url === 'string' && looksLikeBundleScript(url)) {
@@ -144,7 +152,9 @@ const datasetReference = (dataset: unknown): PathReference[] => {
     value = typeof candidate === 'string' ? candidate : undefined;
   }
   // A `workspace/fileset#path` dataset is staged separately by the job at run time.
-  if (value === undefined || FILESET_REF_PATTERN.test(value)) return [];
+  if (value === undefined || FILESET_REF_PATTERN.test(value)) {
+    return [];
+  }
   return [{ location: 'eval.general.dataset', value, mustExist: true, isDir: false }];
 };
 
@@ -170,7 +180,9 @@ const pathReferences = (config: ConfigMapping): PathReference[] => {
   references.push(...mcpServerReferences(config));
 
   const evalConfig = config.eval;
-  if (!isMapping(evalConfig)) return references;
+  if (!isMapping(evalConfig)) {
+    return references;
+  }
 
   if (isMapping(evalConfig.general)) {
     references.push(...datasetReference(evalConfig.general.dataset));
@@ -198,7 +210,9 @@ const pathProblems = (config: ConfigMapping, bundlePaths: ReadonlySet<string>): 
         `${reference.location} is an absolute path (${JSON.stringify(reference.value)}), which will not exist on the platform; make it relative to the bundle root`,
       ];
     }
-    if (reference.value.includes('${') || !reference.mustExist) return [];
+    if (reference.value.includes('${') || !reference.mustExist) {
+      return [];
+    }
 
     const target = normalizeBundlePath(reference.value);
     if (reference.isDir && !directoryExists(target)) {

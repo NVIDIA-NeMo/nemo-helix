@@ -91,6 +91,19 @@ AGENT_NAME_ATTRIBUTE = "gen_ai.agent.name"
 AGENT_VERSION_ATTRIBUTE = "gen_ai.agent.version"
 MODEL_NAME_ATTRIBUTE = "gen_ai.request.model"
 
+#: Key of the input a trial or its task was asked: a task's ``inputs`` or a trial's ``metadata``.
+INSTRUCTION_KEY = "instruction"
+
+
+def trial_instruction(trial: AgentEvalTrial, task: AgentEvalTask | None) -> str | None:
+    """The input the trial was asked: its own when it records one, otherwise its task's.
+
+    Trials that share a task can be asked different inputs, so a trial's own input wins and is
+    never filled from a sibling's.
+    """
+    value = trial.metadata.get(INSTRUCTION_KEY, task.inputs.get(INSTRUCTION_KEY) if task is not None else None)
+    return value if isinstance(value, str) and value else None
+
 
 def session_id_for(run_id: str, trial_id: str) -> str:
     """Return the stable, adapter-minted session id for a trial.
@@ -568,7 +581,7 @@ def _enrich_trial_boundary(
 
     by_id = {bytes(span.span_id): (span, attrs) for span, attrs in spans if span.trace_id == root.trace_id}
     root_kind = _boundary_kind(root_attributes)
-    instruction = task.inputs.get("instruction") if task is not None else None
+    instruction = trial_instruction(trial, task)
     output = trial.output.output_text if trial.output is not None else None
     for direction, authoritative, aliases in (
         (
@@ -666,13 +679,16 @@ def trial_to_atif_ingest(
     ended_at: datetime | None = None,
     steps: RecordedSteps | None = None,
     usage_superseded: bool = False,
+    input_text: str | None = None,
 ) -> AtifCreateParams:
     """Build the ATIF ingest params for a single Trial.
 
     ``steps`` carries the trial's real ATIF trajectory when it has one (see
-    :func:`atif_steps_from_trial`). Without it this falls back to a minimal single-step
-    trajectory holding the trial's final output text, which is all a runner that emits no
-    trajectory — Harbor's ``oracle``, for one — can offer. ``agent_version`` left at its default takes
+    :func:`atif_steps_from_trial`). Without it this falls back to a minimal trajectory holding the
+    trial's final output text, which is all a runner that emits no trajectory — Harbor's ``oracle``,
+    for one — can offer. ``input_text`` puts a ``user`` step ahead of that output, which is where
+    Intake reads the trace's input from; a recorded trajectory carries its own and is left as
+    recorded. ``agent_version`` left at its default takes
     the version the trajectory itself records, when it records one. ``ended_at`` gives a trajectory with
     no duration of its own the trial's runtime as an invocation window on its final step.
 
@@ -692,13 +708,18 @@ def trial_to_atif_ingest(
     agent: AtifAgentParam = {"name": agent_name, "version": agent_version}
     if model_name is not None:
         agent["model_name"] = model_name
-    step: AtifStepParam = {
-        "source": "agent",
-        "step_id": 1,
-        "message": output_text or "",
-        "timestamp": started_at,
-    }
-    step_payload: list[AtifStepParam] = list(steps.steps) if steps is not None else [step]
+    fallback: list[AtifStepParam] = []
+    if input_text is not None:
+        fallback.append({"source": "user", "step_id": 1, "message": input_text, "timestamp": started_at})
+    fallback.append(
+        {
+            "source": "agent",
+            "step_id": len(fallback) + 1,
+            "message": output_text or "",
+            "timestamp": started_at,
+        }
+    )
+    step_payload: list[AtifStepParam] = list(steps.steps) if steps is not None else fallback
     timed = steps.timed if steps is not None else False
     if ended_at is not None and not timed:
         final_step = step_payload[-1]

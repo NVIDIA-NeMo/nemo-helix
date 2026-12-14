@@ -6,8 +6,16 @@ from unittest.mock import patch
 
 import pytest
 from nemo_helix_plugin.client.constants import WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR
-from nhx.common.config import HelixConfig
-from nhx.common.platform_client_context import build_platform_client_context, build_platform_runtime_context
+from nhx.common.auth.client import AuthClient
+from nhx.common.auth.dependencies import auth_client_context
+from nhx.common.auth.token_claims import TokenClaims
+from nhx.common.auth.token_resolver import ResolvedBearerToken, ResolvedTokenKind
+from nhx.common.config import AuthConfig, HelixConfig
+from nhx.common.platform_client_context import (
+    build_platform_client_context,
+    build_platform_runtime_context,
+    current_principal_auth_headers,
+)
 from nhx.common.service import DependencyProvider
 
 
@@ -71,6 +79,32 @@ def test_client_context_workload_identity_auth_uses_context_base_url(
         base_url="https://platform.example.test",
         subject_token_file=subject_token_file,
     )
+
+
+@pytest.mark.parametrize("require_api_scope", [False, True])
+def test_client_context_preserves_issued_token_scope_policy(require_api_scope: bool) -> None:
+    claims = TokenClaims(
+        subject="reader", email=None, groups=[], scopes=["platform:read"] if require_api_scope else [], raw_claims={}
+    )
+    resolved = ResolvedBearerToken(
+        claims=claims, token_kind=ResolvedTokenKind.HELIX_USER_ACCESS_TOKEN, require_api_scope=require_api_scope
+    )
+    client = AuthClient(
+        principal=resolved.principal,
+        config=AuthConfig(enabled=True),
+        resolved_bearer_token=resolved,
+        bearer_token="helix-token",
+    )
+    context_token = auth_client_context.set(client)
+    try:
+        headers = current_principal_auth_headers()
+    finally:
+        auth_client_context.reset(context_token)
+
+    if require_api_scope:
+        assert headers == {"Authorization": "Bearer helix-token"}
+    else:
+        assert headers == resolved.principal.get_headers()
 
 
 def test_dependency_provider_caches_runtime_context_for_platform_config() -> None:

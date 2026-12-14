@@ -29,7 +29,9 @@ const isColumnFilter = (entry: unknown): entry is TanstackTable.ColumnFilter =>
 export const decodeColumnFiltersParam = (
   value: string | null
 ): TanstackTable.ColumnFiltersState => {
-  if (!value) return [];
+  if (!value) {
+    return [];
+  }
   try {
     const parsed: unknown = JSON.parse(decodeURIComponent(value));
     return Array.isArray(parsed) ? parsed.filter(isColumnFilter) : [];

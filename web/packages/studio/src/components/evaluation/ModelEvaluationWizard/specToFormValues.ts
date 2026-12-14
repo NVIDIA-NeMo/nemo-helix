@@ -26,7 +26,9 @@ const asRecord = (value: unknown): Record<string, unknown> =>
  * name, re-qualified with the current workspace so they can be reopened and saved.
  */
 const judgeModelRef = (model: unknown, workspace: string): string => {
-  if (typeof model === 'string') return model;
+  if (typeof model === 'string') {
+    return model;
+  }
   const name = asNonEmptyString(asRecord(model).name);
   return name ? `${workspace}/${name}` : '';
 };
@@ -97,7 +99,7 @@ const toOperation = <T extends readonly string[]>(
 export const specToFormValues = (
   spec: DatasetEvalSpec,
   workspace: string
-): Omit<EvaluationFormValues, 'configSource' | 'name' | 'model'> => {
+): Omit<EvaluationFormValues, 'configSource' | 'name' | 'model' | 'experiment'> => {
   const judge = findMetric(spec, 'llm-judge');
   const stringCheck = findMetric(spec, 'string-check');
   const numberCheck = findMetric(spec, 'number-check');

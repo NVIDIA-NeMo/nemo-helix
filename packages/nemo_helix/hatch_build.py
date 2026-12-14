@@ -38,9 +38,16 @@ from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 from nhx_build_tools.hatch import (
     apply_bundle_force_include,
     apply_bundle_shared_data,
+    apply_image_defaults,
     disable_bundle_force_include_for_editable,
     rewrite_bundled_dependencies_in_wheel,
 )
+
+# Wheel path of the file ``nemo_helix_plugin.config`` reads its stamped image defaults from.
+IMAGE_DEFAULTS_TARGET = "nemo_helix_plugin/_image_defaults.json"
+# Set to "false" to build without image defaults, as CI does for its test wheel: its placeholder
+# release-candidate version has no published images.
+STAMP_IMAGE_DEFAULTS_ENV_VAR = "NHX_WHEEL_STAMP_IMAGE_DEFAULTS"
 
 
 class CustomBuildHook(BuildHookInterface):
@@ -56,6 +63,11 @@ class CustomBuildHook(BuildHookInterface):
         # Prefix-installed data files (<sys.prefix>/share/...) that a bundled
         # package would otherwise ship as its own distribution's shared-data.
         apply_bundle_shared_data(self.root, build_data)
+
+        # Released wheels default job images to the matching published registry and tag
+        # (see nemo_helix_plugin.config); dev and local builds keep the source defaults.
+        if os.environ.get(STAMP_IMAGE_DEFAULTS_ENV_VAR, "true").lower() != "false":
+            apply_image_defaults(self.metadata.version, build_data, IMAGE_DEFAULTS_TARGET)
 
         self._build_studio_ui()
 

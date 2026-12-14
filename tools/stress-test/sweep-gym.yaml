@@ -1,0 +1,76 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+run_key: gym
+mock_prefix: "igw-mock-"
+steps:
+  - id: gym-01
+    kind: gym
+    count: 1
+    environment: mcqa
+    environment_mode: colocated
+    model_mode: igw_mock
+    tasks_per_job: 2
+    num_repeats: 1
+    eval_concurrency: 2
+    startup_timeout_s: 600
+    collection_timeout_s: 120
+    submit_concurrency: 1
+    cleanup_concurrency: 1
+    poll_seconds: 2.0
+  - id: gym-math-01
+    kind: gym
+    count: 1
+    environment: math_with_judge
+    environment_mode: colocated
+    model_mode: igw_mock
+    tasks_per_job: 2
+    num_repeats: 1
+    eval_concurrency: 2
+    startup_timeout_s: 600
+    collection_timeout_s: 120
+    submit_concurrency: 1
+    cleanup_concurrency: 1
+    poll_seconds: 2.0
+  - id: gym-10
+    kind: gym
+    count: 10
+    environment: mcqa
+    environment_mode: colocated
+    model_mode: igw_mock
+    tasks_per_job: 4
+    num_repeats: 1
+    eval_concurrency: 4
+    startup_timeout_s: 600
+    collection_timeout_s: 180
+    submit_concurrency: 8
+    cleanup_concurrency: 8
+    poll_seconds: 2.0
+  - id: gym-100
+    kind: gym
+    count: 100
+    environment: mcqa
+    environment_mode: colocated
+    model_mode: igw_mock
+    tasks_per_job: 4
+    num_repeats: 1
+    eval_concurrency: 4
+    startup_timeout_s: 600
+    collection_timeout_s: 300
+    submit_concurrency: 16
+    cleanup_concurrency: 16
+    poll_seconds: 5.0
+  - id: gym-1000
+    kind: gym
+    count: 1000
+    environment: mcqa
+    environment_mode: colocated
+    model_mode: igw_mock
+    tasks_per_job: 4
+    num_repeats: 1
+    eval_concurrency: 4
+    startup_timeout_s: 600
+    collection_timeout_s: 600
+    submit_concurrency: 32
+    cleanup_concurrency: 32
+    poll_seconds: 5.0

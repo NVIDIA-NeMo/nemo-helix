@@ -8,6 +8,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, cast
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from nhx.intake.api.v2.experiments.dependencies import get_evaluation_rollup_repository
@@ -94,6 +95,28 @@ def test_filter_groups_by_insight_id(client: TestClient) -> None:
     assert names == {"seeded-group"}
 
 
+def test_list_experiments_can_skip_the_evaluation_count(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Counting reads every live evaluation in the page's experiments, so callers that only need the
+    experiments or the pagination totals can opt out. The default is unchanged."""
+    from nhx.intake.api.v2.experiments import endpoints
+
+    group = client.post(EXPERIMENTS, json={"name": "count-opt-out"}).json()
+    client.post(EVALUATIONS, json=_evaluation_body(name="count-opt-out-eval", experiment_group_id=group["id"]))
+
+    default = client.get(EXPERIMENTS, params={"filter[name]": "count-opt-out"})
+    assert default.status_code == 200, default.text
+    assert default.json()["data"][0]["evaluation_count"] == 1
+
+    async def _must_not_count(*args: Any, **kwargs: Any) -> dict[str, int]:
+        raise AssertionError("evaluations were counted although include_evaluation_count=false")
+
+    monkeypatch.setattr(endpoints, "_count_live_evaluations_by_group", _must_not_count)
+    skipped = client.get(EXPERIMENTS, params={"filter[name]": "count-opt-out", "include_evaluation_count": "false"})
+    assert skipped.status_code == 200, skipped.text
+    assert skipped.json()["data"][0]["evaluation_count"] == 0
+    assert skipped.json()["pagination"]["total_results"] == default.json()["pagination"]["total_results"]
+
+
 def test_experiment_group_update_description(client: TestClient) -> None:
     client.post(EXPERIMENTS, json={"name": "grp", "description": "old"})
     updated = client.put(f"{EXPERIMENTS}/grp", json={"name": "grp", "description": "new"})
@@ -137,6 +160,53 @@ def test_experiment_flags_round_trip_and_preserve_omitted_values(client: TestCli
     assert cleared.status_code == 200, cleared.text
     assert cleared.json()["is_favorite"] is False
     assert cleared.json()["show_evaluations_over_time"] is False
+
+
+def test_experiment_type_round_trips_and_preserves_omitted_value(client: TestClient) -> None:
+    created = client.post(EXPERIMENTS, json={"name": "typed-experiment", "type": "model"})
+    assert created.status_code == 201, created.text
+    assert created.json()["type"] == "model"
+
+    # An experiment created without a type reads back as untyped, as every pre-existing row does.
+    untyped = client.post(EXPERIMENTS, json={"name": "untyped-experiment"})
+    assert untyped.status_code == 201, untyped.text
+    assert untyped.json()["type"] is None
+
+    # Omitting `type` from a full update (an older client) must not clear it.
+    preserved = client.put(
+        f"{EXPERIMENTS}/typed-experiment",
+        json={"name": "typed-experiment", "description": "updated by an older client"},
+    )
+    assert preserved.status_code == 200, preserved.text
+    assert preserved.json()["type"] == "model"
+
+    changed = client.put(f"{EXPERIMENTS}/typed-experiment", json={"name": "typed-experiment", "type": "agent"})
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["type"] == "agent"
+
+    # An explicit null clears it.
+    cleared = client.put(f"{EXPERIMENTS}/typed-experiment", json={"name": "typed-experiment", "type": None})
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["type"] is None
+
+
+def test_experiment_type_rejects_unknown_value(client: TestClient) -> None:
+    response = client.post(EXPERIMENTS, json={"name": "bad-type", "type": "pipeline"})
+    assert response.status_code == 422, response.text
+
+
+def test_filter_experiments_by_type(client: TestClient) -> None:
+    assert client.post(EXPERIMENTS, json={"name": "type-filter-model", "type": "model"}).status_code == 201
+    assert client.post(EXPERIMENTS, json={"name": "type-filter-agent", "type": "agent"}).status_code == 201
+    assert client.post(EXPERIMENTS, json={"name": "type-filter-untyped"}).status_code == 201
+
+    models = client.get(EXPERIMENTS, params={"filter[type]": "model"})
+    assert models.status_code == 200, models.text
+    assert {item["name"] for item in models.json()["data"]} == {"type-filter-model"}
+
+    agents = client.get(EXPERIMENTS, params={"filter[type]": "agent"})
+    assert agents.status_code == 200, agents.text
+    assert {item["name"] for item in agents.json()["data"]} == {"type-filter-agent"}
 
 
 def test_filter_experiments_by_new_flags(client: TestClient) -> None:
@@ -806,6 +876,44 @@ def test_evaluation_belongs_to_multiple_groups(client: TestClient) -> None:
         assert any(e["name"] == "multi-member" for e in listed.json()["data"])
 
 
+def test_evaluation_responses_include_parent_experiments(client: TestClient) -> None:
+    """Create, get and list resolve experiment_ids into experiments (id + name), in experiment_ids order."""
+    group_a = client.post(EXPERIMENTS, json={"name": "refs-a"}).json()
+    group_b = client.post(EXPERIMENTS, json={"name": "refs-b"}).json()
+    body = _evaluation_body(name="refs-member", experiment_group_id="placeholder")
+    body.pop("experiment_group_id")
+    # Deliberately b before a, so the assertions prove order follows experiment_ids, not name.
+    body["experiment_ids"] = [group_b["id"], group_a["id"]]
+    expected = [{"id": group_b["id"], "name": "refs-b"}, {"id": group_a["id"], "name": "refs-a"}]
+
+    created = client.post(EVALUATIONS, json=body)
+    assert created.status_code == 201, created.text
+    assert created.json()["experiments"] == expected
+
+    fetched = client.get(f"{EVALUATIONS}/refs-member")
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["experiments"] == expected
+
+    listed = client.get(EVALUATIONS, params={"filter[experiment_id]": group_a["id"]})
+    assert listed.status_code == 200, listed.text
+    [row] = [e for e in listed.json()["data"] if e["name"] == "refs-member"]
+    assert row["experiments"] == expected
+
+
+def test_evaluation_experiments_follow_membership_changes(client: TestClient) -> None:
+    """PATCHing experiment_ids is reflected in the resolved experiments of the response."""
+    group_a = client.post(EXPERIMENTS, json={"name": "move-a"}).json()
+    group_b = client.post(EXPERIMENTS, json={"name": "move-b"}).json()
+    client.post(EVALUATIONS, json=_evaluation_body(name="move-member", experiment_group_id=group_a["id"]))
+
+    single = client.get(f"{EVALUATIONS}/move-member")
+    assert single.json()["experiments"] == [{"id": group_a["id"], "name": "move-a"}]
+
+    patched = client.patch(f"{EVALUATIONS}/move-member", json={"experiment_ids": [group_b["id"]]})
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["experiments"] == [{"id": group_b["id"], "name": "move-b"}]
+
+
 def test_evaluation_create_rejects_empty_experiment_ids(client: TestClient) -> None:
     """The >=1-group invariant: an empty experiment_ids list is rejected."""
     body = _evaluation_body(name="no-groups", experiment_group_id="placeholder")
@@ -855,7 +963,7 @@ def test_patch_evaluation_adds_to_group(client: TestClient) -> None:
 def test_patch_evaluation_unknown_group_rejected(client: TestClient) -> None:
     group = client.post(EXPERIMENTS, json={"name": "add-known"}).json()
     client.post(EVALUATIONS, json=_evaluation_body(name="add-eval-2", experiment_group_id=group["id"]))
-    resp = client.patch(f"{EVALUATIONS}/add-eval-2", json={"experiment_ids": [group["id"], "experiment_group-nope"]})
+    resp = client.patch(f"{EVALUATIONS}/add-eval-2", json={"experiment_ids": [group["id"], "experiment-nope"]})
     assert resp.status_code == 400, resp.text
 
 

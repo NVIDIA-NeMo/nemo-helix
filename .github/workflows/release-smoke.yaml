@@ -97,6 +97,29 @@ jobs:
           fi
           "$UV_TOOL_BIN_DIR/nemo" --version
 
+      # A published wheel must default job images to its own release, with no
+      # NHX_IMAGE_* override (the wheel build stamps them; see hatch_build.py).
+      - name: Check default job image registry and tag
+        working-directory: ${{ runner.temp }}
+        env:
+          UV_TOOL_DIR: ${{ runner.temp }}/smoke-tools
+          EXPECTED_IMAGE_REGISTRY: ${{ needs.prepare.outputs.image_registry }}
+          EXPECTED_IMAGE_TAG: ${{ needs.prepare.outputs.image_tag }}
+        run: |
+          unset NHX_IMAGE_REGISTRY NHX_IMAGE_TAG
+          "$UV_TOOL_DIR/nemo-helix/bin/python" - <<'PYTHON'
+          import os
+
+          from nemo_helix_plugin.config import NemoHelixConfig
+
+          config = NemoHelixConfig()
+          expected = (os.environ["EXPECTED_IMAGE_REGISTRY"], os.environ["EXPECTED_IMAGE_TAG"])
+          actual = (config.image_registry, config.image_tag)
+          if actual != expected:
+              raise SystemExit(f"::error::Expected default job images from {expected}, got {actual}")
+          print(f"Default job images resolve to {actual[0]}/<name>:{actual[1]}")
+          PYTHON
+
       - name: Check default stable installation
         if: ${{ inputs.check-latest }}
         working-directory: ${{ runner.temp }}

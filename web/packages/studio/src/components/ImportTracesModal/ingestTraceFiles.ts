@@ -83,7 +83,9 @@ const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ?
  */
 const cap = (label: string, errors: string[], underSuccess = false): ImportTraceResult[] => {
   const [first, ...rest] = errors;
-  if (first === undefined) return [];
+  if (first === undefined) {
+    return [];
+  }
   const shown = rest.slice(0, MAX_ERROR_ROWS - 1).map((message) => ({
     label,
     status: 'error' as const,
@@ -119,7 +121,9 @@ const spanAgentName = (span: DirectSpanInput): string | undefined => {
   const attributes = span.attributes ?? {};
   for (const key of AGENT_NAME_KEYS) {
     const value = attributes[key];
-    if (typeof value === 'string' && value.length > 0) return value;
+    if (typeof value === 'string' && value.length > 0) {
+      return value;
+    }
   }
   return undefined;
 };
@@ -179,9 +183,13 @@ const ingestAtifFile = async (
     try {
       await ingestAtif(workspace, data);
       imported += 1;
-      if (agent && reattributedFrom(trajectory, agent)) reattributed += 1;
+      if (agent && reattributedFrom(trajectory, agent)) {
+        reattributed += 1;
+      }
       const name = data.agent?.name;
-      if (name) agents.push(name);
+      if (name) {
+        agents.push(name);
+      }
     } catch (error) {
       errors.push(`${item}: ${messageOf(error)}`);
     }
@@ -241,7 +249,9 @@ const ingestSpansFile = async (
       imported += batch.length;
       for (const span of batch) {
         const name = spanAgentName(span);
-        if (name) agents.add(name);
+        if (name) {
+          agents.add(name);
+        }
       }
     } catch (error) {
       errors.push(

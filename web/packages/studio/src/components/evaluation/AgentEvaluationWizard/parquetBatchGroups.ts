@@ -21,9 +21,13 @@ export interface ParquetBatches {
 export const parquetBatchGroups = (filesetPaths: readonly string[]): ParquetBatches[] => {
   const byDir = new Map<string, string[]>();
   for (const path of filesetPaths) {
-    if (!path.endsWith(PARQUET_EXTENSION) || path.startsWith(JOB_LOGS_PREFIX)) continue;
+    if (!path.endsWith(PARQUET_EXTENSION) || path.startsWith(JOB_LOGS_PREFIX)) {
+      continue;
+    }
     const dir = path.slice(0, path.lastIndexOf('/') + 1);
-    if (GLOB_CHARS.test(dir)) continue;
+    if (GLOB_CHARS.test(dir)) {
+      continue;
+    }
     byDir.set(dir, [...(byDir.get(dir) ?? []), path]);
   }
 

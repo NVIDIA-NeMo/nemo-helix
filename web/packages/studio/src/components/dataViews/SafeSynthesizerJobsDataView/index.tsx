@@ -3,7 +3,8 @@
 
 import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { withOperators } from '@nemo/common/src/api/filterOperators';
-import { CancelJobModal } from '@nemo/common/src/components/CancelJobModal';
+import { CancelConfirmationModal } from '@nemo/common/src/components/CancelConfirmationModal';
+import { CANCEL_JOB_DESCRIPTION } from '@nemo/common/src/components/CancelConfirmationModal/constants';
 import { dateTimeFilter } from '@nemo/common/src/components/DataView/dateTimeFilter';
 import type * as DataView from '@nemo/common/src/components/DataView/internal';
 import {
@@ -36,7 +37,10 @@ import type {
   GenerateJobsSortField,
 } from '@nemo/sdk/generated/safe-synthesizer/schema';
 import { Button, Stack } from '@nvidia/foundations-react-core';
-import { isCancellableJob } from '@studio/components/dataViews/SafeSynthesizerJobsDataView/utils';
+import {
+  isCancellableJob,
+  isDeletableJob,
+} from '@studio/components/dataViews/SafeSynthesizerJobsDataView/utils';
 import { FilesetFilePreviewLink } from '@studio/components/SafeSynthesizerFilesetPreview/FilesetFilePreviewLink';
 import { getDeleteJobsDescription, STATUS_FILTER_OPTIONS } from '@studio/constants/platformJobs';
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
@@ -302,16 +306,17 @@ export const GenerateJobsDataView: FC = () => {
                       },
                     ]
                   : []),
-                ...(isCancellableJob(row.original.status)
-                  ? [
-                      {
-                        label: 'Cancel',
-                        onSelect: () => setCancelTarget(row.original),
-                      },
-                    ]
-                  : []),
               ]}
-              deleteAction={{ onSelect: () => setDeleteJobs([row.original]) }}
+              cancelAction={
+                isCancellableJob(row.original.status)
+                  ? { onSelect: () => setCancelTarget(row.original) }
+                  : undefined
+              }
+              deleteAction={
+                isDeletableJob(row.original.status)
+                  ? { onSelect: () => setDeleteJobs([row.original]) }
+                  : undefined
+              }
             />
           ),
         }),
@@ -404,11 +409,13 @@ export const GenerateJobsDataView: FC = () => {
       )}
 
       {cancelTarget && (
-        <CancelJobModal
+        <CancelConfirmationModal
           open
-          jobName={cancelTarget.name ?? ''}
+          entity="Safe Synthesizer job"
+          id={cancelTarget.name ?? ''}
+          description={CANCEL_JOB_DESCRIPTION}
           onClose={() => setCancelTarget(undefined)}
-          onConfirm={async () => {
+          onCancel={async () => {
             if (cancelTarget.workspace && cancelTarget.name) {
               await cancelJobMutation.mutateAsync({
                 workspace: cancelTarget.workspace,

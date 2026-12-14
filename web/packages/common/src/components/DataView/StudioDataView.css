@@ -69,6 +69,12 @@
       align-items: center;
     }
 
+    /* KUI sizes a sort-button header cell with height:1px, which only stretches in table-cell layout. */
+    & th:has(> .nv-table-sort-button) {
+      height: auto;
+      align-self: stretch;
+    }
+
     /* Pinned cells switch to flex layout, so `justify-items`/`text-align` below
        are inert on them (those work on block-level boxes, not flex items).
        Derive justify-content from the cell's configured alignment

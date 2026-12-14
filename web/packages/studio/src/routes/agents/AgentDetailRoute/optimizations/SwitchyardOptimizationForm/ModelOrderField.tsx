@@ -21,9 +21,15 @@ const move = (models: string[], from: number, to: number): string[] => {
 };
 
 const endLabel = (index: number, count: number): string | undefined => {
-  if (count < 2) return undefined;
-  if (index === 0) return 'Most capable';
-  if (index === count - 1) return 'Most efficient';
+  if (count < 2) {
+    return undefined;
+  }
+  if (index === 0) {
+    return 'Most capable';
+  }
+  if (index === count - 1) {
+    return 'Most efficient';
+  }
   return undefined;
 };
 
@@ -107,7 +113,9 @@ export const ModelOrderField: FC<ModelOrderFieldProps> = ({ workspace, disabled 
         workspace={workspace}
         value={null}
         onValueChange={({ model }) => {
-          if (!value.includes(model)) onChange([...value, model]);
+          if (!value.includes(model)) {
+            onChange([...value, model]);
+          }
         }}
         include={(model) => !value.includes(getURNFromNamedEntityRef(model) ?? '')}
         placeholder={

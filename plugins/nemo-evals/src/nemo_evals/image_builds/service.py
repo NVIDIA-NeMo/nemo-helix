@@ -8,12 +8,14 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Protocol
 from urllib.parse import quote
 
 from fastapi import HTTPException, status
 from nemo_evals.api.task_definitions.harbor import HarborTaskDefinition
 from nemo_evals.entities import TaskEntity, TaskRevisionEntity
+from nemo_evals.gateway.tokens import EVALS_SERVICE
 from nemo_evals.image_builds.models import (
     ImageBuild,
     ImageBuildRequest,
@@ -24,11 +26,20 @@ from nemo_evals.image_builds.models import (
     build_job_name,
 )
 from nemo_evals.image_builds.planning import parse_task_config
-from nemo_evals.image_builds.runner import TaskImageBuildSpec
-from nemo_evals.jobs.task_image_build import is_job_for, task_image_build_job_request
+from nemo_evals.image_builds.runner import JOB_BINDING_TIMEOUT_SECONDS, TaskImageBuildSpec
+from nemo_evals.jobs.task_image_build import task_image_build_job_request
 from nemo_evals.revisions import RevisionNotFoundError, get_revision
 from nemo_evals.task_identity import UnsupportedTaskKindError
-from nemo_helix_plugin.client.errors import ConflictError, NotFoundError, PermissionDeniedError
+from nemo_helix_plugin.auth import current_auth_context, platform_auth_enabled
+from nemo_helix_plugin.client.errors import (
+    ConflictError,
+    InternalServerError,
+    NemoClientError,
+    NemoTransportError,
+    NotFoundError,
+    PermissionDeniedError,
+)
+from nemo_helix_plugin.client_provider import get_async_nemo_client
 from nemo_helix_plugin.dependencies import RequestAuthorizer
 from nemo_helix_plugin.entities import EntityClient, ListResponse, PaginationInfo
 from nemo_helix_plugin.entity_client import NemoEntityConflictError, NemoEntityNotFoundError
@@ -56,6 +67,19 @@ class ImageBuildForbiddenError(Exception):
 AuthorizeBuilds = Callable[[str], Awaitable[None]]
 
 
+async def _require(authorize: RequestAuthorizer, path: str, denied: str) -> None:
+    """``POST path`` with the caller's own credentials, or :class:`ImageBuildForbiddenError` with ``denied`` on 403.
+
+    Any other error, a PDP failure included, propagates as it is.
+    """
+    try:
+        await authorize("POST", path)
+    except HTTPException as e:
+        if e.status_code != status.HTTP_403_FORBIDDEN:
+            raise
+        raise ImageBuildForbiddenError(denied) from e
+
+
 def builder_authorizer(authorize: RequestAuthorizer) -> AuthorizeBuilds:
     """Check the caller may submit Builder builds in a workspace.
 
@@ -63,14 +87,11 @@ def builder_authorizer(authorize: RequestAuthorizer) -> AuthorizeBuilds:
     """
 
     async def authorize_builds(build_workspace: str) -> None:
-        try:
-            await authorize("POST", f"/apis/builder/v2/workspaces/{quote(build_workspace, safe='')}/builds")
-        except HTTPException as e:
-            if e.status_code != status.HTTP_403_FORBIDDEN:
-                raise
-            raise ImageBuildForbiddenError(
-                f"You may not submit container image builds in workspace {build_workspace}"
-            ) from e
+        await _require(
+            authorize,
+            f"/apis/builder/v2/workspaces/{quote(build_workspace, safe='')}/builds",
+            f"You may not submit container image builds in workspace {build_workspace}",
+        )
 
     return authorize_builds
 
@@ -96,6 +117,7 @@ def build_read_authorizer(authorize: RequestAuthorizer) -> AuthorizeBuildReads:
 
 @dataclass(frozen=True)
 class BuildJob:
+    id: str
     status: str
     custom_fields: dict | None
 
@@ -103,9 +125,13 @@ class BuildJob:
 class BuildJobs(Protocol):
     """The Jobs operations an image build request needs."""
 
-    async def create(self, request: CreateHelixJobRequest) -> None: ...
+    async def create(self, request: CreateHelixJobRequest) -> str: ...
 
     async def get(self, name: str) -> BuildJob | None: ...
+
+
+class ImageBuildJobs(BuildJobs, Protocol):
+    async def cancel(self, job_id: str) -> None: ...
 
 
 class JobsServiceBuildJobs:
@@ -115,15 +141,51 @@ class JobsServiceBuildJobs:
         self._jobs = jobs
         self._workspace = workspace
 
-    async def create(self, request: CreateHelixJobRequest) -> None:
-        await self._jobs.create_job(workspace=self._workspace, body=request)
+    async def create(self, request: CreateHelixJobRequest) -> str:
+        return (await self._jobs.create_job(workspace=self._workspace, body=request)).data().id
 
     async def get(self, name: str) -> BuildJob | None:
         try:
             job = (await self._jobs.get_job(workspace=self._workspace, name=name)).data()
         except NotFoundError:
             return None
-        return BuildJob(status=job.status.value, custom_fields=job.custom_fields)
+        return BuildJob(id=job.id, status=job.status.value, custom_fields=job.custom_fields)
+
+    async def cancel(self, job_id: str) -> None:
+        try:
+            await self._jobs.cancel_job(workspace=self._workspace, name=job_id)
+        except NotFoundError:
+            pass
+
+
+class CallerScopedBuildJobs(JobsServiceBuildJobs):
+    """Standalone image builds: check the caller's Jobs scopes, then create as ``service:evals`` for the caller.
+
+    Only a service acting for a user may attach a grant to a Job, so with auth on the build Job is created by
+    ``service:evals`` for the caller's full principal (a member only through a group can still create). Jobs then checks
+    the caller's ``jobs.create`` permission but not the scopes of the caller's token, so this checks them first, with the
+    request's authorizer. With auth off, or with no request principal, the caller creates the Job, as before: Jobs
+    ignores a grant then. ``get`` stays the caller's.
+    """
+
+    def __init__(self, jobs: AsyncJobsClient, *, workspace: str, authorize: RequestAuthorizer) -> None:
+        super().__init__(jobs, workspace=workspace)
+        self._authorize = authorize
+
+    async def create(self, request: CreateHelixJobRequest) -> str:
+        caller = current_auth_context()
+        if not platform_auth_enabled() or caller is None:
+            return await super().create(request)
+        await _require(
+            self._authorize,
+            f"/apis/jobs/v2/workspaces/{quote(self._workspace, safe='')}/jobs",
+            f"You may not create Jobs in workspace {self._workspace}",
+        )
+        async with get_async_nemo_client(
+            as_service=EVALS_SERVICE, internal=True, on_behalf_of=caller.to_principal()
+        ) as client:
+            response = await AsyncJobsClient.from_client(client).create_job(workspace=self._workspace, body=request)
+            return response.data().id
 
 
 class ImageBuildService:
@@ -132,7 +194,7 @@ class ImageBuildService:
     Revisions with the same contents share builds: their images are the same.
     """
 
-    def __init__(self, entity_client: EntityClient, jobs: BuildJobs, authorize_builds: AuthorizeBuilds) -> None:
+    def __init__(self, entity_client: EntityClient, jobs: ImageBuildJobs, authorize_builds: AuthorizeBuilds) -> None:
         self.entity_client = entity_client
         self.jobs = jobs
         self.authorize_builds = authorize_builds
@@ -171,10 +233,25 @@ class ImageBuildService:
             return ImageBuild.from_entity(newest)
         if newest is not None and newest.status not in ("ready", "failed"):
             job = await self.jobs.get(newest.job)
-            if job is None or job.status not in _ENDED_JOB_STATUSES:
-                await self._ensure_job(newest)
+            if newest.job_id and job is not None and job.id != newest.job_id:
+                raise ImageBuildJobConflictError(f"Job {newest.job} no longer belongs to this build")
+            if (
+                newest.job_id is None
+                and job is not None
+                and job.status not in _ENDED_JOB_STATUSES
+                and newest.created_at is not None
+                and datetime.now(timezone.utc) >= newest.created_at + timedelta(seconds=JOB_BINDING_TIMEOUT_SECONDS)
+            ):
+                # Cancellation is best effort. Retire an unbound attempt after its
+                # binding window, without adopting or modifying the Job under its name.
+                newest = await self._fail_abandoned(newest, "binding timed out")
+            elif job is None and newest.job_id:
+                newest = await self._fail_abandoned(newest, "deleted")
+            elif job is None or job.status not in _ENDED_JOB_STATUSES:
+                newest = await self._ensure_job(newest)
                 return ImageBuild.from_entity(newest)
-            newest = await self._fail_abandoned(newest, job.status)
+            else:
+                newest = await self._fail_abandoned(newest, job.status)
             if newest.status != "failed":
                 return ImageBuild.from_entity(newest)
 
@@ -203,7 +280,7 @@ class ImageBuildService:
                 raise ImageBuildJobConflictError(
                     f"attempt {attempt} of this revision was just started for another platform; request again"
                 )
-        await self._ensure_job(build)
+        build = await self._ensure_job(build)
         return ImageBuild.from_entity(build)
 
     async def list_builds(
@@ -318,20 +395,61 @@ class ImageBuildService:
                 TaskImageBuildEntity, name=build.name, workspace=build.workspace, parent=build.parent
             )
 
-    async def _ensure_job(self, build: TaskImageBuildEntity) -> None:
-        """Create the build's Job, or confirm the Job already under its name is this build's."""
+    async def _ensure_job(self, build: TaskImageBuildEntity) -> TaskImageBuildEntity:
+        """Bind only a successfully created Job; names and custom fields do not establish ownership."""
+        if build.job_id:
+            existing = await self.jobs.get(build.job)
+            if existing is None or existing.id != build.job_id:
+                raise ImageBuildJobConflictError(f"Job {build.job} no longer belongs to this build")
+            return build
         workspace, _, task = build.task.partition("/")
         spec = TaskImageBuildSpec(
             workspace=workspace, task=task, revision_digest=build.revision_digest, attempt=build.attempt
         )
         try:
-            await self.jobs.create(task_image_build_job_request(spec, name=build.job))
+            job_id = await self.jobs.create(task_image_build_job_request(spec, name=build.job, record_id=build.id))
         except ConflictError:
-            existing = await self.jobs.get(build.job)
-            if existing is None or not is_job_for(existing.custom_fields, spec):
-                raise ImageBuildJobConflictError(f"Job {build.job} exists and does not run this build") from None
-            return
+            # A concurrent request may have completed the trusted binding.
+            current = await self.entity_client.get(
+                TaskImageBuildEntity, name=build.name, workspace=build.workspace, parent=build.parent
+            )
+            if current.job_id:
+                return await self._ensure_job(current)
+            raise ImageBuildJobConflictError(f"Job {build.job} exists without a trusted build binding") from None
+        try:
+            for attempt in range(3):
+                build.job_id = job_id
+                try:
+                    build = await self.entity_client.update(build)
+                    break
+                except (NemoEntityConflictError, NemoTransportError, InternalServerError):
+                    # Only this request knows the ID returned by successful creation.
+                    # Reload by entity ID so a recreated build cannot inherit its Job.
+                    current = await self.entity_client.get_by_id(TaskImageBuildEntity, build.id)
+                    existing = await self.jobs.get(build.job)
+                    if (
+                        existing is None
+                        or existing.id != job_id
+                        or current.job != build.job
+                        or current.job_id not in (None, job_id)
+                    ):
+                        raise ImageBuildJobConflictError(f"Job {build.job} no longer belongs to this build") from None
+                    if current.job_id == job_id:
+                        # The write committed but its response may have been lost.
+                        return current
+                    if attempt == 2:
+                        raise
+                    build = current
+        except Exception:
+            # Compensate only for the Job successfully created by this request,
+            # even if readback failed or its name is now held by a replacement.
+            try:
+                await self.jobs.cancel(job_id)
+            except NemoClientError:
+                logger.exception("Could not cancel Job %s after its build binding failed", job_id)
+            raise
         logger.info("Started image build %s of %s as job %s", build.name, build.task, build.job)
+        return build
 
 
 def _builds_of(head: TaskEntity, revision_digest: str) -> LogicalOperation:

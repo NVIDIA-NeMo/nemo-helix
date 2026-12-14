@@ -21,15 +21,25 @@ export function getSchemaCellLabel(
   filePath: string,
   metadata: DatasetMetadataContent | undefined
 ): string | null {
-  if (!isSchemaAssignableFile(filePath)) return null;
+  if (!isSchemaAssignableFile(filePath)) {
+    return null;
+  }
   const mapped = metadata?.schemas_by_path?.[filePath];
-  if (typeof mapped === 'string') return mapped;
+  if (typeof mapped === 'string') {
+    return mapped;
+  }
   // Inline objects in schemas_by_path have no $ref key to display — they are
   // anonymous, hand-crafted schemas from the "Show All" JSON editor. Return
   // null (blank cell) because there is no meaningful label to show.
-  if (mapped && typeof mapped === 'object') return null;
+  if (mapped && typeof mapped === 'object') {
+    return null;
+  }
   const rootSchema = metadata?.schema;
-  if (typeof rootSchema === 'string') return rootSchema;
-  if (rootSchema !== undefined && rootSchema !== null) return 'default';
+  if (typeof rootSchema === 'string') {
+    return rootSchema;
+  }
+  if (rootSchema !== undefined && rootSchema !== null) {
+    return 'default';
+  }
   return null;
 }

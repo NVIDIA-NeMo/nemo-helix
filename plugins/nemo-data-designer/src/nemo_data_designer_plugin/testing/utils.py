@@ -6,6 +6,7 @@ import concurrent.futures
 import io
 import json
 import tempfile
+import traceback
 from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager, contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import dataclass
@@ -298,6 +299,16 @@ def invoke_cli(
         cli_state = _make_data_designer_cli_state(client_context, output_format=output_format)
 
     return runner.invoke(app, command, obj=cli_state)
+
+
+def assert_cli_exit_code(result: click.testing.Result, expected: int) -> None:
+    crashed = result.exception is not None and not isinstance(result.exception, SystemExit)
+    if not crashed and result.exit_code == expected:
+        return
+    details = f"Expected exit code {expected}, got {result.exit_code}.\nOutput:\n{result.output}"
+    if crashed and result.exc_info is not None:
+        details += "\nTraceback:\n" + "".join(traceback.format_exception(*result.exc_info))
+    raise AssertionError(details)
 
 
 def write_config_file(tmp_path: Path, source: str, *, name: str = "data_designer_config.py") -> Path:

@@ -2,17 +2,20 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import datetime
+import io
 import json
+import tarfile
 import uuid
 from types import SimpleNamespace
 from typing import Iterator
-from unittest.mock import MagicMock, PropertyMock, patch
+from unittest.mock import ANY, MagicMock, PropertyMock, patch
 
 import httpx
 import pytest
-from docker.errors import APIError, DockerException, NotFound
+from docker.errors import APIError, DockerException, ImageNotFound, NotFound
 from nemo_helix_plugin.capabilities import ProbeResult
 from nemo_helix_plugin.client.errors import NotFoundError as ClientNotFoundError
+from nemo_helix_plugin.jobs.constants import NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR
 from nemo_helix_plugin.jobs.types import AuthContext as JobStepAuthContext
 from nhx.common.auth import (
     NHX_PRINCIPAL_ENVVAR,
@@ -50,6 +53,7 @@ from nhx.core.jobs.app.constants import (
     JOB_TYPE_STORAGE_CLEANUP,
     JOB_USES_PERSISTENT_STORAGE_LABEL,
     JOB_WORKSPACE_ID_LABEL,
+    RESUMED_AT,
 )
 from nhx.core.jobs.app.providers import (
     ComputeResources,
@@ -74,6 +78,7 @@ from nhx.core.jobs.controllers.backends.base import (
 from nhx.core.jobs.controllers.backends.docker import (
     DEFAULT_VOLUME_PERMISSIONS_IMAGE,
     DOCKER_CONTAINER_START_WORKERS,
+    DOCKER_RESUMED_AT_LABEL,
     DOCKER_WORKLOAD_DELEGATION_ID_LABEL,
     DOCKER_WORKLOAD_IDENTITY_TOKEN_FILE_LABEL,
     DOCKER_WORKLOAD_IDENTITY_VOLUME_LABEL,
@@ -92,6 +97,7 @@ from nhx.core.jobs.controllers.backends.exceptions import (
 from nhx.core.jobs.controllers.backends.workload_tokens import WORKLOAD_DELEGATION_TTL_BUFFER_SECONDS
 from nhx.core.jobs.entities import STEP_SPEC_NAME_CONFIG_KEY
 from pydantic import ValidationError
+from requests.exceptions import ChunkedEncodingError
 
 from services.core.jobs.tests.controllers.client_mocks import data_response
 
@@ -108,6 +114,15 @@ def owned_container_labels(labels: dict) -> dict:
         **labels,
         JOB_MANAGED_BY_LABEL: JOB_MANAGED_BY_JOBS_CONTROLLER,
         JOB_CONTROLLER_INSTANCE_ID_LABEL: TEST_JOBS_CONTROLLER_INSTANCE_ID,
+    }
+
+
+def step_identity_labels(step: HelixJobStepWithContext) -> dict:
+    return {
+        JOB_WORKSPACE_ID_LABEL: step.workspace,
+        JOB_ID_LABEL: step.job,
+        JOB_ATTEMPT_ID_LABEL: step.attempt_id,
+        JOB_STEP_ID_LABEL: step.id,
     }
 
 
@@ -143,6 +158,16 @@ def workload_delegation_store_mock() -> MagicMock:
     store.register = MagicMock(side_effect=save)
     store.revoke_by_id = MagicMock()
     return store
+
+
+def _tar_of(name: str, data: bytes) -> bytes:
+    """A tar archive of one file, as ``Container.get_archive`` streams it."""
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w") as tar:
+        info = tarfile.TarInfo(name=name)
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+    return archive.getvalue()
 
 
 @pytest.fixture
@@ -190,6 +215,8 @@ def docker_client_mock(monkeypatch):
             container.put_archive.return_value = None
             container.start.return_value = None
             container.remove.return_value = None
+            # Every image has the jobs-launcher where the platform API image ships it.
+            container.get_archive.return_value = ([_tar_of("jobs-launcher", b"launcher")], {})
             return container
 
         client.containers.create.side_effect = create_container_mock
@@ -296,15 +323,20 @@ def test_docker_job_schedule(docker_job, docker_client_mock, test_job_step):
     docker_client_mock.containers.create.side_effect = track_create
 
     # Execute
-    docker_job.schedule(executor_config, test_job_step)
+    placement = docker_job.schedule(executor_config, test_job_step)
 
     # Wait for background thread to complete
     docker_job._container_run_threadpool.shutdown(wait=True)
+    assert (
+        placement.placement_task_id
+        == docker_client_mock.containers.create.call_args.kwargs["labels"][JOB_TASK_ID_LABEL]
+    )
     docker_job._container_run_threadpool = MagicMock()  # Reset for cleanup
 
     # Assert - should call containers.create twice: once for job-init container, once for job container
     assert docker_client_mock.containers.run.call_count == 0
-    assert docker_client_mock.containers.create.call_count == 2
+    # Init container, the one-time container the jobs-launcher is copied from, and the job container
+    assert docker_client_mock.containers.create.call_count == 3
 
     # Get the job container call arguments (create call)
     create_call_args = docker_client_mock.containers.create.call_args
@@ -345,10 +377,12 @@ def test_docker_job_schedule(docker_job, docker_client_mock, test_job_step):
     assert "mounts" in kwargs
 
     # Verify container.start was called on both containers (init container and job container)
-    assert len(created_containers) == 2
-    # First container is job-init, second is the actual job container
+    # job-init, the container the jobs-launcher is copied from (never started, then removed), and the job
+    assert len(created_containers) == 3
     created_containers[0].start.assert_called_once()  # job-init container
-    created_containers[1].start.assert_called_once()  # job container
+    created_containers[1].start.assert_not_called()
+    created_containers[1].remove.assert_called_once_with(force=True)
+    created_containers[2].start.assert_called_once()  # job container
 
 
 def test_docker_job_with_persistence_schedule(docker_job, docker_client_mock, test_job_step_with_persistence):
@@ -376,7 +410,8 @@ def test_docker_job_with_persistence_schedule(docker_job, docker_client_mock, te
 
     # Assert - should call containers.create twice: once for job-init container, once for job container
     assert docker_client_mock.containers.run.call_count == 0
-    assert docker_client_mock.containers.create.call_count == 2
+    # Init container, the one-time container the jobs-launcher is copied from, and the job container
+    assert docker_client_mock.containers.create.call_count == 3
 
     # Get the job container call arguments (create call)
     create_call_args = docker_client_mock.containers.create.call_args
@@ -416,9 +451,12 @@ def test_docker_job_with_persistence_schedule(docker_job, docker_client_mock, te
     assert "mounts" in kwargs
 
     # Verify container.start was called on both containers (init container and job container)
-    assert len(created_containers) == 2
+    # job-init, the container the jobs-launcher is copied from (never started, then removed), and the job
+    assert len(created_containers) == 3
     created_containers[0].start.assert_called_once()  # job-init container
-    created_containers[1].start.assert_called_once()  # job container
+    created_containers[1].start.assert_not_called()
+    created_containers[1].remove.assert_called_once_with(force=True)
+    created_containers[2].start.assert_called_once()  # job container
 
 
 def test_docker_job_sync(docker_job, docker_client_mock, mock_jobs_client, test_job_step):
@@ -727,7 +765,7 @@ def _stopped_container(docker_client_mock, *, owned: bool) -> MagicMock:
     stopped = MagicMock()
     stopped.status = "exited"
     stopped.name = "job-test-job-id-test-step"
-    labels = {JOB_WORKSPACE_ID_LABEL: "default", JOB_ID_LABEL: "test-job-id", JOB_TASK_ID_LABEL: "old-task"}
+    labels = {JOB_WORKSPACE_ID_LABEL: "default", JOB_ID_LABEL: "job-test-job-id", JOB_TASK_ID_LABEL: "old-task"}
     stopped.labels = owned_container_labels(labels) if owned else labels
     stopped.remove.side_effect = lambda **_: setattr(stopped, "status", "removed")
     original = docker_client_mock.containers.get.side_effect
@@ -753,8 +791,9 @@ def test_docker_schedule_removes_stopped_container_before_creating(docker_job, d
 
     stopped.remove.assert_called_once_with(force=True)
     removed_volumes = [volume_call.args[0] for volume_call in docker_client_mock.volumes.get.call_args_list]
-    assert "task-storage-default-test-job-id-old-task" in removed_volumes
-    assert docker_client_mock.containers.create.call_count == 2
+    assert "task-storage-default-job-test-job-id-old-task" in removed_volumes
+    # Init container, the one-time container the jobs-launcher is copied from, and the job container
+    assert docker_client_mock.containers.create.call_count == 3
 
 
 def test_docker_schedule_defers_when_the_stopped_container_cannot_be_removed(
@@ -781,6 +820,27 @@ def test_docker_schedule_does_not_remove_another_controllers_container(docker_jo
     docker_client_mock.containers.create.assert_not_called()
 
 
+@pytest.mark.parametrize("label", [JOB_WORKSPACE_ID_LABEL, JOB_ATTEMPT_ID_LABEL, JOB_STEP_ID_LABEL])
+def test_same_name_is_not_step_identity(docker_job, test_job_step, label):
+    container = MagicMock(status="running", labels=owned_container_labels(step_identity_labels(test_job_step)))
+    container.labels[label] = "other-id"
+    with patch.object(docker_job, "get_container", return_value=container):
+        cancelling = test_job_step.model_copy(update={"status": HelixJobStatus.CANCELLING})
+        assert docker_job.sync(cancelling).status == HelixJobStatus.CANCELLED
+        with pytest.raises(FailedToScheduleError if label == JOB_WORKSPACE_ID_LABEL else SchedulingDeferred):
+            docker_job._remove_stopped_container_before_scheduling(test_job_step)
+        # A collision can also appear after preflight, before the background start worker runs.
+        with (
+            patch.object(docker_job, "cancel_scheduling", return_value=False),
+            pytest.raises(FailedToScheduleError, match="Refusing to adopt"),
+        ):
+            docker_job._run_container_in_thread(test_job_step, {})
+        assert docker_job._remove_container_after_failed_schedule(test_job_step, reason="scheduling_error")
+    container.start.assert_not_called()
+    container.stop.assert_not_called()
+    container.remove.assert_not_called()
+
+
 def test_docker_job_sync_cancelling_sigterm(docker_job, docker_client_mock, test_job_step):
     """Test that the cancel method stops the container."""
 
@@ -798,13 +858,13 @@ def test_docker_job_sync_cancelling_sigterm(docker_job, docker_client_mock, test
             JOB_TASK_ID_LABEL: task_id,
         }
     )
-    # Clear side_effect so return_value takes precedence
+    container_mock.labels.update(step_identity_labels(test_job_step))
     docker_client_mock.containers.get.side_effect = None
     docker_client_mock.containers.get.return_value = container_mock
 
-    # Test sync with running container
     update = docker_job.sync(test_job_step)
     assert update.status == "cancelled"
+    container_mock.stop.assert_called_once()
     docker_client_mock.containers.get.assert_called_with("job-test-job-id-test-step")
     # Container removed as part of cleanup_steps
     container_mock.remove.assert_not_called()
@@ -834,7 +894,7 @@ def test_docker_job_sync_cancelling_nonzero_exit(
     docker_client_mock.containers.get.side_effect = None
     docker_client_mock.containers.get.return_value = container_mock
 
-    # Test sync with running container
+    container_mock.labels.update(step_identity_labels(test_job_step))
     update = docker_job.sync(test_job_step)
     assert update.status == "cancelled"
     assert update.status_details == {"message": f"Job was cancelled successfully with exit code {exit_code}"}
@@ -881,7 +941,8 @@ def test_docker_job_schedule_no_resources(docker_job, docker_client_mock):
 
     # Verify that containers were created (init + job)
     assert docker_client_mock.containers.run.call_count == 0
-    assert docker_client_mock.containers.create.call_count == 2  # Init container + job container
+    # Init container, the one-time container the jobs-launcher is copied from, and the job container
+    assert docker_client_mock.containers.create.call_count == 3
 
     # Get the job container call arguments (create call)
     create_call_args = docker_client_mock.containers.create.call_args
@@ -1014,7 +1075,8 @@ def test_docker_job_schedule_with_secrets(docker_job, docker_client_mock):
 
     # Verify that containers were created (init + job)
     assert docker_client_mock.containers.run.call_count == 0
-    assert docker_client_mock.containers.create.call_count == 2  # Init container + job container
+    # Init container, the one-time container the jobs-launcher is copied from, and the job container
+    assert docker_client_mock.containers.create.call_count == 3
 
     # Get the job container call arguments (create call)
     create_call_args = docker_client_mock.containers.create.call_args
@@ -1170,6 +1232,7 @@ def test_docker_job_uses_service_discovery_urls_for_job_runtime(mock_nemo_client
     assert env_vars["NHX_MODELS_URL"] == "https://nemo-gateway:8080"
     assert env_vars["NHX_SECRETS_URL"] == "https://nemo-gateway:8080"
     assert env_vars[NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT_ENVVAR].startswith("https://nemo-gateway:8080/apis/files/")
+    assert env_vars[NHX_JOB_LAUNCHER_TASK_IO_OTLP_LOGS_ENDPOINT_ENVVAR] == ""
 
 
 def test_docker_job_execution_profile_config_rejects_reserved_env_vars():
@@ -1250,6 +1313,7 @@ def test_docker_job_injects_workload_identity_volume_when_token_exchange_enabled
         f"{test_job_step_with_auth_context.attempt_id}/{test_job_step_with_auth_context.id}"
     )
     assert delegation.job_id == test_job_step_with_auth_context.job
+    assert delegation.job_uid == test_job_step_with_auth_context.job_id  # the Job's immutable ID, as on Kubernetes
     assert delegation.attempt_id == test_job_step_with_auth_context.attempt_id
     assert delegation.step_id == test_job_step_with_auth_context.id
     assert delegation.auth_context.principal_id == "creator@example.com"
@@ -1660,7 +1724,8 @@ def test_schedule_docker_gpu(mock_nemo_client, docker_client_mock):
     # Should call containers.create for init + job for each successful step, plus init for failed step
     # Step 1: init + job (2), Step 2: init + job (2), Step 3: init only (1) before GPU check fails
     assert docker_client_mock.containers.run.call_count == 0
-    assert docker_client_mock.containers.create.call_count == 5
+    # One more than the steps need: the jobs-launcher is copied out of its image once, then reused
+    assert docker_client_mock.containers.create.call_count == 6
 
     # Find the job containers (they have the hello-world image and entrypoint)
     all_create_calls = docker_client_mock.containers.create.call_args_list
@@ -1673,13 +1738,13 @@ def test_schedule_docker_gpu(mock_nemo_client, docker_client_mock):
     # Should have 2 job containers (one for each step)
     assert len(job_containers) == 2
 
-    assert job_containers[0]["entrypoint"] == ["c1"]
+    assert job_containers[0]["entrypoint"] == ["/jobs-launcher", "run", "--", "c1"]
     assert job_containers[0]["shm_size"] == "16g"
     device_requests_0 = job_containers[0]["device_requests"]
     assert len(device_requests_0) == 1
     assert len(device_requests_0[0]["DeviceIDs"]) == 2
 
-    assert job_containers[1]["entrypoint"] == ["c1"]
+    assert job_containers[1]["entrypoint"] == ["/jobs-launcher", "run", "--", "c1"]
     assert job_containers[1]["shm_size"] == "16g"
     device_requests_1 = job_containers[1]["device_requests"]
     assert len(device_requests_1) == 1
@@ -2042,10 +2107,8 @@ def _gpu_container(
         "NetworkSettings": {"Networks": {"host": {}}},
     }
     container.labels = {
-        JOB_WORKSPACE_ID_LABEL: step.workspace,
-        JOB_ID_LABEL: step.job,
+        **step_identity_labels(step),
         JOB_STEP_NAME_LABEL: step.name,
-        JOB_STEP_ID_LABEL: step.id,
         JOB_TASK_ID_LABEL: task_id,
         JOB_MANAGED_BY_LABEL: JOB_MANAGED_BY_JOBS_CONTROLLER,
         JOB_CONTROLLER_INSTANCE_ID_LABEL: TEST_JOBS_CONTROLLER_INSTANCE_ID,
@@ -2456,7 +2519,8 @@ def test_schedule_with_shared_storage_mounts(
 
     # Verify containers were created: init container + job container
     assert docker_client_mock.containers.run.call_count == 0
-    assert docker_client_mock.containers.create.call_count == 2  # Init container + job container
+    # Init container, the one-time container the jobs-launcher is copied from, and the job container
+    assert docker_client_mock.containers.create.call_count == 3
 
     # Analyze the init container call (first create call)
     init_call_args = docker_client_mock.containers.create.call_args_list[0]
@@ -2507,7 +2571,8 @@ def test_schedule_with_persistent_storage_adds_label(
     docker_job._container_run_threadpool = MagicMock()  # Reset for cleanup
 
     # Verify containers were created: init container + job container
-    assert docker_client_mock.containers.create.call_count == 2  # Init container + job container
+    # Init container, the one-time container the jobs-launcher is copied from, and the job container
+    assert docker_client_mock.containers.create.call_count == 3
 
     # Analyze the job container call (second create call)
     create_call_args = docker_client_mock.containers.create.call_args
@@ -2535,7 +2600,8 @@ def test_schedule_without_persistent_storage_no_label(
 
     # Verify containers were created: init container + job container
     # Note: init container is always created for task storage and config setup
-    assert docker_client_mock.containers.create.call_count == 2  # Init container + job container
+    # Init container, the one-time container the jobs-launcher is copied from, and the job container
+    assert docker_client_mock.containers.create.call_count == 3
 
     # Analyze the job container call (second create call)
     create_call_args = docker_client_mock.containers.create.call_args
@@ -2572,7 +2638,8 @@ def test_schedule_additional_volume_mounts(docker_job: CPUDockerJobBackend, dock
 
     # Verify containers were created: init container + job container
     assert docker_client_mock.containers.run.call_count == 0
-    assert docker_client_mock.containers.create.call_count == 2  # Init container + job container
+    # Init container, the one-time container the jobs-launcher is copied from, and the job container
+    assert docker_client_mock.containers.create.call_count == 3
 
     # Analyze the job container call (create call)
     create_call_args = docker_client_mock.containers.create.call_args
@@ -3314,6 +3381,97 @@ def test_ttl_enforcement_handles_409_when_kill_races_with_stopped_container(
     assert task_call.kwargs["body"].error_details == {"message": "Job timed out after reaching max TTL of 1800 seconds"}
 
 
+@pytest.mark.parametrize(
+    "stopped", [HelixJobStatus.CANCELLED, HelixJobStatus.PAUSED, HelixJobStatus.ERROR, HelixJobStatus.COMPLETED]
+)
+def test_placement_stop_is_retried_by_cleanup(docker_job, docker_client_mock, mock_jobs_client, test_job_step, stopped):
+    placement = JobUpdate(status=HelixJobStatus.PENDING, placement_task_id="task-original")
+    stored_step = test_job_step.model_copy(update={"status": stopped})
+    mock_jobs_client.get_attempt_step.return_value.data.return_value = stored_step
+    container = MagicMock(id="running-container-id", status="running")
+    container.labels = owned_container_labels(
+        {
+            JOB_TYPE_LABEL: JOB_TYPE_JOB,
+            JOB_ID_LABEL: test_job_step.job,
+            JOB_STEP_NAME_LABEL: test_job_step.name,
+            JOB_WORKSPACE_ID_LABEL: test_job_step.workspace,
+            JOB_ATTEMPT_ID_LABEL: test_job_step.attempt_id,
+            JOB_STEP_ID_LABEL: test_job_step.id,
+            JOB_TASK_ID_LABEL: placement.placement_task_id,
+        }
+    )
+    docker_client_mock.containers.get.side_effect = None
+    docker_client_mock.containers.get.return_value = container
+    docker_client_mock.containers.list.return_value = [container]
+    unavailable = APIError("daemon unavailable", response=MagicMock(status_code=503))
+    container.stop.side_effect = [unavailable, unavailable, None]
+
+    # A transient stop failure must not escape into the scheduler's ERROR-write path.
+    docker_job.stop_after_placement_conflict(test_job_step, placement)
+    docker_job.cleanup_steps()
+    docker_job.cleanup_steps()
+    assert container.stop.call_count == 3
+    docker_client_mock.containers.list.return_value = []
+    docker_job.cleanup_steps()
+    assert container.stop.call_count == 3
+    assert mock_jobs_client.get_attempt_step.call_count == 2
+    mock_jobs_client.update_job_step_status.assert_not_called()
+    assert stored_step.status == stopped
+
+    # The same step UUID may be resumed. A new live container with the same
+    # name and labels must not inherit an outstanding stop for its predecessor.
+    mock_jobs_client.get_attempt_step.return_value.data.return_value = stored_step.model_copy(
+        update={"status": HelixJobStatus.ACTIVE}
+    )
+    replacement = MagicMock(id="replacement-id", status="running", labels=container.labels)
+    replacement.name = container.name
+    docker_client_mock.containers.list.return_value = [replacement]
+    docker_job.cleanup_steps()
+    replacement.stop.assert_not_called()
+
+
+@pytest.mark.parametrize("container_resume", [None, "2026-01-01T00:00:00+00:00", "2026-01-02T00:00:00+00:00"])
+def test_resume_does_not_adopt_previous_live_container(docker_job, docker_client_mock, test_job_step, container_resume):
+    resumed_at = "2026-01-02T00:00:00+00:00"
+    step = test_job_step.model_copy(
+        update={"status": HelixJobStatus.RESUMING, "status_details": {RESUMED_AT: resumed_at}}
+    )
+    container = MagicMock(status="running", labels=owned_container_labels(step_identity_labels(step)))
+    if container_resume:
+        container.labels[DOCKER_RESUMED_AT_LABEL] = container_resume
+    docker_client_mock.containers.get.side_effect = None
+    docker_client_mock.containers.get.return_value = container
+
+    docker_job._remove_stopped_container_before_scheduling(step)
+
+    if container_resume == resumed_at:
+        container.remove.assert_not_called()
+    else:
+        container.remove.assert_called_once_with(force=True)
+
+
+@pytest.mark.parametrize(
+    "step_id,task_id",
+    [("other-workspace-step", "other-task"), ("test-step-id", "resumed-task"), ("test-step-id", None)],
+)
+def test_conflicting_placement_does_not_stop_same_name_container(
+    docker_job, docker_client_mock, test_job_step, step_id, task_id
+):
+    container = MagicMock(
+        labels=owned_container_labels(
+            {**step_identity_labels(test_job_step), JOB_STEP_ID_LABEL: step_id, JOB_TASK_ID_LABEL: task_id}
+        )
+    )
+    docker_client_mock.containers.get.side_effect = None
+    docker_client_mock.containers.get.return_value = container
+
+    docker_job.stop_after_placement_conflict(
+        test_job_step, JobUpdate(status=HelixJobStatus.PENDING, placement_task_id="original-task")
+    )
+
+    container.stop.assert_not_called()
+
+
 def test_sync_stop_container_already_stopped(docker_job, docker_client_mock, mock_jobs_client, test_job_step):
     """Test that sync handles gracefully when container.stop() is called on already stopped container."""
     # Set the step to CANCELLING status (which triggers sync_stop_container)
@@ -3334,6 +3492,7 @@ def test_sync_stop_container_already_stopped(docker_job, docker_client_mock, moc
         JOB_CONTROLLER_INSTANCE_ID_LABEL: TEST_JOBS_CONTROLLER_INSTANCE_ID,
     }
 
+    container_mock.labels.update(step_identity_labels(test_job_step))
     # Mock container.stop() to raise APIError with 409 status (container already stopped)
     api_error = APIError("Container already stopped", response=MagicMock(status_code=409))
     container_mock.stop.side_effect = api_error
@@ -3398,6 +3557,7 @@ def test_job_step_with_auth_context():
     return HelixJobStepWithContext(
         id="test-step-id",
         job="job-test-job-id",
+        job_id="job-id-1234",
         attempt_id="test-job-attempt-id",
         fileset="test-logs-fileset",
         workspace="default",
@@ -4016,7 +4176,7 @@ def test_container_binding_must_succeed_before_start(docker_job, test_job_step, 
     with (
         patch.object(docker_job, "cancel_scheduling", return_value=False),
         patch.object(docker_job, "get_container", return_value=None),
-        patch.object(docker_job, "get_jobs_launcher_binary", return_value=None),
+        patch.object(docker_job, "get_jobs_launcher_binary", return_value=io.BytesIO()),
         patch.object(docker_job, "_create_job_step_container", return_value=container),
     ):
         if bind_fails:
@@ -4042,7 +4202,9 @@ def test_interrupted_setup_cannot_adopt_unbound_existing_container(docker_job, t
         expires_at=datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1),
     )
     docker_job._workload_delegation_store = store
-    container = MagicMock(id="actual-container-id", status="created")
+    container = MagicMock(
+        id="actual-container-id", status="created", labels=owned_container_labels(step_identity_labels(test_job_step))
+    )
     with (
         patch.object(docker_job, "cancel_scheduling", return_value=False),
         patch.object(docker_job, "get_container", return_value=container),
@@ -4062,7 +4224,7 @@ def test_binding_failure_records_error_and_cleans_prepared_grant(docker_job, tes
     with (
         patch.object(docker_job, "cancel_scheduling", return_value=False),
         patch.object(docker_job, "get_container", return_value=None),
-        patch.object(docker_job, "get_jobs_launcher_binary", return_value=None),
+        patch.object(docker_job, "get_jobs_launcher_binary", return_value=io.BytesIO()),
         patch.object(docker_job, "_create_job_step_container", return_value=container),
         patch.object(docker_job, "_remove_container_after_failed_schedule", return_value=True) as remove,
         patch.object(docker_job, "_release_step_resources"),
@@ -4073,7 +4235,98 @@ def test_binding_failure_records_error_and_cleans_prepared_grant(docker_job, tes
     assert request.status == HelixJobStatus.ERROR
     assert request.error_details == {"message": "Failed to persist Docker workload delegation binding"}
     store.revoke_by_id.assert_called_once_with("grant")
-    remove.assert_called_once_with(test_job_step, reason="scheduling_error")
+    remove.assert_called_once_with(test_job_step, reason="scheduling_error", container_args=ANY)
     container.start.assert_not_called()
     assert docker_job._container_start_admission.acquire(blocking=False)
     docker_job._container_start_admission.release()
+
+
+def _launcher_in(archive: io.BytesIO) -> bytes:
+    with tarfile.open(fileobj=archive) as tar:
+        member = tar.getmember("jobs-launcher")
+        assert member.mode == 0o755
+        extracted = tar.extractfile(member)
+        assert extracted is not None
+        return extracted.read()
+
+
+@pytest.mark.parametrize("source", ["local file", "platform API image", "configured image"])
+def test_jobs_launcher_comes_from_the_local_file_else_the_launcher_image(
+    docker_job, docker_client_mock, tmp_path, source: str
+):
+    from nemo_helix_plugin.jobs.image import get_qualified_image
+
+    config = docker_job._execution_profile_config
+    if source == "local file":
+        # The platform runs in its API image, or a source checkout built the launcher.
+        local = tmp_path / "jobs-launcher"
+        local.write_bytes(b"local launcher")
+        config.launcher_tool_path = str(local)
+    elif source == "configured image":
+        config.launcher_image = "registry.example/launcher:1"
+    created = []
+    create_container = docker_client_mock.containers.create.side_effect
+
+    def record_created(*args, **kwargs):
+        created.append(create_container(*args, **kwargs))
+        return created[-1]
+
+    docker_client_mock.containers.create.side_effect = record_created
+
+    first, second = docker_job.get_jobs_launcher_binary(), docker_job.get_jobs_launcher_binary()
+
+    if source == "local file":
+        assert _launcher_in(first) == _launcher_in(second) == b"local launcher"
+        assert created == []
+        return
+    assert _launcher_in(first) == _launcher_in(second) == b"launcher"
+    # Copied once per image, from a labelled container that is created, never started, and removed.
+    (create_call,) = docker_client_mock.containers.create.call_args_list
+    image = "registry.example/launcher:1" if source == "configured image" else get_qualified_image("nhx-api")
+    assert create_call.kwargs["image"] == image
+    assert create_call.kwargs["labels"] == {JOB_MANAGED_BY_LABEL: JOB_MANAGED_BY_JOBS_CONTROLLER}
+    (copier,) = created
+    copier.get_archive.assert_called_once_with("/tools/jobs-launcher")
+    copier.start.assert_not_called()
+    copier.remove.assert_called_once_with(force=True)
+    # Pulling a new image under the same tag takes effect for the next job.
+    docker_client_mock.images.get.return_value = MagicMock(id="sha256:refreshed")
+    docker_job.get_jobs_launcher_binary()
+    assert len(created) == 2
+
+
+@pytest.mark.parametrize("failure", ["pull denied", "stream dropped"])
+def test_job_does_not_run_without_the_jobs_launcher(docker_job, docker_client_mock, test_job_step, failure: str):
+    if failure == "pull denied":
+        docker_client_mock.containers.create.side_effect = ImageNotFound("no such image")
+        docker_client_mock.images.pull.side_effect = ImageNotFound("pull access denied")
+    else:
+        create_container = docker_client_mock.containers.create.side_effect
+
+        def dropped_stream() -> Iterator[bytes]:
+            yield b"partial"
+            raise ChunkedEncodingError("connection dropped")
+
+        def copier_with_dropped_stream(*args, **kwargs):
+            container = create_container(*args, **kwargs)
+            container.get_archive.return_value = (dropped_stream(), {})
+            return container
+
+        docker_client_mock.containers.create.side_effect = copier_with_dropped_stream
+    assert docker_job._container_start_admission.acquire(blocking=False)
+    with (
+        patch.object(docker_job, "cancel_scheduling", return_value=False),
+        patch.object(docker_job, "get_container", return_value=None),
+        patch.object(docker_job, "_create_job_step_container") as create_job_container,
+        patch.object(docker_job, "cleanup_task_storage_volumes") as cleanup_volumes,
+    ):
+        docker_job.run_container(test_job_step, {"image": "test-image", "labels": {JOB_TASK_ID_LABEL: "task-1"}})
+    create_job_container.assert_not_called()
+    # The step records why: the message names the path, the image, and what to configure.
+    request = docker_job._jobs.update_job_step_status.call_args.kwargs["body"]
+    assert request.status == HelixJobStatus.ERROR
+    message = request.error_details["message"]
+    assert "/tools/jobs-launcher is not on this machine" in message
+    assert ("pull access denied" if failure == "pull denied" else "connection dropped") in message
+    # No job container was created, so the task volumes prepared for it are removed here.
+    cleanup_volumes.assert_called_once_with(test_job_step.workspace, test_job_step.job, "task-1")

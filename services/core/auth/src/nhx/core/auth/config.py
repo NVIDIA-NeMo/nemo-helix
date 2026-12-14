@@ -6,7 +6,20 @@
 from typing import Literal, Optional
 
 from nhx.common.config import AuthConfig as SharedAuthConfig
-from pydantic import Field
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class WorkspaceRoleConfig(BaseModel):
+    """A deployment-defined workspace role and its plugin grant policy."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    permissions: list[str] = Field(description="Permission names granted directly by the role.")
+    includes: list[str] = Field(default_factory=list, description="Workspace roles whose permissions are inherited.")
+    description: str = Field(default="", description="Purpose of the role.")
+    preserve_plugin_grants: bool = Field(
+        default=True, description="Keep direct grants added to this role by installed plugins."
+    )
 
 
 class AuthServiceConfig(SharedAuthConfig):
@@ -35,6 +48,21 @@ class AuthServiceConfig(SharedAuthConfig):
         description="Seconds to cache the OPA bundle",
     )
 
+    # With several auth replicas, a binding written on one replica is invisible to the
+    # others until their next refresh tick.
+    deny_refresh_enabled: bool = Field(
+        default=True,
+        description="When a workspace-scoped authorization check is denied, reload that workspace's "
+        "role bindings from the database and evaluate once more. Lets a replica honor a role binding "
+        "written by another replica before its next policy data refresh.",
+    )
+    deny_refresh_min_interval_seconds: float = Field(
+        default=1.0,
+        ge=0,
+        description="Minimum seconds between deny-triggered role binding reloads for one workspace "
+        "on one replica. Denials inside the interval are answered from the current policy data.",
+    )
+
     # Platform admin bootstrap
     admin_email: Optional[str] = Field(
         default=None,
@@ -45,6 +73,12 @@ class AuthServiceConfig(SharedAuthConfig):
     default_workspace: str = Field(
         default="default",
         description="Name of the default workspace where all authenticated users get Editor role",
+    )
+
+    roles: dict[str, WorkspaceRoleConfig] = Field(
+        default_factory=dict,
+        description="Workspace roles keyed by name. Configured roles replace core defaults and keep plugin grants by default.",
+        json_schema_extra={"exclude_from_docs": True},
     )
 
     # Embedded PDP resource limits

@@ -2,20 +2,27 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { Adapter, ModelEntity } from '@nemo/sdk/generated/platform/schema';
+import { usePageCommands } from '@studio/components/CommandPalette/pageCommands';
 import { ROUTES } from '@studio/constants/routes';
 import { useCustomizationJob } from '@studio/hooks/useCustomizationJob';
 import { type ModelLineage, useModelLineage } from '@studio/hooks/useModelLineage';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
 import { ModelDetailRoute } from '@studio/routes/ModelDetailRoute';
 import { renderRoute } from '@studio/tests/util/render';
-import { screen } from '@testing-library/react';
+import { act, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useLocation } from 'react-router';
 
 vi.mock('@studio/hooks/useModelLineage', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@studio/hooks/useModelLineage')>()),
   useModelLineage: vi.fn(),
 }));
 vi.mock('@studio/hooks/useCustomizationJob');
+vi.mock('@studio/components/CommandPalette/pageCommands', () => ({ usePageCommands: vi.fn() }));
+vi.mock('@studio/constants/environment', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@studio/constants/environment')>()),
+  CUSTOMIZER_ENABLED: true,
+}));
 vi.mock('@studio/providers/breadcrumbs/useBreadcrumbs', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@studio/providers/breadcrumbs/useBreadcrumbs')>()),
   useBreadcrumbs: vi.fn(),
@@ -71,6 +78,27 @@ const mockLineage = (overrides: Partial<ModelLineage> = {}) =>
     ...overrides,
   });
 
+// The route's own commands; DetailPageLayout registers the tab commands separately.
+const modelActions = () =>
+  vi
+    .mocked(usePageCommands)
+    .mock.calls.map(([actions]) => actions)
+    .findLast((actions) => actions.some((a) => a.id.startsWith('model.'))) ?? [];
+const enabledModelIds = () =>
+  modelActions()
+    .filter((a) => a.enabled !== false)
+    .map((a) => a.id);
+
+const LocationProbe = () => {
+  const location = useLocation();
+  return (
+    <div data-testid="location">
+      {location.pathname}
+      {location.search}
+    </div>
+  );
+};
+
 const renderPage = (path: string) =>
   renderRoute(undefined, {
     history: path,
@@ -78,6 +106,7 @@ const renderPage = (path: string) =>
       { path: ROUTES.workspace.modelDetail, element: <ModelDetailRoute /> },
       { path: ROUTES.workspace.modelAdapterDetail, element: <ModelDetailRoute /> },
       { path: ROUTES.workspace.baseModelsModel, element: <ModelDetailRoute parent="catalog" /> },
+      { path: '*', element: <LocationProbe /> },
     ],
   });
 
@@ -291,6 +320,89 @@ describe('ModelDetailRoute', () => {
       expect(useModelLineage).toHaveBeenLastCalledWith('ws', 'my-model', undefined, {
         fallbackWorkspace: 'default',
       });
+    });
+  });
+
+  describe('palette commands', () => {
+    beforeEach(() => {
+      vi.mocked(usePageCommands).mockClear();
+    });
+
+    it('offers the header actions from any tab', async () => {
+      mockLineage({ fileset: { workspace: 'files-ws', name: 'weights' } });
+      renderPage('/workspaces/ws/fine-tune/models/my-model');
+
+      await screen.findByText('details content');
+      expect(enabledModelIds()).toEqual([
+        'model.deploy',
+        'model.run-evaluation',
+        'model.open-fileset',
+        'model.open-job',
+      ]);
+      expect(modelActions().find((a) => a.id === 'model.deploy')?.title).toBe('Deploy model');
+    });
+
+    it('runs an evaluation pre-set to the model, like the header button', async () => {
+      mockLineage();
+      renderPage('/workspaces/ws/fine-tune/models/my-model');
+
+      await screen.findByText('details content');
+      await act(async () =>
+        modelActions()
+          .find((a) => a.id === 'model.run-evaluation')!
+          .perform()
+      );
+
+      expect(await screen.findByTestId('location')).toHaveTextContent(
+        '/workspaces/ws/evaluation/new?model=ws%2Fmy-model'
+      );
+    });
+
+    it('opens the deployment wizard for the model', async () => {
+      mockLineage();
+      renderPage('/workspaces/ws/fine-tune/models/my-model');
+
+      await screen.findByText('details content');
+      await act(async () =>
+        modelActions()
+          .find((a) => a.id === 'model.deploy')!
+          .perform()
+      );
+
+      expect(await screen.findByTestId('location')).toHaveTextContent(
+        '/workspaces/ws/deployments/~new?model=ws%2Fmy-model'
+      );
+    });
+
+    it('withholds deploy while the model is served', async () => {
+      mockLineage({
+        fileset: null,
+        job: { jobName: undefined, workspace: 'ws', isLoading: false },
+        baseDeployment: { kind: 'served', hasDeployment: true, deploymentRef: 'ws/dep' },
+      });
+      renderPage('/workspaces/ws/fine-tune/models/my-model');
+
+      await screen.findByText('details content');
+      expect(enabledModelIds()).toEqual(['model.run-evaluation']);
+    });
+
+    it('offers customize from the catalog for a fine-tunable model', async () => {
+      mockLineage({
+        model: { name: 'my-model', workspace: 'ws', fileset: 'ws/weights' } as ModelEntity,
+        job: { jobName: undefined, workspace: 'ws', isLoading: false },
+      });
+      renderPage('/workspaces/ws/base-models/my-model');
+
+      await screen.findByTestId('nv-page-header-heading');
+      expect(enabledModelIds()).toContain('model.customize');
+    });
+
+    it('offers nothing while the model fails to load', async () => {
+      mockLineage({ model: undefined, isError: true });
+      renderPage('/workspaces/ws/fine-tune/models/my-model');
+
+      await screen.findByText('Model not found');
+      expect(enabledModelIds()).toEqual([]);
     });
   });
 

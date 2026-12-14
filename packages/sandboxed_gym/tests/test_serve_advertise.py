@@ -62,3 +62,12 @@ def test_advertise_url_is_refused_in_host_urls_mode(started_session) -> None:
         serve_module.serve(MagicMock(), mode="host-urls", advertise_url="https://ingress.example/gym")
 
     started_session.shutdown.assert_not_called()
+
+
+def test_host_urls_mode_is_refused_for_a_host_on_the_jobs_loopback(started_session) -> None:
+    cfg = MagicMock(host_provider="sandbox-backend")
+
+    with pytest.raises(ValueError, match="mode='orchestrator'"):
+        serve_module.serve(cfg, mode="host-urls")
+
+    started_session.shutdown.assert_not_called()

@@ -75,7 +75,9 @@ function renderCellContent(col: Record<string, unknown>, flatRow: FlatRow): Reac
       renderValue: () => String(flatRow.item[(col.accessorKey as keyof TestData) ?? 'name'] ?? ''),
     });
   }
-  if (col.accessorKey) return String(flatRow.item[col.accessorKey as keyof TestData] ?? '');
+  if (col.accessorKey) {
+    return String(flatRow.item[col.accessorKey as keyof TestData] ?? '');
+  }
   return null;
 }
 

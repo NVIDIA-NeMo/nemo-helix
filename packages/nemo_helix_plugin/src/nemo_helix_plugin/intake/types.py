@@ -214,6 +214,13 @@ class EvaluationPatchRequest(BaseModel):
     root_cause: str | None = None
 
 
+class ExperimentReference(BaseModel):
+    """Lightweight reference to the Experiment an Evaluation belongs to."""
+
+    id: str
+    name: str
+
+
 class EvaluationResponse(BaseModel):
     """Evaluation as served by the Intake API."""
 
@@ -221,6 +228,8 @@ class EvaluationResponse(BaseModel):
     name: str
     workspace: str
     experiment_ids: list[str]
+    # Same order as ``experiment_ids``; an Experiment that has since been deleted is omitted.
+    experiments: list[ExperimentReference] = Field(default_factory=list)
     dataset_name: str
     dataset_version: str | None = None
     source_link: str | None = None
@@ -282,6 +291,7 @@ class ExperimentCreateRequest(BaseModel):
     description: str | None = None
     insight_id: str | None = None
     summary: str | None = None
+    type: Literal["model", "agent"] | None = None
     metadata: dict[str, str] | None = None
     default_sort: str = "-created_at"
     pareto: dict[str, Any] | None = None
@@ -305,6 +315,7 @@ class ExperimentResponse(BaseModel):
     description: str | None = None
     insight_id: str | None = None
     summary: str | None = None
+    type: Literal["model", "agent"] | None = None
     metadata: dict[str, str] | None = None
     default_sort: str
     pareto: dict[str, Any] | None = None
@@ -708,6 +719,7 @@ class DirectSpansIngestRequest(BaseModel):
 class ExperimentFilterParam(TypedDict, total=False):
     name: str
     insight_id: str
+    type: Literal["model", "agent"]
     is_favorite: bool
     show_evaluations_over_time: bool
     baseline_evaluation_name: str
@@ -720,6 +732,7 @@ class ListExperimentsQueryParams(TypedDict, total=False):
     page_size: int
     sort: str
     filter: ExperimentFilterParam | str
+    include_evaluation_count: bool
 
 
 class EvaluationFilterParam(TypedDict, total=False):

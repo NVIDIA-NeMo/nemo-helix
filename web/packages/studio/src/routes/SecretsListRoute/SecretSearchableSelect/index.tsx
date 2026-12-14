@@ -25,6 +25,7 @@ export const NO_SECRET_SELECT_VALUE = '';
 export type SecretSearchableSelectFormFieldProps = {
   slotLabel?: ReactNode;
   slotInfo?: ReactNode;
+  slotHelp?: ReactNode;
   slotError?: string;
 };
 
@@ -39,6 +40,7 @@ export type SecretSearchableSelectProps<T extends FieldValues> = {
   formFieldProps: SecretSearchableSelectFormFieldProps;
   /** Use `''` for no visible trigger text (see `ControlledSearchableSelect` `triggerPlaceholder`). */
   triggerPlaceholder?: string;
+  disabled?: boolean;
 };
 
 export function SecretSearchableSelect<T extends FieldValues>({
@@ -49,6 +51,7 @@ export function SecretSearchableSelect<T extends FieldValues>({
   onRequestNewSecret,
   formFieldProps,
   triggerPlaceholder = 'Select a secret (optional)',
+  disabled,
 }: SecretSearchableSelectProps<T>) {
   const {
     data: secretsPages,
@@ -71,12 +74,15 @@ export function SecretSearchableSelect<T extends FieldValues>({
   }, [secretsPages?.pages, ensureOptionValue]);
 
   const handleLoadMoreSecrets = useCallback(async () => {
-    if (hasNextPage && !isFetchingNextPage) await fetchNextPage();
+    if (hasNextPage && !isFetchingNextPage) {
+      await fetchNextPage();
+    }
   }, [fetchNextPage, hasNextPage, isFetchingNextPage]);
 
   return (
     <ControlledSearchableSelect
       useControllerProps={useControllerProps as unknown as UseControllerProps<FieldValues>}
+      disabled={disabled}
       options={secretOptions}
       onLoadMore={handleLoadMoreSecrets}
       hasMore={hasNextPage ?? false}

@@ -84,8 +84,12 @@ export const ModelDropdown: FC<ModelDropdownProps> = ({
   const localGroups = useMemo(() => groups ?? [], [groups]);
 
   const selectedModel = useMemo(() => {
-    if (!value) return undefined;
-    if (value.entity) return value.entity;
+    if (!value) {
+      return undefined;
+    }
+    if (value.entity) {
+      return value.entity;
+    }
     return localGroups
       .flatMap((g) => g.models)
       .find((m) => getURNFromNamedEntityRef(m) === value.model);
@@ -94,7 +98,9 @@ export const ModelDropdown: FC<ModelDropdownProps> = ({
   const filteredGroups = useMemo(() => {
     const filterType = showModelTypeToggle && !onModelTypeChange;
     const filterSearch = !onSearchChange && debouncedSearch.length > 0;
-    if (!filterType && !filterSearch) return localGroups;
+    if (!filterType && !filterSearch) {
+      return localGroups;
+    }
 
     return localGroups
       .map((group) => {

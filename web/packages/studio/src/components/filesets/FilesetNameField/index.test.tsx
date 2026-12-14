@@ -38,7 +38,9 @@ const Harness = ({
 }: HarnessProps): ReactElement => {
   const { control, setError } = useForm<{ name: string }>({ defaultValues: { name: value } });
   useEffect(() => {
-    if (schemaError) setError('name', { message: schemaError });
+    if (schemaError) {
+      setError('name', { message: schemaError });
+    }
   }, [schemaError, setError]);
   return (
     <FilesetNameField

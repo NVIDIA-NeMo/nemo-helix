@@ -42,7 +42,7 @@ const propertySchema = z.object({
 /**
  * Schema for parameters object
  */
-export const parametersSchema = z.object({
+const parametersSchema = z.object({
   type: z.literal('object'),
   properties: z.record(propertySchema),
   required: z.array(z.string()).optional(),

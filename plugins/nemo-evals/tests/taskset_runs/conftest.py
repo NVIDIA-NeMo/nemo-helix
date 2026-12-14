@@ -75,7 +75,8 @@ def acceptance(plan: TasksetRunPlan) -> RunAcceptance:
 @pytest.fixture
 def store(entity_store, files_client: AsyncFilesClient) -> TasksetRunStore:
     """Return a store over the entity and Files fixtures without production retries."""
-    return TasksetRunStore._with_entity_adapter(entity_store, files_client)
+    store = TasksetRunStore._with_entity_adapter(entity_store, files_client)
+    return store
 
 
 @pytest.fixture

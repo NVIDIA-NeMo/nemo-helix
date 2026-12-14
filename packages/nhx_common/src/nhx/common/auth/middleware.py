@@ -29,7 +29,7 @@ from .headers import TRUSTED_IDENTITY_HEADERS
 from .models import Principal
 from .permissions import ALL_WORKSPACES
 from .principal_identifier import InvalidPrincipalIdentifier, is_service_principal, parse_principal_identifier
-from .token_resolver import ExtraBearerTokenResolver, ResolvedBearerToken, resolve_bearer_token
+from .token_resolver import ExtraBearerTokenResolver, ResolvedBearerToken, ResolvedTokenKind, resolve_bearer_token
 from .workload_tokens import resolve_workload_access_token, resolve_workload_subject_token
 
 logger = logging.getLogger(__name__)
@@ -175,13 +175,16 @@ def _issuer_from_claims(resolved: ResolvedBearerToken, config: AuthConfig) -> st
     issuer = resolved.claims.raw_claims.get("iss")
     if isinstance(issuer, str) and issuer.strip():
         return issuer.strip()
-    if resolved.token_kind in ("oidc_access_token", "workload_subject_token") and config.oidc.issuer:
+    if (
+        resolved.token_kind in (ResolvedTokenKind.OIDC_ACCESS_TOKEN, ResolvedTokenKind.WORKLOAD_SUBJECT_TOKEN)
+        and config.oidc.issuer
+    ):
         return config.oidc.issuer
     return f"nemo:{resolved.token_kind}"
 
 
 def _token_subject_claim(resolved: ResolvedBearerToken, config: AuthConfig) -> str:
-    if resolved.token_kind in ("oidc_access_token", "workload_subject_token"):
+    if resolved.token_kind in (ResolvedTokenKind.OIDC_ACCESS_TOKEN, ResolvedTokenKind.WORKLOAD_SUBJECT_TOKEN):
         return config.oidc.subject_claim
     return "sub"
 

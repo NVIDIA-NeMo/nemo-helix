@@ -35,9 +35,9 @@ platform:
   sandbox_api_key_secret:
   # Key inside sandbox_api_key_secret that stores the OpenSandbox API key. | default: 'api-key'
   sandbox_api_key_secret_key: api-key
-  # Docker registry for NeMo Helix images (e.g., 'nvcr.io/nvidia/nemo-helix'). | default: 'my-registry'
+  # Docker registry for NeMo Helix images (e.g., 'nvcr.io/nvidia/nemo-helix'). Published wheels default to their release's registry; source checkouts default to 'my-registry'. | default: 'my-registry'
   image_registry: my-registry
-  # Default tag for NeMo Helix images. | default: 'local'
+  # Default tag for NeMo Helix images. Published wheels default to their release's tag; source checkouts default to 'local'. | default: 'local'
   image_tag: local
   # Shared Docker configuration for services using Docker backends.
   docker:
@@ -117,7 +117,7 @@ auth:
     userinfo_endpoint:
     # Expected token audience. Required when OIDC is enabled; tokens must include this value in their 'aud' claim.
     audience:
-    # Extra audiences accepted alongside audience, for identity providers that set 'aud' to the issuing client's ID so tokens from several clients carry different values. A token is accepted when its 'aud' claim includes audience or any of these.
+    # Extra audiences accepted alongside audience, for identity providers that set 'aud' to the issuing client's ID so tokens from several clients carry different values. A token is accepted when its 'aud' claim includes audience or any of these. For direct ID-token authentication (public_client.server_side_sessions=false), Helix also accepts ID tokens for the clients listed here.
     additional_audiences: []
     # JWT claim containing the principal email (maps to X-NHX-Principal-Email). Set explicitly for your IdP. | default: 'email'
     email_claim: email
@@ -164,6 +164,10 @@ auth:
   policy_data_refresh_interval: 30.0
   # Seconds to cache the OPA bundle | default: 5
   bundle_cache_seconds: 5.0
+  # When a workspace-scoped authorization check is denied, reload that workspace's role bindings from the database and evaluate once more. Lets a replica honor a role binding written by another replica before its next policy data refresh. | default: True
+  deny_refresh_enabled: true
+  # Minimum seconds between deny-triggered role binding reloads for one workspace on one replica. Denials inside the interval are answered from the current policy data. | default: 1.0
+  deny_refresh_min_interval_seconds: 1.0
   # Bootstrap admin email for platform setup
   admin_email:
   # Name of the default workspace where all authenticated users get Editor role | default: 'default'
@@ -245,6 +249,10 @@ files:
     path: /data/files_storage
     # How many bytes to buffer before flushing to disk | default: 16777216
     write_buffer_size: 16777216
+  # Retained Files byte telemetry for local or S3 storage. Use 'off' to disable the inventory, 'aggregate' for total bytes and inventory freshness gauges, or 'per-job' to also emit Job snapshots when OTLP log export is enabled. | default: 'off' | values: 'off' | 'aggregate' | 'per-job'
+  retained_bytes_mode: 'off'
+  # Seconds to wait after each retained-byte inventory scan finishes before starting the next. | default: 60
+  retained_bytes_refresh_seconds: 60
   # Comma-separated list of external hosts the Files service is allowed to access. | default: 'https://api.ngc.nvidia.com,https://huggingface.co,https://api.github.com'
   allowed_external_hosts: https://api.ngc.nvidia.com,https://huggingface.co,https://api.github.com
   # Allow users to explicitly create filesets with local storage config. Security-sensitive: enable only in trusted deployments. | default: False
@@ -299,8 +307,10 @@ jobs:
       ttl_seconds_after_finished: 3600
       # default: True
       cleanup_completed_jobs_immediately: true
-      # Path to the jobs launcher tool | default: '/tools/jobs-launcher'
+      # Path of the jobs-launcher binary in launcher_image. The Docker backend first looks for it at this path on the platform's own filesystem. | default: '/tools/jobs-launcher'
       launcher_tool_path: /tools/jobs-launcher
+      # Container image that contains the jobs-launcher binary at launcher_tool_path. When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag), which ships it.
+      launcher_image:
       # Default container image for job task pods. Used when a job step omits container.image. When unset, falls back to the platform CPU tasks image (platform.image_registry/nhx-tasks:platform.image_tag).
       default_task_image:
       # Optional env vars applied to all jobs (e.g. HOME=/tmp). Keys must not conflict with platform-reserved names. Job steps may override these variables.
@@ -329,8 +339,10 @@ jobs:
       ttl_seconds_after_finished: 3600
       # default: True
       cleanup_completed_jobs_immediately: true
-      # Path to the jobs launcher tool | default: '/tools/jobs-launcher'
+      # Path of the jobs-launcher binary in launcher_image. The Docker backend first looks for it at this path on the platform's own filesystem. | default: '/tools/jobs-launcher'
       launcher_tool_path: /tools/jobs-launcher
+      # Container image that contains the jobs-launcher binary at launcher_tool_path. When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag), which ships it.
+      launcher_image:
       # Default container image for job task pods. Used when a job step omits container.image. When unset, falls back to the platform CPU tasks image (platform.image_registry/nhx-tasks:platform.image_tag).
       default_task_image:
       # Optional env vars applied to all jobs (e.g. HOME=/tmp). Keys must not conflict with platform-reserved names. Job steps may override these variables.
@@ -397,8 +409,6 @@ jobs:
       num_gpus: 1
       # The scheduler name to use for the pod spec. When non-empty, this value is applied to the pod's schedulerName field, enabling custom schedulers such as KAI Scheduler. Empty string omits schedulerName so the cluster default scheduler is used. | default: ''
       scheduler_name: ''
-      # Container image that contains the jobs-launcher binary. | default: 'nvcr.io/nvidia/nemo-microservices/jobs-launcher:latest'
-      launcher_image: nvcr.io/nvidia/nemo-microservices/jobs-launcher:latest
       # Kubernetes workload identity configuration.
       workload_identity:
         # Requested expirationSeconds for the projected service account token used as the workload identity subject token. | default: 600
@@ -415,8 +425,10 @@ jobs:
       ttl_seconds_after_finished: 3600
       # default: True
       cleanup_completed_jobs_immediately: true
-      # Path to the jobs launcher tool | default: '/tools/jobs-launcher'
+      # Path of the jobs-launcher binary in launcher_image. The Docker backend first looks for it at this path on the platform's own filesystem. | default: '/tools/jobs-launcher'
       launcher_tool_path: /tools/jobs-launcher
+      # Container image that contains the jobs-launcher binary at launcher_tool_path. When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag), which ships it.
+      launcher_image:
       # Default container image for job task pods. Used when a job step omits container.image. When unset, falls back to the platform CPU tasks image (platform.image_registry/nhx-tasks:platform.image_tag).
       default_task_image:
       # Optional env vars applied to all jobs (e.g. HOME=/tmp). Keys must not conflict with platform-reserved names. Job steps may override these variables.
@@ -483,8 +495,6 @@ jobs:
       num_gpus: 1
       # The scheduler name to use for the Volcano job. | default: 'volcano'
       scheduler_name: volcano
-      # Container image that contains the jobs-launcher binary. | default: 'nvcr.io/nvidia/nemo-microservices/jobs-launcher:latest'
-      launcher_image: nvcr.io/nvidia/nemo-microservices/jobs-launcher:latest
       # Kubernetes workload identity configuration.
       workload_identity:
         # Requested expirationSeconds for the projected service account token used as the workload identity subject token. | default: 600
@@ -509,8 +519,10 @@ jobs:
       ttl_seconds_after_finished: 3600
       # Keep subprocess working directories by default so runs remain inspectable. | default: False
       cleanup_completed_jobs_immediately: false
-      # Path to the jobs launcher tool | default: '/tools/jobs-launcher'
+      # Path of the jobs-launcher binary in launcher_image. The Docker backend first looks for it at this path on the platform's own filesystem. | default: '/tools/jobs-launcher'
       launcher_tool_path: /tools/jobs-launcher
+      # Container image that contains the jobs-launcher binary at launcher_tool_path. When unset, the platform API image (platform.image_registry/nhx-api:platform.image_tag), which ships it.
+      launcher_image:
       # Default container image for job task pods. Used when a job step omits container.image. When unset, falls back to the platform CPU tasks image (platform.image_registry/nhx-tasks:platform.image_tag).
       default_task_image:
       # Optional env vars applied to all jobs (e.g. HOME=/tmp). Keys must not conflict with platform-reserved names. Job steps may override these variables.
@@ -523,6 +535,8 @@ jobs:
       graceful_shutdown_timeout_seconds: 10
   # Interval in seconds for the job reconciler to run | default: 2
   reconcile_interval_seconds: 2
+  # Minimum seconds between reconciler housekeeping scans (unstarted-rerun recovery and delegation grant sweep). Set to 0 to run on every reconcile tick. | default: 30
+  housekeeping_interval_seconds: 30
   # Interval in seconds for the job scheduler to run | default: 5
   schedule_interval_seconds: 5
   # Default maximum number of jobs a single user may have admitted concurrently. | default: 50
@@ -997,6 +1011,8 @@ studio:
   static_files_path:
   # Base URL of the platform. This is used by the Studio UI to make API calls. | default: ''
   platform_base_url: ''
+  # OIDC client ID for Studio. Defaults to the public profile if configured, then the confidential profile.
+  oidc_client_id:
   # Enable Studio UI browser telemetry export. | default: False
   telemetry_enabled: false
   # Model Studio preselects when a registered agent config uses ${NEMO_DEFAULT_MODEL}, as a `workspace/name` model reference. Defaults to the NEMO_DEFAULT_MODEL environment variable.

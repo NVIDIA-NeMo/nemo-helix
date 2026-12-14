@@ -3,8 +3,6 @@
 
 """Automodel job input/output schemas (simplified JSON v1)."""
 
-from __future__ import annotations
-
 from typing import Any, Literal, Self
 
 from nemo_helix_plugin.deployment import (
@@ -14,7 +12,7 @@ from nemo_helix_plugin.deployment import (
     reject_lora_without_lora_enabled,
 )
 from nemo_helix_plugin.integrations import IntegrationsSpec
-from nhx.automodel.entities.validators import require_fused_adam
+from nhx.automodel.entities.validators import require_bf16_for_param_remainders, require_fused_adam
 from nhx.automodel.entities.values import FusedAdamOptions, TrainingType
 from nhx.customization_common.schema import (
     LearningRateDefault,
@@ -427,6 +425,11 @@ class TrainingSpec(AutomodelSchema):
                 "freeze_modules and unfreeze_modules need training_type partial_sft or partial_distillation, "
                 f"not {self.training_type}"
             )
+        if self.unfreeze_modules and self.finetuning_type == "lora" and not (self.lora and self.lora.merge):
+            raise ValueError(
+                "unfreeze_modules with LoRA needs finetuning_type lora_merged: an unmerged adapter has nowhere "
+                "to keep the other trained weights"
+            )
         return self
 
 
@@ -602,6 +605,11 @@ class AutomodelJobInput(AutomodelSchema):
         return self.training.finetuning_type == "lora" and lora is not None and not lora.merge
 
     @model_validator(mode="after")
+    def _param_remainders_need_bf16(self) -> Self:
+        require_bf16_for_param_remainders(self.training.precision, self.optimizer.fused_adam)
+        return self
+
+    @model_validator(mode="after")
     def _reject_lora_without_lora_enabled(self) -> Self:
         reject_lora_without_lora_enabled(
             self.deployment_config,
@@ -616,6 +624,9 @@ class AutomodelJobInput(AutomodelSchema):
             recipe = "bi_encoder" if checkpoint_head_type == "embedding" else "cross_encoder"
         if TrainingType(self.training.training_type).is_distillation and recipe not in ("auto", "sft"):
             raise ValueError("distillation only supports the sft recipe")
+        if recipe in ("bi_encoder", "cross_encoder") and self.training.unfreeze_modules:
+            if self.training.finetuning_type.startswith("lora"):
+                raise ValueError(f"unfreeze_modules with LoRA is not supported for the {recipe} recipe")
 
         training = self.training.model_copy(update={"recipe": recipe})
         learning_rate = match_learning_rate_default(

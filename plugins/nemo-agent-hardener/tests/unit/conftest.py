@@ -4,10 +4,9 @@
 """Shared test doubles for the agent-hardener plugin unit tests.
 
 The records/manifest/sdk modules talk to the entity store through the typed
-:class:`EntitiesClient` via :func:`client_from_platform`, and the events module derives it
-with ``EntitiesClient.from_client``. Unit tests fake the entity store as a
-``SimpleNamespace(entities=...)`` shape, so both boundaries must be patched to route the
-typed-client calls back onto that fake.
+:class:`EntitiesClient` via :func:`client_from_platform`. Unit tests fake the entity store as a
+``SimpleNamespace(entities=...)`` shape, so that boundary is patched to route the typed-client
+calls back onto that fake.
 This keeps the per-test ``entities`` fakes (and the capturing run-service doubles) unchanged.
 
 The typed client method calls are translated to the fake's shape here, once:
@@ -23,10 +22,15 @@ from typing import Any
 
 import pytest
 from nemo_agent_hardener_plugin import sdk as sdk_module
-from nemo_agent_hardener_plugin.api.v2 import events as events_module
 from nemo_agent_hardener_plugin.cli import _shared as shared_module
+from nemo_agent_hardener_plugin.entities import AGENT_HARDENER_MANIFEST_TYPE, AGENT_HARDENER_RUN_TYPE
+from nemo_agent_hardener_plugin.jobs import _common as common_module
 from nemo_agent_hardener_plugin.jobs import manifest as manifest_module
 from nemo_agent_hardener_plugin.jobs import records as records_module
+from nemo_agent_hardener_plugin.jobs import victim_context as victim_context_module
+from nemo_helix_plugin.agent_hardener.client import AgentHardenerClient
+from nemo_helix_plugin.agent_hardener.types import AgentHardenerManifest, AgentHardenerRun
+from nemo_helix_plugin.client.client import NemoClient
 from nemo_helix_plugin.jobs import executor as executor_module
 from nemo_helix_plugin.jobs.execution_profiles import SubprocessJobExecutionProfile
 
@@ -76,6 +80,49 @@ def _fake_entities_client(platform: Any, _client_cls: Any) -> Any:
     )
 
 
+class _FakeAgentHardenerClient:
+    """The Hardener service routes a Job calls, answered from the fake ``platform.entities`` namespace.
+
+    A Job writes its run record and manifest through the service (it cannot call the Entity Store), so the
+    translation is the service's: run create/replace and manifest patch onto the fake's entity calls.
+    """
+
+    def __init__(self, platform: Any) -> None:
+        self._entities = platform.entities
+
+    @classmethod
+    def from_client(cls, platform: Any) -> Any:
+        if isinstance(platform, NemoClient):
+            return AgentHardenerClient.from_client(platform)
+        return cls(platform)
+
+    def create_run(self, *, workspace: str, body: Any) -> Any:
+        created = self._entities.create(AGENT_HARDENER_RUN_TYPE, workspace=workspace, data=body.model_dump())
+        return _ok(SimpleNamespace(name=getattr(created, "name", None)))
+
+    def get_run(self, *, workspace: str, name: str) -> Any:
+        record = self._entities.get_entity_by_name(name=name, entity_type=AGENT_HARDENER_RUN_TYPE, workspace=workspace)
+        data = {"name": name, "workspace": workspace, **(getattr(record, "data", None) or {})}
+        return _ok(AgentHardenerRun.model_validate(data))
+
+    def update_run(self, *, workspace: str, name: str, body: Any) -> Any:
+        self._entities.update_entity_by_name(
+            name=name, entity_type=AGENT_HARDENER_RUN_TYPE, workspace=workspace, data=body.model_dump()
+        )
+        return _ok(None)
+
+    def update_manifest(self, *, workspace: str, name: str, body: Any) -> Any:
+        record = self._entities.get_entity_by_name(
+            name=name, entity_type=AGENT_HARDENER_MANIFEST_TYPE, workspace=workspace
+        )
+        data = dict(getattr(record, "data", None) or {})
+        data.update(body.model_dump(exclude_none=True, exclude={"expected_project_fileset"}))
+        self._entities.update_entity_by_name(
+            name=name, entity_type=AGENT_HARDENER_MANIFEST_TYPE, workspace=workspace, data=data
+        )
+        return _ok(None)
+
+
 def _fake_agent_hardener_resource(platform: Any) -> Any:
     """Use a test SDK's mounted ``agent_hardener`` double when it has one."""
     resource = getattr(platform, "agent_hardener", None)
@@ -84,17 +131,32 @@ def _fake_agent_hardener_resource(platform: Any) -> Any:
     return _REAL_AGENT_HARDENER_RESOURCE(platform)
 
 
+_REAL_READ_SAVED_MANIFEST = manifest_module._read_saved_manifest
+
+
+def _fake_read_saved_manifest(platform: Any, manifest_id: str, workspace: str) -> AgentHardenerManifest:
+    if isinstance(platform, NemoClient):
+        return _REAL_READ_SAVED_MANIFEST(platform, manifest_id, workspace)
+    record = platform.entities.get_entity_by_name(
+        name=manifest_id, entity_type=AGENT_HARDENER_MANIFEST_TYPE, workspace=workspace
+    )
+    data = dict(getattr(record, "data", None) or {})
+    data.setdefault("name", manifest_id)
+    data.setdefault("workspace", workspace)
+    for field in ("id", "db_version"):
+        if (value := getattr(record, field, None)) is not None:
+            data[field] = value
+    return AgentHardenerManifest.model_validate(data)
+
+
 @pytest.fixture(autouse=True)
 def _fake_entities_client_boundary(monkeypatch: pytest.MonkeyPatch) -> None:
     """Route typed-client entity calls onto the fake ``entities`` namespace in every consuming module."""
-    for mod in (records_module, manifest_module):
-        monkeypatch.setattr(mod, "client_from_platform", _fake_entities_client)
+    monkeypatch.setattr(manifest_module, "client_from_platform", _fake_entities_client)
+    monkeypatch.setattr(records_module, "AgentHardenerClient", _FakeAgentHardenerClient)
+    for mod in (records_module, manifest_module, victim_context_module):
+        monkeypatch.setattr(mod, "_read_saved_manifest", _fake_read_saved_manifest)
     monkeypatch.setattr(sdk_module, "client_from_platform", _fake_entities_client)
-    monkeypatch.setattr(
-        events_module.EntitiesClient,
-        "from_client",
-        classmethod(lambda cls, platform: _fake_entities_client(platform, cls)),
-    )
     monkeypatch.setattr(shared_module, "AgentHardenerPluginResource", _fake_agent_hardener_resource)
 
 
@@ -113,3 +175,9 @@ def _fake_jobs_profiles(monkeypatch: pytest.MonkeyPatch, execution_profiles: lis
 
     jobs_client = SimpleNamespace(get_execution_profiles=_get_execution_profiles)
     monkeypatch.setattr(executor_module, "client_from_platform", lambda *_a: jobs_client)
+
+
+@pytest.fixture
+def no_provisioned_inference_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """For jobs run against SDK doubles that are not real clients: no provisioned model key is looked up."""
+    monkeypatch.setattr(common_module, "resolve_model_key", lambda *_a, **_k: None)

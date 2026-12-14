@@ -18,17 +18,23 @@ interface CompletionMetrics {
 }
 
 export const getReasoningDelta = (chunk: unknown): string => {
-  if (typeof chunk !== 'object' || chunk === null || !('choices' in chunk)) return '';
+  if (typeof chunk !== 'object' || chunk === null || !('choices' in chunk)) {
+    return '';
+  }
   const firstChoice = Array.isArray(chunk.choices) ? chunk.choices[0] : undefined;
   if (typeof firstChoice !== 'object' || firstChoice === null || !('delta' in firstChoice)) {
     return '';
   }
   const { delta } = firstChoice;
-  if (typeof delta !== 'object' || delta === null) return '';
+  if (typeof delta !== 'object' || delta === null) {
+    return '';
+  }
   if ('reasoning_content' in delta && typeof delta.reasoning_content === 'string') {
     return delta.reasoning_content;
   }
-  if ('reasoning' in delta && typeof delta.reasoning === 'string') return delta.reasoning;
+  if ('reasoning' in delta && typeof delta.reasoning === 'string') {
+    return delta.reasoning;
+  }
   return '';
 };
 

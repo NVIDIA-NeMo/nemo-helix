@@ -112,7 +112,9 @@ let unloadInstrumentations: (() => void) | null = null;
 let isRegistered = false;
 
 function initializeTelemetry() {
-  if (isRegistered) return;
+  if (isRegistered) {
+    return;
+  }
 
   activeLoggerProvider = registerLoggerProvider();
 

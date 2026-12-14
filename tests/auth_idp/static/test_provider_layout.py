@@ -137,7 +137,7 @@ def test_authentik_compose_requires_prepared_workload_identity_secret():
     assert blueprint_mount not in compose["services"]["authentik-server"]["volumes"]
     assert blueprint_mount not in compose["services"]["authentik-worker"]["volumes"]
     blueprint_init = compose["services"]["authentik-blueprint-init"]
-    assert blueprint_init["image"] == "ghcr.io/goauthentik/server:${AUTHENTIK_TAG:-2024.12}"
+    assert blueprint_init["image"] == "ghcr.io/goauthentik/server:${AUTHENTIK_TAG:-2026.5.4}"
     assert blueprint_init["environment"] == {
         **compose["x-authentik-env"],
         "NHX_OIDC_LOGIN_REDIRECT_URI": (
@@ -175,7 +175,7 @@ def test_authentik_compose_confidential_client_has_explicit_endpoints():
     confidential_client = oidc["confidential_client"]
 
     assert confidential_client["authorization_endpoint"] == "https://127.0.0.1:18080/application/o/authorize/"
-    assert confidential_client["token_endpoint"] == "http://authentik-server:9000/application/o/token/"
+    assert confidential_client["token_endpoint"] == "https://nemo-gateway:8080/application/o/token/"
 
 
 def test_authentik_compose_uses_liveness_for_container_health_and_routes_status_through_gateway():

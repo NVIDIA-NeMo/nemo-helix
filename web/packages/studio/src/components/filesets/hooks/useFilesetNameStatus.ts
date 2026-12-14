@@ -56,7 +56,9 @@ export function useFilesetNameStatus(
     },
   });
 
-  if (ownName && candidate === ownName) return undefined;
+  if (ownName && candidate === ownName) {
+    return undefined;
+  }
   return nameCheckStatus(candidate, debouncedName, conflictQuery);
 }
 

@@ -6,15 +6,12 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
+from functools import cache
 from typing import Any, AsyncIterator, Literal, cast
 
-import anthropic.types as anthropic_types
-import openai.types.chat as openai_chat_types
 from nemo_helix_plugin.inference_middleware import (
     BackendFormat,
-)
-from nemo_helix_plugin.inference_middleware_types import (
-    SystemOneResponse,
     TypedResponse,
     TypedResponseChunk,
 )
@@ -22,10 +19,32 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 
 logger = logging.getLogger(__name__)
 
-_RESPONSE_ADAPTERS: dict[BackendFormat, TypeAdapter] = {
-    BackendFormat.OPENAI_CHAT: TypeAdapter(openai_chat_types.ChatCompletion),
-    BackendFormat.ANTHROPIC_MESSAGES: TypeAdapter(anthropic_types.Message),
-    BackendFormat.SYSTEMONE: TypeAdapter(SystemOneResponse),
+
+@cache
+def _openai_chat_response_adapter() -> TypeAdapter:
+    import openai.types.chat as openai_chat_types
+
+    return TypeAdapter(openai_chat_types.ChatCompletion)
+
+
+@cache
+def _anthropic_messages_response_adapter() -> TypeAdapter:
+    import anthropic.types as anthropic_types
+
+    return TypeAdapter(anthropic_types.Message)
+
+
+@cache
+def _systemone_response_adapter() -> TypeAdapter:
+    from nemo_helix_plugin.inference_middleware_types import SystemOneResponse
+
+    return TypeAdapter(SystemOneResponse)
+
+
+_RESPONSE_ADAPTER_LOADERS: dict[BackendFormat, Callable[[], TypeAdapter]] = {
+    BackendFormat.OPENAI_CHAT: _openai_chat_response_adapter,
+    BackendFormat.ANTHROPIC_MESSAGES: _anthropic_messages_response_adapter,
+    BackendFormat.SYSTEMONE: _systemone_response_adapter,
 }
 
 
@@ -41,14 +60,31 @@ class AnthropicPingEvent(BaseModel):
     type: Literal["ping"]
 
 
-# Wider Anthropic stream Union including the ``ping`` heartbeat the SDK omits.
-_AnthropicStreamEvent = anthropic_types.RawMessageStreamEvent | AnthropicPingEvent
+@cache
+def _openai_chat_stream_adapter() -> TypeAdapter:
+    import openai.types.chat as openai_chat_types
+
+    return TypeAdapter(openai_chat_types.ChatCompletionChunk)
 
 
-_STREAM_ADAPTERS: dict[BackendFormat, TypeAdapter] = {
-    BackendFormat.OPENAI_CHAT: TypeAdapter(openai_chat_types.ChatCompletionChunk),
-    BackendFormat.ANTHROPIC_MESSAGES: TypeAdapter(_AnthropicStreamEvent),
+@cache
+def _anthropic_messages_stream_adapter() -> TypeAdapter:
+    import anthropic.types as anthropic_types
+
+    # Wider Anthropic stream Union including the ``ping`` heartbeat the SDK omits.
+    return TypeAdapter(anthropic_types.RawMessageStreamEvent | AnthropicPingEvent)
+
+
+_STREAM_ADAPTER_LOADERS: dict[BackendFormat, Callable[[], TypeAdapter]] = {
+    BackendFormat.OPENAI_CHAT: _openai_chat_stream_adapter,
+    BackendFormat.ANTHROPIC_MESSAGES: _anthropic_messages_stream_adapter,
 }
+
+
+def warm_response_adapters() -> None:
+    """Build every response and stream adapter so the first proxied response doesn't pay for it."""
+    for load_adapter in (*_RESPONSE_ADAPTER_LOADERS.values(), *_STREAM_ADAPTER_LOADERS.values()):
+        load_adapter()
 
 
 def parse_typed_response(backend_format: BackendFormat, result: dict[str, Any]) -> TypedResponse | None:
@@ -58,7 +94,7 @@ def parse_typed_response(backend_format: BackendFormat, result: dict[str, Any]) 
     ``result`` when a backend returns a shape outside the modeled subset.
     """
     try:
-        return cast(TypedResponse, _RESPONSE_ADAPTERS[backend_format].validate_python(result))
+        return cast(TypedResponse, _RESPONSE_ADAPTER_LOADERS[backend_format]().validate_python(result))
     except ValidationError:
         logger.debug(
             "Failed to parse %s backend response into a typed middleware response",
@@ -94,7 +130,8 @@ class TypedResponseStream:
         result: AsyncIterator[dict[str, Any]],
     ) -> None:
         self._backend_format = backend_format
-        self._adapter = _STREAM_ADAPTERS.get(backend_format)
+        load_adapter = _STREAM_ADAPTER_LOADERS.get(backend_format)
+        self._adapter = load_adapter() if load_adapter is not None else None
         self._source = result.__aiter__()
         self._raw_cache: list[dict[str, Any]] = []
         self._source_exhausted = False

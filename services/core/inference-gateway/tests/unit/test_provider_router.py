@@ -9,7 +9,9 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from multidict import CIMultiDict
+from nemo_helix_plugin.models.types import ModelMetadata, ModelReasoning
 from nhx.core.inference_gateway.api.model_cache import ModelCache
+from nhx.core.inference_gateway.api.reasoning import REASONING_NOTES_HEADER
 from nhx.core.inference_gateway.api.v2 import providers
 
 
@@ -374,3 +376,72 @@ def test_provider_ready_returns_404_when_not_in_cache(client: TestClient):
     response = client.get("/v2/workspaces/default/provider/nonexistent/ready")
     assert response.status_code == 404
     assert "not found" in response.json()["detail"].lower()
+
+
+_SERVED_MODEL = "meta/llama-3.2-1b-instruct"
+_REASONING_ENTITY = ("e2e-test", "meta_llama-3.2-1b-instruct")
+_TOGGLE_METADATA = ModelMetadata(reasoning=ModelReasoning(thinking_toggle="enable_thinking"))
+
+
+@pytest.mark.parametrize(
+    ("metadata", "reasoning", "expected_forwarded", "expected_notes"),
+    [
+        pytest.param(
+            _TOGGLE_METADATA,
+            {"enabled": False},
+            {"chat_template_kwargs": {"enable_thinking": False}},
+            None,
+            id="toggle",
+        ),
+        pytest.param(
+            ModelMetadata(reasoning=ModelReasoning(effort_levels=["low", "high"])),
+            {"effort": "max"},
+            {"reasoning_effort": "low"},
+            "the model does not accept reasoning effort 'max' (supported: low, high)",
+            id="unsupported-effort-is-reported",
+        ),
+        pytest.param(
+            None,
+            {"effort": "low"},
+            {"reasoning": {"effort": "low"}},
+            None,
+            id="unknown-controls-pass-through",
+        ),
+    ],
+)
+def test_provider_proxy_translates_reasoning_for_the_served_model(
+    client: TestClient,
+    mock_proxy_client,
+    model_cache: ModelCache,
+    metadata: ModelMetadata | None,
+    reasoning: dict[str, Any],
+    expected_forwarded: dict[str, Any],
+    expected_notes: str | None,
+):
+    entity = model_cache.get_from_model_entity(*_REASONING_ENTITY)
+    assert entity is not None
+    entity.metadata = metadata
+    messages = [{"role": "user", "content": "hi"}]
+
+    response = client.post(
+        "/v2/workspaces/default/provider/ollama/-/v1/chat/completions",
+        json={"model": _SERVED_MODEL, "messages": messages, "reasoning": reasoning},
+    )
+
+    assert response.status_code == 200
+    forwarded = json.loads(mock_proxy_client.request.call_args.kwargs["data"])
+    assert forwarded == {"model": _SERVED_MODEL, "messages": messages, **expected_forwarded}
+    assert response.headers.get(REASONING_NOTES_HEADER) == expected_notes
+
+
+def test_provider_proxy_rejects_a_malformed_reasoning_setting(client: TestClient, model_cache: ModelCache):
+    entity = model_cache.get_from_model_entity(*_REASONING_ENTITY)
+    assert entity is not None
+    entity.metadata = _TOGGLE_METADATA
+
+    response = client.post(
+        "/v2/workspaces/default/provider/ollama/-/v1/chat/completions",
+        json={"model": _SERVED_MODEL, "messages": [], "reasoning": "high"},
+    )
+
+    assert response.status_code == 422

@@ -12,14 +12,17 @@ import asyncio
 import logging
 import time
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
+from time import time as unix_time
+from typing import Literal
 
 from nemo_evals.gateway.spans import CallerSpan, call_span, export_request
 from nemo_evals.gateway.tokens import TrialTokenReader
 from nemo_helix_plugin.client.client import AsyncNemoClient
 from nemo_helix_plugin.intake.client import AsyncIntakeClient
+from opentelemetry import metrics
 from opentelemetry.proto.trace.v1.trace_pb2 import ResourceSpans
 
 logger = logging.getLogger(__name__)
@@ -31,6 +34,35 @@ MAX_BATCH_BYTES = 4 * 1024 * 1024
 DEFAULT_FLUSH_INTERVAL_SEC = 1.0
 DEFAULT_SHUTDOWN_FLUSH_TIMEOUT_SEC = 5.0
 FAILURE_LOG_INTERVAL_SEC = 60.0
+
+
+class _PublishMetrics:
+    """Track publish outcomes across all trial recorders in this process."""
+
+    def __init__(self, meter: metrics.Meter) -> None:
+        self._last_success_timestamp: float | None = None
+        self._batches = meter.create_counter(
+            "nhx.evals.gateway.recorder.publish.batches",
+            description="Completed attempts to publish a trial call span batch to Intake, by outcome.",
+        )
+        meter.create_observable_gauge(
+            "nhx.evals.gateway.recorder.publish.last_success.timestamp",
+            callbacks=[self._observe_last_success],
+            unit="s",
+            description="Unix timestamp of the latest trial call span batch acknowledged without reported rejections.",
+        )
+
+    def _observe_last_success(self, _options: metrics.CallbackOptions) -> Iterable[metrics.Observation]:
+        if (timestamp := self._last_success_timestamp) is not None:
+            yield metrics.Observation(timestamp)
+
+    def record(self, outcome: Literal["success", "reported_rejections", "send_failed"]) -> None:
+        if outcome == "success":
+            self._last_success_timestamp = unix_time()
+        self._batches.add(1, {"outcome": outcome})
+
+
+_publish_metrics = _PublishMetrics(metrics.get_meter(__name__))
 
 
 @dataclass(frozen=True)
@@ -50,7 +82,7 @@ class FinishedCall:
 
 
 SpanSink = Callable[[str, list[ResourceSpans]], Awaitable[int]]
-"""Sends a workspace's spans to Intake and returns how many Intake rejected."""
+"""Sends a workspace's spans to Intake and returns the number of rejection reports."""
 
 
 class CallRecorder:
@@ -80,7 +112,7 @@ class CallRecorder:
 
     @property
     def dropped(self) -> int:
-        """Calls dropped so far because the queue was full, a token couldn't be checked, or Intake rejected their batch."""
+        """Locally counted dropped calls plus Intake rejection reports, which may cover multiple spans."""
         return self._dropped
 
     def record(self, call: FinishedCall) -> None:
@@ -190,6 +222,7 @@ class CallRecorder:
                 try:
                     rejected = await self._sink(workspace, chunk)
                 except Exception:
+                    _publish_metrics.record("send_failed")
                     self._dropped += len(chunk)
                     self._log_failure(
                         f"Could not send {len(chunk)} trial call spans to Intake for workspace {workspace!r}",
@@ -197,14 +230,19 @@ class CallRecorder:
                     )
                     continue
                 if rejected:
+                    _publish_metrics.record("reported_rejections")
                     self._dropped += rejected
-                    self._log_failure(f"Intake rejected {rejected} trial call spans for workspace {workspace!r}")
+                    self._log_failure(
+                        f"Intake reported {rejected} rejections while publishing trial call spans for workspace {workspace!r}"
+                    )
+                else:
+                    _publish_metrics.record("success")
 
     def _log_failure(self, message: str, *, exc_info: bool = False) -> None:
         now = time.monotonic()
         if now - self._last_failure_log >= FAILURE_LOG_INTERVAL_SEC:
             self._last_failure_log = now
-            logger.warning("%s (%d dropped so far)", message, self._dropped, exc_info=exc_info)
+            logger.warning("%s (%d drops or rejection reports so far)", message, self._dropped, exc_info=exc_info)
 
 
 def _chunks_under(spans: list[ResourceSpans], max_bytes: int) -> list[list[ResourceSpans]]:

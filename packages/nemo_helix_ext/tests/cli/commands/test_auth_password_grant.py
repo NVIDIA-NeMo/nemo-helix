@@ -1,10 +1,10 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from nemo_helix_ext.auth.device_flow import TokenResponse
 from nemo_helix_ext.cli.app import app
 from nemo_helix_plugin.client.oidc import AdvertisedOidcClient, NHXOIDCConfig
 from typer.testing import CliRunner
@@ -40,8 +40,10 @@ def test_login_password_grant_with_flags(monkeypatch: pytest.MonkeyPatch):
     )
     monkeypatch.setattr(
         "nemo_helix_ext.auth.device_flow.authenticate_with_password_grant",
-        lambda **_: SimpleNamespace(
-            token_for_nhx="access-token",
+        lambda **_: TokenResponse(
+            access_token="access-token",
+            id_token=None,
+            token_type="Bearer",
             refresh_token="refresh-token",
             scope=None,
             expires_in=3600,
@@ -84,7 +86,14 @@ def test_login_password_grant_with_env(monkeypatch: pytest.MonkeyPatch):
     )
     monkeypatch.setattr(
         "nemo_helix_ext.auth.device_flow.authenticate_with_password_grant",
-        lambda **_: SimpleNamespace(token_for_nhx="access-token", refresh_token=None, scope=None, expires_in=3600),
+        lambda **_: TokenResponse(
+            access_token="access-token",
+            id_token=None,
+            token_type="Bearer",
+            refresh_token=None,
+            scope=None,
+            expires_in=3600,
+        ),
     )
     monkeypatch.setattr(
         "nemo_helix_ext.auth.login.decode_jwt_claims",

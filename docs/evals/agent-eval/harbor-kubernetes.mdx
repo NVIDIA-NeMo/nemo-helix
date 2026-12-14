@@ -57,9 +57,43 @@ With platform auth on, a model-calling agent also needs [Scoped Access Keys](/do
 
 </Note>
 
-- **Sandbox profile names:** omit `--sandbox-profile` to use the deployment's default profile. An unknown name returns a 422 error that lists the valid names.
+- **Sandbox profiles:** list the profiles the deployment offers, then pass a name as `--sandbox-profile`. Omit the flag to use the profile marked as default.
+
+  ```bash
+  nemo evals runs sandbox-profiles list --no-truncate
+  ```
+
+  ```console
+  NAME               DEFAULT  ACCESS                  EGRESS CHECK  NETWORK                                                        MAX CPUS  MAX MEMORY  MAX STORAGE  MAX GPUS
+  harbor-open        no       restricted (no access)  strict        nemo-helix-api.nemo-helix.svc.cluster.local, github.com, ...   8         32768 MB    102400 MB    0
+  harbor-standard    yes      open                    strict        nemo-helix-api.nemo-helix.svc.cluster.local                    8         32768 MB    102400 MB    2 (A100)
+  harbor-web         no       open                    strict        nemo-helix-api.nemo-helix.svc.cluster.local, *.wikipedia.org   -         -           131072 MB    0
+  ```
+
+  - **ACCESS:** whether you pass the profile's access check in this workspace. Submitting a run also needs a role that can create runs there, such as Editor.
+    - `open`: anyone who can submit runs may use it.
+    - `restricted (granted)`: the operator limits who uses it, and you were granted it here.
+    - `restricted (no access)`: a submit with it returns `403 restricted_sandbox_profile`. See [Use a restricted sandbox profile](#use-a-restricted-sandbox-profile).
+    - In JSON, the fields are `restricted` and `can_use`.
+
+  - **NETWORK:** the profile's configured rule for tasks with `public` network access (Harbor's default): the hosts their sandbox is allowed to reach, with everything else denied. In the example, the first host is the platform API, which hosts the Inference Gateway. Without `--no-truncate` a long list is clipped.
+    - It isn't every host a sandbox can reach. A `no-network` task is allowed the profile's agent channel hosts and nothing else, even when NETWORK says `none`. An `allowlist` task is allowed its own hosts plus the agent channel.
+    - To see the agent channel, use `--output-format json` and read `agent_channel`. Check it when your tasks are `no-network` or `allowlist` and the agent calls a model.
+  - **EGRESS CHECK:** how the deployment checks those rules on each sandbox.
+    - `strict` and `default_action` read each sandbox's policy back. A trial fails if the policy can't be read or doesn't deny by default.
+    - `strict` also fails a trial if a requested rule is missing or the sandbox allows a host that wasn't requested. Extra deny rules are accepted: they only narrow access.
+    - `default_action` logs a missing rule or an unrequested allowed host and doesn't fail the trial.
+    - `off`: the rules are still sent to the sandbox, but its policy is never read back, so nothing confirms the sandbox enforces them. Treat the rules as unenforced, and use such a profile only for tasks and agents you trust.
+  - **MAX CPUS**, **MAX MEMORY:** the most a sandbox may ask for. `-` means no ceiling.
+  - **MAX STORAGE:** the most a run may request with `--storage-mb`. See [Size sandboxes and limit concurrency](#size-sandboxes-and-limit-concurrency).
+  - **MAX GPUS:** the most GPUs a task's sandbox may ask for, with the GPU types the profile offers. `0` means the profile refuses GPU tasks.
+  - `--output-format json` also lists `agent_setup_egress`, the hosts the profile configures for agent setup, and `max_sandbox_lifetime_s`, how long a sandbox may live.
+    - The setup hosts are opened only while an agent installs itself in the sandbox. They aren't opened when the agent is already installed on the task's image, or when EGRESS CHECK is `off`.
+  - In Python, use `Evaluator.taskset_runs.sandbox_profiles.list()`.
+  - An empty list means taskset runs aren't enabled on the deployment. See the Note above.
 - **Network access:** `harbor-standard` lets the sandbox reach only the platform API.
-  - The profile's hosts limit every task's own network policy. See [how they combine](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles#network). Ask a cluster admin for a profile that matches your taskset's egress needs.
+  - The list shows each profile's rules. A task's own network policy can narrow them further, never widen them: a `no-network` task is allowed the profile's agent channel hosts and nothing else. See [how they combine](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles#network).
+  - If no listed profile matches your taskset's egress needs, ask a cluster admin to add one.
   - Symptoms of a blocked host:
     - During agent setup: the trial ends with an install error, before the agent runs.
     - While the agent runs: its commands fail to resolve or connect to the host. The trial trace shows the failed tool calls.
@@ -69,6 +103,16 @@ With platform auth on, a model-calling agent also needs [Scoped Access Keys](/do
 Harbor task packages contain build, solution and verifier code that runs in your cluster. Submit only packages you trust.
 
 </Warning>
+
+### Use a restricted sandbox profile
+
+An operator can mark a profile restricted, usually one that opens more of the network. You need a grant in the workspace you submit in.
+
+- **Check your access:** `nemo evals runs sandbox-profiles list --workspace <workspace>`. ACCESS shows `restricted (granted)` or `restricted (no access)`. Access is per workspace, so check the workspace you submit in.
+- **If you don't have access:** ask an admin of that workspace to grant you the `EvalsRestrictedSandbox` role, or to add you to the group that holds it. Say which taskset and profile you need and why. Your operator's process is in [Restricted sandbox profiles](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles#restricted-sandbox-profiles).
+- **Workspace admins** can already use every restricted profile in their workspace.
+- With authentication off, no restricted profile can be used. Use one marked `open`.
+- If your grant is revoked, runs already accepted keep running. New submits are refused.
 
 ## Quickstart: one task with `oracle`
 
@@ -281,6 +325,31 @@ for recent in evaluator.taskset_runs.list(page_size=10).data:
     print(recent.run_id, recent.phase)
 ```
 
+`run.progress` is a snapshot of the run's task and trial counts that the run
+controller stores on the run. Reading it is one lookup, for one run or for a page of
+them with `evaluator.taskset_runs.list(progress=True)`.
+
+- **When it changes.** The controller updates the snapshot in each cycle in which one
+  of the run's tasks changed, and writes the final counts when the run ends.
+- **How old it can be.** A cycle starts every `evals.runs.controller.interval_seconds`
+  (20 seconds by default), so a change shows about one interval later. A cycle that
+  creates many task Jobs can take longer than the interval.
+- **When it is absent.** `progress` is missing until the controller stores the run's
+  first snapshot, and on runs that ended before one could be stored. Absent means
+  unavailable, not zero progress.
+- **Whether it is current.** Call `evaluator.taskset_runs.controller()`
+  (`GET .../agent-evaluate/run-controller`). `stale` is true when no cycle has
+  finished for three intervals, and `stale_runs` names the runs in your workspace
+  whose snapshot has failed to store for that long.
+
+Limitations:
+
+- `progress.changed_at` is when the counts last changed. It does not show whether
+  they are current.
+- A failed snapshot write is retried every cycle. The run shows in `stale_runs` only
+  once the failure is older than three intervals.
+- A task Job the controller cannot read keeps its last status.
+
 Execution and result finalization are separate: a terminal `phase` does not imply
 that the merged result is ready. `results.result` is available once `result_state`
 is `ready`; failed runs can have no result, and cancelled or expired runs can have
@@ -389,6 +458,7 @@ Save as `openhands-run.json`:
 - `max_retries: 1`: a trial that errors, such as a failed agent install, reruns once in a new sandbox. Agent or verifier timeouts, auth errors and unknown models aren't retried.
 - `execution` is required. `{}` uses the deployment's defaults.
 - The task source on the command line supplies `spec.tasks`.
+- To give the agent MCP servers for this run, add `mcp_servers` to `source`. An agent that supports skills, which openhands doesn't, also takes `skills` there; see [Give an agent MCP servers and skills](/documentation/evaluate-models/agent-eval/harbor-runner#give-an-agent-mcp-servers-and-skills).
 
 <Note>
 
@@ -410,7 +480,7 @@ Under `harbor-standard`:
 
 - The sandbox reaches only the API, which hosts the Inference Gateway.
 - Package and installer hosts (uv, PyPI, Debian, GitHub) open only while the agent installs itself, then close before it runs.
-- An agent that needs other hosts at run time needs another [profile](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles). Ask your operator.
+- An agent that needs other hosts at run time needs another [profile](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles). Find one with `nemo evals runs sandbox-profiles list`; if none fits, ask your operator.
 
 DeepSWE tasks are no-network, and this run is open-book: submit prints a warning that the model provider may still use hosted tools such as web search. To prevent that, [run closed-book](#optional-run-closed-book).
 
@@ -696,7 +766,8 @@ curl -X POST "${NHX_BASE_URL:-http://localhost:8080}/apis/evals/v2/workspaces/$W
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| 422 `unknown execution.sandbox.profile '…'` | The profile isn't defined on this deployment | Use a name the error lists, or omit it |
+| 422 `unknown execution.sandbox.profile '…'` | The profile isn't defined on this deployment | Use a name from `nemo evals runs sandbox-profiles list`, or omit it |
+| 403 `restricted_sandbox_profile: '…' needs evaluator.sandbox-profiles.restricted.admin …` | The profile is restricted and you weren't granted it in this workspace, or authentication is off | [Use a restricted sandbox profile](#use-a-restricted-sandbox-profile), or pick a profile whose ACCESS is `open` |
 | `Kubernetes taskset runs aren't configured in this deployment` | The operator hasn't enabled taskset runs | Ask your operator; see the Note in [Before you begin](#before-you-begin) |
 | 422 `tasks without images: <task>: <code>: …` | Each rejected task is listed with a code | Unbuilt image: `nemo evals tasksets build-images <taskset> --wait`, then resubmit. `resources_exceed_policy`: lower the task's `task.toml` resources or use a profile with higher ceilings. `gpu_unsupported`, `invalid_task_config`, `invalid_compose_file`: fix the task |
 | 422 `closed_book_required` | A run with `closed_book: true` whose `model.ref` isn't a closed-book virtual model | [Run closed-book](#optional-run-closed-book) |
@@ -705,7 +776,7 @@ curl -X POST "${NHX_BASE_URL:-http://localhost:8080}/apis/evals/v2/workspaces/$W
 | 401 `… records evaluation trials, so calls to it must carry the credential the evaluation issued` | You called a trial-recording virtual model directly, with platform auth off | Call the model it serves, or a virtual model without trial recording |
 | 422 `Intake Experiment … doesn't exist` | `--experiment` names a missing Experiment | `nemo experiments create <name> --workspace "$WS"` |
 | HTTP 409 | The idempotency key was used for a different request | Use a new key |
-| Trials error during the agent install | The profile blocks an install host | Ask your cluster admin to add the host to the profile's [`agent_setup_egress`](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles#network) |
+| Trials error during the agent install | The profile blocks an install host | Check the profile's `agent_setup_egress` with `nemo evals runs sandbox-profiles list -f json`, then ask your cluster admin to add the host to the profile's [`agent_setup_egress`](/documentation/kubernetes-deployment/setup/helm/harbor-sandbox-profiles#network) |
 | Task Job fails with `sandbox_server_changed` | The deployment's OpenSandbox server changed after submit | Resubmit |
 | Run stays `running` after every task finished | The run controller isn't merging results | Ask your operator |
 | A task's trials are missing from Studio | Publishing that trial failed. The task Job still succeeds | `nemo evals runs status "$RUN_ID" --workspace "$WS"`: the `published` column shows the error |

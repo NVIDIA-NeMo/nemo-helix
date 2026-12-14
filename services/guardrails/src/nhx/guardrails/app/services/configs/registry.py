@@ -66,6 +66,7 @@ class ConfigRegistry:
         # Value: Event that indicates the cache is being written to. Subsequent requests to get this config will wait
         # for this event to finish, then access the cache, rather than directly querying the database for the config.
         self._cache_loading_events: Dict[str, asyncio.Event] = {}
+        self._refresh_task: Optional[asyncio.Task[None]] = None
 
         logger.debug(f"ConfigRegistry initialized with TTL {ttl} seconds")
 
@@ -198,8 +199,8 @@ class ConfigRegistry:
             return None
 
         # If the entry is older than the TTL, delete it
-        if entry.is_older_than(self.staleness_threshold):
-            create_task(self.refresh_all())
+        if entry.is_older_than(self.staleness_threshold) and (self._refresh_task is None or self._refresh_task.done()):
+            self._refresh_task = create_task(self.refresh_all())
 
         return entry
 

@@ -14,9 +14,9 @@ from collections import Counter
 from collections.abc import Iterable, Sequence
 from datetime import datetime
 from enum import StrEnum
-from statistics import fmean
+from statistics import fmean, mean
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, computed_field
 
 TRIALS_STATUS_KEY = "trials"
 """Status-details key under which a task Job reports its trials, as a list of :class:`TrialProgress`."""
@@ -33,7 +33,7 @@ class TrialPhase(StrEnum):
     VERIFYING = "verifying"  # The agent finished; the verifier is scoring its work.
     RETRYING = "retrying"  # The attempt raised and Harbor will run the trial again.
     SUCCEEDED = "succeeded"  # The trial ended without an error; see reward.
-    ERRORED = "errored"  # The last attempt raised; reward is set only if the verifier still scored it.
+    ERRORED = "errored"  # The last attempt raised; the trial can still contribute a reward.
     CANCELLED = "cancelled"  # Harbor cancelled the trial, or the task Job stopped or raised before it ended.
 
 
@@ -78,6 +78,11 @@ class TrialCounts(BaseModel):
         default_factory=dict, description="Errored trials by exception type, for example {'AgentTimeoutError': 1}."
     )
 
+    @computed_field(description="Finished trials, including trials that ended with an error.")
+    @property
+    def completed(self) -> int:
+        return self.phases.get(TrialPhase.SUCCEEDED, 0) + self.phases.get(TrialPhase.ERRORED, 0)
+
 
 def count_trials(trials: Sequence[TrialProgress]) -> TrialCounts:
     """Count ``trials`` by phase and average their rewards."""
@@ -88,7 +93,7 @@ def count_trials(trials: Sequence[TrialProgress]) -> TrialCounts:
         total=len(trials),
         phases=dict(Counter(trial.phase for trial in trials)),
         rewarded=len(rewards),
-        reward=fmean(rewards) if rewards else None,
+        reward=mean_reward(rewards) if rewards else None,
         errors=dict(errors),
     )
 
@@ -107,6 +112,19 @@ def reported_trials(status_details: object) -> list[TrialProgress] | None:
         return [TrialProgress.model_validate(item) for item in reported]
     except ValidationError:
         return None
+
+
+def mean_reward(rewards: Sequence[float]) -> float:
+    """The mean of ``rewards``, which may be any finite floats: never an overflow when their sum would be one.
+
+    ``fmean`` adds before it divides, so two rewards of 1e308 raise although their mean is 1e308. Only then is
+    the mean taken exactly, over rationals, which can't overflow: a mean lies between its smallest and largest
+    value. Every other mean is ``fmean``'s, bit for bit as before.
+    """
+    try:
+        return fmean(rewards)
+    except OverflowError:
+        return mean(rewards)
 
 
 def sum_trial_counts(counts: Iterable[TrialCounts]) -> TrialCounts | None:
@@ -130,6 +148,6 @@ def sum_trial_counts(counts: Iterable[TrialCounts]) -> TrialCounts | None:
         total=sum(count.total for count in counts),
         phases=dict(phases),
         rewarded=sum(count.rewarded for count in counts),
-        reward=fmean(task_rewards) if task_rewards else None,
+        reward=mean_reward(task_rewards) if task_rewards else None,
         errors=dict(errors),
     )

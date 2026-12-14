@@ -64,7 +64,9 @@ export function useFilesetsTable({
   // filters already in the URL. A later deliberate "uncheck all" is not re-seeded.
   const seededDefaults = useRef(false);
   useEffect(() => {
-    if (!enablePurposeFilter || seededDefaults.current) return;
+    if (!enablePurposeFilter || seededDefaults.current) {
+      return;
+    }
     seededDefaults.current = true;
     const current = dataViewState.columnFiltering.state;
     if (!current.some((f) => f.id === 'purpose')) {
@@ -106,22 +108,34 @@ export function useFilesetsTable({
     ? (getSortParam(dataViewState.sorting.state) as GenericSortField)
     : undefined;
   // The Purpose column is a multi-select, so its filter value is `{ [purpose]: true }`.
-  const selectedPurposes = checkedPurposes(
-    enableFilters ? dataViewState.apiFilter.filter?.purpose : undefined
-  );
+  const { purpose: purposeValue, ...columnFilters } = enableFilters
+    ? (dataViewState.apiFilter.filter ?? {})
+    : {};
+  const selectedPurposes = checkedPurposes(purposeValue);
+  // Until the seeded default clears the filter debounce, request it directly so generic filesets
+  // never flash in. An empty selection after that (the chip removed) lists every purpose.
+  const purposeDebounced = useRef(false);
+  useEffect(() => {
+    if (purposeValue !== undefined) {
+      purposeDebounced.current = true;
+    }
+  }, [purposeValue]);
+  const awaitingDefaultPurposes =
+    enablePurposeFilter &&
+    purposeValue === undefined &&
+    !purposeDebounced.current &&
+    (!seededDefaults.current ||
+      dataViewState.columnFiltering.state.some((f) => f.id === 'purpose'));
+  const requestedPurposes = awaitingDefaultPurposes ? VISIBLE_PURPOSES : selectedPurposes;
   const filter: FilesetFilter = {
-    ...(enableFilters ? dataViewState.apiFilter.filter : undefined),
+    ...columnFilters,
     ...(enableFilters && dataViewState.apiFilter.searchText
       ? withOperators<FilesetFilter>({
           name: { $like: `%${dataViewState.apiFilter.searchText}%` },
         })
       : {}),
-    // Management view only: nothing checked means every purpose except "generic". Pickers
-    // (filters off) list everything unless `purposeFilter` narrows them.
-    ...(enablePurposeFilter
-      ? withOperators<FilesetFilter>({
-          purpose: { $in: selectedPurposes.length > 0 ? selectedPurposes : VISIBLE_PURPOSES },
-        })
+    ...(enablePurposeFilter && requestedPurposes.length > 0
+      ? withOperators<FilesetFilter>({ purpose: { $in: [...requestedPurposes] } })
       : {}),
     ...(purposeFilter !== undefined ? { purpose: purposeFilter } : {}),
   };
@@ -163,7 +177,9 @@ export function useFilesetsTable({
   const prevSelectionRef = useRef(dataViewState.rowSelection.state);
   useEffect(() => {
     const selection = dataViewState.rowSelection.state;
-    if (selection === prevSelectionRef.current) return;
+    if (selection === prevSelectionRef.current) {
+      return;
+    }
     prevSelectionRef.current = selection;
 
     // For single selection, keep only the most recently selected row
@@ -174,7 +190,9 @@ export function useFilesetsTable({
       return; // The set above will re-trigger this effect with the corrected state
     }
 
-    if (!onDatasetsSelected) return;
+    if (!onDatasetsSelected) {
+      return;
+    }
 
     const selectedDatasets = datasets.filter((d) => selection[d.id]);
     onDatasetsSelected(selectedDatasets);
@@ -222,7 +240,9 @@ export function useFilesetsTable({
 
   const handleDeleteDataset = async () => {
     try {
-      if (!modalDataset?.workspace || !modalDataset?.name) return false;
+      if (!modalDataset?.workspace || !modalDataset?.name) {
+        return false;
+      }
       await deleteDataset({
         workspace: modalDataset.workspace,
         name: modalDataset.name,

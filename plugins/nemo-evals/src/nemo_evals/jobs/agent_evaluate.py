@@ -26,7 +26,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, ClassVar, Literal
+from typing import Any, ClassVar, Literal, Protocol
 
 import nemo_evals.agent_seeds  # noqa: F401 - registers the platform 'fileset' workspace-seed handler
 from nemo_agents_plugin.jobs.gateway_proxy import (
@@ -57,13 +57,14 @@ from nemo_evals.jobs.agent_spec import (
     FilesetTaskSource,
     FrozenTasksRef,
     GymRunnerTarget,
+    HarborBuiltinAgentSource,
     HarborRunnerTarget,
     ModelTarget,
     RegisteredAgentSource,
     Target,
+    agent_files,
+    agent_files_receipt,
     registered_agent_config,
-    registered_agent_files,
-    registered_agent_files_receipt,
     validate_task_collection,
 )
 from nemo_evals.jobs.attempt_tasks import discard_frozen_tasks_file, freeze_tasks_in_file, load_attempt_tasks
@@ -94,6 +95,11 @@ from nemo_evals.jobs.gym_sandbox import (
     require_fileset_sandbox_storage_identity,
 )
 from nemo_evals.jobs.gym_submission import gym_runtime_target, prepare_gym_submission
+from nemo_evals.jobs.harbor_agent_skills import (
+    require_tasks_take_run_skills,
+    resolve_harbor_agent_skills,
+    take_harbor_agent_skills_snapshot,
+)
 from nemo_evals.jobs.kinds.registry import KIND_ADAPTERS, get_adapter
 from nemo_evals.jobs.kinds.types import PrepareContext, SubmitContext, TaskKindAdapter
 from nemo_evals.jobs.metric_resolution import gateway_models_as_job
@@ -127,6 +133,7 @@ from nemo_evals.task_refs import (
     validate_execution_support,
     validate_scoring,
 )
+from nemo_evals.taskset_runs.identifiers import is_run_name
 from nemo_evals.taskset_runs.plan_storage import PlanStoragePermissionDeniedError
 from nemo_helix_plugin.client.adapter import AsyncHelixClient, client_from_platform
 from nemo_helix_plugin.client.client import AsyncNemoClient, NemoClient
@@ -156,14 +163,13 @@ from nemo_helix_plugin.jobs.execution_profiles import (
 )
 from nemo_helix_plugin.jobs.spec import BaseExecutionProfile
 from nemo_helix_plugin.jobs.types import StoredJobSpec
-from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
 from nhx_evals_sdk.agent_eval.progress import TrialProgressListener
 from nhx_evals_sdk.agent_eval.results import AgentEvalResult
 from nhx_evals_sdk.agent_eval.runtimes.fabric.runtime import FabricAgentRuntime
 from nhx_evals_sdk.agent_eval.runtimes.gym.progress import RolloutProgress
 from nhx_evals_sdk.agent_eval.runtimes.harbor.runtime import HarborAgentTaskRunner, HarborJobScope, HarborRuntimeConfig
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalRunConfig, AgentEvalTask
-from nhx_evals_sdk.agent_eval.trials import AgentEvalTarget
+from nhx_evals_sdk.agent_eval.trials import AgentEvalTarget, AgentEvalTrial
 from nhx_evals_sdk.values import AgentBase, Model, ModelRef, RunConfigOnline, RunConfigOnlineModel
 from pydantic import BaseModel
 
@@ -218,6 +224,21 @@ _FORWARDED_IDENTITY_HEADERS = frozenset(
 )
 
 
+class _AgentEvaluationRunner(Protocol):
+    """The part of the SDK's ``AgentEvaluator`` a job drives, which loads openai on import."""
+
+    default_headers: dict[str, str] | None
+
+    def run_sync(
+        self,
+        *,
+        tasks: Sequence[AgentEvalTask],
+        trials: Sequence[AgentEvalTrial] | None = None,
+        target: AgentEvalTarget | None = None,
+        config: AgentEvalRunConfig | None = None,
+    ) -> AgentEvalResult: ...
+
+
 @dataclass(frozen=True)
 class AgentEvalResultFiles:
     """Filesystem layout for a persisted agent-eval bundle."""
@@ -237,23 +258,26 @@ def _require_fabric_env_secrets_resolved(target: FabricRunnerTarget) -> None:
 
 
 def _staged_agent_files(target: FabricRunnerTarget | HarborRunnerTarget, ctx: JobContext) -> Path | None:
-    """Where the preceding staging step put a registered agent's Ethos files, once it is verified present."""
-    fileset = registered_agent_files(target)
+    """Where the preceding staging step put the agent's files, once it is verified present.
+
+    A registered agent's Ethos files, or the skills a run gives a built-in Harbor agent.
+    """
+    fileset = agent_files(target)
     if fileset is None:
         return None
     staged = ctx.storage.persistent / ENVIRONMENT_STORAGE_DIR
     if not staged.is_dir():
         raise ValueError(
-            f"registered agent files {fileset.root!r} were not staged at {staged}; the stage-environment "
+            f"agent files {fileset.root!r} were not staged at {staged}; the stage-environment "
             "step did not run or did not complete"
         )
     return staged
 
 
 async def _discard_resolved_agent_files(target: object, async_sdk: AsyncHelixClient | None) -> None:
-    """Delete the registered agent's files snapshot resolution took, for a submission that creates no job."""
+    """Delete the agent files snapshot resolution took, for a submission that creates no job."""
     snapshot = (
-        registered_agent_files_receipt(target)
+        agent_files_receipt(target)
         if isinstance(target, (FabricRunnerTarget, HarborRunnerTarget, GymRunnerTarget))
         else None
     )
@@ -297,10 +321,11 @@ class _AgentEvalJobBase(NemoJob):
         """Resolve each task's metric references into inline metrics for the canonical spec.
 
         ``authorize``, when set, checks each stored task, metric and model as the caller before it is read.
-        ``defer``, when set, receives the submission's writes: the registered agent's files snapshot, then a
-        FileSet source's snapshot publication. The job route runs them only once compilation has also passed,
-        and a dry run never does. Without it they run here, after every check. Either way, the caller's
-        permission for them is checked with every other check.
+        ``defer``, when set, receives the submission's writes: the agent's files snapshot (a registered
+        agent's Ethos files, or a built-in Harbor agent's skills), then a FileSet source's snapshot
+        publication. The job route runs them only once compilation has also passed, and a dry run never
+        does. Without it they run here, after every check. Either way, the caller's permission for them
+        is checked with every other check.
         """
         del is_local
         submit_spec = (
@@ -344,6 +369,14 @@ class _AgentEvalJobBase(NemoJob):
             authorize=authorize,
             snapshot_files=defer is None,
         )
+        require_tasks_take_run_skills(target, resolved_tasks)
+        target = await resolve_harbor_agent_skills(
+            target,
+            workspace=workspace,
+            async_sdk=async_sdk,
+            authorize=authorize,
+            snapshot_files=defer is None,
+        )
         writes: list[DeferredWrite] = []
         try:
             await check_gateway_model(target, async_sdk=async_sdk, authorize=authorize)
@@ -364,6 +397,7 @@ class _AgentEvalJobBase(NemoJob):
                 async def snapshot_agent_files(canonical: BaseModel) -> BaseModel:
                     assert isinstance(canonical, AgentEvalSpec)
                     taken = await take_registered_agent_files_snapshot(canonical.target, async_sdk=async_sdk)
+                    taken = await take_harbor_agent_skills_snapshot(taken, async_sdk=async_sdk)
                     return canonical.model_copy(update={"target": taken})
 
                 writes.append(snapshot_agent_files)
@@ -461,10 +495,16 @@ class _AgentEvalJobBase(NemoJob):
         execution profile the deployment lacks, a sandbox requirement the FileSet or registered agent
         cannot meet) therefore leaves no job to own the files snapshot resolution took, so it is deleted
         here, as ``to_spec`` does for its own failures.
+
+        A name shaped like a taskset run's is refused, create and dry run alike: the run's merged record holds that
+        name, so the Job's own record would be refused after it ran. Only a caller's name can match; Jobs prefixes
+        the names it generates with the Job's source.
         """
-        del entity_client, job_name, options
+        del entity_client, options
         canonical_spec = spec if isinstance(spec, AgentEvalSpec) else AgentEvalSpec.model_validate(spec.model_dump())
         try:
+            if job_name and is_run_name(job_name):
+                raise HelixJobCompilationError(f"{job_name} is reserved for a taskset run; choose another Job name")
             return await cls._compile(canonical_spec, async_sdk=async_sdk, profile=profile)
         except Exception:
             await _discard_resolved_agent_files(canonical_spec.target, async_sdk)
@@ -607,7 +647,7 @@ class _AgentEvalJobBase(NemoJob):
         target: Target | None,
         *,
         progress: TrialProgressListener | None = None,
-    ) -> AgentEvaluator:
+    ) -> _AgentEvaluationRunner:
         """Construct the evaluator, forwarding the job's platform identity to online inference.
 
         Online generation against a *platform-routed* Model/Agent target must act as the job's
@@ -638,6 +678,8 @@ class _AgentEvalJobBase(NemoJob):
                 for key, value in headers.items()
                 if key in _FORWARDED_IDENTITY_HEADERS and isinstance(value, str)
             }
+        from nhx_evals_sdk.agent_eval.evaluator import AgentEvaluator
+
         return AgentEvaluator(default_headers=identity_headers or None, progress=progress)
 
     @staticmethod
@@ -689,7 +731,9 @@ class _AgentEvalJobBase(NemoJob):
             target = upgrade_registered_agent_config(target)
             agent_kwargs = dict(target.agent_kwargs)
             staged = _staged_agent_files(target, ctx)
-            if staged is not None:
+            # A registered agent's files are its Fabric config bundle; a built-in agent's are its run's skills.
+            skills = [staged] if staged is not None and isinstance(target.source, HarborBuiltinAgentSource) else []
+            if staged is not None and not skills:
                 agent_kwargs["fabric_config_bundle"] = str(staged)
             harbor_config = HarborRuntimeConfig(
                 jobs_dir=ctx.storage.persistent / AGENT_BUNDLE_DIR / "evidence" / "harbor",
@@ -699,6 +743,8 @@ class _AgentEvalJobBase(NemoJob):
                 agent_kwargs=agent_kwargs,
                 env_secrets=target.env_secrets,
                 env_vars=target.env_vars,
+                mcp_servers=target.mcp_servers,
+                skills=skills,
                 n_attempts=target.n_attempts,
                 max_retries=target.max_retries,
                 artifacts=target.artifacts,

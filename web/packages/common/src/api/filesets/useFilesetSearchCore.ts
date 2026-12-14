@@ -11,7 +11,7 @@ import type {
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { useCallback, useMemo, useState } from 'react';
 
-export const FILESETS_PAGE_SIZE = 20;
+const FILESETS_PAGE_SIZE = 20;
 
 export interface UseFilesetSearchCoreOptions {
   workspace: string;
@@ -86,7 +86,9 @@ export const useFilesetSearchCore = ({
   const filesets = useMemo(() => data?.pages.flatMap((page) => page.data) ?? [], [data?.pages]);
 
   const loadMore = useCallback(async () => {
-    if (hasNextPage && !isFetchingNextPage) await fetchNextPage();
+    if (hasNextPage && !isFetchingNextPage) {
+      await fetchNextPage();
+    }
   }, [fetchNextPage, hasNextPage, isFetchingNextPage]);
 
   return {

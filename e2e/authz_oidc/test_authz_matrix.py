@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import pytest
-from harness import IDENTITIES, WS_A, WS_B, Platform
+from harness import DEFAULT_API_SCOPES, IDENTITIES, WS_A, WS_B, Platform
 from idp import KID_ROGUE, MintSpec
 from matrix import MATRIX, Case
 from report import ReportCollector, Row
@@ -37,7 +37,12 @@ def _mint_token(platform: Platform, case: Case) -> tuple[str | None, str]:
 
     info = IDENTITIES[case.identity]
     overrides = dict(_DEFECT_OVERRIDES.get(case.token_defect or "", {}))
-    spec = MintSpec(sub=info["sub"], email=info["email"], scopes=case.scopes, **overrides)
+    spec = MintSpec(
+        sub=info["sub"],
+        email=info["email"],
+        scopes=DEFAULT_API_SCOPES if case.scopes is None else case.scopes,
+        **overrides,
+    )
     return platform.issuer.mint(spec), platform.issuer.claims_summary(spec)
 
 

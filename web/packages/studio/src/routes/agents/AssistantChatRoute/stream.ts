@@ -7,6 +7,7 @@ import {
   createAssistantToolCallPart,
   groupConsecutiveAssistantSubtleToolCalls,
 } from '@nemo/common/src/components/AssistantChat/toolParts';
+import { isPlainObject } from '@nemo/common/src/utils/isPlainObject';
 import { logger } from '@nemo/common/src/utils/logger';
 
 interface AssistantContentPart {
@@ -27,24 +28,25 @@ interface AssistantStreamEvent {
   message?: AssistantMessage;
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null;
-
 const getContentParts = (event: AssistantStreamEvent): AssistantContentPart[] => {
   const content = event.message?.content;
-  if (!Array.isArray(content)) return [];
-  return content.filter(isRecord);
+  if (!Array.isArray(content)) {
+    return [];
+  }
+  return content.filter(isPlainObject);
 };
 
 export const getAssistantPartsFromAssistantEvent = (
   event: unknown
 ): readonly ThreadAssistantMessagePart[] => {
-  if (!isRecord(event) || event.type !== 'assistant') return [];
+  if (!isPlainObject(event) || event.type !== 'assistant') {
+    return [];
+  }
 
   const parts = getContentParts(event);
   const message = event.message;
   const messageId =
-    isRecord(message) && typeof message.id === 'string' && message.id ? message.id : 'message';
+    isPlainObject(message) && typeof message.id === 'string' && message.id ? message.id : 'message';
   const assistantParts = parts
     .map((part, index): ThreadAssistantMessagePart | undefined => {
       if (part.type === 'text' && typeof part.text === 'string') {
@@ -79,14 +81,18 @@ export const getAssistantTextFromAssistantEvent = (event: unknown): string => {
   const parts = getAssistantPartsFromAssistantEvent(event);
   return parts
     .map((part) => {
-      if (part.type === 'text') return part.text;
+      if (part.type === 'text') {
+        return part.text;
+      }
       return '';
     })
     .join('');
 };
 
 export const parseJsonObject = (value: string): unknown => {
-  if (!value) return undefined;
+  if (!value) {
+    return undefined;
+  }
   try {
     return JSON.parse(value) as unknown;
   } catch (error) {

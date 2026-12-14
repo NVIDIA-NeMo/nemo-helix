@@ -149,6 +149,42 @@ class TestValidateStaticAuthzData:
             validate_static_authz_data(data)
 
 
+@pytest.mark.parametrize("allowed", ["service:controller", ["service:unregistered"]])
+def test_restricted_service_endpoint_rejects_invalid_grants(allowed: str | list[str]) -> None:
+    data = {
+        "authz": {
+            "roles": {"Controller": {"permissions": ["models.read"]}},
+            "restricted_service_roles": {"service:controller": "Controller"},
+            "endpoints": {
+                "/apis/models/v2/example": {
+                    "get": {"direct": {"actor_perms": ["models.read"]}, "allowed_restricted_services": allowed}
+                }
+            },
+        }
+    }
+    with pytest.raises(ValueError, match="allowed_restricted_services"):
+        validate_static_authz_data(data)
+
+
+@pytest.mark.parametrize("value", [True, "true"])
+def test_exclusive_restricted_service_method_needs_a_valid_allowlist(value: bool | str) -> None:
+    data = {
+        "authz": {
+            "endpoints": {
+                "/apis/models/v2/example": {"get": {"direct": {"actor_perms": []}, "restricted_services_only": value}}
+            }
+        }
+    }
+    with pytest.raises(ValueError, match="restricted_services_only"):
+        validate_static_authz_data(data)
+
+
+def test_restricted_service_role_must_exist() -> None:
+    data = {"authz": {"restricted_service_roles": {"service:controller": "Missing"}}}
+    with pytest.raises(ValueError, match="Unknown role"):
+        validate_static_authz_data(data)
+
+
 def test_shipped_static_authz_yaml_passes_validation() -> None:
     """Regression: real static-authz.yaml must satisfy format checks."""
     path = Path(__file__).resolve().parents[4] / "services/core/auth/src/nhx/core/auth/assets/static-authz.yaml"

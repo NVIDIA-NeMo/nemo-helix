@@ -46,8 +46,11 @@ export interface EvaluationExperiment {
  *  Membership is many-to-many — `AddToGroupModal` adds an evaluation to further experiments by
  *  appending to `experiment_ids` — so this is a list, in `experiment_ids` order, with unresolved
  *  ids keeping their place. Consumers that roll evaluations up by experiment must visit every
- *  entry, or a shared evaluation goes missing from all but one of its experiments. */
-export type AgentEvaluationRow = EvaluationResponse & {
+ *  entry, or a shared evaluation goes missing from all but one of its experiments.
+ *
+ *  The API also returns an `experiments` list on each evaluation (id and name only). This replaces
+ *  it with the richer shape above, which the overview needs and resolves from `experiment_ids`. */
+export type AgentEvaluationRow = Omit<EvaluationResponse, 'experiments'> & {
   experiments: EvaluationExperiment[];
 };
 
@@ -155,7 +158,9 @@ export const useAgentDetails = ({
       .slice(0, AGENT_EVALUATIONS_PAGE_SIZE);
     for (const job of recentJobs) {
       const name = publishedEvaluationName(job);
-      if (name) byName.set(name, [...(byName.get(name) ?? []), job]);
+      if (name) {
+        byName.set(name, [...(byName.get(name) ?? []), job]);
+      }
     }
     return byName;
   }, [agentJobsData, agentName]);
@@ -201,7 +206,9 @@ export const useAgentDetails = ({
     );
     // Prefer the regularly refreshed list once Intake has indexed the agent name.
     for (const evaluation of pendingEvals) {
-      if (!evaluations.has(evaluation.name)) evaluations.set(evaluation.name, evaluation);
+      if (!evaluations.has(evaluation.name)) {
+        evaluations.set(evaluation.name, evaluation);
+      }
     }
     return [...evaluations.values()]
       .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''))
@@ -232,7 +239,9 @@ export const useAgentDetails = ({
   const experimentIds = useMemo(() => {
     const ids = new Set<string>();
     for (const evaluation of evalResponses) {
-      for (const id of evaluation.experiment_ids) ids.add(id);
+      for (const id of evaluation.experiment_ids) {
+        ids.add(id);
+      }
     }
     return [...ids].sort();
   }, [evalResponses]);
@@ -244,7 +253,9 @@ export const useAgentDetails = ({
   });
 
   const agentEvals: AgentEvaluationRow[] = useMemo(() => {
-    if (!agentName) return [];
+    if (!agentName) {
+      return [];
+    }
     return evalResponses.map((evaluation) => ({
       ...evaluation,
       experiments: evaluation.experiment_ids.map((id) => {
@@ -261,7 +272,9 @@ export const useAgentDetails = ({
   }, [evalResponses, experimentsById, agentName]);
 
   const agentJobs: EvalJobRow[] = useMemo(() => {
-    if (!agentName) return [];
+    if (!agentName) {
+      return [];
+    }
     const matchingJobs = (agentJobsData ?? []).filter(
       (job) => targetNameForEvalJob(job) === agentName
     );

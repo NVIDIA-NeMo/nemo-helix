@@ -472,9 +472,9 @@ def _make_mock_client(*, provider_exists: bool = False, secret_exists: bool = Fa
         secrets=_make_mock_secrets_client(secret_exists=secret_exists),
         gateway=MagicMock(spec=InferenceGatewayClient),
     )
-    # Selection probes each candidate for a tool call, so the shared probe client
-    # answers with one by default. Tests that care override the side effect.
-    _probe_post(client).return_value = _tool_call_response()
+    # Selection probes each candidate with a tool round trip, so the shared probe
+    # client answers both of its requests by default. Tests that care override the side effect.
+    _probe_post(client).return_value = _tool_probe_response()
     return client
 
 
@@ -2683,16 +2683,18 @@ class TestPickDefaultChatEntity:
 _PROBE_URL = "http://localhost:8080/apis/inference-gateway/v2/workspaces/default/openai/v1/chat/completions"
 
 
-class _ToolCallPayload:
-    """Gateway response whose decoded body carries a tool call."""
+class _ToolProbePayload:
+    """Gateway response that satisfies both tool-probe requests: a tool call, and the code in the reply."""
 
     def data(self) -> object:
-        return {"choices": [{"message": {"tool_calls": [{"id": "call-1"}]}}]}
+        return {
+            "choices": [{"message": {"content": setup_commands._TOOL_PROBE_CODE, "tool_calls": [{"id": "call-1"}]}}]
+        }
 
 
-def _tool_call_response() -> _ToolCallPayload:
-    """Return the response a model gives when it calls the probe tool."""
-    return _ToolCallPayload()
+def _tool_probe_response() -> _ToolProbePayload:
+    """Return the response a model gives at either step of the tool round trip."""
+    return _ToolProbePayload()
 
 
 def _probe_error(status_code: int, text: str = "", body: object | None = None) -> NemoHTTPError:
@@ -2725,7 +2727,7 @@ def _client_answering(outcomes: dict[str, object]) -> Any:
 
     def post(*, trailing_uri: str, workspace: str, body: JsonBody) -> object:
         if "tools" in body.root:
-            return _tool_call_response()
+            return _tool_probe_response()
         outcome = outcomes[str(body.root["model"])]
         if isinstance(outcome, Exception):
             raise outcome
@@ -2929,7 +2931,8 @@ class TestUsableModelPairSelection:
         _probe_post(client).side_effect = [
             _probe_error(404),
             MagicMock(),
-            _tool_call_response(),
+            _tool_probe_response(),
+            _tool_probe_response(),
         ]
 
         assert _select_usable_model_pair(client, "default", entity_ids) == ModelPair(
@@ -2946,7 +2949,7 @@ class TestUsableModelPairSelection:
 
         def post(*, trailing_uri: str, workspace: str, body: JsonBody) -> object:
             if "tools" in body.root:
-                return _tool_call_response()
+                return _tool_probe_response()
             entity_id = str(body.root["model"])
             attempts[entity_id] += 1
             if entity_id == large:

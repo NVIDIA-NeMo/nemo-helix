@@ -93,7 +93,9 @@ need to authenticate with this NeMo Helix deployment.
 - `oidc`: OIDC configuration (only present when OIDC is enabled)
   - `issuer`: The OIDC issuer URL
   - `userinfo_endpoint`: UserInfo endpoint
-  - `clients`: Complete public and confidential user-login client contracts. Exactly one is the default.
+  - `clients`: Configured public and confidential login clients. If present, exactly one is the default.
+  - `token_exchange_client_id`: Public client ID for external OIDC token exchange
+  - `token_exchange_endpoint`: Endpoint for external OIDC token exchange
   - `workload_token_exchange_enabled`: Whether SDK workload identity token exchange is enabled
   - `workload_client_id`: OAuth client ID to use for workload identity token exchange
   - `workload_token_endpoint`: Token endpoint to use only for workload identity token exchange
@@ -123,7 +125,7 @@ def _advertised_clients(oidc: OIDCConfig, discovery: dict[str, object]) -> list[
                     client_id=public.client_id,
                     default=True,
                     server_side_sessions=True,
-                    bearer_token_source=public.bearer_token_source,
+                    bearer_token_source="access_token",
                     default_scopes=public.default_scopes,
                     scope_prefix=public.scope_prefix,
                     authorization_start_endpoint=f"{advertised_base_url}/apis/auth/v2/authorize?client=public",
@@ -154,9 +156,9 @@ def _advertised_clients(oidc: OIDCConfig, discovery: dict[str, object]) -> list[
             ConfidentialOidcAdvertisedClient(
                 client_id=confidential.client_id,
                 default=public is None,
+                bearer_token_source="access_token",
                 authorization_start_endpoint=f"{advertised_base_url}/apis/auth/v2/authorize",
                 broker_token_endpoint=f"{advertised_base_url}/apis/auth/v2/token",
-                bearer_token_source=confidential.bearer_token_source,
                 default_scopes=confidential.default_scopes,
                 scope_prefix=confidential.scope_prefix,
             )
@@ -178,11 +180,14 @@ async def get_auth_discovery() -> AuthDiscoveryResponse:
 
         clients = _advertised_clients(config.oidc, discovery)
         workload = config.oidc.workload
+        exchange_client_id = config.oidc.token_exchange_client_id if config.enabled else None
 
         oidc = OIDCDiscoveryResponse(
             issuer=config.oidc.issuer,
             userinfo_endpoint=config.oidc.userinfo_endpoint or _optional_string(discovery.get("userinfo_endpoint")),
             clients=clients,
+            token_exchange_client_id=exchange_client_id,
+            token_exchange_endpoint=workload_token_endpoint_url() if exchange_client_id is not None else None,
             workload_token_exchange_enabled=workload is not None,
             workload_client_id=workload.client_id if workload is not None else None,
             workload_token_endpoint=(workload.token_endpoint or workload_token_endpoint_url())

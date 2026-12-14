@@ -858,11 +858,11 @@ def _load_verifiers_environment(vf_env_id: str, vf_env_args: dict[str, Any]) -> 
         raise RuntimeError(
             "verifiers is required for pi-to-gym-conversion dataset generation; it lives in "
             "the optional `conversion` extra. Sync it into a dedicated environment, not the "
-            "repo .venv, which every `flox activate` prunes back to uv.lock: "
+            "repo .venv, which workspace syncs can prune back to uv.lock: "
             "`UV_PROJECT_ENVIRONMENT=.venv-conversion uv sync --frozen --package nhx-rl "
             "--extra conversion`, then run `.venv-conversion/bin/pi-to-gym-conversion`. "
             "Do not use the project .venv: this installs into sys.executable, and a mutated "
-            "project environment makes the next flox activate fail"
+            "project environment can break subsequent workspace commands"
         ) from exc
 
     return vf.load_environment(vf_env_id, **vf_env_args)
