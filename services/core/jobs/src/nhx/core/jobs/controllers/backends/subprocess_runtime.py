@@ -59,7 +59,6 @@ DEFAULT_LOG_EXPORT_INTERVAL_MS = 5_000
 DEFAULT_LOG_EXPORT_MAX_BATCH_SIZE = 2048
 # The batch size comes from the job env but the logger runs in the controller; the queue is 4x this.
 MAX_LOG_EXPORT_MAX_BATCH_SIZE = 8192
-SERVICE_JOBS_BEARER_HEADERS = {"Authorization": "Bearer service:jobs"}
 
 
 @dataclass(frozen=True)
@@ -107,7 +106,7 @@ class _UnixSocketOTLPSession(requests.Session):
         super().__init__()
         self._client = httpx.Client(
             transport=httpx.HTTPTransport(uds=socket_path),
-            follow_redirects=True,
+            max_redirects=0,
         )
 
     def request(
@@ -522,25 +521,25 @@ def _positive_int_env(env: dict[str, str], key: str, default: int) -> int:
 def _build_otlp_log_exporter(env: dict[str, str], endpoint: str) -> OTLPLogExporter:
     headers = _otlp_log_auth_headers(env)
     transport = env.get(NHX_JOB_LAUNCHER_OTLP_LOGS_TRANSPORT_ENVVAR, "tcp")
+    # Neither HTTP client strips principal headers on redirects. Only send to the configured Files endpoint.
     if transport == "tcp":
-        return OTLPLogExporter(endpoint=endpoint, headers=headers)
-    if transport != "uds":
+        session = requests.Session()
+        session.max_redirects = 0
+    elif transport == "uds":
+        socket_path = env.get(NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH_ENVVAR)
+        if not socket_path:
+            raise ValueError(f"{NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH_ENVVAR} is required for UDS OTLP logs")
+        session = _UnixSocketOTLPSession(socket_path)
+    else:
         raise ValueError(f"unsupported OTLP logs transport: {transport!r}")
-
-    socket_path = env.get(NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH_ENVVAR)
-    if not socket_path:
-        raise ValueError(f"{NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH_ENVVAR} is required for UDS OTLP logs")
-    return OTLPLogExporter(
-        endpoint=endpoint,
-        headers=headers,
-        session=_UnixSocketOTLPSession(socket_path),
-    )
+    return OTLPLogExporter(endpoint=endpoint, headers=headers, session=session)
 
 
 def _otlp_log_auth_headers(env: dict[str, str]) -> dict[str, str]:
     subject_token_file = env.get(WORKLOAD_IDENTITY_TOKEN_FILE_ENVVAR)
     if not subject_token_file:
-        return dict(SERVICE_JOBS_BEARER_HEADERS)
+        # The launcher reports task output as itself, not on behalf of the submitter.
+        return Principal(id="service:jobs").get_headers()
 
     base_url = env.get("NHX_AUTH_URL") or env.get("NHX_BASE_URL")
     if not base_url:

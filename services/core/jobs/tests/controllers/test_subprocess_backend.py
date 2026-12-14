@@ -460,6 +460,11 @@ def test_schedule_preserves_uds_otlp_metadata_in_runtime_env(mock_nemo_client, t
     )
     backend = _subprocess_backend(mock_nemo_client, tmp_path, platform_config)
     step = _step_with_command(test_step_pending, ["/bin/sh", "-c", "true"])
+    step.step_spec.environment = [
+        HelixJobEnvironmentVariable(name=NHX_JOB_LAUNCHER_OTLP_LOGS_ENDPOINT_ENVVAR, value="http://other.example"),
+        HelixJobEnvironmentVariable(name=NHX_JOB_LAUNCHER_OTLP_LOGS_TRANSPORT_ENVVAR, value="tcp"),
+        HelixJobEnvironmentVariable(name=NHX_JOB_LAUNCHER_OTLP_LOGS_SOCKET_PATH_ENVVAR, value="/tmp/other.sock"),
+    ]
     captured_env = {}
 
     def fake_create_otel_logger(*, env, **_kwargs):

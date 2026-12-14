@@ -10,7 +10,7 @@ from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 from nemo_helix_plugin.auth import ServiceAttributes
@@ -26,7 +26,6 @@ from nhx.core.jobs.controllers.backends.subprocess_runtime import (
     NHX_JOB_LAUNCHER_OTLP_LOGS_TRANSPORT_ENVVAR,
     NHX_JOB_LOG_EXPORT_INTERVAL_MS_ENVVAR,
     NHX_JOB_LOG_EXPORT_MAX_BATCH_SIZE_ENVVAR,
-    SERVICE_JOBS_BEARER_HEADERS,
     SubprocessOtelLogger,
     _build_otlp_log_exporter,
     _UnixSocketOTLPSession,
@@ -451,15 +450,17 @@ def test_local_otel_logger_close_flushes_and_shuts_down():
     mock_provider.shutdown.assert_called_once()
 
 
-def test_build_otlp_log_exporter_keeps_default_http_exporter_for_tcp():
+def test_build_otlp_log_exporter_uses_service_principal_for_tcp():
     with patch("nhx.core.jobs.controllers.backends.subprocess_runtime.OTLPLogExporter") as exporter:
         result = _build_otlp_log_exporter({}, "http://files.example/otlp/v1/logs")
 
     assert result is exporter.return_value
     exporter.assert_called_once_with(
         endpoint="http://files.example/otlp/v1/logs",
-        headers=SERVICE_JOBS_BEARER_HEADERS,
+        headers={"X-NHX-Principal-Id": "service:jobs"},
+        session=ANY,
     )
+    assert exporter.call_args.kwargs["session"].max_redirects == 0
 
 
 def test_build_otlp_log_exporter_uses_workload_identity_headers_when_configured(tmp_path):
@@ -488,6 +489,7 @@ def test_build_otlp_log_exporter_uses_workload_identity_headers_when_configured(
     exporter.assert_called_once_with(
         endpoint="http://files.example/otlp/v1/logs",
         headers={"Authorization": "Bearer access-token"},
+        session=ANY,
     )
 
 
@@ -503,7 +505,7 @@ def test_build_otlp_log_exporter_uses_unix_socket_session_for_uds():
     assert result is exporter.return_value
     kwargs = exporter.call_args.kwargs
     assert kwargs["endpoint"] == "http://nemo-helix.local/otlp/v1/logs"
-    assert kwargs["headers"] == SERVICE_JOBS_BEARER_HEADERS
+    assert kwargs["headers"] == {"X-NHX-Principal-Id": "service:jobs"}
     assert isinstance(kwargs["session"], _UnixSocketOTLPSession)
     kwargs["session"].close()
 
