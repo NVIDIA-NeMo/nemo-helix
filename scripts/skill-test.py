@@ -4,7 +4,7 @@
 #
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
+# dependencies = ["pyyaml", "snowballstemmer>=3,<4"]
 # ///
 """Run four-mode invocation tests for NeMo skills.
 
@@ -27,11 +27,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
+from collections import Counter
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
+import snowballstemmer
 import yaml
 
 SKILL_GLOBS = [
@@ -43,7 +47,16 @@ SKILL_GLOBS = [
 ]
 
 FRONTMATTER = re.compile(r"^---\n(.*?)\n---", re.DOTALL)
-WORD = re.compile(r"[A-Za-z][A-Za-z0-9_-]+")
+WORD = re.compile(r"[a-z0-9]+")
+STOP = frozenset(
+    "a an the of to with use when and or from this that as for it its in on at into is are be was "
+    "me my i we our you your how do can could what which want have has would should".split()
+)
+_stem = lru_cache(maxsize=8192)(snowballstemmer.stemmer("english").stemWord)
+
+
+def terms(text: str) -> list[str]:
+    return [_stem(w) for w in WORD.findall(text.lower()) if w not in STOP]
 
 
 @dataclass
@@ -51,27 +64,6 @@ class Skill:
     name: str
     path: Path
     description: str
-
-    def keywords(self) -> set[str]:
-        tokens = {w.lower() for w in WORD.findall(f"{self.name} {self.description}")}
-        # drop stop-ish words
-        return tokens - {
-            "a",
-            "the",
-            "an",
-            "for",
-            "of",
-            "to",
-            "with",
-            "use",
-            "when",
-            "and",
-            "or",
-            "from",
-            "this",
-            "that",
-            "as",
-        }
 
 
 def parse_skill(path: Path) -> Skill | None:
@@ -107,20 +99,44 @@ def find_skills(root: Path) -> list[Skill]:
     return skills
 
 
-def score(prompt: str, skill: Skill) -> int:
-    prompt_words = {w.lower() for w in WORD.findall(prompt)}
-    return len(prompt_words & skill.keywords())
+class Selector:
+    """Rank discovery metadata, not fixture examples or SKILL.md bodies."""
+
+    def __init__(self, skills: list[Skill]):
+        self.skills = skills
+        self.documents = [Counter(terms(f"{s.name} {s.description}")) for s in skills]
+        counts: Counter[str] = Counter()
+        for doc in self.documents:
+            counts.update(doc.keys())
+        self.idf = {t: math.log1p((len(skills) - df + 0.5) / (df + 0.5)) for t, df in counts.items()}
+        self.mean_length = sum(d.total() for d in self.documents) / max(len(skills), 1) or 1
+        self.by_name = {s.name.lower(): s for s in skills}
+
+    def select(self, prompt: str) -> Skill | None:
+        # Only treat an invocation at the start as explicit. A sibling's name
+        # in a comparison or a negative request isn't a command to run it.
+        invocation = re.match(
+            r"(?:please\s+)?(?:(?:use|run|invoke|start)\s+(?:the\s+)?)?[/\$]?([\w-]+)", prompt.strip(), re.I
+        )
+        if invocation and (explicit := self.by_name.get(invocation[1].lower())):
+            return explicit
+
+        # BM25: a rare product or API name is more informative than 'agent',
+        # and a long description shouldn't win simply by containing more words.
+        query = set(terms(prompt))
+        best = None
+        best_score = 0.0
+        for skill, doc in zip(self.skills, self.documents, strict=True):
+            norm = 1.2 * (0.25 + 0.75 * doc.total() / self.mean_length)
+            score = sum(self.idf[t] * doc[t] / (doc[t] + norm) for t in sorted(query & doc.keys()))
+            if score > best_score:
+                best, best_score = skill, score
+            elif score == best_score:
+                best = None
+        return best
 
 
-def best_match(prompt: str, skills: list[Skill]) -> Skill | None:
-    scored = [(score(prompt, s), s) for s in skills]
-    scored.sort(key=lambda x: x[0], reverse=True)
-    if not scored or scored[0][0] == 0:
-        return None
-    return scored[0][1]
-
-
-def run_tests(skill_dir: Path, all_skills: list[Skill]) -> tuple[int, int, list[str]]:
+def run_tests(skill_dir: Path, selector: Selector) -> tuple[int, int, list[str]]:
     tests_file = skill_dir / "tests.json"
     if not tests_file.exists():
         return 0, 0, [f"NO TESTS: {skill_dir}"]
@@ -131,14 +147,23 @@ def run_tests(skill_dir: Path, all_skills: list[Skill]) -> tuple[int, int, list[
     passed = 0
     failed: list[str] = []
     for t in data.get("tests", []):
-        match = best_match(t["prompt"], all_skills)
+        match = selector.select(t["prompt"])
         match_name = match.name if match else None
         expected = t.get("expected_skill")
+        alternatives = t.get("also_accept", [])
+        if (
+            not isinstance(alternatives, list)
+            or any(not isinstance(name, str) or name not in selector.by_name for name in alternatives)
+            or ("also_accept" in t and (not expected or "expected_skill_not" in t))
+        ):
+            failed.append(f"  [{t['type']}] invalid `also_accept` for {t['prompt']!r}")
+            continue
         if expected:
-            if match_name == expected:
+            accepted = [expected, *alternatives]
+            if match_name in accepted:
                 passed += 1
             else:
-                failed.append(f"  [{t['type']}] expected `{expected}`, got `{match_name}`: {t['prompt']!r}")
+                failed.append(f"  [{t['type']}] expected {' or '.join(accepted)}, got `{match_name}`: {t['prompt']!r}")
         else:
             forbidden = t.get("expected_skill_not")
             if not forbidden:
@@ -166,8 +191,9 @@ def main() -> int:
     total_fail = 0
     failures_by_skill: dict[str, list[str]] = {}
 
+    selector = Selector(skills)
     for skill in skills:
-        passed, failed_count, failures = run_tests(skill.path.parent, skills)
+        passed, failed_count, failures = run_tests(skill.path.parent, selector)
         total_pass += passed
         total_fail += failed_count
         if failures:

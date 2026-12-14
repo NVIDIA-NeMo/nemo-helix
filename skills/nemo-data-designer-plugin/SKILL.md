@@ -1,7 +1,7 @@
 ---
 
 name: nemo-data-designer-plugin
-description: Generate a synthetic dataset with NeMo Data Designer from a description of the rows, columns, and constraints, or build a repeatable data generation pipeline. For redacting PII in existing records, use the Anonymizer instead.
+description: Generate a synthetic dataset with NeMo Data Designer from a table schema, column descriptions, and constraints, or build a repeatable data generation pipeline. For anonymization, use the Anonymizer instead.
 license: Apache-2.0
 allowed-tools: Bash Read
 metadata:

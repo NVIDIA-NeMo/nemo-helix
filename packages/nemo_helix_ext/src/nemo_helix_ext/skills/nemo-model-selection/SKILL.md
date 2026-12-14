@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 name: nemo-model-selection
-description: Recommend an LLM for a NeMo Helix agent. Use when the user asks which model to pick for a workload, rather than how to configure or deploy it.
+description: Help choose a language model for a NeMo Helix agent. Compare LLM tradeoffs for the workload, provider and GPU budget, check model compatibility with the harness and its API, and recommend an agent default or a harness-specific override. Use for model choice rather than editing or deploying the config.
 compatibility: nemo-helix >= 0.1.0; read-only; loads references/benchmark_cache.json if present; works offline; safe under any sandbox.
 maturity: active
 license: Apache-2.0

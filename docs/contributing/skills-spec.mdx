@@ -183,7 +183,9 @@ Every skill needs four kinds of routing tests:
 - **Contextual:** user describes the intent with surrounding situation. `"I have an Ethos at agents/calculator-ethos/ETHOS.md and a working dev cluster. Take it from here."`
 - **Negative-control:** unrelated request that should NOT route to this skill. `"Set up a new Postgres database with seed data."`
 
-At least 3 examples per mode. `scripts/skill-test.py` scores them using keyword overlap against names and descriptions. This is a smoke test, not a measurement of any particular harness. For a model-based check, give a selector only the catalog of names and descriptions plus unlabeled prompts, allow it to return no match, then compare its choices against the fixture labels without invoking any skill.
+Use a single `expected_skill` by default. If the request genuinely admits two entry points, list the other valid skill in `also_accept`, e.g. `"also_accept": ["nemo-build-agent"]`. This applies only to that prompt, not all requests involving those skills.
+
+At least 3 examples per mode. `scripts/skill-test.py` recognizes explicit invocations first, then ranks names and descriptions by stemmed term overlap (BM25). It abstains when there is no evidence or a tie for first place. This is a smoke test, not a measurement of any particular harness. For a model-based check, give a selector only the catalog of names and descriptions plus unlabeled prompts, allow it to return no match, then compare its choices against the fixture labels without invoking any skill.
 
 ### 7. Add `references/` only if needed
 

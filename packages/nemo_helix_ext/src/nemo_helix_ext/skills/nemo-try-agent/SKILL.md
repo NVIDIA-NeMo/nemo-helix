@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 name: nemo-try-agent
-description: Invokes an existing NeMo Helix agent through a named deployment or directly from a local agent YAML config. Use to try, test, or query an agent and inspect its response.
+description: Ask an existing NeMo Helix agent a question and inspect its response. Invoke a named deployment, a local Fabric agent.yaml, or a legacy NAT workflow YAML with sample input. Use for a one-shot test rather than building or editing the agent.
 preconditions:
   - nemo_setup_complete
   - workspace_exists

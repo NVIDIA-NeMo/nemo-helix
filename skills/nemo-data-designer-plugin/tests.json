@@ -10,6 +10,7 @@
     {"type": "contextual", "prompt": "I have a schema but no examples. Make a table of fictional orders where each total equals the sum of its line items.", "expected_skill": "nemo-data-designer-plugin"},
     {"type": "contextual", "prompt": "We need fresh test fixtures every week; generate the rows from our column definitions.", "expected_skill": "nemo-data-designer-plugin"},
     {"type": "contextual", "prompt": "Our demo needs mock invoices in several languages. I can describe the columns and constraints.", "expected_skill": "nemo-data-designer-plugin"},
+    {"type": "negative-control", "prompt": "redacting PII in existing records", "expected_skill": "anonymizer"},
     {"type": "negative-control", "prompt": "Redact emails in my existing CSV, preserving all other columns.", "expected_skill": "anonymizer"},
     {"type": "negative-control", "prompt": "Compare two published evaluation runs in the leaderboard.", "expected_skill_not": "nemo-data-designer-plugin"},
     {"type": "negative-control", "prompt": "Why is my laptop fan noisy?", "expected_skill_not": "nemo-data-designer-plugin"}

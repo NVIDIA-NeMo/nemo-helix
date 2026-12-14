@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 name: nemo-experiments-upload
-description: End-to-end guide for getting evaluation data into NeMo Helix Intake so it shows up in the Experiments leaderboard. Create an Experiment, create an Evaluation, then log traces and evaluator results via ATIF (Harbor), chat-completions, or OTLP and view the rollups in Studio. Use when a user wants to create named evaluation runs, publish evaluation results, or compare runs in NeMo Experiments. Use nemo-intake for general telemetry and nemo-evals to run the evaluation itself.
+description: Publish evaluation runs and scores to the NeMo Experiments leaderboard. Create a named Experiment and Evaluation, then upload Harbor ATIF trajectories, chat completions, or OTLP spans to Intake with evaluation context. Use to compare scored runs, rather than to instrument an agent or run an evaluation.
 preconditions:
   - nemo_setup_complete
   - workspace_exists
