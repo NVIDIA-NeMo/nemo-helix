@@ -112,3 +112,21 @@ def test_failures_are_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(server_locks, "_download", lambda *args: None)
     with pytest.raises(ServerLockError, match=r"nothing provides: dep \(1.0\)"):
         vendor_server_wheels(tmp_path / "pkg", tmp_path / "wheels", [server], "x86_64")
+
+
+def test_download_falls_back_to_the_source_archive_and_stops_when_nothing_is_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        if "--only-binary" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, "", "ERROR: No matching distribution found for sdist-only==1.0")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(server_locks, "run", fake_run)
+
+    server_locks._download(["sdist-only==1.0"], tmp_path, "x86_64")
+
+    assert [("--no-binary" in c) for c in calls] == [False, True]  # no third call with an empty requirement list

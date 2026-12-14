@@ -137,7 +137,7 @@ def _download(requirements: list[str], dest: Path, arch: str) -> None:
     wheels = ["--only-binary", ":all:", "--python-version", TARGET_PYTHON_VERSION, "--implementation", "cp"]
     for tag in ("manylinux_2_39", "manylinux_2_28", "manylinux_2_17", "manylinux2014"):
         wheels += ["--platform", f"{tag}_{arch}"]
-    while True:
+    while requirements:
         result = run([*pip, *wheels, *requirements], capture_output=True, text=True, check=False)
         if result.returncode == 0:
             return
