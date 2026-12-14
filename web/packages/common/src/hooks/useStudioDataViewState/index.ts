@@ -216,7 +216,7 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
   );
 
   // Selection belongs to one search/filter/tab combination, however the URL came to change.
-  const selectionScope = `${search}\n${filtersParam}\n${urlTab}`;
+  const selectionScope = JSON.stringify([search, filtersParam, urlTab]);
   const [clearedScope, setClearedScope] = useState(selectionScope);
   if (clearedScope !== selectionScope) {
     setClearedScope(selectionScope);
@@ -309,7 +309,8 @@ export const useStudioDataViewState = <FilterType = Record<string, unknown>>(
       params.delete(PARAMS.filters);
       setPage(params, 0);
     });
-  }, [write, setPage]);
+    clearSelection();
+  }, [write, setPage, clearSelection]);
 
   const pagination = useMemo(
     () => ({

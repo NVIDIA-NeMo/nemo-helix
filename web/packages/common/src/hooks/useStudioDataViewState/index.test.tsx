@@ -422,6 +422,16 @@ describe('useStudioDataViewState (URL-owned)', () => {
     expect(result.current.sorting.state).toBe(first);
   });
 
+  it('resetFilters from a later page clears selection even with no filters to remove', () => {
+    const { result } = setup({ page: '3' });
+
+    act(() => result.current.rowSelection.set({ r1: true }));
+    act(() => result.current.resetFilters());
+
+    expect(urlParams.get('page')).toBeNull();
+    expect(result.current.rowSelection.state).toEqual({});
+  });
+
   it('without defaultTab the tab stays local and the URL tab param is ignored', () => {
     const { result } = setup({ tab: 'traces', page: '3' }, { tab: 'accepted' });
     expect(result.current.tab.state).toBe('accepted');
