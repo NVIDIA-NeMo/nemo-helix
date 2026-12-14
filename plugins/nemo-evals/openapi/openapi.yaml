@@ -1331,14 +1331,15 @@ paths:
         \ be fixed first. A task that isn't\n`refused` passes these network checks\
         \ only; it can still fail to run for other reasons, such as its\nimage build.\n\
         \nOnly host names are reported. The policy a sandbox is sent also denies private\
-        \ address ranges, and\nlets it reach the cluster's DNS resolver addresses,\
-        \ which aren't listed. The one exception is a\n`no-network` task under a profile\
-        \ with no `agent_channel`: its sandbox is denied everything. When\n`enforced`\
-        \ is false the profile's rules are never read back from the sandbox, so treat\
-        \ the hosts as\nunenforced. With `egress_verification` `default_action`, a\
-        \ sandbox that allows more than the hosts\nlisted is only logged, so the list\
-        \ is what was requested, not a verified complete one.\n\nThe caller must be\
-        \ able to read the taskset and each of its tasks."
+        \ address ranges,\nexcept addresses the profile allows and the cluster's DNS\
+        \ resolver addresses, which aren't listed, so\nthe preview doesn't show which\
+        \ private addresses a sandbox can reach. The one exception is a\n`no-network`\
+        \ task under a profile with no `agent_channel`: its sandbox is denied everything.\
+        \ When\n`enforced` is false the profile's rules are never read back from the\
+        \ sandbox, so treat the hosts as\nunenforced. With `egress_verification` `default_action`,\
+        \ a sandbox that allows more than the hosts\nlisted is only logged, so the\
+        \ list is what was requested, not a verified complete one.\n\nThe caller must\
+        \ be able to read the taskset and each of its tasks."
       operationId: preview_sandbox_profile_network_apis_evals_v2_workspaces__workspace__agent_evaluate_sandbox_profiles__profile__network_get
       parameters:
       - name: workspace
@@ -9713,10 +9714,12 @@ components:
             type: string
           type: array
           title: Agent Setup Hosts
-          description: Hosts opened on top of the agent sandbox's allowed_hosts only
-            while the agent installs itself, then removed. Empty when the profile
-            configures none or egress_verification is off. They also aren't opened
-            in a trial that runs on its agent layer, where the agent is already installed.
+          description: 'Hosts opened on top of the agent sandbox''s allowed_hosts
+            only while the agent installs itself, then removed. Empty when the profile
+            configures none or egress_verification is off. The preview doesn''t know
+            the run''s agent, so the hosts are listed even when a trial wouldn''t
+            open them: on an agent layer, for an agent loaded from agent_dir, or for
+            an agent that installs nothing, such as oracle.'
         tasks:
           items:
             $ref: '#/components/schemas/TaskSandboxNetwork'
@@ -9738,9 +9741,12 @@ components:
 
 
         Host names only: the policy a sandbox is sent also denies private address
-        ranges, which depends on DNS
+        ranges, except addresses the
 
-        answers inside the task Job and isn''t reproduced here.'
+        profile allows. Those rules depend on DNS answers inside the task Job and
+        aren''t reproduced here, so the
+
+        preview doesn''t show which private addresses a sandbox can reach.'
     SandboxSelection:
       properties:
         cpus:

@@ -471,7 +471,10 @@ def test_network_notes_name_the_setup_hosts_and_the_refused_tasks() -> None:
     preview = _preview()
     notes = network_notes(preview, preview.tasks)
     assert notes[0] == f"Profile harbor-web, taskset {PREVIEW['taskset']}, egress check strict."
-    assert "Also open only while the agent installs itself (not on an agent layer): pypi.org" in notes
+    assert (
+        "Also open only while the agent installs itself (not on an agent layer, or for an agent that installs nothing): pypi.org"
+        in notes
+    )
     assert any(note.startswith("1 task(s) ask for hosts") and "default/pypi" in note for note in notes)
     assert not any("unenforced" in note or "default_action" in note for note in notes)
 

@@ -250,8 +250,9 @@ class TaskSandboxNetwork(BaseModel):
 class SandboxNetworkPreview(BaseModel):
     """The network each task of a taskset would get under one sandbox profile, as the deployment is configured now.
 
-    Host names only: the policy a sandbox is sent also denies private address ranges, which depends on DNS
-    answers inside the task Job and isn't reproduced here.
+    Host names only: the policy a sandbox is sent also denies private address ranges, except addresses the
+    profile allows. Those rules depend on DNS answers inside the task Job and aren't reproduced here, so the
+    preview doesn't show which private addresses a sandbox can reach.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -272,8 +273,9 @@ class SandboxNetworkPreview(BaseModel):
     agent_setup_hosts: list[str] = Field(
         description=(
             "Hosts opened on top of the agent sandbox's allowed_hosts only while the agent installs itself, then removed. "
-            "Empty when the profile configures none or egress_verification is off. They also aren't opened in a "
-            "trial that runs on its agent layer, where the agent is already installed."
+            "Empty when the profile configures none or egress_verification is off. The preview doesn't know the "
+            "run's agent, so the hosts are listed even when a trial wouldn't open them: on an agent layer, for an "
+            "agent loaded from agent_dir, or for an agent that installs nothing, such as oracle."
         )
     )
     tasks: list[TaskSandboxNetwork] = Field(description="Every task of the taskset, in taskset order.")

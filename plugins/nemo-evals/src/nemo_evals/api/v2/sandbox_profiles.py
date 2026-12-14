@@ -143,8 +143,9 @@ async def preview_sandbox_profile_network(
     `refused` passes these network checks only; it can still fail to run for other reasons, such as its
     image build.
 
-    Only host names are reported. The policy a sandbox is sent also denies private address ranges, and
-    lets it reach the cluster's DNS resolver addresses, which aren't listed. The one exception is a
+    Only host names are reported. The policy a sandbox is sent also denies private address ranges,
+    except addresses the profile allows and the cluster's DNS resolver addresses, which aren't listed, so
+    the preview doesn't show which private addresses a sandbox can reach. The one exception is a
     `no-network` task under a profile with no `agent_channel`: its sandbox is denied everything. When
     `enforced` is false the profile's rules are never read back from the sandbox, so treat the hosts as
     unenforced. With `egress_verification` `default_action`, a sandbox that allows more than the hosts

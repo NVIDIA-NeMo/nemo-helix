@@ -184,7 +184,7 @@ def network_notes(preview: SandboxNetworkPreview, shown: Sequence[TaskSandboxNet
     notes = [f"Profile {preview.profile}, taskset {preview.taskset}, egress check {preview.egress_verification}."]
     if preview.agent_setup_hosts:
         notes.append(
-            "Also open only while the agent installs itself (not on an agent layer): "
+            "Also open only while the agent installs itself (not on an agent layer, or for an agent that installs nothing): "
             + ", ".join(preview.agent_setup_hosts)
         )
     if not preview.enforced:
@@ -321,8 +321,9 @@ def add_sandbox_profiles_commands(runs: typer.Typer, client_factory: Callable[[]
         A task with - under REFUSED passes these network checks only: it can still fail to run for
         other reasons, such as its image build.
 
-        Host names only: each sandbox also denies private address ranges, and may reach the
-        cluster's DNS resolver addresses, which aren't listed. The one exception is a no-network
+        Host names only: each sandbox also denies private address ranges, except addresses the
+        profile allows and the cluster's DNS resolver addresses, which aren't listed, so the
+        preview doesn't show which private addresses a sandbox can reach. The one exception is a no-network
         task under a profile with no agent channel: its sandbox is denied everything. The JSON
         and YAML outputs list every task, sandbox and refusal separately.
         """
