@@ -139,6 +139,7 @@ REQUEST_HEADERS_TO_DROP = frozenset(
         "x-forwarded-host",  # some backends (e.g. LiteLLM) use this to alter routing
         "x-forwarded-proto",
         "x-forwarded-for",
+        "transfer-encoding",
     }
 )
 RESPONSE_HEADERS_TO_DROP = frozenset(

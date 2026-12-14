@@ -783,3 +783,16 @@ def test_model_entity_proxy_embeddings_json_with_charset_uses_json_pipeline(
     assert response.json()["model"] == "e2e-test/meta_llama-3.2-1b-instruct"
     sent = json.loads(mock_proxy_client.request.call_args.kwargs["data"])
     assert sent == {"input": ["hello"], "input_type": "query", "model": "meta/llama-3.2-1b-instruct"}
+
+
+def test_model_entity_proxy_drops_client_transfer_encoding(client: TestClient, mock_proxy_client):
+    response = client.post(
+        _TTS_URL,
+        content=b"\x00\x01",
+        headers={"content-type": "application/octet-stream", "transfer-encoding": "chunked"},
+    )
+
+    assert response.status_code == 200
+    headers = mock_proxy_client.request.call_args.kwargs["headers"]
+    assert "transfer-encoding" not in headers
+    assert headers["content-length"] == "2"
