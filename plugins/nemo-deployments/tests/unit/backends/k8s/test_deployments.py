@@ -88,6 +88,17 @@ def test_build_in_cluster_endpoints_uses_cluster_dns() -> None:
     assert endpoints[0].url == f"http://{resource_name}.nemo-deployments.svc.cluster.local:8080"
 
 
+def test_named_https_port_advertises_tls_without_changing_port() -> None:
+    container = (
+        sample_always_config()
+        .containers[0]
+        .model_copy(update={"ports": [ContainerPort(name="https", containerPort=8000)]})
+    )
+    [endpoint] = build_in_cluster_endpoints(resource_name="plugin-api", namespace="plugins", containers=(container,))
+    assert endpoint.protocol == "https"
+    assert endpoint.url == "https://plugin-api.plugins.svc.cluster.local:8000"
+
+
 def test_build_in_cluster_endpoints_uses_tcp_scheme_for_udp() -> None:
     resource_name = k8s_deployment_resource_name("default", "task")
     container = (

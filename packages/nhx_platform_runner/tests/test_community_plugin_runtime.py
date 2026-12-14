@@ -4,6 +4,7 @@
 import hashlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -205,6 +206,90 @@ async def test_install_checks_signer_and_matching_public_jwks_before_persisting(
     download.assert_awaited_with("https://gateway.svc/apis/auth/jwks", 65536)
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        "ok",
+        "wrong-id",
+        "wrong-namespace",
+        "wrong-port",
+        "plaintext",
+        "other-host",
+        "missing-executor",
+        "external-cluster",
+        "no-opt-in",
+        "no-auth",
+    ],
+)
+async def test_cross_pod_route_uses_only_registered_tls_service(installed, monkeypatch, change):
+    from nemo_deployments_plugin.backends.labels import k8s_deployment_resource_name
+    from nemo_deployments_plugin.config import DeploymentsConfig
+
+    ns = "plugin-workloads"
+    platform = HelixConfig(
+        plugin_gateway_origin="https://helix-gateway.helix.svc",
+        managed_plugin_namespace=None if change == "no-opt-in" else ns,
+    )
+    auth = AuthConfig.model_validate(
+        {
+            "enabled": True,
+            "direct_bearer_ingress": True,
+            "oidc": {"enabled": True, "audience": "helix", "workload": {"client_id": "workload"}},
+            "token_signing": {"private_key_file": "mounted.pem"},
+        }
+    )
+    monkeypatch.setattr(runtime, "get_auth_config", lambda: AuthConfig(enabled=False) if change == "no-auth" else auth)
+    monkeypatch.setattr(runtime, "get_platform_config", lambda: platform)
+    config = DeploymentsConfig(
+        default_executor="pods",
+        executors=[
+            {
+                "name": "pods",
+                "backend": "k8s",
+                "config": {
+                    "default_namespace": ns,
+                    "kubeconfig_path": "remote" if change == "external-cluster" else None,
+                },
+            }
+        ],
+    )
+    monkeypatch.setattr(DeploymentsConfig, "get", lambda: config)
+    installed.authenticated_workload = True
+    installed.invocation_callbacks = True
+    name = "plugin-demo-api"
+    host = k8s_deployment_resource_name("system", name)
+    expected = f"https://{host}.{ns}.svc.cluster.local:8000"
+    endpoint = SimpleNamespace(
+        name="https",
+        protocol="https",
+        url={
+            "wrong-namespace": expected.replace(ns, "other"),
+            "wrong-port": expected.replace(":8000", ":8443"),
+            "plaintext": expected.replace("https:", "http:"),
+            "other-host": "https://other.example:8000",
+        }.get(change, expected),
+    )
+    dep = SimpleNamespace(
+        id="other" if change == "wrong-id" else "dep-id",
+        name=name,
+        workspace="system",
+        deployment_config=name,
+        executor=None if change == "missing-executor" else "pods",
+        endpoints=[endpoint],
+        status="READY",
+        desired_state="READY",
+    )
+    client = AsyncMock(spec=AsyncDeploymentsClient)
+    client.get_deployment.return_value = SimpleNamespace(data=lambda: dep)
+    if change == "ok":
+        assert await runtime.live_base(installed, client) == expected
+        with pytest.raises(HTTPException, match="installation currently requires a Docker executor"):
+            runtime.check_executor("pods")
+    else:
+        with pytest.raises(HTTPException):
+            await runtime.live_base(installed, client)
+
+
 def test_management_view_does_not_expose_private_registration(installed: PluginInstallation) -> None:
     public = runtime.public_registration(installed).model_dump_json()
     assert "MODE" in public and installed.consent_sha256 in public
@@ -226,7 +311,7 @@ def test_management_view_does_not_expose_private_registration(installed: PluginI
 async def test_routing_rejects_stale_or_unexpected_endpoints(
     installed: PluginInstallation, change: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(runtime, "check_executor", lambda executor: None)
+    monkeypatch.setattr(runtime, "check_executor", lambda executor, *, routing: None)
     dep = {
         "id": "dep-id",
         "workspace": "system",

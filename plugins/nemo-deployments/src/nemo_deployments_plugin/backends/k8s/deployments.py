@@ -196,13 +196,11 @@ def build_in_cluster_endpoints(
     for container in containers:
         for port in container.ports:
             endpoint_name = port.name or f"port-{port.container_port}"
-            is_udp = port.protocol == "UDP"
-            protocol = "tcp" if is_udp else "http"
-            scheme = "tcp" if is_udp else "http"
+            protocol = "tcp" if port.protocol == "UDP" else "https" if port.name == "https" else "http"
             endpoints.append(
                 Endpoint(
                     name=endpoint_name,
-                    url=f"{scheme}://{host}:{port.container_port}",
+                    url=f"{protocol}://{host}:{port.container_port}",
                     protocol=protocol,
                 )
             )

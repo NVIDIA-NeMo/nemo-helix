@@ -51,6 +51,8 @@ platform:
   ngc_api_key_env_var: NGC_API_KEY
   # When true, GET / returns a 301 redirect to /studio. When false, GET / returns 404. This is used to redirect the root URL to the Studio UI. | default: True
   redirect_root_to_studio: true
+  # Dedicated namespace for routing to registered Kubernetes plugin APIs. Unset disables cross-pod routing. Must match the same-cluster executor's explicit default_namespace.
+  managed_plugin_namespace:
   # Operator-owned HTTPS origin from which managed plugins fetch platform JWKS and redeem callbacks. Defaults to the advertised platform URL; does not change the token issuer or browser redirects.
   plugin_gateway_origin:
 ```

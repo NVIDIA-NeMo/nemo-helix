@@ -58,11 +58,25 @@ class HelixConfig(_PluginHelixConfig):
     from CommonServiceConfig instead of the base URL.
     """
 
+    managed_plugin_namespace: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=63,
+        pattern=r"^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$",
+        description="Dedicated namespace for routing to registered Kubernetes plugin APIs. Unset disables cross-pod routing. Must match the same-cluster executor's explicit default_namespace.",
+    )
     plugin_gateway_origin: str | None = Field(
         default=None,
         description="Operator-owned HTTPS origin from which managed plugins fetch platform JWKS and redeem callbacks. "
         "Defaults to the advertised platform URL; does not change the token issuer or browser redirects.",
     )
+
+    @field_validator("managed_plugin_namespace")
+    @classmethod
+    def require_plugin_workload_namespace(cls, value: str | None) -> str | None:
+        if value == "default" or (value and value.startswith("kube-")):
+            raise ValueError("managed_plugin_namespace must be a dedicated workload namespace")
+        return value
 
     @field_validator("plugin_gateway_origin")
     @classmethod

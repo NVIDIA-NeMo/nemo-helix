@@ -61,7 +61,8 @@ async def registry_clients() -> AsyncGenerator[tuple[NemoEntitiesClient, AsyncDe
             raise HTTPException(503, "Plugin registry or deployments service is unavailable") from exc
 
 
-def check_executor(executor: str | None = None) -> None:
+def check_executor(executor: str | None = None, *, routing: bool = False) -> str | None:
+    """Return the trusted namespace for same-cluster routing, or None for local Docker."""
     auth = get_auth_config()
     if auth.enabled:
         if (
@@ -86,8 +87,26 @@ def check_executor(executor: str | None = None) -> None:
 
     config = DeploymentsConfig.get()
     name = executor or config.default_executor
-    if not any(e.name == name and e.backend == "docker" for e in config.executors):
-        raise HTTPException(501, "Image plugin installation currently requires a Docker executor")
+    entry = next((e for e in config.executors if e.name == name), None)
+    if entry is not None and entry.backend == "docker":
+        return None
+    if routing and executor and entry is not None and entry.backend == "k8s":
+        platform = get_platform_config()
+        namespace = platform.managed_plugin_namespace
+        if not (
+            auth.enabled
+            and auth.direct_bearer_ingress
+            and platform.plugin_gateway_origin
+            and namespace
+            and entry.config.get("default_namespace") == namespace
+            and not entry.config.get("kubeconfig_path")
+        ):
+            raise HTTPException(
+                503,
+                "Cross-pod plugin routing requires direct auth and an explicitly configured same-cluster plugin namespace and HTTPS gateway",
+            )
+        return namespace
+    raise HTTPException(501, "Image plugin installation currently requires a Docker executor")
 
 
 async def live_base(record: PluginInstallation, deployments_client: AsyncDeploymentsClient) -> str:
@@ -101,6 +120,8 @@ async def live_base(record: PluginInstallation, deployments_client: AsyncDeploym
     if (
         not record.resources.deployment_id
         or dep.id != record.resources.deployment_id
+        or dep.name != name
+        or dep.workspace != SYSTEM_WORKSPACE
         or dep.deployment_config != name
         or dep.status != "READY"
         or dep.desired_state != "READY"
@@ -109,8 +130,19 @@ async def live_base(record: PluginInstallation, deployments_client: AsyncDeploym
         raise HTTPException(503, "Plugin API deployment is not ready")
     if record.authenticated_workload != get_auth_config().enabled:
         raise HTTPException(503, "Plugin authentication mode changed; reinstall under the intended mode")
-    check_executor(dep.executor)
+    namespace = check_executor(dep.executor, routing=True)
     endpoint = dep.endpoints[0]
+    if namespace is not None:
+        from nemo_deployments_plugin.backends.labels import k8s_deployment_resource_name
+
+        api = record.snapshot.plugin.components.api if isinstance(record.snapshot, DeploymentManifest) else None
+        if not (record.authenticated_workload and record.invocation_callbacks and record.allows_traffic and api):
+            raise HTTPException(503, "Cross-pod plugin route requires a ready authenticated installation")
+        service = k8s_deployment_resource_name(SYSTEM_WORKSPACE, name)
+        expected = f"https://{service}.{namespace}.svc.cluster.local:{api.port}"
+        if endpoint.name != "https" or endpoint.protocol != "https" or endpoint.url != expected:
+            raise HTTPException(503, "Unexpected Kubernetes plugin endpoint")
+        return expected
     parsed = urlsplit(endpoint.url)
     # The local Docker executor publishes one loopback host port. A manifest
     # cannot supply this origin. Other transports require their own validation.
