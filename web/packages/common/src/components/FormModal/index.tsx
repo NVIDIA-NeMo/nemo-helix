@@ -9,7 +9,6 @@
  * without an express license agreement from NVIDIA CORPORATION or
  * its affiliates is strictly prohibited.
  */
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import {
   Block,
   Button,
@@ -61,7 +60,7 @@ export interface FormModalProps {
   cancelableWhileDisabled?: boolean;
   attributes?: {
     CancelButton?: ComponentProps<typeof Button>;
-    SubmitButton?: ComponentProps<typeof LoadingButton>;
+    SubmitButton?: ComponentProps<typeof Button>;
     Form?: ComponentPropsWithoutRef<'form'>;
   };
 }
@@ -140,7 +139,8 @@ export const FormModal: FC<PropsWithChildren<FormModalProps>> = ({
                   >
                     {cancelButtonText || 'Cancel'}
                   </Button>
-                  <LoadingButton
+                  <Button
+                    color="brand"
                     type="submit"
                     disabled={disabled || submitDisabled}
                     onClick={(e) => {
@@ -150,7 +150,7 @@ export const FormModal: FC<PropsWithChildren<FormModalProps>> = ({
                     {...attributes?.SubmitButton}
                   >
                     {submitButtonText}
-                  </LoadingButton>
+                  </Button>
                 </Flex>
               )}
             </ModalFooter>

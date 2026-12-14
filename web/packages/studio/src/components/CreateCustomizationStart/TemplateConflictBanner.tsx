@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { Banner, Button, Flex, Modal, Stack, Text } from '@nvidia/foundations-react-core';
 import type { TemplateFilesetConflict } from '@studio/components/CreateCustomizationStart/templatePreflight';
 import { getFilesetRoute } from '@studio/routes/utils';
@@ -56,9 +55,9 @@ export const TemplateConflictBanner: FC<Props> = ({ conflict, onRename, onReplac
                 Open fileset
               </Link>
             </Button>
-            <LoadingButton kind="secondary" loading={busy} onClick={onRename}>
+            <Button color="brand" kind="secondary" loading={busy} onClick={onRename}>
               Create under a different name
-            </LoadingButton>
+            </Button>
             <Button
               kind="tertiary"
               color="danger"
@@ -87,7 +86,7 @@ export const TemplateConflictBanner: FC<Props> = ({ conflict, onRename, onReplac
             <Button kind="tertiary" onClick={() => setConfirmingReplace(false)}>
               Cancel
             </Button>
-            <LoadingButton
+            <Button
               color="danger"
               loading={busy}
               onClick={() => {
@@ -96,7 +95,7 @@ export const TemplateConflictBanner: FC<Props> = ({ conflict, onRename, onReplac
               }}
             >
               Delete and rebuild
-            </LoadingButton>
+            </Button>
           </Flex>
         </Stack>
       </Modal>

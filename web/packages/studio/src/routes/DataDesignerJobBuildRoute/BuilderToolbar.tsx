@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ControlledTextInput } from '@nemo/common/src/components/form/ControlledTextInput';
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { Stop, WindowCode, ChartTree, Pencil, LineSegment } from '@nemo/icons/icons';
 import { Button, Flex, SegmentedControl, Tag, Text } from '@nvidia/foundations-react-core';
 import type { StartOptionTag } from '@studio/components/CreateFilesetStart/types';
@@ -118,21 +117,21 @@ export const BuilderToolbar: FC<BuilderToolbarProps> = memo(function BuilderTool
             }}
           />
         </Flex>
-        <LoadingButton
+        <Button
           kind="secondary"
           color="neutral"
           loading={isPreviewing}
           onClick={onPreview}
-        >{`Preview ${previewRows} rows`}</LoadingButton>
+        >{`Preview ${previewRows} rows`}</Button>
         {isPreviewing && (
           <Button kind="tertiary" color="danger" aria-label="Stop preview" onClick={onStopPreview}>
             <Stop size="16" aria-hidden />
             Stop
           </Button>
         )}
-        <LoadingButton kind="primary" color="brand" loading={isSubmitting} onClick={onSubmit}>
+        <Button kind="primary" color="brand" loading={isSubmitting} onClick={onSubmit}>
           Create fileset
-        </LoadingButton>
+        </Button>
       </Flex>
     </Flex>
   );

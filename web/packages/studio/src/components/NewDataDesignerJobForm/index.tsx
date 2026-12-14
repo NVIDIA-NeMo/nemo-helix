@@ -3,7 +3,6 @@
 
 import { zodResolver } from '@hookform/resolvers/zod';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { useDataDesignerCreateJob } from '@nemo/sdk/generated/data-designer/data-designer';
 import type { CreateJobRequest as DataDesignerJobRequest } from '@nemo/sdk/generated/data-designer/schema';
 import { useModelsListProviders } from '@nemo/sdk/generated/platform/model-providers';
@@ -252,17 +251,18 @@ export const NewDataDesignerJobForm: FC = () => {
                 Cancel
               </Button>
               <Flex gap="density-md">
-                <LoadingButton
+                <Button
+                  color="brand"
                   type="button"
                   kind="secondary"
                   onClick={runPreview}
                   loading={isPreviewing}
                 >
                   Preview
-                </LoadingButton>
-                <LoadingButton type="submit" color="brand" loading={isSubmitting}>
+                </Button>
+                <Button type="submit" color="brand" loading={isSubmitting}>
                   Create Job
-                </LoadingButton>
+                </Button>
               </Flex>
             </Flex>
           }

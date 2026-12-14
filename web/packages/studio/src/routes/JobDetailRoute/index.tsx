@@ -5,7 +5,6 @@ import { fetchAllPages } from '@nemo/common/src/api/fetchAllPages';
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
 import { CancelJobButton } from '@nemo/common/src/components/CancelJobButton';
 import { KVPair } from '@nemo/common/src/components/KVPair';
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { LogViewer } from '@nemo/common/src/components/LogViewer';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { StatusBadge } from '@nemo/common/src/components/StatusBadge';
@@ -240,11 +239,11 @@ const JobDetailPage: FC = () => {
                 </Stack>
               ) : null}
               {historyCheck.data ? (
-                <LoadingButton loading={loadingHistory} onClick={refreshHistory}>
+                <Button color="brand" loading={loadingHistory} onClick={refreshHistory}>
                   {history.isFetched
                     ? 'Refresh previous attempt links'
                     : 'Load previous attempt links'}
-                </LoadingButton>
+                </Button>
               ) : null}
               {history.isSuccess &&
               previous.every((entry) => entry.isSuccess && !entry.data.length) ? (

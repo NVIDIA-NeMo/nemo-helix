@@ -5,11 +5,19 @@ import { getErrorMessage } from '@nemo/common/src/api/common/utils';
 import { useModelSearch } from '@nemo/common/src/api/models/useModelSearch';
 import { FilesetSearchableSelect } from '@nemo/common/src/components/FilesetSearchableSelect';
 import { ControlledTextArea } from '@nemo/common/src/components/form/ControlledTextArea';
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import { ModelSelectV2 } from '@nemo/common/src/components/ModelSelectV2/ModelSelectV2';
 import { getEntityReference, getPartsFromReference } from '@nemo/common/src/namedEntity';
 import type { ModelEntity } from '@nemo/sdk/generated/platform/schema';
-import { Banner, Flex, FormField, Grid, List, Stack, Text } from '@nvidia/foundations-react-core';
+import {
+  Banner,
+  Flex,
+  FormField,
+  Grid,
+  List,
+  Stack,
+  Text,
+  Button,
+} from '@nvidia/foundations-react-core';
 import {
   datasetProblem,
   type DraftInputs,
@@ -322,14 +330,15 @@ export const DescribeWithAiPanel: FC<DescribeWithAiPanelProps> = ({ workspace, o
         ) : null}
 
         <Flex align="center" gap="density-md">
-          <LoadingButton
+          <Button
+            color="brand"
             type="submit"
             kind="secondary"
             loading={isGenerating}
             disabled={isDraftDisabled}
           >
             {validation || requestError ? 'Draft again' : 'Draft settings'}
-          </LoadingButton>
+          </Button>
           {status ? (
             <Text kind="body/regular/sm" className="text-secondary" role="status">
               {status}

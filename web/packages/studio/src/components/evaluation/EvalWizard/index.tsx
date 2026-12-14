@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { AccessibleTitle } from '@nemo/common/src/components/AccessibleTitle';
-import { LoadingButton } from '@nemo/common/src/components/LoadingButton';
 import {
   Block,
   Button,
@@ -115,7 +114,7 @@ export const EvalWizard: FC<EvalWizardProps> = ({
                       <Button kind="tertiary" onClick={cancel} disabled={continueLoading}>
                         Cancel
                       </Button>
-                      <LoadingButton
+                      <Button
                         color="brand"
                         kind="primary"
                         loading={continueLoading}
@@ -124,7 +123,7 @@ export const EvalWizard: FC<EvalWizardProps> = ({
                         aria-describedby={showHint ? hintId : undefined}
                       >
                         {continueLabel}
-                      </LoadingButton>
+                      </Button>
                     </Flex>
                   </Flex>
                 }
