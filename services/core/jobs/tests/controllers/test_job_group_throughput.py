@@ -21,6 +21,10 @@ from nhx.core.jobs.job_groups import (
     JobGroupSubmission,
 )
 
+# Hang guard only, not a timing check: keep it well above the event-loop stalls (GC, scheduling)
+# that busy xdist workers hit, or it fires alongside the pass budget and cancels a finished step.
+HANG_GUARD_SECONDS = 30
+
 
 @pytest.fixture
 def group_page(monkeypatch, sample_platform_job_request):
@@ -88,7 +92,7 @@ async def test_page_concurrency_budget_isolation_and_rotation(group_page, monkey
             active -= 1
 
     monkeypatch.setattr(controller, "reconcile_group", work)
-    async with asyncio.timeout(1):
+    async with asyncio.timeout(HANG_GUARD_SECONDS):
         await controller.step(stopped=lambda: False, on_progress=heartbeat)
         assert active == 0
         assert cancelled == [groups[0].id]
@@ -121,7 +125,7 @@ async def test_budget_flushes_acknowledged_identity_once_before_next_pass(group_
     monkeypatch.setattr(controller, "_reconcile_members", members)
     client.update_job_group_members.side_effect = send
     task = asyncio.create_task(controller.step(stopped=lambda: False))
-    async with asyncio.timeout(1):
+    async with asyncio.timeout(HANG_GUARD_SECONDS):
         await entered.wait()
         # Stop during the budget's drain must not cancel an acknowledged report a second time.
         task.cancel()
@@ -153,7 +157,7 @@ async def test_report_timeout_drains_before_return(group_page, monkeypatch):
     monkeypatch.setattr(controller, "_reconcile_members", members)
     monkeypatch.setattr(job_groups, "REPORT_TIMEOUT_SECONDS", 0.05)
     client.update_job_group_members.side_effect = send
-    async with asyncio.timeout(1):
+    async with asyncio.timeout(HANG_GUARD_SECONDS):
         await controller.step(stopped=lambda: False)
     assert drained.is_set()
     assert client.update_job_group_members.await_count == 1
