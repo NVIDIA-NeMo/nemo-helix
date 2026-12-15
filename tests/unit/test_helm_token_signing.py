@@ -738,3 +738,20 @@ def test_upgrade_generates_platform_key_when_workload_keeps_separate_key(tmp_pat
     rendered = yaml.safe_load(result.stdout)
     pem = base64.b64decode(rendered["data"]["private-key.pem"]).decode()
     assert pem.startswith("-----BEGIN RSA PRIVATE KEY-----")
+
+
+def test_disabling_auth_with_workload_profile_renders_valid_auth_config_without_key(tmp_path: Path) -> None:
+    values = _workload_values()
+    values["platformConfig"]["auth"]["enabled"] = False
+    documents = _render_values(tmp_path, values)
+
+    assert _token_signing_secrets(documents) == []
+    assert _token_signing_volume(_pod_spec(documents, "Deployment", "customer-nemo-helix-api")) is None
+    assert _token_signing_volume(_pod_spec(documents, "Deployment", "customer-nemo-helix-core-controller")) is None
+    assert _token_signing_volume(_pod_spec(documents, "Job", "customer-nemo-helix-platform-seed")) is None
+
+    rendered_auth = _platform_config(documents)["auth"]
+    assert "private_key_file" not in rendered_auth.get("token_signing", {})
+    validated = AuthConfig.model_validate(rendered_auth)
+    assert validated.enabled is False
+    assert validated.oidc.workload is not None
