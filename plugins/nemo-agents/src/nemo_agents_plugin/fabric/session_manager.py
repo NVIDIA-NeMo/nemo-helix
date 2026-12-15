@@ -19,6 +19,7 @@ from nemo_agents_plugin.fabric.environment import (
     ensure_local_workspace_dir,
     preserve_deepagents_mcp_cwd,
 )
+from nemo_agents_plugin.fabric.eval_tagging import with_atif_extra
 from nemo_agents_plugin.fabric.runtime import (
     FabricInvocationRequest,
     FabricOneShotRequest,
@@ -344,6 +345,8 @@ class FabricSessionManager:
         except BaseException:
             await release_fabric_workspace(workspace_dir)
             raise
+        if request.atif_extra:
+            fabric_config = with_atif_extra(fabric_config, request.atif_extra)
         one_shot_request = FabricOneShotRequest(
             fabric_config=fabric_config,
             base_dir=self._base_dir,

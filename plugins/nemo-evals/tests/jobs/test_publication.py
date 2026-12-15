@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -54,6 +54,13 @@ from nemo_evals.jobs.publication_spec import (
 )
 from nemo_evals.shared.metric_bundles.bundles import bundle_metric
 from nemo_evals.shared.metric_bundles.hybrid import HybridMetricBundlePackager
+from nemo_helix_plugin.agents.eval_headers import (
+    EVAL_SESSION_HEADER,
+    EVAL_TEST_CASE_HEADER,
+    EVAL_WORKSPACE_HEADER,
+    EVALUATION_HEADER,
+    decode_eval_header,
+)
 from nemo_helix_plugin.intake.client import AsyncIntakeClient
 from nemo_helix_plugin.job_context import JobContext, StoragePaths
 from nemo_helix_plugin.job_results import LocalJobResults
@@ -63,11 +70,14 @@ from nhx_evals_sdk.agent_eval.results import AgentEvalResult, AgentEvalSummary, 
 from nhx_evals_sdk.agent_eval.scores import AgentEvalScoreStatus, AgentEvalTaskScore
 from nhx_evals_sdk.agent_eval.tasks import AgentEvalTask
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrial, AgentEvalTrialStatus, AgentOutput
+from nhx_evals_sdk.enums import AgentFormat
+from nhx_evals_sdk.execution.backends.local.backend import LocalBackend
 from nhx_evals_sdk.execution.metric_execution import run_sync
 from nhx_evals_sdk.metrics.exact_match import ExactMatchMetric
 from nhx_evals_sdk.metrics.protocol import MetricOutput
-from nhx_evals_sdk.values import Model, RunConfigOnline, RunConfigOnlineModel
+from nhx_evals_sdk.values import GenericAgent, Model, RunConfigOnline, RunConfigOnlineModel
 from nhx_evals_sdk.values.agents import NemoAgentToolkitAgent
+from nhx_evals_sdk.values.dataset_schemas import FieldMapping
 from nhx_evals_sdk.values.evidence import CandidateEvidence, EvidenceDescriptor
 from nhx_evals_sdk.values.multi_metric_results import BenchmarkEvaluationResult  # noqa: F401
 from nhx_evals_sdk.values.results import AggregatedMetricResult, EvaluationResult, RowScore
@@ -1028,3 +1038,207 @@ def test_outcome_reads_a_job_output_stored_before_the_rename() -> None:
     outcome = PublicationOutcome.model_validate(legacy)
     assert outcome.evaluation_name == "eval-1"
     assert "evaluation_id" not in outcome.model_dump()
+
+
+# --- the agent's own trace ---------------------------------------------------
+
+
+_PLATFORM_AGENT_URL = "http://agent.test/apis/agents/v2/workspaces/default/agents/triage/-/v1/chat/completions"
+
+
+def _agent_row_spec(dataset: list[dict[str, Any]], **intake: Any) -> EvaluateSpec:
+    return EvaluateSpec(
+        metrics=[_INLINE_METRIC],
+        dataset=dataset,
+        target=GenericAgent(
+            url=_PLATFORM_AGENT_URL,
+            name="triage",
+            format=AgentFormat.GENERIC,
+            body={"messages": [{"role": "user", "content": "{{question}}"}]},
+            response_path="$.choices[0].message.content",
+        ),
+        params=RunConfigOnline(),
+        prompt_template={"question": "{{item.question}}"},
+        field_mapping=FieldMapping(input="question"),
+        publication=RowPublicationSpec(intake=RowIntakePublicationSpec(evaluation_name="eval-1", **intake)),
+    )
+
+
+def _recording_agent(headers: list[httpx.Headers]) -> Callable[..., httpx.Response]:
+    """An agent that records the headers of each request it answers."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        headers.append(request.headers)
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "4"}}]})
+
+    return answer
+
+
+@pytest.fixture
+def agent_and_intake() -> Iterator[tuple[InMemoryIntakeService, list[httpx.Headers]]]:
+    service = InMemoryIntakeService()
+    headers: list[httpx.Headers] = []
+    with respx.mock(assert_all_called=False) as router:
+        router.route(host=urlsplit(INTAKE_TEST_BASE_URL).hostname).mock(side_effect=service)
+        router.route(host="agent.test").mock(side_effect=_recording_agent(headers))
+        yield service, headers
+
+
+def _sent_rows(headers: list[httpx.Headers]) -> set[tuple[str, str]]:
+    return {(decode_eval_header(h[EVAL_SESSION_HEADER]), decode_eval_header(h[EVAL_TEST_CASE_HEADER])) for h in headers}
+
+
+@pytest.mark.parametrize(("test_case_id_field", "second_qid"), [(None, "q-2"), ("qid", "q-2"), ("qid", " café 2 ")])
+def test_each_agent_row_is_told_the_session_its_scores_are_published_under(
+    tmp_path: Path,
+    agent_and_intake: tuple[InMemoryIntakeService, list[httpx.Headers]],
+    test_case_id_field: str | None,
+    second_qid: str,
+) -> None:
+    # Intake shows a row on the agent's trace only when the trace's tag is the session id of the row's
+    # published copy. The real SDK path, field mapping and a repeated row included: the session id the
+    # agent is sent must be the one publishing later computes for that row.
+    service, headers = agent_and_intake
+    dataset = [{"question": "2+2?", "qid": "q-1"}, {"question": "3+3?", "qid": second_qid}]
+    if test_case_id_field is None:
+        dataset.append(dict(dataset[0]))
+
+    AsyncEvaluateJob().run(
+        _agent_row_spec(dataset, test_case_id_field=test_case_id_field).model_dump(),
+        ctx=_job_context(tmp_path, job_id="job-1"),
+        async_client=service.client(),
+    )
+
+    assert len(headers) == len(dataset)
+    assert {(decode_eval_header(h[EVALUATION_HEADER]), h[EVAL_WORKSPACE_HEADER]) for h in headers} == {
+        ("eval-1", "default")
+    }
+    published = {(body["session_id"], body["evaluation_context"]["test_case_name"]) for body in service.atif_requests}
+    assert len(published) == len(dataset)
+    assert _sent_rows(headers) == published
+    assert {row["session_id"] for row in service.evaluator_result_requests} == {session for session, _ in published}
+
+
+def test_a_rerun_of_the_job_tags_and_publishes_each_row_under_its_first_session(
+    tmp_path: Path, agent_and_intake: tuple[InMemoryIntakeService, list[httpx.Headers]]
+) -> None:
+    # A rerun shares the failed attempt's persistent storage. It must reuse the eval sessions, or the
+    # Evaluation counts every row once per attempt.
+    service, headers = agent_and_intake
+    dataset = [{"question": "2+2?"}, {"question": "3+3?"}]
+    ctx = _job_context(tmp_path, job_id="job-1")
+
+    for _ in range(2):
+        AsyncEvaluateJob().run(_agent_row_spec(dataset).model_dump(), ctx=ctx, async_client=service.client())
+
+    first_attempt, rerun = headers[: len(dataset)], headers[len(dataset) :]
+    assert _sent_rows(rerun) == _sent_rows(first_attempt)
+    assert {body["session_id"] for body in service.atif_requests} == {
+        session for session, _ in _sent_rows(first_attempt)
+    }
+
+
+def test_a_rows_eval_session_cannot_be_derived_from_the_job_and_row_ids(tmp_path: Path) -> None:
+    # Anyone who can see the job knows its id and the dataset's row ids. A trace they tag must not be able
+    # to take over a row in Intake, so the session id also carries a secret the job keeps.
+    sent: list[set[tuple[str, str]]] = []
+    for attempt in ("first", "second"):
+        (tmp_path / attempt).mkdir()
+        service = InMemoryIntakeService()
+        headers: list[httpx.Headers] = []
+        with respx.mock(assert_all_called=False) as router:
+            router.route(host=urlsplit(INTAKE_TEST_BASE_URL).hostname).mock(side_effect=service)
+            router.route(host="agent.test").mock(side_effect=_recording_agent(headers))
+            AsyncEvaluateJob().run(
+                _agent_row_spec([{"question": "2+2?"}]).model_dump(),
+                ctx=_job_context(tmp_path / attempt, job_id="job-1"),
+                async_client=service.client(),
+            )
+        sent.append(_sent_rows(headers))
+
+    assert sent[0] != sent[1]
+
+
+def test_rows_sent_to_a_model_carry_no_eval_headers(
+    tmp_path: Path, mocker: MockerFixture, intake: InMemoryIntakeService
+) -> None:
+    mocker.patch("nemo_evals.jobs.job_evaluator.Evaluator", return_value=_FakeRowEvaluator())
+    build = mocker.spy(LocalBackend, "__init__")
+
+    AsyncEvaluateJob().run(
+        _evaluate_spec().model_dump(), ctx=_job_context(tmp_path, job_id="job-1"), async_client=intake.client()
+    )
+
+    backend = build.call_args.args[0]
+    assert backend.row_headers is None
+
+
+@pytest.mark.parametrize(
+    "target_update",
+    [{"url": "http://agent.test/v1/chat/completions"}, {"api_key_secret": "agent-key"}],
+    ids=["outside-the-platform", "own-credential"],
+)
+def test_agents_not_called_through_the_platform_route_get_no_eval_headers(
+    tmp_path: Path,
+    agent_and_intake: tuple[InMemoryIntakeService, list[httpx.Headers]],
+    target_update: dict[str, Any],
+) -> None:
+    service, headers = agent_and_intake
+    spec = _agent_row_spec([{"question": "2+2?"}])
+    assert spec.target is not None
+    spec.target = spec.target.model_copy(update=target_update)
+
+    AsyncEvaluateJob().run(spec.model_dump(), ctx=_job_context(tmp_path, job_id="job-1"), async_client=service.client())
+
+    assert len(headers) == 1
+    assert EVAL_SESSION_HEADER not in headers[0]
+
+
+@pytest.mark.parametrize(("job_id", "publish"), [(None, True), ("job-1", False)])
+def test_agent_rows_carry_no_eval_headers_without_a_job_id_and_a_publication(
+    tmp_path: Path,
+    agent_and_intake: tuple[InMemoryIntakeService, list[httpx.Headers]],
+    job_id: str | None,
+    publish: bool,
+) -> None:
+    service, headers = agent_and_intake
+    spec = _agent_row_spec([{"question": "2+2?"}], required=False)
+    if not publish:
+        spec.publication = None
+
+    AsyncEvaluateJob().run(spec.model_dump(), ctx=_job_context(tmp_path, job_id=job_id), async_client=service.client())
+
+    assert len(headers) == 1
+    assert EVAL_SESSION_HEADER not in headers[0]
+
+
+_REPEATED_QID = [{"question": "2+2?", "qid": "q-1"}, {"question": "3+3?", "qid": "q-1"}]
+
+
+def test_a_repeated_test_case_id_sends_no_eval_headers_when_publication_is_optional(
+    tmp_path: Path, agent_and_intake: tuple[InMemoryIntakeService, list[httpx.Headers]]
+) -> None:
+    service, headers = agent_and_intake
+    spec = _agent_row_spec(_REPEATED_QID, test_case_id_field="qid", required=False)
+
+    result = AsyncEvaluateJob().run(
+        spec.model_dump(), ctx=_job_context(tmp_path, job_id="job-1"), async_client=service.client()
+    )
+
+    assert [EVAL_SESSION_HEADER in h for h in headers] == [False, False]
+    assert "share test case id" in result["publication"]["error"]
+
+
+def test_a_repeated_test_case_id_fails_a_required_publication_before_any_row_is_sent(
+    tmp_path: Path, agent_and_intake: tuple[InMemoryIntakeService, list[httpx.Headers]]
+) -> None:
+    service, headers = agent_and_intake
+    spec = _agent_row_spec(_REPEATED_QID, test_case_id_field="qid", required=True)
+
+    with pytest.raises(PublicationFailedError, match="share test case id"):
+        AsyncEvaluateJob().run(
+            spec.model_dump(), ctx=_job_context(tmp_path, job_id="job-1"), async_client=service.client()
+        )
+
+    assert headers == []
+    assert service.atif_requests == []

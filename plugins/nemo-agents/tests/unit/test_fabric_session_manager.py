@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from mcp.client.stdio import get_default_environment
-from nemo_agents_plugin.agent_config import AgentConfig, McpConfig, McpServerConfig
+from nemo_agents_plugin.agent_config import AgentConfig, McpConfig, McpServerConfig, TelemetryConfig
 from nemo_agents_plugin.fabric import environment, server, session_manager
 from nemo_agents_plugin.fabric.runtime import (
     FabricInvocationRequest,
@@ -1404,3 +1404,38 @@ async def test_zero_concurrency_limit_allows_parallel_sessions(
     await asyncio.wait_for(both_started.wait(), timeout=1)
     release.set()
     await asyncio.gather(first, second)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_one_shot_invocations_carry_only_their_own_atif_extra(
+    private_manager: FabricSessionManager, monkeypatch: pytest.MonkeyPatch, streaming: bool
+) -> None:
+    private_manager._agent_config.telemetry = TelemetryConfig.model_validate(
+        {"enabled": True, "provider": "relay", "atif": {"enabled": True, "extra": {"team": "triage"}}}
+    )
+    extras: list[Any] = []
+
+    async def run_once(request: FabricOneShotRequest, **kwargs: Any) -> FabricRuntimeResult:
+        assert request.fabric_config.relay is not None and request.fabric_config.relay.observability is not None
+        atif = request.fabric_config.relay.observability.atif
+        assert atif is not None
+        extras.append(atif["extra"] if isinstance(atif, dict) else atif.extra)
+        return FabricRuntimeResult(status="succeeded", response="done")
+
+    @asynccontextmanager
+    async def stream_once(request: FabricOneShotRequest, **kwargs: Any) -> Any:
+        await run_once(request)
+        yield object()
+
+    monkeypatch.setattr(session_manager, "run_fabric_agent_once", run_once)
+    monkeypatch.setattr(session_manager, "stream_fabric_agent_once", stream_once)
+    for atif_extra in ({"nemo.eval.session_id": "job-1:case-1"}, None):
+        request = FabricInvocationRequest(input="hello", atif_extra=atif_extra)
+        if streaming:
+            async with private_manager.stream_once(request):
+                pass
+        else:
+            await private_manager.invoke_once(request)
+
+    assert extras == [{"team": "triage", "nemo.eval.session_id": "job-1:case-1"}, {"team": "triage"}]
