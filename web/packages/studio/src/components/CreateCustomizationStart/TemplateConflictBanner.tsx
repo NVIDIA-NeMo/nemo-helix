@@ -55,7 +55,13 @@ export const TemplateConflictBanner: FC<Props> = ({ conflict, onRename, onReplac
                 Open fileset
               </Link>
             </Button>
-            <Button color="brand" kind="secondary" loading={busy} onClick={onRename}>
+            <Button
+              color="brand"
+              kind="secondary"
+              loading={busy}
+              disabled={busy}
+              onClick={onRename}
+            >
               Create under a different name
             </Button>
             <Button
@@ -89,6 +95,7 @@ export const TemplateConflictBanner: FC<Props> = ({ conflict, onRename, onReplac
             <Button
               color="danger"
               loading={busy}
+              disabled={busy}
               onClick={() => {
                 setConfirmingReplace(false);
                 onReplace();

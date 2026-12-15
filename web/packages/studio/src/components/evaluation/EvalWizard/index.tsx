@@ -119,7 +119,7 @@ export const EvalWizard: FC<EvalWizardProps> = ({
                         kind="primary"
                         loading={continueLoading}
                         onClick={canContinue ? onContinue : undefined}
-                        disabled={!canContinue && 'focusable'}
+                        disabled={(!canContinue && 'focusable') || continueLoading}
                         aria-describedby={showHint ? hintId : undefined}
                       >
                         {continueLabel}

@@ -108,7 +108,7 @@ export const SaveTemplateModal: FC<Props> = ({ open, onClose, workspace, job, on
           <Button
             color="brand"
             loading={isPending}
-            disabled={nameError !== undefined}
+            disabled={nameError !== undefined || isPending}
             onClick={() => void save()}
           >
             Save

@@ -257,10 +257,11 @@ export const NewDataDesignerJobForm: FC = () => {
                   kind="secondary"
                   onClick={runPreview}
                   loading={isPreviewing}
+                  disabled={isPreviewing}
                 >
                   Preview
                 </Button>
-                <Button type="submit" color="brand" loading={isSubmitting}>
+                <Button type="submit" color="brand" loading={isSubmitting} disabled={isSubmitting}>
                   Create Job
                 </Button>
               </Flex>

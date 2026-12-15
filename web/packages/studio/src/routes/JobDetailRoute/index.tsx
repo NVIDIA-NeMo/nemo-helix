@@ -239,7 +239,12 @@ const JobDetailPage: FC = () => {
                 </Stack>
               ) : null}
               {historyCheck.data ? (
-                <Button color="brand" loading={loadingHistory} onClick={refreshHistory}>
+                <Button
+                  color="brand"
+                  loading={loadingHistory}
+                  disabled={loadingHistory}
+                  onClick={refreshHistory}
+                >
                   {history.isFetched
                     ? 'Refresh previous attempt links'
                     : 'Load previous attempt links'}

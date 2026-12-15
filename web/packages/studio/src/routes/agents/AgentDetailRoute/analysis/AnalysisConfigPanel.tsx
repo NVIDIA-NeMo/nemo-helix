@@ -158,7 +158,7 @@ export const AnalysisConfigPanel: FC<AnalysisConfigPanelProps> = ({ workspace, a
               size="small"
               onClick={() => setRunModalOpen(true)}
               loading={triggerRun.isPending}
-              disabled={!config || blocksNewRun}
+              disabled={!config || blocksNewRun || triggerRun.isPending}
             >
               Run analysis now
             </Button>

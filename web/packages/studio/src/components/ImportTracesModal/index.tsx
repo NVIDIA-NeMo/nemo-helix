@@ -92,7 +92,7 @@ export const ImportTracesModal: FC<ImportTracesModalProps> = ({
             <Button
               color="brand"
               onClick={handleImport}
-              disabled={!traceImport.canImport}
+              disabled={!traceImport.canImport || isImporting}
               loading={isImporting}
             >
               {isImporting ? IMPORTING_LABEL : 'Import'}

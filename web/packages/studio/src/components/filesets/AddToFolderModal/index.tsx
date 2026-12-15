@@ -261,7 +261,7 @@ export const AddToFolderModal: FC<AddToFolderModalProps> = ({
           <Button
             color="brand"
             onClick={handleSubmit(onSubmit)}
-            disabled={!selectedFolder || isLoading}
+            disabled={!selectedFolder || isLoading || isPending}
             loading={isPending}
           >
             Move

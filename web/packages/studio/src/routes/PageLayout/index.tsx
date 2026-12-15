@@ -82,6 +82,7 @@ const AuthErrorView = ({
                 color="neutral"
                 kind="secondary"
                 loading={isSigningOut}
+                disabled={isSigningOut}
                 onClick={handleSignOut}
               >
                 {isSigningOut ? 'Signing out…' : 'Sign out'}

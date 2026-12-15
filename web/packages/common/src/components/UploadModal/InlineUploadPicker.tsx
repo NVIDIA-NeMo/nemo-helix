@@ -121,7 +121,13 @@ const InlineUploadPickerContent: FC<InnerProps> = ({
   const addButton = useMemo(
     () =>
       autoCommit ? null : (
-        <Button type="button" color="brand" loading={isSubmitting} onClick={handleAdd}>
+        <Button
+          type="button"
+          color="brand"
+          loading={isSubmitting}
+          disabled={isSubmitting}
+          onClick={handleAdd}
+        >
           {addButtonText}
         </Button>
       ),

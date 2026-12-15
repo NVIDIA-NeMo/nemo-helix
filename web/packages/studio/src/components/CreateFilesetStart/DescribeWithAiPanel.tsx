@@ -97,7 +97,7 @@ export const DescribeWithAiPanel: FC<DescribeWithAiPanelProps> = ({ workspace, o
               type="submit"
               kind="secondary"
               loading={pendingAction === 'generate'}
-              disabled={isBusy}
+              disabled={isBusy || pendingAction === 'generate'}
             >
               {validation || requestError ? 'Regenerate' : 'Generate'}
             </Button>

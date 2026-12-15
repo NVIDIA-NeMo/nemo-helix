@@ -82,7 +82,13 @@ const UploadModalContent: FC<UploadModalProps> = ({
             <Button kind="tertiary" onClick={handleUserClose} type="button">
               {cancelButtonText}
             </Button>
-            <Button type="button" color="brand" loading={isSubmitting} onClick={handleSubmit}>
+            <Button
+              type="button"
+              color="brand"
+              loading={isSubmitting}
+              disabled={isSubmitting}
+              onClick={handleSubmit}
+            >
               {submitButtonText}
             </Button>
           </ModalFooter>

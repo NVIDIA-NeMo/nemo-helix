@@ -41,7 +41,7 @@ export const StartFooter: FC<StartFooterProps> = ({
           kind="primary"
           loading={continueLoading}
           onClick={onContinue}
-          disabled={!canContinue}
+          disabled={!canContinue || continueLoading}
         >
           {continueLabel}
         </Button>

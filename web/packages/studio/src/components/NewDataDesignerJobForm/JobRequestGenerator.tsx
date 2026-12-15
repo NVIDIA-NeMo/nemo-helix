@@ -152,7 +152,7 @@ export function JobRequestGenerator<T extends FieldValues>({
           kind="secondary"
           onClick={runGeneration}
           loading={isGenerating}
-          disabled={disabled || !description?.trim() || !modelRef}
+          disabled={disabled || !description?.trim() || !modelRef || isGenerating}
         >
           {hasContent ? 'Regenerate' : 'Generate'}
         </Button>

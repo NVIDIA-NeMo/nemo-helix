@@ -41,7 +41,7 @@ export const CustomizeModelButton: FC<CustomizeModelButtonProps> = ({ workspace,
       className="flex-1"
       onClick={goToFineTuning}
       loading={isLoading}
-      disabled={!canFineTune}
+      disabled={!canFineTune || isLoading}
     >
       Customize this Model
     </Button>

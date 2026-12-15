@@ -335,7 +335,7 @@ export const DescribeWithAiPanel: FC<DescribeWithAiPanelProps> = ({ workspace, o
             type="submit"
             kind="secondary"
             loading={isGenerating}
-            disabled={isDraftDisabled}
+            disabled={isDraftDisabled || isGenerating}
           >
             {validation || requestError ? 'Draft again' : 'Draft settings'}
           </Button>

@@ -122,7 +122,7 @@ export const UploadToFolderModal: FC<UploadToFolderModalProps> = ({
           <Button
             color="brand"
             onClick={handleConfirm}
-            disabled={uploadItems.length === 0}
+            disabled={uploadItems.length === 0 || isSubmitting}
             loading={isSubmitting}
           >
             Upload

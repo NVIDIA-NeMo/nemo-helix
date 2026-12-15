@@ -121,6 +121,7 @@ export const BuilderToolbar: FC<BuilderToolbarProps> = memo(function BuilderTool
           kind="secondary"
           color="neutral"
           loading={isPreviewing}
+          disabled={isPreviewing}
           onClick={onPreview}
         >{`Preview ${previewRows} rows`}</Button>
         {isPreviewing && (
@@ -129,7 +130,13 @@ export const BuilderToolbar: FC<BuilderToolbarProps> = memo(function BuilderTool
             Stop
           </Button>
         )}
-        <Button kind="primary" color="brand" loading={isSubmitting} onClick={onSubmit}>
+        <Button
+          kind="primary"
+          color="brand"
+          loading={isSubmitting}
+          disabled={isSubmitting}
+          onClick={onSubmit}
+        >
           Create fileset
         </Button>
       </Flex>

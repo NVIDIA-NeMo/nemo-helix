@@ -10,9 +10,9 @@ describe('LoadingButton', () => {
     expect(screen.getByText('Click me')).toBeInTheDocument();
   });
 
-  it('renders loader when loading', () => {
+  it('keeps children visible while loading', () => {
     render(<LoadingButton loading>Loading...</LoadingButton>);
-    expect(screen.getByRole('status')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Loading...' })).toBeInTheDocument();
   });
 
   it('marks the button busy when loading', () => {

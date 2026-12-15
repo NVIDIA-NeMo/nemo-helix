@@ -89,6 +89,7 @@ export const AgentConfigPanel: FC<AgentConfigPanelProps> = ({
                   className="shrink-0"
                   onClick={onRefresh}
                   loading={isPending}
+                  disabled={isPending}
                 >
                   <Refresh size="14" aria-hidden />
                   Update to latest
