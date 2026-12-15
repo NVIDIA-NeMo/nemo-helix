@@ -562,6 +562,14 @@ class TestRejectReasoningOnly:
         hook = RejectReasoningOnly("target", allow_reasoning_fallback=True)
         usable = {"choices": [{"message": {"content": None, "reasoning_content": "thought"}}]}
         assert hook.postprocess(usable) is usable
+        # The fallback text can come from a later choice.
+        later = {
+            "choices": [
+                {"message": {"content": None}, "finish_reason": "length"},
+                {"message": {"content": None, "reasoning_content": "thought"}},
+            ]
+        }
+        assert hook.postprocess(later) is later
         for choice in (
             {"message": {"content": None, "reasoning": "thought"}},
             {"message": {"content": None, "reasoning_content": " "}, "finish_reason": "length"},

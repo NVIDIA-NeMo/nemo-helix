@@ -27,7 +27,6 @@ from nhx_evals_sdk.agent_eval.results import AgentEvalResult
 from nhx_evals_sdk.agent_eval.runtimes.gym.results import SCORED_OUTSIDE_HELIX
 from nhx_evals_sdk.agent_eval.scores import AgentEvalScoreStatus
 from nhx_evals_sdk.agent_eval.trials import AgentEvalTrialStatus
-from nhx_evals_sdk.inference import TokenBudgetExhaustedError
 from nhx_evals_sdk.values.multi_metric_results import BenchmarkEvaluationResult
 from nhx_evals_sdk.values.protocol import MetricOutput
 from nhx_evals_sdk.values.results import EvaluationResult, row_status
@@ -89,11 +88,12 @@ def agent_eval_outcome(result: AgentEvalResult, *, external_scoring: bool = Fals
     reused trials keep their capture marker, and a job that scores them must still produce scores.
     """
     # Several judges can run out of tokens on the same trial. Count it once.
+    # Read the serialized exception name without loading the OpenAI client at plugin startup.
     budget_failures = {
         (score.task_id, score.trial_id)
         for score in result.scores
         if score.status is AgentEvalScoreStatus.FAILED
-        and any(d.details.get("exception_type") == TokenBudgetExhaustedError.__name__ for d in score.diagnostics)
+        and any(d.details.get("exception_type") == "TokenBudgetExhaustedError" for d in score.diagnostics)
     }
     errored = sum(
         1

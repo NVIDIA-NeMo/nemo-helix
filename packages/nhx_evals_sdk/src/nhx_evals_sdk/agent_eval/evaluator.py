@@ -626,7 +626,7 @@ def _trial_from_sample(
         # Reasoning models that exhaust the token budget can return only
         # `reasoning_content` with empty `content`. Fall back to that text so the
         # trial stays scorable instead of being dropped as empty output.
-        output_text = _reasoning_content_fallback(sample.get("response"))
+        output_text = inference.reasoning_content_fallback(sample.get("response"))
         if output_text is not None:
             log.warning("Trial %r has no final answer. Using reasoning_content as the trial output.", trial_id)
     evidence = sample.get("evidence")
@@ -765,22 +765,6 @@ def _warn_invalid_live_usage_counts(trial_id: str, usage: Mapping[str, Any]) -> 
                 details_key,
                 details[CACHED_TOKENS_KEY],
             )
-
-
-def _reasoning_content_fallback(response: Any) -> str | None:
-    if not isinstance(response, dict):
-        return None
-    choices = response.get("choices")
-    if not isinstance(choices, list):
-        return None
-    for choice in choices:
-        message = choice.get("message") if isinstance(choice, dict) else None
-        if not isinstance(message, dict):
-            continue
-        reasoning = message.get("reasoning_content")
-        if isinstance(reasoning, str) and reasoning.strip():
-            return reasoning
-    return None
 
 
 def _failed_generation_trial(

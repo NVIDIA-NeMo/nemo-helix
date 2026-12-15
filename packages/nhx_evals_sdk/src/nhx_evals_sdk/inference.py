@@ -163,6 +163,21 @@ class PostprocessResponse(ABC):
         pass
 
 
+def reasoning_content_fallback(response: Any) -> str | None:
+    """Return the first nonblank `reasoning_content` across all choices."""
+    choices = response.get("choices") if isinstance(response, dict) else None
+    if not isinstance(choices, list):
+        return None
+    for choice in choices:
+        message = choice.get("message") if isinstance(choice, dict) else None
+        if not isinstance(message, dict):
+            continue
+        reasoning = message.get("reasoning_content")
+        if isinstance(reasoning, str) and reasoning.strip():
+            return reasoning
+    return None
+
+
 def _has_reasoning(message: dict) -> bool:
     return any(
         isinstance(value, str) and value.strip()
@@ -216,8 +231,8 @@ class RejectReasoningOnly(PostprocessResponse):
         # The provider withheld the answer. A larger token budget would not help.
         if choices[0].get("finish_reason") == "content_filter":
             return response
-        fallback = message.get("reasoning_content")
-        if self.allow_reasoning_fallback and isinstance(fallback, str) and fallback.strip():
+        # Match the caller's fallback, which accepts reasoning text from any choice.
+        if self.allow_reasoning_fallback and reasoning_content_fallback(response) is not None:
             return response
         if _has_reasoning(message) or _has_reasoning_usage(response):
             problem = (
