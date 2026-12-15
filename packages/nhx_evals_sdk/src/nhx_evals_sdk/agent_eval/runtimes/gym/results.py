@@ -769,6 +769,23 @@ def gym_scoring_metrics(
     return metrics
 
 
+def reject_reward_views(tasks: Sequence[AgentEvalTask], scoring: GymScoring) -> None:
+    """Raise ``ValueError`` before any rollout when external scoring would leave a task's view without its reward."""
+    from nhx_evals_sdk.metrics.runner_rewards import GymRewardMetric
+    from nhx_evals_sdk.metrics.utils import metric_type_name
+
+    if scoring != "external":
+        return
+    for task in tasks:
+        reward = {metric_type_name(metric) for metric in task.metrics if isinstance(metric, GymRewardMetric)}
+        for name, view in task.views.items():
+            if any(signal.metric in reward for signal in view.signals):
+                raise ValueError(
+                    f"task {task.id!r}: view {name!r} reads the Gym reward, which external scoring does not "
+                    "report; remove the view or use scoring 'gym'"
+                )
+
+
 def natively_scored_components(tasks: Sequence[AgentEvalTask], trials: Sequence[AgentEvalTrial]) -> frozenset[str]:
     """The reward components scored per trial as ``gym_reward.<component>``, so Gym's own aggregates are redundant.
 

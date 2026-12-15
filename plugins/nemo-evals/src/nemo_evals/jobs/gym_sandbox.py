@@ -748,12 +748,15 @@ class SessionBackedGymRunner:
 
     async def run_tasks(self, tasks: Any, config: Any = None) -> Any:
         import sandboxed_gym.orchestrator as gym_orchestrator
+        from nhx_evals_sdk.agent_eval.runtimes.gym.results import reject_reward_views
         from nhx_evals_sdk.agent_eval.runtimes.gym.sandboxed import (
             SandboxedGymAgentTaskRunner,
             SandboxedGymRuntimeConfig,
         )
         from sandboxed_gym import SandboxedGymOrchestrator, SandboxedGymServeConfig
         from sandboxed_gym.job_reaper import reap_job_sandboxes
+
+        reject_reward_views(tasks, self._target.scoring)
 
         payload = serve_config(
             self._target,

@@ -6385,10 +6385,9 @@ components:
           - external
           title: Scoring
           description: 'Who grades the run. `gym` scores the verifier''s reward. `external`
-            records the rollouts for grading outside Helix: no reward is reported,
-            a rollout the environment masked without a `failure_kind` counts as captured
-            rather than errored unless its response holds no answer, and the run fails
-            only when no rollout was captured.'
+            captures rollouts for grading outside Helix: no reward is reported, a
+            rollout that answered without failing counts as captured, and the run
+            fails only if none did.'
           default: gym
       additionalProperties: false
       type: object

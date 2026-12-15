@@ -50,6 +50,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.results import (
     gym_scoring_metrics,
     natively_scored_components,
     read_run_aggregations,
+    reject_reward_views,
     require_full_coverage,
     trials_from_rollouts,
 )
@@ -175,6 +176,7 @@ class GymAgentTaskRunner:
     ) -> list[AgentEvalTrial]:
         run_id = config.run_id if config is not None and config.run_id else str(uuid4())
         cfg = self._config
+        reject_reward_views(tasks, cfg.scoring)
         self._run_aggregations = None  # reset per run so a reused runner never leaks a prior run's numbers
         self._component_names: frozenset[str] = frozenset()
         # don't cache the resolved env secrets in self because they may change between runs

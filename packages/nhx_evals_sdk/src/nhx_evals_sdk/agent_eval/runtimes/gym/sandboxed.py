@@ -57,6 +57,7 @@ from nhx_evals_sdk.agent_eval.runtimes.gym.results import (
     gym_scoring_metrics,
     natively_scored_components,
     read_run_aggregations,
+    reject_reward_views,
     require_full_coverage,
     trials_from_rollouts,
 )
@@ -351,6 +352,7 @@ class SandboxedGymAgentTaskRunner:
         self._run_aggregations = None  # reset per run so a reused runner never leaks prior numbers
         self._component_names: frozenset[str] = frozenset()
         cfg = self._config
+        reject_reward_views(tasks, cfg.scoring)
 
         if config is not None and config.work_dir is not None:
             work_dir = Path(config.work_dir) / "gym_run"

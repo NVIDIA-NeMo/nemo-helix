@@ -248,3 +248,21 @@ async def test_external_scoring_reports_no_gym_reward_scores(tmp_path: Path) -> 
     assert errors == {tasks[0].id: None, tasks[1].id: "empty_capture"}
     assert not [score.name for score in result.summary.scores.scores if score.name.startswith("gym_reward")]
     assert not result.scores
+
+
+async def test_external_scoring_rejects_a_view_on_the_gym_reward_before_any_rollout(tmp_path: Path) -> None:
+    from nhx_evals_sdk.agent_eval.tasks import SemanticView, ViewSignal
+    from nhx_evals_sdk.metrics.utils import metric_type_name
+
+    reward = next(metric for metric in _tasks(1)[0].metrics if isinstance(metric, GymRewardMetric))
+    signal = ViewSignal(metric=metric_type_name(reward), output=reward.output_spec()[0].name)
+    task = _tasks(1)[0].model_copy(update={"views": {"quality": SemanticView(reducer="mean", signals=[signal])}})
+
+    async def collect(examples: list[dict[str, Any]]) -> list[Any]:
+        raise AssertionError("no rollout should start")
+
+    runner = SandboxedGymAgentTaskRunner(
+        config=SandboxedGymRuntimeConfig(rollout_url=ROLLOUT_URL, scoring="external"), collect=collect
+    )
+    with pytest.raises(ValueError, match="view 'quality' reads the Gym reward"):
+        await runner.run_tasks([task], AgentEvalRunConfig(work_dir=tmp_path))

@@ -26,10 +26,9 @@ logger = logging.getLogger(__name__)
 DEFAULT_REWARD_KEY = "reward"
 GymScoring = Literal["gym", "external"]
 SCORING_DESCRIPTION = (
-    "Who grades the run. `gym` scores the verifier's reward. `external` records the rollouts for grading "
-    "outside Helix: no reward is reported, a rollout the environment masked without a `failure_kind` counts as "
-    "captured rather than errored unless its response holds no answer, and the run fails only when no rollout "
-    "was captured."
+    "Who grades the run. `gym` scores the verifier's reward. `external` captures rollouts for grading outside "
+    "Helix: no reward is reported, a rollout that answered without failing counts as captured, and the run "
+    "fails only if none did."
 )
 #: Gym's CLI, expected on PATH. Not configurable: these runner configs become serialized job specs,
 #: and a path into somebody's venv is meaningless on the other side of that boundary. Note this name
