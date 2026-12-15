@@ -92,7 +92,7 @@ chart-managed token signing wiring.
 Calculate the config from structured and unrendered base platform, with overrides.
 
 The chart's own executors are added after the merge, which replaces lists: merged, a user's list would drop them.
-That covers its Jobs execution profiles (nemo-helix.chartExecutors) and its OpenShell deployment executor
+That covers its Jobs execution profiles (nemo-helix.chartExecutors and `cpu/gym`) and its OpenShell deployment executor
 (nemo-helix.openshell.deploymentExecutors). A user's entry with the same key replaces the chart's.
 
 When chart-managed token signing is active, auth.token_signing.private_key_file is wired to the mounted Secret path.
