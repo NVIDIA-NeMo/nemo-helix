@@ -4,7 +4,6 @@
 import { getPartsFromNamedEntityRef, type NamedEntityRef } from '@nemo/common/src/namedEntity';
 import {
   ANONYMIZER_ENABLED,
-  ASSISTANT_STUDIO_ENABLED,
   CUSTOMIZER_ENABLED,
   DASHBOARD_ROUTE_ENABLED,
   EVALS_BENCHMARKS_ENABLED,
@@ -81,9 +80,6 @@ export const gateVirtualModelsRoutes = (routes: RouteObject | RouteObject[]) =>
 
 export const gateMembersRoutes = (routes: RouteObject | RouteObject[]) =>
   gateRoutes(MEMBERS_ENABLED, routes);
-
-export const gateAssistantStudioRoutes = (routes: RouteObject | RouteObject[]) =>
-  gateRoutes(ASSISTANT_STUDIO_ENABLED, routes);
 
 export const gateOptimizerRoutes = (routes: RouteObject | RouteObject[]) =>
   gateRoutes(OPTIMIZER_ENABLED, routes);
@@ -711,10 +707,6 @@ export const getAgentsListRoute = (workspace: string, options?: { register?: New
     return `${base}?${new URLSearchParams({ [REGISTER_AGENT_SEARCH_PARAM]: options.register })}`;
   }
   return base;
-};
-
-export const getAssistantChatRoute = (workspace: string) => {
-  return generatePath(ROUTES.workspace.assistantChat, { workspace });
 };
 
 export const getAgentDetailRoute = (workspace: string, agentName: string) => {
