@@ -20,6 +20,8 @@ from nemo_helix_plugin.community_plugins.types import (
     InstallRequest,
     InstallResponse,
     ManifestSource,
+    PluginTaskRunRequest,
+    PluginTaskRunResponse,
     PreviewResponse,
 )
 
@@ -42,6 +44,11 @@ def install_plugin(*, body: InstallRequest) -> InstallResponse: ...
 @get("/apis/plugins/-/installed")
 @abstractmethod
 def list_installed_plugins() -> InstalledPlugins: ...
+
+
+@post("/apis/plugins/-/installed/{name}/task-runs")
+@abstractmethod
+def run_plugin_task(*, name: str, body: PluginTaskRunRequest) -> PluginTaskRunResponse: ...
 
 
 @patch("/apis/plugins/-/installed/{name}")

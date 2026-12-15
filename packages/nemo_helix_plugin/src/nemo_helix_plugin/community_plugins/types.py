@@ -11,8 +11,9 @@ source of truth for the HTTP contract.
 from __future__ import annotations
 
 from typing import Literal
+from uuid import UUID
 
-from nemo_helix_plugin.community_plugins.deployable import DeployablePlugin, DeploymentManifest, EnvName
+from nemo_helix_plugin.community_plugins.deployable import DeployablePlugin, DeploymentManifest, EnvName, Name
 from nemo_helix_plugin.community_plugins.registry import ExternalPlugin, validate_remote_url
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
@@ -79,6 +80,19 @@ class InstallResponse(BaseModel):
     bundle_url: str | None = Field(
         validation_alias=AliasChoices("bundle_url", "bundleUrl"), serialization_alias="bundleUrl"
     )
+
+
+class PluginTaskRunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    task: Name
+    run_id: UUID
+    manifest_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class PluginTaskRunResponse(BaseModel):
+    run_id: UUID
+    workspace: Literal["system"] = "system"
+    deployment: str
 
 
 class EnableRequest(BaseModel):

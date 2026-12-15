@@ -25,11 +25,10 @@ from nemo_helix_plugin.api.pagination import PageParams, make_page_dep
 from nemo_helix_plugin.auth import current_auth_context
 from nemo_helix_plugin.authz import CallerKind, path_rule
 from nemo_helix_plugin.community_plugins.callback_identity import (
-    CONTROLLER_KIND,
+    CREDENTIALLESS_COMPONENTS,
     REGISTRY_PRINCIPAL,
     registry_component_name,
 )
-from nemo_helix_plugin.community_plugins.invocation import INVOCATION_KIND
 from nemo_helix_plugin.entity_client import (
     NemoEntitiesClient,
     NemoEntityConflictError,
@@ -60,8 +59,8 @@ async def create_deployment_config(
     body: CreateDeploymentConfigRequest,
     entity_client: NemoEntitiesClient = Depends(get_entity_client),
 ) -> DeploymentConfig:
-    if body.workload_identity and body.workload_identity.workload_kind in (INVOCATION_KIND, CONTROLLER_KIND):
-        component = "controller" if body.workload_identity.workload_kind == CONTROLLER_KIND else "api"
+    kind = body.workload_identity.workload_kind if body.workload_identity else None
+    if kind and (component := CREDENTIALLESS_COMPONENTS.get(kind)):
         creator = current_auth_context()
         if (
             not creator

@@ -81,10 +81,6 @@ def test_compile_image_api_to_deployments_requests(monkeypatch: pytest.MonkeyPat
             {"components": {"api": API, "controller": {"source": {"build": {"fileset": "system/context"}}}}},
             "digest-pinned",
         ),
-        (
-            {"components": {"api": API, "tasks": [{"name": "rebuild", "source": IMAGE, "command": ["rebuild"]}]}},
-            "Task installation",
-        ),
         ({"components": {"api": API}, "permissions": ["intake.read"]}, "permissions"),
     ],
 )

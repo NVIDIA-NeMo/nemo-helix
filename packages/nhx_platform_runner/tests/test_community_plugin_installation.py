@@ -336,6 +336,11 @@ def test_human_helixadmin_guard(
     monkeypatch.setattr(installation, "get_auth_client", lambda request: auth_client)
     assert rig.client.post(f"{BASE}/preview", json=SOURCE).status_code == status
     if status != 200:
+        result = rig.client.post(
+            f"{BASE}/installed/phoenix/task-runs",
+            json={"task": "check", "manifest_sha256": "0" * 64, "run_id": "4b4806f2-f2a2-4860-8dc0-0f0b12b9a4f2"},
+        )
+        assert result.status_code == 403
         assert rig.external_calls == []
 
 

@@ -6,11 +6,15 @@
 import re
 from uuid import UUID
 
+from nemo_helix_plugin.community_plugins.invocation import INVOCATION_KIND
+
 PLUGIN_CALLBACK_URL_ENV = "NHX_PLUGIN_CALLBACK_URL"
 REGISTRY_PRINCIPAL = "service:plugins"
 PLUGIN_PRINCIPAL_PREFIX = "service:plugin-"
 PLUGIN_WORKLOAD_KIND = "community-plugin"
 CONTROLLER_KIND = "community-plugin-controller"
+TASK_KIND = "community-plugin-task"
+CREDENTIALLESS_COMPONENTS = {INVOCATION_KIND: "api", CONTROLLER_KIND: "controller", TASK_KIND: "task"}
 
 
 def callback_role_name(principal: str, installation_id: str, workspace: str) -> str:
@@ -28,7 +32,7 @@ def canonical_installation_id(value: object) -> str | None:
 
 def registry_component_name(workload_id: str | None, component: str) -> str | None:
     """Validate the physical name, never infer workload authority from it alone."""
-    if not workload_id or component not in {"api", "controller"}:
+    if not workload_id or component not in CREDENTIALLESS_COMPONENTS.values():
         return None
     match = re.fullmatch(rf"system/plugin-([a-z][a-z0-9]*(?:-[a-z0-9]+)*)-{component}", workload_id)
     return match[1] if match is not None and 2 <= len(match[1]) <= 80 else None

@@ -22,6 +22,7 @@ class _CommunityPluginsMethods:
     preview_plugin = method(endpoints.preview_plugin)
     install_plugin = method(endpoints.install_plugin)
     list_installed_plugins = method(endpoints.list_installed_plugins)
+    run_plugin_task = method(endpoints.run_plugin_task)
     set_plugin_enabled = method(endpoints.set_plugin_enabled)
     uninstall_plugin = method(endpoints.uninstall_plugin)
 

@@ -26,7 +26,13 @@ from nemo_helix_plugin.community_plugins.deployable import (
 )
 from nemo_helix_plugin.community_plugins.invocation import SUPPORTED_CALLBACK_PERMISSIONS
 from nemo_helix_plugin.community_plugins.registry import ExternalPlugin
-from nemo_helix_plugin.community_plugins.types import InstalledImagePlugin, InstalledPlugins, PluginManifest
+from nemo_helix_plugin.community_plugins.types import (
+    InstalledImagePlugin,
+    InstalledPlugins,
+    PluginManifest,
+    PluginTaskRunRequest,
+    PluginTaskRunResponse,
+)
 from nemo_helix_plugin.deployments.client import AsyncDeploymentsClient
 from nemo_helix_plugin.entities import EntityStoreError
 from nemo_helix_plugin.entities.client import AsyncEntitiesClient
@@ -38,12 +44,13 @@ from nhx.common.config import get_auth_config, get_platform_config
 from nhx.platform_runner.community_plugins.build_source import resolve_build
 from nhx.platform_runner.community_plugins.callback_bindings import sync_callback_bindings
 from nhx.platform_runner.community_plugins.image_deployment import validate_api
-from nhx.platform_runner.community_plugins.image_lifecycle import ResourceCollision
+from nhx.platform_runner.community_plugins.image_lifecycle import ComponentResources, ResourceCollision
 from nhx.platform_runner.community_plugins.registration import (
     PluginInstallation,
     reconcile_registration,
     set_desired_state,
 )
+from nhx.platform_runner.community_plugins.task_runs import MAX_RETAINED_RUNS, TaskRun, deployment_name
 
 logger = logging.getLogger(__name__)
 Snapshot = PluginManifest | DeploymentManifest[EnvSetting]
@@ -261,6 +268,42 @@ class CommunityRuntime:
             except NemoEntityConflictError as exc:
                 raise HTTPException(409, "Plugin already installed; uninstall before replacing it") from exc
         self.wake.set()
+
+    async def run_task(self, name: str, body: PluginTaskRunRequest, admin: str) -> PluginTaskRunResponse:
+        task = body.task
+        async with registry_clients() as (client, _):
+            try:
+                record = await client.get(PluginInstallation, name=name, workspace=SYSTEM_WORKSPACE)
+            except NemoEntityNotFoundError as exc:
+                raise HTTPException(404, "Plugin is not installed") from exc
+            if not isinstance(record.snapshot, DeploymentManifest) or task not in {
+                item.name for item in record.snapshot.plugin.components.tasks
+            }:
+                raise HTTPException(404, "Task is not registered")
+            if (
+                not record.allows_traffic
+                or record.consent_sha256 != body.manifest_sha256
+                or record.authenticated_workload != get_auth_config().enabled
+            ):
+                raise HTTPException(409, "Task requires the ready installation and its current consent digest")
+            check_executor()
+            installation = record.resources.installation_id
+            existing = record.task_runs.get(body.run_id)
+            if existing:
+                if existing.task != task or existing.retiring:
+                    raise HTTPException(409, "Run ID is already in use")
+            else:
+                if len(record.task_runs) >= MAX_RETAINED_RUNS:
+                    raise HTTPException(409, "Run limit reached; disable the plugin to clear retained runs")
+                record.task_runs[body.run_id] = TaskRun(
+                    task=task, requested_by=admin, resources=ComponentResources(installation_id=installation)
+                )
+                try:
+                    await client.update(record)
+                except NemoEntityConflictError as exc:
+                    raise HTTPException(409, "Installation changed; retry with the same run ID") from exc
+            self.wake.set()
+            return PluginTaskRunResponse(run_id=body.run_id, deployment=deployment_name(installation, body.run_id))
 
     async def change(self, name: str, desired: Literal["enabled", "disabled", "removed"]) -> None:
         async with registry_clients() as (client, deployments_client):

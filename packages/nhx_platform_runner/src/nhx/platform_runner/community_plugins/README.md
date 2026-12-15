@@ -36,7 +36,16 @@ re-enabling the same installation does not rebuild. Builder artifacts are retain
 An API install may include one digest-pinned controller. It runs its own entrypoint in a separate
 Deployment, without a published port, user credential, auth proxy or workload proof. The registry
 waits for both components before serving the API. Disable stops both; uninstall removes both configs.
-Controller-only installs, task installs and multiple replicas are not supported yet. Use v1 for external services.
+An API install may also register named tasks in its consented manifest. Install and enable **never run a task**.
+A HelixAdmin can explicitly `POST /apis/plugins/-/installed/{name}/task-runs` with `task`, a caller-generated
+UUID `run_id`, and the installation's `manifest_sha256`. The response is `202` with the `system` workspace
+and Deployment name; poll that Deployment for `SUCCEEDED` or `FAILED`. Each run uses the declared image and
+argv as a one-shot Docker Deployment (`Never`), without callback access, a sidecar, or a workload credential.
+This is an operator action, not a workspace-user job submission. Retrying a UUID returns the same Deployment
+while the run is retained. At most 32 runs are retained per installation; disable/uninstall cancels and removes
+all of them. After re-enabling, use a fresh UUID for new work.
+
+Standalone controller/task installs and multiple API replicas are not supported yet. Use v1 for external services.
 
 With authenticated Docker workload exchange and the embedded PDP, `plugin.callback_workspaces` lists the concrete, non-system
 workspaces where the gateway may broker the listed operations during a user invocation.

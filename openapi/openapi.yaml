@@ -12321,6 +12321,38 @@ paths:
             , {\n  method: \"DELETE\",\n});\nif (!response.ok) throw new Error(`HTTP\
             \ ${response.status}`);\nconsole.log(response.status); // no response\
             \ body\n"
+  /apis/plugins/-/installed/{name}/task-runs:
+    post:
+      tags:
+      - External Plugins
+      summary: Run Plugin Task
+      operationId: run_plugin_task_apis_plugins___installed__name__task_runs_post
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PluginTaskRunRequest'
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PluginTaskRunResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /apis/plugins/-/preview:
     post:
       tags:
@@ -25612,6 +25644,47 @@ components:
       - source
       - command
       title: PluginTask
+    PluginTaskRunRequest:
+      properties:
+        task:
+          type: string
+          maxLength: 63
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+          title: Task
+        run_id:
+          type: string
+          format: uuid
+          title: Run Id
+        manifest_sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Manifest Sha256
+      additionalProperties: false
+      type: object
+      required:
+      - task
+      - run_id
+      - manifest_sha256
+      title: PluginTaskRunRequest
+    PluginTaskRunResponse:
+      properties:
+        run_id:
+          type: string
+          format: uuid
+          title: Run Id
+        workspace:
+          type: string
+          const: system
+          title: Workspace
+          default: system
+        deployment:
+          type: string
+          title: Deployment
+      type: object
+      required:
+      - run_id
+      - deployment
+      title: PluginTaskRunResponse
     PolygrafDetection:
       properties:
         server_endpoint:
