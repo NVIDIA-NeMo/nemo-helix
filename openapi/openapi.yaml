@@ -19235,6 +19235,10 @@ components:
       title: HelixJobLogPage
     HelixJobResponse:
       properties:
+        created_by:
+          title: Created By
+          description: Authenticated principal that created the job
+          type: string
         id:
           type: string
           title: Id
@@ -20046,6 +20050,12 @@ components:
       additionalProperties: false
       description: Filter options for listing platform jobs.
       properties:
+        created_by:
+          anyOf:
+          - $ref: '#/components/schemas/StringFilter'
+          - type: string
+          description: Authenticated principal that created the job.
+          title: Created By
         workspace:
           description: Workspace of the job.
           title: Workspace

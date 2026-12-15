@@ -219,6 +219,11 @@ const JobDetailPage: FC = () => {
             <Stack gap="density-xl">
               <KVPair label="Name" value={job?.name ?? ''} loading={isLoadingJob} />
               <KVPair label="ID" value={job?.id ?? ''} loading={isLoadingJob} />
+              <KVPair
+                label="Created by"
+                value={job?.created_by ?? 'Unknown'}
+                loading={isLoadingJob}
+              />
               <KVPair label="Source" value={job?.source ?? ''} loading={isLoadingJob} />
               <KVPair
                 label="Status"
