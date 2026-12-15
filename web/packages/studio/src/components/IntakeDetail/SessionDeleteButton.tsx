@@ -61,7 +61,6 @@ export const SessionDeleteButton = ({ workspace, sessionId }: SessionDeleteButto
       <DeleteConfirmationModal
         open={open}
         onClose={() => setOpen(false)}
-        title="Delete session telemetry?"
         entity="session telemetry"
         ids={[sessionId]}
         description={SESSION_DELETION_DESCRIPTION}
