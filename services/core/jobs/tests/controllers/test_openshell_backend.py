@@ -28,6 +28,7 @@ from nemo_helix_plugin.openshell.types import GatewayCredentialConfig, GatewayPr
 from nhx.common.jobs.schemas import HelixJobStatus
 from nhx.core.jobs.app.providers import ComputeResources, ContainerSpec, CPUExecutionProvider, GPUExecutionProvider
 from nhx.core.jobs.app.schemas import HelixJobEnvironmentVariable
+from nhx.core.jobs.controllers.backends.exceptions import ExecutionProfileConfigError
 from nhx.core.jobs.controllers.backends.openshell import (
     OpenShellJobEgressConfig,
     OpenShellJobExecutionProfile,
@@ -40,6 +41,7 @@ from nhx.core.jobs.controllers.backends.openshell.backend import (
     _ensure_openshell,
     _sandbox_name,
 )
+from nhx.core.jobs.controllers.backends.openshell.policy import SandboxPolicyError
 from nhx.core.jobs.controllers.backends.registry import BACKEND_LOADERS, BackendKey
 from openshell import SandboxRef, SandboxStatusRef, TlsConfig
 from openshell._proto import openshell_pb2 as pb
@@ -1096,6 +1098,35 @@ class TestPolicy:
         # null keeps the generated section rather than dropping confinement.
         assert policy.landlock.compatibility == "best_effort"
         assert set(policy.network_policies) == {"custom", "nemo_helix"}
+
+
+def test_malformed_policy_path_is_a_profile_config_error(mock_nemo_client, mock_platform_config, tmp_path) -> None:
+    """A bad policy file is attributed to its profile instead of killing the controller.
+
+    nvbug 7233257: this raise used to escape ``BackendRegistry.from_config()`` as a bare
+    ``ValueError``, which runs before any control loop registers, so one malformed
+    ``policy_path`` took the whole jobs controller thread offline.
+    """
+    policy_file = tmp_path / "policy.yaml"
+    policy_file.write_text(
+        "network_policies:\n"
+        "  custom:\n"
+        "    endpoints:\n"
+        "      - host: example.com\n"
+        "        port: 443\n"
+        "        access: read-everything\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(SandboxPolicyError) as exc_info:
+        _backend(mock_nemo_client, mock_platform_config, policy_path=str(policy_file))
+
+    message = str(exc_info.value)
+    assert "profile 'default'" in message
+    assert str(policy_file) in message
+    assert "read-everything" in message
+    # The registry skips exactly this type, so it must not surface as a bare ValueError.
+    assert isinstance(exc_info.value, ExecutionProfileConfigError)
 
 
 def test_backend_import_without_optional_openshell_sdk():

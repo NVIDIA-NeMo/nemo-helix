@@ -33,6 +33,7 @@ from nhx.core.jobs.controllers.backends.docker import (
     DockerJobExecutionProfileConfig,
     k8s_shm_quantity_to_docker,
 )
+from nhx.core.jobs.controllers.backends.exceptions import ExecutionProfileConfigError
 from nhx.core.jobs.controllers.backends.kubernetes import (
     KubernetesJobExecutionProfile,
     KubernetesJobExecutionProfileConfig,
@@ -667,6 +668,72 @@ def test_backend_registry_propagates_non_connection_errors_for_docker(mock_nemo_
             nemo_client=mock_nemo_client,
             profiles=profiles,
             backends={BackendKey("cpu", "docker"): lambda: BrokenConfigDockerBackend},
+        )
+
+
+def test_backend_registry_isolates_invalid_profile_config(mock_nemo_client, caplog):
+    """One profile with a malformed config costs that profile only, not the controller.
+
+    Regression for nvbug 7233257: an invalid OpenShell ``policy_path`` raised out of
+    ``from_config()``, which runs before any control loop registers, so a single bad
+    profile took the jobs controller thread -- and every healthy profile on that
+    instance -- offline.
+    """
+
+    class PolicyBrokenBackend:
+        def __init__(self, nemo_client, execution_profile_config, profile_name):
+            if profile_name == "broken":
+                raise ExecutionProfileConfigError(
+                    "profile 'broken', policy_path '/etc/nhx/policy.yaml': invalid sandbox policy: "
+                    "network_policies.custom access must be one of 'read-only', 'full', got 'read-everything'"
+                )
+
+    advertised = [
+        OpenShellJobExecutionProfile(
+            provider="cpu", profile="default", backend="openshell", config=OpenShellJobExecutionProfileConfig()
+        ),
+        OpenShellJobExecutionProfile(
+            provider="cpu", profile="broken", backend="openshell", config=OpenShellJobExecutionProfileConfig()
+        ),
+    ]
+
+    caplog.set_level(logging.ERROR)
+    registry = BackendRegistry.from_config(
+        nemo_client=mock_nemo_client,
+        profiles=advertised,
+        backends={BackendKey("cpu", "openshell"): lambda: PolicyBrokenBackend},
+    )
+
+    # The healthy profile registered and the controller can keep starting.
+    assert registry.registered_profile_keys() == frozenset({("cpu", "default")})
+    # Admission stays closed for the invalid profile: no backend to hand out.
+    with pytest.raises(KeyError):
+        registry.get_backend(provider="cpu", profile="broken")
+    # Diagnostics name the profile and the reason, in one line the operator can act on.
+    assert "cpu/broken" in caplog.text
+    assert "read-everything" in caplog.text
+    # The advertised profiles list is pruned to what registered.
+    assert [(p.provider, p.profile) for p in advertised] == [("cpu", "default")]
+
+
+def test_backend_registry_still_fails_startup_on_backend_bugs(mock_nemo_client):
+    """The isolation above is scoped to config errors; a real backend bug still fails startup."""
+
+    class BuggyBackend:
+        def __init__(self, nemo_client, execution_profile_config, profile_name):
+            raise RuntimeError("backend bug")
+
+    profiles = [
+        OpenShellJobExecutionProfile(
+            provider="cpu", profile="default", backend="openshell", config=OpenShellJobExecutionProfileConfig()
+        ),
+    ]
+
+    with pytest.raises(RuntimeError, match="backend bug"):
+        BackendRegistry.from_config(
+            nemo_client=mock_nemo_client,
+            profiles=profiles,
+            backends={BackendKey("cpu", "openshell"): lambda: BuggyBackend},
         )
 
 

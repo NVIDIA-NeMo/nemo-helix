@@ -16,14 +16,16 @@ from nemo_helix_plugin.client.client import NemoClient
 from nhx.core.jobs.app.profiles import ExecutionProfileT
 from nhx.core.jobs.app.schemas import BackendRef, ProfileRef, ProviderRef
 from nhx.core.jobs.controllers.backends.base import DEFAULT_PROFILE, DEFAULT_PROVIDER, JobBackend
+from nhx.core.jobs.controllers.backends.exceptions import ExecutionProfileConfigError
 from requests.exceptions import ConnectionError as RequestsConnectionError
 from requests.exceptions import Timeout as RequestsTimeout
 
 logger = logging.getLogger(__name__)
 
 # Skip Docker backends only for daemon/connection failures after probe_docker()
-# was True. CapabilityUnavailableError has its own handler. ValidationError and
-# other programming/config errors must still fail startup.
+# was True. CapabilityUnavailableError and ExecutionProfileConfigError each have
+# their own handler. Anything else (including a plain ValueError) is a programming
+# error and must still fail startup.
 _DOCKER_BACKEND_INIT_SKIPPABLE_ERRORS = (
     DockerException,
     RequestsConnectionError,
@@ -174,6 +176,10 @@ class BackendRegistry:
         Raises:
             KeyError: If a profile references an executor not found in the backends registry
             ValidationError: If a profile's configuration is invalid for its backend type
+
+        A profile whose own configuration is invalid (``ExecutionProfileConfigError``)
+        is skipped and logged instead of raised: one bad profile must not cost the
+        instance the profiles that are fine.
         """
         registry: dict[RegistryKey, JobBackend] = {}
         docker_available: bool | None = None
@@ -222,6 +228,19 @@ class BackendRegistry:
                     raise
                 logger.warning(
                     "Skipping job executor profile %s/%s using backend '%s' because %s.",
+                    executor.provider,
+                    executor.profile,
+                    executor.backend,
+                    exc,
+                )
+            except ExecutionProfileConfigError as exc:
+                # An invalid profile configuration -- a malformed OpenShell policy file,
+                # an unknown enum value, a rejected config key -- is a property of that
+                # profile, not of the controller. Skip it so the healthy profiles still
+                # register, and keep admission closed for it: get_backend() has no entry,
+                # so a job targeting it is rejected instead of launching a workload.
+                logger.error(
+                    "Skipping job executor profile %s/%s using backend '%s' because its configuration is invalid: %s",
                     executor.provider,
                     executor.profile,
                     executor.backend,
