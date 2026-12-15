@@ -438,8 +438,11 @@ async def generate_online_sample(
     else:
         invocation = None
         response_payload = cast(dict[str, Any], response)
-    if isinstance(target, Model) and not allow_reasoning_fallback:
-        postprocess_hooks = [*(postprocess_hooks or ()), inference.RejectReasoningOnly("target")]
+    if isinstance(target, Model):
+        postprocess_hooks = [
+            *(postprocess_hooks or ()),
+            inference.RejectReasoningOnly("target", allow_reasoning_fallback=allow_reasoning_fallback),
+        ]
     processed_response, processed_output_text = _process_online_response(
         response_payload,
         index=index,

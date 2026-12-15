@@ -629,7 +629,7 @@ One response without a final answer can stop the entire evaluation. If a target 
 
 For empty chat answers, the evaluator checks reasoning fields, the provider's reported reasoning token count, and whether the response hit the length limit. For inline reasoning, configure `reasoning.end_token` with a closing tag such as `</think>`. If the reply starts with the matching opening tag and hits the length limit before closing it, the evaluator treats the reply as unfinished reasoning. If the chat template prefills the opening tag or the end token has a different format such as `<|end_of_thought|>`, the evaluator passes truncated text to the score parser as a partial answer. For example, incomplete judge JSON can yield `NaN`.
 
-The standalone `AgentEvaluator` can use a target's `reasoning_content` as trial output when final text is missing. Its judges still stop scoring on token exhaustion, even with `fail_fast=False`.
+The standalone `AgentEvaluator` can use a target's `reasoning_content` as trial output when final text is missing. Without `reasoning_content` text to fall back on, the same checks stop the run. Its judges still stop scoring on token exhaustion, even with `fail_fast=False`.
 
 To leave room for a final answer, check the budget for the model that failed. The default judge limit is 1,024 tokens.
 

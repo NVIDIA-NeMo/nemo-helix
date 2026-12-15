@@ -1088,6 +1088,21 @@ async def test_live_model_generation_preserves_reasoning_content_fallback() -> N
 
 
 @pytest.mark.asyncio
+async def test_live_model_generation_without_fallback_text_is_a_budget_error() -> None:
+    async def inference_fn(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {"choices": [{"message": {"content": None, "reasoning": "thought"}, "finish_reason": "length"}]}
+
+    with pytest.raises(EvaluationError, match="max_tokens") as error:
+        await AgentEvaluator(inference_fn=inference_fn).run(
+            tasks=[_task()],
+            target=Model(url="https://model.test/v1/chat/completions", name="target-model"),
+            config=AgentEvalRunConfig(params=RunConfigOnlineModel(ignore_request_failure=True)),
+        )
+    assert error.value.phase is EvaluationPhase.SAMPLE_GENERATION
+    assert isinstance(error.value.__cause__, TokenBudgetExhaustedError)
+
+
+@pytest.mark.asyncio
 async def test_live_model_generation_completions_endpoint_prompts_with_instruction() -> None:
     # A bare /v1/completions endpoint uses the `{"prompt": ...}` request shape; the task instruction
     # is rendered into that wire field (there is no chat `messages` wrapper).

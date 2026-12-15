@@ -189,8 +189,10 @@ def _split_inline_reasoning(content: str, end_token: str, *, include_unclosed: b
 class RejectReasoningOnly(PostprocessResponse):
     """Check the chat choice used for scoring after all response transformations."""
 
-    def __init__(self, role: Literal["target", "judge"]):
+    def __init__(self, role: Literal["target", "judge"], *, allow_reasoning_fallback: bool = False):
         self.role = role
+        # Set only by callers that score `reasoning_content` when final text is missing.
+        self.allow_reasoning_fallback = allow_reasoning_fallback
 
     def postprocess(self, response: dict, id: str | None = None) -> dict:
         choices = response.get("choices")
@@ -203,6 +205,12 @@ class RejectReasoningOnly(PostprocessResponse):
         if content is not None and (not isinstance(content, str) or content.strip()):
             return response
         if _has_non_text_output(message):
+            return response
+        # The provider withheld the answer. A larger token budget would not help.
+        if choices[0].get("finish_reason") == "content_filter":
+            return response
+        fallback = message.get("reasoning_content")
+        if self.allow_reasoning_fallback and isinstance(fallback, str) and fallback.strip():
             return response
         if _has_reasoning(message) or _has_reasoning_usage(response):
             problem = (
@@ -251,6 +259,7 @@ class LogHook(PreprocessRequest, PostprocessResponse):
         for choice in body.get("choices") or ():
             if not isinstance(choice, dict):
                 continue
+            redacted = False
             for part, key in ((choice, "text"), (choice.get("message"), "content")):
                 if not isinstance(part, dict):
                     continue
@@ -262,9 +271,14 @@ class LogHook(PreprocessRequest, PostprocessResponse):
                     )
                     if reasoning:
                         part[key] = "[REDACTED]" + answer
+                        redacted = True
                 for field in ("reasoning", "reasoning_content"):
                     if part.get(field) is not None:
                         part[field] = "[REDACTED]"
+                        redacted = True
+            # Token probabilities repeat the generated tokens, reasoning included.
+            if redacted and choice.get("logprobs") is not None:
+                choice["logprobs"] = "[REDACTED]"
         self.logger.debug("Response (id=%r): %s", id, body)
         return response
 

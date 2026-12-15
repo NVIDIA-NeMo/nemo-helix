@@ -418,6 +418,7 @@ class AgentEvaluator:
                                 agent_eval_context=agent_eval_context,
                             )
                         except Exception as exc:
+                            raise_for_token_budget_error(exc, index=index, phase=EvaluationPhase.SAMPLE_GENERATION)
                             if params.ignore_request_failure:
                                 return _failed_generation_trial(task, target, exc, runtime_sec=target_runtime.seconds)
                             raise

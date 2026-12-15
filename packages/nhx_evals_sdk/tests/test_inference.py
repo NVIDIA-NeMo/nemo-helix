@@ -550,6 +550,40 @@ class TestRejectReasoningOnly:
             == expected
         )
 
+    @pytest.mark.parametrize("message", [{"content": None}, {"content": None, "reasoning": "thought"}])
+    def test_content_filter_is_not_a_budget_error(self, message: dict):
+        response = {
+            "choices": [{"message": message, "finish_reason": "content_filter"}],
+            "usage": {"completion_tokens_details": {"reasoning_tokens": 12}},
+        }
+        assert RejectReasoningOnly("target").postprocess(response) is response
+
+    def test_reasoning_fallback_needs_reasoning_content(self):
+        hook = RejectReasoningOnly("target", allow_reasoning_fallback=True)
+        usable = {"choices": [{"message": {"content": None, "reasoning_content": "thought"}}]}
+        assert hook.postprocess(usable) is usable
+        for choice in (
+            {"message": {"content": None, "reasoning": "thought"}},
+            {"message": {"content": None, "reasoning_content": " "}, "finish_reason": "length"},
+        ):
+            with pytest.raises(TokenBudgetExhaustedError):
+                hook.postprocess({"choices": [choice]})
+
+    def test_debug_log_drops_token_probabilities_for_redacted_choices(self, caplog):
+        caplog.set_level(logging.DEBUG, logger="nhx_evals_sdk.inference")
+        logprobs = {"content": [{"token": "PRIVATE", "bytes": [80]}, {"token": "answer", "bytes": [97]}]}
+        response = {
+            "choices": [
+                {"message": {"content": "<think>PRIVATE</think>answer"}, "logprobs": logprobs},
+                {"message": {"content": "other"}, "logprobs": {"content": [{"token": "KEPT", "bytes": [75]}]}},
+            ]
+        }
+        assert LogHook().postprocess(response) is response
+        assert "PRIVATE" not in caplog.text
+        assert "KEPT" in caplog.text
+        assert response["choices"][0]["logprobs"] is logprobs
+        assert response["choices"][0]["message"]["content"] == "<think>PRIVATE</think>answer"
+
     def test_malformed_response_keeps_existing_error(self):
         with pytest.raises(ValueError, match="No choices found"):
             process_output({"choices": []}, hooks=[RejectReasoningOnly("target")])
