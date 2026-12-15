@@ -11,17 +11,20 @@ export const ConnectionBanner: FC = () => {
     return null;
   }
   return (
-    <Banner kind="inline" status="error" className="sticky top-0 z-10" role="alert">
-      <Stack gap="density-sm">
-        <Text kind="label/semibold/sm">
-          {status === 'offline' ? "You're offline" : "Can't reach the server"}
-        </Text>
-        <Text kind="body/regular/sm">
-          {status === 'offline'
-            ? 'Check your internet connection. Studio will reconnect automatically.'
-            : 'Studio will keep retrying automatically.'}
-        </Text>
-      </Stack>
-    </Banner>
+    // The solid padded wrapper keeps the rounded banner off the page edges and hides content scrolling under it.
+    <div className="sticky top-0 z-10 bg-surface-sunken p-4 pb-2">
+      <Banner kind="inline" status="error" role="alert">
+        <Stack gap="density-sm">
+          <Text kind="label/semibold/sm">
+            {status === 'offline' ? "You're offline" : "Can't reach the server"}
+          </Text>
+          <Text kind="body/regular/sm">
+            {status === 'offline'
+              ? 'Check your internet connection. Studio will reconnect automatically.'
+              : 'Studio will keep retrying automatically.'}
+          </Text>
+        </Stack>
+      </Banner>
+    </div>
   );
 };
