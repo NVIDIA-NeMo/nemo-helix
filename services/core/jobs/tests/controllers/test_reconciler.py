@@ -1056,10 +1056,10 @@ def test_retention_scan_reports_loop_progress_between_pages(
     test_step_error: HelixJobStepWithContext,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """A multi-page retention scan reports progress to the loop's health check after every page.
+    """A multi-page retention scan stays healthy and reports progress to the loop after every page.
 
-    ``Loop.is_healthy`` reads the time of the last heartbeat, so a scan that held the loop for
-    all its pages without reporting would turn the controller unhealthy however fast each page is.
+    ``Loop.is_healthy`` reads the time of the last heartbeat, so a scan that held the loop for all its
+    pages without reporting would turn unhealthy once the scan outlasts three loop intervals.
     Counting heartbeats per page proves this without measuring a busy runner's wall clock.
     """
     swept = _aged_step(test_step_error, HelixJobStatus.ERROR, datetime.timedelta(days=1))
@@ -1067,6 +1067,7 @@ def test_retention_scan_reports_loop_progress_between_pages(
     total_pages = 20
     pages_fetched: list[int] = []
     beats_before_fetch: list[int] = []
+    unhealthy_at_fetch: list[int] = []
 
     def list_steps(**kwargs):
         query = kwargs["query_params"]
@@ -1076,6 +1077,8 @@ def test_retention_scan_reports_loop_progress_between_pages(
         assert len(pages_fetched) < total_pages, f"fetched past the last page: {pages_fetched + [query['page']]}"
         pages_fetched.append(query["page"])
         beats_before_fetch.append(heartbeat.beats)
+        if not tracker.is_healthy:
+            unhealthy_at_fetch.append(query["page"])
         response = paginated_response([swept])
         response.page.return_value.metadata["total_pages"] = total_pages
         return response
@@ -1106,6 +1109,7 @@ def test_retention_scan_reports_loop_progress_between_pages(
         if after <= before
     ]
     assert not stalled, f"no progress reported after retention pages {stalled}"
+    assert not unhealthy_at_fetch, f"reconciler reported itself unhealthy while fetching pages {unhealthy_at_fetch}"
 
 
 @pytest.mark.parametrize("borrowed", [False, True])
