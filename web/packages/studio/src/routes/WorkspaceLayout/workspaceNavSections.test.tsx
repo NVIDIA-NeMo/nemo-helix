@@ -56,11 +56,7 @@ const pagePreloadOf = (route: RouteObject): Mock[] => {
   return preload ? [preload] : [];
 };
 
-/**
- * The preloads of every lazy page the router renders for `href`, layouts included. When `href`
- * is a tabbed section whose index redirects to a tab, every tab of that section counts: the
- * user lands on one and is a click from the rest.
- */
+/** The preloads of every lazy page the router renders for `href`, plus a tabbed section's tabs. */
 const routePagePreloadsAt = (routes: RouteObject[], href: string): Mock[] => {
   const matches = matchRoutes(routes, href) ?? [];
   const pagePreloads = matches.flatMap(({ route }) => pagePreloadOf(route));

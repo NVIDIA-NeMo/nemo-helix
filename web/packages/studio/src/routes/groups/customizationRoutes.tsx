@@ -60,8 +60,6 @@ export const customizationRoutes: RouteObject[] = gateCustomizationRoutes([
         element: <NewCustomizationRoute />,
       },
       {
-        // The Models tab. Without the model details page, a model's URL opens its side panel
-        // over this list, so those paths render the list too and the tab stays selected.
         element: <CustomizationJobListRoute />,
         children: [
           { path: ROUTES.workspace.customizationJobList, element: null },

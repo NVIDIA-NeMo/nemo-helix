@@ -4,10 +4,6 @@
 import { ROUTES } from '@studio/constants/routes';
 import { matchRoutes } from 'react-router';
 
-/**
- * Job details live under `jobs/` so a job can't be shadowed by a tab of the same name. This
- * would catch a route move or rename that put the two back in each other's way.
- */
 describe('fine-tuning routes', () => {
   const table = [
     {

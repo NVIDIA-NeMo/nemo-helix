@@ -34,6 +34,11 @@ const DataDesignerJobBuildRoute = lazyRoute(() =>
     default: m.DataDesignerJobBuildRoute,
   }))
 );
+const LegacyNewDataDesignerJobRoute = lazyRoute(() =>
+  import('@studio/routes/LegacyNewDataDesignerJobRoute').then((m) => ({
+    default: m.LegacyNewDataDesignerJobRoute,
+  }))
+);
 
 export const dataDesignerRoutes: RouteObject[] = [
   {
@@ -63,6 +68,11 @@ export const dataDesignerRoutes: RouteObject[] = [
   {
     path: ROUTES.workspace.dataDesignerJobBuild,
     element: <DataDesignerJobBuildRoute />,
+    errorElement: <RouteErrorPanel title="Data Designer" />,
+  },
+  {
+    path: ROUTES.workspace.dataDesignerJobNewLegacy,
+    element: <LegacyNewDataDesignerJobRoute />,
     errorElement: <RouteErrorPanel title="Data Designer" />,
   },
 ];

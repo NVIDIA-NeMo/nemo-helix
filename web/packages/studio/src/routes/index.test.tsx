@@ -126,6 +126,7 @@ describe('Routes', () => {
         ROUTES.workspace.dataDesignerJobDetails,
         ROUTES.workspace.dataDesignerJobNew,
         ROUTES.workspace.dataDesignerJobBuild,
+        ROUTES.workspace.dataDesignerJobNewLegacy,
         ROUTES.workspace.deployments,
         ROUTES.workspace.deploymentsNew,
         ROUTES.workspace.deploymentsDeployment,
