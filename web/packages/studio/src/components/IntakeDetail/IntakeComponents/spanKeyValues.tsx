@@ -5,6 +5,7 @@
 // producing JSX such as status badges and links). Not a component module.
 /* eslint-disable react-refresh/only-export-components */
 
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { formatAbsoluteTimestamp } from '@nemo/common/src/components/RelativeTime/util';
 import type { Span } from '@nemo/sdk/generated/platform/schema';
 import { IntakeTelemetryStatusBadge } from '@studio/components/IntakeDetail/IntakeComponents/IntakeTelemetryStatusBadge';
@@ -27,7 +28,6 @@ import {
   hasEvaluationContext,
 } from '@studio/util/intakeTelemetry';
 import type { ReactNode } from 'react';
-import { Link } from 'react-router';
 
 interface SpanKeyValueContext {
   workspace: string;

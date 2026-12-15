@@ -181,6 +181,12 @@ auth:
    rotation_grace_period_seconds: 172800
 ```
 
+Workspace-restricted keys carry signed workspace IDs. Use `nemo auth access-keys create --allow-workspace NAME` and repeat the option to allow more than one workspace. Issuance resolves each name to its current workspace ID. Rotation by key ID preserves those IDs, including IDs of deleted workspaces.
+
+Use a matching CLI and server. Before issuing workspace-restricted keys, upgrade every gateway, validator, service and credential writer to a version that supports workspace limits. Earlier versions can ignore the signed claim or discard it from credential metadata during a write.
+
+A workspace-restricted key can read an allowed workspace's details and list or read registered Models there when the owner has permission. Model reads include adapters in the requested workspace, and Model lists cannot override the workspace or filter on adapter relationships. Limited keys can also list Jobs and read Job details, and list or read Filesets and update Fileset metadata. File operations on Local or S3 require Fileset ID–based storage. Scoped downloads from external storage skip the shared cache, and operations that need storage secrets return `403`. Fileset creation, Model mutations, Job submission and mutations, and workspace-less routes return `403`. Use an authorized management credential to manage the restricted key itself. Rotation of a restricted key needs its original limits in the protected credential record. Older keys can still rotate by ID through the legacy lifecycle path.
+
 Equivalent environment overrides:
 
 ```bash
@@ -320,9 +326,13 @@ auth:
      scope: "openid email groups"
 ```
 
-Create the RSA signing key and mount it on the API before you add
-`auth.oidc.workload`. When the API, authentication and workload exchange are
-enabled, the Helm chart grants the API ServiceAccount permission to read
+On Helm deployments, the chart automatically provisions and mounts the shared
+RSA signing key (and preserves it across upgrades) when `auth.oidc.workload` is
+configured without an explicit `private_key_file`, or you can point
+`secrets.tokenSigning.existingSecret.name` at a pre-existing Kubernetes Secret.
+For non-Helm deployments, create the RSA signing key and mount it before you
+add `auth.oidc.workload`. When the API, authentication and workload exchange
+are enabled, the Helm chart grants the API ServiceAccount permission to read
 individual pods in the release namespace and in the build namespace when the
 builder is enabled. If a Kubernetes execution profile runs jobs in another
 namespace, grant the API ServiceAccount pod-read access there. See

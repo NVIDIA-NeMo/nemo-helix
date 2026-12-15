@@ -874,7 +874,8 @@ class CommonServiceConfig(create_service_config_class("service")):  # ty: ignore
     port: int = Field(default=8080, description="Port for the NeMo Helix service.")
 
     def get_host_url(self) -> str:
-        return f"{self.scheme}://{self.host}:{self.port}"
+        host = f"[{self.host}]" if ":" in self.host and not self.host.startswith("[") else self.host
+        return f"{self.scheme}://{host}:{self.port}"
 
 
 def get_common_service_config() -> CommonServiceConfig:

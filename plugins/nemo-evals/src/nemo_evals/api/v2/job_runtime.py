@@ -230,8 +230,9 @@ def _bound(record: RecordT, record_id: str | None) -> RecordT:
 def _bound_to_job(build: TaskImageBuildEntity, job_id: str | None) -> TaskImageBuildEntity:
     """``build``, if Evals bound it to the calling Job, the one ``job_id`` names.
 
-    The same check the Entity Store makes on a task-image build Job's direct reads and writes. Only a token exchanged
-    for a Job names it; without one, such as a subprocess Job's token, the grant's ``record_id`` alone binds the record.
+    The same check the Entity Store makes on a task-image build Job's direct reads and writes. Only a Job's token
+    names it, exchanged or signed by the subprocess backend; without one, the grant's ``record_id`` alone binds the
+    record.
     """
     if job_id is None:
         return build

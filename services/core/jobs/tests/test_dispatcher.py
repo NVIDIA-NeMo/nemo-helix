@@ -59,6 +59,7 @@ from nhx.core.jobs.app.dispatcher import (
     JobStatusUpdateSkippedError,
     JobStorageReclaimPendingError,
     StateTransitionConflictError,
+    create_platform_job_response,
     generate_job_name,
 )
 from nhx.core.jobs.app.schemas import (
@@ -3970,7 +3971,7 @@ async def test_update_job_returns_none_when_job_is_deleted_after_resolution(
     resolved = await mock_store.get(HelixJob, created.name, workspace=DEFAULT_WORKSPACE)
 
     with (
-        patch.object(mock_dispatcher, "_resolve_job", new=AsyncMock(return_value=resolved)),
+        patch.object(mock_dispatcher, "resolve_job", new=AsyncMock(return_value=resolved)),
         patch.object(mock_store, "get_by_id", new=AsyncMock(side_effect=EntityNotFoundError("deleted"))),
     ):
         updated = await mock_dispatcher.update_job(
@@ -4466,3 +4467,30 @@ async def test_attempt_status_projection_preserves_pending_job(
         HelixJobStepsListFilter(), HelixJobSortField.CREATED_AT_ASC, 100, 0, DEFAULT_WORKSPACE
     )
     assert steps == []
+
+
+@pytest.mark.parametrize("creator", ["alice@example.com", "service:automation", None])
+def test_job_response_exposes_recorded_creator(creator):
+    job = HelixJob(
+        name="attributed-job",
+        workspace=DEFAULT_WORKSPACE,
+        source=TestConstants.SOURCE,
+        fileset="job-files",
+        platform_spec=TestConstants.PLATFORM_SPEC,
+        ownership={"created_by": "untrusted@example.com"},
+    )
+    job._created_by = creator
+    job._created_at = datetime.now(timezone.utc)
+    job._updated_at = job._created_at
+    attempt = HelixJobAttempt(
+        name="attempt-1",
+        workspace=DEFAULT_WORKSPACE,
+        job="job-id",
+        seq=0,
+        platform_spec=job.platform_spec,
+    )
+
+    response = create_platform_job_response(job, attempt)
+
+    assert response.created_by == creator
+    assert response.model_dump()["created_by"] == creator

@@ -63,12 +63,12 @@ const makeColumnsWith =
         return <Text>{row.original.evidence?.length ?? 0}</Text>;
       },
     }),
-    accessor('experiment_group_count', {
+    accessor('experiment_count', {
       header: 'Experiments',
       enableSorting: false,
       size: 110,
       cell({ row }) {
-        return <Text>{row.original.experiment_group_count ?? '—'}</Text>;
+        return <Text>{row.original.experiment_count ?? '—'}</Text>;
       },
     }),
     accessor('created_at', {

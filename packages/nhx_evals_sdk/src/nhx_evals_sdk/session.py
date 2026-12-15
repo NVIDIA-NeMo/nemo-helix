@@ -9,13 +9,16 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import Any
 
+from nhx_evals_sdk.resilience.api import use_resilience_session
+from nhx_evals_sdk.values.params import RunConfig
+
 _CACHE: ContextVar[dict[Hashable, Any] | None] = ContextVar("evaluation_session_cache", default=None)
 _LOCK: ContextVar[asyncio.Lock | None] = ContextVar("evaluation_session_lock", default=None)
 
 
 @asynccontextmanager
-async def begin_evaluation_session() -> AsyncGenerator[None, None]:
-    """Scope cached evaluation state to one run.
+async def begin_evaluation_session(params: RunConfig | None = None) -> AsyncGenerator[None, None]:
+    """Share the cache and retry scheduler across preparation and execution for one run.
 
     Entries live only inside this boundary, which is what makes caching a failed result safe: a
     transient failure is retried by the next run instead of persisting for the life of the process.
@@ -31,7 +34,12 @@ async def begin_evaluation_session() -> AsyncGenerator[None, None]:
     cache_token = _CACHE.set({})
     lock_token = _LOCK.set(asyncio.Lock())
     try:
-        yield
+        async with use_resilience_session(
+            reuse_existing=True,
+            backoff_initial_ms=params.backoff_initial_ms if params else None,
+            backoff_cap_ms=params.backoff_cap_ms if params else None,
+        ):
+            yield
     finally:
         _CACHE.reset(cache_token)
         _LOCK.reset(lock_token)

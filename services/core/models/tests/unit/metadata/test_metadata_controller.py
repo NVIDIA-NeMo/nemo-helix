@@ -1,13 +1,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from importlib.metadata import EntryPoint
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
-from nemo_helix_plugin.client.errors import ConflictError, InternalServerError, NotFoundError
+from nemo_helix_plugin.client.errors import ConflictError, InternalServerError, NotFoundError, UnprocessableEntityError
 from nemo_helix_plugin.client.types import RESPONSE_VALIDATION_CONTEXT
 from nemo_helix_plugin.models.metadata import (
     MetadataSourceContext,
@@ -341,6 +342,54 @@ async def test_reconcile_warns_when_conditional_write_route_is_unavailable(caplo
     await controller.reconcile_model(_stored_model())
 
     assert "Models API conditional write unavailable" in caplog.text
+
+
+@pytest.mark.parametrize("providers", [["default/invalid!", "default/nim"], ["default/nim", "default/invalid!"]])
+async def test_registered_lookup_skips_a_provider_link_rejected_by_path_validation(providers: list[str]):
+    source = FakeSource(ModelMetadata(context_length=8192))
+    controller, models_client = _controller([source])
+
+    async def get_provider(workspace: str, name: str) -> MagicMock:
+        assert workspace == "default"
+        if name == "invalid!":
+            raise UnprocessableEntityError(httpx.Response(422))
+        return MagicMock(data=_provider)
+
+    models_client.get_provider = AsyncMock(side_effect=get_provider)
+
+    result = await controller.lookup_registered_model(_model(providers=providers))
+
+    assert result.failure is None
+    assert result.metadata is not None
+    assert result.metadata.context_length == 8192
+    assert len(source.targets) == 1
+
+
+async def test_registered_lookups_share_the_catalog_until_the_next_cache_window(monkeypatch):
+    load_catalog = AsyncMock(return_value=ModelMetadata(context_length=8192))
+
+    class CatalogSource(FakeSource):
+        async def fetch(self, target: MetadataTarget, ctx: MetadataSourceContext) -> ModelMetadata:
+            return await self.cached_for_cycle(target.provider.name, load_catalog)
+
+    clock = [100.0]
+    monkeypatch.setattr(controller_module, "monotonic", lambda: clock[0])
+    controller, models_client = _controller([CatalogSource(None)])
+    models_client.get_provider = AsyncMock(return_value=MagicMock(data=_provider))
+    first = _model()
+    second = _model().model_copy(update={"name": "another-model"})
+
+    results = await asyncio.gather(
+        controller.lookup_registered_model(first), controller.lookup_registered_model(second)
+    )
+
+    assert all(result.metadata and result.metadata.context_length == 8192 for result in results)
+    load_catalog.assert_awaited_once()
+
+    clock[0] += MetadataControllerConfig().interval_seconds
+    await controller.lookup_registered_model(second)
+
+    assert load_catalog.await_count == 2
 
 
 def test_load_plugin_sources_skips_sources_that_fail_to_load(monkeypatch: pytest.MonkeyPatch):

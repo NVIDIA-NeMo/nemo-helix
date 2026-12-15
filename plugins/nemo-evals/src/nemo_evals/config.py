@@ -59,6 +59,15 @@ class HarborSandboxProfileConfig(BaseModel):
             'you trust. Write it quoted, `"off"`: YAML reads a bare `off` as the boolean false.'
         ),
     )
+    restricted: bool = Field(
+        default=False,
+        description=(
+            "Only a caller who holds `evaluator.sandbox-profiles.restricted.admin` in the run's workspace may "
+            "submit a run with this profile: the workspace's Admin role and the `EvalsRestrictedSandbox` role "
+            "grant it. For a profile that relaxes egress or isolation. With authentication off nobody can be "
+            "granted the permission, so a restricted profile is refused for every caller."
+        ),
+    )
     max_sandbox_lifetime_s: int = Field(
         default=8 * 3600 + 30 * 60, ge=1, description="OpenSandbox TTL backstop: longest trial plus margin."
     )
@@ -427,6 +436,11 @@ class EvaluatorConfig(NemoConfig):
         "These overrides select execution mode only and do not bypass sandbox capability, credential "
         "or storage checks. Provider, runtime image and sandbox policy remain deployment settings.",
     )
+    gym_job_executor_profile: str = Field(
+        default="default",
+        min_length=1,
+        description="Execution profile for colocated Gym jobs submitted without one.",
+    )
     sandbox_cluster_capable: bool = Field(
         default=False,
         description="Assert that this cluster can actually provision sandboxes. A shared cluster fails "
@@ -536,6 +550,14 @@ class EvaluatorConfig(NemoConfig):
         if not normalized.startswith("/") or normalized in {"/", "//"}:
             raise ValueError(f"must be an absolute directory other than the filesystem root, got {value!r}")
         return normalized
+
+    @model_validator(mode="after")
+    def _gym_profile_runs_colocated(self) -> Self:
+        if self.sandboxed_gym_for_profile(self.gym_job_executor_profile) != self.sandboxed_gym_for_profile(None):
+            raise ValueError(
+                f"gym_job_executor_profile {self.gym_job_executor_profile!r} must have the default profile's sandbox mode"
+            )
+        return self
 
     def sandboxed_gym_for_profile(self, profile: str | None) -> bool:
         """Resolve administrator policy without changing the shared deployment configuration."""

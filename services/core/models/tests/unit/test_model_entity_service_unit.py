@@ -981,6 +981,37 @@ async def test_list_model_entities_uses_all_workspaces_for_adapter_lookup(
     assert mock_entity_client.list.call_args_list[1].kwargs["workspace"] == ALL_WORKSPACES
 
 
+@pytest.mark.parametrize("listing", [False, True])
+async def test_workspace_limited_model_reads_only_query_local_adapters(
+    model_entity_service, mock_entity_client, sample_model, listing
+):
+    same_workspace = create_adapter_entity(parent=sample_model, name="local", workspace="default")
+    outside_workspace = create_adapter_entity(parent=sample_model, name="outside", workspace="other-ws")
+    mock_entity_client.get.return_value = sample_model
+
+    async def list_entities(entity_type, *, workspace, **kwargs):
+        if entity_type is Model:
+            return _adapters_page([sample_model])
+        if workspace == "default":
+            return _adapters_page([same_workspace])
+        return _adapters_page([same_workspace, outside_workspace])
+
+    mock_entity_client.list.side_effect = list_entities
+    if listing:
+        page = await model_entity_service.list_model_entities(
+            workspace="default", parsed_filter=ParsedFilter(operation=None), workspace_only=True
+        )
+        result = page.data[0]
+    else:
+        result = await model_entity_service.get_model_entity("default", sample_model.name, workspace_only=True)
+    assert result is not None
+    assert [(adapter.workspace, adapter.name) for adapter in result.adapters] == [("default", "local")]
+    call = mock_entity_client.list.await_args
+    assert call is not None
+    assert call.args[0] is Adapter
+    assert call.kwargs["workspace"] == "default"
+
+
 @pytest.mark.asyncio
 async def test_update_model_entity_uses_all_workspaces_for_adapter_lookup(
     model_entity_service, mock_entity_client, sample_model

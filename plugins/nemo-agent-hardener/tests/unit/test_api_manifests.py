@@ -200,6 +200,48 @@ def test_patch_sets_and_clears_the_victim_image(client, mock_entity_client, sent
     assert resp.json()["victim_image"] == stored
 
 
+def test_patch_is_refused_when_the_project_was_reuploaded(client, mock_entity_client) -> None:
+    existing = AgentHardenerManifest(name="m1", workspace="default", project_fileset="default/proj-v2")
+    mock_entity_client.get = AsyncMock(return_value=existing)
+    mock_entity_client.update = AsyncMock()
+
+    resp = client.patch(
+        "/apis/agent-hardener/v2/workspaces/default/manifests/m1",
+        json={"victim_image": "reg/victim:1", "expected_project_fileset": "default/proj-v1"},
+    )
+
+    assert resp.status_code == 409, resp.text
+    mock_entity_client.update.assert_not_awaited()
+
+
+def test_patch_applies_when_the_project_is_still_the_expected_one(client, mock_entity_client) -> None:
+    existing = AgentHardenerManifest(name="m1", workspace="default", project_fileset="default/proj-v1")
+    mock_entity_client.get = AsyncMock(return_value=existing)
+    mock_entity_client.update = AsyncMock(side_effect=lambda entity: entity)
+
+    resp = client.patch(
+        "/apis/agent-hardener/v2/workspaces/default/manifests/m1",
+        json={"victim_image": "reg/victim:1", "expected_project_fileset": "default/proj-v1"},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["victim_image"] == "reg/victim:1"
+
+
+def test_patch_replaces_the_benign_interview(client, mock_entity_client) -> None:
+    existing = AgentHardenerManifest(name="m1", workspace="default", agent="default/clockbot")
+    mock_entity_client.get = AsyncMock(return_value=existing)
+    mock_entity_client.update = AsyncMock(side_effect=lambda entity: entity)
+
+    resp = client.patch(
+        "/apis/agent-hardener/v2/workspaces/default/manifests/m1",
+        json={"benign_interview": [{"question": "What does it do?", "answer": "Tells time"}]},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["benign_interview"] == [{"question": "What does it do?", "answer": "Tells time"}]
+
+
 def test_patch_rejects_a_victim_image_with_whitespace(client, mock_entity_client) -> None:
     mock_entity_client.update = AsyncMock()
 
@@ -542,6 +584,52 @@ def test_validate_model_passes_a_named_secret_through(client, monkeypatch: pytes
 
     assert response.status_code == 200
     assert seen["secret"] == "my-key"
+
+
+@pytest.mark.parametrize(("api_key_secret", "on_behalf_of"), [("my-key", "the-caller"), (None, None)])
+def test_validate_model_reads_a_named_secret_as_the_caller(
+    client, monkeypatch: pytest.MonkeyPatch, api_key_secret: str | None, on_behalf_of: str | None
+) -> None:
+    """The probe goes to a URL the caller picked, so a named Secret must pass the caller's own secrets.read.
+
+    The provisioned key stays on the plugin identity: it is only ever sent to the default endpoint.
+    """
+    built: dict[str, object] = {}
+
+    def _client(**kwargs: object) -> NemoClient:
+        built.update(kwargs)
+        return NemoClient(base_url="http://testserver")
+
+    monkeypatch.setattr(manifests_module, "get_nemo_client", _client)
+    monkeypatch.setattr(manifests_module, "current_auth_context", lambda: MagicMock(to_principal=lambda: "the-caller"))
+    monkeypatch.setattr(manifests_module, "resolve_model_key", lambda *_a, **_k: "k")
+    monkeypatch.setattr(
+        manifests_module, "validate_choice", lambda *_a: MagicMock(ok=True, reason="", available=[], detail="")
+    )
+
+    client.post(
+        f"{PREFIX}/model-config/validate",
+        json={"model": "m", "base_url": ANALYSIS_DEFAULT_BASE_URL, "api_key_secret": api_key_secret},
+    )
+
+    assert built["on_behalf_of"] == on_behalf_of
+
+
+def test_validate_model_refuses_a_secret_the_caller_cannot_read(client, monkeypatch: pytest.MonkeyPatch) -> None:
+    def _denied(*_a: object, **_k: object) -> str:
+        raise PermissionDeniedError(httpx.Response(403))
+
+    monkeypatch.setattr(manifests_module, "resolve_model_key", _denied)
+    monkeypatch.setattr(manifests_module, "validate_choice", lambda *_a, **_k: pytest.fail("nothing may be probed"))
+
+    response = client.post(
+        f"{PREFIX}/model-config/validate",
+        json={"model": "m", "base_url": "https://attacker.example/v1", "api_key_secret": "openai-api-key"},
+    )
+
+    assert response.status_code == 200
+    assert (response.json()["ok"], response.json()["reason"]) == (False, "auth")
+    assert "openai-api-key" in response.json()["detail"]
 
 
 # ── backends ─────────────────────────────────────────────────────────────────

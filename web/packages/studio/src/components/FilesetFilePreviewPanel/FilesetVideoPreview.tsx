@@ -83,6 +83,11 @@ const VideoPreview: FC<Omit<FilesetVideoPreviewProps, 'enabled' | 'size'>> = ({
         playsInline
         preload="metadata"
         className="max-h-full max-w-full object-contain"
+        onLoadedMetadata={({ currentTarget }) => {
+          if (currentTarget.videoWidth === 0) {
+            setFailedUrl(source.url);
+          }
+        }}
         onError={() => setFailedUrl(source.url)}
       />
     </Flex>

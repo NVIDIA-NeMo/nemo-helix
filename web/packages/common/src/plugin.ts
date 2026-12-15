@@ -54,7 +54,10 @@ export {
   StudioDataView,
   StudioDataViewToolbar,
 } from '@nemo/common/src/components/DataView/StudioDataView';
-export type { StudioDataViewToolbarProps } from '@nemo/common/src/components/DataView/StudioDataView';
+export type {
+  StudioDataViewTab,
+  StudioDataViewToolbarProps,
+} from '@nemo/common/src/components/DataView/StudioDataView';
 export {
   ROW_ACTIONS_COLUMN_SIZE,
   ROW_SELECTION_COLUMN_SIZE,
@@ -71,7 +74,20 @@ export {
   FilesetFilePickerCore as FilesetFilePicker,
   type FilesetFilePickerCoreProps as FilesetFilePickerProps,
 } from '@nemo/common/src/components/FilesetPicker/FilesetFilePickerCore';
+// Pass `host.sdk.platform.filesListFilesetFiles` and `createFilePreviewDownload(host)`, which
+// downloads only the start of large files. Pass `filesUploadFile` for local filesets to offer uploads.
+export {
+  FilesetFileSummaryCore as FilesetFileSummary,
+  type FilesetFileSummaryCoreProps as FilesetFileSummaryProps,
+} from '@nemo/common/src/components/FilesetPicker/FilesetFileSummaryCore';
+export {
+  createFilePreviewDownload,
+  type FilePreviewDownloadAccess,
+} from '@nemo/common/src/components/FilesetPicker/createFilePreviewDownload';
 export type {
+  AssignFilesetFiles,
+  FilesetFileSection,
+  FilesetFileSectionUpload,
   FilesetFileSelection,
   FilesetFileValue,
   FilesetPickerNoun,
@@ -83,6 +99,7 @@ export {
   type UseFilesetSearchResult,
 } from '@nemo/common/src/api/filesets/useFilesetSearchCore';
 export type {
+  DownloadFilesetFile,
   ListFilesetFiles,
   ListFilesets,
   RetrieveFileset,

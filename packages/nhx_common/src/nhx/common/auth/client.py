@@ -19,6 +19,7 @@ from .authz_format import validate_permission_strings
 from .exceptions import InvalidPermissionFormatError
 from .models import Principal
 from .principal_identifier import parse_principal_identifier
+from .target import AuthorizationTarget
 from .token_claims import RESERVED_SERVICE_ATTRIBUTE_NAMESPACES
 from .token_resolver import ResolvedBearerToken, ResolvedTokenKind
 
@@ -89,6 +90,7 @@ class AuthClient(BaseModel):
             "scope claims, e.g. to prevent a scope-restricted access key from minting a broader one."
         ),
     )
+    access_key_workspace_id: str | None = Field(default=None, description="Immutable ID of the authorized workspace.")
     bearer_token: Optional[str] = Field(
         default=None,
         description=(
@@ -241,6 +243,8 @@ class AuthClient(BaseModel):
         path: str,
         scopes: Optional[List[str]] = None,
         http_client: Optional[httpx.AsyncClient] = None,
+        *,
+        target: AuthorizationTarget | None = None,
     ) -> AuthorizationResult:
         """Check if the current principal is authorized to make a request.
 
@@ -249,9 +253,10 @@ class AuthClient(BaseModel):
 
         Args:
             method: HTTP method (GET, POST, PUT, DELETE, etc.)
-            path: Request path (e.g., "/v2/workspaces/my-ws/models")
+            path: Decoded route path (e.g., "/v2/workspaces/my-ws/models")
             scopes: Optional OAuth2 scopes from the token
             http_client: Optional pre-configured HTTP client (for connection reuse)
+            target: Authorization metadata supplied by the matched route
 
         Returns:
             AuthorizationResult with allowed=True/False and optional reason
@@ -281,6 +286,8 @@ class AuthClient(BaseModel):
             "method": method,
             "path": path,
         }
+        if target is not None:
+            auth_input["target"] = target
         if self.principal.effective_email:
             auth_input["principal_email"] = self.principal.effective_email
         if self.principal.effective_groups:
@@ -382,6 +389,17 @@ class AuthClient(BaseModel):
         """Require a literal true decision from a single-shot PDP query."""
         result = await self._pdp_query(pdp_endpoint, auth_input, check_name)
         return result.get(result_key) is True
+
+    def scoped_workspace_id(self) -> str | None:
+        """Return the authorized workspace ID for a restricted key."""
+        from fastapi import HTTPException
+
+        token = self.resolved_bearer_token
+        if token is None or token.access_key_resources is None:
+            return None
+        if self.access_key_workspace_id is None:
+            raise HTTPException(403, detail="Access key workspace restriction")
+        return self.access_key_workspace_id
 
     async def has_permissions(self, workspace_id: str, permissions: List[str]) -> bool:
         """Check the OBO subject's permissions, or the actor's for direct calls.

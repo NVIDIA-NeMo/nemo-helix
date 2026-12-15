@@ -1,0 +1,32 @@
+{{/*
+SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+*/}}
+
+{{- if ne .Values.networking nil -}}
+{{- $net := .Values.networking -}}
+{{- if not (kindIs "map" $net) -}}
+{{- fail "networking must be a map" -}}
+{{- end -}}
+{{- $policy := get $net "ipFamilyPolicy" -}}
+{{- if not (has $policy (list "" "SingleStack" "PreferDualStack" "RequireDualStack")) -}}
+{{- fail "networking.ipFamilyPolicy must be empty, SingleStack, PreferDualStack or RequireDualStack" -}}
+{{- end -}}
+{{- if hasKey $net "ipFamilies" -}}
+{{- $families := $net.ipFamilies -}}
+{{- if not (kindIs "slice" $families) -}}
+{{- fail "networking.ipFamilies must be a list" -}}
+{{- end -}}
+{{- range $families -}}
+{{- if not (has . (list "IPv4" "IPv6")) -}}
+{{- fail "networking.ipFamilies accepts only IPv4 and IPv6" -}}
+{{- end -}}
+{{- end -}}
+{{- if ne (len $families) (len (uniq $families)) -}}
+{{- fail "networking.ipFamilies cannot contain duplicates" -}}
+{{- end -}}
+{{- if and (gt (len $families) 1) (has $policy (list "" "SingleStack")) -}}
+{{- fail "two networking.ipFamilies require PreferDualStack or RequireDualStack" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}

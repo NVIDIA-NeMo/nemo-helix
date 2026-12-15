@@ -3,6 +3,7 @@
 
 import { getBaseModelsQueryKeyPrefix } from '@nemo/common/src/api/entity-store/useBaseModels';
 import { DeleteConfirmationModal } from '@nemo/common/src/components/DeleteConfirmationModal';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { getURNFromNamedEntityRef } from '@nemo/common/src/namedEntity';
 import {
   getModelsListModelsQueryKey,
@@ -17,7 +18,7 @@ import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { getNewCustomizationFormRoute, getWorkspaceBaseModelsRoute } from '@studio/routes/utils';
 import { useQueryClient } from '@tanstack/react-query';
 import { type FC, useState } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { useNavigate } from 'react-router';
 
 export interface DetailsActionsProps {
   model: ModelEntity;

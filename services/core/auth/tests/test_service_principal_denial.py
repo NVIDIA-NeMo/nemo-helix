@@ -42,6 +42,11 @@ Mode = Literal["no-auth", "headers", "token"]
 Fault = Literal["none", "connect", "timeout", "outer401", "outer403", "database", "inactive", "conflict", "engine"]
 MODEL_PATH = "/apis/models/v2/workspaces/{workspace}/models"
 PROVIDER_PATH = "/apis/models/v2/workspaces/{workspace}/providers"
+METADATA_PATH = "/apis/models/v2/workspaces/{workspace}/models/{model_id}/metadata"
+LOOKUP_PATH = f"{METADATA_PATH}/lookup"
+UPDATE_PATH = "/apis/models/v2/workspaces/{workspace}/models/{name}"
+SECRET_PATH = "/apis/secrets/v2/workspaces/{workspace}/secrets/{name}/access"
+UNREGISTERED_PATH = "/apis/models/v2/workspaces/{workspace}/metadata-test-unregistered"
 
 pytestmark = pytest.mark.asyncio
 
@@ -120,7 +125,7 @@ def scenarios(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> ScenarioFactor
                     client_id="test-workload",
                     audience="nemo-helix",
                     token_issuer="https://auth.test/apis/auth",
-                    scope="platform:read",
+                    scope="platform:read platform:write",
                 )
                 if mode == "token"
                 else None,
@@ -152,7 +157,10 @@ def scenarios(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> ScenarioFactor
             monkeypatch.setattr(JWTValidator, "_get_jwks_client", local_jwks)
         data = yaml.safe_load(policy_path.read_text())
         data["authz"]["roles"]["TaskReader"] = {"permissions": ["models.list"]}
-        data["authz"]["principals"] = {"team-readers": {"workspaces": {"allowed": ["TaskReader"]}}}
+        data["authz"]["principals"] = {
+            "team-readers": {"workspaces": {"allowed": ["TaskReader"]}},
+            "lookup-admin": {"workspaces": {"system": ["HelixAdmin"]}},
+        }
         data["authz"].setdefault("workspaces", {}).update({"allowed": {}, "blocked": {}})
         engine._reset_policy_state_for_testing()
         engine.set_policy_data(data)
@@ -179,6 +187,13 @@ def scenarios(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> ScenarioFactor
         async with httpx.AsyncClient(transport=httpx.MockTransport(forward)) as pdp_http:
             app = FastAPI()
 
+            @app.get(UNREGISTERED_PATH)
+            @app.get(SECRET_PATH)
+            @app.post(LOOKUP_PATH)
+            @app.get(METADATA_PATH)
+            @app.patch(METADATA_PATH)
+            @app.patch(UPDATE_PATH)
+            @app.get(UPDATE_PATH)
             @app.get(MODEL_PATH)
             @app.get(PROVIDER_PATH)
             async def business(workspace: str) -> dict[str, str | None]:
@@ -234,7 +249,23 @@ async def test_request_decision(scenarios: ScenarioFactory, mode: Mode, workspac
 
 
 @pytest.mark.parametrize("mode", ["headers", "token"])
-async def test_model_metadata_controller_can_list_providers(scenarios: ScenarioFactory, mode: Mode) -> None:
+@pytest.mark.parametrize(
+    "method,path,status",
+    [
+        ("GET", MODEL_PATH.format(workspace="-"), 200),
+        ("GET", PROVIDER_PATH.format(workspace="-"), 200),
+        ("PATCH", UPDATE_PATH.format(workspace="allowed", name="example"), 403),
+        ("GET", METADATA_PATH.format(workspace="allowed", model_id="example"), 200),
+        ("PATCH", METADATA_PATH.format(workspace="allowed", model_id="example"), 200),
+        ("GET", UPDATE_PATH.format(workspace="allowed", name="example"), 403),
+        ("POST", LOOKUP_PATH.format(workspace="allowed", model_id="example"), 200),
+        ("GET", SECRET_PATH.format(workspace="allowed", name="example"), 403),
+        ("GET", UNREGISTERED_PATH.format(workspace="allowed"), 403),
+    ],
+)
+async def test_model_metadata_controller_permissions(
+    scenarios: ScenarioFactory, mode: Mode, method: str, path: str, status: int
+) -> None:
     async with scenarios(mode, "none") as case:
         if mode == "token":
             token = await issue_service_workload_access_token_async(case.config, service_name="model-metadata")
@@ -242,11 +273,63 @@ async def test_model_metadata_controller_can_list_providers(scenarios: ScenarioF
         else:
             headers = {"X-NHX-Principal-Id": "service:model-metadata"}
 
-        response = await case.caller.get(PROVIDER_PATH.format(workspace="-"), headers=headers)
+        response = await case.caller.request(method, path, headers=headers)
 
-        assert response.status_code == 200, response.text
-        assert response.json() == {"actor": "service:model-metadata", "subject": None}
-        assert case.handler_calls == ["-"]
+        assert response.status_code == status, response.text
+        if status == 200:
+            assert response.json() == {"actor": "service:model-metadata", "subject": None}
+            assert len(case.handler_calls) == 1
+        else:
+            assert case.handler_calls == []
+
+
+@pytest.mark.parametrize("mode", ["headers", "token"])
+@pytest.mark.parametrize(
+    "method,path,status",
+    [
+        ("POST", LOOKUP_PATH.format(workspace="allowed", model_id="example"), 403),
+        ("GET", METADATA_PATH.format(workspace="allowed", model_id="example"), 403),
+        ("PATCH", METADATA_PATH.format(workspace="allowed", model_id="example"), 403),
+        ("PATCH", UPDATE_PATH.format(workspace="allowed", name="example"), 200),
+    ],
+)
+async def test_model_metadata_routes_for_other_services(
+    scenarios: ScenarioFactory, mode: Mode, method: str, path: str, status: int
+) -> None:
+    async with scenarios(mode, "none") as case:
+        if mode == "token":
+            token = await issue_service_workload_access_token_async(case.config, service_name="jobs")
+            headers = {"Authorization": f"Bearer {token}"}
+        else:
+            headers = {"X-NHX-Principal-Id": "service:jobs"}
+
+        response = await case.caller.request(method, path, headers=headers)
+
+        assert response.status_code == status, response.text
+        assert case.handler_calls == (["allowed"] if status == 200 else [])
+
+
+@pytest.mark.parametrize("mode", ["headers", "token"])
+async def test_model_metadata_lookup_rejects_delegated_controller(scenarios: ScenarioFactory, mode: Mode) -> None:
+    async with scenarios(mode, "none") as case:
+        headers = await credentials(case.config, mode, "model-metadata")
+
+        response = await case.caller.post(LOOKUP_PATH.format(workspace="allowed", model_id="example"), headers=headers)
+
+        assert response.status_code == 403, response.text
+        assert case.handler_calls == []
+
+
+@pytest.mark.parametrize("principal_id", ["creator", "lookup-admin"])
+async def test_model_metadata_lookup_rejects_non_service_caller(scenarios: ScenarioFactory, principal_id: str) -> None:
+    async with scenarios("headers", "none") as case:
+        response = await case.caller.post(
+            LOOKUP_PATH.format(workspace="allowed", model_id="example"),
+            headers={"X-NHX-Principal-Id": principal_id},
+        )
+
+        assert response.status_code == 403, response.text
+        assert case.handler_calls == []
 
 
 @pytest.mark.parametrize("mode", ["no-auth", "headers", "token"])

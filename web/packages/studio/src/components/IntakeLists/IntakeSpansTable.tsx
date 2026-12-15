@@ -6,6 +6,7 @@ import { dateTimeFilter } from '@nemo/common/src/components/DataView/dateTimeFil
 import type * as DataView from '@nemo/common/src/components/DataView/internal';
 import { EntityEmptyState } from '@nemo/common/src/components/EntityEmptyState';
 import { ErrorMessage } from '@nemo/common/src/components/ErrorMessage';
+import { Link } from '@nemo/common/src/components/PrefetchLink';
 import { RelativeTime } from '@nemo/common/src/components/RelativeTime';
 import { JOB_POLLING_INTERVAL_LONG } from '@nemo/common/src/constants';
 import { useRowNavigation } from '@nemo/common/src/hooks/useRowNavigation';
@@ -39,7 +40,6 @@ import {
 } from '@studio/util/intakeTelemetry';
 import { keepPreviousData } from '@tanstack/react-query';
 import { type ComponentProps, type FC, useMemo, useState } from 'react';
-import { Link } from 'react-router';
 
 const SPAN_STATUS_FILTER_OPTIONS = [
   { value: 'success', label: 'Completed' },
@@ -175,7 +175,7 @@ const SeededIntakeSpansTable: FC<
 
   // The seeded started_at default doesn't count as user filtering: an empty
   // workspace should still get the first-run empty state.
-  const hasActiveFilters = dataViewState.debouncedColumnFilters.some(
+  const hasActiveFilters = dataViewState.columnFiltering.state.some(
     (filter) =>
       defaultStartedAtFilter === null || !isDefaultStartedAtFilter(filter, defaultStartedAtFilter)
   );

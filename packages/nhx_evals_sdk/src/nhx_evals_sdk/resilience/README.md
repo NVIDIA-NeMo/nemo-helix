@@ -16,9 +16,9 @@ This package provides the evaluator's process-local resilience control plane.
 
 - `run_with_resilience(endpoint_key, operation, *, max_attempts, deadline_at=None)`
   - Scheduler-owned admission + retries for one outbound operation.
-- `use_resilience_session(global_limit=None, endpoint_max_limit=None)`
+- `use_resilience_session(global_limit=None, endpoint_max_limit=None, backoff_initial_ms=None, backoff_cap_ms=None)`
   - Context-scoped scheduler for one job/request.
-  - If limits are omitted, defaults come from resilience config.
+  - Evaluation reuses an active scheduler. Otherwise, run parameters set its backoff and omitted values use the scheduler defaults.
   - This does not automatically inherit evaluator `parallelism`.
 - `run_indexed_tasks(indices, worker, *, parallelism)`
   - Bounded row/task fanout helper used by evaluator task paths.

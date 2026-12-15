@@ -15,7 +15,10 @@ const IMAGE_FILE_EXTENSIONS = new Set([
 
 const VIDEO_MIME_TYPES = new Map([
   ['mp4', 'video/mp4'],
+  ['m4v', 'video/mp4'],
   ['webm', 'video/webm'],
+  ['ogv', 'video/ogg'],
+  ['mov', 'video/quicktime'],
 ]);
 
 export const BINARY_FILE_EXTENSIONS = new Set([
@@ -23,7 +26,8 @@ export const BINARY_FILE_EXTENSIONS = new Set([
   ...VIDEO_MIME_TYPES.keys(),
   'avi',
   'mkv',
-  'mov',
+  'wmv',
+  'flv',
   'zip',
   'tar',
   'gz',

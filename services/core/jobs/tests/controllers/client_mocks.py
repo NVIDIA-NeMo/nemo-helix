@@ -10,6 +10,7 @@ responses that mimic ``NemoResponse`` / ``NemoPaginatedResponse`` so tests can s
 response objects through.
 """
 
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -27,4 +28,5 @@ def paginated_response(items: Any) -> MagicMock:
     materialized = list(items)
     resp.items.return_value = iter(materialized)
     resp.data.return_value = materialized
+    resp.page.return_value = SimpleNamespace(items=materialized, metadata={"total_pages": 1})
     return resp
