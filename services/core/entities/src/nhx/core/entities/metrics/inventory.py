@@ -19,7 +19,9 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
-logger = logging.getLogger(__name__)
+# Preserve the existing instrumentation scope and logger name.
+_INSTRUMENTATION_SCOPE = "nhx.core.entities.controllers.entity_inventory"
+logger = logging.getLogger(_INSTRUMENTATION_SCOPE)
 
 _REFRESH_INTERVAL_SECONDS = 60
 _QUERY_TIMEOUT_SECONDS = 5
@@ -122,7 +124,7 @@ def run_entity_inventory(config: EntitiesConfig, stop_signal: Event) -> None:
         with asyncio.Runner() as runner:
             engine = create_async_engine(config.get_async_sqlalchemy_url(), poolclass=NullPool)
             try:
-                inventory = EntityInventory(async_sessionmaker(engine), meter=metrics.get_meter(__name__))
+                inventory = EntityInventory(async_sessionmaker(engine), meter=metrics.get_meter(_INSTRUMENTATION_SCOPE))
                 while not stop_signal.is_set():
                     runner.run(inventory.refresh())
                     stop_signal.wait(_REFRESH_INTERVAL_SECONDS)

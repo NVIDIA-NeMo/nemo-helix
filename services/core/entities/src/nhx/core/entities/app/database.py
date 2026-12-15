@@ -10,9 +10,9 @@ from time import perf_counter
 from weakref import WeakKeyDictionary
 
 import aiosqlite
-from nhx.core.entities.app.metrics import create_operation_duration_histogram
-from nhx.core.entities.app.pool_metrics import configure_pool_metrics, observe_pool_capacity
 from nhx.core.entities.config import EntitiesConfig
+from nhx.core.entities.metrics.database import create_operation_duration_histogram
+from nhx.core.entities.metrics.pool import configure_pool_metrics, observe_pool_capacity
 from opentelemetry.metrics import get_meter
 from opentelemetry.trace import Span
 from sqlalchemy import String, event, exc, select

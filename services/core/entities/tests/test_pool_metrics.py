@@ -9,8 +9,9 @@ from unittest.mock import Mock
 import pytest
 from nhx.common.config.base import DatabaseConfig
 from nhx.common.observability.otel import OTELSettings
-from nhx.core.entities.app import database, pool_metrics
+from nhx.core.entities.app import database
 from nhx.core.entities.config import EntitiesConfig
+from nhx.core.entities.metrics import pool as pool_metrics
 from opentelemetry.metrics import Meter
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import Histogram, HistogramDataPoint, InMemoryMetricReader, Metric, Sum
@@ -33,7 +34,7 @@ def metric_reader(monkeypatch: pytest.MonkeyPatch) -> Iterator[InMemoryMetricRea
     monkeypatch.setattr(
         pool_metrics, "settings", OTELSettings(otel_sdk_disabled=False, otel_metrics_exporter="prometheus")
     )
-    monkeypatch.setattr(pool_metrics, "_meter", provider.get_meter(pool_metrics.__name__))
+    monkeypatch.setattr(pool_metrics, "_meter", provider.get_meter("nhx.core.entities.app.pool_metrics"))
     monkeypatch.setattr(database, "get_meter", provider.get_meter)
     try:
         yield reader

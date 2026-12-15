@@ -18,8 +18,8 @@ from nhx.core.entities.app.repository import (
     initialize_async_engine,
 )
 from nhx.core.entities.config import EntitiesConfig
-from nhx.core.entities.controllers.entity_inventory import run_entity_inventory
 from nhx.core.entities.controllers.workspace_cleanup import WorkspaceCleanup
+from nhx.core.entities.metrics.inventory import run_entity_inventory
 
 logger = logging.getLogger(__name__)
 

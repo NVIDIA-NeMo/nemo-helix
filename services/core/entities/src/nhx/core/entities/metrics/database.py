@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""OpenTelemetry metric definitions for the Entities service."""
+"""OpenTelemetry metrics for Entities database operations."""
 
 from opentelemetry import metrics
 

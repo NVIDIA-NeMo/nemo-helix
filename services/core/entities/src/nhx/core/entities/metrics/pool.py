@@ -23,7 +23,8 @@ from sqlalchemy.pool import AsyncAdaptedQueuePool, ConnectionPoolEntry, PoolProx
 from sqlalchemy.util import concurrency
 from sqlalchemy.util.queue import AsyncAdaptedQueue
 
-_meter = get_meter(__name__)
+# Preserve the exported instrumentation scope across module moves.
+_meter = get_meter("nhx.core.entities.app.pool_metrics")
 _engines_by_meter: WeakKeyDictionary[Meter, WeakSet[Engine]] = WeakKeyDictionary()
 _engines_lock = Lock()
 _WAIT_FOR_RUNS_IN_CURRENT_TASK = version_info >= (3, 12)

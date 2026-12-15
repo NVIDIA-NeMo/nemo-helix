@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 from nhx.common.config.base import DatabaseConfig
@@ -14,11 +15,12 @@ from nhx.core.entities.app.repository.sqlalchemy.entity import SQLAlchemyEntityR
 from nhx.core.entities.app.repository.sqlalchemy.models import DBEntity
 from nhx.core.entities.app.repository.sqlalchemy.workspace import SQLAlchemyWorkspaceRepository
 from nhx.core.entities.config import EntitiesConfig
-from nhx.core.entities.controllers import entity_inventory
-from nhx.core.entities.controllers.entity_inventory import EntityInventory, run_entity_inventory
 from nhx.core.entities.entities import WorkspaceDeletionStage
+from nhx.core.entities.metrics import inventory as inventory_metrics
+from nhx.core.entities.metrics.inventory import EntityInventory, run_entity_inventory
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import Gauge, InMemoryMetricReader, NumberDataPoint
+from sqlalchemy import Table
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 COUNT = "nhx.entities.inventory.count"
@@ -118,7 +120,7 @@ async def test_inventory_preserves_last_snapshot_until_a_successful_refresh(inve
     await SQLAlchemyWorkspaceRepository(sessions).create_workspace(name="workspace-a")
     now = 1000.0
     clock = SimpleNamespace(time=lambda: now)
-    monkeypatch.setattr(entity_inventory, "time", clock)
+    monkeypatch.setattr(inventory_metrics, "time", clock)
 
     await inventory.refresh()
     assert _samples(reader)[COUNT][0].value == 0
@@ -129,8 +131,9 @@ async def test_inventory_preserves_last_snapshot_until_a_successful_refresh(inve
     assert _samples(reader)[COUNT][0].value == 1
     assert _samples(reader)[TIMESTAMP][0].value == 1060
 
+    entity_table = cast(Table, DBEntity.__table__)
     async with engine.begin() as connection:
-        await connection.run_sync(DBEntity.__table__.drop)
+        await connection.run_sync(entity_table.drop)
     now = 1120.0
     await inventory.refresh()
     snapshot = _samples(reader)
@@ -138,7 +141,7 @@ async def test_inventory_preserves_last_snapshot_until_a_successful_refresh(inve
     assert snapshot[TIMESTAMP][0].value == 1060
 
     async with engine.begin() as connection:
-        await connection.run_sync(DBEntity.__table__.create)
+        await connection.run_sync(entity_table.create)
     now = 1180.0
     await inventory.refresh()
     recovered = _samples(reader)
@@ -155,7 +158,7 @@ async def test_inventory_worker_reads_shared_database_and_stops_at_next_wait(inv
     )
     reader = InMemoryMetricReader()
     provider = MeterProvider(metric_readers=[reader])
-    monkeypatch.setattr(entity_inventory, "metrics", SimpleNamespace(get_meter=provider.get_meter))
+    monkeypatch.setattr(inventory_metrics, "metrics", SimpleNamespace(get_meter=provider.get_meter))
     config = EntitiesConfig(database_config=DatabaseConfig(url=str(engine.url)))
 
     class StopAtNextWait(Event):
@@ -170,6 +173,11 @@ async def test_inventory_worker_reads_shared_database_and_stops_at_next_wait(inv
     try:
         await asyncio.wait_for(asyncio.to_thread(run_entity_inventory, config, stopped), timeout=10)
         assert _samples(reader)[COUNT][0].value == 1
+        data = reader.get_metrics_data()
+        assert data is not None
+        (resource,) = data.resource_metrics
+        (scope,) = resource.scope_metrics
+        assert scope.scope.name == "nhx.core.entities.controllers.entity_inventory"
         assert stopped.is_set()
         assert stopped.timeout == 60
     finally:
