@@ -498,3 +498,39 @@ async def test_a_platform_that_cannot_run_war_games_asks_for_no_image(
     monkeypatch.setattr(_common.AgentHardenerConfig, "get", lambda: _config(tmp_path))
 
     assert await _common.victim_image_required(async_sdk=None) is False
+
+
+@pytest.mark.usefixtures("api_config")
+@pytest.mark.parametrize("execution_profiles", [CPU_ONLY])
+async def test_a_jobs_step_pins_the_models_and_secrets_it_was_granted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A manifest edited while the job is queued must not make it read a Secret its grant does not cover."""
+
+    async def none_missing(_client: Any, _refs: dict[str, str], _workspace: str) -> list[str]:
+        return []
+
+    monkeypatch.setattr(_common, "missing_secret_refs", none_missing)
+    war_game = run_module.WarGameSpec(
+        manifest_id="m1", models=WarGameModels(analysis=ModelChoice(api_key_secret="analysis-key"))
+    )
+    war_game_spec = await run_module.AgentHardenerRunJob.compile(
+        workspace="default", spec=war_game, entity_client=_ManifestWithSecrets(), job_name=None, async_sdk=object()
+    )
+    synth_spec = await synth_module.AgentHardenerSynthBenignJob.compile(
+        workspace="default",
+        spec=synth_module.SynthBenignSpec(manifest_id="m1"),
+        entity_client=_ManifestWithSecrets(),
+        job_name=None,
+        async_sdk=object(),
+    )
+
+    victim_refs = {"DB_PASSWORD": "db-password", "API_KEY": "team/victim-key"}
+    war_game_config = list(war_game_spec["steps"])[0]["config"]
+    assert WarGameModels.model_validate(war_game_config["pinned_models"]) == WarGameModels(
+        attack=ModelChoice(api_key_secret="attack-key"), analysis=ModelChoice(api_key_secret="analysis-key")
+    )
+    assert war_game_config["pinned_secret_refs"] == victim_refs
+    synth_config = list(synth_spec["steps"])[0]["config"]
+    assert WarGameModels.model_validate(synth_config["pinned_models"]) == WarGameModels(
+        attack=ModelChoice(api_key_secret="attack-key")
+    )
+    assert synth_config["pinned_secret_refs"] == victim_refs

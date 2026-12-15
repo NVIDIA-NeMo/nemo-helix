@@ -446,6 +446,8 @@ async def test_compile_builds_subprocess_step_carrying_the_spec() -> None:
         "defense_policy": None,
         "source_run": None,
         "models": None,
+        "pinned_models": None,
+        "pinned_secret_refs": {},
     }
 
 
@@ -1776,6 +1778,18 @@ def test_manifest_secret_values_let_explicit_refs_win_over_the_deployments(
 
     assert values == {"SHARED": "vx", "ONLY_DEPLOYED": "vd"}
     assert ("default", "deployed") not in lookups
+
+
+def test_manifest_secret_values_are_the_refs_pinned_at_submit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A manifest edited while the job was queued is not read: the step's grant covers only the pinned refs."""
+    sdk = _agent_manifest_sdk(secret_refs={"SHARED": "ws2/edited-after-submit"})
+    _fake_secret_store(monkeypatch, {"ws2/explicit": "vx", "ws2/edited-after-submit": "wrong"})
+
+    values = manifest_mod._manifest_secret_values(
+        sdk, "m1", make_job_context(tmp_path), pinned_refs={"SHARED": "ws2/explicit"}
+    )
+
+    assert values == {"SHARED": "vx"}
 
 
 def test_manifest_secret_values_are_empty_without_refs(tmp_path: Path) -> None:
