@@ -25,6 +25,7 @@ from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
 from nhx_evals_sdk.values import Model, ReasoningParams
 from nhx_evals_sdk.values.models import filter_auth_headers
 from nhx_evals_sdk.values.params import InferenceParams
+from nhx_evals_sdk.values.protocol import REASON_DETAIL, MetricDiagnostic
 
 # We use a context variable to store the requests log for the current request.
 requests_log_var = ContextVar("requests_log")
@@ -75,6 +76,12 @@ class StreamingNotSupportedError(ValueError):
 
 class TokenBudgetExhaustedError(Exception):
     """The model spent its completion budget without returning a final answer."""
+
+    reason = "token_budget_exhausted"
+
+    def diagnostic(self) -> MetricDiagnostic:
+        """Keep the guidance with a NaN result when the judge itself tolerates failures."""
+        return MetricDiagnostic(message=str(self), details={REASON_DETAIL: self.reason})
 
 
 class ClientInferenceError(RuntimeError):

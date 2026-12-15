@@ -14,7 +14,7 @@ class EvaluationPhase(str, Enum):
 
 
 class EvaluationError(Exception):
-    """Raised for fatal row errors, including token exhaustion even when request failures are ignored.
+    """Raised for fatal row errors, including token exhaustion in strict mode.
 
     ``metric_key`` is the public metric identifier. For single-metric
     pipelines it is the metric type name; for multi-metric benchmark

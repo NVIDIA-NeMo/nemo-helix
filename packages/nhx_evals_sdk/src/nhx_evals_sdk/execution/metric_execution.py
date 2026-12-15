@@ -39,8 +39,8 @@ from nhx_evals_sdk.execution.samples import build_offline_sample, build_retrieva
 from nhx_evals_sdk.execution.scoring import (
     empty_evaluation_result,
     finalize_evaluation_result,
+    find_token_budget_error,
     nan_metric_result,
-    raise_for_token_budget_error,
     score_row,
 )
 from nhx_evals_sdk.execution.values import EvaluationError, EvaluationPhase
@@ -728,12 +728,12 @@ class ComputeMetricPipeline:
         runtime_sec: float | None = None,
     ) -> tuple[int, MetricResult | None, RowScore]:
         """Convert inference failures into NaN rows when the job allows ignoring them."""
-        raise_for_token_budget_error(
-            error, index=index, phase=EvaluationPhase.SAMPLE_GENERATION, metric_key=self.metric_key
-        )
         # Prefer row-derived root causes when we can identify them. Generic
         # inference failures fall back to the original exception summary.
-        if _has_empty_message_content(row):
+        if budget_error := find_token_budget_error(error):
+            error = budget_error
+            error_message = str(budget_error)
+        elif _has_empty_message_content(row):
             error_message = (
                 f"Row {index} has empty message content and failed inference: "
                 f"{_format_exception_summary(error)}. {_DATASET_INPUT_FAILURE_HINT}"

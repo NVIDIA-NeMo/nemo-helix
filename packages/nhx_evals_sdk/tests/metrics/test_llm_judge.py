@@ -1162,11 +1162,20 @@ class TestLLMJudgeMetric:
 
     @pytest.mark.parametrize("ignore", [False, True])
     @pytest.mark.asyncio
-    async def test_reasoning_only_judge_always_raises(self, mocker: MockerFixture, ignore: bool, caplog):
+    async def test_reasoning_only_judge_respects_ignore_request_failure(
+        self, mocker: MockerFixture, ignore: bool, caplog
+    ):
         caplog.set_level(logging.DEBUG, logger=inference.__name__)
         metric = LLMJudgeMetric.model_validate(llm_judge_param_dict({"ignore_request_failure": ignore}))
         request = mocker.AsyncMock(return_value=_empty_judge_response(reasoning_content="PRIVATE_JUDGE"))
         metric.set_inference_fn(request)
+        if ignore:
+            result = await compute_scores(metric, {"question": "What is AI?"}, {"output_text": "answer"})
+            assert math.isnan(result.outputs[0].value)
+            assert "inference.max_tokens" in result.diagnostics[0].message
+            assert "PRIVATE_JUDGE" not in str(result.diagnostics) + caplog.text
+            request.assert_awaited_once()
+            return
         with pytest.raises(inference.TokenBudgetExhaustedError) as exc_info:
             await compute_scores(metric, {"question": "What is AI?"}, {"output_text": "AI is artificial intelligence"})
         assert "PRIVATE_JUDGE" not in str(exc_info.value)
@@ -1180,7 +1189,7 @@ class TestLLMJudgeMetric:
 
     @pytest.mark.asyncio
     async def test_reasoning_only_after_max_completion_tokens_retry(self, mocker: MockerFixture):
-        metric = LLMJudgeMetric.model_validate(llm_judge_param_dict({"ignore_request_failure": True}))
+        metric = LLMJudgeMetric.model_validate(llm_judge_param_dict({"ignore_request_failure": False}))
         error = ClientInferenceError(
             mocker.Mock(status_code=400, response=mocker.Mock(text="'max_tokens' is not supported with this model"))
         )

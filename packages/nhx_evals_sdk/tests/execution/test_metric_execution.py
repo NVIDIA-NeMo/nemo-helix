@@ -1603,8 +1603,11 @@ class TestSecretResolution:
 
 class TestEvaluateMetricOnline:
     @pytest.mark.parametrize("content", [None, "<think>PRIVATE_TARGET"])
+    @pytest.mark.parametrize("ignore", [False, True])
     @pytest.mark.asyncio
-    async def test_length_exhaustion_stops_before_scoring(self, mocker: MockerFixture, content: str | None, caplog):
+    async def test_length_exhaustion_stops_before_scoring(
+        self, mocker: MockerFixture, content: str | None, ignore: bool, caplog
+    ):
         caplog.set_level(logging.DEBUG, logger=inference.__name__)
         metric = _make_test_metric()
         message = {"role": "assistant", "content": content}
@@ -1614,24 +1617,29 @@ class TestEvaluateMetricOnline:
             new_callable=AsyncMock,
             return_value={"choices": [{"message": message, "finish_reason": "length"}]},
         )
-        with pytest.raises(EvaluationError) as error:
-            await evaluate_metric(
-                metric,
-                rows=[{"prompt": "hello"}],
-                target=_make_model(),
-                params=RunConfigOnlineModel(
-                    ignore_request_failure=True, reasoning=ReasoningParams(end_token="</think>")
-                ),
-            )
-        assert error.value.phase is EvaluationPhase.SAMPLE_GENERATION
-        assert isinstance(error.value.__cause__, inference.TokenBudgetExhaustedError)
-        assert "PRIVATE_TARGET" not in str(error.value)
+        run = evaluate_metric(
+            metric,
+            rows=[{"prompt": "hello"}],
+            target=_make_model(),
+            params=RunConfigOnlineModel(ignore_request_failure=ignore, reasoning=ReasoningParams(end_token="</think>")),
+        )
+        if ignore:
+            row = (await run).row_scores[0]
+            assert "config.inference.max_tokens" in row.sample["inference_error"]
+            assert "PRIVATE_TARGET" not in row.sample["inference_error"]
+            assert math.isnan(row.metrics[TEST_METRIC_KEY][0].value)
+        else:
+            with pytest.raises(EvaluationError) as error:
+                await run
+            assert error.value.phase is EvaluationPhase.SAMPLE_GENERATION
+            assert isinstance(error.value.__cause__, inference.TokenBudgetExhaustedError)
+            assert "PRIVATE_TARGET" not in str(error.value)
         assert "PRIVATE_TARGET" not in caplog.text
         metric.compute_scores.assert_not_called()
 
     @pytest.mark.parametrize("ignore", [False, True])
     @pytest.mark.asyncio
-    async def test_reasoning_only_target_aborts_before_scoring(self, mocker: MockerFixture, ignore: bool, caplog):
+    async def test_reasoning_only_target_never_reaches_scoring(self, mocker: MockerFixture, ignore: bool, caplog):
         caplog.set_level(logging.DEBUG, logger=inference.__name__)
         metric = _make_test_metric()
         request = mocker.patch.object(
@@ -1640,13 +1648,25 @@ class TestEvaluateMetricOnline:
             new_callable=AsyncMock,
             return_value={"choices": [{"message": {"content": None, "reasoning": "PRIVATE_TARGET"}}]},
         )
+        run = evaluate_metric(
+            metric,
+            rows=[{"prompt": "hello"}],
+            target=_make_model(),
+            params=RunConfigOnlineModel(parallelism=1, ignore_request_failure=ignore),
+        )
+        if ignore:
+            result = await run
+            row = result.row_scores[0]
+            assert "config.inference.max_tokens" in row.sample["inference_error"]
+            assert "PRIVATE" not in row.sample["inference_error"]
+            assert row.metric_errors == {"string-check": row.sample["inference_error"]}
+            assert math.isnan(row.metrics["string-check"][0].value)
+            assert "error=1" in result.format_summary()
+            metric.compute_scores.assert_not_called()
+            request.assert_awaited_once()
+            return
         with pytest.raises(EvaluationError) as exc_info:
-            await evaluate_metric(
-                metric,
-                rows=[{"prompt": "hello"}],
-                target=_make_model(),
-                params=RunConfigOnlineModel(parallelism=1, ignore_request_failure=ignore),
-            )
+            await run
 
         error = exc_info.value
         assert error.phase is EvaluationPhase.SAMPLE_GENERATION
@@ -1694,7 +1714,7 @@ class TestEvaluateMetricOnline:
     @pytest.mark.parametrize("ignore_run", [False, True])
     @pytest.mark.parametrize("ignore_judge", [False, True])
     @pytest.mark.asyncio
-    async def test_reasoning_only_judge_aborts_scoring(
+    async def test_reasoning_only_judge_respects_run_and_metric_settings(
         self, mocker: MockerFixture, public_run: bool, ignore_run: bool, ignore_judge: bool
     ):
         metric = RuntimeLLMJudgeMetric(
@@ -1717,21 +1737,32 @@ class TestEvaluateMetricOnline:
         )
         params = RunConfigOnlineModel(parallelism=1, ignore_request_failure=ignore_run)
         rows = [{"prompt": "hello"}]
+        if public_run:
+            mocker.patch(
+                "nhx_evals_sdk.execution.benchmark_execution.make_inference_request",
+                new=inference.make_inference_request,
+            )
+            run = Evaluator().run(
+                metrics=[metric],
+                dataset=rows,
+                target=_make_model(),
+                config=params,
+                prompt_template={"messages": [{"role": "user", "content": "{{item.prompt}}"}]},
+            )
+        else:
+            run = evaluate_metric(metric, rows=rows, target=_make_model(), params=params)
+
+        if ignore_run or ignore_judge:
+            result = await run
+            row = result.row_scores[0]
+            assert row.metric_errors and "inference.max_tokens" in row.metric_errors["llm-judge"]
+            assert "PRIVATE" not in row.metric_errors["llm-judge"]
+            assert math.isnan(row.metrics["llm-judge"][0].value)
+            assert "error=1" in result.format_summary()
+            judge.assert_awaited_once()
+            return
         with pytest.raises(EvaluationError) as exc_info:
-            if public_run:
-                mocker.patch(
-                    "nhx_evals_sdk.execution.benchmark_execution.make_inference_request",
-                    new=inference.make_inference_request,
-                )
-                await Evaluator().run(
-                    metrics=[metric],
-                    dataset=rows,
-                    target=_make_model(),
-                    config=params,
-                    prompt_template={"messages": [{"role": "user", "content": "{{item.prompt}}"}]},
-                )
-            else:
-                await evaluate_metric(metric, rows=rows, target=_make_model(), params=params)
+            await run
 
         error = exc_info.value
         assert error.phase is EvaluationPhase.METRIC_SCORING
@@ -1745,11 +1776,10 @@ class TestEvaluateMetricOnline:
         judge.assert_awaited_once()
 
     @pytest.mark.parametrize("public_run", [False, True])
-    @pytest.mark.parametrize("ignore", [False, True])
     @pytest.mark.parametrize("failing_role", ["target", "judge"])
     @pytest.mark.asyncio
     async def test_budget_error_cancels_in_flight_inference(
-        self, mocker: MockerFixture, public_run: bool, ignore: bool, failing_role: str
+        self, mocker: MockerFixture, public_run: bool, failing_role: str
     ):
         # Mock only HTTP so cancellation passes through OpenAI and the real scheduler.
         started = asyncio.Event()
@@ -1792,9 +1822,8 @@ class TestEvaluateMetricOnline:
         metric = RuntimeLLMJudgeMetric(
             model=Model(url="https://judge.test/v1/chat/completions", name="judge"),
             scores=[RangeScore(name="score", minimum=0, maximum=1, parser=RegexScoreParser(pattern="([01])"))],
-            ignore_request_failure=ignore,
         )
-        params = RunConfigOnlineModel(parallelism=1, ignore_request_failure=ignore)
+        params = RunConfigOnlineModel(parallelism=1)
         rows = [{"prompt": str(i)} for i in range(4)]
         template = {"messages": [{"role": "user", "content": "{{item.prompt}}"}]}
 
@@ -1854,7 +1883,7 @@ class TestEvaluateMetricOnline:
                     rows=[{"prompt": str(i)} for i in range(4)],
                     target=_make_model(),
                     prompt_template="{{item.prompt}}",
-                    params=RunConfigOnlineModel(parallelism=1, ignore_request_failure=True),
+                    params=RunConfigOnlineModel(parallelism=1),
                 )
         assert not deadline.expired()
         assert blocked.result().cancelled()

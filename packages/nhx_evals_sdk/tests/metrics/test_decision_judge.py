@@ -767,16 +767,25 @@ class TestDecisionJudgeCascade:
         with pytest.raises(RuntimeError, match="judge down"):
             await compute_scores(metric, CASCADE_ITEM, SAMPLE)
 
-    async def test_fallback_hidden_reasoning_is_fatal_even_when_both_ignore_failures(self, mocker: MockerFixture):
+    @pytest.mark.parametrize("ignore_decision", [False, True])
+    @pytest.mark.parametrize("ignore_fallback", [False, True])
+    async def test_fallback_hidden_reasoning(self, mocker: MockerFixture, ignore_decision: bool, ignore_fallback: bool):
         metric, _, judge_fn = _cascade(
-            mocker, fallback=_fallback(ignore_request_failure=True), ignore_request_failure=True
+            mocker, fallback=_fallback(ignore_request_failure=ignore_fallback), ignore_request_failure=ignore_decision
         )
         judge_fn.return_value = {
             "choices": [{"message": {"content": None}, "finish_reason": "stop"}],
             "usage": {"completion_tokens_details": {"reasoning_tokens": 1024}},
         }
-        with pytest.raises(TokenBudgetExhaustedError, match="inference.max_tokens"):
-            await compute_scores(metric, CASCADE_ITEM, SAMPLE)
+        if not (ignore_decision or ignore_fallback):
+            with pytest.raises(TokenBudgetExhaustedError, match="inference.max_tokens"):
+                await compute_scores(metric, CASCADE_ITEM, SAMPLE)
+            return
+        result = await compute_scores(metric, CASCADE_ITEM, SAMPLE)
+        values = _values(result)
+        assert values["escalated"] is True
+        assert math.isnan(values["quality"])
+        assert "inference.max_tokens" in result.diagnostics[-1].message
 
     async def test_fallback_failure_is_nan_and_escalated_when_ignored(self, mocker: MockerFixture):
         metric, _, judge_fn = _cascade(mocker, ignore_request_failure=True)

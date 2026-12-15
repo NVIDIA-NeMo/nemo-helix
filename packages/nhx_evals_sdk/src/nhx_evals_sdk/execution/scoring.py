@@ -30,14 +30,13 @@ from nhx_evals_sdk.values import (
     EvaluationResult,
     RowScore,
 )
+from nhx_evals_sdk.values.protocol import REASON_DETAIL
 
 logger = getLogger(__name__)
 
 
-def raise_for_token_budget_error(
-    error: Exception, *, index: int, phase: EvaluationPhase, metric_key: str | None = None
-) -> None:
-    """Surface a reasoning-only response before any row-level ignore policy applies."""
+def find_token_budget_error(error: Exception) -> TokenBudgetExhaustedError | None:
+    """Recover safe budget guidance even when a wrapper includes the model response."""
     # A metric can wrap its failure or run subtasks. Follow explicit causes only,
     # since implicit context can refer to an unrelated, already handled failure.
     pending: list[BaseException] = [error]
@@ -48,11 +47,20 @@ def raise_for_token_budget_error(
             continue
         seen.add(id(cause))
         if isinstance(cause, TokenBudgetExhaustedError):
-            raise EvaluationError(index, str(cause), phase=phase, metric_key=metric_key) from cause
+            return cause
         if cause.__cause__ is not None:
             pending.append(cause.__cause__)
         if isinstance(cause, BaseExceptionGroup):
             pending.extend(reversed(cause.exceptions))
+    return None
+
+
+def ignored_budget_error(result: MetricResult) -> str | None:
+    """Include a failure handled by a judge in row errors and job counts."""
+    for diagnostic in result.diagnostics:
+        if (diagnostic.details or {}).get(REASON_DETAIL) == TokenBudgetExhaustedError.reason:
+            return diagnostic.message
+    return None
 
 
 def nan_metric_result(outputs: Iterable[MetricOutputSpec]) -> MetricResult:
@@ -158,8 +166,7 @@ async def score_row(
         sample: Prepared sample payload passed to the metric.
         index: Row position in the original dataset.
         metric_key: Key used to place score output in ``RowScore.metrics``.
-        fail_fast: Whether ordinary metric errors should raise immediately
-            or yield a NaN score row. Token budget exhaustion always raises.
+        fail_fast: Whether metric errors should raise immediately or yield a NaN score row.
         generation_requests: Requests collected before metric scoring,
             such as online generation requests.
         logger: Optional logger override for row-scoring logs.
@@ -168,7 +175,7 @@ async def score_row(
         Tuple of ``(index, metric_result_or_none, row_score_payload)``.
 
     Raises:
-        EvaluationError: On token budget exhaustion or a failure in strict mode.
+        EvaluationError: On a failure in strict mode or scheduler shutdown.
     """
 
     metric_requests: list[dict[str, Any]] = []
@@ -180,6 +187,7 @@ async def score_row(
         result = validate_metric_result(
             await metric.compute_scores(build_metric_input(row, sample, index)), output_spec
         )
+        budget_message = ignored_budget_error(result)
         active_logger.debug(
             "Computed metric",
             extra={
@@ -199,11 +207,12 @@ async def score_row(
                 requests=[*generation_requests, *metric_requests],
                 generation_request_count=len(generation_requests),
                 runtime_sec=runtime_sec,
+                metric_errors={metric_key: budget_message} if budget_message else None,
                 metric_diagnostics={metric_key: result.diagnostics} if result.diagnostics else None,
             ),
         )
     except Exception as e:
-        raise_for_token_budget_error(e, index=index, phase=EvaluationPhase.METRIC_SCORING, metric_key=metric_key)
+        e = find_token_budget_error(e) or e
         if fail_fast or isinstance(e, ResilienceCancelledError):
             raise EvaluationError(
                 index,

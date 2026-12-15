@@ -635,16 +635,23 @@ The default value for `max_tokens` for judge models is set to `1024`. It is high
 
 ### Reasoning Model Configuration
 
-One response without a final answer can stop the entire evaluation. If a target or judge returns only reasoning, or reaches the token limit with no final text, the evaluator raises `EvaluationError` and returns no partial results. This applies even with `ignore_request_failure=True`. Calling `LLMJudgeMetric.compute_scores` directly raises `TokenBudgetExhaustedError` in the same cases. The ignore setting still applies to ordinary request failures.
+By default, a target or judge that returns only reasoning or reaches the token limit without final text stops the evaluation with an `EvaluationError`. Set `ignore_request_failure=True` on the online run to keep other results.
+
+- If the target runs out of tokens, the evaluator records `sample.inference_error` and skips scoring that row.
+- If a judge runs out of tokens, the evaluator records the guidance in `metric_errors` and returns `NaN` for that metric. Other metrics can still score the row.
+
+Check `error` in the SDK result summary and `evaluation.errored` in the job status details. A row can count as both scored and errored if only some metrics failed. Means exclude `NaN` scores, which can bias the result if harder examples need more tokens. If no row has a usable score, the job saves the result artifacts and reports failure.
+
+You can also set `ignore_request_failure=True` on an individual judge. When called directly, `LLMJudgeMetric.compute_scores` then returns `NaN` and a diagnostic with the token settings to adjust. By default it raises `TokenBudgetExhaustedError`.
 
 For empty chat answers, the evaluator checks reasoning fields, the provider's reported reasoning token count, and whether the response hit the length limit. For inline reasoning, configure `reasoning.end_token` with a closing tag such as `</think>`. If the reply starts with the matching opening tag and hits the length limit before closing it, the evaluator treats the reply as unfinished reasoning. If the chat template prefills the opening tag or the end token has a different format such as `<|end_of_thought|>`, the evaluator passes truncated text to the score parser as a partial answer. For example, incomplete judge JSON can yield `NaN`.
 
-The standalone `AgentEvaluator` can use a target's `reasoning_content` as trial output when final text is missing. Without `reasoning_content` text to fall back on, the same checks stop the run. Its judges still stop scoring on token exhaustion, even with `fail_fast=False`.
+The standalone `AgentEvaluator` uses a target's nonblank `reasoning_content` as trial output when final text is missing. It logs a warning with the trial ID each time it uses this fallback. Without fallback text, the usual token budget checks apply. Set `params.ignore_request_failure=True` to keep other trials and scores after token exhaustion.
 
 To leave room for a final answer, check the budget for the model that failed. The default judge limit is 1,024 tokens.
 
-- For a target generation error, increase `config.inference.max_tokens` in the SDK or `params.inference.max_tokens` in a job.
-- For a scoring error, increase `inference.max_tokens` on the judge metric.
+- If the token budget error starts with `Evaluation failed during sample generation`, increase `config.inference.max_tokens` in the SDK or `params.inference.max_tokens` in a job.
+- If it starts with `Evaluation failed during metric scoring`, increase `inference.max_tokens` on the judge metric.
 - If your model uses `max_completion_tokens`, increase that field in the same inference settings. Configure only one of `max_tokens` and `max_completion_tokens`.
 - On NIM endpoints that support reasoning controls, set `inference.extra_body.nvext.max_thinking_tokens` below the completion budget to leave room for the final answer.
 
@@ -786,7 +793,7 @@ The fallback must define one score for each question, with the same name, so tha
 
 A cascade adds one output, `escalated`, which is true for rows the LLM judge scored. Its mean in the aggregate scores is the escalation rate. `<name>.confidence` is always the decision model's confidence, including on escalated rows, and the diagnostics of an escalated row keep the decision model's original verdicts. A row whose decision request fails does not escalate.
 
-`ignore_request_failure=True` on the decision judge also covers ordinary fallback request failures. The row's scores are `NaN` and `escalated` stays true. A fault in the fallback's own configuration, such as a prompt template that names a missing column, still raises. If the fallback uses its token budget without producing an answer, the evaluation stops even when both judges ignore request failures.
+`ignore_request_failure=True` on the decision judge also covers fallback request failures. If the fallback runs out of tokens, setting this option on either judge preserves the diagnostic, returns `NaN` for the answers, and keeps `escalated` true. A fault in the fallback's own configuration, such as a prompt template that names a missing column, still raises.
 
 The fallback's first escalated row also probes its endpoint for structured output support, so that row's requests include the probe calls along with the decision call and the fallback's scoring call.
 
