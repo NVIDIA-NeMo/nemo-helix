@@ -1,7 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""What a run's sandboxes get on a sandbox backend: sizing, a thread count, the gateway's CA and the agent channel."""
+"""Tests for ``AgentChannelBackendEnvironment``, the Harbor environment a taskset run's trials use on a sandbox backend.
+
+A trial's sandbox there should get what it gets on OpenSandbox: resources, one thread per CPU, trust in the gateway's
+CA, and the agent channel. A task is refused when the backend can only apply its platform's own network rules and the
+profile doesn't accept them.
+"""
 
 import shlex
 from importlib.metadata import EntryPoint
