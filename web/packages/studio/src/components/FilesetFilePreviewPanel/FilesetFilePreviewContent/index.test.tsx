@@ -3,8 +3,10 @@
 
 import { useDatasetFileContent } from '@studio/api/datasets/useDatasetFileContent';
 import { FilesetFilePreviewContent } from '@studio/components/FilesetFilePreviewPanel/FilesetFilePreviewContent';
+import { server } from '@studio/mocks/node';
 import { TestProviders } from '@studio/tests/util/TestProviders';
 import { fireEvent, render, screen } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
 
 vi.mock('@studio/providers/workers/useWorkers', () => ({
   useWorkers: () => ({ createWorker: vi.fn() }),
@@ -22,6 +24,11 @@ vi.mock('@studio/api/datasets/useDatasetFileContent', async (importOriginal) => 
 
 vi.mock('@studio/components/FilesetFilePreviewPanel/FilesetVideoPreview', () => ({
   FilesetVideoPreview: ({ filePath }: { filePath: string }) => <video aria-label={filePath} />,
+}));
+
+vi.mock('@studio/components/FilesetFilePreviewPanel/useAudioPreviewSource', () => ({
+  useAudioPreviewSource: (_fileUrl: string, mimeType: string | undefined) =>
+    mimeType ? '/fileset-media/test-audio' : undefined,
 }));
 
 const baseProps = {
@@ -115,14 +122,14 @@ describe('FilesetFilePreviewContent', () => {
     expect(screen.getByText('Error: boom')).toBeInTheDocument();
   });
 
-  it('uses the image preview instead of the text editor for image files', () => {
+  it('uses the image preview instead of the text editor for image files', async () => {
     render(
       <TestProviders>
         <FilesetFilePreviewContent {...baseProps} filePath="folder/chart.png" />
       </TestProviders>
     );
 
-    expect(screen.getByRole('img', { name: 'folder/chart.png' })).toBeInTheDocument();
+    expect(await screen.findByRole('img', { name: 'folder/chart.png' })).toBeInTheDocument();
     expect(screen.queryByTestId('nv-code-editor-root')).not.toBeInTheDocument();
   });
 
@@ -133,26 +140,88 @@ describe('FilesetFilePreviewContent', () => {
     'folder/episode.m4v',
     'folder/episode.ogv',
     'folder/episode.mov',
-  ])('uses a video player without requesting text for %s', (filePath) => {
+  ])('uses a video player without requesting text for %s', async (filePath) => {
     render(
       <TestProviders>
         <FilesetFilePreviewContent {...baseProps} filePath={filePath} />
       </TestProviders>
     );
-    expect(screen.getByLabelText(filePath)).toBeInTheDocument();
+    expect(await screen.findByLabelText(filePath)).toBeInTheDocument();
     expect(screen.queryByTestId('nv-code-editor-root')).not.toBeInTheDocument();
     expect(useDatasetFileContent).toHaveBeenLastCalledWith(
       expect.objectContaining({ path: filePath, enabled: false })
     );
   });
 
-  it('keeps unsupported videos out of the text editor', () => {
+  it.each([
+    ['folder/sample.WAV', 'application/octet-stream'],
+    ['folder/sample', 'audio/wav'],
+  ])(
+    'streams audio for %s and offers a download on playback failure',
+    async (filePath, mimeType) => {
+      const canPlayType = vi
+        .spyOn(HTMLMediaElement.prototype, 'canPlayType')
+        .mockReturnValue('probably');
+      try {
+        server.use(
+          http.head(
+            '*/apis/files/v2/workspaces/default/filesets/test-dataset/-/*',
+            () =>
+              new HttpResponse(null, {
+                headers: { 'Content-Type': mimeType, 'Content-Length': '2048' },
+              })
+          )
+        );
+        render(
+          <TestProviders>
+            <FilesetFilePreviewContent {...baseProps} filePath={filePath} hideHeader />
+          </TestProviders>
+        );
+
+        const player = await screen.findByTestId('fileset-audio-player');
+        expect(player).toHaveAttribute('controls');
+        expect(player).toHaveAttribute('preload', 'metadata');
+        expect(player).toHaveAttribute('src', '/fileset-media/test-audio');
+        expect(screen.getByText(filePath.split('/').at(-1)!)).toBeInTheDocument();
+        expect(screen.getByText(/2\s*KB/i)).toBeInTheDocument();
+        expect(useDatasetFileContent).toHaveBeenLastCalledWith(
+          expect.objectContaining({ path: filePath, enabled: false })
+        );
+
+        fireEvent.error(player);
+        expect(screen.getByRole('button', { name: 'Download audio' })).toBeInTheDocument();
+        expect(player).not.toBeInTheDocument();
+      } finally {
+        canPlayType.mockRestore();
+      }
+    }
+  );
+
+  it('offers a download when the browser cannot play the audio type', async () => {
+    const canPlayType = vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('');
+    try {
+      render(
+        <TestProviders>
+          <FilesetFilePreviewContent {...baseProps} filePath="sample.opus" />
+        </TestProviders>
+      );
+      expect(await screen.findByRole('button', { name: 'Download audio' })).toBeInTheDocument();
+      expect(screen.queryByTestId('fileset-audio-player')).not.toBeInTheDocument();
+      expect(canPlayType).toHaveBeenCalledWith('audio/ogg; codecs=opus');
+    } finally {
+      canPlayType.mockRestore();
+    }
+  });
+
+  it('keeps unsupported videos out of the text editor', async () => {
     render(
       <TestProviders>
         <FilesetFilePreviewContent {...baseProps} filePath="episode.avi" />
       </TestProviders>
     );
-    expect(screen.getByText('Text preview not available for binary files.')).toBeInTheDocument();
+    expect(
+      await screen.findByText('Text preview not available for binary files.')
+    ).toBeInTheDocument();
     expect(screen.queryByTestId('nv-code-editor-root')).not.toBeInTheDocument();
   });
 

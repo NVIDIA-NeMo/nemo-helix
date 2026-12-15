@@ -12,7 +12,7 @@ import {
 } from '@tanstack/react-query';
 
 type UseDatasetFileContentParams = Required<EntityIdentifier> &
-  Pick<FetchFileContentParams, 'path' | 'range' | 'fullContent'>;
+  Pick<FetchFileContentParams, 'path' | 'range' | 'fullContent' | 'fileSize'>;
 
 export type UseDatasetFilesOptions = Omit<UseQueryOptions<string, Error>, 'queryFn' | 'queryKey'> &
   UseDatasetFileContentParams;
@@ -23,6 +23,7 @@ export const datasetFileContentQueryOptions = ({
   path,
   range,
   fullContent,
+  fileSize,
 }: UseDatasetFileContentParams) =>
   queryOptions<string, Error>({
     staleTime: Infinity, // We should prevent refetching full files (costly) unless directly invalidated
@@ -31,7 +32,8 @@ export const datasetFileContentQueryOptions = ({
       ...(range ? range.map((bound) => String(bound)) : []),
       ...(fullContent ? ['full'] : []),
     ],
-    queryFn: () => fetchFileContent({ workspace: workspace!, name, path, range, fullContent }),
+    queryFn: () =>
+      fetchFileContent({ workspace: workspace!, name, path, range, fullContent, fileSize }),
   });
 
 export const useDatasetFileContent = ({
@@ -40,10 +42,11 @@ export const useDatasetFileContent = ({
   path,
   range,
   fullContent,
+  fileSize,
   ...options
 }: UseDatasetFilesOptions) => {
   return useQuery({
-    ...datasetFileContentQueryOptions({ workspace, name, path, range, fullContent }),
+    ...datasetFileContentQueryOptions({ workspace, name, path, range, fullContent, fileSize }),
     enabled: Boolean(workspace && name && path),
     ...options,
   });
@@ -55,10 +58,11 @@ export const useDatasetFileContentSuspense = ({
   path,
   range,
   fullContent,
+  fileSize,
   ...options
 }: UseDatasetFilesOptions) => {
   return useSuspenseQuery({
-    ...datasetFileContentQueryOptions({ workspace, name, path, range, fullContent }),
+    ...datasetFileContentQueryOptions({ workspace, name, path, range, fullContent, fileSize }),
     ...options,
   });
 };

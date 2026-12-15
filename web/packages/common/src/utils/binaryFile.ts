@@ -21,9 +21,25 @@ const VIDEO_MIME_TYPES = new Map([
   ['mov', 'video/quicktime'],
 ]);
 
+const AUDIO_MIME_TYPES = new Map([
+  ['mp3', 'audio/mpeg'],
+  ['wav', 'audio/wav'],
+  ['m4a', 'audio/mp4'],
+  ['aac', 'audio/aac'],
+  ['ogg', 'audio/ogg'],
+  ['oga', 'audio/ogg'],
+  ['opus', 'audio/ogg; codecs=opus'],
+  ['flac', 'audio/flac'],
+  ['weba', 'audio/webm'],
+]);
+
+const UNSUPPORTED_AUDIO_EXTENSIONS = new Set(['aif', 'aiff', 'wma', 'amr', 'mid', 'midi']);
+
 export const BINARY_FILE_EXTENSIONS = new Set([
   ...IMAGE_FILE_EXTENSIONS,
   ...VIDEO_MIME_TYPES.keys(),
+  ...AUDIO_MIME_TYPES.keys(),
+  ...UNSUPPORTED_AUDIO_EXTENSIONS,
   'avi',
   'mkv',
   'wmv',
@@ -63,4 +79,20 @@ export function isImageExtension(path: string): boolean {
 export function getVideoMimeType(path: string): string | undefined {
   const ext = getExtension(path);
   return ext === undefined ? undefined : VIDEO_MIME_TYPES.get(ext);
+}
+
+export function getAudioMimeType(path: string, contentType?: string): string | null | undefined {
+  const extension = getExtension(path) ?? '';
+  if (UNSUPPORTED_AUDIO_EXTENSIONS.has(extension)) {
+    return null;
+  }
+  const mimeType = contentType?.trim();
+  const mediaType = mimeType?.split(';')[0]?.trim().toLowerCase();
+  if (mediaType?.startsWith('audio/')) {
+    return mimeType;
+  }
+  if (mediaType && mediaType !== 'application/octet-stream') {
+    return undefined;
+  }
+  return AUDIO_MIME_TYPES.get(extension);
 }
