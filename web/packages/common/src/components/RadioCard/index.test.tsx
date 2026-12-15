@@ -37,4 +37,47 @@ describe('RadioCard', () => {
 
     expect(onValueChange).toHaveBeenCalledWith('b');
   });
+
+  it('Selects the option when the description, not just the radio, is clicked', async () => {
+    const user = userEvent.setup();
+    const onValueChange = vi.fn();
+    renderGroup(onValueChange);
+
+    await user.click(screen.getByText('Second'));
+
+    expect(onValueChange).toHaveBeenCalledWith('b');
+  });
+
+  it('Takes the radio name from the group so arrow keys move between cards', () => {
+    renderGroup(vi.fn());
+
+    expect(screen.getByRole('radio', { name: 'Option B' })).toHaveAttribute('name', 'test-group');
+  });
+
+  it('Gives each card a unique label id when two groups share option values', () => {
+    render(
+      <>
+        <RadioGroupRoot name="first" value="a">
+          <RadioCard value="a" label="First A" />
+        </RadioGroupRoot>
+        <RadioGroupRoot name="second" value="a">
+          <RadioCard value="a" label="Second A" />
+        </RadioGroupRoot>
+      </>
+    );
+
+    expect(screen.getByRole('radio', { name: 'First A' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: 'Second A' })).toBeChecked();
+    expect(screen.getByText('First A').id).not.toBe(screen.getByText('Second A').id);
+  });
+
+  it('Disables the radio when the group is disabled', () => {
+    render(
+      <RadioGroupRoot name="disabled-group" value="a" disabled>
+        <RadioCard value="a" label="Option A" />
+      </RadioGroupRoot>
+    );
+
+    expect(screen.getByRole('radio', { name: 'Option A' })).toBeDisabled();
+  });
 });

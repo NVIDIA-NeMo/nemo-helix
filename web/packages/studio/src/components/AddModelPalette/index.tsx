@@ -3,9 +3,10 @@
 
 import type { ModelSelection } from '@nemo/common/src/components/ModelSelectV2/types';
 import { WorkspaceModelSelect } from '@nemo/common/src/components/ModelSelectV2/WorkspaceModelSelect';
+import { RadioCard } from '@nemo/common/src/components/RadioCard';
 import { Cpu } from '@nemo/icons/icons';
-import { Stack, Text } from '@nvidia/foundations-react-core';
-import { CardIconBadge, SelectableCard } from '@studio/components/common/SelectableCard';
+import { RadioGroupRoot, Stack, Text } from '@nvidia/foundations-react-core';
+import { CardIconBadge } from '@studio/components/common/SelectableCard';
 import {
   type BuilderModel,
   providerForSelection,
@@ -54,21 +55,31 @@ export const AddModelPalette: FC<AddModelPaletteProps> = ({
           No models yet. Add one to reference it from an LLM column.
         </Text>
       ) : (
-        models.map((model) => (
-          <SelectableCard
-            key={model.id}
-            title={model.alias || 'Untitled model'}
-            subtitle={model.model || 'No model set'}
-            selected={model.id === selectedId}
-            onActivate={() => onSelectModel(model.id)}
-            className="w-full"
-            leading={
-              <CardIconBadge>
-                <Cpu size="15" className="text-accent-teal" aria-hidden />
-              </CardIconBadge>
-            }
-          />
-        ))
+        <RadioGroupRoot
+          name="data-designer-models"
+          aria-label="Models"
+          value={selectedId ?? ''}
+          onValueChange={onSelectModel}
+          className="w-full gap-1.5"
+        >
+          {models.map((model) => (
+            <RadioCard
+              key={model.id}
+              value={model.id}
+              label={model.alias || 'Untitled model'}
+              description={model.model || 'No model set'}
+              showIndicator={false}
+              compact
+              labelKind="body/semibold/sm"
+              descriptionKind="body/regular/xs"
+              icon={
+                <CardIconBadge>
+                  <Cpu size="15" className="text-accent-teal" aria-hidden />
+                </CardIconBadge>
+              }
+            />
+          ))}
+        </RadioGroupRoot>
       )}
     </Stack>
   </Stack>

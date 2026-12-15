@@ -146,19 +146,11 @@ export const RichDescription: Story = {
         <Stack gap="density-md">
           <RadioCard
             value="option-1"
-            label="Option with link"
+            label="Option with formatting"
             description={
               <>
-                This description includes a{' '}
-                <a
-                  href="https://example.com"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="underline text-primary-foreground hover:no-underline"
-                >
-                  link to documentation
-                </a>{' '}
-                and <strong>bold text</strong> for emphasis.
+                This description includes <strong>bold text</strong> and <em>emphasis</em>. Keep
+                links and buttons out of the card: the whole card is one click target.
               </>
             }
             icon={<CubeStack width={24} height={24} />}
