@@ -116,7 +116,12 @@ export const RunDetailRoute = () => {
   const { workspaceId, breadcrumbs, notifications } = useHost();
   const { data: run, isError } = useSimulateJob(job);
   const finished = isFinished(run?.status);
-  const { summary, scores, transcripts, scoringError } = useRunResults(job, finished);
+  const [viewing, setViewing] = useState<number | null>(null);
+  const { summary, scores, transcripts, scoringError } = useRunResults(
+    job,
+    finished,
+    viewing !== null
+  );
   const rows = useMemo(
     () => joinScores(summary.data?.conversations ?? [], scores.data ?? null),
     [summary.data, scores.data]
@@ -129,7 +134,6 @@ export const RunDetailRoute = () => {
   const deleteRuns = useDeleteRuns();
   const cancelRuns = useCancelRuns();
   const rerun = useCreateJob<SimulateRequest>('simulate');
-  const [viewing, setViewing] = useState<number | null>(null);
   const { data: catalog = [] } = useProbes();
   const probes = useMemo(() => new Map(catalog.map((probe) => [probe.name, probe])), [catalog]);
   const probeLabel = (name: string) => probes.get(name)?.label ?? words(name);
