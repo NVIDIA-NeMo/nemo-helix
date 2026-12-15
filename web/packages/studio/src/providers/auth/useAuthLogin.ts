@@ -7,6 +7,7 @@ import {
   BASE_URL,
   PLATFORM_BASE_URL,
 } from '@studio/constants/environment';
+import { useIdTokenStatus } from '@studio/providers/auth/IdTokenStatusContext';
 import {
   clearExplicitLogoutAutoLoginSuppression,
   isExplicitLogoutAutoLoginSuppressed,
@@ -85,6 +86,7 @@ export const useAuthAutoLogin = (): AuthAutoLoginState => {
   );
   const location = useLocation();
   const webSession = useWebSession();
+  const idTokenStatus = useIdTokenStatus();
   const hasOidcAuthParams = hasAuthParams();
   const isE2E = typeof window !== 'undefined' && window.localStorage.getItem('e2e_test') === 'true';
   const isDirectPublicAuthEnabled = Boolean(AUTH_CLIENT_ID && AUTH_AUTHORITY);
@@ -93,10 +95,19 @@ export const useAuthAutoLogin = (): AuthAutoLoginState => {
     : isDirectPublicAuthEnabled;
   const isAuthenticated = webSession.isServerSession
     ? webSession.isAuthenticated
-    : auth.isAuthenticated;
+    : (idTokenStatus?.isActive ?? auth.isAuthenticated);
   const isAuthenticationLoading =
     webSession.isLoading || (!webSession.isServerSession && auth.isLoading);
   const shouldSuppressServerSessionLogin = webSession.isServerSession && isExplicitLogoutSuppressed;
+  const canStartSignIn =
+    !hasOidcAuthParams && !isAuthenticationLoading && !auth.activeNavigator && !isE2E;
+  const hasInactiveIdTokenSession = idTokenStatus?.isActive === false && auth.user != null;
+  const requiresIdTokenSignIn =
+    isDirectPublicAuthEnabled &&
+    !webSession.isServerSession &&
+    hasInactiveIdTokenSession &&
+    canStartSignIn;
+  const isSignedOut = shouldSuppressServerSessionLogin || requiresIdTokenSignIn;
   const shouldBlockServerSessionLoginRetry =
     webSession.isServerSession &&
     hasRecentServerSessionLoginAttemptState &&
@@ -105,15 +116,12 @@ export const useAuthAutoLogin = (): AuthAutoLoginState => {
     !webSession.isError;
   const shouldAttemptLogin =
     isAuthEnabled &&
-    !shouldSuppressServerSessionLogin &&
+    !isSignedOut &&
     !shouldBlockServerSessionLoginRetry &&
     !hasAttemptedLogin &&
-    !hasOidcAuthParams &&
     !isAuthenticated &&
-    !auth?.activeNavigator &&
-    !isAuthenticationLoading &&
     !webSession.isError &&
-    !isE2E;
+    canStartSignIn;
 
   const redirectToServerSessionLogin = useCallback(
     (serverSessionClient: string) => {
@@ -215,7 +223,7 @@ export const useAuthAutoLogin = (): AuthAutoLoginState => {
     webSession.isServerSession,
   ]);
 
-  const shouldBlockForAuth = !isE2E && !hasOidcAuthParams && !shouldSuppressServerSessionLogin;
+  const shouldBlockForAuth = !isE2E && !hasOidcAuthParams && !isSignedOut;
   const isAuthError =
     shouldBlockForAuth && (webSession.isError || shouldBlockServerSessionLoginRetry);
 
@@ -225,5 +233,5 @@ export const useAuthAutoLogin = (): AuthAutoLoginState => {
     !isAuthError &&
     (webSession.isLoading || (isAuthEnabled && !isAuthenticated));
 
-  return { isAuthError, isAuthPending, isSignedOut: shouldSuppressServerSessionLogin, signIn };
+  return { isAuthError, isAuthPending, isSignedOut, signIn };
 };

@@ -2,19 +2,21 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 from urllib.parse import parse_qs, urlparse
 
 import httpx
+import jwt
 import pytest
 import respx
+from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from httpx2 import Response as Httpx2Response
 from nemo_helix_plugin.config import Runtime
+from nhx.common.auth.jwt import JWTValidator
 from nhx.common.auth.token_claims import TokenClaims
-from nhx.common.auth.token_resolver import ResolvedBearerToken
 from nhx.common.config import Configuration, HelixConfig
 from nhx.common.config.base import (
     AuthConfig,
@@ -289,19 +291,17 @@ def broker_app(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("NHX_OIDC_CLIENT_SECRET", "user-login-secret")
     monkeypatch.setenv("NHX_AUTH_SESSION_ENCRYPTION_KEY", "session-key")
 
-    async def resolved_token(*args, **kwargs) -> ResolvedBearerToken:
-        return ResolvedBearerToken(
-            claims=TokenClaims(
+    class TestJWTValidator(JWTValidator):
+        async def validate_token(self, token: str) -> TokenClaims:
+            return TokenClaims(
                 subject="user-1",
                 email="user@example.com",
                 groups=["nemo-users"],
                 scopes=["openid"],
                 raw_claims={"sub": "user-1", "email": "user@example.com", "name": "User One"},
-            ),
-            token_kind="oidc_access_token",
-        )
+            )
 
-    monkeypatch.setattr("nhx.core.auth.oidc_broker.routes.resolve_bearer_token", resolved_token)
+    monkeypatch.setattr("nhx.core.auth.oidc_broker.routes.JWTValidator", TestJWTValidator)
     app = FastAPI()
     from nhx.core.auth.oidc_broker.routes import router
 
@@ -361,17 +361,13 @@ def test_callback_validates_selected_client_bearer(
     Configuration.set_override(config)
     validated = []
 
-    async def resolve_selected(config, token, **kwargs):
+    async def validate_selected(self: JWTValidator, token: str) -> TokenClaims | None:
         validated.append(token)
         if token != "selected-signed-jwt":
             return None
-        assert kwargs == {"skip_access_key_check": True}
-        return ResolvedBearerToken(
-            claims=TokenClaims(subject="user-1", email=None, groups=[], scopes=[], raw_claims={"sub": "user-1"}),
-            token_kind="oidc_access_token",
-        )
+        return TokenClaims(subject="user-1", email=None, groups=[], scopes=[], raw_claims={"sub": "user-1"})
 
-    monkeypatch.setattr("nhx.core.auth.oidc_broker.routes.resolve_bearer_token", resolve_selected)
+    monkeypatch.setattr("nhx.core.auth.oidc_broker.routes.JWTValidator.validate_token", validate_selected)
     tokens = {"access_token": "opaque-access-token", "id_token": "unselected-id-token"}
     tokens["access_token"] = "selected-signed-jwt"
     if selected_token == "missing":
@@ -412,6 +408,48 @@ def test_callback_validates_selected_client_bearer(
         assert callback.status_code == 302, callback.text
         assert validated == ["selected-signed-jwt"]
         assert len(credentials.rows) == 1
+
+
+def test_broker_validates_mixed_audience_access_token_when_direct_id_token_mode_is_enabled(
+    broker_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _transactions, credentials = broker_app
+    config = _confidential_auth_config()
+    config.oidc.public_client = OIDCPublicClientConfig(client_id="nemo-public", bearer_token_source="id_token")
+    jwks_uri = f"{config.oidc.issuer}/jwks"
+    config.oidc.jwks_uri = jwks_uri
+    Configuration.set_override(config)
+    monkeypatch.setattr("nhx.core.auth.oidc_broker.routes.JWTValidator", JWTValidator)
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk = jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key(), as_dict=True)
+    jwk["kid"] = "provider"
+    now = datetime.now(timezone.utc)
+    provider_token = jwt.encode(
+        {
+            "iss": config.oidc.issuer,
+            "sub": "user-1",
+            "aud": ["nemo-public", config.oidc.audience],
+            "iat": now,
+            "exp": now + timedelta(minutes=5),
+        },
+        key,
+        algorithm="RS256",
+        headers={"kid": "provider"},
+    )
+
+    with respx.mock() as provider:
+        provider.get(jwks_uri).respond(200, json={"keys": [jwk]})
+        provider.post("https://idp.example.com/token").respond(200, json={"access_token": provider_token})
+        state, _redirect = _start_web_session_login(client)
+        callback = client.get(
+            "/apis/auth/v2/login/callback",
+            params={"code": "auth-code", "state": state},
+            follow_redirects=False,
+        )
+
+    assert callback.status_code == 302, callback.text
+    (session,) = credentials.rows.values()
+    assert session.public_metadata["principal_id"] == "user-1"
 
 
 def test_web_session_login_sets_account_bound_cookie_and_supports_logout(broker_app) -> None:

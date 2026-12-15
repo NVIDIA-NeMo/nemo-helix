@@ -23,7 +23,7 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from ipaddress import ip_address
 from pathlib import Path
 from typing import Any, Literal
@@ -43,7 +43,7 @@ from nemo_helix_plugin.client.tls import httpx_tls_config_from_env
 
 logger = logging.getLogger(__name__)
 
-BearerTokenSource = Literal["access_token"]
+BearerTokenSource = Literal["access_token", "id_token"]
 OidcClientName = Literal["public", "confidential"]
 OidcClientAuthentication = Literal["public", "client_secret_basic"]
 TokenRefreshKind = Literal["provider", "broker"]
@@ -53,7 +53,9 @@ def parse_bearer_token_source(value: object) -> BearerTokenSource:
     """Validate a bearer-token response field received from discovery."""
     if value == "access_token":
         return "access_token"
-    raise ValueError("OIDC bearer_token_source must be 'access_token'; ID-token API bearers are no longer supported")
+    if value == "id_token":
+        return "id_token"
+    raise ValueError("OIDC bearer_token_source must be 'access_token' or 'id_token'")
 
 
 def _parse_bearer_token_source(value: object) -> BearerTokenSource:
@@ -75,7 +77,7 @@ class TokenPersistenceError(RuntimeError):
 
 def _select_bearer_token(token_data: dict, source: BearerTokenSource) -> str:
     source = _parse_bearer_token_source(source)
-    token = token_data.get("access_token")
+    token = token_data.get(source)
     if not isinstance(token, str) or not token:
         raise RuntimeError(f"OIDC refresh response did not include the configured {source}")
     return token
@@ -865,29 +867,44 @@ class OIDCTokenProvider:
                     certificate_authority=self.certificate_authority,
                 )
 
-            new_access_token = _select_bearer_token(token_data, self.bearer_token_source)
-            # The IdP may rotate the refresh token.
             old_refresh_token = self.tokens.refresh_token
-            new_refresh_token = token_data.get("refresh_token", old_refresh_token)
-            refresh_token_rotated = new_refresh_token != old_refresh_token
-
-            self.tokens = TokenSet.from_access_token(
-                new_access_token, new_refresh_token, expires_in=token_data.get("expires_in")
+            replacement = token_data.get("refresh_token")
+            new_refresh_token = (
+                replacement if isinstance(replacement, str) and replacement.strip() else old_refresh_token
             )
+            try:
+                bearer = _select_bearer_token(token_data, self.bearer_token_source)
+                refreshed = TokenSet.from_access_token(
+                    bearer,
+                    new_refresh_token,
+                    expires_in=token_data.get("expires_in") if self.bearer_token_source == "access_token" else None,
+                )
+                if self.bearer_token_source == "id_token" and (refreshed.expires_at is None or refreshed.is_expired(0)):
+                    raise RuntimeError("OIDC refresh did not return a usable ID token. Run 'nemo auth login' again.")
+            except (RuntimeError, ValueError, OverflowError):
+                if new_refresh_token != old_refresh_token:
+                    # Rotation can invalidate the previous refresh token even when the bearer is unusable.
+                    self._store_refreshed_tokens(replace(self.tokens, refresh_token=new_refresh_token))
+                raise
+
+            self._store_refreshed_tokens(refreshed)
             logger.debug("Access token refreshed successfully (expires_at=%s)", self.tokens.expires_at)
 
-            if self.on_tokens_refreshed:
-                try:
-                    self.on_tokens_refreshed(self.tokens)
-                except Exception as exc:
-                    if refresh_token_rotated:
-                        # The previous refresh token may already be invalid. Do not hide
-                        # a failure to persist its replacement.
-                        raise TokenPersistenceError(
-                            "The identity provider rotated the refresh token, but the refreshed credentials "
-                            "could not be saved. Re-authenticate before attempting another refresh."
-                        ) from exc
-                    logger.warning("Failed to persist refreshed tokens", exc_info=True)
+    def _store_refreshed_tokens(self, tokens: TokenSet) -> None:
+        refresh_token_rotated = tokens.refresh_token != self.tokens.refresh_token
+        self.tokens = tokens
+        if self.on_tokens_refreshed:
+            try:
+                self.on_tokens_refreshed(tokens)
+            except Exception as exc:
+                if refresh_token_rotated:
+                    # The previous refresh token may already be invalid. Do not hide
+                    # a failure to persist its replacement.
+                    raise TokenPersistenceError(
+                        "The identity provider rotated the refresh token, but the refreshed credentials "
+                        "could not be saved. Re-authenticate before attempting another refresh."
+                    ) from exc
+                logger.warning("Failed to persist refreshed tokens", exc_info=True)
 
     def force_refresh(self) -> str:
         """Force a token refresh regardless of expiry. Returns the new access token."""

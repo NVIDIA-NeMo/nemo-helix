@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { IdTokenLifecycleProvider } from '@studio/providers/auth/IdTokenLifecycleProvider';
 import {
   AUTH_SERVER_SESSION_LOGIN_ATTEMPT_STORAGE_KEY,
   useAuthAutoLogin,
@@ -19,7 +20,9 @@ import {
   mockSignoutRedirect,
 } from '@studio/tests/mocks/react-oidc-context';
 import { act, renderHook, waitFor } from '@testing-library/react';
+import { ErrorResponse, ErrorTimeout } from 'oidc-client-ts';
 import type { ReactNode } from 'react';
+import { hasAuthParams } from 'react-oidc-context';
 import { MemoryRouter } from 'react-router';
 
 const mocks = vi.hoisted(() => ({
@@ -425,5 +428,199 @@ describe('server-side browser sessions', () => {
 
     expect(mockSignoutRedirect).toHaveBeenCalledOnce();
     expect(mocks.removeQueries).not.toHaveBeenCalled();
+  });
+});
+
+describe('direct ID-token sign-in', () => {
+  const Wrapper = ({ children }: { children: ReactNode }) => (
+    <MemoryRouter initialEntries={['/workspaces/example']}>
+      <IdTokenLifecycleProvider>{children}</IdTokenLifecycleProvider>
+    </MemoryRouter>
+  );
+  const initialUser = { ...mockAuthState.user };
+  const now = 1_750_000_000;
+  const idToken = (exp: number): string =>
+    `eyJhbGciOiJSUzI1NiJ9.${btoa(JSON.stringify({ exp }))}.signature`;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(now * 1000);
+    mocks.authAuthority = 'https://idp.example.com';
+    mocks.authClientId = 'helix-public';
+    mocks.useQuery.mockReset();
+    mocks.useQuery.mockReturnValue({
+      data: { authEnabled: true },
+      isPending: false,
+      isError: false,
+    });
+    mockAuthState.user = {
+      ...initialUser,
+      id_token: idToken(now + 120),
+      profile: { ...initialUser.profile, exp: now + 120 },
+      expires_at: now - 1,
+    };
+    mockAuthState.isAuthenticated = false;
+    mockAuthState.signinSilent.mockReset();
+    mockSigninRedirect.mockReset();
+  });
+
+  afterEach(() => {
+    Object.assign(mockAuthState, { error: undefined });
+    mockAuthState.user = initialUser;
+    mockAuthState.isAuthenticated = true;
+    mockAuthState.signinSilent.mockReset();
+    vi.useRealTimers();
+  });
+
+  it('keeps Studio signed in without an active access token', () => {
+    mockAuthState.user.access_token = '';
+    const login = renderHook(() => useAuthAutoLogin(), { wrapper: Wrapper }).result;
+    const status = renderHook(() => useAuthTokenStatus(), { wrapper: Wrapper }).result;
+
+    expect(login.current.isAuthPending).toBe(false);
+    expect(status.current.isTokenActive).toBe(true);
+    expect(status.current.expiresAt).toEqual(new Date((now + 120) * 1000));
+    expect(mockSigninRedirect).not.toHaveBeenCalled();
+  });
+
+  it('requires sign-in at ID-token expiry when silent renewal only replaces the access token', async () => {
+    mockAuthState.isAuthenticated = true;
+    mockAuthState.user.expires_at = now + 3600;
+    mockAuthState.signinSilent.mockImplementation(async () => {
+      mockAuthState.user = { ...mockAuthState.user, access_token: 'new-access-token' };
+      return mockAuthState.user;
+    });
+    const { result, rerender } = renderHook(
+      () => ({ login: useAuthAutoLogin(), status: useAuthTokenStatus() }),
+      { wrapper: Wrapper }
+    );
+
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(mockAuthState.signinSilent).toHaveBeenCalledOnce();
+    rerender();
+    expect(result.current.status.isTokenActive).toBe(true);
+    expect(result.current.login.isSignedOut).toBe(false);
+
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(result.current.login.isSignedOut).toBe(true);
+    expect(result.current.login.isAuthPending).toBe(false);
+    expect(result.current.status.isTokenActive).toBe(false);
+    expect(mockSigninRedirect).not.toHaveBeenCalled();
+    expect(mockAuthState.signinSilent).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['temporary provider refusal', new ErrorResponse({ error: 'temporarily_unavailable' }), 2],
+    ['refresh timeout', new ErrorTimeout(), 1],
+    ['invalid refresh token', new ErrorResponse({ error: 'invalid_grant' }), 1],
+  ])('bounds renewal attempts after %s', async (_reason, error, expectedCalls) => {
+    mockAuthState.signinSilent.mockResolvedValue(null);
+    const { result, rerender } = renderHook(() => useAuthAutoLogin(), { wrapper: Wrapper });
+
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(mockAuthState.signinSilent).toHaveBeenCalledOnce();
+
+    const authError = {
+      name: error.name,
+      message: error.message,
+      source: 'signinSilent',
+      innerError: error,
+    };
+    Object.assign(mockAuthState, { error: authError });
+    rerender();
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    expect(mockAuthState.signinSilent).toHaveBeenCalledTimes(expectedCalls);
+    expect(result.current.isSignedOut).toBe(false);
+
+    Object.assign(mockAuthState, { error: { ...authError } });
+    rerender();
+    await act(() => vi.advanceTimersByTimeAsync(55_000));
+    expect(result.current.isSignedOut).toBe(true);
+    expect(mockAuthState.signinSilent).toHaveBeenCalledTimes(expectedCalls);
+  });
+
+  it('waits for connectivity before starting renewal', async () => {
+    const online = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
+    mockAuthState.signinSilent.mockResolvedValue(mockAuthState.user);
+    try {
+      renderHook(() => useAuthAutoLogin(), { wrapper: Wrapper });
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(mockAuthState.signinSilent).not.toHaveBeenCalled();
+
+      online.mockReturnValue(true);
+      act(() => window.dispatchEvent(new Event('online')));
+      expect(mockAuthState.signinSilent).toHaveBeenCalledOnce();
+    } finally {
+      online.mockRestore();
+    }
+  });
+
+  it('renews after Studio leaves the sign-in callback without re-rendering the provider', async () => {
+    const authParams = vi.mocked(hasAuthParams).mockReturnValue(true);
+    mockAuthState.signinSilent.mockResolvedValue(mockAuthState.user);
+    try {
+      renderHook(() => useAuthTokenStatus(), { wrapper: Wrapper });
+      authParams.mockReturnValue(false);
+
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(mockAuthState.signinSilent).toHaveBeenCalledOnce();
+    } finally {
+      authParams.mockReturnValue(false);
+    }
+  });
+
+  it('resumes renewal when Studio leaves the sign-in callback after the renewal deadline', async () => {
+    const authParams = vi.mocked(hasAuthParams).mockReturnValue(true);
+    mockAuthState.signinSilent.mockResolvedValue(mockAuthState.user);
+    try {
+      renderHook(() => useAuthTokenStatus(), { wrapper: Wrapper });
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(mockAuthState.signinSilent).not.toHaveBeenCalled();
+
+      authParams.mockReturnValue(false);
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      expect(mockAuthState.signinSilent).toHaveBeenCalledOnce();
+    } finally {
+      authParams.mockReturnValue(false);
+    }
+  });
+
+  it('renews a different ID token with the same expiry as an already attempted token', async () => {
+    mockAuthState.signinSilent.mockResolvedValue(null);
+    const { rerender } = renderHook(() => useAuthTokenStatus(), { wrapper: Wrapper });
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(mockAuthState.signinSilent).toHaveBeenCalledOnce();
+
+    mockAuthState.user = {
+      ...mockAuthState.user,
+      id_token: `${idToken(now + 120)}-replacement`,
+    };
+    rerender();
+
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(mockAuthState.signinSilent).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses the replacement ID token expiry after successful silent renewal', async () => {
+    mockAuthState.signinSilent.mockImplementation(async () => {
+      mockAuthState.user = {
+        ...mockAuthState.user,
+        id_token: idToken(now + 240),
+        profile: { ...mockAuthState.user.profile, exp: now + 240 },
+      };
+      return mockAuthState.user;
+    });
+    const { result, rerender } = renderHook(
+      () => ({ login: useAuthAutoLogin(), status: useAuthTokenStatus() }),
+      { wrapper: Wrapper }
+    );
+
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(mockAuthState.signinSilent).toHaveBeenCalledOnce();
+    rerender();
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(result.current.login.isSignedOut).toBe(false);
+    expect(result.current.status.expiresAt).toEqual(new Date((now + 240) * 1000));
+    expect(mockAuthState.signinSilent).toHaveBeenCalledOnce();
   });
 });

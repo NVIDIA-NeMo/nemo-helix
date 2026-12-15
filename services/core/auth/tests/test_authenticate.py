@@ -548,6 +548,74 @@ def test_ext_authz_fetch_metadata_check_only_applies_to_cookie_only_requests(tmp
     assert response.json()["detail"] == "Invalid bearer token"
 
 
+@pytest.mark.parametrize(
+    ("audience", "scope_claim", "expected_kind"),
+    [
+        ("helix-public", None, "oidc_id_token"),
+        (["helix-public"], None, "oidc_id_token"),
+        (["helix-public", "helix-api"], None, "oidc_id_token"),
+        (["helix-public", "other-app"], None, None),
+        (["helix-public", "helix-api"], "scope", "oidc_access_token"),
+        (["helix-public", "helix-other-api"], "scp", "oidc_access_token"),
+        ("helix-public", "scope", None),
+        ("helix-public", "scp", None),
+    ],
+)
+def test_direct_public_id_token_mode_preserves_access_token_validation(
+    audience: str | list[str], scope_claim: str | None, expected_kind: str | None
+) -> None:
+    issuer = "https://sso.example.com"
+    client_id = "helix-public"
+    jwks_uri = f"{issuer}/jwks"
+    config = AuthConfig(
+        enabled=True,
+        oidc=OIDCConfig(
+            enabled=True,
+            issuer=issuer,
+            audience="helix-api",
+            additional_audiences=["helix-other-api"],
+            jwks_uri=jwks_uri,
+            groups_claim="roles",
+            public_client=OIDCPublicClientConfig(client_id=client_id, bearer_token_source="id_token"),
+        ),
+    )
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk = jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key(), as_dict=True)
+    jwk["kid"] = "provider"
+    now = datetime.now(UTC)
+    claims = {
+        "iss": issuer,
+        "sub": "alice",
+        "aud": audience,
+        "iat": now,
+        "exp": now + timedelta(minutes=5),
+        "roles": ["helix-editor"],
+    }
+    if scope_claim is not None:
+        claims[scope_claim] = "platform:read"
+    token = jwt.encode(
+        claims,
+        key,
+        algorithm="RS256",
+        headers={"kid": "provider"},
+    )
+
+    with respx.mock() as provider, _test_client(config) as client:
+        provider.get(jwks_uri).mock(return_value=httpx.Response(200, json={"keys": [jwk]}))
+        response = client.get("/authenticate", headers={"Authorization": f"Bearer {token}"})
+
+    if expected_kind is None:
+        assert response.status_code == 401
+        return
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["principal"] == "alice"
+    assert result["groups"] == ["helix-editor"]
+    assert result["scopes"] == (["platform:read"] if scope_claim else [])
+    assert result["token_kind"] == expected_kind
+
+
 def test_authenticate_oidc_access_token_with_actor_returns_direct_principal_json(tmp_path):
     config = AuthConfig(
         enabled=True,
@@ -1000,6 +1068,7 @@ def test_authenticate_openapi_hides_ext_authz_and_documents_obo_fields(tmp_path)
     assert authenticate_schema["properties"]["token_kind"]["enum"] == [
         "access_key",
         "oidc_access_token",
+        "oidc_id_token",
         "workload_access_token",
         "workload_subject_token",
     ]

@@ -77,7 +77,7 @@ class OIDCPublicClientConfig(BaseSettings):
     authorization_endpoint: str | None = None
     token_endpoint: str | None = None
     device_authorization_endpoint: str | None = None
-    bearer_token_source: Literal["access_token"] = "access_token"
+    bearer_token_source: Literal["access_token", "id_token"] = "access_token"
     default_scopes: str = "openid profile email offline_access"
     scope_prefix: str | None = None
     device_authorization_requires_device_id: bool = False
@@ -254,6 +254,19 @@ class OIDCConfig(BaseSettings):
 
     @model_validator(mode="after")
     def validate_interactive_clients(self) -> Self:
+        public = self.public_client
+        if public is not None and public.bearer_token_source == "id_token":
+            if public.server_side_sessions:
+                raise ValueError("bearer_token_source=id_token requires a direct public client")
+            if not self.enabled or not self.issuer:
+                raise ValueError("bearer_token_source=id_token requires an enabled OIDC issuer")
+            if "openid" not in public.default_scopes.split():
+                raise ValueError("bearer_token_source=id_token requires the openid scope")
+            if public.client_id in (self.audience, *self.additional_audiences):
+                raise ValueError(
+                    "bearer_token_source=id_token requires auth.oidc.public_client.client_id "
+                    "to differ from auth.oidc.audience and every value in auth.oidc.additional_audiences"
+                )
         sessions_required = self.confidential_client is not None or (
             self.public_client is not None and self.public_client.server_side_sessions
         )
