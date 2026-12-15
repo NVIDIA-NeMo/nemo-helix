@@ -2,10 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { prefetchRoute } from '@nemo/common/src/utils/prefetchRoute';
-import type { FocusEventHandler, MouseEventHandler } from 'react';
+import type { ComponentPropsWithRef, FocusEventHandler, MouseEventHandler } from 'react';
 import {
-  type LinkProps,
-  type NavLinkProps,
   type RelativeRoutingType,
   Link as RouterLink,
   NavLink as RouterNavLink,
@@ -53,13 +51,13 @@ const usePrefetchHandlers = ({
 };
 
 /** React Router's `Link`, plus: hovering or focusing it starts loading its page's code. */
-export const Link = (props: LinkProps) => {
+export const Link = (props: ComponentPropsWithRef<typeof RouterLink>) => {
   const handlers = usePrefetchHandlers(props);
   return <RouterLink {...props} {...handlers} />;
 };
 
 /** React Router's `NavLink`, plus: hovering or focusing it starts loading its page's code. */
-export const NavLink = (props: NavLinkProps) => {
+export const NavLink = (props: ComponentPropsWithRef<typeof RouterNavLink>) => {
   const handlers = usePrefetchHandlers(props);
   return <RouterNavLink {...props} {...handlers} />;
 };
