@@ -363,6 +363,8 @@ def _run_token_signing_secret_with_mock_lookup(
     is_upgrade: bool,
     secret_lookup: dict[str, Any],
     configmap_lookup: dict[str, Any],
+    generate_secret: bool = True,
+    existing_secret_name: str = "",
 ) -> subprocess.CompletedProcess[str]:
     _require_helm()
     templates = tmp_path / "templates"
@@ -383,13 +385,16 @@ def _run_token_signing_secret_with_mock_lookup(
         cm_lookup_expr, ".Values.configMapLookup"
     )
     (templates / "secret.yaml").write_text(patched)
+    generate_flag = "true" if generate_secret else ""
     (templates / "_helpers.tpl").write_text(
-        '{{- define "nemo-helix.tokenSigningGenerateSecret" -}}true{{- end -}}\n'
+        f'{{{{- define "nemo-helix.tokenSigningGenerateSecret" -}}}}{generate_flag}{{{{- end -}}}}\n'
+        f'{{{{- define "nemo-helix.tokenSigningExistingSecretName" -}}}}{existing_secret_name}{{{{- end -}}}}\n'
         '{{- define "nemo-helix.tokenSigningSecretName" -}}test-token-signing{{- end -}}\n'
         '{{- define "nemo-helix.tokenSigningSecretKey" -}}private-key.pem{{- end -}}\n'
         '{{- define "nemo-helix.tokenSigningPrivateKeyFile" -}}/etc/nhx/token-signing/private-key.pem{{- end -}}\n'
         '{{- define "nemo-helix.platform-configmap" -}}test-config{{- end -}}\n'
-        '{{- define "nemo-helix.labels" -}}app: test{{- end -}}\n'
+        '{{- define "nemo-helix.labels" -}}app.kubernetes.io/instance: {{ .Release.Name }}\n'
+        "app.kubernetes.io/managed-by: {{ .Release.Service }}{{- end -}}\n"
     )
     args = ["helm", "template", "token-signing-test", str(tmp_path)]
     if is_upgrade:
@@ -540,3 +545,156 @@ def test_list_env_entry_with_value_from_suppresses_generated_secret(tmp_path: Pa
 
     assert _token_signing_secrets(documents) == []
     assert "private_key_file" not in _platform_config(documents)["auth"].get("token_signing", {})
+
+
+def test_access_keys_toggle_off_and_on_preserves_signing_key_byte_for_byte(tmp_path: Path) -> None:
+    _require_helm()
+    chart_copy = tmp_path / "chart"
+    shutil.copytree(HELM_DIR, chart_copy)
+    secret_template = chart_copy / "templates/token-signing-secret.yaml"
+    source = secret_template.read_text()
+    secret_lookup_expr = 'lookup "v1" "Secret" .Release.Namespace $secretName'
+    cm_lookup_expr = 'lookup "v1" "ConfigMap" .Release.Namespace (include "nemo-helix.platform-configmap" .)'
+    secret_template.write_text(
+        source.replace(secret_lookup_expr, ".Values._testSecretLookup").replace(
+            cm_lookup_expr, ".Values._testConfigMapLookup"
+        )
+    )
+
+    def render_revision(
+        step: str,
+        *,
+        access_keys_enabled: bool,
+        is_upgrade: bool,
+        secret_lookup: dict[str, Any],
+        configmap_lookup: dict[str, Any],
+    ) -> list[dict[str, Any]]:
+        values_file = tmp_path / f"{step}-values.yaml"
+        values_file.write_text(
+            yaml.safe_dump(
+                {
+                    "postgresql": {"auth": {"existingSecret": "test-pg"}},
+                    "secrets": {
+                        "defaultEncryptionKey": {
+                            "existingSecret": {"name": "test-kek"},
+                        }
+                    },
+                    "platformConfig": {
+                        "auth": {
+                            "enabled": True,
+                            "access_keys": {"enabled": access_keys_enabled},
+                        }
+                    },
+                    "_testSecretLookup": secret_lookup,
+                    "_testConfigMapLookup": configmap_lookup,
+                }
+            )
+        )
+        args = [
+            "helm",
+            "template",
+            "customer",
+            str(chart_copy),
+            "-f",
+            str(values_file),
+            "--show-only",
+            "templates/token-signing-secret.yaml",
+            "--show-only",
+            "templates/platform-configmap.yaml",
+            "--show-only",
+            "templates/api/api-deployment.yaml",
+        ]
+        if is_upgrade:
+            args.append("--is-upgrade")
+        result = subprocess.run(args, check=False, capture_output=True, text=True, timeout=HELM_TIMEOUT_SECONDS)
+        assert result.returncode == 0, result.stderr
+        return [doc for doc in yaml.safe_load_all(result.stdout) if doc]
+
+    rev1_docs = render_revision(
+        "rev1-enabled",
+        access_keys_enabled=True,
+        is_upgrade=False,
+        secret_lookup={},
+        configmap_lookup={},
+    )
+    rev1_secret = _token_signing_secrets(rev1_docs)[0]
+    rev1_configmap = next(doc for doc in rev1_docs if doc["kind"] == "ConfigMap")
+    original_key_b64 = rev1_secret["data"]["private-key.pem"]
+    assert _platform_config(rev1_docs)["auth"]["token_signing"]["private_key_file"] == (
+        "/etc/nhx/token-signing/private-key.pem"
+    )
+    assert _token_signing_volume(_pod_spec(rev1_docs, "Deployment", "customer-nemo-helix-api")) is not None
+
+    rev2_docs = render_revision(
+        "rev2-disabled",
+        access_keys_enabled=False,
+        is_upgrade=True,
+        secret_lookup=rev1_secret,
+        configmap_lookup=rev1_configmap,
+    )
+    rev2_secret = _token_signing_secrets(rev2_docs)[0]
+    rev2_configmap = next(doc for doc in rev2_docs if doc["kind"] == "ConfigMap")
+    assert rev2_secret["data"]["private-key.pem"] == original_key_b64
+    assert "private_key_file" not in _platform_config(rev2_docs)["auth"].get("token_signing", {})
+    assert _token_signing_volume(_pod_spec(rev2_docs, "Deployment", "customer-nemo-helix-api")) is None
+
+    rev3_docs = render_revision(
+        "rev3-reenabled",
+        access_keys_enabled=True,
+        is_upgrade=True,
+        secret_lookup=rev2_secret,
+        configmap_lookup=rev2_configmap,
+    )
+    rev3_secret = _token_signing_secrets(rev3_docs)[0]
+    assert rev3_secret["data"]["private-key.pem"] == original_key_b64
+    assert _platform_config(rev3_docs)["auth"]["token_signing"]["private_key_file"] == (
+        "/etc/nhx/token-signing/private-key.pem"
+    )
+    assert _token_signing_volume(_pod_spec(rev3_docs, "Deployment", "customer-nemo-helix-api")) is not None
+
+
+def test_disabled_upgrade_does_not_adopt_unowned_secret(tmp_path: Path) -> None:
+    stored_b64 = base64.b64encode(b"-----BEGIN RSA PRIVATE KEY-----\nstored\n-----END RSA PRIVATE KEY-----\n").decode()
+    result = _run_token_signing_secret_with_mock_lookup(
+        tmp_path,
+        is_upgrade=True,
+        generate_secret=False,
+        secret_lookup={
+            "metadata": {
+                "name": "test-token-signing",
+                "labels": {
+                    "app.kubernetes.io/component": "token-signing",
+                    "app.kubernetes.io/instance": "other-release",
+                    "app.kubernetes.io/managed-by": "Helm",
+                },
+            },
+            "data": {"private-key.pem": stored_b64},
+        },
+        configmap_lookup={},
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == ""
+
+
+def test_upgrade_switching_to_existing_secret_drops_generated_secret(tmp_path: Path) -> None:
+    stored_b64 = base64.b64encode(b"-----BEGIN RSA PRIVATE KEY-----\nstored\n-----END RSA PRIVATE KEY-----\n").decode()
+    result = _run_token_signing_secret_with_mock_lookup(
+        tmp_path,
+        is_upgrade=True,
+        generate_secret=False,
+        existing_secret_name="external-signing-key",
+        secret_lookup={
+            "metadata": {
+                "name": "test-token-signing",
+                "labels": {
+                    "app.kubernetes.io/component": "token-signing",
+                    "app.kubernetes.io/instance": "token-signing-test",
+                    "app.kubernetes.io/managed-by": "Helm",
+                },
+            },
+            "data": {"private-key.pem": stored_b64},
+        },
+        configmap_lookup={},
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == ""
