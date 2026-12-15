@@ -322,8 +322,9 @@ RUN cp /tmp/nhx-nemo-rl-lock/pyproject.toml /tmp/nhx-nemo-rl-lock/uv.lock /opt/n
     rm -rf /tmp/nhx-nemo-rl-lock
 # Megatron-Bridge's link-checker test is not needed at runtime, and its github.com
 # lookalike URL fixture can trip security scanners. Delete it in this stage:
-# nhx-rl-base copies /opt/nemo-rl from here, so no shipped layer has it.
-RUN rm -f /opt/nemo-rl/3rdparty/Megatron-Bridge-workspace/Megatron-Bridge/tests/unit_tests/doc_consistency/test_repository_links.py
+# nhx-rl-base copies /opt/nemo-rl from here, so no shipped layer has it. Plain rm
+# fails the build if a NEMO_RL_REF bump moves the file, instead of shipping it.
+RUN rm /opt/nemo-rl/3rdparty/Megatron-Bridge-workspace/Megatron-Bridge/tests/unit_tests/doc_consistency/test_repository_links.py
 
 # Upstream's tokenizer assert already allows the 5.17.0 override (<5.20). The
 # verifiers pin and wrapper-dir patch stay so a later run of prefetch_venvs.py
