@@ -135,9 +135,8 @@ Follow these rules:
 - Read the `escalated` output. Its mean in the aggregate scores is the
   escalation rate. `<name>.confidence` stays the decision model's value.
 - A row whose decision request fails does not escalate.
-- Give a reasoning model used as the fallback a larger `max_tokens`, or set
-  `ignore_request_failure=True` on the fallback. It can spend its whole budget
-  on reasoning and return no answer.
+- Give a reasoning model used as the fallback a larger `max_tokens`. It can
+  spend its whole budget on reasoning and return no answer.
 
 ## Validate before scaling
 

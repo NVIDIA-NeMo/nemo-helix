@@ -76,4 +76,4 @@ Your numbers depend on the models and the threshold. Twelve hand-written tickets
 
 - A higher threshold escalates more rows. That costs more and follows the LLM judge more closely. Choose it on labeled rows from your own workload.
 - The fallback is there to catch the rows the decision model gets wrong, so use the strongest judge you are willing to pay for.
-- A reasoning model can spend its whole `max_tokens` on reasoning and return no answer, which raises an error. Give it a larger `max_tokens` through `inference`, or set `ignore_request_failure=True` on the fallback to mark those rows `NaN`.
+- A reasoning model can spend its whole `max_tokens` on reasoning and return no answer, which raises an error. Give it a larger `max_tokens` through `inference`.
