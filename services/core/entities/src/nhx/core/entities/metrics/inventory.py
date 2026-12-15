@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Snapshot the deployment's live Entity Store inventory for metrics."""
+"""Deployment-wide gauges for stored Entity counts and snapshot freshness."""
 
 import asyncio
 import logging
