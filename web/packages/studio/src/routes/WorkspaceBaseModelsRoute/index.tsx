@@ -33,7 +33,7 @@ import { CUSTOMIZER_ENABLED, MODEL_DETAILS_ENABLED } from '@studio/constants/env
 import { useWorkspaceFromPath } from '@studio/hooks/useWorkspaceFromPath';
 import { useBreadcrumbs } from '@studio/providers/breadcrumbs/useBreadcrumbs';
 import { getBaseModelDetailRoute, getWorkspaceBaseModelsRoute } from '@studio/routes/utils';
-import { useEffect, useMemo, useState, type FC } from 'react';
+import { useEffect, useMemo, type FC } from 'react';
 import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
 
 export const WorkspaceBaseModelsRoute: FC = () => {
@@ -61,8 +61,6 @@ export const WorkspaceBaseModelsRoute: FC = () => {
     }
     setColumnFilters(columnFilters.filter(isSupportedFilter));
   }, [columnFilters, setColumnFilters]);
-
-  const [selectedModel, setSelectedModel] = useState<ModelEntity | null>(null);
 
   // `useParams()` already returns decoded values; route helpers handle encoding.
   const modelNameFromPath = modelNameParam ?? '';
@@ -99,7 +97,7 @@ export const WorkspaceBaseModelsRoute: FC = () => {
     }
   );
 
-  const resolvedModelFromPath = useMemo(() => {
+  const selectedModel = useMemo(() => {
     if (!modelNameFromPath) {
       return null;
     }
@@ -113,23 +111,15 @@ export const WorkspaceBaseModelsRoute: FC = () => {
     return null;
   }, [modelNameFromPath, models, modelFromApi]);
 
-  useEffect(() => {
-    if (modelNameFromPath && resolvedModelFromPath) {
-      setSelectedModel(resolvedModelFromPath);
-    }
-  }, [modelNameFromPath, resolvedModelFromPath]);
-
   const handleOpenModel = (model: ModelEntity) => {
     if (MODEL_DETAILS_ENABLED) {
       navigate(getBaseModelDetailRoute(workspace, model.name));
       return;
     }
-    setSelectedModel(model);
     navigate(getWorkspaceBaseModelsRoute(workspace, { model: model.name, searchParams }));
   };
 
   const handleClosePanel = () => {
-    setSelectedModel(null);
     navigate(getWorkspaceBaseModelsRoute(workspace, { searchParams }));
   };
 
@@ -156,11 +146,8 @@ export const WorkspaceBaseModelsRoute: FC = () => {
         onModelDeleted={() => {
           void refetch();
         }}
-        open={
-          !!selectedModel ||
-          !!(modelNameFromPath && (!!resolvedModelFromPath || isModelFromApiLoading))
-        }
-        loading={!!modelNameFromPath && !resolvedModelFromPath && isModelFromApiLoading}
+        open={!!modelNameFromPath && (!!selectedModel || isModelFromApiLoading)}
+        loading={!!modelNameFromPath && !selectedModel && isModelFromApiLoading}
         overviewProps={{
           slotActions: (
             <Flex gap="density-md" align="center">

@@ -197,6 +197,17 @@ vi.mock('@studio/components/sidePanels/ModelPanels/ModelPanel', () => ({
   ),
 }));
 
+const actualRouter = await vi.importActual<typeof import('react-router')>('react-router');
+
+const BrowserBackButton = () => {
+  const navigate = actualRouter.useNavigate();
+  return (
+    <button type="button" onClick={() => navigate(-1)}>
+      Browser back
+    </button>
+  );
+};
+
 const LocationProbe = () => {
   const location = useLocation();
   return <div data-testid="location">{`${location.pathname}${location.search}`}</div>;
@@ -206,20 +217,24 @@ const TestWrapper = ({
   initialEntry,
   children,
 }: {
-  initialEntry: string;
+  initialEntry: string | string[];
   children: React.ReactNode;
 }) => {
+  const initialEntries = Array.isArray(initialEntry) ? initialEntry : [initialEntry];
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   return (
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[initialEntry]}>
+      <MemoryRouter initialEntries={initialEntries} initialIndex={initialEntries.length - 1}>
         <Routes>
-          <Route path={ROUTES.workspace.baseModels} element={children} />
-          <Route path={ROUTES.workspace.baseModelsModel} element={children} />
+          <Route element={children}>
+            <Route path={ROUTES.workspace.baseModels} element={null} />
+            <Route path={ROUTES.workspace.baseModelsModel} element={null} />
+          </Route>
         </Routes>
         <LocationProbe />
+        <BrowserBackButton />
       </MemoryRouter>
     </QueryClientProvider>
   );
@@ -405,6 +420,31 @@ describe('WorkspaceBaseModelsRoute deep linking', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close panel' }));
 
     expect(mockNavigate).toHaveBeenCalledWith(`/workspaces/ws1/base-models?${listQueryParams}`);
+  });
+
+  it('closes the panel when Back returns to the list', async () => {
+    render(
+      <TestWrapper
+        initialEntry={[
+          '/workspaces/ws1/base-models?s=llama',
+          '/workspaces/ws1/base-models/my-model/details?s=llama',
+        ]}
+      >
+        <WorkspaceBaseModelsRoute />
+      </TestWrapper>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('model-panel')).toHaveAttribute('data-open', 'true');
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Browser back' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent(
+        '/workspaces/ws1/base-models?s=llama'
+      );
+    });
+    expect(screen.getByTestId('model-panel')).toHaveAttribute('data-open', 'false');
   });
 
   it('pushes the selected panel tab to the path and keeps list query params', async () => {
