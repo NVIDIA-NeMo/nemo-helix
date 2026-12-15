@@ -307,19 +307,25 @@ async def test_workload_subject_token_rejects_unverified_email_used_as_subject(t
 GRANT: dict[str, JsonValue] = {"task_image_build": {"task": "quick", "attempt": 1, "record_id": "build-1"}}
 
 
-async def _issue_child_token(config: AuthConfig, attributes: ServiceAttributes) -> str:
+async def _issue_child_token(
+    config: AuthConfig, attributes: ServiceAttributes, *, job_id: str | None = None, attempt_id: str | None = None
+) -> str:
     return await asyncio.to_thread(
         issue_subprocess_job_access_token,
         config,
         task_id="task-123",
         submitter=Principal(id="alice@example.com"),
+        job_id=job_id,
+        attempt_id=attempt_id,
         service_attributes=attributes,
     )
 
 
-async def _granted_auth_client(tmp_path: Path, attributes: dict) -> AuthClient:
+async def _granted_auth_client(
+    tmp_path: Path, attributes: dict, *, job_id: str | None = None, attempt_id: str | None = None
+) -> AuthClient:
     config = _token_exchange_config(tmp_path)
-    token = await _issue_child_token(config, attributes)
+    token = await _issue_child_token(config, attributes, job_id=job_id, attempt_id=attempt_id)
     resolved = await resolve_workload_access_token(config, token)
     assert resolved is not None
     return AuthClient(principal=resolved.principal, config=config, resolved_bearer_token=resolved)
@@ -432,8 +438,31 @@ async def test_an_attempt_without_its_job_reads_as_absent(tmp_path: Path) -> Non
 
 
 @pytest.mark.asyncio
-async def test_a_subprocess_token_names_no_attempt(tmp_path: Path) -> None:
-    assert (await _granted_auth_client(tmp_path, {"evals": GRANT})).workload_attempt_id is None
+async def test_a_subprocess_token_names_the_job_and_attempt_it_was_minted_for(tmp_path: Path) -> None:
+    auth_client = await _granted_auth_client(tmp_path, {"evals": GRANT}, job_id="job-id", attempt_id="att-2")
+
+    assert (auth_client.workload_job_id, auth_client.workload_attempt_id) == ("job-id", "att-2")
+    assert auth_client.workload_service_attributes("evals") == GRANT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("job_id", "attempt_id"),
+    [
+        pytest.param(None, None, id="neither"),
+        pytest.param("job-id", None, id="no attempt"),
+        pytest.param(None, "att-2", id="no job"),
+    ],
+)
+async def test_a_subprocess_token_names_both_or_neither(
+    tmp_path: Path, job_id: str | None, attempt_id: str | None
+) -> None:
+    config = _token_exchange_config(tmp_path)
+    token = await _issue_child_token(config, {}, job_id=job_id, attempt_id=attempt_id)
+    claims = jwt.decode(token, options={"verify_signature": False})
+
+    assert "nhx_workload_job_id" not in claims
+    assert "nhx_workload_attempt_id" not in claims
 
 
 @pytest.mark.asyncio

@@ -12,6 +12,7 @@ import pytest
 from fastapi import Depends, FastAPI
 from nemo_evals.api import dependencies
 from nemo_evals.api.dependencies import get_taskset_run_service, get_taskset_service
+from nemo_evals.api.sandbox_profile_access import RestrictedProfileAccess, get_restricted_profile_access
 from nemo_evals.api.service.taskset_run_service import TasksetRunService, normalize_run_caller
 from nemo_evals.entities import TasksetEntity
 from nemo_evals.taskset_runs.identifiers import derive_run_id
@@ -50,6 +51,7 @@ async def test_taskset_run_dependency_closes_factory_client(monkeypatch):
     app = FastAPI()
     app.dependency_overrides[get_effective_principal_id] = lambda: "user:alice"
     app.dependency_overrides[get_request_authorizer] = lambda: AsyncMock()
+    app.dependency_overrides[get_restricted_profile_access] = lambda: RestrictedProfileAccess()
 
     @app.get("/probe")
     async def probe(service: TasksetRunService = Depends(get_taskset_run_service)):

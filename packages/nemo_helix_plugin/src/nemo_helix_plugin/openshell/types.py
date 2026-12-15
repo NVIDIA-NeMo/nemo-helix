@@ -9,9 +9,26 @@ The Helix credential driver retrieves the values for those providers from Secret
 """
 
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+# Credential slot of the platform access profile. The gateway injects the workload
+# creator's delegated Helix access token for it; the sandbox holds only a placeholder.
+PLATFORM_ACCESS_TOKEN_ENV = "NHX_PLATFORM_ACCESS_TOKEN"
+
+# The credential driver stops serving a delegated access token this long before it expires.
+PLATFORM_ACCESS_EXPIRY_MARGIN_SECONDS = 30
+
+
+def platform_access_renewal_interval(token_ttl_seconds: int) -> float:
+    """Return how often a controller renews platform access under Helix renewal.
+
+    A renewal makes the gateway resolve a fresh token, and OpenShell closes the
+    sandbox's open connections when it applies one. Renewing at half the served
+    lifetime keeps that rare and leaves room for a missed controller pass.
+    """
+    return max(1.0, (token_ttl_seconds - PLATFORM_ACCESS_EXPIRY_MARGIN_SECONDS) / 2)
 
 
 class GatewayWorkload(BaseModel):
@@ -57,7 +74,10 @@ class GatewayCredentialConfig(BaseModel):
 
     gateway_id: str = Field(min_length=1)
     registration_key_file: Path
-    profiles: dict[str, GatewayInjectionProfile] = Field(min_length=1)
+    profiles: dict[str, GatewayInjectionProfile] = Field(
+        default_factory=dict,
+        description="Approved injection profiles for secret bindings. May be empty when platform_profile is set.",
+    )
     renewal_mode: Literal["gateway", "helix"] = Field(
         default="gateway",
         description="Use gateway-managed renewal, or Helix controller updates for active sandboxes, including idle ones.",
@@ -68,7 +88,25 @@ class GatewayCredentialConfig(BaseModel):
         le=15,
         description="Minimum time between Helix provider updates; allow controller polling and propagation within the configured driver cache lifetime.",
     )
+    platform_profile: str | None = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "Endpointless gateway profile with one bearer credential, NHX_PLATFORM_ACCESS_TOKEN, that carries the "
+            "workload creator's delegated Helix access token. Required for workloads when auth.oidc.workload is set."
+        ),
+    )
+    platform_profile_workspace: str = Field(
+        default="",
+        description="Gateway workspace that owns platform_profile; empty for a global profile.",
+    )
     credential_refresh_verified: bool = Field(
         default=False,
         description="Operator attestation that the selected renewal mode refreshes expiring external credentials and preserves running placeholders on this gateway build.",
     )
+
+    @model_validator(mode="after")
+    def require_a_profile(self) -> Self:
+        if not self.profiles and self.platform_profile is None:
+            raise ValueError("Configure at least one injection profile, or platform_profile.")
+        return self

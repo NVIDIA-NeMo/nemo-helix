@@ -27,6 +27,7 @@ Mitigation: Review and scan skill before deployment. <br>
 ## Reference(s): <br>
 - [Agent Evaluation](references/agent-evaluation.md) <br>
 - [API Auth](references/api-auth.md) <br>
+- [Decision Judge](references/decision-judge.md) <br>
 - [Evaluation Shapes](references/evaluation-shapes.md) <br>
 - [Execution](references/execution.md) <br>
 - [LLM Judge](references/llm-judge.md) <br>
