@@ -68,6 +68,7 @@ from nhx_evals_sdk.execution.metric_execution import (
     run_sync,
 )
 from nhx_evals_sdk.resilience.target_runtime import measure_target_runtime
+from nhx_evals_sdk.execution.pipeline import wait_for_workers
 from nhx_evals_sdk.session import begin_evaluation_session
 from nhx_evals_sdk.execution.samples import build_metric_input
 from nhx_evals_sdk.inference import InferenceFn
@@ -193,7 +194,7 @@ class AgentEvaluator:
         if trials is not None and target is not None:
             raise ValueError(seam_error)
 
-        async with begin_evaluation_session():
+        async with begin_evaluation_session(runtime_config.params):
             # Branch on which seam was supplied so the type checker narrows each of ``trials`` and
             # ``target`` to a concrete type without a cast. The final arm is the "neither" case.
             if trials is not None:
@@ -334,14 +335,13 @@ class AgentEvaluator:
                         diagnostic=_exception_diagnostic(exc, metric_type_name(metric)),
                     )
 
-        return await asyncio.gather(
-            *[
-                guarded_score(task, trial, metric)
-                for task in tasks
-                for trial in trials_by_task.get(task.id, [])
-                for metric in task.metrics
-            ]
+        scores = (
+            guarded_score(task, trial, metric)
+            for task in tasks
+            for trial in trials_by_task.get(task.id, [])
+            for metric in task.metrics
         )
+        return await wait_for_workers(gather_or_cancel(scores))
 
     async def _generate_trials(
         self,

@@ -35,6 +35,9 @@ async def use_resilience_session(
     *,
     global_limit: int | None = None,
     endpoint_max_limit: int | None = None,
+    backoff_initial_ms: float | None = None,
+    backoff_cap_ms: float | None = None,
+    reuse_existing: bool = False,
 ) -> AsyncGenerator[None, None]:
     """Override active scheduler for the current async context.
 
@@ -46,6 +49,10 @@ async def use_resilience_session(
         shared across concurrent evaluator jobs. Service-level coordination remains
         out of scope for this process-local V2 design.
     """
+    if reuse_existing and _current_scheduler.get() is not None:
+        yield
+        return
+
     base = ResilienceConfig()
     scheduler = ResilienceScheduler(
         ResilienceConfig(
@@ -53,6 +60,8 @@ async def use_resilience_session(
             endpoint_max_limit=max(1, endpoint_max_limit)
             if endpoint_max_limit is not None
             else base.endpoint_max_limit,
+            backoff_initial_ms=base.backoff_initial_ms if backoff_initial_ms is None else backoff_initial_ms,
+            backoff_cap_ms=base.backoff_cap_ms if backoff_cap_ms is None else backoff_cap_ms,
         )
     )
     token = _current_scheduler.set(scheduler)
@@ -128,7 +137,7 @@ async def run_indexed_tasks(
             for task in done:
                 position = in_flight.pop(task)
                 results[position] = task.result()
-        except Exception:
+        except BaseException:
             for task in in_flight:
                 task.cancel()
             if in_flight:
