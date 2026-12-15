@@ -17,9 +17,11 @@ from fastapi import FastAPI, Request
 from fastapi.responses import Response, StreamingResponse
 from httpx import AsyncClient
 from nemo_helix_plugin.client.tls import client_verify_from_env
+from nemo_helix_plugin.secrets.endpoints import access_secret
 
 _READ_TIMEOUT_ENVVAR = "NHX_AUTH_PROXY_READ_TIMEOUT"
-_SECRET_VALUE_PATH = re.compile(r"/secrets/v2/workspaces/[^/]+/secrets/[^/]+/access$")
+_SECRET_VALUE_ROUTE = access_secret(workspace="", name="").path_template.removeprefix("/apis")
+_SECRET_VALUE_PATH = re.compile(re.sub(r"\\\{[^}]+\\\}", "[^/]+", re.escape(_SECRET_VALUE_ROUTE)) + "$")
 _PRINCIPAL_ID_HEADER = "x-nhx-principal-id"
 _PRINCIPAL_ACCOUNT_ID_HEADER = "x-nhx-actor-account-id"
 _PRINCIPAL_EMAIL_HEADER = "x-nhx-principal-email"
