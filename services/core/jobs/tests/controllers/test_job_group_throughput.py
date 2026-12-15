@@ -21,12 +21,8 @@ from nhx.core.jobs.job_groups import (
     JobGroupSubmission,
 )
 
-# Hang guard only. The pass budgets below are what these tests exercise; this guard just turns a
-# step that never returns into a failure before pytest-timeout's thread method os._exits the worker.
-# Keep it far above the budgets: a long-lived xdist worker can stall its event loop for over a
-# second (a cyclic GC pass or a descheduled process), and when the stall outlasts the guard, the
-# guard and the pass budget fall due in the same loop iteration and the guard cancels a step that
-# was about to return.
+# Hang guard only, not a timing check: keep it well above the event-loop stalls (GC, scheduling)
+# that busy xdist workers hit, or it fires alongside the pass budget and cancels a finished step.
 HANG_GUARD_SECONDS = 30
 
 
