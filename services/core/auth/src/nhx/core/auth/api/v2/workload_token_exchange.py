@@ -28,11 +28,10 @@ from httpx import AsyncClient
 from nemo_helix_plugin.auth import SERVICE_ATTRIBUTES_CLAIM
 from nemo_helix_plugin.auth.workload_identity import docker_job_workload_group
 from nemo_helix_plugin.community_plugins.callback_identity import (
-    CONTROLLER_KIND,
+    CREDENTIALLESS_COMPONENTS,
     PLUGIN_WORKLOAD_KIND,
     REGISTRY_PRINCIPAL,
 )
-from nemo_helix_plugin.community_plugins.invocation import INVOCATION_KIND
 from nhx.common.auth.access_keys import public_jwk_from_private_key_pem_async
 from nhx.common.auth.signing_keys import RSASigningKey, RSASigningKeyCache
 from nhx.common.auth.token_claims import (
@@ -891,7 +890,7 @@ def _reject_interactive_workload_exchange(delegation: WorkloadDelegationEntity) 
     The workload's primary container must not exchange its own proof as the proxy.
     """
     creator = delegation.auth_context
-    if delegation.workload_kind in (PLUGIN_WORKLOAD_KIND, INVOCATION_KIND, CONTROLLER_KIND) or REGISTRY_PRINCIPAL in (
+    if delegation.workload_kind in (PLUGIN_WORKLOAD_KIND, *CREDENTIALLESS_COMPONENTS) or REGISTRY_PRINCIPAL in (
         creator.principal_id,
         creator.principal_on_behalf_of,
     ):

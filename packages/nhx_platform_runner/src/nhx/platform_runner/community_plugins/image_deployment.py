@@ -52,8 +52,6 @@ def validate_api(manifest: DeploymentManifest[EnvSetting], installation_id: UUID
         raise ValueError("Local plugin deployment requires an API component")
     if api.replicas != 1:
         raise ValueError("Local plugin deployment supports exactly one API replica")
-    if plugin.components.tasks:
-        raise ValueError("Task installation is not supported yet")
     controller = plugin.components.controller
     if controller and not isinstance(controller.source, ImageSource):
         raise ValueError("Controller installation requires a digest-pinned image")

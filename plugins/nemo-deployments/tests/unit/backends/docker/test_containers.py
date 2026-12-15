@@ -17,7 +17,7 @@ from nemo_deployments_plugin.backends.docker.containers import (
 from nemo_deployments_plugin.deployment_auth import resolve_deployment_auth_config
 from nemo_deployments_plugin.entities import Container, ContainerPort, DeploymentConfig, WorkloadIdentitySpec
 from nemo_helix_plugin.auth import AuthContext
-from nemo_helix_plugin.community_plugins.callback_identity import CONTROLLER_KIND
+from nemo_helix_plugin.community_plugins.callback_identity import CONTROLLER_KIND, TASK_KIND
 from nemo_helix_plugin.community_plugins.invocation import INVOCATION_KIND
 
 _AUTH_PROXY_MOD = "nemo_deployments_plugin.auth_proxy"
@@ -56,11 +56,14 @@ def test_auth_proxy_injected_as_docker_sidecar_when_auth_on(exchange: bool) -> N
     assert proxy.ports == []
 
 
-@pytest.mark.parametrize("component,kind", [("api", INVOCATION_KIND), ("controller", CONTROLLER_KIND)])
+@pytest.mark.parametrize(
+    "component,kind", [("api", INVOCATION_KIND), ("controller", CONTROLLER_KIND), ("task", TASK_KIND)]
+)
 def test_registry_component_has_only_an_uncredentialed_primary(component: str, kind: str) -> None:
     cfg = DeploymentConfig(
         workspace="system",
         name=f"plugin-phoenix-{component}",
+        restart_policy="Never" if component == "task" else "Always",
         containers=[Container(name=component, image="example/phoenix")],
         workload_identity=WorkloadIdentitySpec(
             enabled=True, workload_kind=kind, workload_id="aaaaaaaa-1111-4222-8333-444444444444"
@@ -72,6 +75,12 @@ def test_registry_component_has_only_an_uncredentialed_primary(component: str, k
     ):
         plan = build_docker_plan(cfg, auth_context=AuthContext(principal_id="service:plugins"))
         assert plan.primary.name == component and not plan.sidecars and not plan.init_containers
+        if component == "task":
+            with pytest.raises(ValueError, match="registry-owned"):
+                build_docker_plan(
+                    cfg.model_copy(update={"restart_policy": "Always"}),
+                    auth_context=AuthContext(principal_id="service:plugins"),
+                )
         resolved = resolve_deployment_auth_config(cfg, allow_invocation_api=True)
         assert not resolved.auth_proxy_sidecar and resolved.workload_identity and not resolved.workload_identity.enabled
         with pytest.raises(ValueError, match="registry-owned"):

@@ -30,6 +30,7 @@ from nemo_helix_plugin.community_plugins.types import (
     InstalledImagePlugin,
     InstallRequest,
     ManifestSource,
+    PluginTaskRunRequest,
 )
 from nemo_helix_plugin.deployments.client import AsyncDeploymentsClient
 
@@ -47,12 +48,13 @@ async def test_installed_phoenix_callbacks(tmp_path: Path) -> None:
         else {"image": os.environ["NHX_TEST_PHOENIX_IMAGE"]}
     )
     name = f"phoenix-{uuid4().hex[:12]}"
+    components: dict[str, object] = {"api": {"source": api_source, "port": 6007, "health": "/health"}}
     manifest = {
         "schema_version": 2,
         "plugin": {
             "name": name,
             "title": "Callback verification",
-            "components": {"api": {"source": api_source, "port": 6007, "health": "/health"}},
+            "components": components,
             "permissions": ["workspaces.read", "intake.spans.list", "intake.spans.read"],
             "callback_workspaces": ["default"],
             "endpoints": [
@@ -69,7 +71,16 @@ async def test_installed_phoenix_callbacks(tmp_path: Path) -> None:
     controller_name = f"plugin-{name}-controller"
     controller_image = os.environ.get("NHX_TEST_PHOENIX_CONTROLLER_IMAGE")
     if controller_image:
-        manifest["plugin"]["components"]["controller"] = {"source": {"image": controller_image}}
+        components["controller"] = {"source": {"image": controller_image}}
+    task_image = os.environ.get("NHX_TEST_PHOENIX_TASK_IMAGE")
+    if task_image:
+        components["tasks"] = [
+            {
+                "name": "bundle-checksum",
+                "source": {"image": task_image},
+                "command": ["/usr/bin/sha256sum", "/opt/phoenix/ui/index.js"],
+            }
+        ]
     (tmp_path / "manifest.json").write_text(json.dumps(manifest))
     base = "http://127.0.0.1:8080"
     token = os.environ["NHX_ACCESS_TOKEN"]
@@ -120,6 +131,51 @@ async def test_installed_phoenix_callbacks(tmp_path: Path) -> None:
                         assert not container.command and not container.args
                         env = {item.name: item.value for item in container.env}
                         assert env["NHX_PLUGIN_WHEEL_SHA256"] == os.environ["NHX_TEST_PHOENIX_WHEEL_SHA256"]
+                    task_path = f"/apis/plugins/-/installed/{name}/task-runs"
+                    task_body = PluginTaskRunRequest(
+                        task="bundle-checksum", run_id=uuid4(), manifest_sha256=preview.manifest_sha256
+                    )
+                    run_deployment = None
+                    if task_image:
+
+                        async def submit():
+                            return (await plugins_client.run_plugin_task(name=name, body=task_body)).data()
+
+                        payload = task_body.model_dump(mode="json")
+                        assert (await caller.post(task_path, json=payload | {"command": ["other"]})).status_code == 422
+                        assert (
+                            await caller.post(task_path, json=payload | {"manifest_sha256": "0" * 64})
+                        ).status_code == 409
+                        run_deployment = (await submit()).deployment
+                        async with asyncio.timeout(120):
+                            while True:
+                                try:
+                                    run = (
+                                        await deployments_client.get_deployment(workspace="system", name=run_deployment)
+                                    ).data()
+                                    assert run.status != "FAILED", run.status_message
+                                    if run.status == "SUCCEEDED":
+                                        break
+                                except NotFoundError:
+                                    pass
+                                await asyncio.sleep(1)
+                        assert (await submit()).deployment == run_deployment
+                        assert (
+                            await deployments_client.get_deployment(workspace="system", name=run_deployment)
+                        ).data().id == run.id
+                        with closing(docker.from_env()) as dc:
+                            tasks = dc.containers.list(
+                                all=True, filters={"label": f"nemo.nvidia.com/deployment-name={run_deployment}"}
+                            )
+                            assert len(tasks) == 1
+                            attrs = tasks[0].attrs
+                            assert attrs["Config"]["Image"] == task_image
+                            assert attrs["HostConfig"]["RestartPolicy"]["Name"] == "no" and not attrs["Mounts"]
+                            assert not any(
+                                v.startswith(("NHX_PLUGIN_", "NHX_WORKLOAD_IDENTITY_TOKEN_FILE="))
+                                for v in attrs["Config"]["Env"]
+                            )
+                            assert b"/opt/phoenix/ui/index.js" in tasks[0].logs()
                     controller_id = None
                     if controller_image:
                         worker = (
@@ -174,6 +230,10 @@ async def test_installed_phoenix_callbacks(tmp_path: Path) -> None:
                     await plugins_client.set_plugin_enabled(name=name, body=EnableRequest(enabled=False))
                     assert (await caller.get(prefix + "/projects")).status_code == 404
                     await wait("disabled")
+                    if run_deployment:
+                        assert (await caller.post(task_path, json=task_body.model_dump(mode="json"))).status_code == 409
+                        with pytest.raises(NotFoundError):
+                            await deployments_client.get_deployment_config(workspace="system", name=run_deployment)
                     if controller_image:
                         with pytest.raises(NotFoundError):
                             await deployments_client.get_deployment(workspace="system", name=controller_name)

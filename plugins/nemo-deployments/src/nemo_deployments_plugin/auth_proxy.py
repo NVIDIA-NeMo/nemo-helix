@@ -27,13 +27,12 @@ from nemo_deployments_plugin.entities import (
 )
 from nemo_helix_plugin.auth import AuthContext, platform_auth_enabled
 from nemo_helix_plugin.community_plugins.callback_identity import (
-    CONTROLLER_KIND,
+    CREDENTIALLESS_COMPONENTS,
     PLUGIN_WORKLOAD_KIND,
     REGISTRY_PRINCIPAL,
     canonical_installation_id,
     registry_component_name,
 )
-from nemo_helix_plugin.community_plugins.invocation import INVOCATION_KIND
 from nemo_helix_plugin.config import LOOPBACK_ADDRESSES, get_nemo_config
 from nemo_helix_plugin.jobs.image import get_qualified_image
 
@@ -99,8 +98,7 @@ def build_auth_proxy_container(
         auth_context.principal_id,
         auth_context.principal_on_behalf_of,
     )
-    if spec and spec.workload_kind in (INVOCATION_KIND, CONTROLLER_KIND):
-        component = "controller" if spec.workload_kind == CONTROLLER_KIND else "api"
+    if spec and spec.workload_kind and (component := CREDENTIALLESS_COMPONENTS.get(spec.workload_kind)):
         if (
             not docker
             or not auth_context
@@ -111,7 +109,8 @@ def build_auth_proxy_container(
             or spec.enabled
             or len(config.containers) != 1
             or config.containers[0].name != component
-            or (component == "controller" and config.containers[0].ports)
+            or (component != "api" and config.containers[0].ports)
+            or (component == "task" and config.restart_policy != "Never")
             or config.init_containers
         ):
             raise ValueError("Plugin mode requires a registry-owned Docker component without workload credentials")

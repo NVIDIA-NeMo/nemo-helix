@@ -96,6 +96,22 @@ supports `nemo plugins call phoenix projects` and `nemo plugins call phoenix spa
 -q project=example`. Disable withdraws the routes and invalidates active callbacks; there are no
 plugin IAM bindings to maintain. For an external adapter without managed callbacks, use the flow below.
 
+To register an optional `bundle-checksum` task, add `--with-bundle-checksum` to `deploy-manifest.sh`
+**before previewing and installing**. The task prints the SHA-256 of `/opt/phoenix/ui/index.js` from the
+pinned Phoenix image. It does not contact Intake. To launch it as a HelixAdmin, use the consent digest
+returned by preview/install and a fresh UUID (reuse that UUID on retry):
+
+```bash
+curl --fail-with-body -X POST "$NHX_BASE_URL/apis/plugins/-/installed/phoenix/task-runs" \
+  -H "Authorization: Bearer $NHX_ACCESS_TOKEN" -H 'Content-Type: application/json' \
+  -d "$(jq -n --arg id "$RUN_ID" --arg digest "$MANIFEST_SHA256" \
+    '{task:"bundle-checksum",run_id:$id,manifest_sha256:$digest}')"
+```
+
+The response names the one-shot Deployment in `system`. Inspect that Deployment for terminal status;
+disable or uninstall removes retained runs. Set `NHX_TEST_PHOENIX_TASK_IMAGE` to the pinned Phoenix image
+to include task execution in the following acceptance test.
+
 To rerun the callback acceptance test, point `NHX_TEST_PHOENIX_IMAGE` at the
 digest and set `NHX_ACCESS_TOKEN` to a test HelixAdmin credential for a disposable
 auth-enabled platform on `127.0.0.1:8080`. Run `uv run --frozen pytest

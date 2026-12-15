@@ -6,7 +6,7 @@
 import hmac
 from collections.abc import Awaitable, Callable
 from typing import Literal, Self
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from nemo_helix_plugin.auth.workload_delegations import SYSTEM_WORKSPACE
 from nemo_helix_plugin.community_plugins.deployable import (
@@ -22,6 +22,7 @@ from nemo_helix_plugin.entity import NemoEntity
 from nemo_helix_plugin.entity_client import NemoEntitiesClient
 from nhx.platform_runner.community_plugins.image_deployment import plan_image_api, plan_image_controller
 from nhx.platform_runner.community_plugins.image_lifecycle import ComponentResources, reconcile_image_api
+from nhx.platform_runner.community_plugins.task_runs import MAX_RETAINED_RUNS, TaskRun, task_plan
 from pydantic import Field, model_validator
 
 
@@ -38,6 +39,7 @@ class PluginInstallation(NemoEntity, entity_type="plugins_installation"):
     desired: Literal["enabled", "disabled", "removed"] = "enabled"
     resources: ComponentResources = Field(default_factory=lambda: ComponentResources(installation_id=uuid4()))
     controller_resources: ComponentResources | None = None
+    task_runs: dict[UUID, TaskRun] = Field(default_factory=dict, max_length=MAX_RETAINED_RUNS)
     phase: Literal["pending", "deploying", "ready", "failed", "stopping", "disabled"] = "pending"
 
     @model_validator(mode="after")
@@ -82,6 +84,10 @@ async def set_desired_state(
     record.desired = desired
     if desired == "enabled":
         record.callback_bindings_provisioned = False
+    else:
+        # Persist cancellation with the disable intent. Rapid re-enable must not replay it.
+        for run in record.task_runs.values():
+            run.retiring = True
     record.phase = "pending" if desired == "enabled" else "stopping"
     return await entities_client.update(record)
 
@@ -164,17 +170,43 @@ async def reconcile_registration(
                 phase = "failed"
             else:
                 phase = "deploying"
+    active_runs = dict(record.task_runs)
+    if active_runs:
+        declarations = {task.name: task for task in record.snapshot.plugin.components.tasks}
+        for run_id, run in record.task_runs.items():
+            retire = run.retiring or record.desired != "enabled"
+            if run.resources.deployment_id and not retire:
+                # Leave terminal status in Deployments. Never recreate a completed or missing run.
+                continue
+            run_plan = task_plan(
+                record.name,
+                declarations[run.task],
+                record.resources.installation_id,
+                run_id,
+                record.authenticated_workload,
+            )
+            observed = await reconcile_image_api(
+                deployments_client, run_plan, "removed" if retire else "enabled", run.resources
+            )
+            if observed.phase == "removed":
+                del active_runs[run_id]
+            else:
+                active_runs[run_id] = run.model_copy(update={"resources": observed.resources})
+        if active_runs and phase in ("disabled", "removed"):
+            phase = "stopping"
     if phase == "removed":
         await entities_client.delete_by_id(PluginInstallation, record.id, expected_db_version=record.db_version)
         return None
     unchanged = (
         record.resources == observation.resources
+        and record.task_runs == active_runs
         and record.controller_resources == controller_resources
         and record.phase == phase
         and record.callback_bindings_provisioned == provisioned
     )
     record.resources = observation.resources
     record.controller_resources = controller_resources
+    record.task_runs = active_runs
     if phase == "ready" and verify_ready is not None:
         await verify_ready(record)
     if unchanged:
