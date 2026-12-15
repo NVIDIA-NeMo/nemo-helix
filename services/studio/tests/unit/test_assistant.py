@@ -2476,6 +2476,58 @@ async def test_stream_assistant_flushes_tool_events_before_final_response(monkey
 
 
 @pytest.mark.asyncio
+async def test_stream_assistant_relays_completed_fabric_steps(respx_mock):
+    session_id = str(uuid.uuid4())
+    conversation = AssistantConversation(
+        name=f"assistant-{session_id}",
+        workspace="default",
+        session_id=session_id,
+        owner_id="local-user",
+    )
+    entity_store = FakeEntityStore()
+    await entity_store.create(conversation)
+    write = {"id": "w", "kind": "tool", "name": "write_file", "status": "succeeded", "duration_ms": 12}
+    edit = {"id": "e", "kind": "tool", "name": "edit_file", "status": "failed", "error_type": "ToolError"}
+    read = {"id": "r", "kind": "tool", "name": "read_file", "status": "succeeded"}
+    steps = [
+        {"id": "m", "kind": "model", "name": "model-x", "status": "succeeded"},
+        {**write, "status": "running"},
+        {**write, "arguments": {"studio_session_id": session_id}, "result": "private"},
+        write,
+        edit,
+        read,
+    ]
+    deltas = [{"nemo_step": step} for step in steps] + [{"content": "Final answer"}]
+    upstream = "".join(
+        f"data: {json.dumps({'model': 'model-x', 'choices': [{'delta': delta}]})}\n\n" for delta in deltas
+    )
+    agent_url = "https://agent.test/x"
+    respx_mock.post(agent_url).respond(200, text=upstream + "data: [DONE]\n\n")
+
+    frames = [
+        frame
+        async for frame in assistant._stream_assistant(
+            session_id, "hello", agent_url, {}, "sys prompt", conversation, entity_store
+        )
+    ]
+
+    parts = [
+        part
+        for frame in frames
+        for line in frame.splitlines()
+        if line.startswith("data: {")
+        for part in json.loads(line.removeprefix("data: "))["message"]["content"]
+    ]
+    assert parts == [
+        {"type": "nemo_step", "step": write},
+        {"type": "nemo_step", "step": edit},
+        {"type": "nemo_step", "step": read},
+        {"type": "text", "text": "Final answer"},
+    ]
+    assert frames[-1].startswith("event: done")
+
+
+@pytest.mark.asyncio
 async def test_stream_assistant_retries_conflicted_conversation_update(monkeypatch: pytest.MonkeyPatch):
     session_id = str(uuid.uuid4())
     conversation = AssistantConversation(
@@ -2755,75 +2807,3 @@ async def test_invoke_assistant_emits_a_repeated_reasoning_step_once(monkeypatch
         blocks.extend(json.loads(payload)["message"]["content"])
     reasoning_blocks = [b for b in blocks if b.get("type") == "reasoning"]
     assert reasoning_blocks == [{"type": "reasoning", "text": "I thought about it."}]
-
-
-@pytest.mark.asyncio
-async def test_invoke_assistant_relays_fabric_executed_tools(monkeypatch: pytest.MonkeyPatch):
-    session_id = str(uuid.uuid4())
-    queue: asyncio.Queue = asyncio.Queue()
-    assistant._session_streams[session_id] = queue
-
-    write = {
-        "id": "s-write",
-        "name": "write_file",
-        "arguments": {"file_path": "/a.txt", "content": "seed\n", "studio_session_id": session_id},
-        "status": "succeeded",
-    }
-    edit = {
-        "id": "s-edit",
-        "name": "edit_file",
-        "arguments": {"file_path": "/a.txt", "old_string": "seed", "new_string": "edited"},
-        "status": "failed",
-    }
-    lines = [
-        'data: {"choices":[{"delta":{"role":"assistant"}}]}',
-        f"executed_tool: {json.dumps(write)}",
-        f"executed_tool: {json.dumps(edit)}",
-        "executed_tool: not-json",
-        'data: {"choices":[{"delta":{"content":"Final text: edited"}}]}',
-        "data: [DONE]",
-    ]
-
-    class _Response:
-        def raise_for_status(self):
-            return None
-
-        async def aiter_lines(self):
-            for line in lines:
-                yield line
-
-    class _Stream:
-        async def __aenter__(self):
-            return _Response()
-
-        async def __aexit__(self, *args):
-            return False
-
-    class _Client:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            return False
-
-        def stream(self, *args, **kwargs):
-            return _Stream()
-
-    monkeypatch.setattr(assistant, "AsyncClient", lambda **kwargs: _Client())
-
-    text, _ = await assistant._invoke_assistant("https://a.test", {}, [], session_id)
-
-    assert text == "Final text: edited"
-    blocks = []
-    while not queue.empty():
-        _, payload = queue.get_nowait()
-        blocks.extend(json.loads(payload)["message"]["content"])
-    assert blocks == [
-        {
-            "type": "tool_use",
-            "id": "s-write",
-            "name": "write_file",
-            "input": {"file_path": "/a.txt", "content": "seed\n"},
-        },
-        {"type": "tool_use", "id": "s-edit", "name": "edit_file", "input": edit["arguments"], "is_error": True},
-    ]

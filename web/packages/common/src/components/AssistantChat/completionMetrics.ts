@@ -53,12 +53,7 @@ const isStepKind = (value: unknown): value is AgentStep['kind'] =>
 const isStepStatus = (value: unknown): value is AgentStep['status'] =>
   value === 'running' || value === 'succeeded' || value === 'failed';
 
-/** Reads the `nemo_step` a NeMo agent streams as it starts and ends each model or tool call. */
-export const getStepDelta = (chunk: unknown): AgentStep | undefined => {
-  const choice: unknown =
-    isPlainObject(chunk) && Array.isArray(chunk.choices) ? chunk.choices[0] : undefined;
-  const step =
-    isPlainObject(choice) && isPlainObject(choice.delta) ? choice.delta.nemo_step : undefined;
+export const parseAgentStep = (step: unknown): AgentStep | undefined => {
   if (
     !isPlainObject(step) ||
     typeof step.id !== 'string' ||
@@ -79,6 +74,14 @@ export const getStepDelta = (chunk: unknown): AgentStep | undefined => {
     error_type: optionalString(step.error_type),
     http_status: optionalNumber(step.http_status),
   };
+};
+
+export const getStepDelta = (chunk: unknown): AgentStep | undefined => {
+  const choice: unknown =
+    isPlainObject(chunk) && Array.isArray(chunk.choices) ? chunk.choices[0] : undefined;
+  return isPlainObject(choice) && isPlainObject(choice.delta)
+    ? parseAgentStep(choice.delta.nemo_step)
+    : undefined;
 };
 
 export const getUsageCompletionTokens = (completion: unknown): number | undefined => {

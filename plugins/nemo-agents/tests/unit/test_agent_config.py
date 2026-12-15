@@ -165,7 +165,6 @@ class TestAgentConfig:
         assert config.environment.artifacts == "./artifacts"
         # Tri-state: unset, so the backend may wire an export for the context.
         assert config.telemetry.enabled is None
-        assert config.serving.stream_tool_arguments is False
 
     def test_shared_capability_sections_validate(self) -> None:
         payload = _example_yaml_config()
@@ -243,12 +242,6 @@ class TestAgentConfig:
 
         assert config.runtime.max_turns == 20
         assert config.runtime.timeout_seconds == 120.5
-
-    def test_serving_opts_into_streaming_tool_arguments(self) -> None:
-        payload = _example_yaml_config()
-        payload["serving"] = {"stream_tool_arguments": True}
-
-        assert AgentConfig.model_validate(payload).serving.stream_tool_arguments is True
 
     @pytest.mark.parametrize(("field", "value"), [("max_turns", 0), ("timeout_seconds", 0)])
     def test_runtime_constraints_must_be_positive(self, field: str, value: int) -> None:

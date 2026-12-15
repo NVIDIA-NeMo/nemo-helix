@@ -12,8 +12,57 @@ import {
   getAssistantTextFromAssistantEvent,
   parseJsonObject,
 } from '@studio/routes/agents/AssistantChatRoute/stream';
+import {
+  getAssistantCompletedMessageParts,
+  STUDIO_MESSAGE_SUMMARY_END,
+  STUDIO_MESSAGE_SUMMARY_START,
+} from '@studio/routes/agents/AssistantChatRoute/toolParts';
 
 describe('Assistant stream utilities', () => {
+  it('keeps each completed Fabric tool row alongside the final answer', () => {
+    const steps = [
+      { id: 'write', name: 'write_file', status: 'succeeded', duration_ms: 12 },
+      { id: 'edit', name: 'edit_file', status: 'failed', error_type: 'ToolError' },
+      { id: 'read', name: 'read_file', status: 'succeeded' },
+    ];
+    const parts = getAssistantPartsFromAssistantEvent({
+      type: 'assistant',
+      message: {
+        content: [
+          ...steps.map((step) => ({ type: 'nemo_step', step: { kind: 'tool', ...step } })),
+          {
+            type: 'text',
+            text: `${STUDIO_MESSAGE_SUMMARY_START} summary: Final answer ${STUDIO_MESSAGE_SUMMARY_END}`,
+          },
+        ],
+      },
+    });
+
+    expect(getAssistantCompletedMessageParts(parts)).toMatchObject([
+      {
+        type: 'tool-call',
+        toolCallId: 'write',
+        toolName: 'write_file',
+        args: {},
+        artifact: { stepKind: 'tool', durationMs: 12 },
+      },
+      {
+        type: 'tool-call',
+        toolCallId: 'edit',
+        toolName: 'edit_file',
+        isError: true,
+        artifact: { stepKind: 'tool', errorType: 'ToolError' },
+      },
+      {
+        type: 'tool-call',
+        toolCallId: 'read',
+        toolName: 'read_file',
+        artifact: { stepKind: 'tool' },
+      },
+      { type: 'text', text: 'Final answer' },
+    ]);
+  });
+
   it('extracts assistant text and tool-call parts from Assistant events', () => {
     const event = {
       type: 'assistant',
@@ -58,26 +107,6 @@ describe('Assistant stream utilities', () => {
       },
     ]);
     expect(getAssistantTextFromAssistantEvent(event)).toBe('I can check that.');
-  });
-
-  it('marks a failed tool call as an error', () => {
-    const [part] = getAssistantPartsFromAssistantEvent({
-      type: 'assistant',
-      message: {
-        id: 'msg-failed',
-        content: [
-          {
-            type: 'tool_use',
-            id: 'call_edit',
-            name: 'edit_file',
-            input: { file_path: '/a.txt', old_string: 'a', new_string: 'b' },
-            is_error: true,
-          },
-        ],
-      },
-    });
-
-    expect(part).toMatchObject({ type: 'tool-call', toolCallId: 'call_edit', isError: true });
   });
 
   it('preserves subtle Assistant tool calls from streamed parts', () => {

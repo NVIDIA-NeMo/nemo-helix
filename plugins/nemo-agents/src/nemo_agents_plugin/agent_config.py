@@ -202,20 +202,6 @@ class ToolsConfig(BaseModel):
     blocked: list[str] = Field(default_factory=list)
 
 
-class ServingConfig(BaseModel):
-    """How the serving layer exposes a run to chat callers, not config the harness runs."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    stream_tool_arguments: bool = Field(
-        default=False,
-        description=(
-            "Stream each tool the primary agent runs, with its arguments, as an `executed_tool:` SSE field. "
-            "Leave off unless every caller may see the arguments the agent's tools receive."
-        ),
-    )
-
-
 class AgentRegistration(BaseModel):
     """Agent entity fields set from agent.yaml, rather than config the harness runs.
 
@@ -255,7 +241,6 @@ class AgentConfig(BaseModel):
     runtime: RuntimeConfig = Field(default_factory=RuntimeConfig)
     environment: EnvironmentConfig = Field(default_factory=EnvironmentConfig)
     telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)
-    serving: ServingConfig = Field(default_factory=ServingConfig)
 
     @model_validator(mode="after")
     def _validate_execution_selection(self) -> Self:

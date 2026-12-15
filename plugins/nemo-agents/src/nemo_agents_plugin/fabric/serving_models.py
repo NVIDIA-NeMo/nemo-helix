@@ -106,18 +106,6 @@ class ChatCompletionStreamResponse(BaseModel):
     choices: list[ChatCompletionStreamChoice]
 
 
-class ExecutedToolStep(BaseModel):
-    """A tool the agent already ran, with its arguments, unlike OpenAI ``tool_calls`` that ask the client to run one.
-
-    ``id`` matches the tool's ``nemo_step`` id.
-    """
-
-    id: str
-    name: str
-    arguments: dict[str, Any] = Field(default_factory=dict)
-    status: Literal["succeeded", "failed"]
-
-
 class ChatCompletionStreamError(BaseModel):
     """OpenAI-compatible streaming error payload."""
 

@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { ThreadAssistantMessagePart } from '@assistant-ui/react';
+import { parseAgentStep } from '@nemo/common/src/components/AssistantChat/completionMetrics';
+import { appendCompletionDeltaParts } from '@nemo/common/src/components/AssistantChat/completionSections';
 import {
   createAssistantThinkingPart,
   createAssistantToolCallPart,
@@ -13,10 +15,10 @@ import { logger } from '@nemo/common/src/utils/logger';
 interface AssistantContentPart {
   id?: unknown;
   input?: unknown;
-  is_error?: unknown;
   type?: unknown;
   text?: unknown;
   name?: unknown;
+  step?: unknown;
 }
 
 interface AssistantMessage {
@@ -58,6 +60,12 @@ export const getAssistantPartsFromAssistantEvent = (
           ? createAssistantThinkingPart(part.text, `assistant-thinking-${messageId}-${index}`)
           : undefined;
       }
+      if (part.type === 'nemo_step') {
+        const step = parseAgentStep(part.step);
+        return step && step.kind === 'tool' && step.status !== 'running'
+          ? appendCompletionDeltaParts([], { step })[0]
+          : undefined;
+      }
       if (part.type === 'tool_use') {
         const toolName = typeof part.name === 'string' ? part.name : 'tool';
 
@@ -67,7 +75,6 @@ export const getAssistantPartsFromAssistantEvent = (
             : `assistant-tool-${messageId}-${toolName}-${index}`;
         return createAssistantToolCallPart({
           input: part.input,
-          isError: part.is_error === true,
           toolCallId,
           toolName,
         });

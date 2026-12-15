@@ -57,7 +57,11 @@ const isWorkPart = (part: WorkPartLike): boolean => {
   if (part.type === 'reasoning') {
     return true;
   }
-  return part.type === 'tool-call' && !isAssistantJobProgressToolName(part.toolName ?? '');
+  return (
+    part.type === 'tool-call' &&
+    (getStepArtifact(part.artifact).stepKind !== undefined ||
+      !isAssistantJobProgressToolName(part.toolName ?? ''))
+  );
 };
 
 export const groupWorkParts = (

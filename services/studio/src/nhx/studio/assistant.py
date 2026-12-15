@@ -1543,7 +1543,6 @@ def _assistant_request_payload(
 
 
 _TOOL_STEP_PREFIX = "Tool: "
-_EXECUTED_TOOL_PREFIX = "executed_tool:"
 
 
 def _parse_tool_step_input(payload: Any) -> dict[str, Any]:
@@ -1596,34 +1595,73 @@ def _parse_reasoning_step_output(payload: Any) -> str:
     return payload[index + len(marker) :].strip()
 
 
-def _reasoning_stream_event(reasoning: str) -> tuple[str, str]:
+def _assistant_content_stream_event(content: dict[str, Any]) -> tuple[str, str]:
     return (
         "agent",
         json.dumps(
             {
                 "type": "assistant",
                 "message": {
-                    "id": f"nemo-assistant-reasoning-{uuid.uuid4()}",
+                    "id": f"nemo-assistant-{uuid.uuid4()}",
                     "model": _studio_assistant_name(),
-                    "content": [{"type": "reasoning", "text": reasoning}],
+                    "content": [content],
                 },
             }
         ),
     )
 
 
-def _tool_use_stream_event(
-    tool_name: str, tool_input: dict[str, Any], tool_use_id: str | None = None, is_error: bool = False
-) -> tuple[str, str]:
-    safe_input = {key: value for key, value in tool_input.items() if key not in _TOOL_INPUT_INTERNAL_KEYS}
-    part: dict[str, Any] = {
-        "type": "tool_use",
-        "id": tool_use_id or f"tool-{uuid.uuid4()}",
-        "name": tool_name,
-        "input": safe_input,
+def _reasoning_stream_event(reasoning: str) -> tuple[str, str]:
+    return _assistant_content_stream_event({"type": "reasoning", "text": reasoning})
+
+
+def _completed_tool_step(delta: Any, seen_tool_ids: set[str]) -> dict[str, Any] | None:
+    step = delta.get("nemo_step") if isinstance(delta, dict) else None
+    if not isinstance(step, dict) or step.get("kind") != "tool" or step.get("status") not in ("succeeded", "failed"):
+        return None
+    step_id, name = step.get("id"), step.get("name")
+    if not isinstance(step_id, str) or not step_id or not isinstance(name, str) or not name or step_id in seen_tool_ids:
+        return None
+    seen_tool_ids.add(step_id)
+    return {
+        key: step[key]
+        for key in ("id", "kind", "name", "status", "agent", "agent_id", "duration_ms", "error_type", "http_status")
+        if key in step
     }
-    if is_error:
-        part["is_error"] = True
+
+
+def _parse_tool_step_input(payload: Any) -> dict[str, Any]:
+    """Best-effort extract the tool input dict from a NAT step markdown payload.
+
+    Payloads look like ``**Input:**\\n```json\\n{'resource': 'secrets'}...``; the
+    dict is a Python repr (single quotes), so parse the first balanced ``{...}``
+    with ``ast.literal_eval`` and fall back to an empty dict.
+    """
+    if not isinstance(payload, str):
+        return {}
+    start = payload.find("{")
+    if start == -1:
+        return {}
+    depth = 0
+    for index in range(start, len(payload)):
+        if payload[index] == "{":
+            depth += 1
+        elif payload[index] == "}":
+            depth -= 1
+            if depth == 0:
+                try:
+                    value = ast.literal_eval(payload[start : index + 1])
+                except (ValueError, SyntaxError):
+                    return {}
+                return value if isinstance(value, dict) else {}
+    return {}
+
+
+_TOOL_INPUT_INTERNAL_KEYS = frozenset({"studio_session_id"})
+
+
+def _tool_use_stream_event(tool_name: str, tool_input: dict[str, Any]) -> tuple[str, str]:
+    safe_input = {key: value for key, value in tool_input.items() if key not in _TOOL_INPUT_INTERNAL_KEYS}
     return (
         "agent",
         json.dumps(
@@ -1632,26 +1670,17 @@ def _tool_use_stream_event(
                 "message": {
                     "id": f"nemo-assistant-tool-{uuid.uuid4()}",
                     "model": _studio_assistant_name(),
-                    "content": [part],
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": f"tool-{uuid.uuid4()}",
+                            "name": tool_name,
+                            "input": safe_input,
+                        }
+                    ],
                 },
             }
         ),
-    )
-
-
-def _executed_tool_stream_event(data: str) -> tuple[str, str] | None:
-    try:
-        step = json.loads(data)
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(step, dict) or not isinstance(step.get("name"), str):
-        return None
-    arguments, step_id = step.get("arguments"), step.get("id")
-    return _tool_use_stream_event(
-        step["name"],
-        arguments if isinstance(arguments, dict) else {},
-        step_id if isinstance(step_id, str) else None,
-        is_error=step.get("status") == "failed",
     )
 
 
@@ -1696,12 +1725,14 @@ async def _invoke_assistant(
                     if chunk.get("model"):
                         model = chunk["model"]
                     for choice in chunk.get("choices", []):
-                        piece = (choice.get("delta") or {}).get("content")
+                        delta = choice.get("delta")
+                        if not isinstance(delta, dict):
+                            continue
+                        piece = delta.get("content")
                         if isinstance(piece, str) and piece:
                             content_parts.append(piece)
-                elif line.startswith(_EXECUTED_TOOL_PREFIX) and queue is not None:
-                    if (event := _executed_tool_stream_event(line[len(_EXECUTED_TOOL_PREFIX) :])) is not None:
-                        await queue.put(event)
+                        if queue is not None and (step := _completed_tool_step(delta, seen_tool_ids)) is not None:
+                            await queue.put(_assistant_content_stream_event({"type": "nemo_step", "step": step}))
                 elif line.startswith("intermediate_data:") and queue is not None:
                     data = line[len("intermediate_data:") :].strip()
                     try:
