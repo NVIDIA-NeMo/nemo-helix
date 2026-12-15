@@ -398,29 +398,29 @@ class TestRowsFromDataset:
 class TestNormalizeDataset:
     def test_list_passthrough(self):
         rows = [{"a": 1}]
-        assert normalize_dataset(rows, pattern=None) is rows
+        assert normalize_dataset(rows, pattern=None, max_size=None) is rows
 
     def test_dataset_rows_passthrough(self):
         ds = DatasetRows(rows=[{"a": 1}])
-        assert normalize_dataset(ds, pattern=None) is ds
+        assert normalize_dataset(ds, pattern=None, max_size=None) is ds
 
     def test_pyarrow_table_passthrough(self):
         table = pa.table({"col": [1]})
-        assert normalize_dataset(table, pattern=None) is table
+        assert normalize_dataset(table, pattern=None, max_size=None) is table
 
     def test_unsupported_type_raises(self):
         with pytest.raises(TypeError, match="Unsupported dataset type"):
-            normalize_dataset(42, pattern=None)
+            normalize_dataset(42, pattern=None, max_size=None)
 
     def test_nonexistent_path_raises(self, tmp_path: Path):
         missing = tmp_path / "does_not_exist.jsonl"
         with pytest.raises(FileNotFoundError, match="does not exist"):
-            normalize_dataset(missing, pattern=None)
+            normalize_dataset(missing, pattern=None, max_size=None)
 
     def test_nonexistent_str_path_raises(self, tmp_path: Path):
         missing = str(tmp_path / "nope.jsonl")
         with pytest.raises(FileNotFoundError, match="does not exist"):
-            normalize_dataset(missing, pattern=None)
+            normalize_dataset(missing, pattern=None, max_size=None)
 
     def test_glob_path_calls_loader_with_split_base_and_pattern(self, tmp_path: Path, mocker: MockerFixture):
         mock_load = mocker.patch(
@@ -428,9 +428,9 @@ class TestNormalizeDataset:
             return_value=[{"a": 1}],
         )
 
-        result = normalize_dataset(tmp_path / "splits" / "**" / "*.jsonl", pattern=None)
+        result = normalize_dataset(tmp_path / "splits" / "**" / "*.jsonl", pattern=None, max_size=2)
 
-        mock_load.assert_called_once_with(tmp_path / "splits", "**/*.jsonl")
+        mock_load.assert_called_once_with(tmp_path / "splits", "**/*.jsonl", 2)
         assert result == [{"a": 1}]
 
     def test_glob_string_path_calls_loader_with_split_base_and_pattern(self, tmp_path: Path, mocker: MockerFixture):
@@ -439,9 +439,9 @@ class TestNormalizeDataset:
             return_value=[{"a": 1}],
         )
 
-        result = normalize_dataset(str(tmp_path / "splits" / "*.jsonl"), pattern=None)
+        result = normalize_dataset(str(tmp_path / "splits" / "*.jsonl"), pattern=None, max_size=2)
 
-        mock_load.assert_called_once_with(tmp_path / "splits", "*.jsonl")
+        mock_load.assert_called_once_with(tmp_path / "splits", "*.jsonl", 2)
         assert result == [{"a": 1}]
 
     def test_existing_exact_path_with_glob_metacharacters_calls_loader_as_file(
@@ -454,9 +454,9 @@ class TestNormalizeDataset:
             return_value=[{"a": 1}],
         )
 
-        result = normalize_dataset(file_path, pattern=None)
+        result = normalize_dataset(file_path, pattern=None, max_size=2)
 
-        mock_load.assert_called_once_with(tmp_path, "eval[1].jsonl")
+        mock_load.assert_called_once_with(tmp_path, "eval[1].jsonl", 2)
         assert result == [{"a": 1}]
 
     def test_directory_calls_loader(self, tmp_path: Path, mocker: MockerFixture):
@@ -464,8 +464,8 @@ class TestNormalizeDataset:
             "nhx_evals_sdk.datasets.loader.load_dataset_as_dicts",
             return_value=[{"a": 1}],
         )
-        result = normalize_dataset(tmp_path, pattern="*.jsonl")
-        mock_load.assert_called_once_with(tmp_path, "*.jsonl")
+        result = normalize_dataset(tmp_path, pattern="*.jsonl", max_size=2)
+        mock_load.assert_called_once_with(tmp_path, "*.jsonl", 2)
         assert result == [{"a": 1}]
 
     def test_directory_without_pattern(self, tmp_path: Path, mocker: MockerFixture):
@@ -473,8 +473,8 @@ class TestNormalizeDataset:
             "nhx_evals_sdk.datasets.loader.load_dataset_as_dicts",
             return_value=[{"a": 1}],
         )
-        result = normalize_dataset(tmp_path, pattern=None)
-        mock_load.assert_called_once_with(tmp_path, None)
+        result = normalize_dataset(tmp_path, pattern=None, max_size=2)
+        mock_load.assert_called_once_with(tmp_path, None, 2)
         assert result == [{"a": 1}]
 
     def test_file_path_calls_loader(self, tmp_path: Path, mocker: MockerFixture):
@@ -484,15 +484,15 @@ class TestNormalizeDataset:
             "nhx_evals_sdk.datasets.loader.load_dataset_as_dicts",
             return_value=[{"a": 1}],
         )
-        result = normalize_dataset(file_path, pattern=None)
-        mock_load.assert_called_once_with(tmp_path, "data.jsonl")
+        result = normalize_dataset(file_path, pattern=None, max_size=2)
+        mock_load.assert_called_once_with(tmp_path, "data.jsonl", 2)
         assert result == [{"a": 1}]
 
     def test_file_path_with_pattern_raises(self, tmp_path: Path):
         file_path = tmp_path / "data.jsonl"
         file_path.touch()
         with pytest.raises(ValueError, match="pattern can only be used when dataset points to a directory"):
-            normalize_dataset(file_path, pattern="*.jsonl")
+            normalize_dataset(file_path, pattern="*.jsonl", max_size=None)
 
     def test_str_file_path(self, tmp_path: Path, mocker: MockerFixture):
         file_path = tmp_path / "data.jsonl"
@@ -501,8 +501,8 @@ class TestNormalizeDataset:
             "nhx_evals_sdk.datasets.loader.load_dataset_as_dicts",
             return_value=[{"x": 1}],
         )
-        result = normalize_dataset(str(file_path), pattern=None)
-        mock_load.assert_called_once_with(tmp_path, "data.jsonl")
+        result = normalize_dataset(str(file_path), pattern=None, max_size=2)
+        mock_load.assert_called_once_with(tmp_path, "data.jsonl", 2)
         assert result == [{"x": 1}]
 
 

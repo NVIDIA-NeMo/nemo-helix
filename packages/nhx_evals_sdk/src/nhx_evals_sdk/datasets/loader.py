@@ -7,6 +7,7 @@ import gzip
 import io
 import json
 import logging
+from itertools import chain, islice
 from pathlib import Path
 from typing import Any
 
@@ -61,12 +62,14 @@ def rows_from_dataset(dataset: DatasetInput) -> list[dict[str, Any]]:
 def normalize_dataset(
     dataset: DatasetInput | str | Path,
     pattern: str | None,
+    max_size: int | None,
 ) -> DatasetInput:
     """Normalize dataset inputs into an in-memory evaluation payload.
 
     Args:
         dataset: Dataset input accepted by evaluator execution.
         pattern: Optional file selector used when ``dataset`` points to a directory.
+        max_size: Maximum rows to load from files. In-memory inputs pass through unchanged.
 
     Returns:
         A materialized dataset payload suitable for row extraction.
@@ -85,16 +88,16 @@ def normalize_dataset(
     if not path.exists():
         if pattern is None and is_glob_pattern(str(path)):
             base_path, path_pattern = split_glob_path(path)
-            return load_dataset_as_dicts(base_path, path_pattern)
+            return load_dataset_as_dicts(base_path, path_pattern, max_size)
         raise FileNotFoundError(f"Dataset path does not exist: {path}")
 
     if path.is_dir():
-        return load_dataset_as_dicts(path, pattern)
+        return load_dataset_as_dicts(path, pattern, max_size)
 
     if pattern is not None:
         raise ValueError("pattern can only be used when dataset points to a directory")
 
-    return load_dataset_as_dicts(path.parent, path.name)
+    return load_dataset_as_dicts(path.parent, path.name, max_size)
 
 
 def prepare_dataset_rows(
@@ -107,13 +110,13 @@ def prepare_dataset_rows(
     Args:
         dataset: Dataset input accepted by evaluator execution.
         pattern: Optional file selector used when ``dataset`` points to a directory.
-        max_size: Optional maximum number of rows to retain from the materialized dataset.
+        max_size: Maximum number of rows to load, or ``None`` for all rows.
 
     Returns:
         The prepared row dictionaries used by local metric execution.
     """
-    rows = rows_from_dataset(normalize_dataset(dataset, pattern))
-    if max_size is not None:
+    rows = rows_from_dataset(normalize_dataset(dataset, pattern, max_size))
+    if max_size is not None and not isinstance(dataset, (str, Path)):
         rows = rows[:max_size]
     return rows
 
@@ -359,16 +362,20 @@ def load_dataset(base_path: Path, pattern: str | None) -> pa.Table:
     return pa.concat_tables(tables, promote_options="default")
 
 
-def load_dataset_as_dicts(base_path: Path, pattern: str | None) -> list[dict]:
+def load_dataset_as_dicts(base_path: Path, pattern: str | None, max_size: int | None) -> list[dict]:
     """Load a dataset and return rows as dictionaries.
 
     Args:
         base_path: Directory containing dataset files.
         pattern: Optional file name or glob pattern.
+        max_size: Maximum number of rows to load, or ``None`` for all rows.
 
     Returns:
         List of row dictionaries ready for metric execution.
     """
+    if max_size is not None:
+        return _load_limited_dataset_as_dicts(base_path, pattern, max_size)
+
     try:
         table = load_dataset(base_path, pattern)
         return table.to_pylist()
@@ -381,6 +388,59 @@ def load_dataset_as_dicts(base_path: Path, pattern: str | None) -> list[dict]:
             )
             return rows
         raise
+
+
+def _load_limited_dataset_as_dicts(base_path: Path, pattern: str | None, max_size: int) -> list[dict]:
+    """Read files in discovery order until enough rows have been collected."""
+    rows: list[dict] = []
+    loaded = False
+    for path in discover_files(base_path, pattern):
+        remaining = max_size - len(rows)
+        if remaining <= 0:
+            return rows
+
+        try:
+            file_rows = _load_limited_file_as_dicts(path, remaining)
+        except Exception as e:
+            _log.warning("Failed to load file", extra={"path": str(path), "error": str(e)})
+            continue
+        if file_rows is None:
+            continue
+
+        loaded = True
+        rows.extend(file_rows)
+        _log.debug("Loaded file", extra={"file": path.name, "rows": len(file_rows)})
+
+    if not loaded:
+        raise DatasetLoadError(f"No data could be loaded from {base_path} (pattern: {pattern})")
+    return rows
+
+
+def _load_limited_file_as_dicts(path: Path, max_size: int) -> list[dict] | None:
+    """Slice tabular files before conversion and read JSONL only through the requested row."""
+    if _get_file_format(path) not in {".json", ".jsonl"}:
+        table = load_file(path)
+        return table.slice(0, max_size).to_pylist() if table is not None else None
+
+    # Read bytes so decoding a buffered chunk cannot fail on text past the limit.
+    with gzip.open(path, "rb") if _is_compressed(path) else path.open("rb") as stream:
+        lines = (line for line in stream if line.strip())
+        first = next(lines, None)
+        if first is None:
+            raise ValueError("Empty JSON file")
+
+        # Both extensions can contain an array, including one spanning multiple lines.
+        if first.lstrip().startswith(b"["):
+            records = json.loads(first + stream.read())
+            if not records:
+                return []
+        else:
+            records = (json.loads(line) for line in chain([first], lines))
+
+        rows = list(islice((record for record in records if isinstance(record, dict)), max_size))
+        if not rows:
+            raise ValueError("No JSON objects found")
+        return rows
 
 
 def _load_json_file_as_dicts(path: Path) -> list[dict]:
