@@ -153,8 +153,9 @@ against the selected harness's actual model contract:
 | `claude` | Native Anthropic provider | Require `provider: anthropic` and validate the configured credentials/model with native Anthropic tooling; do not route it through Platform IGW |
 
 Before making any inference requests, show the user the candidate names and
-explain that the checks make real, potentially billable model calls, two per
-candidate for a tool round trip. Ask for
+explain that the checks make real, potentially billable model calls: two per
+candidate for a tool round trip, more when the CLI resends a request that
+timed out or was rate limited. Ask for
 explicit confirmation and wait. The original request to select a model or
 write a config is not confirmation for these calls. For native-provider
 harnesses, use the provider's native validation path instead of forcing the
