@@ -216,6 +216,23 @@ def test_a_token_that_may_create_jobs_but_not_read_what_the_job_references_is_re
     assert submission.discarded == 0
 
 
+def _compile_with_filesets_but_no_providers(
+    workspace: str, input_spec: _Spec, spec: _Spec, *args: object
+) -> HelixJobSpec:
+    platform_spec = _compile(workspace, input_spec, spec, *args)
+    platform_spec.steps[0].gateway_read_filesets = ["shared/inputs"]
+    return platform_spec
+
+
+def test_an_input_fileset_on_a_step_with_no_gateway_providers_is_not_checked_as_jobs_does_not_read_it() -> None:
+    submission = _post(
+        _grant, caller=_caller(), compiler=_compile_with_filesets_but_no_providers, denied="/filesets/inputs"
+    )
+
+    assert submission.authorized == [_CREATE_JOBS, _CREATE_FILESETS]
+    assert submission.sender is submission.service_client
+
+
 def test_a_token_that_may_not_create_filesets_is_refused_a_job_that_allocates_its_own() -> None:
     submission = _post(_grant, caller=_caller(), denied="/filesets")
 

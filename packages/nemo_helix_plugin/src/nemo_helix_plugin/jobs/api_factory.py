@@ -945,7 +945,8 @@ def _caller_checked_operations(
     for step in platform_spec.steps:
         for ref in sorted({ref for binding in step.gateway_providers.values() for ref in binding.credentials.values()}):
             operations.append(secret(*parse_qualified_name(ref, default_workspace=workspace)))
-        for ref in step.gateway_read_filesets:
+        # Jobs reads a step's input filesets only when the step has gateway providers.
+        for ref in step.gateway_read_filesets if step.gateway_providers else []:
             parsed = parse_entity_ref(ref, default_workspace=workspace)
             operations.append(fileset(parsed.workspace, parsed.name))
         for env_var in step.environment or []:
@@ -1681,8 +1682,10 @@ def job_route_factory(
             # JSON-encode on the wire (invalid utf-8 on the pickle marker). ``mode="json"`` runs each
             # nested model's own JSON serializer, so bytes base64-encode and round-trip on read.
             #
-            # A job type's ``service_attributes`` are resolved before the spec is stored: a refusal here leaves
-            # nothing the store wrote to undo. The compiled spec is checked again, for what a deferred write added.
+            # A job type's ``service_attributes`` are resolved before ``store_spec`` runs, so a refusal here leaves
+            # nothing the store wrote to undo. The deferred writes have already run, and stay behind if the hook
+            # raises or the second check refuses, as they do when the Jobs create fails. The hook runs after them
+            # because they produce the spec it is given. The compiled spec is checked again, for what they added.
             attributes: JobServiceAttributes | None = None
             create_for: RuntimePrincipal | None = None
             if service_attributes is not None and acting_service is not None:
