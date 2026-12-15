@@ -38,6 +38,9 @@ vi.mock('@studio/routes/agents/AssistantChatRoute/context/AssistantChatProvider'
 
 // The provider above is a pass-through, so the real launcher would have no chat context to read.
 vi.mock('@studio/components/HelixAssistant', () => ({ HelixAssistant: () => null }));
+vi.mock('@studio/components/HelixAssistant/AssistantAvailabilityGate', () => ({
+  AssistantAvailabilityGate: ({ children }: { children: ReactNode }) => children,
+}));
 vi.mock('@studio/components/Layouts/GlobalNav', () => ({ GlobalNav: () => null }));
 vi.mock('@studio/components/Layouts/SuspenseOutlet', () => ({ SuspenseOutlet: () => null }));
 vi.mock('@studio/routes/RootLayout/WorkspaceGuard', () => ({

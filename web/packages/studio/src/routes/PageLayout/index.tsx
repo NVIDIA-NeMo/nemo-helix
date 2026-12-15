@@ -7,6 +7,7 @@ import { IconError, Enter, Refresh } from '@nemo/icons/icons';
 import { Button, Flex, Spinner, Text } from '@nvidia/foundations-react-core';
 import { CommandPaletteRoot } from '@studio/components/CommandPalette';
 import { HelixAssistant } from '@studio/components/HelixAssistant';
+import { AssistantAvailabilityGate } from '@studio/components/HelixAssistant/AssistantAvailabilityGate';
 import { GlobalNav } from '@studio/components/Layouts/GlobalNav';
 import { SuspenseOutlet } from '@studio/components/Layouts/SuspenseOutlet';
 import { ASSISTANT_STUDIO_ENABLED, COMMAND_PALETTE_ENABLED } from '@studio/constants/environment';
@@ -144,12 +145,15 @@ export const PageLayout = ({ sideNav }: { sideNav?: (collapsed: boolean) => Reac
       </div>
     </>
   );
-  // Keyed by workspace, so each workspace gets a fresh chat runtime.
+  // Keyed by workspace, so each workspace gets a fresh chat runtime. The launcher only shows
+  // while the assistant agent has a running deployment (see AssistantAvailabilityGate).
   const withAssistant =
     ASSISTANT_STUDIO_ENABLED && workspace ? (
       <AssistantChatProvider key={workspace} workspace={workspace}>
         {content}
-        <HelixAssistant />
+        <AssistantAvailabilityGate workspace={workspace}>
+          <HelixAssistant />
+        </AssistantAvailabilityGate>
       </AssistantChatProvider>
     ) : (
       content
