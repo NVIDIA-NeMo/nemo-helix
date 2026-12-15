@@ -13,6 +13,7 @@ from nemo_evals.sandbox_quantity import quantity_bytes
 from nemo_helix_plugin.config import NemoConfig, get_platform_config
 from nhx_evals_sdk.agent_eval.runtimes.provenance import credential_shaped_settings
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic_settings import SettingsConfigDict
 
 #: Where the sandboxed Gym host finds the job's directories unless the deployment moves them.
 DEFAULT_SANDBOX_JOB_MOUNT_ROOT = "/job"
@@ -31,7 +32,8 @@ class HarborSandboxProfileConfig(BaseModel):
     are refused on such a profile, rather than silently ignored.
     """
 
-    model_config = ConfigDict(extra="forbid")
+    # A validation error would otherwise quote the input, which can be the very credential it's refusing.
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     #: Settings only the OpenSandbox path reads, refused on a profile that names a backend.
     OPENSANDBOX_ONLY_FIELDS: ClassVar[tuple[str, ...]] = (
@@ -210,8 +212,14 @@ class HarborSandboxProfileConfig(BaseModel):
                 "agent_channel hosts: nothing would apply them"
             )
 
-        # Settings only the OpenSandbox environment reads.
-        if ignored := [name for name in self.OPENSANDBOX_ONLY_FIELDS if name in self.model_fields_set]:
+        # Settings only the OpenSandbox environment reads. Compared with their defaults rather than with what was set,
+        # because the platform's settings loader dumps and revalidates a profile, which sets every field.
+        fields = type(self).model_fields
+        if ignored := [
+            name
+            for name in self.OPENSANDBOX_ONLY_FIELDS
+            if getattr(self, name) != fields[name].get_default(call_default_factory=True)
+        ]:
             raise ValueError(
                 f"{', '.join(ignored)} only apply to OpenSandbox; a profile on the {self.backend!r} backend can't "
                 "use them"
@@ -474,6 +482,9 @@ class EvaluatorConfig(NemoConfig):
 
     plugin_name: ClassVar[str] = "evals"
     plugin_description: ClassVar[str] = "Configuration namespace for the evals plugin."
+
+    # Errors for nested settings are reported here, and their input can be a credential a profile is refusing.
+    model_config = SettingsConfigDict(hide_input_in_errors=True)
 
     runs: TasksetRunsConfig = Field(
         default_factory=TasksetRunsConfig,

@@ -1028,9 +1028,11 @@ class _NemoConfigMeta(ModelMetaclass):
                     # ModelMetaclass.super().__new__ builds the Pydantic core schema.
                     # This ensures the schema is built with the right prefix from the
                     # start, avoiding the stale-schema issue that arises when
-                    # model_config is mutated after the fact. ***
+                    # model_config is mutated after the fact. The subclass's own
+                    # settings, such as hide_input_in_errors, are kept. ***
                     prefix = _get_plugin_env_prefix(plugin_name)
                     namespace["model_config"] = SettingsConfigDict(
+                        **namespace.get("model_config", {}),
                         env_prefix=prefix,
                         env_nested_delimiter="_",
                         extra="allow",

@@ -3,9 +3,11 @@
 
 """The frozen sandbox policy and the resolver that copies an operator profile into it."""
 
+import json
+
 import pytest
 from harbor.models.task.config import TaskConfig
-from nemo_evals.config import HarborTaskJobsConfig
+from nemo_evals.config import EvaluatorConfig, HarborTaskJobsConfig
 from nemo_evals.harbor.remote.profile import (
     ResolvedHarborSandboxPolicy,
     ResourceOverrides,
@@ -14,6 +16,7 @@ from nemo_evals.harbor.remote.profile import (
 )
 from nemo_evals.harbor.remote.resources import defaulted_resources_notice, task_sandboxes
 from nemo_evals.harbor.remote.sandbox_policy import SandboxPolicyError, resolve_sandbox_policy, task_resources_violation
+from nemo_helix_plugin.config import Configuration
 from pydantic import ValidationError
 
 
@@ -378,6 +381,28 @@ def test_backend_options_name_credentials_by_their_files(options, named):
     """Backend options that hold a credential, rather than its file's path, fail when the deployment starts."""
     with pytest.raises(ValidationError, match=rf"backend_options {named} look like credentials"):
         on_backend(backend_options=options)
+
+
+def test_a_refused_credential_is_not_quoted_in_the_error():
+    """Pydantic quotes the input by default, which would log the very credential the check refuses."""
+    settings = {
+        "harbor": {"sandbox_profiles": {"harbor-standard": {"backend": "b", "backend_options": {"api_key": "sk-123"}}}}
+    }
+    with pytest.raises(ValidationError, match="look like credentials") as refused:
+        EvaluatorConfig(runs=settings)
+    assert "sk-123" not in str(refused.value)
+
+
+def test_a_backend_profile_from_the_environment_loads_beside_a_yaml_evals_section(monkeypatch):
+    """The platform's loader dumps the environment's settings and validates them again under the YAML's, which sets
+    every field; the OpenSandbox defaults that dump writes out aren't settings the profile chose."""
+    runs = {"harbor": {"default_sandbox_profile": "on-backend", "sandbox_profiles": {"on-backend": BACKEND_PROFILE}}}
+    monkeypatch.setenv("NEMO_EVALS_RUNS", json.dumps(runs))
+
+    config = Configuration.global_settings_to_service_config({"evals": {"container_image_ref": "x"}}, EvaluatorConfig)
+
+    assert config.runs.harbor is not None
+    assert config.runs.harbor.sandbox_profiles["on-backend"].backend == "test-backend"
 
 
 def test_backend_options_need_a_backend():

@@ -168,12 +168,14 @@ By default a profile's sandboxes run on the platform's OpenSandbox server. A pro
 | `platform_egress` | `false` | Run the backend's sandboxes under their platform's own network rules instead of `egress_allow`. Only with `backend`, and with no `egress_allow` or `agent_channel` hosts |
 
 - The package that registers the backend must be installed where the task Job runs Harbor: use a `dispatcher_image` that includes it.
-- A backend reads its credential from a file. Mount the Secret that holds it into the task Jobs with the dispatcher profile's volumes, and give the file's absolute path under an option ending in `_file` or `_path`, such as `token_file: /etc/sandbox-backend/token`. Never put the credential itself in `backend_options`: every run's plan and Harbor's job files keep a copy of them, so the config refuses an option that looks like one.
+- A backend reads its credential from a file. Mount the Secret that holds it in a Jobs execution profile used only by task Jobs, and make that profile the only `dispatcher_profiles` entry. Don't use `default`: every job on a profile can read what it mounts.
+- In `backend_options`, give the file's path under an option ending in `_file` or `_path`, such as `token_file: /etc/sandbox-backend/token`. Don't put the credential itself there: run plans and Harbor's job files keep a copy of these options, so the config refuses anything that looks like a credential.
 - `connection`, `egress_verification`, `agent_setup_egress` and `gpu_types` only apply to OpenSandbox, so a backend profile refuses them.
 - A backend runs single-container tasks only. Submit refuses a compose task on a backend profile with `multi_container_not_yet_supported`.
 - On a backend that sets egress per sandbox, `egress_allow` and `agent_channel` work as on OpenSandbox. Agents install themselves under the sandbox's own rules: there's no setup window.
-- A backend that can only apply its platform's network rules to every sandbox refuses every task unless the profile sets `platform_egress: true`. With it, `public` tasks run under the platform's rules, whatever they allow, and submit refuses `no-network` and `allowlist` tasks with `network_mode_unsupported`, since nothing would enforce them. Users see `platform rules` in the profile's NETWORK column.
-- A task whose working directory the backend can't make writable, or whose agent or verifier must run as a user the backend can't run as, fails before its sandbox is created, with the backend's reason.
+- A backend that can only apply its platform's network rules to every sandbox refuses every task unless the profile sets `platform_egress: true`. With it, `public` tasks run under the platform's rules, whatever they allow, and submit refuses `no-network` and `allowlist` tasks with `network_mode_unsupported`, since nothing would enforce them. Users see `platform rules` in the profile's NETWORK column. Don't set `platform_egress` for a backend that sets egress per sandbox: it refuses every task.
+- If the backend can't make a task's working directory writable, the task fails before its sandbox is created.
+- If the agent or verifier must run as a user the backend can't run as, the trial fails when that user runs its first command. For the verifier, that's after the agent has already run.
 
 ```yaml
 platformConfig:
