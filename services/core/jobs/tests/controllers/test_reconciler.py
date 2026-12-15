@@ -1065,13 +1065,17 @@ def test_retention_scan_reports_loop_progress_between_pages(
     swept = _aged_step(test_step_error, HelixJobStatus.ERROR, datetime.timedelta(days=1))
     swept.status_details = {**(swept.status_details or {}), STORAGE_SWEPT_AT: "2026-01-01T00:00:00+00:00"}
     total_pages = 20
-    beats_at_page: dict[int, int] = {}
+    pages_fetched: list[int] = []
+    beats_before_fetch: list[int] = []
 
     def list_steps(**kwargs):
         query = kwargs["query_params"]
         if HelixJobStatus.PAUSED.value not in query.get("filter[status]", ""):
             return paginated_response([])
-        beats_at_page[query["page"]] = heartbeat.beats
+        # Fail fast: with an unbounded budget a scan that never finishes would otherwise spin.
+        assert len(pages_fetched) < total_pages, f"fetched past the last page: {pages_fetched + [query['page']]}"
+        pages_fetched.append(query["page"])
+        beats_before_fetch.append(heartbeat.beats)
         response = paginated_response([swept])
         response.page.return_value.metadata["total_pages"] = total_pages
         return response
@@ -1093,9 +1097,15 @@ def test_retention_scan_reports_loop_progress_between_pages(
 
     tracker.step()
 
-    assert sorted(beats_at_page) == list(range(1, total_pages + 1))
-    stalled = [page for page in range(2, total_pages + 1) if beats_at_page[page] <= beats_at_page[page - 1]]
-    assert not stalled, f"no progress reported before fetching retention pages {stalled}"
+    assert pages_fetched == list(range(1, total_pages + 1))
+    # Each page must be followed by a beat: before the next fetch, or before step() returns for the last.
+    beats_after_page = [*beats_before_fetch[1:], heartbeat.beats]
+    stalled = [
+        page
+        for page, before, after in zip(pages_fetched, beats_before_fetch, beats_after_page, strict=True)
+        if after <= before
+    ]
+    assert not stalled, f"no progress reported after retention pages {stalled}"
 
 
 @pytest.mark.parametrize("borrowed", [False, True])
