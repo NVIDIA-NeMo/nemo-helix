@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { MessagePrimitive } from '@assistant-ui/react';
+import { MessagePrimitive, useAuiState } from '@assistant-ui/react';
 import { ChatErrorBanner } from '@nemo/common/src/components/AssistantChat/ChatErrorBanner';
 import { StoppedEarlyBanner } from '@nemo/common/src/components/AssistantChat/StoppedEarlyBanner';
 import type { MessageRenderProps } from '@nemo/common/src/components/AssistantChat/types';
@@ -14,6 +14,7 @@ import {
   WORK_GROUP_KEY,
 } from '@nemo/common/src/components/AssistantChat/work/workParts';
 import { MessageContent } from '@nemo/common/src/components/Chat/MessageContent';
+import { Attachment } from '@nvidia/foundations-react-core';
 import { type ReactNode, useCallback, useState } from 'react';
 
 interface AssistantChatMessageContentProps extends MessageRenderProps {
@@ -52,6 +53,29 @@ const TextPart = ({
     <ContentSurface className={contentSurfaceClassName}>
       <MessageContent content={text} {...messageContentProps} />
     </ContentSurface>
+  );
+};
+
+/**
+ * An image the user attached shows as a KUI media `Attachment`. An image the model generated is
+ * the reply itself, so it keeps its full-size preview.
+ */
+const ImagePart = ({ image, filename }: { image: string; filename?: string }) => {
+  const isUserMessage = useAuiState((state) => state.message.role === 'user');
+  const name = filename ?? 'Attached image';
+  if (isUserMessage) {
+    return (
+      <Attachment kind="media" className="mt-density-xs" slotMedia={<img src={image} alt="" />}>
+        {name}
+      </Attachment>
+    );
+  }
+  return (
+    <img
+      src={image}
+      alt={name}
+      className="mt-density-xs max-h-64 w-auto rounded-lg border border-base object-contain"
+    />
   );
 };
 
@@ -94,11 +118,7 @@ export const AssistantChatMessageContent = ({
             case 'image':
               return (
                 <ContentSurface className={contentSurfaceClassName}>
-                  <img
-                    src={part.image}
-                    alt={part.filename ?? 'Attached image'}
-                    className="mt-density-xs max-h-64 w-auto rounded-lg border border-base object-contain"
-                  />
+                  <ImagePart image={part.image} filename={part.filename} />
                 </ContentSurface>
               );
             case 'reasoning':
