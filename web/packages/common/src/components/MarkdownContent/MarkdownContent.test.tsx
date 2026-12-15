@@ -97,6 +97,14 @@ describe('MarkdownContent', () => {
       expect(screen.getByRole('heading', { name: 'API & SDK' })).toHaveAttribute('id', 'api--sdk');
     });
 
+    it('keeps anchor targets clear of the top edge via the TextContent wrapper', () => {
+      render(<MarkdownContent content="## Usage" />);
+      const heading = screen.getByRole('heading', { name: 'Usage' });
+      expect(heading).toHaveAttribute('id', 'usage');
+      // eslint-disable-next-line testing-library/no-node-access -- the TextContent wrapper has no role or text of its own
+      expect(heading.parentElement).toHaveClass('nv-text-content', '[&_[id]]:scroll-mt-6');
+    });
+
     it('scrolls to the target and updates the hash without navigating', () => {
       render(<MarkdownContent content={'[Jump](#getting-started)\n\n## Getting Started'} />);
       const heading = screen.getByRole('heading', { name: 'Getting Started' });
