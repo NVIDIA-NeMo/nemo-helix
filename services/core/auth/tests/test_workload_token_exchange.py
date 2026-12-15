@@ -286,11 +286,8 @@ def _decoded_subject_token(
     claims: dict[str, Any],
     *,
     bound_reference: exchange.VerifiedWorkloadReference | None = None,
-    verified_by_kubernetes: bool = False,
 ) -> exchange.DecodedSubjectToken:
-    return exchange.DecodedSubjectToken(
-        claims=claims, bound_reference=bound_reference, verified_by_kubernetes=verified_by_kubernetes
-    )
+    return exchange.DecodedSubjectToken(claims=claims, bound_reference=bound_reference)
 
 
 @pytest.fixture
@@ -1411,7 +1408,6 @@ def _kubernetes_subject(
     monkeypatch: pytest.MonkeyPatch,
     username: str,
     *,
-    verified_by_kubernetes: bool = True,
     groups: list[str] | None = None,
 ) -> None:
     async def decode_subject_token(
@@ -1423,7 +1419,6 @@ def _kubernetes_subject(
                 "groups": ["system:serviceaccounts", "system:serviceaccounts:aire-dev"] if groups is None else groups,
             },
             bound_reference=_pod_uid_bound_reference("gateway-pod-uid"),
-            verified_by_kubernetes=verified_by_kubernetes,
         )
 
     monkeypatch.setattr(exchange_service, "decode_subject_token", decode_subject_token)
@@ -1515,27 +1510,18 @@ def test_mapped_username_without_its_namespace_service_account_group_is_not_mapp
     assert response.json()["error"] == "invalid_request"
 
 
-def test_mapped_subject_verified_without_kubernetes_issuer_is_not_mapped(
-    client: TestClient,
-    exchange_config: AuthConfig,
-    exchange_service: exchange.WorkloadTokenExchangeService,
-    entity_client: _FakeEntityClient,
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("bound_reference", [None, exchange.VerifiedWorkloadReference("other", "gateway-pod-uid")])
+def test_service_account_mapping_requires_a_kubernetes_pod_uid(
+    exchange_config: AuthConfig, bound_reference: exchange.VerifiedWorkloadReference | None
 ) -> None:
     _map_driver_service_account(exchange_config)
+    subject = exchange.VerifiedSubjectToken(
+        subject=DRIVER_SERVICE_ACCOUNT,
+        groups=["system:serviceaccounts", "system:serviceaccounts:aire-dev"],
+        bound_reference=bound_reference,
+    )
 
-    async def decode_subject_token(
-        config: AuthConfig, subject_token: str, audience: str
-    ) -> exchange.DecodedSubjectToken:
-        return _decoded_subject_token({"sub": DRIVER_SERVICE_ACCOUNT})  # External JWKS, same subject form.
-
-    monkeypatch.setattr(exchange_service, "decode_subject_token", decode_subject_token)
-
-    response = client.post("/token", data=_exchange_form("jwks-subject-token"))
-
-    assert response.status_code == 200
-    claims = _decode_access_token(response.json()["access_token"], exchange_config, exchange_service)
-    assert claims["sub"] == DRIVER_SERVICE_ACCOUNT
+    assert exchange._mapped_service_name(exchange_config, subject) is None
 
 
 def test_unmapped_service_accounts_exchange_as_before_when_a_mapping_exists(
@@ -1555,7 +1541,6 @@ def test_unmapped_service_accounts_exchange_as_before_when_a_mapping_exists(
         return _decoded_subject_token(
             {"sub": "system:serviceaccount:nemo-runs:job-runner", "groups": ["system:serviceaccounts"]},
             bound_reference=_pod_uid_bound_reference(),
-            verified_by_kubernetes=True,
         )
 
     monkeypatch.setattr(exchange_service, "decode_subject_token", decode_subject_token)

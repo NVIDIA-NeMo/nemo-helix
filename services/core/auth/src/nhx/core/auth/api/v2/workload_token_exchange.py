@@ -178,7 +178,6 @@ class VerifiedWorkloadReference:
 class DecodedSubjectToken:
     claims: dict[str, Any]
     bound_reference: VerifiedWorkloadReference | None = None
-    verified_by_kubernetes: bool = False
 
 
 @dataclass(frozen=True)
@@ -205,7 +204,6 @@ class VerifiedSubjectToken:
     is_docker_proof: bool = False
     is_opaque_docker_proof: bool = False
     opaque_secret: bytes | None = None
-    verified_by_kubernetes: bool = False
 
 
 @dataclass(frozen=True)
@@ -797,7 +795,6 @@ async def _bind_kubernetes_subject_token(claims: dict[str, Any]) -> DecodedSubje
     return DecodedSubjectToken(
         claims={"sub": subject, "groups": groups},
         bound_reference=VerifiedWorkloadReference(KUBERNETES_POD_UID_REFERENCE_NAME, pod.uid),
-        verified_by_kubernetes=True,
     )
 
 
@@ -843,20 +840,14 @@ async def _normalize_verified_subject_token(
         groups=_subject_groups_from_claims(claims),
         email=trusted_email_from_claims(config, claims),
         bound_reference=decoded.bound_reference,
-        verified_by_kubernetes=decoded.verified_by_kubernetes,
     )
 
 
 def _mapped_service_name(config: AuthConfig, verified_subject: VerifiedSubjectToken) -> str | None:
-    """Return the Helix service name a Kubernetes-verified service account maps to.
-
-    The subject must have been verified through the Kubernetes OIDC issuer and live pod binding,
-    its username must match a configured key exactly, and its groups must include the namespace's
-    service account group. Tokens verified any other way never map, even when their subject has
-    the same form.
-    """
+    """Map only service accounts bound to a live pod by the Kubernetes verifier."""
     workload = config.oidc.workload
-    if workload is None or not verified_subject.verified_by_kubernetes:
+    reference = verified_subject.bound_reference
+    if workload is None or reference is None or reference.name != KUBERNETES_POD_UID_REFERENCE_NAME:
         return None
     service_name = workload.kubernetes_service_accounts.get(verified_subject.subject)
     if service_name is None:
