@@ -36,6 +36,7 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def do_GET(self) -> None:  # noqa: N802 - http.server's naming.
+        """Serve ``/big/<n>``, ``/close`` or ``/ping``."""
         if self.path.startswith("/big/"):
             self._send(_pattern(int(self.path.removeprefix("/big/"))))
         elif self.path == "/close":
@@ -49,16 +50,18 @@ class Handler(BaseHTTPRequestHandler):
             self._send(b"pong")
 
     def do_POST(self) -> None:  # noqa: N802 - http.server's naming.
+        """Echo the body back."""
         self._send(self.rfile.read(int(self.headers["Content-Length"])))
 
     def _send(self, body: bytes) -> None:
+        """A 200 with a length, so a kept-alive client knows where the body ends."""
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - http.server's signature.
-        pass
+        """Keep the test output quiet."""
 
 
 def _pattern(size: int) -> bytes:
@@ -77,6 +80,7 @@ class FakeConnection:
         self.closed = False
 
     async def read(self, max_bytes: int = 65536) -> bytes:
+        """At most one backend message's worth, or the backend's error once the reads run out."""
         if self._reads_left is not None:
             if self._reads_left == 0:
                 raise SandboxBackendError("the runtime's stream dropped")
@@ -84,10 +88,12 @@ class FakeConnection:
         return await self._reader.read(min(max_bytes, BACKEND_CHUNK))
 
     async def write(self, data: bytes) -> None:
+        """Send ``data`` to the server."""
         self._writer.write(data)
         await self._writer.drain()
 
     async def aclose(self) -> None:
+        """Close, and record it so tests can check the forwarder let go."""
         self.closed = True
         self._writer.close()
         with contextlib.suppress(OSError):
@@ -102,6 +108,7 @@ class FakeConnector:
         self.connections: list[FakeConnection] = []
 
     async def connect_port(self, ref: SandboxRef, port: int) -> PortConnection:
+        """Connect as a backend would: ``PortRefused`` while nothing listens."""
         assert ref == REF
         try:
             reader, writer = await asyncio.open_connection("127.0.0.1", port)
@@ -113,6 +120,7 @@ class FakeConnector:
 
 
 def _free_port() -> int:
+    """A port nothing listens on, for a server started later."""
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
@@ -133,6 +141,7 @@ def _http_server(port: int = 0) -> Generator[int]:
 
 @contextlib.asynccontextmanager
 async def _forwarder(connector: FakeConnector, port: int) -> AsyncGenerator[PortForwarder]:
+    """A started forwarder to ``port``, closed afterwards."""
     forwarder = PortForwarder(connector, REF, port)
     await forwarder.start()
     try:
@@ -160,9 +169,11 @@ def _request(forwarder: PortForwarder, method: str, path: str, body: bytes | Non
 
 
 async def test_keeps_one_port_connection_for_a_kept_alive_client() -> None:
+    """One local connection is one backend connection, however many requests it carries."""
     connector = FakeConnector()
 
     def many_on_one_connection(forwarder: PortForwarder) -> list[bytes]:
+        """Fifty requests on one kept-alive connection."""
         connection = _client(forwarder)
         bodies = []
         for _ in range(50):
@@ -180,6 +191,7 @@ async def test_keeps_one_port_connection_for_a_kept_alive_client() -> None:
 
 
 async def test_carries_many_concurrent_connections() -> None:
+    """Concurrent callers each get their own backend connection, and their own response."""
     connector = FakeConnector()
 
     with _http_server() as port:
@@ -193,6 +205,7 @@ async def test_carries_many_concurrent_connections() -> None:
 
 
 async def test_carries_large_bodies_both_ways_byte_for_byte() -> None:
+    """Bodies many backend messages long arrive whole and in order, in both directions."""
     upload = _pattern(5 * 2**20 + 7)
 
     with _http_server() as port:
@@ -205,6 +218,7 @@ async def test_carries_large_bodies_both_ways_byte_for_byte() -> None:
 
 
 async def test_a_server_that_closes_ends_the_local_connection_after_its_whole_response() -> None:
+    """A server's close is passed on as a clean close, after every byte it sent."""
     connector = FakeConnector()
 
     with _http_server() as port:
@@ -247,6 +261,7 @@ async def test_a_backend_failure_mid_response_resets_the_connection_instead_of_e
 
 
 async def test_closing_the_forwarder_ends_open_connections() -> None:
+    """Destroying the host mustn't leave a kept-alive caller holding a backend connection."""
     connector = FakeConnector()
 
     with _http_server() as port:
@@ -255,6 +270,7 @@ async def test_closing_the_forwarder_ends_open_connections() -> None:
         client = _client(forwarder)
 
         def ping() -> bytes:
+            """One request on the shared, kept-alive client."""
             client.request("GET", "/ping")
             return client.getresponse().read()
 

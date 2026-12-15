@@ -406,10 +406,13 @@ async def _port_connections(ctx: _Context) -> None:
     if not isinstance(ctx.backend, PortConnector) or not ctx.backend.capabilities.port_connections:
         raise _Skip("the backend can't connect to ports inside a sandbox")
     connector: PortConnector = ctx.backend
+
+    # A port that's free inside the sandbox, so the refusal below is real.
     found = await ctx.sh(_FREE_PORT)
     _expect(found.exit_code == 0, f"couldn't find a free port: {found.stderr[-300:]}")
     port = int(found.stdout.strip())
 
+    # Nothing listens yet, so the backend must say so with the retryable PortRefused.
     try:
         await (await connector.connect_port(ctx.ref, port)).aclose()
     except PortRefused:
@@ -417,6 +420,7 @@ async def _port_connections(ctx: _Context) -> None:
     else:
         raise AssertionError(f"port {port} accepted a connection with nothing listening on it")
 
+    # Then an echo server on that port, and a round trip through it.
     started = await ctx.sh(f"nohup python3 -c {shlex.quote(_ECHO_SERVER)} {port} >/dev/null 2>&1 &")
     _expect(started.exit_code == 0, f"couldn't start the echo server: {started.stderr[-300:]}")
     connection = await _connect_when_listening(connector, ctx.ref, port)

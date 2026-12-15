@@ -460,6 +460,27 @@ async def test_the_preflight_asks_about_the_longest_command(tmp_path: Path, back
     assert backend.needs[0].longest_command_s == sandbox_backend._START_TIMEOUT_S
 
 
+@pytest.mark.parametrize("backend", [False, True], ids=["mailbox", "ports"], indirect=True)
+async def test_the_preflight_counts_the_mailbox_wait_only_when_requests_use_the_mailbox(
+    tmp_path: Path, backend: RecordingBackend
+) -> None:
+    """With port connections the mailbox only reads the host's status, so a long round wait mustn't refuse the host."""
+    provider = SandboxBackendGymHostProvider(
+        backend="local-test",
+        root_dir=str(tmp_path / "storage"),
+        state_dir=str(tmp_path / "in-sandbox" / "state"),
+        python=sys.executable,
+        mailbox_wait_s=600.0,
+    )
+
+    async with _running_host(provider, _spec(tmp_path)):
+        pass
+
+    through_ports = backend.capabilities.port_connections
+    expected = sandbox_backend._START_TIMEOUT_S if through_ports else 600.0 + sandbox_backend._ROUND_OVERHEAD_S
+    assert backend.needs[0].longest_command_s == expected
+
+
 @pytest.mark.parametrize("backend", [True], indirect=True)
 async def test_port_connections_carry_requests_without_running_commands(
     tmp_path: Path, backend: RecordingBackend, state_dir: Path
@@ -487,6 +508,7 @@ async def test_port_connections_carry_requests_without_running_commands(
 async def test_without_port_connections_requests_go_through_the_mailbox(
     tmp_path: Path, backend: RecordingBackend, state_dir: Path
 ) -> None:
+    """The fallback: a backend without the capability gets the mailbox, its rounds and its transit time."""
     provider = _provider(tmp_path)
     async with _running_host(provider, _spec(tmp_path)) as handle:
         assert provider._require(handle).shim is not None

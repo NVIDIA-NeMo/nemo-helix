@@ -184,9 +184,16 @@ class SandboxMailbox:
         it to tell a host that's still setting up from one that died.
 
         Raises:
-            MailboxError: The round failed.
+            MailboxError: The round failed, for any reason. Readiness retries it, as it retries a failed
+                request through the mailbox, so a backend's own error is wrapped rather than ending the wait.
         """
-        return _host_exit(await self._round({"submit": [], "wait": [], "ack": [], "wait_s": 0}))
+        try:
+            result = await self._round({"submit": [], "wait": [], "ack": [], "wait_s": 0})
+        except MailboxError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - wrapped so the caller handles every failure the same way.
+            raise MailboxError(f"the host's status couldn't be read: {exc}") from exc
+        return _host_exit(result)
 
     async def aclose(self) -> None:
         """Stop carrying requests, and fail the ones still waiting."""

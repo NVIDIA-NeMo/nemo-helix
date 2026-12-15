@@ -257,9 +257,15 @@ class LocalProcessBackend:
         return await self.get_egress(ref)
 
     async def connect_port(self, ref: SandboxRef, port: int) -> PortConnection:
+        """Connect to ``port`` on this machine's loopback, which is the "sandbox's" loopback here.
+
+        It lets the conformance suite and the Gym provider's tests use port connections without a cluster.
+        """
         self._require(ref)
         if not 1 <= port <= 65535:
             raise ValueError(f"port must be between 1 and 65535, got {port}")
+
+        # A refusal is the typed, retryable error; any other failure to connect is the backend's own.
         try:
             reader, writer = await asyncio.open_connection("127.0.0.1", port)
         except ConnectionRefusedError as exc:
@@ -282,12 +288,14 @@ class _StreamConnection:
         self._writer = writer
 
     async def read(self, max_bytes: int = 65536) -> bytes:
+        """Up to ``max_bytes`` from the server, or ``b""`` once it has closed."""
         try:
             return await self._reader.read(max_bytes)
         except OSError as exc:
             raise SandboxBackendError(f"the port connection failed: {exc}") from exc
 
     async def write(self, data: bytes) -> None:
+        """Send ``data``, waiting while the socket's buffer is full so a slow server slows the caller."""
         try:
             self._writer.write(data)
             await self._writer.drain()
@@ -295,6 +303,7 @@ class _StreamConnection:
             raise SandboxBackendError(f"the port connection failed: {exc}") from exc
 
     async def aclose(self) -> None:
+        """Close the socket. Closing twice is harmless, as the protocol requires."""
         self._writer.close()
         with contextlib.suppress(OSError):
             await self._writer.wait_closed()

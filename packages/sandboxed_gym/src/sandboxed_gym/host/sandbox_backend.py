@@ -265,7 +265,8 @@ class SandboxBackendGymHostProvider:
 
         # Ask first, so an unsupported host fails before anything is created or billed.
         needs = WorkloadNeeds(
-            lifetime_s=float(spec.ttl_s) if spec.ttl_s else None, longest_command_s=self._longest_command_s
+            lifetime_s=float(spec.ttl_s) if spec.ttl_s else None,
+            longest_command_s=self._longest_command_s(through_ports=_port_connector(backend) is not None),
         )
         if reasons := await backend.check(sandbox_spec, needs):
             raise UnsupportedOperation(
@@ -429,8 +430,8 @@ class SandboxBackendGymHostProvider:
             python=self._python,
             wait_s=self._mailbox_wait_s,
         )
-        if backend.capabilities.port_connections and isinstance(backend, PortConnector):
-            forwarder = PortForwarder(backend, ref, port)
+        if (connector := _port_connector(backend)) is not None:
+            forwarder = PortForwarder(connector, ref, port)
             await forwarder.start()
             return _Host(ref=ref, mailbox=mailbox, forwarder=forwarder)
         return _Host(ref=ref, mailbox=mailbox, shim=LoopbackShim(mailbox, asyncio.get_running_loop()))
@@ -447,6 +448,8 @@ class SandboxBackendGymHostProvider:
         Raises:
             GymHostBootstrapFailed: The host exited or reported a failed setup.
             TimeoutError: The host wasn't ready within ``timeout_s``. The message ends with the host's output.
+            UnsupportedOperation: The backend advertises port connections, but this sandbox can't take them,
+                such as one whose profile doesn't allow ports.
         """
         host = self._require(handle)
         loop = asyncio.get_running_loop()
@@ -510,19 +513,27 @@ class SandboxBackendGymHostProvider:
         """
         url = f"{forwarder.url}/health"
         try:
+            # A blocking client on a thread, as the orchestrator's is; the forwarder serves it on this loop.
             response = await asyncio.to_thread(_get, url, min(timeout_s, _HEALTH_REQUEST_S))
         except (OSError, http.client.HTTPException) as exc:
+            # The forwarder only drops the connection, so the reason it couldn't open one is kept there.
+            # Readiness is the only caller while the host boots, so the most recent failure is this one's.
             cause = forwarder.last_error
             if isinstance(cause, UnsupportedOperation):
+                # Retrying won't help: this sandbox can't take port connections at all.
                 raise cause from None
+
+            # One status command, to tell a host that's still setting up from one that died.
             try:
                 exited = await host.mailbox.host_exit()
             except MailboxError as status_error:
-                return f"{cause or exc}; the host's status couldn't be read: {status_error}"
+                return f"{cause or exc}; {status_error}"
+
             if exited is not None:
                 message = f"the Gym host in sandbox {host.ref.name} exited"
                 raise GymHostBootstrapFailed(_with_tail(message, exited.log_tail)) from None
             return str(cause or exc)
+
         return _health_reason(host.ref, response)
 
     # --- Teardown ----------------------------------------------------------------------------------------------
@@ -620,14 +631,15 @@ class SandboxBackendGymHostProvider:
         if backend is not None:
             await backend.aclose()
 
-    @property
-    def _longest_command_s(self) -> float:
+    def _longest_command_s(self, *, through_ports: bool) -> float:
         """The longest timeout any command this provider runs asks for: the launch, a mailbox round, or the stop.
 
         A backend refuses a command whose timeout is past its ceiling, even one that would finish quickly, so
-        the preflight checks this before anything is created.
+        the preflight checks this before anything is created. With port connections, the mailbox runs only
+        status rounds, which don't wait in the sandbox, so its configured wait doesn't count.
         """
-        return max(_START_TIMEOUT_S, self._mailbox_wait_s + _ROUND_OVERHEAD_S, _STOP_TIMEOUT_S)
+        round_wait_s = 0.0 if through_ports else self._mailbox_wait_s
+        return max(_START_TIMEOUT_S, round_wait_s + _ROUND_OVERHEAD_S, _STOP_TIMEOUT_S)
 
     @property
     def _transit_s(self) -> float:
@@ -685,6 +697,17 @@ def _masked_values(env: Mapping[str, str]) -> list[str]:
     if secret_values(job_env):
         masked.append(env[JOB_ENV_ENV_KEY])
     return masked
+
+
+def _port_connector(backend: SandboxBackend) -> PortConnector | None:
+    """The backend as a ``PortConnector`` if the host should be reached through port connections, else None.
+
+    Both the capability flag and the method are required: the flag is the backend's promise, and the method
+    is what the forwarder calls. The preflight and the connect step ask the same question, so they agree.
+    """
+    if backend.capabilities.port_connections and isinstance(backend, PortConnector):
+        return backend
+    return None
 
 
 def _get(url: str, timeout_s: float) -> MailboxResponse:

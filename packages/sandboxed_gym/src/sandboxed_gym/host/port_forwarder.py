@@ -51,7 +51,8 @@ class PortForwarder:
         self._port = port
         self._server: asyncio.Server | None = None
         self._connections: set[asyncio.Task[None]] = set()
-        #: Why the most recent connection couldn't be opened, or None if it opened.
+        #: Why the most recent connection couldn't be opened, or None if it opened. Shared by every connection,
+        #: so it's only meaningful while one caller at a time connects, as readiness does before the host is used.
         self.last_error: Exception | None = None
 
     async def start(self) -> None:
@@ -67,20 +68,25 @@ class PortForwarder:
         return f"http://{host}:{port}"
 
     async def aclose(self) -> None:
-        """Stop listening and end every open connection."""
+        """Stop listening and end every open connection, so none keeps a backend connection after the host goes."""
         if self._server is not None:
             self._server.close()
+
+        # Each cancelled connection resets its local side, so a caller mid-response sees an error.
         for task in list(self._connections):
             task.cancel()
         await asyncio.gather(*self._connections, return_exceptions=True)
+
         if self._server is not None:
             await self._server.wait_closed()
 
     async def _forward(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         """Carry one local connection: open its port connection, then copy bytes until either side ends."""
+        # Tracked so aclose can end it.
         task = asyncio.current_task()
         if task is not None:
             self._connections.add(task)
+
         # Reset unless the bytes ended cleanly, including when aclose cancels this mid-response.
         clean = False
         try:
@@ -94,6 +100,7 @@ class PortForwarder:
                 # Nothing was sent either way, so there's no response to mistake for a whole one.
                 clean = True
                 return
+
             self.last_error = None
             try:
                 clean = await _pipe(reader, writer, remote)
@@ -117,14 +124,17 @@ async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, remo
     """
 
     async def outbound() -> None:
+        """Local caller to sandbox, until the caller closes."""
         while data := await reader.read(_CHUNK_BYTES):
             await remote.write(data)
 
     async def inbound() -> None:
+        """Sandbox to local caller, until the server in the sandbox closes. Drained so a slow caller slows it."""
         while data := await remote.read(_CHUNK_BYTES):
             writer.write(data)
             await writer.drain()
 
+    # Whichever direction ends first ends both.
     tasks = {asyncio.ensure_future(outbound()), asyncio.ensure_future(inbound())}
     try:
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -133,6 +143,7 @@ async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, remo
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
+    # Only the direction that ended counts: the other was cancelled, which isn't a failure.
     failures = [task.exception() for task in done if not task.cancelled() and task.exception() is not None]
     for failure in failures:
         LOGGER.warning("a forwarded connection to the sandbox ended with an error: %s", failure)
