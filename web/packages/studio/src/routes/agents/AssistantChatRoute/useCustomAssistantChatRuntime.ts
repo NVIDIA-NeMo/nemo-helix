@@ -490,8 +490,16 @@ export const useCustomAssistantChatRuntime = ({
     [runCompletion, setThreadMessages]
   );
 
-  const handleCancel = useCallback(async () => {
+  // Aborting alone leaves abortRef pointing at the aborted run, so its isCurrentRun() would
+  // still be true. A reset, session load or Stop supersedes the run: drop it so work still in flight
+  // (like a pending session creation) sees it is no longer current.
+  const supersedeActiveRun = useCallback(() => {
     abortRef.current?.abort();
+    abortRef.current = null;
+  }, []);
+
+  const handleCancel = useCallback(async () => {
+    supersedeActiveRun();
     setIsRunning(false);
     setThreadMessages(
       messagesRef.current.map((message) =>
@@ -500,21 +508,21 @@ export const useCustomAssistantChatRuntime = ({
           : message
       )
     );
-  }, [setThreadMessages]);
+  }, [setThreadMessages, supersedeActiveRun]);
 
   const handleReset = useCallback(() => {
-    abortRef.current?.abort();
+    supersedeActiveRun();
     setIsRunning(false);
     setThreadMessages([]);
-  }, [setThreadMessages]);
+  }, [setThreadMessages, supersedeActiveRun]);
 
   const replaceMessages = useCallback(
     (nextMessages: readonly ThreadMessageLike[]) => {
-      abortRef.current?.abort();
+      supersedeActiveRun();
       setIsRunning(false);
       setThreadMessages(nextMessages);
     },
-    [setThreadMessages]
+    [setThreadMessages, supersedeActiveRun]
   );
 
   const runtime = useExternalStoreRuntime<ThreadMessageLike>({

@@ -50,7 +50,17 @@ export const AssistantChatProvider: FC<AssistantChatProviderProps> = ({ children
     studioPathname: `${location.pathname}${location.search}`,
     workspace,
   });
-  const { handleReset, loadSession: applySession, sessionId } = chat;
+  const { handleReset, isRunning, loadSession: applySession, sessionId } = chat;
+
+  // A send takes over from a restore still in flight. Otherwise the restore's late history
+  // response would replace the thread and abort the run the user just started.
+  useEffect(() => {
+    if (!isRunning) {
+      return;
+    }
+    requestedSessionIdRef.current = null;
+    setLoadStatus((status) => (status === 'loading' ? 'idle' : status));
+  }, [isRunning]);
 
   const loadSession = useCallback(
     async (nextSessionId: string, forgetIfMissing = false) => {
@@ -81,7 +91,11 @@ export const AssistantChatProvider: FC<AssistantChatProviderProps> = ({ children
         }
         if (forgetIfMissing && error instanceof AssistantSessionNotFoundError) {
           requestedSessionIdRef.current = null;
-          writeStoredActiveSessionId(workspace, null);
+          // A send may have stored a different active session while this restore was in
+          // flight; only forget the pointer if it is still the session that failed to load.
+          if (readStoredActiveSessionId(workspace) === trimmedSessionId) {
+            writeStoredActiveSessionId(workspace, null);
+          }
           setLoadStatus('idle');
           return;
         }
@@ -116,8 +130,11 @@ export const AssistantChatProvider: FC<AssistantChatProviderProps> = ({ children
     }
   }, [loadSession, workspace]);
 
+  // The composer's Reset button calls chat.handleReset directly. Hand consumers a reset that also
+  // cancels a pending restore, so it behaves like New chat and the old conversation can't
+  // reappear after it.
   const value = useMemo(
-    () => ({ chat, loadStatus, loadSession, startNewChat }),
+    () => ({ chat: { ...chat, handleReset: startNewChat }, loadStatus, loadSession, startNewChat }),
     [chat, loadSession, loadStatus, startNewChat]
   );
 

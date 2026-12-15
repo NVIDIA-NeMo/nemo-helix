@@ -62,6 +62,59 @@ describe('useCustomAssistantChatRuntime', () => {
     mocks.useExternalStoreRuntime.mockClear();
   });
 
+  it.each([
+    ['the thread is reset', (runtime: { handleReset: () => void }) => runtime.handleReset()],
+    [
+      'another session is loaded',
+      (runtime: { replaceMessages: (messages: readonly ThreadMessageLike[]) => void }) =>
+        runtime.replaceMessages([]),
+    ],
+  ])('stops treating a run as current once %s', async (_label, supersede) => {
+    let finishRun!: () => void;
+    const onRun = vi.fn(async () => {
+      await new Promise<void>((resolve) => {
+        finishRun = resolve;
+      });
+    });
+    const { result } = renderHook(() => useCustomAssistantChatRuntime({ onRun }));
+
+    act(() => {
+      void result.current.submitPrompt('hello');
+    });
+    await waitFor(() => expect(onRun).toHaveBeenCalled());
+    const context = runContextOf(onRun);
+    expect(context?.isCurrentRun()).toBe(true);
+
+    act(() => supersede(result.current));
+
+    expect(context?.signal.aborted).toBe(true);
+    expect(context?.isCurrentRun()).toBe(false);
+    await act(async () => finishRun());
+  });
+
+  it('stops treating a run as current once the user stops it', async () => {
+    let finishRun!: () => void;
+    const onRun = vi.fn(async () => {
+      await new Promise<void>((resolve) => {
+        finishRun = resolve;
+      });
+    });
+    const { result } = renderHook(() => useCustomAssistantChatRuntime({ onRun }));
+
+    act(() => {
+      void result.current.submitPrompt('hello');
+    });
+    await waitFor(() => expect(onRun).toHaveBeenCalled());
+    const context = runContextOf(onRun);
+    expect(context?.isCurrentRun()).toBe(true);
+
+    await act(async () => getMockRuntime(result.current.runtime).onCancel());
+
+    expect(context?.signal.aborted).toBe(true);
+    expect(context?.isCurrentRun()).toBe(false);
+    await act(async () => finishRun());
+  });
+
   it('pauses before running and resumes when the before-run hook continues', async () => {
     let continueRun!: () => void;
     const onBeforeRun = vi.fn(async (context: CustomAssistantBeforeRunContext) => {
