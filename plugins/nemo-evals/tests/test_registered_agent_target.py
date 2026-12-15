@@ -827,7 +827,6 @@ def test_harbor_timeout_multipliers_reach_the_runtime(tmp_path: Path) -> None:
         agent_setup_timeout_multiplier=12.0,
         agent_timeout_multiplier=5.0,
         verifier_timeout_multiplier=3.0,
-        timeout_multiplier=2.0,
     )
     runtime, _, _ = AgentEvalJob._resolve_target(target, ctx)
     config = getattr(runtime, "_config")
@@ -835,8 +834,7 @@ def test_harbor_timeout_multipliers_reach_the_runtime(tmp_path: Path) -> None:
         config.agent_setup_timeout_multiplier,
         config.agent_timeout_multiplier,
         config.verifier_timeout_multiplier,
-        config.timeout_multiplier,
-    ) == (12.0, 5.0, 3.0, 2.0)
+    ) == (12.0, 5.0, 3.0)
 
 
 def test_staged_harbor_agent_files_become_the_fabric_config_bundle(tmp_path: Path) -> None:

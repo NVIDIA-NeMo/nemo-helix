@@ -518,11 +518,6 @@ class HarborRunnerTarget(_EvalTarget):
     verifier_timeout_multiplier: float | None = Field(
         default=None, gt=0, description="Harbor verifier-phase timeout multiplier, applied to every trial."
     )
-    timeout_multiplier: float | None = Field(
-        default=None,
-        gt=0,
-        description="Harbor global timeout multiplier, used for any phase whose own multiplier is unset.",
-    )
 
     @model_validator(mode="before")
     @classmethod
