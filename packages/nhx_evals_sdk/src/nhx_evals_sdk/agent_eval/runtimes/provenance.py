@@ -33,6 +33,8 @@ _SECRET_KEY_MARKER_RE = re.compile(
 #: plural alone is not enough -- ``api_tokens`` and ``GITHUB_TOKENS`` hold credentials, and Harbor's own
 #: scrubber exempts every ``*TOKENS`` key, so this check is all that stands before them.
 _TOKEN_BUDGET_SEGMENT_RE = re.compile(r"(?:max|min|num|n|total|limit)_(?:[a-z0-9]+_)*tokens")
+#: Where one camelCase word ends and the next begins: ``client|Secret``, ``HF|Token``.
+_CAMEL_CASE_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 #: Issued-token shapes, for values whose key says nothing. A prefix ending in ``-`` or ``_`` delimits
 #: itself and needs no length: nothing ordinary reads as ``glpat-`` at the start of a value. A prefix
 #: that is a bare run of letters does not, and runs into real words — ``ASIA`` a region, ``AIza`` the
@@ -63,14 +65,18 @@ def _names_a_location(path: str, value: Any) -> bool:
     these settings skip the check on their key's name. Both halves must hold:
 
     - The key ends in ``_file`` or ``_path``, such as a sandbox backend's ``token_file``.
-    - The value reads as a real path. A token pasted where the path belongs (``/nvapi-...``) doesn't, so it's
-      still refused; a file that is merely named like a token (``/run/secrets/hf_token.txt``) is fine.
+    - The value reads as a real path, and no segment of it reads as an issued token. A token pasted where the
+      path belongs (``/nvapi-...``) or after a directory (``/run/secrets/nvapi-...``) is still refused. A
+      segment with a dot is a file name, since issued tokens carry none, so a file merely named like a token
+      (``/run/secrets/hf_access_token.txt``) is fine.
     """
     field = path.rpartition(".")[2].casefold()
     if not field.endswith(_LOCATION_SUFFIXES):
         return False
+    if not isinstance(value, str) or _ABSOLUTE_PATH.fullmatch(value) is None:
+        return False
 
-    return isinstance(value, str) and _ABSOLUTE_PATH.fullmatch(value) is not None
+    return not any(is_credential_value(segment) for segment in value.split("/") if "." not in segment)
 
 
 def _names_a_variable(path: str, value: Any) -> bool:
@@ -181,8 +187,13 @@ def _exposed_paths(path: str, value: Any) -> list[str]:
 
 
 def _marks_a_credential(path: str) -> bool:
-    """Whether a marker stands as a word somewhere in ``path``, token-budget segments set aside."""
-    segments = [segment for segment in path.casefold().split(".") if not _TOKEN_BUDGET_SEGMENT_RE.fullmatch(segment)]
+    """Whether a marker stands as a word somewhere in ``path``, token-budget segments set aside.
+
+    A camelCase key's words are split first, as ``clientSecret`` becomes ``client_secret``, or case-folding would
+    run them together and hide the marker.
+    """
+    words = _CAMEL_CASE_BOUNDARY.sub("_", path).casefold()
+    segments = [segment for segment in words.split(".") if not _TOKEN_BUDGET_SEGMENT_RE.fullmatch(segment)]
     return _SECRET_KEY_MARKER_RE.search(".".join(segments)) is not None
 
 

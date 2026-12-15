@@ -277,8 +277,18 @@ def test_gym_redacts_credential_looking_hydra_params() -> None:
         ({"token_file": "/tmp/token nvapi-not-a-real-key"}, ["token_file"]),
         ({"env": {"CI_JOB_FILE": "glpat-not-a-real-token"}}, ["env.CI_JOB_FILE"]),
         ({"token_file": "/nvapi-not-a-real-key-0123456789"}, ["token_file"]),
+        ({"token_file": "/run/secrets/nvapi-not-a-real-key-0123456789"}, ["token_file"]),
+        ({"api_key_path": "/home/user/ghp_notARealToken0123456789/key"}, ["api_key_path"]),
         ({"password_path": "/hunter2hunter2hunter2"}, ["password_path"]),
         ({"client_secret_file": "/AbCdEf+gh/IjKlMnOpQrStUv=="}, ["client_secret_file"]),
+        # A camelCase key's words count as words, so its marker isn't hidden by case-folding.
+        (
+            {"backend_options": {"clientSecret": "opaque-value", "token_file": "/etc/sandbox-backend/token"}},
+            ["backend_options.clientSecret"],
+        ),
+        ({"backend_options": {"auth": {"accessToken": "opaque-value"}}}, ["backend_options.auth.accessToken"]),
+        ({"HFToken": "opaque-value"}, ["HFToken"]),
+        ({"model": {"maxTokens": "4096"}}, []),
     ],
 )
 def test_credential_shaped_settings_covers_the_credentials_a_caller_can_forward(
