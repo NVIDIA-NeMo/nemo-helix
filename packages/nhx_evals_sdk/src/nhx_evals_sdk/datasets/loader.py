@@ -302,26 +302,42 @@ def _load_content(source: Path | io.BytesIO, file_format: str) -> pa.Table:
     raise ValueError(f"Unsupported format: {file_format}")
 
 
-def load_file(path: Path) -> pa.Table | None:
+def load_file(path: Path, *, max_size: int | None = None) -> pa.Table | None:
     """Load one file into a table, returning ``None`` for skipped/failed files.
 
     Args:
         path: Dataset file path.
+        max_size: Maximum rows to retain. Only JSONL supports stopping within a file.
 
     Returns:
         Parsed table, or ``None`` when format is unsupported or parsing fails.
     """
+    if max_size is not None and max_size < 1:
+        raise ValueError("max_size must be positive or None")
     file_format = _get_file_format(path)
     if file_format is None:
         _log.debug("Skipping unsupported file format", extra={"path": str(path)})
         return None
 
     try:
-        if _is_compressed(path):
+        if max_size is not None and file_format in {".json", ".jsonl"}:
+            prefix = _read_json_prefix(path, max_size)
+            if isinstance(prefix, list):
+                if prefix and not prefix[0]:
+                    # Arrow infers zero columns from an empty first object and drops the rows.
+                    raise ValueError("Cannot infer a schema from an empty first object")
+                table = pa.Table.from_pylist(prefix)
+            else:
+                table = pa_json.read_json(prefix)
+        elif _is_compressed(path):
             with gzip.open(path, "rb") as gz_file:
                 content = gz_file.read()
-            return _load_content(io.BytesIO(content), file_format)
-        return _load_content(path, file_format)
+            table = _load_content(io.BytesIO(content), file_format)
+        else:
+            table = _load_content(path, file_format)
+        if max_size is not None and table.num_rows > max_size:
+            return table.slice(0, max_size)
+        return table
     except Exception as e:  # pragma: no cover - defensive logging path
         _log.warning("Failed to load file", extra={"path": str(path), "error": str(e)})
         return None
@@ -332,12 +348,13 @@ def _load_file(path: Path) -> pa.Table | None:
     return load_file(path)
 
 
-def load_dataset(base_path: Path, pattern: str | None) -> pa.Table:
+def load_dataset(base_path: Path, pattern: str | None, *, max_size: int | None = None) -> pa.Table:
     """Load matching dataset files and concatenate them into one table.
 
     Args:
         base_path: Directory containing dataset files.
         pattern: Optional file name or glob pattern.
+        max_size: Maximum rows across all successfully loaded files.
 
     Returns:
         Single table containing rows from all successfully loaded files.
@@ -345,13 +362,20 @@ def load_dataset(base_path: Path, pattern: str | None) -> pa.Table:
     Raises:
         DatasetLoadError: If no files are discovered or no data can be loaded.
     """
+    if max_size is not None and max_size < 1:
+        raise ValueError("max_size must be positive or None")
     files = discover_files(base_path, pattern)
 
     tables: list[pa.Table] = []
+    remaining = max_size
     for file_path in files:
-        table = load_file(file_path)
+        if remaining == 0:
+            break
+        table = load_file(file_path, max_size=remaining)
         if table is not None:
             tables.append(table)
+            if remaining is not None:
+                remaining -= table.num_rows
             _log.debug("Loaded file", extra={"file": file_path.name, "rows": table.num_rows})
 
     if not tables:
@@ -365,6 +389,9 @@ def load_dataset(base_path: Path, pattern: str | None) -> pa.Table:
 def load_dataset_as_dicts(base_path: Path, pattern: str | None, max_size: int | None) -> list[dict]:
     """Load a dataset and return rows as dictionaries.
 
+    Arrow infers the schema from the rows and files read. Later records can
+    introduce fields, change inferred types, or make a file fail in a full run.
+
     Args:
         base_path: Directory containing dataset files.
         pattern: Optional file name or glob pattern.
@@ -373,14 +400,11 @@ def load_dataset_as_dicts(base_path: Path, pattern: str | None, max_size: int | 
     Returns:
         List of row dictionaries ready for metric execution.
     """
-    if max_size is not None:
-        return _load_limited_dataset_as_dicts(base_path, pattern, max_size)
-
     try:
-        table = load_dataset(base_path, pattern)
+        table = load_dataset(base_path, pattern, max_size=max_size)
         return table.to_pylist()
     except DatasetLoadError as e:
-        rows = _load_json_from_fileset_path_as_dicts_fallback(Path(base_path), pattern)
+        rows = _load_json_from_fileset_path_as_dicts_fallback(Path(base_path), pattern, max_size)
         if rows:
             _log.warning(
                 "Falling back to Python JSON loader for dataset path due to pyarrow parsing failure",
@@ -390,47 +414,7 @@ def load_dataset_as_dicts(base_path: Path, pattern: str | None, max_size: int | 
         raise
 
 
-def _load_limited_dataset_as_dicts(base_path: Path, pattern: str | None, max_size: int) -> list[dict]:
-    """Read files in discovery order until enough rows have been collected."""
-    parts: list[pa.Table | list[dict]] = []
-    remaining = max_size
-    for path in discover_files(base_path, pattern):
-        if remaining <= 0:
-            break
-
-        file_format = _get_file_format(path)
-        if file_format in {".json", ".jsonl"}:
-            try:
-                part = _load_limited_json(path, file_format, remaining)
-            except Exception as e:
-                _log.warning("Failed to load file", extra={"path": str(path), "error": str(e)})
-                continue
-        else:
-            part = load_file(path)
-            if part is None:
-                continue
-
-        # Arrow can parse more than one object from a single JSONL line.
-        if isinstance(part, pa.Table) and part.num_rows > remaining:
-            part = part.slice(0, remaining)
-        parts.append(part)
-        remaining -= len(part)
-        _log.debug("Loaded file", extra={"file": path.name, "rows": len(part)})
-
-    if not parts and max_size > 0:
-        raise DatasetLoadError(f"No data could be loaded from {base_path} (pattern: {pattern})")
-
-    if len(parts) == 1:
-        return rows_from_dataset(parts[0])
-
-    # Keep the same column promotion as load_dataset for the files we actually read.
-    tables = [part for part in parts if isinstance(part, pa.Table)]
-    if tables and len(tables) == len(parts):
-        return pa.concat_tables(tables, promote_options="default").to_pylist()
-    return [row for part in parts for row in rows_from_dataset(part)]
-
-
-def _load_limited_json(path: Path, file_format: str, max_size: int) -> pa.Table | list[dict]:
+def _read_json_prefix(path: Path, max_size: int) -> io.BytesIO | list[dict]:
     """Bound the input to Arrow so its read-ahead cannot touch later JSONL rows."""
     with gzip.open(path, "rb") if _is_compressed(path) else path.open("rb") as stream:
         lines = (line for line in stream if line.strip())
@@ -441,7 +425,7 @@ def _load_limited_json(path: Path, file_format: str, max_size: int) -> pa.Table 
         if first.lstrip().startswith(b"["):
             # Accept array documents under either extension. A complete array on a
             # JSONL line must not trigger a read of the rest of the stream.
-            if file_format == ".json":
+            if _get_file_format(path) == ".json":
                 return _limited_json_array(json.loads(first + stream.read()), max_size)
             try:
                 data = json.loads(first)
@@ -470,18 +454,11 @@ def _load_limited_json(path: Path, file_format: str, max_size: int) -> pa.Table 
             raise ValueError("No JSON objects found")
 
     selected.seek(0)
-    try:
-        return pa_json.read_json(selected)
-    except pa.ArrowInvalid as e:
-        # Mixed types may defeat schema inference. Retry only the selected records.
-        selected.seek(0)
-        rows = [json.loads(line) for line in selected]
-        _log.warning("Falling back to Python JSON loader", extra={"path": str(path), "error": str(e)})
-        return rows
+    return selected
 
 
-def _limited_json_array(data: list, max_size: int) -> pa.Table | list[dict]:
-    """Convert only the selected objects in an already parsed array."""
+def _limited_json_array(data: list, max_size: int) -> list[dict]:
+    """Select only the requested objects in an already parsed array."""
     rows: list[dict] = []
     for record in data:
         if isinstance(record, dict):
@@ -490,17 +467,15 @@ def _limited_json_array(data: list, max_size: int) -> pa.Table | list[dict]:
                 break
     if data and not rows:
         raise ValueError("No JSON objects found")
-    if rows and not rows[0]:
-        # Arrow infers no columns from an empty first object and drops the rows.
-        return rows
-    try:
-        return pa.Table.from_pylist(rows)
-    except (pa.ArrowInvalid, pa.ArrowTypeError, OverflowError):
-        return rows
+    return rows
 
 
-def _load_json_file_as_dicts(path: Path) -> list[dict]:
+def _load_json_file_as_dicts(path: Path, max_size: int | None) -> list[dict]:
     """Load JSON/JSONL files as list[dict] without pyarrow schema inference."""
+    if max_size is not None:
+        prefix = _read_json_prefix(path, max_size)
+        return prefix if isinstance(prefix, list) else [json.loads(line) for line in prefix]
+
     if _is_compressed(path):
         with gzip.open(path, "rb") as gz_file:
             text = gz_file.read().decode("utf-8")
@@ -530,7 +505,8 @@ def _load_json_file_as_dicts(path: Path) -> list[dict]:
 
 def _load_json_from_fileset_path_as_dicts_fallback(
     fileset_path: Path,
-    pattern: str | None = None,
+    pattern: str | None,
+    max_size: int | None,
 ) -> list[dict]:
     """Fallback loader for JSON/JSONL when pyarrow table loading fails.
 
@@ -543,12 +519,15 @@ def _load_json_from_fileset_path_as_dicts_fallback(
     files = _discover_files(fileset_path, pattern)
     rows: list[dict] = []
     for file_path in files:
+        remaining = None if max_size is None else max_size - len(rows)
+        if remaining == 0:
+            break
         file_format = _get_file_format(file_path)
 
         if file_format not in {".json", ".jsonl"}:
             continue
         try:
-            rows.extend(_load_json_file_as_dicts(file_path))
+            rows.extend(_load_json_file_as_dicts(file_path, remaining))
         except Exception as e:
             _log.warning(
                 "Fallback JSON loader failed for file",

@@ -5,6 +5,7 @@
 
 import gzip
 from collections.abc import Callable
+from contextlib import nullcontext
 from pathlib import Path
 
 import pyarrow as pa
@@ -12,7 +13,7 @@ import pyarrow.feather as pa_feather
 import pyarrow.orc as pa_orc
 import pyarrow.parquet as pa_parquet
 import pytest
-from nhx_evals_sdk.datasets.loader import DatasetLoadError, prepare_dataset_rows
+from nhx_evals_sdk.datasets.loader import DatasetLoadError, load_file, prepare_dataset_rows
 from nhx_evals_sdk.values.datasets import DatasetInput, DatasetRows
 from pytest_mock import MockerFixture
 
@@ -28,12 +29,16 @@ def test_limit_stops_before_invalid_jsonl(tmp_path: Path, suffix: str) -> None:
         prepare_dataset_rows(path, None, None)
 
 
-def test_limit_does_not_decompress_the_rest_of_the_file(tmp_path: Path) -> None:
+def test_limit_reads_only_requested_gzip_lines(tmp_path: Path, mocker: MockerFixture) -> None:
     path = tmp_path / "data.jsonl.gz"
-    # A full read would reach the missing gzip trailer and raise EOFError.
-    path.write_bytes(gzip.compress(b'{"x": 1}\n' * 10000)[:-8])
+    first = b'{"x": 1}\n'
+    path.write_bytes(gzip.compress(first + b'{"x": 2}\n'))
 
-    assert prepare_dataset_rows(path, None, 1) == [{"x": 1}]
+    with gzip.open(path, "rb") as stream:
+        loader_gzip = mocker.patch("nhx_evals_sdk.datasets.loader.gzip")
+        loader_gzip.open.return_value = nullcontext(stream)
+        assert prepare_dataset_rows(path, None, 1) == [{"x": 1}]
+        assert stream.tell() == len(first)
 
 
 def test_corrupt_gzip_is_skipped(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
@@ -91,6 +96,40 @@ def test_limit_stops_at_mixed_type_rows_even_when_arrow_cannot_infer_a_schema(tm
     path.write_text('{"x": 1}\n{"x": "two"}\ninvalid\n')
 
     assert prepare_dataset_rows(path, None, 2) == [{"x": 1}, {"x": "two"}]
+
+
+def test_limit_skips_mixed_type_file_when_another_file_loads(tmp_path: Path) -> None:
+    (tmp_path / "a.jsonl").write_text('{"x": 1}\n{"x": "two"}\n')
+    (tmp_path / "b.csv").write_text("x\n3\n4\n5\n")
+
+    assert prepare_dataset_rows(tmp_path, None, None) == [{"x": 3}, {"x": 4}, {"x": 5}]
+    assert prepare_dataset_rows(tmp_path, None, 2) == [{"x": 3}, {"x": 4}]
+
+
+def test_python_fallback_shares_the_limit_across_files(tmp_path: Path) -> None:
+    (tmp_path / "a.jsonl").write_text('{"x": 1}\n{"x": "two"}\n')
+    (tmp_path / "b.jsonl").write_text('{"x": 3}\n{"x": "four"}\n')
+
+    assert prepare_dataset_rows(tmp_path, None, 3) == [{"x": 1}, {"x": "two"}, {"x": 3}]
+
+
+def test_unread_rows_cannot_add_fields_to_the_sample(tmp_path: Path) -> None:
+    path = tmp_path / "data.jsonl"
+    path.write_text('{"x": 1}\n{"x": 2, "later": 3}\n')
+
+    assert prepare_dataset_rows(path, None, 1) == [{"x": 1}]
+    assert prepare_dataset_rows(path, None, None)[0] == {"x": 1, "later": None}
+
+
+@pytest.mark.parametrize("limit", [0, -1])
+def test_file_loaders_reject_nonpositive_limits(tmp_path: Path, limit: int) -> None:
+    path = tmp_path / "data.jsonl"
+    path.write_text('{"x": 1}\n')
+
+    with pytest.raises(ValueError, match="max_size"):
+        prepare_dataset_rows(path, None, limit)
+    with pytest.raises(ValueError, match="max_size"):
+        load_file(path, max_size=limit)
 
 
 @pytest.mark.parametrize("suffix", [".json", ".jsonl"])
@@ -173,7 +212,7 @@ def test_skipped_files_do_not_count_toward_limit(tmp_path: Path, caplog: pytest.
     (tmp_path / "c.jsonl").write_text('{"x": 2}\n{"x": 3}\n')
 
     assert prepare_dataset_rows(tmp_path, None, 2) == [{"x": 2}, {"x": 3}]
-    assert caplog.messages == ["Failed to load file"]
+    assert "Failed to load file" in caplog.messages
     with pytest.raises(DatasetLoadError, match="No data could be loaded"):
         prepare_dataset_rows(tmp_path, "[ab].*", 2)
 
