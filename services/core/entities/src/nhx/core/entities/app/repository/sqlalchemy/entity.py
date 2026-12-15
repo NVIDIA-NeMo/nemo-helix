@@ -30,6 +30,9 @@ from sqlalchemy.orm.exc import StaleDataError
 MAX_GROUP_COUNT_ROWS = 1000
 # Past this many rows (page * page_size) the per-branch queries fetch more than they save.
 MAX_OR_SPLIT_WINDOW_ROWS = 1000
+# More branches than this means one UNION term per branch costs more than it saves (and SQLite rejects
+# compound selects past 500 terms), so the single query is kept.
+MAX_OR_SPLIT_BRANCHES = 10
 
 
 def _validate_json_data(data: Any) -> None:
@@ -270,7 +273,11 @@ class SQLAlchemyEntityRepository(EntityRepositoryInterface):
             # page each branch separately and merge (see `or_branches`).
             id_branches = None
             branches = split_or_branches(filter_op)
-            if branches is not None and page * page_size <= MAX_OR_SPLIT_WINDOW_ROWS:
+            if (
+                branches is not None
+                and len(branches) <= MAX_OR_SPLIT_BRANCHES
+                and page * page_size <= MAX_OR_SPLIT_WINDOW_ROWS
+            ):
                 id_branches = [scoped_query.where(branch.apply(filter_repo)).order_by(*order_by) for branch in branches]
             db_entities, total = await execute_page(
                 sess,

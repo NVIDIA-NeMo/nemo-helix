@@ -63,7 +63,8 @@ def _postgres_index_is_valid(name: str) -> bool | None:
 
 def _create_postgres_index_concurrently(name: str, definition: str) -> None:
     """Build ``name`` without blocking writes; skip a valid index, rebuild an invalid one."""
-    valid = _postgres_index_is_valid(name)
+    # Offline (`--sql`) there is no connection to ask; emit the idempotent DDL only.
+    valid = None if op.get_context().as_sql else _postgres_index_is_valid(name)
     if valid:
         return
     # CREATE INDEX CONCURRENTLY cannot run inside a transaction block.

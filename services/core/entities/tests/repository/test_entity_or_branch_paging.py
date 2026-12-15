@@ -119,3 +119,26 @@ async def test_or_branch_paging_matches_the_single_query(
     assert any(names for names, _ in split_pages)
     seen = [name for names, _ in split_pages for name in names]
     assert len(seen) == len(set(seen)), "a row matching both branches must appear once"
+
+
+async def test_or_with_too_many_branches_keeps_the_single_query(
+    entity_repo: SQLAlchemyEntityRepository, setup_workspaces, monkeypatch
+):
+    await _seed(entity_repo)
+    used_branches: list[bool] = []
+    real_execute_page = entity_module.execute_page
+
+    async def spy(*args, **kwargs):
+        used_branches.append(kwargs.get("id_branches") is not None)
+        return await real_execute_page(*args, **kwargs)
+
+    monkeypatch.setattr(entity_module, "execute_page", spy)
+    names = [f"job-{i:02d}" for i in range(entity_module.MAX_OR_SPLIT_BRANCHES + 1)]
+    filter_op = _and(NOT_HIDDEN, _or(*[_cmp("name", FilterOperator.EQ, name) for name in names]))
+
+    entities, total = await entity_repo.list_entities(
+        workspace="workspace-1", entity_type="job", filter_op=filter_op, page_size=100
+    )
+
+    assert used_branches == [False]
+    assert total == len(entities) == len([n for n in names if int(n[-2:]) % 10 != 0])
