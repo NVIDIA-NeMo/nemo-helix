@@ -55,17 +55,22 @@ class _GadgetConfig(NemoConfig):
 # ---------------------------------------------------------------------------
 
 
-def test_subclass_keeps_its_own_model_config_settings() -> None:
-    """A plugin config can add settings such as hide_input_in_errors; the framework's own settings still apply."""
+def test_subclass_can_hide_input_in_errors_and_nothing_else() -> None:
+    """A plugin config can set hide_input_in_errors; its other settings don't override the framework's.
+
+    A setting such as serialize_by_alias would make the loader pass a field under two keys, and a framework key
+    such as extra would collide with the one the metaclass sets.
+    """
 
     class _QuietConfig(NemoConfig):
         plugin_name: ClassVar[str] = "test_quiet"
-        plugin_description: ClassVar[str] = "Keeps its own settings."
-        model_config = SettingsConfigDict(hide_input_in_errors=True)
+        plugin_description: ClassVar[str] = "Hides its input in errors."
+        model_config = SettingsConfigDict(hide_input_in_errors=True, serialize_by_alias=True, extra="forbid")
 
     assert _QuietConfig.model_config.get("hide_input_in_errors") is True
     assert _QuietConfig.model_config.get("env_prefix") == "NEMO_TEST_QUIET_"
     assert _QuietConfig.model_config.get("extra") == "allow"
+    assert "serialize_by_alias" not in _QuietConfig.model_config
 
 
 def test_valid_subclass_no_error() -> None:
