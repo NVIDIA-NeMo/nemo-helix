@@ -18,6 +18,14 @@ class SandboxedGymHostProvider(Protocol[TProvider]):
     async def create_host(self, spec: GymHostSpec) -> GymHostHandle[TProvider]:
         """Create the host and return actor-reachable health/rollout URLs."""
 
+    async def push_environment(
+        self, handle: GymHostHandle[TProvider], path: str, archive: bytes, timeout_s: float
+    ) -> None:
+        """Unpack the gzipped tar ``archive`` at ``path`` in the host, then write the ready marker.
+
+        The host may still be starting, so this retries until it accepts the upload, all within ``timeout_s``.
+        """
+
     async def wait_ready(self, handle: GymHostHandle[TProvider], timeout_s: float) -> None:
         """Block until ``GET health_url`` reports ready, or raise on timeout."""
 

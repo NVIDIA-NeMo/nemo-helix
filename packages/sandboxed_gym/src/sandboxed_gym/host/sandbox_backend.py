@@ -75,6 +75,7 @@ from sandboxed_gym.host.mailbox import (
     SandboxMailbox,
 )
 from sandboxed_gym.host.models import (
+    DEFAULT_RUNTIME_ENTRYPOINT,
     GymHostBootstrapFailed,
     GymHostHandle,
     GymHostSpec,
@@ -88,8 +89,6 @@ from sandboxed_gym.wire import BROKER_TOKEN_ENV, BROKER_URL_ENV
 LOGGER = logging.getLogger(__name__)
 
 PROVIDER_NAME = "sandbox-backend"
-#: The Gym host's own command, as the OpenSandbox provider starts it.
-_DEFAULT_RUNTIME_ENTRYPOINT = ("python", "-I", "-u", "-m", "sandboxed_gym.runtime.gym_host_runtime")
 #: Pause between readiness checks. Each check is itself a mailbox round of several seconds.
 _HEALTH_POLL_S = 2.0
 #: How long the command that launches the host may take. It only starts the host in the background.
@@ -302,7 +301,7 @@ class SandboxBackendGymHostProvider:
         # Without root_dir the job staged no environment, so there's nothing to copy. The host then runs the
         # environment its image bundles, and a job that needed a staged package fails at startup naming the missing
         # manifest. A dataset has no such fallback, so _copy_in refuses one without root_dir.
-        if self._root is not None:
+        if self._root is not None and spec.environment_mount is not None:
             await self._copy_in(backend, ref, spec.environment_mount)
         if spec.dataset_mount is not None:
             await self._copy_in(backend, ref, spec.dataset_mount)
@@ -341,7 +340,10 @@ class SandboxBackendGymHostProvider:
 
         Raises:
             GymHostBootstrapFailed: ``start`` failed, such as when the image has no usable Python.
+            ValueError: The spec has no workspace mount for the host to run in.
         """
+        if spec.workspace_mount is None:
+            raise ValueError(f"the {PROVIDER_NAME} host provider needs a workspace mount to run the host in")
         env_file = f"{self._state_dir}/host-env.json"
         env = _host_env(spec, self._state_dir)
         payload = {"env": env, "mask": _masked_values(env)}
@@ -359,7 +361,7 @@ class SandboxBackendGymHostProvider:
                 spec.workspace_mount.mount_path,
                 str(spec.runtime_http_port),
                 "--",
-                *(spec.entrypoint or _DEFAULT_RUNTIME_ENTRYPOINT),
+                *(spec.entrypoint or DEFAULT_RUNTIME_ENTRYPOINT),
             ]
         )
         result = await backend.exec(ref, ExecRequest(command=command, timeout_s=_START_TIMEOUT_S))
@@ -383,6 +385,12 @@ class SandboxBackendGymHostProvider:
             wait_s=self._mailbox_wait_s,
         )
         return _Host(ref=ref, mailbox=mailbox, shim=LoopbackShim(mailbox, asyncio.get_running_loop()))
+
+    async def push_environment(
+        self, handle: GymHostHandle[SandboxBackendGymHostProvider], path: str, archive: bytes, timeout_s: float
+    ) -> None:
+        """Not needed: this provider copies the job's files in when it creates the host."""
+        raise NotImplementedError(f"the {PROVIDER_NAME} host provider copies its environment in; it takes no push")
 
     # --- Readiness ---------------------------------------------------------------------------------------------
 
