@@ -573,6 +573,34 @@ def test_offline_upgrade_without_existing_secret_fails_safely(tmp_path: Path) ->
     assert "not found on upgrade" in result.stderr
 
 
+@pytest.mark.parametrize(
+    "configmap_lookup",
+    [
+        {"metadata": {"name": "test-config"}},
+        {"metadata": {"name": "test-config"}, "data": {}},
+        {"metadata": {"name": "test-config"}, "data": {"config.yaml": ""}},
+        {"metadata": {"name": "test-config"}, "data": {"config.yaml": "   \n"}},
+        {"metadata": {"name": "test-config"}, "data": {"config.yaml": "{}"}},
+        {"metadata": {"name": "test-config"}, "data": {"config.yaml": "# comment only\n"}},
+        {"metadata": {"name": "test-config"}, "data": {"config.yaml": "null"}},
+        {"metadata": {"name": "test-config"}, "data": {"config.yaml": "auth: [unclosed"}},
+        {"metadata": {"name": "test-config"}, "data": {"config.yaml": "- item1\n- item2\n"}},
+    ],
+)
+def test_upgrade_fails_closed_when_prior_config_is_missing_blank_or_unparseable(
+    tmp_path: Path, configmap_lookup: dict[str, Any]
+) -> None:
+    result = _run_token_signing_secret_with_mock_lookup(
+        tmp_path,
+        is_upgrade=True,
+        secret_lookup={},
+        configmap_lookup=configmap_lookup,
+    )
+    assert result.returncode != 0
+    assert "token signing Secret" in result.stderr
+    assert "not found on upgrade" in result.stderr
+
+
 def test_set_string_boolean_flags_do_not_fail_template_rendering(tmp_path: Path) -> None:
     documents = _render_values(
         tmp_path,
