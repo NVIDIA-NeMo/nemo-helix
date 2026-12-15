@@ -5,6 +5,10 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import MutableMapping
+from urllib.parse import unquote
+
 import httpx
 import pytest
 import respx
@@ -119,6 +123,51 @@ def test_proxy_refuses_every_spelling_of_the_secret_value_route(path: str, metho
         response = client.request(method, path)
 
     assert response.status_code == 403
+    assert not upstream.called
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/apis/secrets/x%252F../../v2/workspaces/ws/secrets/key/access",
+        "/apis/secrets/x%252F%252E%252E/../v2/workspaces/ws/secrets/key/access",
+        "/apis/secrets/%252E%252E/../v2/workspaces/ws/secrets/key/access",
+        "/apis/secrets/..%252F/../v2/workspaces/ws/secrets/key/access",
+    ],
+)
+@respx.mock
+async def test_proxy_refuses_dot_segments_it_cannot_resolve_like_the_upstream(path: str) -> None:
+    """HTTP clients normalize dot segments before sending, so the request is driven through ASGI to keep them."""
+    upstream = respx.route().mock(return_value=httpx.Response(200, json={"value": "leaked"}))
+    app = auth_proxy.build_auth_proxy_app(base_url="https://nemo.test", headers={"x-nhx-principal-id": "p"})
+    messages: list[dict[str, object]] = [{"type": "http.request", "body": b"", "more_body": False}]
+    sent: list[MutableMapping[str, object]] = []
+
+    async def receive() -> dict[str, object]:
+        if messages:
+            return messages.pop()
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    async def send(message: MutableMapping[str, object]) -> None:
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": unquote(path),
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "headers": [],
+        "http_version": "1.1",
+        "scheme": "http",
+        "server": ("testserver", 80),
+        "client": ("testclient", 1),
+        "root_path": "",
+    }
+    await app(scope, receive, send)
+
+    assert sent[0]["status"] in (400, 403)
     assert not upstream.called
 
 

@@ -92,12 +92,21 @@ def _sanitized_headers(headers: Mapping[str, str], *, strip: frozenset[str]) -> 
     return {key: value for key, value in headers.items() if key.lower() not in blocked}
 
 
-def _is_secret_value_path(path: str) -> bool:
-    """Whether *path* reaches the Secret-value route upstream, however it is encoded or dotted."""
+def _fully_decoded(path: str) -> str:
     decoded = path
     while (unquoted := unquote(decoded)) != decoded:
         decoded = unquoted
-    return _SECRET_VALUE_PATH.search(posixpath.normpath("/" + decoded).lower()) is not None
+    return decoded
+
+
+def _has_dot_segment(path: str) -> bool:
+    """Whether *path* keeps a dot segment the upstream could resolve differently from this filter."""
+    return any(segment in {".", ".."} for segment in re.split(r"[/\\]", _fully_decoded(path)))
+
+
+def _is_secret_value_path(path: str) -> bool:
+    """Whether *path* reaches the Secret-value route upstream, however it is encoded."""
+    return _SECRET_VALUE_PATH.search(posixpath.normpath("/" + _fully_decoded(path)).lower()) is not None
 
 
 def build_auth_proxy_app(
@@ -142,8 +151,6 @@ def build_auth_proxy_app(
         methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
     )
     async def forward(request: Request, path: str) -> Response:
-        if _is_secret_value_path(path):
-            return Response(status_code=403)
         headers = _sanitized_headers(request.headers, strip=_STRIP_REQUEST_HEADERS)
         # Transfer-Encoding takes precedence over Content-Length on ingress.
         # Let httpx frame such streams instead of forwarding a conflicting size.
@@ -157,6 +164,11 @@ def build_auth_proxy_app(
         upstream = client.build_request(
             request.method, url, headers=headers, content=request.stream() if has_body else None
         )
+        outbound_path = upstream.url.raw_path.split(b"?", 1)[0].decode("ascii")
+        if _has_dot_segment(outbound_path):
+            return Response(status_code=400)
+        if _is_secret_value_path(outbound_path):
+            return Response(status_code=403)
         response = await client.send(upstream, stream=True)
 
         async def _body() -> AsyncIterator[bytes]:
