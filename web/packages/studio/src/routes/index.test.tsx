@@ -118,6 +118,7 @@ describe('Routes', () => {
         ROUTES.workspace.agentEvaluationDetail,
         ROUTES.workspace.agentEvaluationNew,
         ROUTES.workspace.baseModels,
+        ROUTES.workspace.baseModelsNew,
         ROUTES.workspace.baseModelsModel,
         ROUTES.workspace.dataDesignerJobList,
         ROUTES.workspace.dataDesignerJobDetails,

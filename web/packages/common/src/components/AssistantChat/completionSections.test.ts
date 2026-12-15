@@ -56,4 +56,76 @@ describe('appendCompletionDeltaParts', () => {
 
     expect(part).toEqual(expect.objectContaining({ args: {}, argsText: '{"a' }));
   });
+
+  it('folds model and tool steps into parts, keeping each subagent’s parts together', () => {
+    const a = { agent: 'researcher', agent_id: 'a' };
+    const parts = fold([
+      { step: { id: 'm1', kind: 'model', name: 'nemotron', status: 'running' } },
+      {
+        step: { id: 'm1', kind: 'model', name: 'nemotron', status: 'succeeded', duration_ms: 900 },
+      },
+      { reasoning: 'Delegating.' },
+      {
+        step: {
+          id: 't1',
+          kind: 'tool',
+          name: 'lookup',
+          status: 'running',
+          ...a,
+        },
+      },
+      {
+        step: {
+          id: 't2',
+          kind: 'tool',
+          name: 'lookup',
+          status: 'running',
+          agent: '',
+          agent_id: 'b',
+        },
+      },
+      {
+        step: {
+          id: 'm2',
+          kind: 'model',
+          name: 'nemotron',
+          status: 'succeeded',
+          ...a,
+        },
+      },
+      {
+        step: {
+          id: 't1',
+          kind: 'tool',
+          name: 'lookup',
+          status: 'failed',
+          error_type: 'HTTPStatusError',
+          http_status: 404,
+          ...a,
+        },
+      },
+    ]);
+
+    expect(parts).toEqual([
+      expect.objectContaining({
+        toolCallId: 'm1',
+        result: '',
+        artifact: { stepKind: 'model', durationMs: 900 },
+      }),
+      { type: 'reasoning', text: 'Delegating.' },
+      {
+        type: 'tool-call',
+        toolCallId: 't1',
+        toolName: 'lookup',
+        args: {},
+        argsText: '',
+        artifact: { stepKind: 'tool', errorType: 'HTTPStatusError', httpStatus: 404 },
+        parentId: 'a:researcher',
+        result: '',
+        isError: true,
+      },
+      expect.objectContaining({ toolCallId: 'm2', parentId: 'a:researcher', isError: false }),
+      expect.objectContaining({ toolCallId: 't2', parentId: 'b:subagent' }),
+    ]);
+  });
 });

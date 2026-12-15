@@ -7,7 +7,7 @@ metadata:
   author: NeMo Helix Team <nemo-helix@nvidia.com>
   maturity: active
   tags: [evaluation, metrics, agent-eval, nemo-helix]
-allowed-tools: Bash, Read
+allowed-tools: Bash Read
 permissions:
   - file_write
 ---
@@ -235,6 +235,8 @@ Errors: <error messages>
   agent, remote metric, or durable submission.
 - Read [LLM Judge](references/llm-judge.md) before writing judge scores,
   prompts, or parsers.
+- Read [Decision Judge](references/decision-judge.md) before judging with a
+  decision model or escalating its unsure rows to an LLM judge.
 
 ## Troubleshooting
 

@@ -42,6 +42,7 @@ class InMemoryAccessKeyRegistry:
     def __init__(self):
         self.keys = {}
         self.owners = {}
+        self.resources = {}
         self.revoked = set()
         self.suspended = set()
         # jti -> grace_period_expires_at for keys rotated out via begin_rotation.
@@ -64,10 +65,11 @@ class InMemoryAccessKeyRegistry:
         self.add_commits_before_error = False
         self.discarded = set()
 
-    async def add(self, key, *, owner_principal=None, owner_account_id=None):
+    async def add(self, key, *, owner_principal=None, owner_account_id=None, resources=None):
         if self.add_error is not None and not self.add_commits_before_error:
             raise self.add_error
         self.keys[key.jti] = key
+        self.resources[key.jti] = resources
         self.owners[key.jti] = owner_principal or key.principal
         if self.add_error is not None:
             raise self.add_error
@@ -153,7 +155,7 @@ class InMemoryAccessKeyRegistry:
             raise AccessKeyValidationError(
                 "rotates only supports personal Scoped Access Keys without a service account"
             )
-        return key
+        return self._as_entity_view(jti, key)
 
     async def suspend(self, jti, principal, *, admin_override=None):
         key = await self._may_manage(jti, principal, admin_override=admin_override)
@@ -208,6 +210,7 @@ class InMemoryAccessKeyRegistry:
             status=self._status(jti, key),
             grace_period_expires_at=self.rotating.get(jti),
             rotation_successor_jti=self.rotating_successor.get(jti),
+            resources=self.resources.get(jti),
         )
 
     async def get_rotatable(self, jti, principal, *, admin_override=None):
@@ -2365,3 +2368,30 @@ def test_values_a_token_cant_carry_are_refused(client, value):
     assert response.status_code == 422
     assert "service_attributes" in response.json()["detail"][0]["msg"]
     assert client.app.dependency_overrides[get_access_key_registry]().keys == {}
+
+
+@pytest.mark.parametrize("replace_at_create", [False, True])
+def test_workspace_restriction_survives_both_replacement_endpoints(
+    client, access_key_workspaces_client, replace_at_create
+):
+    workspaces = {"team-a": "workspace-123", "team-b": "workspace-456"}
+    access_key_workspaces_client.get_workspace.side_effect = lambda *, name: SimpleNamespace(
+        data=lambda: SimpleNamespace(id=workspaces[name])
+    )
+    original = client.post("/v2/access-keys", json={"allowed_workspaces": list(workspaces)})
+    assert original.status_code == 200, original.text
+    jti = original.json()["jti"]
+    workspaces["team-a"] = "workspace-789"
+
+    if replace_at_create:
+        rotated = client.post("/v2/access-keys", json={"rotates": jti})
+        successor = rotated.json()
+    else:
+        rotated = client.post(f"/v2/access-keys/{jti}/rotate", json={})
+        successor = rotated.json()["new_key"]
+
+    assert rotated.status_code == 200, rotated.text
+    decoded = jwt.decode(successor["token"], options={"verify_signature": False})
+    assert decoded["nhx_access_key"]["resources"] == {"workspace": ["workspace-123", "workspace-456"]}
+    access_key_workspaces_client.create_workspace_member.assert_not_awaited()
+    assert access_key_workspaces_client.get_workspace.await_count == 2

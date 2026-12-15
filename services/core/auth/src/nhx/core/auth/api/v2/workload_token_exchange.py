@@ -586,6 +586,8 @@ async def auth_jwks_response(
     config: AuthConfig,
     workload_token_exchange_service: WorkloadTokenExchangeService,
 ) -> JsonWebKeySetResponse:
+    if not config.enabled:
+        return JsonWebKeySetResponse(keys=[])
     keys: list[dict[str, Any]] = []
     if config.oidc.workload is not None:
         keys.append(await workload_token_exchange_service.public_jwk_async(config))
@@ -719,7 +721,7 @@ def _kubernetes_api_url() -> str:
     host = os.environ.get("KUBERNETES_SERVICE_HOST")
     if not host:
         raise jwt.InvalidTokenError("Kubernetes service environment is unavailable")
-    if ":" in host:
+    if ":" in host and not host.startswith("["):
         host = f"[{host}]"
     return f"https://{host}:{os.environ.get('KUBERNETES_SERVICE_PORT', '443')}"
 
@@ -1081,7 +1083,7 @@ async def token_exchange(
 ) -> WorkloadTokenExchangeResponse | JSONResponse:
     """Exchange an RFC 8693 subject token using the selected client profile."""
     config = get_auth_config()
-    workload = config.oidc.workload
+    workload = config.oidc.workload if config.enabled else None
     exchange_client_id = config.oidc.token_exchange_client_id if config.enabled else None
     if workload is None and exchange_client_id is None:
         return _oauth_error(400, "invalid_request", "Token exchange is not enabled")

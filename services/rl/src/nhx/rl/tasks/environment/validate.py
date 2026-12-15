@@ -20,6 +20,7 @@ from nhx.rl.schemas.environment import (
     GymVerifiersDatasetRow,
 )
 from nhx.rl.tasks.environment.allowlist import IMAGE_ADAPTER_ALLOWLIST
+from nhx.rl.tasks.environment.server_locks import SDIST_SUFFIXES, SERVER_LOCKS_MARKER, SERVER_WHEELS_SUBDIR
 from pydantic import ValidationError
 
 logger = logging.getLogger(__name__)
@@ -94,6 +95,13 @@ def validate_manifest_against_listing(manifest: EnvironmentManifest, paths: Iter
     if missing:
         raise EnvironmentPackageValidationError(
             f"config_paths reference files that are not in the package: {', '.join(sorted(missing))}"
+        )
+
+    allowed = (".whl", *SDIST_SUFFIXES, f"/{SERVER_LOCKS_MARKER}")
+    server_wheels = (p for p in entries if p.startswith(f"{SERVER_WHEELS_SUBDIR}/"))
+    if bad := [p for p in server_wheels if "/" in p[len(SERVER_WHEELS_SUBDIR) + 1 :] or not p.endswith(allowed)]:
+        raise EnvironmentPackageValidationError(
+            f"{SERVER_WHEELS_SUBDIR}/ must be flat and hold only wheels, source archives and the marker: {', '.join(bad)}"
         )
 
     if offline_wheel_install_required(manifest):

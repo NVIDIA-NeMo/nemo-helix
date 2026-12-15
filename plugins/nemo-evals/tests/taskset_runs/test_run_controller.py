@@ -1060,7 +1060,7 @@ async def test_a_settled_task_records_what_its_job_published(harness, harbor_pla
     assert member.phase.value == phase
     assert member.publication is not None and member.publication.model_dump(exclude_defaults=True) == {
         "status": HelixJobStatus.COMPLETED,
-        "evaluation_id": "eval-1",
+        "evaluation_name": "eval-1",
         "trial_count": 2,
     }
 
@@ -1072,7 +1072,7 @@ async def test_a_publication_not_reported_or_unreadable_is_none_and_the_task_sti
     run = await harness.submit(sized(harbor_plan, 1), name="run-a")
     await harness.cycle()
     if reported is not None:
-        published(jobs, task(run, 0), reported)  # no evaluation_id: doesn't validate
+        published(jobs, task(run, 0), reported)  # no evaluation_name: doesn't validate
     jobs.finish(task(run, 0), "completed")
     await harness.cycle()
     (member,) = await harness.members(run)
@@ -1088,7 +1088,7 @@ async def test_a_task_settled_under_an_unreadable_plan_records_what_its_job_publ
     await harness.cycle()
     (member,) = await harness.members(run)
     assert member.phase is MemberPhase.FAILED and member.publication is not None
-    assert member.publication.evaluation_id == "eval-1"
+    assert member.publication.evaluation_name == "eval-1"
 
 
 async def test_a_cycle_reads_each_runs_jobs_with_one_list(make_harness, harbor_plan, jobs):

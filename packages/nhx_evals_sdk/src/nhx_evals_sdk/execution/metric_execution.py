@@ -32,6 +32,8 @@ from nhx_evals_sdk.execution.pipeline import (
     GeneratedSampleEvent,
     GeneratedSampleScoringPipeline,
     PipelineRuntime,
+    wait_for_workers,
+    run_pipeline_workers,
 )
 from nhx_evals_sdk.execution.samples import build_offline_sample, build_retrieval_sample
 from nhx_evals_sdk.execution.scoring import (
@@ -48,7 +50,8 @@ from nhx_evals_sdk.metrics.protocol import (
     MetricResult,
 )
 from nhx_evals_sdk.metrics.utils import metric_type_name
-from nhx_evals_sdk.resilience.api import run_indexed_tasks, use_resilience_session
+from nhx_evals_sdk.resilience.api import run_indexed_tasks
+from nhx_evals_sdk.resilience.scheduler import ResilienceCancelledError
 from nhx_evals_sdk.resilience.target_runtime import measure_target_runtime, timed_target_call, untimed
 from nhx_evals_sdk.resilience.errors import get_evaluation_error
 from nhx_evals_sdk.session import begin_evaluation_session
@@ -733,7 +736,7 @@ class ComputeMetricPipeline:
                 f"Row {index} failed inference: {_format_exception_summary(error)}. {_INFERENCE_FAILURE_HINT}"
             )
 
-        if fail_fast_from_params(self.params):
+        if fail_fast_from_params(self.params) or isinstance(error, ResilienceCancelledError):
             raise EvaluationError(
                 index,
                 error_message,
@@ -852,19 +855,19 @@ async def run_generated_sample_scoring_pipeline(
         results=[None] * len(pipeline.rows),
     )
 
-    async with use_resilience_session():
-        async with asyncio.TaskGroup() as tg:
-            for _ in range(worker_count):
-                tg.create_task(_score_pipeline_samples(runtime))
-            try:
-                await run_indexed_tasks(
-                    list(range(len(pipeline.rows))),
-                    partial(_generate_pipeline_item, runtime=runtime),
-                    parallelism=worker_count,
-                )
-            finally:
-                for _ in range(worker_count):
-                    await runtime.sample_queue.put(_QUEUE_END)
+    async def produce() -> None:
+        await run_indexed_tasks(
+            list(range(len(pipeline.rows))), partial(_generate_pipeline_item, runtime=runtime), parallelism=worker_count
+        )
+        for _ in range(worker_count):
+            await runtime.sample_queue.put(_QUEUE_END)
+
+    async def run_workers() -> None:
+        consumers = [_score_pipeline_samples(runtime) for _ in range(worker_count)]
+        await run_pipeline_workers([*consumers, produce()])
+
+    async with begin_evaluation_session():
+        await wait_for_workers(run_workers())
 
     if any(result is None for result in runtime.results):
         raise RuntimeError("Internal error: missing row evaluation result after online execution")
@@ -892,7 +895,7 @@ async def evaluate_metric(
         log.warning("No rows found in dataset, returning empty evaluation result")
         return empty_evaluation_result()
 
-    async with begin_evaluation_session():
+    async with begin_evaluation_session(params):
         return await _evaluate_metric_in_session(
             metric=metric,
             rows=rows,

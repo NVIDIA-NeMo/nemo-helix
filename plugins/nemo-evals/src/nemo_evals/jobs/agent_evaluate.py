@@ -35,7 +35,7 @@ from nemo_agents_plugin.jobs.gateway_proxy import (
     routes_fabric_inference_through_gateway,
 )
 from nemo_evals.api.schemas import TaskRef, TasksetRef
-from nemo_evals.config import get_config
+from nemo_evals.config import EvaluatorConfig, get_config
 from nemo_evals.gateway.middleware.closed_book import MIDDLEWARE_NAME as CLOSED_BOOK_MIDDLEWARE
 from nemo_evals.gateway.policy import ModelAccess, ModelPolicy
 from nemo_evals.harbor.resolution import map_with_limited_concurrency
@@ -191,6 +191,15 @@ _SUBPROCESS_PROVIDER: Literal["subprocess"] = "subprocess"
 def _harbor_backend_error(reason: str) -> HelixJobCompilationError:
     """A Harbor backend rejection: the specific cause followed by the shared requirement."""
     return HelixJobCompilationError(f"{reason} {_HARBOR_BACKEND_REQUIREMENT}")
+
+
+def _colocated_gym_profile(target: GymRunnerTarget, config: EvaluatorConfig, *, profile: str | None) -> str | None:
+    """The configured Gym profile for a colocated job submitted without one, else ``None``."""
+    if profile is not None or config.gym_job_executor_profile == "default":
+        return None
+    if has_staged_environment(target) or config.sandboxed_gym_for_profile(None):
+        return None
+    return config.gym_job_executor_profile
 
 
 def _profile_dependency_unavailable(profile: str) -> HelixJobDependencyUnavailableError:
@@ -517,17 +526,20 @@ class _AgentEvalJobBase(NemoJob):
         execution_profile: BaseExecutionProfile | None = None
         if isinstance(canonical_spec.target, GymRunnerTarget):
             staged = has_staged_environment(canonical_spec.target)
-            evaluator_config = get_config() if staged else None
-            require_pvc_storage = (
-                evaluator_config is not None and evaluator_config.sandbox_host_provider == "opensandbox"
-            )
+            evaluator_config = get_config()
+            gym_profile = _colocated_gym_profile(canonical_spec.target, evaluator_config, profile=profile)
+            profile = gym_profile or profile
+            require_pvc_storage = staged and evaluator_config.sandbox_host_provider == "opensandbox"
             execution_profile = await cls._execution_profile(
                 async_client=async_sdk,
                 profile=profile or "default",
                 require_pvc_storage=require_pvc_storage,
             )
+            if gym_profile is not None and execution_profile is None:
+                raise HelixJobCompilationError(
+                    f"gym_job_executor_profile {gym_profile!r} is not a Jobs execution profile"
+                )
             if staged:
-                assert evaluator_config is not None
                 try:
                     require_fileset_environment_sandboxed(canonical_spec.target, evaluator_config, profile=profile)
                     require_fileset_sandbox_storage_identity(
@@ -588,7 +600,9 @@ class _AgentEvalJobBase(NemoJob):
                 continue
             if isinstance(item, SubprocessJobExecutionProfile):
                 return item
-            matching_profile = item
+            # The eval step runs on the CPU provider, so a GPU profile of the same name isn't the one Jobs picks.
+            if item.provider == "cpu":
+                matching_profile = item
         return matching_profile
 
     @staticmethod
@@ -849,7 +863,11 @@ class _AgentEvalJobBase(NemoJob):
                 trial_issuer=trial_issuer,
                 trial_progress=lambda harbor_config: self._trial_progress_scope(harbor_config, ctx, async_client),
                 gym_progress=(
-                    GymTrialCounter(status_details_writer(ctx, async_client), reward_key=spec.target.reward_key)
+                    GymTrialCounter(
+                        status_details_writer(ctx, async_client),
+                        reward_key=spec.target.reward_key,
+                        scoring=spec.target.scoring,
+                    )
                     if isinstance(spec.target, GymRunnerTarget)
                     else None
                 ),
@@ -914,7 +932,9 @@ class _AgentEvalJobBase(NemoJob):
             raise bundle_error
         assert artifact is not None
 
-        outcome = agent_eval_outcome(result)
+        outcome = agent_eval_outcome(
+            result, external_scoring=isinstance(spec.target, GymRunnerTarget) and spec.target.scoring == "external"
+        )
         report_run_outcome(outcome, ctx=ctx, async_client=async_client)
         if outcome.failed:
             logger.error(outcome.message)
@@ -1034,7 +1054,7 @@ def _trial_credential_issuer(
         async_client,
         run_id=run_id,
         intake_workspace=ctx.workspace,
-        evaluation_name=publication.evaluation_id if publication is not None else None,
+        evaluation_name=publication.evaluation_name if publication is not None else None,
         policy=ModelPolicy(
             model_access=ModelAccess.CLOSED if closed else ModelAccess.OPEN,
             models=tuple(gateway_model_id(model) for model in reachable) if reachable is not None else None,

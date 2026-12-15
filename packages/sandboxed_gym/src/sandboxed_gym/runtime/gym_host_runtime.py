@@ -49,6 +49,7 @@ from sandboxed_gym.environment_package import (
     CUSTOM_RESOURCES_SERVER_SUBDIR,
     ENVIRONMENT_MANIFEST_FILENAME,
     SERVER_INSTALL_MARKERS,
+    SERVER_WHEELS_SUBDIR,
     WHEELS_V1_SUBDIR,
     AdapterWheelsV1Package,
     EnvironmentPackage,
@@ -119,6 +120,11 @@ MODEL_CALL_CAPTURE_DIR_KEY = "model_call_capture_dir"
 MODEL_CALLS_RESULT_KEY = "_nhx_model_calls"
 # uv setting that points Gym's per-server dependency resolver at the staged wheelhouse.
 UV_FIND_LINKS_ENV_KEY = "UV_FIND_LINKS"
+# With any of Gym's ``INDEX_VARIABLES`` set, Gym installs a server's lock with ``uv pip install --no-deps``,
+# which honors ``--find-links``; otherwise ``uv sync --locked`` reads only the uv cache.
+UV_INDEX_ENV_KEYS = ("UV_INDEX", "UV_DEFAULT_INDEX", "UV_INDEX_URL", "UV_EXTRA_INDEX_URL")
+UV_DEFAULT_INDEX_ENV_KEY = "UV_DEFAULT_INDEX"
+DEFAULT_PACKAGE_INDEX_URL = "https://pypi.org/simple"
 # Gym's config key; the name must match Gym's.
 SKIP_VENV_IF_PRESENT_KEY = "skip_venv_if_present"
 #: Server groups Gym nests under a config entry. Same list as NeMo-RL's
@@ -771,7 +777,11 @@ def _install_wheels_v1_dependencies(package: EnvironmentPackage | None, work_pat
         )
 
     # Server venvs Gym builds next resolve from this wheelhouse only.
-    os.environ[UV_FIND_LINKS_ENV_KEY] = wheels_dir
+    server_wheelhouse = package.server_wheelhouse_path
+    os.environ[UV_FIND_LINKS_ENV_KEY] = ",".join([wheels_dir, *([str(server_wheelhouse)] if server_wheelhouse else [])])
+    if server_wheelhouse is not None and not any(os.environ.get(key) for key in UV_INDEX_ENV_KEYS):
+        # Naming an index makes Gym install each locked server through ``--find-links`` (see above).
+        os.environ[UV_DEFAULT_INDEX_ENV_KEY] = DEFAULT_PACKAGE_INDEX_URL
 
     # Offline unless the payload set UV_OFFLINE=0 for allow_internet. A value already in the
     # environment wins, including an operator's own setting from the image.
@@ -1083,10 +1093,10 @@ def _stage_packaged_servers_into_gym_checkout(package: EnvironmentPackage) -> bo
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(entry, dest)
     # app.py runs from the checkout, so ../../shared/settings.json has to land there too.
-    # Server trees are already copied. Wheels stay on the package mount. nemo_gym is the library
+    # Server trees are already copied. Wheelhouses stay on the package mount. nemo_gym is the library
     # the host imports from this checkout, so a package copy must not replace it.
     for entry in package.root.iterdir():
-        if entry.name in _CUSTOM_SERVER_SUBDIRS or entry.name in {WHEELS_V1_SUBDIR, "nemo_gym"}:
+        if entry.name in _CUSTOM_SERVER_SUBDIRS or entry.name in {WHEELS_V1_SUBDIR, SERVER_WHEELS_SUBDIR, "nemo_gym"}:
             continue
         dest = image / entry.name
         if entry.is_dir():
@@ -1700,6 +1710,17 @@ class _Server(ThreadingHTTPServer):
     that died mid-response left no trace anywhere, on either side of the connection.
     """
 
+    def __init__(self, server_address: tuple[str, int], handler: type[BaseHTTPRequestHandler]) -> None:
+        self.address_family = socket.AF_INET6 if ":" in server_address[0] else socket.AF_INET
+        super().__init__(server_address, handler)
+
+    def server_bind(self) -> None:
+        if self.address_family == socket.AF_INET6:
+            # This file is injected into job sandboxes; keep socket setup
+            # self-contained instead of relying on platform runner imports.
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
     def handle_error(self, request: Any, client_address: Any) -> None:
         print(
             f"gym-host: unhandled error serving {client_address}: {traceback.format_exc()}",
@@ -1779,7 +1800,10 @@ def main() -> None:
 
     port = _env_int("NHX_RUNTIME_HTTP_PORT", _DEFAULT_HTTP_PORT)
     # Threaded so chunked rollouts overlap and /health stays answerable mid-batch.
-    _Server(("0.0.0.0", port), Handler).serve_forever()
+    # The host trusts sandbox ingress. Do not add a native IPv6 ingress path
+    # just because the node supports it; the sandbox operator must opt in.
+    host = os.environ.get("NHX_RUNTIME_HTTP_HOST", "0.0.0.0")
+    _Server((host, port), Handler).serve_forever()
 
 
 if __name__ == "__main__":

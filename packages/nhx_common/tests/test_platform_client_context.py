@@ -117,3 +117,27 @@ def test_dependency_provider_caches_runtime_context_for_platform_config() -> Non
     assert provider.get_runtime_context() is runtime_context
     assert runtime_context.platform_config is platform_config
     assert runtime_context.endpoint.connect_base_url == "https://platform.example.test"
+
+
+def test_client_context_preserves_workspace_scoped_access_key_bearer():
+    resolved = ResolvedBearerToken(
+        token_kind=ResolvedTokenKind.ACCESS_KEY,
+        claims=TokenClaims(
+            subject="reader",
+            email=None,
+            groups=[],
+            scopes=[],
+            raw_claims={"nhx_access_key": {"resources": {"workspace": ["workspace-123"]}}},
+        ),
+    )
+    client = AuthClient(
+        principal=resolved.principal,
+        config=AuthConfig(enabled=True),
+        resolved_bearer_token=resolved,
+        bearer_token="limited-key",
+    )
+    context_token = auth_client_context.set(client)
+    try:
+        assert current_principal_auth_headers() == {"Authorization": "Bearer limited-key"}
+    finally:
+        auth_client_context.reset(context_token)

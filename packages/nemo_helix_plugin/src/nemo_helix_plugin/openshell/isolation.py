@@ -38,6 +38,33 @@ def validate_provider_environment(
             raise ValueError("Gateway credential slot conflicts with the workload environment.")
 
 
+def bind_platform_access[Policy: Message](policy: Policy, *, host: str, port: int, provider: str) -> Policy:
+    """Bind the platform access provider to the policy's Helix endpoints.
+
+    The platform access profile declares no endpoints, so OpenShell resolves its
+    placeholder only where the sandbox policy names the provider: the Helix host
+    and port the sandbox already reaches. Route rules are left as they are.
+    """
+    data = json_format.MessageToDict(policy, preserving_proto_field_name=True)
+    platform_host = host.lower().rstrip(".")
+    bound = False
+    for rule in data.get("network_policies", {}).values():
+        for endpoint in rule.get("endpoints", []):
+            ports = {endpoint.get("port"), *endpoint.get("ports", [])}
+            if endpoint.get("host", "").lower().rstrip(".") != platform_host or port not in ports:
+                continue
+            if endpoint.get("tls") in ("NETWORK_TLS_MODE_SKIP", "NETWORK_TLS_MODE_PASSTHROUGH"):
+                # An uninspected connection is relayed as is, so the placeholder would never be swapped.
+                raise ValueError("Platform access requires TLS inspection on the Helix endpoint.")
+            endpoint["credential_binding"] = {"provider": provider}
+            bound = True
+    if not bound:
+        raise ValueError("The sandbox policy has no Helix endpoint to bind platform access to.")
+    result = type(policy)()
+    json_format.ParseDict(data, result)
+    return result
+
+
 def restricted_platform_policy[Policy: Message](
     policy: Policy,
     *,

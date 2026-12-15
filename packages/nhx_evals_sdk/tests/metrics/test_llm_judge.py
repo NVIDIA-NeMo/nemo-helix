@@ -4,14 +4,19 @@
 import asyncio
 import json
 import math
+import pickle
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
+import respx
 from jsonschema.exceptions import SchemaError
 from metrics.helpers import compute_scores, output_names
 from nhx_evals_sdk.enums import ModelFormat
+from nhx_evals_sdk.execution.evaluator import Evaluator
+from nhx_evals_sdk.execution.values import EvaluationError
 from nhx_evals_sdk.inference import (
     AddInferenceParameter,
     ClientInferenceError,
@@ -860,10 +865,12 @@ class TestLLMJudgeMetric:
         assert request["max_completion_tokens"] == 1024
 
     @pytest.mark.asyncio
-    async def test_metric_retries_with_max_completion_tokens(self, mocker: MockerFixture):
+    @pytest.mark.parametrize("second_fails", [False, True])
+    async def test_metric_retries_with_max_completion_tokens(self, mocker: MockerFixture, second_fails):
         metric = LLMJudgeMetric(
             model=_make_model(),
             scores=[_make_metric_score()],
+            ignore_request_failure=True,
         )
         error = ClientInferenceError(
             mocker.Mock(status_code=400, response=mocker.Mock(text="'max_tokens' is not supported with this model"))
@@ -876,13 +883,17 @@ class TestLLMJudgeMetric:
                 # Preflight probes share this inference_fn; they are not scoring requests.
                 return {"choices": [{"message": {"content": '{"__nhx_probe_score": 1}'}}]}
             captured_requests.append(deepcopy(request))
-            if len(captured_requests) == 1:
+            if len(captured_requests) == 1 or second_fails:
                 raise error
             return {"choices": [{"message": {"content": '{"helpfulness": 3}'}}]}
 
         metric.set_inference_fn(inference_fn)
 
-        assert (await compute_scores(metric, {"prompt": "hello"}, {"output_text": "world"})).outputs[0].value == 3
+        result = await compute_scores(metric, {"prompt": "hello"}, {"output_text": "world"})
+        if second_fails:
+            assert math.isnan(result.outputs[0].value)
+        else:
+            assert result.outputs[0].value == 3
         assert len(captured_requests) == 2
         first_request = captured_requests[0]
         second_request = captured_requests[1]
@@ -983,6 +994,7 @@ class TestLLMJudgeMetric:
             return_value=StructuredOutputMode.ROOT_GUIDED_JSON,
         )
 
+        await metric.preflight()
         await metric.preflight()
 
         detect.assert_awaited_once()
@@ -1802,6 +1814,88 @@ async def test_compute_scores_self_preflight_keeps_the_unresolved_model_ref_erro
         await compute_scores(metric, {"prompt": "hello"}, {"output_text": "world"})
 
 
+def test_legacy_pickled_judge_restores_missing_defaults():
+    metric = LLMJudgeMetric(model=_make_model(), scores=[_make_metric_score()], scoring_max_retries=7)
+    del metric.probe_timeout_seconds
+
+    restored = pickle.loads(pickle.dumps(metric))
+
+    assert restored.probe_timeout_seconds == 60
+    assert restored.scoring_max_retries == 7
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["probe", "scoring"])
+async def test_judge_deadline_stops_stalled_inference(phase):
+    metric = LLMJudgeMetric(
+        model=_make_model(),
+        scores=[_make_metric_score()],
+        probe_timeout_seconds=0.05 if phase == "probe" else 60,
+        scoring_timeout_seconds=0.05 if phase == "scoring" else 120,
+    )
+
+    async def inference_fn(model, request, max_retries, **kwargs):
+        if _is_structured_output_probe(request) and phase == "scoring":
+            return {"choices": [{"message": {"content": '{"__nhx_probe_score": 1}'}}]}
+        await asyncio.sleep(5)
+        pytest.fail("Judge deadline did not interrupt inference")
+
+    metric.set_inference_fn(inference_fn)
+    with pytest.raises(TimeoutError, match=f"LLM judge {phase}"):
+        await compute_scores(metric, {"prompt": "hello"}, {"output_text": "world"})
+
+
+@pytest.mark.asyncio
+async def test_probe_deadline_includes_lock_wait():
+    metric = LLMJudgeMetric(model=_make_model(), scores=[_make_metric_score()], probe_timeout_seconds=0.05)
+    async with metric._require_preflight_lock():
+        with pytest.raises(TimeoutError, match="LLM judge probe"):
+            await asyncio.wait_for(compute_scores(metric), timeout=2)
+        metric.ignore_request_failure = True
+        result = await asyncio.wait_for(compute_scores(metric), timeout=2)
+        assert math.isnan(result.outputs[0].value)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_judge_retries_per_probe_format_and_scoring_request(mocker: MockerFixture):
+    model = _make_model()
+    metric = LLMJudgeMetric(
+        model=model,
+        scores=[_make_metric_score()],
+        probe_max_retries=2,
+        scoring_max_retries=1,
+    )
+    jitter = mocker.patch("nhx_evals_sdk.resilience.policy.uniform", return_value=0)
+    mocker.patch("nhx_evals_sdk.resilience.scheduler.cooldown_for_failure_class", return_value=0)
+    rate_limited = httpx.Response(429)
+    probe = httpx.Response(
+        200, json={"choices": [{"message": {"role": "assistant", "content": '{"__nhx_probe_score": 1}'}}]}
+    )
+    route = respx.post(model.url).mock(
+        side_effect=[
+            rate_limited,
+            rate_limited,
+            rate_limited,
+            httpx.ReadTimeout("timeout"),
+            probe,
+            rate_limited,
+            rate_limited,
+        ]
+    )
+    with pytest.raises(EvaluationError, match="Unexpected error making completion request"):
+        await Evaluator().run(
+            [metric],
+            [{"prompt": "hello", "output_text": "world"}],
+            config=RunConfig(backoff_initial_ms=10, backoff_cap_ms=15),
+        )
+
+    requests = [json.loads(call.request.content) for call in route.calls]
+    assert ["response_format" in request for request in requests] == [True] * 3 + [False] * 4
+    assert [_is_structured_output_probe(request) for request in requests] == [True] * 5 + [False] * 2
+    assert jitter.call_args_list == [mocker.call(0, upper) for upper in (0.010, 0.015, 0.010, 0.010)]
+
+
 @pytest.mark.asyncio
 async def test_concurrent_direct_compute_scores_probe_the_endpoint_once():
     """Direct callers may gather many compute_scores() with no run session to cache detection.
@@ -1838,16 +1932,22 @@ class TestPreflightLockLifecycle:
     """
 
     @pytest.mark.asyncio
-    async def test_resolve_models_keeps_the_preflight_lock(self):
+    async def test_resolve_models_keeps_the_preflight_lock(self, mocker: MockerFixture):
         metric = LLMJudgeMetric(model=ModelRef(root="workspace/judge"), scores=[_make_metric_score()])
         lock = metric._require_preflight_lock()
 
-        await metric.resolve_models(_RegisteredModelResolver())
-
-        assert metric._preflight_lock is lock, (
-            "resolve_models must not clear the preflight lock: doing so splits preflight "
-            "synchronisation while a concurrent compute_scores() is mid-probe"
+        metric.set_inference_fn(
+            mocker.AsyncMock(return_value={"choices": [{"message": {"content": '{"__nhx_probe_score": 1}'}}]})
         )
+        async with lock:
+            resolving = asyncio.create_task(metric.resolve_models(_RegisteredModelResolver()))
+            probing = asyncio.create_task(metric.preflight())
+            await asyncio.sleep(0)
+            assert not resolving.done()
+        await asyncio.gather(resolving, probing)
+
+        assert metric._preflight_lock is lock
+        assert not metric._has_unresolved_structured_output_hook()
 
     def test_deepcopy_starts_with_a_fresh_preflight_lock(self):
         metric = LLMJudgeMetric(model=_make_model(), scores=[_make_metric_score()])
