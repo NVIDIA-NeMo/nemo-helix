@@ -154,6 +154,8 @@ def _spec(tmp_path: Path, **overrides: Any) -> GymHostSpec:
         "egress_allow": (GymHostEgressRule(host="inference.example.com", port=443),),
         "runtime_http_port": _free_port(),
         "entrypoint": (sys.executable, "-I", str(FAKE_HOST)),
+        # Port connections require async; the mailbox ignores the protocol, so one default serves both routes.
+        "rollout_protocol": "async",
     }
     values.update(overrides)
     return GymHostSpec(**values)
@@ -479,6 +481,24 @@ async def test_the_preflight_counts_the_mailbox_wait_only_when_requests_use_the_
     through_ports = backend.capabilities.port_connections
     expected = sandbox_backend._START_TIMEOUT_S if through_ports else 600.0 + sandbox_backend._ROUND_OVERHEAD_S
     assert backend.needs[0].longest_command_s == expected
+
+
+@pytest.mark.parametrize("backend", [True], indirect=True)
+async def test_port_connections_refuse_the_sync_protocol_before_creating_a_sandbox(
+    tmp_path: Path, backend: RecordingBackend
+) -> None:
+    """A dropped port connection would lose a whole sync batch, so the host is refused up front, with the fix."""
+    with pytest.raises(UnsupportedOperation, match="rollout_protocol set to async"):
+        await _provider(tmp_path).create_host(_spec(tmp_path, rollout_protocol="sync"))
+    assert await backend.list_sandboxes({JOB_ID_METADATA_KEY: "job-1"}) == []
+
+
+async def test_the_mailbox_accepts_the_sync_protocol(
+    tmp_path: Path, backend: RecordingBackend, state_dir: Path
+) -> None:
+    """Only port connections need async; mailbox hosts keep working on sync, as before."""
+    async with _running_host(_provider(tmp_path), _spec(tmp_path, rollout_protocol="sync")) as handle:
+        assert handle.host_id
 
 
 @pytest.mark.parametrize("backend", [True], indirect=True)

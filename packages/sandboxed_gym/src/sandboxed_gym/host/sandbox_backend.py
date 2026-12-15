@@ -45,10 +45,10 @@ backend's ordinary commands to start the host, stop it, and read its status and 
   round to go in and another to come back, which callers add to their timeouts (``transit_s``).
 
 A port connection that drops mid-request leaves the request's outcome unknown, and the stream drops whenever
-the backend's connection does, such as when a managed runtime restarts. So pair port connections with
+the backend's connection does, such as when a managed runtime restarts. So port connections require
 ``sandbox.rollout_protocol: async``: the orchestrator then submits each batch under its own id and polls for
-the results, and a dropped connection costs a retry rather than the batch. Prefer it over the default
-``sync`` protocol, which holds one connection open per batch for as long as the rollouts take.
+the results, and a dropped connection costs a retry rather than the batch. A host on ``sync``, which holds
+one connection open per batch for as long as the rollouts take, is refused before its sandbox is created.
 
 Not supported yet:
 
@@ -262,13 +262,17 @@ class SandboxBackendGymHostProvider:
             UnsupportedOperation: The backend can't run this host. Nothing was created.
         """
         sandbox_spec = self._sandbox_spec(spec)
+        through_ports = _port_connector(backend) is not None
 
         # Ask first, so an unsupported host fails before anything is created or billed.
         needs = WorkloadNeeds(
             lifetime_s=float(spec.ttl_s) if spec.ttl_s else None,
-            longest_command_s=self._longest_command_s(through_ports=_port_connector(backend) is not None),
+            longest_command_s=self._longest_command_s(through_ports=through_ports),
         )
-        if reasons := await backend.check(sandbox_spec, needs):
+        reasons = await backend.check(sandbox_spec, needs)
+        if through_ports and spec.rollout_protocol != "async":
+            reasons = [*reasons, _SYNC_OVER_PORTS]
+        if reasons:
             raise UnsupportedOperation(
                 f"the Gym host can't run on the {self._backend_name} backend: {'; '.join(reasons)}"
             )
@@ -697,6 +701,14 @@ def _masked_values(env: Mapping[str, str]) -> list[str]:
     if secret_values(job_env):
         masked.append(env[JOB_ENV_ENV_KEY])
     return masked
+
+
+#: Why a port-connection host refuses the sync protocol. A port connection drops whenever the backend's own
+#: connection does, and a sync batch holds one request open for its whole run, so one drop would lose it.
+_SYNC_OVER_PORTS = (
+    "this backend reaches the host through port connections, which need sandbox.rollout_protocol set to async "
+    "(a dropped connection then costs a retry instead of the whole batch)"
+)
 
 
 def _port_connector(backend: SandboxBackend) -> PortConnector | None:
