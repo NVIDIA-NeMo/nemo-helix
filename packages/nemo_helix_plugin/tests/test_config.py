@@ -24,6 +24,7 @@ from nemo_helix_plugin.config import (
     set_nemo_config_override,
 )
 from pydantic import Field
+from pydantic_settings import SettingsConfigDict
 
 # ---------------------------------------------------------------------------
 # Helpers — concrete config classes used across tests
@@ -52,6 +53,19 @@ class _GadgetConfig(NemoConfig):
 # ---------------------------------------------------------------------------
 # __init_subclass__ enforcement
 # ---------------------------------------------------------------------------
+
+
+def test_subclass_keeps_its_own_model_config_settings() -> None:
+    """A plugin config can add settings such as hide_input_in_errors; the framework's own settings still apply."""
+
+    class _QuietConfig(NemoConfig):
+        plugin_name: ClassVar[str] = "test_quiet"
+        plugin_description: ClassVar[str] = "Keeps its own settings."
+        model_config = SettingsConfigDict(hide_input_in_errors=True)
+
+    assert _QuietConfig.model_config.get("hide_input_in_errors") is True
+    assert _QuietConfig.model_config.get("env_prefix") == "NEMO_TEST_QUIET_"
+    assert _QuietConfig.model_config.get("extra") == "allow"
 
 
 def test_valid_subclass_no_error() -> None:

@@ -168,7 +168,7 @@ By default a profile's sandboxes run on the platform's OpenSandbox server. A pro
 | `platform_egress` | `false` | Run the backend's sandboxes under their platform's own network rules instead of `egress_allow`. Only with `backend`, and with no `egress_allow` or `agent_channel` hosts |
 
 - The package that registers the backend must be installed where the task Job runs Harbor: use a `dispatcher_image` that includes it.
-- A backend reads its credential from a file. Mount the Secret that holds it in a Jobs execution profile used only by task Jobs, and make that profile the only `dispatcher_profiles` entry. Don't use `default`: every job on a profile can read what it mounts.
+- A backend reads its credential from a file. Mount the Secret that holds it in a Jobs execution profile used only by task Jobs, and make that profile the only `dispatcher_profiles` entry, so other jobs don't get it. This isn't access control: anyone who can create jobs in a workspace can choose that profile. The OpenSandbox API key has the same exposure today. Use a credential that can only manage sandboxes.
 - In `backend_options`, give the file's path under an option ending in `_file` or `_path`, such as `token_file: /etc/sandbox-backend/token`. Don't put the credential itself there: run plans and Harbor's job files keep a copy of these options, so the config refuses anything that looks like a credential.
 - `connection`, `egress_verification`, `agent_setup_egress` and `gpu_types` only apply to OpenSandbox, so a backend profile refuses them.
 - A backend runs single-container tasks only. Submit refuses a compose task on a backend profile with `multi_container_not_yet_supported`.
