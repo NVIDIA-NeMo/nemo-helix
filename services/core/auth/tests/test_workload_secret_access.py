@@ -23,7 +23,7 @@ from nemo_helix_plugin.auth import AuthContext
 from nemo_helix_plugin.entities.client import AsyncEntitiesClient
 from nemo_helix_plugin.secrets.client import SecretsClient
 from nemo_helix_plugin.secrets.grants import ReadableSecretsGrant
-from nemo_helix_plugin.secrets.types import HelixSecretCreateRequest
+from nemo_helix_plugin.secrets.types import HelixSecretCreateRequest, HelixSecretUpdateRequest
 from nemo_helix_plugin.workspaces.client import WorkspacesClient
 from nemo_helix_plugin.workspaces.types import (
     CreateWorkspaceMemberRequest,
@@ -115,6 +115,8 @@ def launcher_binary(tmp_path_factory: pytest.TempPathFactory) -> Path:
         "cross-workspace-allowed",
         "alias-grant",
         "undeclared",
+        "recreated",
+        "rotated",
         "scope-denied",
         "tampered",
     ],
@@ -210,11 +212,16 @@ def test_signed_workload_reads_persisted_secret(
         for name in secret_values:
             workspaces.create_workspace(body=CreateWorkspaceRequest(name=name), query_params=no_wait_workspace).data()
         reload_policy()
-        for name, value in secret_values.items():
-            SecretsClient.from_client(admin).create_secret(
+        secrets = SecretsClient.from_client(admin)
+        secret_ids = {
+            name: secrets.create_secret(
                 workspace=name,
                 body=HelixSecretCreateRequest(name="credential", value=SecretStr(value)),
-            ).data()
+            )
+            .data()
+            .id
+            for name, value in secret_values.items()
+        }
         creator = Principal(
             id="creator-id",
             email="creator@example.com",
@@ -275,9 +282,9 @@ def test_signed_workload_reads_persisted_secret(
         job_fields = {"job_id": "runtime-job", "attempt_id": "attempt-1", "step_id": "step-1"} if kind == "job" else {}
         if kind == "job":
             # The Jobs controller grants a step's token the Secrets the step declared.
-            readable = [f"{other}/credential"]
+            readable = {f"{other}/credential": secret_ids[other]}
             if outcome != "undeclared":
-                readable.append(f"{workspace}/credential")
+                readable[f"{workspace}/credential"] = secret_ids[workspace]
             auth_context.service_attributes = {
                 "evals": {"build": "b-1"},
                 **ReadableSecretsGrant(readable=readable).service_attributes(),
@@ -311,6 +318,18 @@ def test_signed_workload_reads_persisted_secret(
             )
         else:
             token = _exchange(ctx, proof, proof_kind, outcome)
+        if outcome == "recreated":
+            # A Secret deleted and created again under its name after the token was issued is a different Secret.
+            secrets.delete_secret(workspace=workspace, name="credential")
+            secrets.create_secret(
+                workspace=workspace,
+                body=HelixSecretCreateRequest(name="credential", value=SecretStr("replacement-value")),
+            ).data()
+        if outcome == "rotated":
+            secret_values[workspace] = "rotated-value"
+            secrets.update_secret(
+                workspace=workspace, name="credential", body=HelixSecretUpdateRequest(value=SecretStr("rotated-value"))
+            ).data()
         if outcome == "tampered":
             parts = token.split(".")
             parts[2] = ("A" if parts[2][0] != "A" else "B") + parts[2][1:]
@@ -359,7 +378,7 @@ def test_signed_workload_reads_persisted_secret(
             flush=True,
         )
         # Only a token whose grant lists the Secret reads its value: a Deployment's has no grant.
-        allowed = kind == "job" and outcome in {"allowed", "cross-workspace-allowed", "alias-grant"}
+        allowed = kind == "job" and outcome in {"allowed", "cross-workspace-allowed", "alias-grant", "rotated"}
         assert response.status_code == (200 if allowed else 401 if outcome == "tampered" else 403), response.text
         if allowed:
             assert response.json()["value"] == secret_values[target]

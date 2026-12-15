@@ -19693,6 +19693,15 @@ components:
             reads through the Secrets API while it runs. Authorized at job creation.
             A step's workload can read the value of only these Secrets and its `from_secret`
             ones.
+        secret_ids:
+          additionalProperties:
+            type: string
+          type: object
+          title: Secret Ids
+          description: 'Set by the Jobs service when it authorizes the job: the ID
+            of each Secret the step declares, keyed by `workspace/name`. The step''s
+            workload can read a Secret''s value only while the name still refers to
+            that Secret. A submitted value is replaced.'
         lifecycle:
           allOf:
           - $ref: '#/components/schemas/StepLifecycle'
@@ -20139,6 +20148,12 @@ components:
       description: Request body for creating a new platform secret.
     HelixSecretResponse:
       properties:
+        id:
+          title: Id
+          description: The secret's ID. A secret deleted and created again under the
+            same name gets a new ID. Null for the platform's default NGC API key,
+            which is read from the environment.
+          type: string
         name:
           type: string
           title: Name

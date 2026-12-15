@@ -286,11 +286,12 @@ async def delete_secret(
             ) from exc
 
 
-def _refuse_undeclared(undeclared: bool) -> None:
-    if undeclared:
+def _require_granted(grant: ReadableSecretsGrant | None, secret: HelixSecret) -> None:
+    if grant is not None and not grant.allows(secret.workspace, secret.name, secret.id or None):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="A Job can read only the Secrets its step declares, through from_secret or secret_refs.",
+            detail="A Job can read only the Secrets its step declares through from_secret or secret_refs, "
+            "and only the Secret each name referred to when the Job was created.",
         )
 
 
@@ -321,14 +322,16 @@ async def access_secret(
         workload = (
             auth_client.principal.verified_workload_delegation and auth_client.principal.caller_kind == "principal"
         )
-        undeclared = workload and not ReadableSecretsGrant.from_service_attributes(
-            auth_client.workload_service_attributes(SECRETS_SERVICE)
-        ).allows(workspace, name)
+        grant = (
+            ReadableSecretsGrant.from_service_attributes(auth_client.workload_service_attributes(SECRETS_SERVICE))
+            if workload
+            else None
+        )
 
         # If the secret is the default NGC API key secret, return its value directly
         if is_default_ngc_api_key(platform_config, workspace, name):
             default_key = _require_default_ngc_api_key(platform_config, workspace, name)
-            _refuse_undeclared(undeclared)
+            _require_granted(grant, default_key)
             return schemas.HelixSecretAccessResponse(name=name, workspace=workspace, value=default_key._data)
 
         try:
@@ -338,7 +341,7 @@ async def access_secret(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Secret {workspace}/{name} not found",
             )
-        _refuse_undeclared(undeclared)
+        _require_granted(grant, secret)
 
         try:
             encryptor = get_encryptor_by_name(secret._secret_provider)

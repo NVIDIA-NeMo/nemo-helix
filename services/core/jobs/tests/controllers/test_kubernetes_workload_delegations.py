@@ -100,10 +100,14 @@ def test_manager_registers_pod_uid_bound_delegation(test_step_pending_with_auth_
         HelixJobEnvironmentVariable(name="PLAIN", value="1"),
     ]
     test_step_pending_with_auth_context.step_spec.secret_refs = ["team/shared", "default/key"]
+    test_step_pending_with_auth_context.step_spec.secret_ids = {
+        "team/shared": "secret-shared",
+        "default/key": "secret-key",
+    }
     # A creator can't grant its own Secrets: the controller replaces any it set.
     test_step_pending_with_auth_context.auth_context.service_attributes = {
         "evals": {"build": "b-1"},
-        "secrets": {"readable": ["other/forged"]},
+        "secrets": {"readable": {"other/forged": None}},
     }
     core_v1 = MagicMock()
     core_v1.list_namespaced_pod.return_value = client.V1PodList(items=[_pod("pod-uid-123")])
@@ -137,7 +141,7 @@ def test_manager_registers_pod_uid_bound_delegation(test_step_pending_with_auth_
     )
     expected_context.service_attributes = {
         "evals": {"build": "b-1"},
-        "secrets": {"readable": ["default/key", "team/shared"]},
+        "secrets": {"readable": {"default/key": "secret-key", "team/shared": "secret-shared"}},
     }
     assert delegation.auth_context == expected_context
     assert delegation.expires_at > datetime.datetime.now(datetime.timezone.utc)

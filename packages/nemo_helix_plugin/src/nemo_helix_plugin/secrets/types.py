@@ -26,6 +26,11 @@ from typing_extensions import Required
 class HelixSecretResponse(BaseModel):
     """Response model for a platform secret."""
 
+    id: str | None = Field(
+        default=None,
+        description="The secret's ID. A secret deleted and created again under the same name gets a new ID. "
+        "Null for the platform's default NGC API key, which is read from the environment.",
+    )
     name: str = Field(description="The name of the secret")
     workspace: str = Field(description="The workspace ID the secret belongs to")
     description: str | None = Field(default=None, description="An optional description of the secret")

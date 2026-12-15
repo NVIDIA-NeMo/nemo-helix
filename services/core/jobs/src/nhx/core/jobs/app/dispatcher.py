@@ -362,12 +362,11 @@ class JobDispatcher:
                     raise JobSecretValidationError(
                         "A gateway credential or input fileset is not accessible to the caller."
                     ) from exc
-            from_secret_refs = [env.from_secret.name for env in step.environment or [] if env.from_secret]
-            for ref in [*from_secret_refs, *step.secret_refs]:
-                secret_ref = parse_entity_ref(ref, default_workspace=job_workspace)
-                workspace, secret_name = secret_ref.workspace, secret_ref.name
+            secret_ids: dict[str, str | None] = {}
+            for ref in step.declared_secrets(job_workspace):
+                workspace, secret_name = ref.split("/", 1)
                 try:
-                    await self.secrets.get_secret(name=secret_name, workspace=workspace)
+                    secret_ids[ref] = (await self.secrets.get_secret(name=secret_name, workspace=workspace)).id
                 except ClientNotFoundError as exc:
                     raise JobSecretValidationError(f"Secret '{workspace}/{secret_name}' not found.") from exc
                 except ClientPermissionDeniedError as exc:
@@ -376,6 +375,7 @@ class JobDispatcher:
                     ) from exc
                 except (BadRequestError, UnprocessableEntityError) as exc:
                     raise JobSecretValidationError(f"Invalid Secret reference '{workspace}/{secret_name}'.") from exc
+            step.secret_ids = secret_ids
 
     async def create_job(
         self,

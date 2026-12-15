@@ -24,7 +24,7 @@ workload_delegation_expires_at = _workload_identity.workload_delegation_expires_
 def step_service_attributes(step: HelixJobStepWithContext) -> ServiceAttributes:
     """The grants a step's workload tokens carry: its Job's, plus the Secrets the step declares."""
     granted = copy.deepcopy(step.auth_context.service_attributes) if step.auth_context is not None else {}
-    readable = step.step_spec.declared_secrets(step.workspace) if step.step_spec is not None else []
+    readable = step.step_spec.bound_secrets(step.workspace) if step.step_spec is not None else {}
     return {**granted, **ReadableSecretsGrant(readable=readable).service_attributes()}
 
 

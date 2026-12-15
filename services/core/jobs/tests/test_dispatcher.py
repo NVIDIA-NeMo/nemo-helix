@@ -67,6 +67,7 @@ from nhx.core.jobs.app.dispatcher import (
 )
 from nhx.core.jobs.app.schemas import (
     HelixJobEnvironmentVariable,
+    HelixJobSecretEnvironmentVariableRef,
     HelixJobStepSpec,
     StepLifecycle,
 )
@@ -4302,6 +4303,7 @@ async def test_validate_job_secrets_checks_env_names_before_secret_lookups():
 async def test_validate_job_secrets_checks_each_secret_ref_like_a_from_secret_reference():
     dispatcher = JobDispatcher.__new__(JobDispatcher)
     dispatcher.secrets = AsyncMock()
+    dispatcher.secrets.get_secret.return_value = SimpleNamespace(id="secret-id")
     spec = TestConstants.PLATFORM_SPEC.model_copy(deep=True)
     spec.steps[0].environment = []
     spec.steps[0].secret_refs = ["key", "team/shared"]
@@ -4312,6 +4314,31 @@ async def test_validate_job_secrets_checks_each_secret_ref_like_a_from_secret_re
         {"name": "key", "workspace": "default"},
         {"name": "shared", "workspace": "team"},
     ]
+
+
+@pytest.mark.asyncio
+async def test_validate_job_secrets_binds_each_declared_secret_to_its_current_id():
+    """The step's token may later read a Secret only while its name still refers to the Secret authorized here."""
+    dispatcher = JobDispatcher.__new__(JobDispatcher)
+    dispatcher.secrets = AsyncMock()
+    ids = {("default", "key"): "secret-key", ("team", "shared"): "secret-shared", ("system", "ngc-api-key"): None}
+    dispatcher.secrets.get_secret.side_effect = lambda *, name, workspace: SimpleNamespace(
+        id=ids[(workspace, name)], name=name, workspace=workspace
+    )
+    spec = TestConstants.PLATFORM_SPEC.model_copy(deep=True)
+    spec.steps[0].environment = [
+        HelixJobEnvironmentVariable(name="KEY", from_secret=HelixJobSecretEnvironmentVariableRef(name="key"))
+    ]
+    spec.steps[0].secret_refs = ["team/shared", "system/ngc-api-key"]
+    spec.steps[0].secret_ids = {"team/shared": "forged", "other/forged": "forged"}
+
+    await dispatcher.validate_job_secrets(spec, "default")
+
+    assert spec.steps[0].secret_ids == {
+        "default/key": "secret-key",
+        "team/shared": "secret-shared",
+        "system/ngc-api-key": None,
+    }
 
 
 @pytest.mark.asyncio

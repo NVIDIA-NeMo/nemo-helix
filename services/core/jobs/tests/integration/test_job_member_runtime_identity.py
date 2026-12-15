@@ -101,11 +101,16 @@ def test_member_credentials_use_authenticated_identity_not_saved_metadata(servic
                 query_params={"wait_role_propagation": False},
             )
         portal.call(apply_embedded_policy_document)
-        for workspace in ("own", *victim_bindings):
-            SecretsClient.from_client(admin).create_secret(
+        secret_ids = {
+            f"{workspace}/credential": SecretsClient.from_client(admin)
+            .create_secret(
                 workspace=workspace,
                 body=HelixSecretCreateRequest(name="credential", value=SecretStr(f"secret-{workspace}")),
             )
+            .data()
+            .id
+            for workspace in ("own", *victim_bindings)
+        }
 
         config = get_auth_config()
         with (
@@ -131,9 +136,7 @@ def test_member_credentials_use_authenticated_identity_not_saved_metadata(servic
             # Neither the authenticated delegation nor Alice's unmodified workload
             # credential has access to any victim workspace before member creation.
             # Grant every credential, as a step declaring them all would, so only identity can deny a read.
-            readable = ReadableSecretsGrant(
-                readable=[f"{workspace}/credential" for workspace in ("own", *victim_bindings)]
-            ).service_attributes()
+            readable = ReadableSecretsGrant(readable=secret_ids).service_attributes()
             alice_token = issue_subprocess_job_access_token(
                 config, task_id="task-alice", submitter=alice, service_attributes=readable
             )

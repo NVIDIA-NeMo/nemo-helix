@@ -163,6 +163,12 @@ class HelixJobStepSpec(JobSpecModel):
         "while it runs. Authorized at job creation. A step's workload can read the value of only these Secrets "
         "and its `from_secret` ones.",
     )
+    secret_ids: dict[str, str | None] = Field(
+        default_factory=dict,
+        description="Set by the Jobs service when it authorizes the job: the ID of each Secret the step declares, "
+        "keyed by `workspace/name`. The step's workload can read a Secret's value only while the name still refers "
+        "to that Secret. A submitted value is replaced.",
+    )
     lifecycle: StepLifecycle = Field(
         default_factory=StepLifecycle, description="Lifecycle configuration settings for the step"
     )
@@ -189,6 +195,10 @@ class HelixJobStepSpec(JobSpecModel):
         refs = [env.from_secret.name for env in self.environment or [] if env.from_secret is not None]
         parsed = (parse_entity_ref(ref, default_workspace=workspace) for ref in [*refs, *self.secret_refs])
         return sorted({f"{ref.workspace}/{ref.name}" for ref in parsed})
+
+    def bound_secrets(self, workspace: str) -> dict[str, str | None]:
+        """The declared Secrets whose IDs were recorded at authorization, as ``workspace/name`` to ID."""
+        return {ref: self.secret_ids[ref] for ref in self.declared_secrets(workspace) if ref in self.secret_ids}
 
     @property
     def requires_persistent_storage(self) -> bool:
