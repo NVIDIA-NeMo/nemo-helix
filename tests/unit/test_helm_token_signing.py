@@ -364,6 +364,7 @@ def _run_token_signing_secret_with_mock_lookup(
     secret_lookup: dict[str, Any],
     configmap_lookup: dict[str, Any],
     generate_secret: bool = True,
+    workload_mount_enabled: bool = True,
     existing_secret_name: str = "",
 ) -> subprocess.CompletedProcess[str]:
     _require_helm()
@@ -386,8 +387,10 @@ def _run_token_signing_secret_with_mock_lookup(
     )
     (templates / "secret.yaml").write_text(patched)
     generate_flag = "true" if generate_secret else ""
+    workload_mount_flag = "true" if workload_mount_enabled else ""
     (templates / "_helpers.tpl").write_text(
         f'{{{{- define "nemo-helix.tokenSigningGenerateSecret" -}}}}{generate_flag}{{{{- end -}}}}\n'
+        f'{{{{- define "nemo-helix.tokenSigningWorkloadMountEnabled" -}}}}{workload_mount_flag}{{{{- end -}}}}\n'
         f'{{{{- define "nemo-helix.tokenSigningExistingSecretName" -}}}}{existing_secret_name}{{{{- end -}}}}\n'
         '{{- define "nemo-helix.tokenSigningSecretName" -}}test-token-signing{{- end -}}\n'
         '{{- define "nemo-helix.tokenSigningSecretKey" -}}private-key.pem{{- end -}}\n'
@@ -698,3 +701,40 @@ def test_upgrade_switching_to_existing_secret_drops_generated_secret(tmp_path: P
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == ""
+
+
+def test_upgrade_fails_when_workload_removes_manual_token_private_key_file(tmp_path: Path) -> None:
+    manual_docs = _render_chart("-f", str(HELM_DIR / "ci/21-api-extra-volumes.yaml"))
+    prior_configmap = next(
+        doc for doc in manual_docs if doc["kind"] == "ConfigMap" and "config.yaml" in doc.get("data", {})
+    )
+
+    result = _run_token_signing_secret_with_mock_lookup(
+        tmp_path,
+        is_upgrade=True,
+        workload_mount_enabled=True,
+        secret_lookup={},
+        configmap_lookup=prior_configmap,
+    )
+    assert result.returncode != 0
+    assert "not found on upgrade" in result.stderr
+    assert "secrets.tokenSigning.existingSecret.name" in result.stderr
+
+
+def test_upgrade_generates_platform_key_when_workload_keeps_separate_key(tmp_path: Path) -> None:
+    manual_docs = _render_chart("-f", str(HELM_DIR / "ci/21-api-extra-volumes.yaml"))
+    prior_configmap = next(
+        doc for doc in manual_docs if doc["kind"] == "ConfigMap" and "config.yaml" in doc.get("data", {})
+    )
+
+    result = _run_token_signing_secret_with_mock_lookup(
+        tmp_path,
+        is_upgrade=True,
+        workload_mount_enabled=False,
+        secret_lookup={},
+        configmap_lookup=prior_configmap,
+    )
+    assert result.returncode == 0, result.stderr
+    rendered = yaml.safe_load(result.stdout)
+    pem = base64.b64decode(rendered["data"]["private-key.pem"]).decode()
+    assert pem.startswith("-----BEGIN RSA PRIVATE KEY-----")
