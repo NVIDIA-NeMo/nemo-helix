@@ -17,6 +17,7 @@ import {
   getIntakeSessionRoute,
   getIntakeSessionTraceRoute,
   getWorkspaceBaseModelsRoute,
+  getWorkspaceCustomizationJobListRoute,
   getWorkspaceInferenceProvidersRoute,
   getBaseModelDetailRoute,
   getModelDetailRoute,
@@ -184,6 +185,49 @@ describe('getWorkspaceBaseModelsRoute (deep linking)', () => {
     expect(getWorkspaceBaseModelsRoute(workspace, { searchParams })).toBe(
       '/workspaces/my-workspace/base-models?s=llama&sort=-created_at'
     );
+  });
+});
+
+describe('getWorkspaceCustomizationJobListRoute (panel deep linking)', () => {
+  const workspace = 'my-workspace';
+
+  it('returns the fine-tuning list path when no model is provided', () => {
+    expect(getWorkspaceCustomizationJobListRoute(workspace)).toBe(
+      '/workspaces/my-workspace/fine-tune'
+    );
+  });
+
+  it('defaults to the details path segment when a model is provided without a tab', () => {
+    expect(getWorkspaceCustomizationJobListRoute(workspace, { model: 'my-model' })).toBe(
+      '/workspaces/my-workspace/fine-tune/models/my-model/details'
+    );
+  });
+
+  it('nests the adapter under its model and appends the tab segment', () => {
+    expect(
+      getWorkspaceCustomizationJobListRoute(workspace, {
+        model: 'my-model',
+        adapter: 'my-adapter',
+        tab: ModelDetailTab.Chat,
+      })
+    ).toBe('/workspaces/my-workspace/fine-tune/models/my-model/adapters/my-adapter/chat');
+  });
+
+  it('ignores an adapter without a model', () => {
+    expect(getWorkspaceCustomizationJobListRoute(workspace, { adapter: 'my-adapter' })).toBe(
+      '/workspaces/my-workspace/fine-tune'
+    );
+  });
+
+  it('preserves provided query params on list and panel paths', () => {
+    const searchParams = new URLSearchParams({ s: 'qwen', sort: '-created_at' });
+
+    expect(getWorkspaceCustomizationJobListRoute(workspace, { searchParams })).toBe(
+      '/workspaces/my-workspace/fine-tune?s=qwen&sort=-created_at'
+    );
+    expect(
+      getWorkspaceCustomizationJobListRoute(workspace, { model: 'my-model', searchParams })
+    ).toBe('/workspaces/my-workspace/fine-tune/models/my-model/details?s=qwen&sort=-created_at');
   });
 });
 
