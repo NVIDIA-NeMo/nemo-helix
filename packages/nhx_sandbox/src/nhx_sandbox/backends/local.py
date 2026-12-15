@@ -8,7 +8,8 @@ filesystem, and it reports ``Isolation.NONE``. It exists so the conformance suit
 the protocol can be tested without a cluster. Never use it for untrusted code.
 
 Egress is stored and read back but not enforced, so the conformance suite's egress checks are skipped.
-``delete`` removes the directory but doesn't stop commands still running in it.
+``delete`` removes the directory but doesn't stop commands still running in it. Port connections go to
+this machine's loopback, which its "sandboxes" share.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ from nhx_sandbox.core.backend import (
     ExecRequest,
     ExecResult,
     Isolation,
+    PortConnection,
     SandboxInfo,
     SandboxPhase,
     SandboxRef,
@@ -45,7 +47,13 @@ from nhx_sandbox.core.backend import (
     require_egress_policy,
     require_own_ref,
 )
-from nhx_sandbox.core.errors import RevisionConflict, SandboxBackendError, SandboxNotFound, UnsupportedOperation
+from nhx_sandbox.core.errors import (
+    PortRefused,
+    RevisionConflict,
+    SandboxBackendError,
+    SandboxNotFound,
+    UnsupportedOperation,
+)
 from nhx_sandbox.egress import EgressPolicy
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -100,6 +108,7 @@ class LocalProcessBackend:
         multi_container=False,
         egress_per_sandbox=True,
         concurrent_exec=True,
+        port_connections=True,
         # Env goes straight to the local process and is never written down.
         confidential_exec_env=True,
     )
@@ -247,10 +256,48 @@ class LocalProcessBackend:
         sandbox.revision = next(self._revisions)
         return await self.get_egress(ref)
 
+    async def connect_port(self, ref: SandboxRef, port: int) -> PortConnection:
+        self._require(ref)
+        if not 1 <= port <= 65535:
+            raise ValueError(f"port must be between 1 and 65535, got {port}")
+        try:
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        except ConnectionRefusedError as exc:
+            raise PortRefused(f"nothing is listening on port {port} in sandbox {ref.name}") from exc
+        except OSError as exc:
+            raise SandboxBackendError(f"could not connect to port {port} in sandbox {ref.name}: {exc}") from exc
+        return _StreamConnection(reader, writer)
+
     async def aclose(self) -> None:
         """Remove every directory this backend made; unlike a real sandbox, nothing else could ever find them."""
         for sandbox in list(self._sandboxes.values()):
             await self.delete(sandbox.ref)
+
+
+class _StreamConnection:
+    """A ``PortConnection`` over a local TCP connection, raising the backend errors in place of ``OSError``."""
+
+    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self._reader = reader
+        self._writer = writer
+
+    async def read(self, max_bytes: int = 65536) -> bytes:
+        try:
+            return await self._reader.read(max_bytes)
+        except OSError as exc:
+            raise SandboxBackendError(f"the port connection failed: {exc}") from exc
+
+    async def write(self, data: bytes) -> None:
+        try:
+            self._writer.write(data)
+            await self._writer.drain()
+        except OSError as exc:
+            raise SandboxBackendError(f"the port connection failed: {exc}") from exc
+
+    async def aclose(self) -> None:
+        self._writer.close()
+        with contextlib.suppress(OSError):
+            await self._writer.wait_closed()
 
 
 class LocalBackendOptions(BaseModel):

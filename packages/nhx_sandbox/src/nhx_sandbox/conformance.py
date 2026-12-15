@@ -31,6 +31,8 @@ from nhx_sandbox.core.backend import (
     ExecRequest,
     ExecResult,
     PlatformEgress,
+    PortConnection,
+    PortConnector,
     SandboxBackend,
     SandboxPhase,
     SandboxRef,
@@ -38,7 +40,13 @@ from nhx_sandbox.core.backend import (
     WorkloadNeeds,
     WorkloadUser,
 )
-from nhx_sandbox.core.errors import RevisionConflict, SandboxLost, SandboxNotFound, UnsupportedOperation
+from nhx_sandbox.core.errors import (
+    PortRefused,
+    RevisionConflict,
+    SandboxLost,
+    SandboxNotFound,
+    UnsupportedOperation,
+)
 from nhx_sandbox.egress import EgressPolicy, EgressRule
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -379,6 +387,69 @@ async def _egress_live_update(ctx: _Context) -> None:
     _expect(after.exit_code != 0, "a revoked host was still reachable")
 
 
+#: Prints a port nothing in the sandbox listens on, for the port case.
+_FREE_PORT = "python3 -c \"import socket; s = socket.socket(); s.bind(('127.0.0.1', 0)); print(s.getsockname()[1])\""
+#: Echoes one connection's bytes back, then exits. It gives up after a minute, so it never outlives the suite.
+_ECHO_SERVER = """
+import socket, sys
+server = socket.create_server(("127.0.0.1", int(sys.argv[1])))
+server.settimeout(60)
+connection, _ = server.accept()
+connection.settimeout(60)
+while data := connection.recv(65536):
+    connection.sendall(data)
+"""
+
+
+async def _port_connections(ctx: _Context) -> None:
+    """A port nothing listens on is refused, and a connection carries bytes both ways unchanged."""
+    if not isinstance(ctx.backend, PortConnector) or not ctx.backend.capabilities.port_connections:
+        raise _Skip("the backend can't connect to ports inside a sandbox")
+    connector: PortConnector = ctx.backend
+    found = await ctx.sh(_FREE_PORT)
+    _expect(found.exit_code == 0, f"couldn't find a free port: {found.stderr[-300:]}")
+    port = int(found.stdout.strip())
+
+    try:
+        await (await connector.connect_port(ctx.ref, port)).aclose()
+    except PortRefused:
+        pass
+    else:
+        raise AssertionError(f"port {port} accepted a connection with nothing listening on it")
+
+    started = await ctx.sh(f"nohup python3 -c {shlex.quote(_ECHO_SERVER)} {port} >/dev/null 2>&1 &")
+    _expect(started.exit_code == 0, f"couldn't start the echo server: {started.stderr[-300:]}")
+    connection = await _connect_when_listening(connector, ctx.ref, port)
+    # Several times the 16 KiB a backend may carry in one message, with every byte value.
+    payload = bytes(range(256)) * 1024
+    # Written while reading, since the echo would stall once both directions' buffers are full.
+    writing = asyncio.ensure_future(connection.write(payload))
+    received = bytearray()
+    try:
+        while len(received) < len(payload):
+            chunk = await asyncio.wait_for(connection.read(), timeout=30)
+            if not chunk:
+                break
+            received += chunk
+        await writing
+    finally:
+        writing.cancel()
+        await connection.aclose()
+    _expect(bytes(received) == payload, f"{len(payload)} bytes sent, {len(received)} came back different")
+
+
+async def _connect_when_listening(connector: PortConnector, ref: SandboxRef, port: int) -> PortConnection:
+    """Connect to ``port`` once the server just started there listens, retrying refusals for up to 30 seconds."""
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            return await connector.connect_port(ref, port)
+        except PortRefused:
+            if time.monotonic() > deadline:
+                raise
+            await asyncio.sleep(0.5)
+
+
 async def _delete_is_idempotent(ctx: _Context) -> None:
     spec = ctx.spec.model_copy(
         update={"name_hint": "conf-del", "labels": {**ctx.spec.labels, "nhx-conformance-case": "delete"}}
@@ -410,6 +481,7 @@ CASES: tuple[tuple[str, Case], ...] = (
     ("get_and_list", _get_and_list),
     ("egress_denied_by_default", _egress_denied_by_default),
     ("egress_live_update", _egress_live_update),
+    ("port_connections", _port_connections),
     ("exec_cancel_stops_command", _exec_cancel_stops_command),
     ("delete_is_idempotent", _delete_is_idempotent),
 )
