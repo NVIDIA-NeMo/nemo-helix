@@ -166,8 +166,6 @@ export const SessionDetailView: FC<SessionDetailViewProps> = ({
       key={JSON.stringify([workspace, sessionId])}
       workspace={workspace}
       sessionId={sessionId}
-      traceCount={session?.trace_count}
-      spanCount={session?.span_count}
     />
   );
 

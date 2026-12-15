@@ -25,14 +25,7 @@ const show = () =>
     routes: [
       {
         path: '/session',
-        element: (
-          <SessionDeleteButton
-            workspace={DEFAULT_WORKSPACE}
-            sessionId={SESSION}
-            traceCount={2}
-            spanCount={7}
-          />
-        ),
+        element: <SessionDeleteButton workspace={DEFAULT_WORKSPACE} sessionId={SESSION} />,
       },
       { path: getIntakeTracesRoute(DEFAULT_WORKSPACE), element: <div>Remaining trace runs</div> },
     ],
@@ -55,27 +48,23 @@ it.each([false, true])('gates deletion on server permission (allowed: %s)', asyn
   server.use(http.get(PERMISSION, checked));
   show();
   await waitFor(() => expect(checked).toHaveBeenCalledOnce());
-  if (allowed)
+  if (allowed) {
     expect(await screen.findByRole('button', { name: 'Delete session telemetry' })).toBeVisible();
-  else
+  } else {
     expect(
       screen.queryByRole('button', { name: 'Delete session telemetry' })
     ).not.toBeInTheDocument();
+  }
 });
 
-it('explains the whole-session scope and counts before confirmation, and allows cancellation', async () => {
+it('explains the whole-session scope before confirmation, and allows cancellation', async () => {
   allow();
   const deleted = vi.fn(() => new HttpResponse(null, { status: 204 }));
   server.use(http.delete(DELETE, deleted));
   show();
   await userEvent.click(await screen.findByRole('button', { name: 'Delete session telemetry' }));
   const dialog = await screen.findByRole('dialog');
-  expect(within(dialog).getByText(/ALL current traces and spans/)).toHaveTextContent(
-    `Workspace: ${DEFAULT_WORKSPACE}. Session: ${SESSION}`
-  );
-  expect(within(dialog).getByText(/Traces: 2. Spans: 7/)).toHaveTextContent(
-    'Annotations and evaluator results are retained'
-  );
+  expect(within(dialog).getByText(/ALL current traces and spans/)).toBeVisible();
   await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
   expect(deleted).not.toHaveBeenCalled();
 });

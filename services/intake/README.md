@@ -318,8 +318,7 @@ Run `make refresh-openapi` after Intake route or schema changes.
 `DELETE /apis/intake/v2/workspaces/{workspace}/sessions/{id}` removes only the
 requested session's telemetry. An evaluation association found before the
 deletion writes blocks the request, including historical attribute spellings and
-references to deleted or missing evaluation records. Evaluations, experiments,
-evaluator results, and annotations retain their own policies.
+references to deleted or missing evaluation records.
 
 The caller needs workspace access, `intake.sessions.delete` (workspace Admin by
 default), and the `intake:write` or `platform:write` scope. Existing trace-index
@@ -329,7 +328,7 @@ service account, grant the account `ALTER DELETE` on the `spans` and
 
 | Response | Meaning | Next step |
 | --- | --- | --- |
-| `204` | Storage completed the session deletion. | Later uploads may recreate the session. |
+| `204` | Storage completed the session deletion. | No further action. |
 | `403` | The caller lacks permission, workspace access, or a write scope. | Check the caller's access. |
 | `404` | No live spans or trace-index entries remain for this session. | Check the workspace/session ID. |
 | `409` | The request found an evaluation association or conflicting trace-index ownership. | Check the conflict detail. |
@@ -341,7 +340,7 @@ hides deleted rows from reads. Background merges reclaim disk space.
 ### Studio and CLI
 
 Studio exposes **Delete session telemetry** in the session and selected-trace
-header. Confirmation identifies the workspace/session and shows available counts.
+header. Confirmation explains the whole-session scope.
 The action always targets the complete session's current telemetry. Success leaves
 the deleted detail view and refreshes telemetry lists and metrics.
 
@@ -359,13 +358,7 @@ before showing the action. This permission hint works for missing sessions; DELE
 still enforces authorization and deletion eligibility. CLI API errors exit with
 code `3`.
 
-### Concurrency and recovery
-
-Uploads can continue while a deletion is in progress. The span and trace-index
-deletes use the same ingestion-time cutoff. Telemetry uploaded after the
-evaluation check can be included if it falls within that cutoff. Uploads after
-the cutoff with the same session ID add new traces and
-spans, so the session appears again with that newly uploaded telemetry.
+### Recovery
 
 The two storage operations can fail independently. A retry with the same
 workspace and session ID can remove remaining index rows even when session

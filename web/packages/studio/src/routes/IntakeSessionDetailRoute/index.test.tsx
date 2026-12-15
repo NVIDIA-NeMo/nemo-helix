@@ -66,7 +66,7 @@ describe('IntakeSessionDetailRoute', () => {
     expect(await screen.findByText('Session Not Found')).toBeVisible();
     await userEvent.click(await screen.findByRole('button', { name: 'Delete session telemetry' }));
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText(/Traces: unavailable. Spans: unavailable/)).toBeVisible();
+    expect(within(dialog).getByText(/ALL current traces and spans/)).toBeVisible();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Delete Session Telemetry' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Cleanup may be incomplete');
     expect(deleted).toHaveBeenCalledOnce();

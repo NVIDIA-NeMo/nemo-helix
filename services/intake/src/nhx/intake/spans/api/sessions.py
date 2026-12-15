@@ -67,11 +67,9 @@ async def get_session(workspace: str, id: str, service: SpansServiceDep) -> Sess
     },
 )
 async def delete_session(workspace: str, id: str, service: SpansServiceDep) -> None:
-    """Soft-delete a session's current spans and traces, preserving evaluator results and annotations.
+    """Soft-delete a session's current spans and traces.
 
     An evaluation association found before the deletion writes blocks the request.
-    Ingestion can continue during deletion. Concurrent telemetry may be deleted,
-    and later uploads can recreate the session. Evaluation records are preserved.
     Conflicting ownership of a root span's trace-index key prevents deletion of the entire session.
     """
     try:

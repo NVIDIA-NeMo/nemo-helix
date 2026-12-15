@@ -16,6 +16,9 @@ import { isAxiosError } from 'axios';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
 
+const SESSION_DELETION_DESCRIPTION =
+  'Delete ALL current traces and spans in this session, including sibling traces of the selected trace.';
+
 const DELETION_ERROR_GUIDANCE: Record<number, string> = {
   403: 'Deletion requires intake.sessions.delete, workspace access, and write scope (workspace Admin by default).',
   409: 'Deletion is blocked by an evaluation association or conflicting trace-index ownership.',
@@ -25,16 +28,9 @@ const DELETION_ERROR_GUIDANCE: Record<number, string> = {
 interface SessionDeleteButtonProps {
   workspace: string;
   sessionId: string;
-  traceCount?: number;
-  spanCount?: number;
 }
 
-export const SessionDeleteButton = ({
-  workspace,
-  sessionId,
-  traceCount,
-  spanCount,
-}: SessionDeleteButtonProps) => {
+export const SessionDeleteButton = ({ workspace, sessionId }: SessionDeleteButtonProps) => {
   const [open, setOpen] = useState(false);
   const [failure, setFailure] = useState<string>();
   const toast = useToast();
@@ -56,15 +52,6 @@ export const SessionDeleteButton = ({
     await invalidateSessionDeletion(client, workspace);
   };
 
-  const description = [
-    `Workspace: ${workspace}. Session: ${sessionId}.`,
-    'Delete ALL current traces and spans in this session, including sibling traces of the selected trace.',
-    `Traces: ${traceCount ?? 'unavailable'}. Spans: ${spanCount ?? 'unavailable'}.`,
-    'Concurrent uploads may be deleted.',
-    'Later uploads with the same session ID add new traces and spans.',
-    'Annotations and evaluator results are retained.',
-  ].join(' ');
-
   return (
     <Stack gap="density-sm" className="max-w-sm">
       <Button kind="secondary" color="danger" onClick={() => setOpen(true)}>
@@ -77,7 +64,7 @@ export const SessionDeleteButton = ({
         title="Delete session telemetry?"
         entity="session telemetry"
         ids={[sessionId]}
-        description={description}
+        description={SESSION_DELETION_DESCRIPTION}
         suppressResultToasts
         onDelete={async () => {
           setFailure(undefined);
